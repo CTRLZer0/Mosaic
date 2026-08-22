@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Status.h>
 #include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/loader/ChainedFixups.h>
@@ -84,6 +85,7 @@ private:
     loader::CodeSignatureVerifier signatureVerifier_;
     loader::ChainedFixups chainedFixups_;
     routing::FrameworkRouter router_;
+    appkit::AppKitCompat appKit_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
 };
 

@@ -14,4 +14,9 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
         COMMAND mosaic_run "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
     set_tests_properties(app_window_preflight PROPERTIES
         PASS_REGULAR_EXPRESSION "Preflight:   READY")
+
+    add_test(NAME app_window_execute
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
+    set_tests_properties(app_window_execute PROPERTIES
+        PASS_REGULAR_EXPRESSION "AppKit guest delegate launched through Mosaic")
 endif()

@@ -52,6 +52,13 @@ int main() {
     appkit::AppKitCompat compat;
     compat.registerMapping("NSWindow", "UIWindow");
     require(compat.mappingFor("NSWindow").has_value(), "AppKit class mapping resolves");
+    require(static_cast<bool>(compat.initializeRuntime()),
+            "AppKit compatibility runtime initializes");
+    require(compat.symbolAddressFor("_NSApp").has_value(), "NSApp export resolves");
+    require(compat.symbolAddressFor("_OBJC_CLASS_$_NSApplication").has_value(),
+            "NSApplication export resolves");
+    require(compat.symbolAddressFor("_OBJC_CLASS_$_NSWindow").has_value(),
+            "NSWindow export resolves");
 
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Mouse, 10.0, 12.0});
