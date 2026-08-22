@@ -11,5 +11,5 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_initializer_execute
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_initializer_app>")
     set_tests_properties(app_initializer_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "global constructor ran inside Mosaic")
+        PASS_REGULAR_EXPRESSION "global destructor ran after guest main")
 endif()

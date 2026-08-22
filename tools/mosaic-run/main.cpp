@@ -103,6 +103,9 @@ int main(int argc, char** argv) {
                   << "ObjC categories:" << ' ' << execution.objectiveCCategoryCount << '\n'
                   << "ObjC methods:" << ' ' << execution.objectiveCMethodCount << '\n'
                   << "ObjC ivars:  " << execution.objectiveCIvarCount << '\n'
+                  << "Image life:  "
+                  << (execution.imageRetainedForProcessLifetime ? "process" : "temporary")
+                  << '\n'
                   << "Execution:  EXITED (" << execution.exitCode << ")\n";
     }
     if (!plan.isReady() || (prepare && !prepared.isReadyForExecution())) {
