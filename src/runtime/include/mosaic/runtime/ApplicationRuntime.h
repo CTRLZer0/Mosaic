@@ -1,10 +1,18 @@
 #pragma once
 
+#include <optional>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/exec/ExecutableMemory.h>
+#include <mosaic/loader/ChainedFixups.h>
+#include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/MappedImage.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
 
@@ -26,8 +34,28 @@ struct LaunchPlan {
     process::ApplicationInfo application;
     loader::ImageInfo mainImage;
     std::vector<DependencyPlan> dependencies;
+    std::string cdHash;
+    uint64_t mappedImageSize = 0;
+    std::optional<uint64_t> entryPointAddress;
+    bool codeSignatureValid = false;
+    bool adHocSignature = false;
 
     bool isReady() const;
+};
+
+struct PreparedApplication {
+    LaunchPlan plan;
+    loader::MappedImage image;
+    loader::ChainedFixupsInfo fixups;
+    std::vector<std::shared_ptr<void>> retainedLibraries;
+
+    bool isReadyForExecution() const;
+};
+
+struct ExecutionResult {
+    LaunchPlan plan;
+    size_t fixupCount = 0;
+    int exitCode = 0;
 };
 
 class ApplicationRuntime {
@@ -35,12 +63,21 @@ public:
     ApplicationRuntime();
 
     core::Status preflight(const std::string& bundlePath, LaunchPlan& out) const;
+    core::Status prepare(const std::string& bundlePath, uint64_t loadAddress,
+                         PreparedApplication& out) const;
+    core::Status executeMain(const std::string& bundlePath,
+                             const std::vector<std::string>& arguments,
+                             ExecutionResult& out) const;
     void addRoute(const std::string& installName, routing::Route route);
+    void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 
 private:
     process::ApplicationBundle bundleInspector_;
     loader::MachOLoader loader_;
+    loader::CodeSignatureVerifier signatureVerifier_;
+    loader::ChainedFixups chainedFixups_;
     routing::FrameworkRouter router_;
+    std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
 };
 
 }  // namespace mosaic::runtime

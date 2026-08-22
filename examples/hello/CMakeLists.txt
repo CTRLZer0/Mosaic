@@ -16,4 +16,14 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
         COMMAND mosaic_run "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
     set_tests_properties(app_hello_preflight PROPERTIES
         PASS_REGULAR_EXPRESSION "Preflight:   READY")
+
+    add_test(NAME app_hello_prepare
+        COMMAND mosaic_run --prepare "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
+    set_tests_properties(app_hello_prepare PROPERTIES
+        PASS_REGULAR_EXPRESSION "Preparation: READY")
+
+    add_test(NAME app_hello_execute
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
+    set_tests_properties(app_hello_execute PROPERTIES
+        PASS_REGULAR_EXPRESSION "Hello from the first Mosaic test app")
 endif()

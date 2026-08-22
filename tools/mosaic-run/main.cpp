@@ -1,5 +1,7 @@
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include <mosaic/runtime/ApplicationRuntime.h>
 
@@ -22,32 +24,56 @@ std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposit
 }
 
 void printUsage(std::ostream& stream) {
-    stream << "Usage: mosaic-run <application.app>\n"
+    stream << "Usage: mosaic-run [--prepare|--execute] <application.app> [arguments...]\n"
               "\n"
-              "Validate a macOS application bundle and print Mosaic's launch preflight.\n";
+              "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
+              "With --prepare, resolve native symbols and apply chained fixups.\n"
+              "With --execute, invoke LC_MAIN from a protected guest mapping.\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 || std::string_view(argv[1]) == "--help") {
-        printUsage(argc == 2 ? std::cout : std::cerr);
-        return argc == 2 ? 0 : 64;
+    const bool help = argc == 2 && std::string_view(argv[1]) == "--help";
+    const bool prepare = argc == 3 && std::string_view(argv[1]) == "--prepare";
+    const bool execute = argc >= 3 && std::string_view(argv[1]) == "--execute";
+    if (help || (argc != 2 && !prepare && !execute)) {
+        printUsage(help ? std::cout : std::cerr);
+        return help ? 0 : 64;
     }
 
     mosaic::runtime::ApplicationRuntime runtime;
-    mosaic::runtime::LaunchPlan plan;
-    const auto status = runtime.preflight(argv[1], plan);
+    mosaic::runtime::PreparedApplication prepared;
+    mosaic::runtime::ExecutionResult execution;
+    mosaic::runtime::LaunchPlan preflightPlan;
+    const std::string_view bundlePath = prepare || execute ? argv[2] : argv[1];
+    mosaic::core::Status status;
+    if (execute) {
+        std::vector<std::string> arguments;
+        for (int index = 3; index < argc; ++index) {
+            arguments.emplace_back(argv[index]);
+        }
+        status = runtime.executeMain(std::string(bundlePath), arguments, execution);
+    } else if (prepare) {
+        status = runtime.prepare(std::string(bundlePath), 0, prepared);
+    } else {
+        status = runtime.preflight(std::string(bundlePath), preflightPlan);
+    }
     if (!status) {
         std::cerr << "mosaic-run: " << status.message << '\n';
         return 1;
     }
+    const auto& plan = execute ? execution.plan : (prepare ? prepared.plan : preflightPlan);
 
     std::cout << "Application: " << plan.application.displayName << '\n'
               << "Bundle ID:   " << plan.application.bundleIdentifier << '\n'
               << "Executable:  " << plan.application.executablePath << '\n'
               << "Architecture:" << ' ' << architectureName(plan.mainImage.architecture) << '\n'
               << "Segments:    " << plan.mainImage.segments.size() << '\n'
+              << "Mapped size: " << plan.mappedImageSize << " bytes\n"
+              << "Signature:   " << (plan.codeSignatureValid ? "valid" : "invalid")
+              << (plan.adHocSignature ? " (ad-hoc)" : "") << '\n'
+              << "CDHash:      " << plan.cdHash << '\n'
               << "Dependencies:\n";
     if (plan.dependencies.empty()) {
         std::cout << "  (none)\n";
@@ -62,5 +88,19 @@ int main(int argc, char** argv) {
         std::cout << '\n';
     }
     std::cout << "Preflight:   " << (plan.isReady() ? "READY" : "BLOCKED") << '\n';
-    return plan.isReady() ? 0 : 2;
+    if (prepare) {
+        std::cout << "Fixups:     " << prepared.fixups.fixups.size() << " ("
+                  << prepared.fixups.rebaseCount() << " rebases, "
+                  << prepared.fixups.bindCount() << " binds)\n"
+                  << "Preparation:" << ' '
+                  << (prepared.isReadyForExecution() ? "READY" : "BLOCKED") << '\n';
+    }
+    if (execute) {
+        std::cout << "Fixups:     " << execution.fixupCount << '\n'
+                  << "Execution:  EXITED (" << execution.exitCode << ")\n";
+    }
+    if (!plan.isReady() || (prepare && !prepared.isReadyForExecution())) {
+        return 2;
+    }
+    return execute ? execution.exitCode : 0;
 }
