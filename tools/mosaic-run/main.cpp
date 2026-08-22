@@ -38,33 +38,60 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 void printUsage(std::ostream& stream) {
-    stream << "Usage: mosaic-run [--prepare|--execute] <application.app> [arguments...]\n"
+    stream << "Usage: mosaic-run [--host-appkit] [--prepare|--execute] "
+              "<application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
-              "With --execute, invoke LC_MAIN from a protected guest mapping.\n";
+              "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
+              "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    const bool help = argc == 2 && std::string_view(argv[1]) == "--help";
-    const bool prepare = argc == 3 && std::string_view(argv[1]) == "--prepare";
-    const bool execute = argc >= 3 && std::string_view(argv[1]) == "--execute";
-    if (help || (argc != 2 && !prepare && !execute)) {
-        printUsage(help ? std::cout : std::cerr);
-        return help ? 0 : 64;
+    bool prepare = false;
+    bool execute = false;
+    bool hostAppKit = false;
+    int bundleIndex = 1;
+    for (; bundleIndex < argc; ++bundleIndex) {
+        const std::string_view option(argv[bundleIndex]);
+        if (option == "--help") {
+            printUsage(std::cout);
+            return 0;
+        }
+        if (option == "--prepare" && !prepare && !execute) {
+            prepare = true;
+            continue;
+        }
+        if (option == "--execute" && !prepare && !execute) {
+            execute = true;
+            continue;
+        }
+        if (option == "--host-appkit" && !hostAppKit) {
+            hostAppKit = true;
+            continue;
+        }
+        break;
+    }
+    if (bundleIndex >= argc || (!execute && bundleIndex + 1 != argc)) {
+        printUsage(std::cerr);
+        return 64;
     }
 
     mosaic::runtime::ApplicationRuntime runtime;
+    if (hostAppKit) {
+        constexpr auto kAppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
+        runtime.addRoute(kAppKit, {kAppKit, true});
+    }
     mosaic::runtime::PreparedApplication prepared;
     mosaic::runtime::ExecutionResult execution;
     mosaic::runtime::LaunchPlan preflightPlan;
-    const std::string_view bundlePath = prepare || execute ? argv[2] : argv[1];
+    const std::string_view bundlePath = argv[bundleIndex];
     mosaic::core::Status status;
     if (execute) {
         std::vector<std::string> arguments;
-        for (int index = 3; index < argc; ++index) {
+        for (int index = bundleIndex + 1; index < argc; ++index) {
             arguments.emplace_back(argv[index]);
         }
         status = runtime.executeMain(std::string(bundlePath), arguments, execution);

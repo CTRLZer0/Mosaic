@@ -179,6 +179,17 @@ core::Status buildWindowClass(Class objectClass, Class& out) {
     return core::Status::ok();
 }
 
+core::Status buildEventClass(Class objectClass, Class& out) {
+    Class eventClass = objc_allocateClassPair(objectClass, "NSEvent", 0);
+    if (eventClass == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not allocate compatibility NSEvent");
+    }
+    objc_registerClassPair(eventClass);
+    out = eventClass;
+    return core::Status::ok();
+}
+
 void initializeCompatibilityRuntime() {
     Class objectClass = objc_getClass("NSObject");
     if (objectClass == nullptr) {
@@ -203,10 +214,16 @@ void initializeCompatibilityRuntime() {
     if (!gInitializationStatus) {
         return;
     }
+    Class eventClass = nullptr;
+    gInitializationStatus = buildEventClass(objectClass, eventClass);
+    if (!gInitializationStatus) {
+        return;
+    }
     gSymbols.emplace("_NSApp", reinterpret_cast<uint64_t>(&gApplication));
     gSymbols.emplace("_OBJC_CLASS_$_NSApplication",
                      reinterpret_cast<uint64_t>(applicationClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSWindow", reinterpret_cast<uint64_t>(windowClass));
+    gSymbols.emplace("_OBJC_CLASS_$_NSEvent", reinterpret_cast<uint64_t>(eventClass));
 }
 
 }  // namespace

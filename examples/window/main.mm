@@ -9,6 +9,21 @@
 
 @implementation MosaicWindowDelegate
 
+- (void)stopNativeWindow {
+    [self.window orderOut:nil];
+    [NSApp stop:nil];
+    NSEvent* wakeEvent = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                            location:NSZeroPoint
+                                       modifierFlags:0
+                                           timestamp:0
+                                        windowNumber:0
+                                             context:nil
+                                             subtype:0
+                                               data1:0
+                                               data2:0];
+    [NSApp postEvent:wakeEvent atStart:YES];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
     (void)notification;
     const NSRect frame = NSMakeRect(0, 0, 520, 320);
@@ -22,12 +37,13 @@
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    [self performSelector:@selector(stopNativeWindow) withObject:nil afterDelay:0.15];
     std::puts("AppKit guest delegate launched through Mosaic");
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)application {
     (void)application;
-    return YES;
+    return NO;
 }
 
 @end

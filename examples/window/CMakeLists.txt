@@ -19,4 +19,19 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
     set_tests_properties(app_window_execute PROPERTIES
         PASS_REGULAR_EXPRESSION "AppKit guest delegate launched through Mosaic")
+
+    add_test(NAME app_window_host_appkit_prepare
+        COMMAND mosaic_run --host-appkit --prepare
+            "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
+    set_tests_properties(app_window_host_appkit_prepare PROPERTIES
+        PASS_REGULAR_EXPRESSION "\\[forward\\].*AppKit.framework/AppKit;Preparation: READY")
+
+    if(MOSAIC_TEST_NATIVE_UI)
+        add_test(NAME app_window_host_appkit_execute
+            COMMAND mosaic_run --host-appkit --execute
+                "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
+        set_tests_properties(app_window_host_appkit_execute PROPERTIES
+            PASS_REGULAR_EXPRESSION "AppKit guest delegate launched through Mosaic;Execution:  EXITED \\(0\\)"
+            TIMEOUT 10)
+    endif()
 endif()
