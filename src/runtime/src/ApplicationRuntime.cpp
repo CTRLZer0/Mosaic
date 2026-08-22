@@ -18,6 +18,8 @@
 
 #include <mosaic/exec/NativeJITProvider.h>
 
+#include "ThreadLocalVariables.h"
+
 namespace mosaic::runtime {
 
 namespace {
@@ -36,7 +38,7 @@ constexpr uint32_t kInitializerOffsets = 0x16;
 
 struct RetainedExecution {
     std::vector<std::shared_ptr<exec::ExecutableMemory>> memories;
-    std::vector<std::shared_ptr<void>> libraries;
+    std::vector<std::shared_ptr<void>> runtimeObjects;
 };
 
 struct DynamicUnwindSections {
@@ -149,11 +151,11 @@ core::Status registerGuestUnwindInfo(const loader::MappedImage& image,
 }
 
 void retainExecution(std::vector<std::shared_ptr<exec::ExecutableMemory>> memories,
-                     std::vector<std::shared_ptr<void>> libraries) {
+                     std::vector<std::shared_ptr<void>> runtimeObjects) {
     static auto* mutex = new std::mutex;
     static auto* executions = new std::vector<RetainedExecution>;
     std::lock_guard lock(*mutex);
-    executions->push_back({std::move(memories), std::move(libraries)});
+    executions->push_back({std::move(memories), std::move(runtimeObjects)});
 }
 
 bool pathIsWithin(const std::filesystem::path& parent,
@@ -675,6 +677,13 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         if (!status) {
             return status;
         }
+        bool threadLocalsPrepared = false;
+        status = detail::prepareThreadLocalVariables(
+            guest.image, prepared.retainedRuntimeObjects, threadLocalsPrepared);
+        if (!status) {
+            return status;
+        }
+        prepared.threadLocalImageCount += threadLocalsPrepared ? 1 : 0;
         status = objc::prepareImage(guest.image, guest.objectiveC);
         if (!status) {
             return status;
@@ -686,13 +695,20 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) {
         return status;
     }
+    bool mainThreadLocalsPrepared = false;
+    status = detail::prepareThreadLocalVariables(
+        prepared.image, prepared.retainedRuntimeObjects, mainThreadLocalsPrepared);
+    if (!status) {
+        return status;
+    }
+    prepared.threadLocalImageCount += mainThreadLocalsPrepared ? 1 : 0;
     status = objc::prepareImage(prepared.image, prepared.objectiveC);
     if (!status) {
         return status;
     }
     for (auto& [installName, library] : libraries) {
         (void)installName;
-        prepared.retainedLibraries.push_back(std::move(library));
+        prepared.retainedRuntimeObjects.push_back(std::move(library));
     }
     if (!prepared.isReadyForExecution()) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -758,7 +774,8 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     retainedMemories.insert(retainedMemories.end(), guestMemories.begin(),
                             guestMemories.end());
     retainedMemories.push_back(executableMemory);
-    retainExecution(std::move(retainedMemories), std::move(prepared.retainedLibraries));
+    retainExecution(std::move(retainedMemories),
+                    std::move(prepared.retainedRuntimeObjects));
     size_t unwindImageCount = 0;
     for (const auto& guest : prepared.guestImages) {
         bool registered = false;
@@ -825,6 +842,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
     result.initializerCount = initializerCount;
+    result.threadLocalImageCount = prepared.threadLocalImageCount;
     result.unwindImageCount = unwindImageCount;
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
     result.objectiveCClassCount = prepared.objectiveC.classesRegistered;

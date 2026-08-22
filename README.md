@@ -73,6 +73,8 @@ il fixture include dipendenze transitive, initializer e una classe Objective-C e
 da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
 Un'ulteriore fixture C++ registra dinamicamente `__unwind_info` con libunwind e
 verifica un'eccezione lanciata da una dylib guest e catturata nel main executable.
+La fixture TLV inizializza inoltre i descrittori `__thread_vars` nel formato dyld v2
+e verifica storage `thread_local` inizializzato e zero-fill isolato tra pthread.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
@@ -83,6 +85,8 @@ build/tools/mosaic-run/mosaic-run --execute \
     build/examples/exceptions/MosaicExceptions.app
 build/tools/mosaic-run/mosaic-run --execute \
     build/examples/objc-class/MosaicObjectiveCClass.app
+build/tools/mosaic-run/mosaic-run --execute \
+    build/examples/thread-local/MosaicThreadLocal.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.app
 ```
@@ -93,7 +97,8 @@ piano di routing. Con `--execute` verifica la firma embedded, materializza i seg
 applica chained fixup oppure stream legacy `LC_DYLD_INFO(_ONLY)`, protegge le pagine con W^X, registra selector e classi
 Objective-C, incluse categorie, descrizioni dei protocolli e metodi `+load` ordinati
 superclassi → sottoclassi → categorie, esegue gli initializer e
-registra i metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
+inizializza le pthread key e i template per le variabili thread-local, registra i
+metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
 `LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
