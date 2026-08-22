@@ -10,6 +10,8 @@
 #include <string>
 #include <utility>
 
+#include "PlatformWindowPresenter.h"
+
 namespace mosaic::appkit {
 
 namespace {
@@ -93,16 +95,22 @@ void applicationRun(id self, SEL command) {
 id windowInitialize(id self, SEL command, Rect contentRect, uint64_t styleMask,
                     uint64_t backingStoreType, BOOL deferred) {
     (void)command;
-    (void)contentRect;
     (void)styleMask;
     (void)backingStoreType;
     (void)deferred;
+    const detail::WindowRect rect{contentRect.origin.x, contentRect.origin.y,
+                                  contentRect.size.width, contentRect.size.height};
+    id platformWindow = reinterpret_cast<id>(detail::platformWindowPresenter().createWindow(rect));
+    setObjectIvar(self, "_platformWindow", platformWindow);
     return self;
 }
 
 void windowSetTitle(id self, SEL command, id title) {
     (void)command;
     setObjectIvar(self, "_title", title);
+    detail::platformWindowPresenter().setTitle(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformWindow")),
+        reinterpret_cast<void*>(title));
 }
 
 id windowTitle(id self, SEL command) {
@@ -116,9 +124,10 @@ void windowCenter(id self, SEL command) {
 }
 
 void windowMakeKeyAndOrderFront(id self, SEL command, id sender) {
-    (void)self;
     (void)command;
     (void)sender;
+    detail::platformWindowPresenter().present(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformWindow")));
 }
 
 bool addMethod(Class destination, const char* selectorName, IMP implementation,
@@ -162,6 +171,7 @@ core::Status buildWindowClass(Class objectClass, Class& out) {
                                    "could not allocate compatibility NSWindow");
     }
     if (!class_addIvar(windowClass, "_title", sizeof(id), 3, "@") ||
+        !class_addIvar(windowClass, "_platformWindow", sizeof(id), 3, "@") ||
         !addMethod(windowClass, "initWithContentRect:styleMask:backing:defer:",
                    reinterpret_cast<IMP>(windowInitialize),
                    "@@:{CGRect={CGPoint=dd}{CGSize=dd}}QQB") ||
@@ -228,6 +238,12 @@ void initializeCompatibilityRuntime() {
 
 }  // namespace
 
+AppKitCompat::AppKitCompat() {
+    registerMapping("NSApplication", "UIApplication");
+    registerMapping("NSWindow", "UIWindow");
+    registerMapping("NSView", "UIView");
+}
+
 void AppKitCompat::registerMapping(std::string_view macClass, std::string_view iOSClass) {
     ClassMapping mapping;
     mapping.macOSClass = std::string(macClass);
@@ -254,6 +270,21 @@ std::optional<uint64_t> AppKitCompat::symbolAddressFor(std::string_view symbolNa
         return std::nullopt;
     }
     return symbol->second;
+}
+
+PresentationBackend AppKitCompat::presentationBackend() const {
+    return detail::platformWindowPresenter().backend() ==
+                   detail::PlatformWindowBackend::UIKit
+               ? PresentationBackend::UIKit
+               : PresentationBackend::Headless;
+}
+
+size_t AppKitCompat::presentedWindowCount() const {
+    return detail::platformWindowPresenter().presentedWindowCount();
+}
+
+void AppKitCompat::setHostScene(void* scene) const {
+    detail::platformWindowPresenter().setHostScene(scene);
 }
 
 }  // namespace mosaic::appkit
