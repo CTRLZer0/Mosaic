@@ -70,7 +70,8 @@ Il decoder copre anche le catene bind/rebase threaded ARM64 originali.
 Include inoltre un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
-da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
+da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB` e storage TLV della
+dylib isolato tra il thread principale e un pthread.
 Un'ulteriore fixture C++ registra dinamicamente `__unwind_info` con libunwind e
 verifica un'eccezione lanciata da una dylib guest e catturata nel main executable.
 La fixture TLV inizializza inoltre i descrittori `__thread_vars` nel formato dyld v2

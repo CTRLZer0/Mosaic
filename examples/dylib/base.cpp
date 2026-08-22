@@ -3,6 +3,7 @@
 namespace {
 
 int initializedBase = -100;
+thread_local int guestThreadValue = 73;
 
 class BaseInitializer {
 public:
@@ -19,4 +20,10 @@ extern "C" int mosaic_guest_base_value() {
 
 extern "C" int mosaic_guest_reexported_value() {
     return initializedBase;
+}
+
+extern "C" int mosaic_guest_thread_exchange(int value) {
+    const int previous = guestThreadValue;
+    guestThreadValue = value;
+    return previous;
 }
