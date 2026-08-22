@@ -382,7 +382,9 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
         RunPathStack activeRunPaths = inheritedRunPaths;
         activeRunPaths.insert(activeRunPaths.begin(),
                               {requesterPath, requester.runPaths});
-        for (const auto& installName : requester.dependencies) {
+        for (size_t dependencyIndex = 0;
+             dependencyIndex < requester.dependencies.size(); ++dependencyIndex) {
+            const auto& installName = requester.dependencies[dependencyIndex];
             DependencyPlan dependency;
             dependency.installName = installName;
             if (const auto route = router_.resolve(installName)) {
@@ -400,6 +402,11 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
                 if (!dependencyStatus) {
                     return dependencyStatus;
                 }
+            } else if (std::find(requester.weakDependencyIndexes.begin(),
+                                 requester.weakDependencyIndexes.end(),
+                                 dependencyIndex) !=
+                       requester.weakDependencyIndexes.end()) {
+                dependency.disposition = DependencyDisposition::WeakMissing;
             }
             dependencies.push_back(std::move(dependency));
         }

@@ -26,6 +26,7 @@ enum class DependencyDisposition {
     HostForward,
     CompatibilityLayer,
     GuestImage,
+    WeakMissing,
     Unresolved,
 };
 

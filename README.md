@@ -82,6 +82,8 @@ inclusi costruzione lazy e distruzione di oggetti C++ tramite `__tlv_atexit`.
 La fixture Foundation verifica che `NSBundle.mainBundle` esponga identifier e risorse
 del bundle guest e che `NSProcessInfo.arguments` coincida con l'`argv` consegnato a
 `LC_MAIN`, anziché mostrare l'identità del processo host `mosaic-run`.
+L'app hello include infine un `LC_LOAD_WEAK_DYLIB` intenzionalmente assente: preflight
+e fixup lo trattano come opzionale, lasciando nullo il relativo weak import.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure

@@ -19,6 +19,8 @@ std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposit
             return "compat";
         case mosaic::runtime::DependencyDisposition::GuestImage:
             return "guest";
+        case mosaic::runtime::DependencyDisposition::WeakMissing:
+            return "weak-missing";
         case mosaic::runtime::DependencyDisposition::Unresolved:
             return "unresolved";
     }
