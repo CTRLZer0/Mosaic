@@ -26,7 +26,11 @@ add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
-add_test(NAME unit_loader COMMAND mosaic_loader_test)
+if(TARGET mosaic_guest_math)
+    add_test(NAME unit_loader COMMAND mosaic_loader_test "$<TARGET_FILE:mosaic_guest_math>")
+else()
+    add_test(NAME unit_loader COMMAND mosaic_loader_test)
+endif()
 
 if(TARGET mosaic_hello_app AND TARGET mosaic_window_app)
     add_executable(mosaic_fixups_test fixups_test.cpp)

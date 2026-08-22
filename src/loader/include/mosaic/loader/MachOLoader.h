@@ -49,6 +49,18 @@ struct LinkeditDataInfo {
     uint64_t size = 0;
 };
 
+struct ExportedSymbol {
+    std::string name;
+    std::string importName;
+    uint64_t imageOffset = 0;
+    uint64_t flags = 0;
+    uint64_t resolverOffset = 0;
+    uint64_t reexportOrdinal = 0;
+
+    bool isReexport() const { return (flags & 0x08U) != 0; }
+    bool isAbsolute() const { return (flags & 0x03U) == 0x02U; }
+};
+
 struct ImageInfo {
     std::string installName;
     std::string path;
@@ -60,8 +72,10 @@ struct ImageInfo {
     std::optional<uint64_t> entryPointOffset;
     std::optional<LinkeditDataInfo> codeSignature;
     std::optional<LinkeditDataInfo> chainedFixups;
+    std::optional<LinkeditDataInfo> exportsTrie;
     std::vector<std::string> dependencies;
     std::vector<SegmentInfo> segments;
+    std::vector<ExportedSymbol> exports;
 };
 
 class MachOLoader {
