@@ -59,23 +59,31 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-## Primo preflight di applicazioni
+## Prime applicazioni eseguibili
 
-La build host produce due bundle di prova: una semplice app console e una piccola app
-AppKit con finestra. La suite verifica entrambi i bundle e il routing delle loro
-dipendenze:
+La build host produce bundle macOS ARM64 che coprono C++, inizializzatori Mach-O,
+Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La suite li
+esegue tramite il custom loader di Mosaic:
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
-build/tools/mosaic-run/mosaic-run build/examples/hello/MosaicHello.app
-build/tools/mosaic-run/mosaic-run build/examples/window/MosaicWindow.app
+build/tools/mosaic-run/mosaic-run --execute build/examples/hello/MosaicHello.app
+build/tools/mosaic-run/mosaic-run --execute \
+    build/examples/objc-class/MosaicObjectiveCClass.app
+build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.app
 ```
 
 `mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
 ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisce il
-piano di routing. `Preflight: READY` significa che questo piano è completo; in questa
-milestone il runtime non mappa ancora le pagine del guest e non trasferisce il controllo
-all'entry point. Questo è il confine intenzionale prima di relocazioni e chained fixups.
+piano di routing. Con `--execute` verifica la firma embedded, materializza i segmenti,
+applica i chained fixup, protegge le pagine con W^X, registra selector e classi
+Objective-C, esegue gli initializer e trasferisce il controllo a `LC_MAIN`.
+
+Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
+eseguire il delegate dell'app di esempio. È intenzionalmente headless: verifica il
+percorso end-to-end del loader e del dispatch Objective-C, mentre la presentazione
+tramite UIKit e il provider JIT richiesto dai device iOS/iPadOS restano milestone
+successive.
 
 Pacchetto SwiftPM:
 

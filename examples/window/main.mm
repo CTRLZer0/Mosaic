@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
 
+#include <cstdio>
+
 @interface MosaicWindowDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSWindow* window;
 @end
@@ -19,6 +21,7 @@
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    std::puts("AppKit guest delegate launched through Mosaic");
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)application {

@@ -174,6 +174,20 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
         return status;
     }
 
+    const bool usesAppKitCompatibility =
+        std::any_of(prepared.plan.dependencies.begin(), prepared.plan.dependencies.end(),
+                    [](const auto& dependency) {
+                        return dependency.disposition ==
+                                   DependencyDisposition::CompatibilityLayer &&
+                               dependency.targetInstallName == "@mosaic/AppKit";
+                    });
+    if (usesAppKitCompatibility) {
+        status = appKit_.initializeRuntime();
+        if (!status) {
+            return status;
+        }
+    }
+
     std::unordered_map<std::string, std::shared_ptr<void>> libraries;
     const loader::SymbolResolver resolver =
         [this, &prepared, &libraries](const loader::ImportedSymbol& imported)
@@ -181,6 +195,10 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
         if (const auto registered = compatibilitySymbols_.find(imported.name);
             registered != compatibilitySymbols_.end()) {
             return registered->second;
+        }
+        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+            appKitSymbol.has_value()) {
+            return appKitSymbol;
         }
 
         void* handle = RTLD_DEFAULT;
