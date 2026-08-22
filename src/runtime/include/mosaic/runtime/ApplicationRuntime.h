@@ -65,6 +65,7 @@ struct ExecutionResult {
     size_t objectiveCCategoryCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t objectiveCIvarCount = 0;
+    bool imageRetainedForProcessLifetime = false;
     int exitCode = 0;
 };
 

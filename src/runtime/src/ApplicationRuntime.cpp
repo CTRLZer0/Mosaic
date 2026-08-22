@@ -8,7 +8,9 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <mosaic/exec/NativeJITProvider.h>
 
@@ -23,6 +25,19 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kInitializerOffsets = 0x16;
+
+struct RetainedExecution {
+    std::shared_ptr<exec::ExecutableMemory> memory;
+    std::vector<std::shared_ptr<void>> libraries;
+};
+
+void retainExecution(std::shared_ptr<exec::ExecutableMemory> memory,
+                     std::vector<std::shared_ptr<void>> libraries) {
+    static auto* mutex = new std::mutex;
+    static auto* executions = new std::vector<RetainedExecution>;
+    std::lock_guard lock(*mutex);
+    executions->push_back({std::move(memory), std::move(libraries)});
+}
 
 std::string frameworkInstallName(std::string_view framework) {
     return "/System/Library/Frameworks/" + std::string(framework) + ".framework/" +
@@ -286,17 +301,17 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
                                    "execution provider could not enable the current process");
     }
     const auto executionCapabilities = executionProvider_->capabilities();
-    exec::ExecutableMemory executableMemory;
-    status = executableMemory.allocate(plan.mappedImageSize, executionCapabilities);
+    auto executableMemory = std::make_shared<exec::ExecutableMemory>();
+    status = executableMemory->allocate(plan.mappedImageSize, executionCapabilities);
     if (!status) {
         return status;
     }
     PreparedApplication prepared;
-    status = prepare(bundlePath, executableMemory.baseAddress(), prepared);
+    status = prepare(bundlePath, executableMemory->baseAddress(), prepared);
     if (!status) {
         return status;
     }
-    status = executableMemory.installAndProtect(prepared.image);
+    status = executableMemory->installAndProtect(prepared.image);
     if (!status) {
         return status;
     }
@@ -304,6 +319,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    retainExecution(executableMemory, std::move(prepared.retainedLibraries));
     if (!prepared.image.entryPointAddress().has_value()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "prepared image has no callable entry point");
@@ -340,6 +356,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.objectiveCCategoryCount = prepared.objectiveC.categoriesRegistered;
     result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
     result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
+    result.imageRetainedForProcessLifetime = true;
     result.exitCode = exitCode;
     out = std::move(result);
     return core::Status::ok();

@@ -77,7 +77,9 @@ build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.a
 ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisce il
 piano di routing. Con `--execute` verifica la firma embedded, materializza i segmenti,
 applica i chained fixup, protegge le pagine con W^X, registra selector e classi
-Objective-C, esegue gli initializer e trasferisce il controllo a `LC_MAIN`.
+Objective-C, esegue gli initializer e trasferisce il controllo a `LC_MAIN`. Dopo la
+registrazione, mapping e librerie risolte restano vive fino alla terminazione del
+processo: il runtime non offre ancora l'unload delle immagini guest.
 
 Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
 eseguire il delegate dell'app di esempio. È intenzionalmente headless: verifica il
