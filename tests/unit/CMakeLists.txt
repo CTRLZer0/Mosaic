@@ -14,7 +14,8 @@ target_link_libraries(mosaic_smoke_test PRIVATE
     mosaic::launchservices
     mosaic::input
     mosaic::graphics
-    mosaic::media)
+    mosaic::media
+    mosaic::exec)
 
 if(MOSAIC_BUILD_DBT)
     target_link_libraries(mosaic_smoke_test PRIVATE mosaic::dbt)
