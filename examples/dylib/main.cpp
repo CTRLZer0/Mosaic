@@ -3,7 +3,7 @@
 extern "C" int mosaic_guest_add(int left, int right);
 
 int main() {
-    const int result = mosaic_guest_add(19, 23);
+    const int result = mosaic_guest_add(19, 2);
     if (result != 42) {
         return 13;
     }
