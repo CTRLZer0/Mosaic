@@ -21,6 +21,8 @@
 
 #include "ThreadLocalVariables.h"
 
+extern "C" char** environ;
+
 namespace mosaic::runtime {
 
 namespace {
@@ -33,6 +35,22 @@ constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kModuleTerminatorPointers = 0xa;
 constexpr uint32_t kInitializerOffsets = 0x16;
+
+struct GuestProgramVariables {
+    const void* machHeader = nullptr;
+    int* argumentCount = nullptr;
+    const char*** argumentValues = nullptr;
+    const char*** environment = nullptr;
+    const char** programName = nullptr;
+};
+
+struct GuestInitializerContext {
+    int argumentCount = 0;
+    const char* const* argumentValues = nullptr;
+    const char* const* environment = nullptr;
+    const char* const* apple = nullptr;
+    const GuestProgramVariables* variables = nullptr;
+};
 
 [[noreturn]] void legacyDyldStubBinderSentinel() {
     std::abort();
@@ -238,7 +256,9 @@ std::string frameworkInstallName(std::string_view framework) {
            std::string(framework);
 }
 
-core::Status runInitializers(const loader::MappedImage& image, size_t& initializerCount) {
+core::Status runInitializers(const loader::MappedImage& image,
+                             const GuestInitializerContext& context,
+                             size_t& initializerCount) {
     initializerCount = 0;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -279,8 +299,12 @@ core::Status runInitializers(const loader::MappedImage& image, size_t& initializ
                 if (initializerAddress == 0) {
                     continue;
                 }
-                using InitializerFunction = void (*)();
-                reinterpret_cast<InitializerFunction>(initializerAddress)();
+                using InitializerFunction = void (*)(
+                    int, const char* const*, const char* const*,
+                    const char* const*, const GuestProgramVariables*);
+                reinterpret_cast<InitializerFunction>(initializerAddress)(
+                    context.argumentCount, context.argumentValues,
+                    context.environment, context.apple, context.variables);
                 ++initializerCount;
             }
         }
@@ -892,6 +916,39 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     ownedArguments.reserve(arguments.size() + 1);
     ownedArguments.push_back(prepared.plan.application.executablePath);
     ownedArguments.insert(ownedArguments.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argumentPointers;
+    std::vector<const char*> initializerArgumentPointers;
+    argumentPointers.reserve(ownedArguments.size() + 1);
+    initializerArgumentPointers.reserve(ownedArguments.size() + 1);
+    for (auto& argument : ownedArguments) {
+        argumentPointers.push_back(argument.data());
+        initializerArgumentPointers.push_back(argument.c_str());
+    }
+    argumentPointers.push_back(nullptr);
+    initializerArgumentPointers.push_back(nullptr);
+    const char** initializerArguments = initializerArgumentPointers.data();
+    std::vector<const char*> initializerEnvironmentPointers;
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        initializerEnvironmentPointers.push_back(*entry);
+    }
+    initializerEnvironmentPointers.push_back(nullptr);
+    const char** initializerEnvironment = initializerEnvironmentPointers.data();
+    std::string programName =
+        std::filesystem::path(prepared.plan.application.executablePath)
+            .filename()
+            .string();
+    const char* programNamePointer = programName.c_str();
+    std::string executableApple =
+        "executable_path=" + prepared.plan.application.executablePath;
+    const char* appleValues[]{executableApple.c_str(), nullptr};
+    int initializerArgumentCount = static_cast<int>(ownedArguments.size());
+    GuestProgramVariables programVariables{
+        reinterpret_cast<const void*>(prepared.image.loadAddress()),
+        &initializerArgumentCount, &initializerArguments,
+        &initializerEnvironment, &programNamePointer};
+    const GuestInitializerContext initializerContext{
+        initializerArgumentCount, initializerArguments,
+        initializerEnvironment, appleValues, &programVariables};
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);
     if (!status) {
@@ -910,7 +967,8 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     size_t terminatorCount = 0;
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
-        status = runInitializers(guest.image, guestInitializerCount);
+        status = runInitializers(guest.image, initializerContext,
+                                 guestInitializerCount);
         if (!status) {
             return status;
         }
@@ -923,7 +981,8 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
         terminatorCount += guestTerminatorCount;
     }
     size_t mainInitializerCount = 0;
-    status = runInitializers(prepared.image, mainInitializerCount);
+    status = runInitializers(prepared.image, initializerContext,
+                             mainInitializerCount);
     if (!status) {
         return status;
     }
@@ -935,18 +994,12 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     }
     terminatorCount += mainTerminatorCount;
 
-    std::vector<char*> argumentPointers;
-    argumentPointers.reserve(ownedArguments.size() + 1);
-    for (auto& argument : ownedArguments) {
-        argumentPointers.push_back(argument.data());
-    }
-    argumentPointers.push_back(nullptr);
-
-    using MainFunction = int (*)(int, char**);
+    using MainFunction = int (*)(int, char**, char**, const char* const*);
     const auto mainFunction =
         reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
-    const int exitCode = mainFunction(static_cast<int>(ownedArguments.size()),
-                                      argumentPointers.data());
+    const int exitCode = mainFunction(
+        static_cast<int>(ownedArguments.size()), argumentPointers.data(),
+        environ, appleValues);
     ExecutionResult result;
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
