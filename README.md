@@ -74,7 +74,8 @@ da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
 Un'ulteriore fixture C++ registra dinamicamente `__unwind_info` con libunwind e
 verifica un'eccezione lanciata da una dylib guest e catturata nel main executable.
 La fixture TLV inizializza inoltre i descrittori `__thread_vars` nel formato dyld v2
-e verifica storage `thread_local` inizializzato e zero-fill isolato tra pthread.
+e verifica storage `thread_local` inizializzato e zero-fill isolato tra pthread,
+inclusi costruzione lazy e distruzione di oggetti C++ tramite `__tlv_atexit`.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
