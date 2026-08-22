@@ -14,6 +14,7 @@
 #include <mosaic/loader/ChainedFixups.h>
 #include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/LegacyDyldFixups.h>
 #include <mosaic/loader/MappedImage.h>
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/process/ApplicationBundle.h>
@@ -114,6 +115,7 @@ private:
     loader::MachOLoader loader_;
     loader::CodeSignatureVerifier signatureVerifier_;
     loader::ChainedFixups chainedFixups_;
+    loader::LegacyDyldFixups legacyDyldFixups_;
     routing::FrameworkRouter router_;
     appkit::AppKitCompat appKit_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;

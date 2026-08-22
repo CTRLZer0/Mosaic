@@ -63,7 +63,9 @@ ctest --test-dir build --output-on-failure
 
 La build host produce bundle macOS ARM64 che coprono C++, inizializzatori Mach-O,
 Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La suite li
-esegue tramite il custom loader di Mosaic. Include anche un'app che importa una dylib
+esegue tramite il custom loader di Mosaic. Una fixture dedicata viene linkata con
+`-no_fixup_chains` e verifica end-to-end anche gli opcode legacy
+`LC_DYLD_INFO_ONLY` (rebase, bind e lazy bind). Include inoltre un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
 da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
@@ -71,6 +73,8 @@ da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
 build/tools/mosaic-run/mosaic-run --execute build/examples/hello/MosaicHello.app
+build/tools/mosaic-run/mosaic-run --execute \
+    build/examples/legacy-fixups/MosaicLegacyFixups.app
 build/tools/mosaic-run/mosaic-run --execute \
     build/examples/objc-class/MosaicObjectiveCClass.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
@@ -80,7 +84,7 @@ build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.a
 `mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
 ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisce il
 piano di routing. Con `--execute` verifica la firma embedded, materializza i segmenti,
-applica i chained fixup, protegge le pagine con W^X, registra selector e classi
+applica chained fixup oppure stream legacy `LC_DYLD_INFO(_ONLY)`, protegge le pagine con W^X, registra selector e classi
 Objective-C, incluse categorie e descrizioni dei protocolli, esegue gli initializer e
 trasferisce il controllo a `LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del

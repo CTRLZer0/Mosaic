@@ -25,11 +25,23 @@ std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposit
     return "unresolved";
 }
 
+std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
+    switch (encoding) {
+        case mosaic::loader::FixupEncoding::None:
+            return "none";
+        case mosaic::loader::FixupEncoding::Chained:
+            return "chained";
+        case mosaic::loader::FixupEncoding::LegacyDyldInfo:
+            return "legacy-dyld-info";
+    }
+    return "unknown";
+}
+
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--prepare|--execute] <application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
-              "With --prepare, resolve native symbols and apply chained fixups.\n"
+              "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n";
 }
 
@@ -92,7 +104,9 @@ int main(int argc, char** argv) {
     }
     std::cout << "Preflight:   " << (plan.isReady() ? "READY" : "BLOCKED") << '\n';
     if (prepare) {
-        std::cout << "Fixups:     " << prepared.fixups.fixups.size() << " ("
+        std::cout << "Fixup format:" << ' '
+                  << fixupEncodingName(prepared.fixups.encoding) << '\n'
+                  << "Fixups:     " << prepared.fixups.fixups.size() << " ("
                   << prepared.fixups.rebaseCount() << " rebases, "
                   << prepared.fixups.bindCount() << " binds)\n"
                   << "Preparation:" << ' '

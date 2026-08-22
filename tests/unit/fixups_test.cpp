@@ -16,6 +16,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/loader/ChainedFixups.h>
 #include <mosaic/loader/CodeSignature.h>
+#include <mosaic/loader/LegacyDyldFixups.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -224,13 +225,70 @@ void testArm64eAuthentication() {
             "ARM64e signer controls the emitted authenticated value");
 }
 
+void testLegacyApplication(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo imageInfo;
+    auto status = loader.inspectImage(path, imageInfo);
+    require(static_cast<bool>(status), status.message);
+    require(imageInfo.dyldInfo.has_value(),
+            "legacy test app exposes LC_DYLD_INFO_ONLY");
+    require(!imageInfo.chainedFixups.has_value(),
+            "legacy test app was linked without chained fixups");
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(path, 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    const uint64_t preferredBase = mapped.preferredBaseAddress();
+    status = loader.materializeImage(path, preferredBase + 0x4000, mapped);
+    require(static_cast<bool>(status), status.message);
+
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    bool sawPuts = false;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        path, mapped,
+        [&sawPuts](const auto& imported) {
+            sawPuts = sawPuts || imported.name == "_puts";
+            require(imported.name == "_puts" || imported.name == "dyld_stub_binder",
+                    "legacy import name is decoded");
+            return std::optional<uint64_t>(0x700000000ULL);
+        },
+        fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.present && fixupInfo.applied,
+            "legacy dyld opcode streams are applied");
+    require(fixupInfo.encoding == mosaic::loader::FixupEncoding::LegacyDyldInfo,
+            "legacy fixup encoding is reported");
+    require(fixupInfo.rebaseCount() > 0,
+            "legacy test app applies its global pointer rebase");
+    require(fixupInfo.bindCount() > 0,
+            "legacy test app applies its puts bind");
+    require(sawPuts, "legacy lazy-bind stream resolves puts eagerly");
+    for (size_t index = 0; index < fixupInfo.fixups.size(); ++index) {
+        const auto& fixup = fixupInfo.fixups[index];
+        const bool overwrittenLater = std::any_of(
+            fixupInfo.fixups.begin() + static_cast<std::ptrdiff_t>(index + 1),
+            fixupInfo.fixups.end(), [&fixup](const auto& later) {
+                return later.preferredLocation == fixup.preferredLocation;
+            });
+        if (overwrittenLater) {
+            continue;
+        }
+        const auto offset = mapped.offsetForVMAddress(fixup.preferredLocation, 8);
+        require(offset.has_value(), "legacy fixup points into mapped guest memory");
+        require(readLittle64(mapped.bytes(), *offset) == fixup.relocatedValue,
+                "legacy relocated pointer contains its final target");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
-    require(argc == 3, "fixup test receives console and AppKit bundle executables");
+    require(argc == 4,
+            "fixup test receives chained and legacy bundle executables");
     testApplication(argv[1], false);
     testApplication(argv[2], true);
     testArm64eAuthentication();
+    testLegacyApplication(argv[3]);
 
     mosaic::loader::MachOLoader loader;
     mosaic::loader::MappedImage unresolvedImage;
@@ -243,9 +301,9 @@ int main(int argc, char** argv) try {
     require(status.code == mosaic::core::StatusCode::NotFound,
             "an unresolved required import blocks relocation");
 
-    std::cout << "chained fixup tests passed\n";
+    std::cout << "Mach-O fixup tests passed\n";
     return 0;
 } catch (const std::exception& error) {
-    std::cerr << "chained fixup test failed: " << error.what() << '\n';
+    std::cerr << "Mach-O fixup test failed: " << error.what() << '\n';
     return 1;
 }

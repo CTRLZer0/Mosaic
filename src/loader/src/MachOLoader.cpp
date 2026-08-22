@@ -35,12 +35,15 @@ constexpr uint32_t kMain = 0x80000028;
 constexpr uint32_t kCodeSignature = 0x1d;
 constexpr uint32_t kDyldExportsTrie = 0x80000033;
 constexpr uint32_t kDyldChainedFixups = 0x80000034;
+constexpr uint32_t kDyldInfo = 0x22;
+constexpr uint32_t kDyldInfoOnly = 0x80000022;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
 constexpr size_t kSection64Size = 80;
 constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
+constexpr size_t kDyldInfoCommandSize = 48;
 constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kZeroFillSection = 0x1;
@@ -463,6 +466,25 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             } else {
                 parsed.chainedFixups = data;
             }
+        } else if (command == kDyldInfo || command == kDyldInfoOnly) {
+            if (commandSize < kDyldInfoCommandSize) {
+                return invalid("LC_DYLD_INFO command is truncated");
+            }
+            DyldInfo dyldInfo;
+            LinkeditDataInfo* ranges[] = {
+                &dyldInfo.rebase, &dyldInfo.bind, &dyldInfo.weakBind,
+                &dyldInfo.lazyBind, &dyldInfo.exports,
+            };
+            for (size_t rangeIndex = 0; rangeIndex < std::size(ranges); ++rangeIndex) {
+                auto& range = *ranges[rangeIndex];
+                const uint64_t fieldOffset = commandOffset + 8 + rangeIndex * 8;
+                range.fileOffset = readLittle32(slice, fieldOffset);
+                range.size = readLittle32(slice, fieldOffset + 4);
+                if (!rangeFits(range.fileOffset, range.size, slice.size())) {
+                    return invalid("LC_DYLD_INFO data range exceeds slice bounds");
+                }
+            }
+            parsed.dyldInfo = dyldInfo;
         } else if (command == kIdDylib || isDependencyCommand(command)) {
             std::string name;
             auto status = parseDylibName(slice, commandOffset, commandSize, name);
@@ -492,6 +514,10 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
 
     if (commandOffset != commandsEnd) {
         return invalid("Mach-O load command count does not match declared size");
+    }
+    if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() &&
+        parsed.dyldInfo->exports.size != 0) {
+        parsed.exportsTrie = parsed.dyldInfo->exports;
     }
     if (parsed.exportsTrie.has_value()) {
         auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);

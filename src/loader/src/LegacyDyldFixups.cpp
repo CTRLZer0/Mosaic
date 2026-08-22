@@ -1,0 +1,562 @@
+#include <mosaic/loader/LegacyDyldFixups.h>
+
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <span>
+#include <string_view>
+#include <vector>
+
+namespace mosaic::loader {
+
+namespace {
+
+constexpr uint8_t kOpcodeMask = 0xf0;
+constexpr uint8_t kImmediateMask = 0x0f;
+constexpr uint8_t kRebaseDone = 0x00;
+constexpr uint8_t kRebaseSetType = 0x10;
+constexpr uint8_t kRebaseSetSegmentAndOffset = 0x20;
+constexpr uint8_t kRebaseAddAddress = 0x30;
+constexpr uint8_t kRebaseAddAddressScaled = 0x40;
+constexpr uint8_t kRebaseImmediateTimes = 0x50;
+constexpr uint8_t kRebaseULEBTimes = 0x60;
+constexpr uint8_t kRebaseAndAddAddress = 0x70;
+constexpr uint8_t kRebaseTimesSkipping = 0x80;
+constexpr uint8_t kBindDone = 0x00;
+constexpr uint8_t kBindSetOrdinalImmediate = 0x10;
+constexpr uint8_t kBindSetOrdinalULEB = 0x20;
+constexpr uint8_t kBindSetSpecialOrdinal = 0x30;
+constexpr uint8_t kBindSetSymbol = 0x40;
+constexpr uint8_t kBindSetType = 0x50;
+constexpr uint8_t kBindSetAddend = 0x60;
+constexpr uint8_t kBindSetSegmentAndOffset = 0x70;
+constexpr uint8_t kBindAddAddress = 0x80;
+constexpr uint8_t kBindDo = 0x90;
+constexpr uint8_t kBindDoAndAddAddress = 0xa0;
+constexpr uint8_t kBindDoAndAddAddressScaled = 0xb0;
+constexpr uint8_t kBindDoTimesSkipping = 0xc0;
+constexpr uint8_t kBindThreaded = 0xd0;
+constexpr uint8_t kPointerType = 1;
+constexpr uint8_t kWeakImportFlag = 0x1;
+constexpr int32_t kWeakLookupOrdinal = -3;
+constexpr uint64_t kPointerSize = 8;
+
+bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
+    return offset <= limit && size <= limit - offset;
+}
+
+core::Status invalid(std::string_view message) {
+    return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+core::Status readFile(const std::string& path, std::vector<uint8_t>& bytes) {
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (!stream) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "unable to open legacy-fixup image: " + path);
+    }
+    const auto end = stream.tellg();
+    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
+        return invalid("unable to determine legacy-fixup image size");
+    }
+    bytes.resize(static_cast<size_t>(end));
+    stream.seekg(0);
+    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
+        return invalid("unable to read complete legacy-fixup image");
+    }
+    return core::Status::ok();
+}
+
+uint64_t readLittle64(std::span<const uint8_t> bytes, size_t offset) {
+    uint64_t value = 0;
+    for (unsigned int byte = 0; byte < 8; ++byte) {
+        value |= static_cast<uint64_t>(bytes[offset + byte]) << (byte * 8U);
+    }
+    return value;
+}
+
+void writeLittle64(std::span<uint8_t> bytes, size_t offset, uint64_t value) {
+    for (unsigned int byte = 0; byte < 8; ++byte) {
+        bytes[offset + byte] = static_cast<uint8_t>(value >> (byte * 8U));
+    }
+}
+
+core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, uint64_t& out) {
+    uint64_t value = 0;
+    unsigned int shift = 0;
+    while (cursor < bytes.size()) {
+        const uint8_t byte = bytes[cursor++];
+        const uint64_t payload = byte & 0x7fU;
+        if (shift >= 64 || (shift == 63 && payload > 1)) {
+            return invalid("legacy dyld ULEB128 value overflows");
+        }
+        value |= payload << shift;
+        if ((byte & 0x80U) == 0) {
+            out = value;
+            return core::Status::ok();
+        }
+        shift += 7;
+    }
+    return invalid("legacy dyld ULEB128 value is truncated");
+}
+
+core::Status readSLEB128(std::span<const uint8_t> bytes, size_t& cursor, int64_t& out) {
+    uint64_t value = 0;
+    unsigned int shift = 0;
+    uint8_t byte = 0;
+    do {
+        if (cursor >= bytes.size() || shift >= 64) {
+            return invalid("legacy dyld SLEB128 value is truncated or overflows");
+        }
+        byte = bytes[cursor++];
+        const uint64_t payload = byte & 0x7fU;
+        if (shift == 63 && payload != 0 && payload != 0x7fU) {
+            return invalid("legacy dyld SLEB128 value overflows");
+        }
+        value |= payload << shift;
+        shift += 7;
+    } while ((byte & 0x80U) != 0);
+    if (shift < 64 && (byte & 0x40U) != 0) {
+        value |= std::numeric_limits<uint64_t>::max() << shift;
+    }
+    out = static_cast<int64_t>(value);
+    return core::Status::ok();
+}
+
+bool addUnsigned(uint64_t& value, uint64_t addend) {
+    if (value > std::numeric_limits<uint64_t>::max() - addend) {
+        return false;
+    }
+    value += addend;
+    return true;
+}
+
+std::optional<uint64_t> addSigned(uint64_t value, int64_t addend) {
+    if (addend >= 0) {
+        const auto positive = static_cast<uint64_t>(addend);
+        return value <= std::numeric_limits<uint64_t>::max() - positive
+                   ? std::optional<uint64_t>(value + positive)
+                   : std::nullopt;
+    }
+    const uint64_t magnitude = static_cast<uint64_t>(-(addend + 1)) + 1;
+    return value >= magnitude ? std::optional<uint64_t>(value - magnitude) : std::nullopt;
+}
+
+struct LocationState {
+    uint64_t segmentOffset = 0;
+    size_t segmentIndex = 0;
+    uint8_t type = kPointerType;
+    bool hasSegment = false;
+};
+
+core::Status fixupLocation(const MappedImage& image, const LocationState& state,
+                           uint64_t& preferredAddress, size_t& memoryOffset,
+                           uint64_t& runtimeAddress) {
+    if (!state.hasSegment || state.segmentIndex >= image.info().segments.size()) {
+        return invalid("legacy dyld fixup has no valid segment");
+    }
+    const auto& segment = image.info().segments[state.segmentIndex];
+    if (!rangeFits(state.segmentOffset, kPointerSize, segment.virtualSize) ||
+        !addUnsigned(preferredAddress = segment.virtualAddress, state.segmentOffset)) {
+        return invalid("legacy dyld fixup exceeds its segment");
+    }
+    const auto mappedOffset = image.offsetForVMAddress(preferredAddress, kPointerSize);
+    const auto mappedAddress = image.runtimeAddressForVMAddress(preferredAddress);
+    if (!mappedOffset.has_value() || !mappedAddress.has_value()) {
+        return invalid("legacy dyld fixup points outside materialized memory");
+    }
+    memoryOffset = *mappedOffset;
+    runtimeAddress = *mappedAddress;
+    return core::Status::ok();
+}
+
+core::Status advance(LocationState& state, uint64_t amount) {
+    if (!addUnsigned(state.segmentOffset, amount)) {
+        return invalid("legacy dyld fixup address overflows");
+    }
+    return core::Status::ok();
+}
+
+core::Status applyRebase(MappedImage& image, LocationState& state,
+                         ChainedFixupsInfo& info) {
+    if (state.type != kPointerType) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "legacy text rebases are unsupported");
+    }
+    uint64_t preferredLocation = 0;
+    uint64_t runtimeLocation = 0;
+    size_t memoryOffset = 0;
+    auto status = fixupLocation(image, state, preferredLocation, memoryOffset,
+                                runtimeLocation);
+    if (!status) {
+        return status;
+    }
+    const uint64_t target = readLittle64(image.bytes(), memoryOffset);
+    uint64_t relocated = target;
+    if (image.loadAddress() >= image.preferredBaseAddress()) {
+        if (!addUnsigned(relocated, image.loadAddress() - image.preferredBaseAddress())) {
+            return invalid("legacy rebase target overflows after slide");
+        }
+    } else {
+        const uint64_t negativeSlide = image.preferredBaseAddress() - image.loadAddress();
+        if (relocated < negativeSlide) {
+            return invalid("legacy rebase target underflows after slide");
+        }
+        relocated -= negativeSlide;
+    }
+    writeLittle64(image.mutableBytesForRelocation(), memoryOffset, relocated);
+    FixupRecord record;
+    record.kind = FixupKind::Rebase;
+    record.preferredLocation = preferredLocation;
+    record.runtimeLocation = runtimeLocation;
+    record.targetAddress = target;
+    record.relocatedValue = relocated;
+    info.fixups.push_back(std::move(record));
+    return advance(state, kPointerSize);
+}
+
+core::Status decodeRebases(std::span<const uint8_t> stream, MappedImage& image,
+                           ChainedFixupsInfo& info) {
+    LocationState state;
+    size_t cursor = 0;
+    while (cursor < stream.size()) {
+        const uint8_t byte = stream[cursor++];
+        const uint8_t opcode = byte & kOpcodeMask;
+        const uint8_t immediate = byte & kImmediateMask;
+        uint64_t value = 0;
+        auto status = core::Status::ok();
+        switch (opcode) {
+            case kRebaseDone:
+                return core::Status::ok();
+            case kRebaseSetType:
+                state.type = immediate;
+                break;
+            case kRebaseSetSegmentAndOffset:
+                if (immediate >= image.info().segments.size()) {
+                    return invalid("legacy rebase segment index is invalid");
+                }
+                status = readULEB128(stream, cursor, state.segmentOffset);
+                if (!status) {
+                    return status;
+                }
+                state.segmentIndex = immediate;
+                state.hasSegment = true;
+                break;
+            case kRebaseAddAddress:
+                status = readULEB128(stream, cursor, value);
+                if (!status) {
+                    return status;
+                }
+                if (!(status = advance(state, value))) {
+                    return status;
+                }
+                break;
+            case kRebaseAddAddressScaled:
+                if (!(status = advance(state, static_cast<uint64_t>(immediate) * kPointerSize))) {
+                    return status;
+                }
+                break;
+            case kRebaseImmediateTimes:
+                for (uint8_t count = 0; count < immediate; ++count) {
+                    if (!(status = applyRebase(image, state, info))) {
+                        return status;
+                    }
+                }
+                break;
+            case kRebaseULEBTimes:
+                status = readULEB128(stream, cursor, value);
+                if (!status) {
+                    return status;
+                }
+                for (uint64_t count = 0; count < value; ++count) {
+                    if (!(status = applyRebase(image, state, info))) {
+                        return status;
+                    }
+                }
+                break;
+            case kRebaseAndAddAddress:
+                if (!(status = applyRebase(image, state, info))) {
+                    return status;
+                }
+                status = readULEB128(stream, cursor, value);
+                if (!status || !(status = advance(state, value))) {
+                    return status;
+                }
+                break;
+            case kRebaseTimesSkipping: {
+                uint64_t count = 0;
+                uint64_t skip = 0;
+                status = readULEB128(stream, cursor, count);
+                if (!status || !(status = readULEB128(stream, cursor, skip))) {
+                    return status;
+                }
+                for (uint64_t index = 0; index < count; ++index) {
+                    if (!(status = applyRebase(image, state, info)) ||
+                        !(status = advance(state, skip))) {
+                        return status;
+                    }
+                }
+                break;
+            }
+            default:
+                return invalid("unknown legacy rebase opcode");
+        }
+    }
+    return invalid("legacy rebase opcode stream is unterminated");
+}
+
+struct BindState : LocationState {
+    int32_t libraryOrdinal = 0;
+    int64_t addend = 0;
+    uint8_t symbolFlags = 0;
+    std::string symbol;
+};
+
+core::Status applyBind(MappedImage& image, BindState& state,
+                       const SymbolResolver& resolver, bool weakLookupStream,
+                       ChainedFixupsInfo& info) {
+    if (state.type != kPointerType) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "legacy text binds are unsupported");
+    }
+    if (state.symbol.empty()) {
+        return invalid("legacy bind has no symbol name");
+    }
+    uint64_t preferredLocation = 0;
+    uint64_t runtimeLocation = 0;
+    size_t memoryOffset = 0;
+    auto status = fixupLocation(image, state, preferredLocation, memoryOffset,
+                                runtimeLocation);
+    if (!status) {
+        return status;
+    }
+    ImportedSymbol imported;
+    imported.name = state.symbol;
+    imported.libraryOrdinal = state.libraryOrdinal;
+    imported.addend = state.addend;
+    imported.weakImport = (state.symbolFlags & kWeakImportFlag) != 0;
+    const auto resolved = resolver ? resolver(imported) : std::nullopt;
+    if (!resolved.has_value() && weakLookupStream) {
+        return advance(state, kPointerSize);
+    }
+    uint64_t target = 0;
+    if (!resolved.has_value()) {
+        if (!imported.weakImport) {
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "unable to resolve required symbol: " +
+                                           imported.name);
+        }
+    } else {
+        const auto withAddend = addSigned(*resolved, imported.addend);
+        if (!withAddend.has_value()) {
+            return invalid("legacy bind target overflows after addend");
+        }
+        target = *withAddend;
+    }
+    if (info.imports.size() > std::numeric_limits<uint32_t>::max()) {
+        return invalid("legacy bind import count exceeds supported range");
+    }
+    const uint32_t importIndex = static_cast<uint32_t>(info.imports.size());
+    info.imports.push_back(std::move(imported));
+    writeLittle64(image.mutableBytesForRelocation(), memoryOffset, target);
+    FixupRecord record;
+    record.kind = FixupKind::Bind;
+    record.preferredLocation = preferredLocation;
+    record.runtimeLocation = runtimeLocation;
+    record.targetAddress = target;
+    record.relocatedValue = target;
+    record.importIndex = importIndex;
+    record.symbolName = state.symbol;
+    info.fixups.push_back(std::move(record));
+    return advance(state, kPointerSize);
+}
+
+core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
+                         const SymbolResolver& resolver, bool lazyStream,
+                         bool weakLookupStream, ChainedFixupsInfo& info) {
+    BindState state;
+    if (weakLookupStream) {
+        state.libraryOrdinal = kWeakLookupOrdinal;
+    }
+    size_t cursor = 0;
+    while (cursor < stream.size()) {
+        const uint8_t byte = stream[cursor++];
+        const uint8_t opcode = byte & kOpcodeMask;
+        const uint8_t immediate = byte & kImmediateMask;
+        uint64_t value = 0;
+        auto status = core::Status::ok();
+        switch (opcode) {
+            case kBindDone:
+                if (!lazyStream) {
+                    return core::Status::ok();
+                }
+                state = {};
+                break;
+            case kBindSetOrdinalImmediate:
+                state.libraryOrdinal = immediate;
+                break;
+            case kBindSetOrdinalULEB:
+                status = readULEB128(stream, cursor, value);
+                if (!status || value > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+                    return status ? invalid("legacy bind ordinal overflows") : status;
+                }
+                state.libraryOrdinal = static_cast<int32_t>(value);
+                break;
+            case kBindSetSpecialOrdinal:
+                state.libraryOrdinal = immediate == 0
+                                           ? 0
+                                           : static_cast<int8_t>(immediate | 0xf0U);
+                break;
+            case kBindSetSymbol: {
+                const size_t remaining = stream.size() - cursor;
+                const auto* begin = reinterpret_cast<const char*>(stream.data() + cursor);
+                const auto* end = static_cast<const char*>(std::memchr(begin, '\0', remaining));
+                if (end == nullptr) {
+                    return invalid("legacy bind symbol name is unterminated");
+                }
+                state.symbol.assign(begin, end);
+                state.symbolFlags = immediate;
+                cursor += static_cast<size_t>(end - begin) + 1;
+                break;
+            }
+            case kBindSetType:
+                state.type = immediate;
+                break;
+            case kBindSetAddend:
+                status = readSLEB128(stream, cursor, state.addend);
+                if (!status) {
+                    return status;
+                }
+                break;
+            case kBindSetSegmentAndOffset:
+                if (immediate >= image.info().segments.size()) {
+                    return invalid("legacy bind segment index is invalid");
+                }
+                status = readULEB128(stream, cursor, state.segmentOffset);
+                if (!status) {
+                    return status;
+                }
+                state.segmentIndex = immediate;
+                state.hasSegment = true;
+                break;
+            case kBindAddAddress:
+                status = readULEB128(stream, cursor, value);
+                if (!status || !(status = advance(state, value))) {
+                    return status;
+                }
+                break;
+            case kBindDo:
+                if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
+                    return status;
+                }
+                break;
+            case kBindDoAndAddAddress:
+                if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
+                    return status;
+                }
+                status = readULEB128(stream, cursor, value);
+                if (!status || !(status = advance(state, value))) {
+                    return status;
+                }
+                break;
+            case kBindDoAndAddAddressScaled:
+                if (!(status = applyBind(image, state, resolver, weakLookupStream, info)) ||
+                    !(status = advance(state,
+                                       static_cast<uint64_t>(immediate) * kPointerSize))) {
+                    return status;
+                }
+                break;
+            case kBindDoTimesSkipping: {
+                uint64_t count = 0;
+                uint64_t skip = 0;
+                status = readULEB128(stream, cursor, count);
+                if (!status || !(status = readULEB128(stream, cursor, skip))) {
+                    return status;
+                }
+                for (uint64_t index = 0; index < count; ++index) {
+                    if (!(status = applyBind(image, state, resolver, weakLookupStream, info)) ||
+                        !(status = advance(state, skip))) {
+                        return status;
+                    }
+                }
+                break;
+            }
+            case kBindThreaded:
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "threaded legacy bind opcodes are unsupported");
+            default:
+                return invalid("unknown legacy bind opcode");
+        }
+    }
+    return lazyStream ? core::Status::ok()
+                      : invalid("legacy bind opcode stream is unterminated");
+}
+
+core::Status streamFor(std::span<const uint8_t> slice, const LinkeditDataInfo& range,
+                       std::span<const uint8_t>& out) {
+    if (!rangeFits(range.fileOffset, range.size, slice.size())) {
+        return invalid("legacy dyld opcode stream exceeds Mach-O slice bounds");
+    }
+    out = slice.subspan(static_cast<size_t>(range.fileOffset),
+                        static_cast<size_t>(range.size));
+    return core::Status::ok();
+}
+
+}  // namespace
+
+core::Status LegacyDyldFixups::apply(const std::string& path, MappedImage& image,
+                                     const SymbolResolver& resolver,
+                                     ChainedFixupsInfo& out) const {
+    if (!image.info().dyldInfo.has_value()) {
+        out = {};
+        return core::Status::ok();
+    }
+    std::vector<uint8_t> fileBytes;
+    auto status = readFile(path, fileBytes);
+    if (!status) {
+        return status;
+    }
+    const auto& imageInfo = image.info();
+    if (!rangeFits(imageInfo.sliceOffset, imageInfo.sliceSize, fileBytes.size())) {
+        return invalid("Mach-O slice exceeds legacy-fixup file bounds");
+    }
+    const auto slice = std::span<const uint8_t>(fileBytes).subspan(
+        static_cast<size_t>(imageInfo.sliceOffset), static_cast<size_t>(imageInfo.sliceSize));
+    const auto& dyldInfo = *imageInfo.dyldInfo;
+    std::span<const uint8_t> rebaseStream;
+    std::span<const uint8_t> bindStream;
+    std::span<const uint8_t> weakBindStream;
+    std::span<const uint8_t> lazyBindStream;
+    if (!(status = streamFor(slice, dyldInfo.rebase, rebaseStream)) ||
+        !(status = streamFor(slice, dyldInfo.bind, bindStream)) ||
+        !(status = streamFor(slice, dyldInfo.weakBind, weakBindStream)) ||
+        !(status = streamFor(slice, dyldInfo.lazyBind, lazyBindStream))) {
+        return status;
+    }
+
+    MappedImage relocated = image;
+    ChainedFixupsInfo parsed;
+    parsed.present = true;
+    parsed.encoding = FixupEncoding::LegacyDyldInfo;
+    if (!rebaseStream.empty() && !(status = decodeRebases(rebaseStream, relocated, parsed))) {
+        return status;
+    }
+    if (!bindStream.empty() &&
+        !(status = decodeBinds(bindStream, relocated, resolver, false, false, parsed))) {
+        return status;
+    }
+    if (!weakBindStream.empty() &&
+        !(status = decodeBinds(weakBindStream, relocated, resolver, false, true, parsed))) {
+        return status;
+    }
+    if (!lazyBindStream.empty() &&
+        !(status = decodeBinds(lazyBindStream, relocated, resolver, true, false, parsed))) {
+        return status;
+    }
+    parsed.applied = true;
+    image = std::move(relocated);
+    out = std::move(parsed);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::loader

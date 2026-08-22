@@ -50,6 +50,14 @@ struct LinkeditDataInfo {
     uint64_t size = 0;
 };
 
+struct DyldInfo {
+    LinkeditDataInfo rebase;
+    LinkeditDataInfo bind;
+    LinkeditDataInfo weakBind;
+    LinkeditDataInfo lazyBind;
+    LinkeditDataInfo exports;
+};
+
 struct ExportedSymbol {
     std::string name;
     std::string importName;
@@ -74,6 +82,7 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> codeSignature;
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;
+    std::optional<DyldInfo> dyldInfo;
     std::vector<std::string> dependencies;
     std::vector<size_t> reexportedDependencyIndexes;
     std::vector<std::string> runPaths;
