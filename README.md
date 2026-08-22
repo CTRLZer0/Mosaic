@@ -78,7 +78,8 @@ La fixture TLV inizializza inoltre i descrittori `__thread_vars` nel formato dyl
 e verifica storage `thread_local` inizializzato e zero-fill isolato tra pthread,
 inclusi costruzione lazy e distruzione di oggetti C++ tramite `__tlv_atexit`.
 La fixture Foundation verifica che `NSBundle.mainBundle` esponga identifier e risorse
-del bundle guest, anziché quelli del processo host `mosaic-run`.
+del bundle guest e che `NSProcessInfo.arguments` coincida con l'`argv` consegnato a
+`LC_MAIN`, anziché mostrare l'identità del processo host `mosaic-run`.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
@@ -109,7 +110,8 @@ metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
 Prima degli initializer, l'overlay Foundation associa inoltre `NSBundle.mainBundle`
-al path dell'applicazione guest, rendendo disponibili `Info.plist` e `Resources`.
+al path dell'applicazione guest, rendendo disponibili `Info.plist` e `Resources`, e
+sincronizza gli argomenti esposti da `NSProcessInfo`.
 
 Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
 eseguire il delegate dell'app di esempio. Il percorso predefinito è headless per

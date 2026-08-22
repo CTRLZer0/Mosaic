@@ -802,8 +802,16 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    std::vector<std::string> ownedArguments;
+    ownedArguments.reserve(arguments.size() + 1);
+    ownedArguments.push_back(prepared.plan.application.executablePath);
+    ownedArguments.insert(ownedArguments.end(), arguments.begin(), arguments.end());
     status = foundation::FoundationOverlay::setGuestMainBundle(
         prepared.plan.application.bundlePath);
+    if (!status) {
+        return status;
+    }
+    status = foundation::FoundationOverlay::setGuestProcessArguments(ownedArguments);
     if (!status) {
         return status;
     }
@@ -828,10 +836,6 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     }
     initializerCount += mainInitializerCount;
 
-    std::vector<std::string> ownedArguments;
-    ownedArguments.reserve(arguments.size() + 1);
-    ownedArguments.push_back(prepared.plan.application.executablePath);
-    ownedArguments.insert(ownedArguments.end(), arguments.begin(), arguments.end());
     std::vector<char*> argumentPointers;
     argumentPointers.reserve(ownedArguments.size() + 1);
     for (auto& argument : ownedArguments) {
