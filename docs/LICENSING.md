@@ -11,8 +11,8 @@ Matrice (da tenere aggiornata; colonna `stato` = `verified` / `to-verify`):
 | Darwin / libSystem / ObjC runtime | Sistema iOS host (inoltro nativo) | Apple (runtime di sistema) | forwarding a runtime | verified |
 | Foundation / CoreFoundation | Sistema iOS host + overlay in-repo | Apple (runtime di sistema) | forwarding + overlay proprietario | verified |
 | Metal / CoreGraphics / QuartzCore | Sistema iOS host | Apple (runtime di sistema) | forwarding a runtime | verified |
-| ANGLE | https://chromium.googlesource.com/angle/angle | BSD-3-Clause / Apache-2.0 | submodule `third_party/ANGLE` | to-verify |
-| MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 | submodule `third_party/MoltenVK` | to-verify |
+| ANGLE | https://github.com/google/angle | BSD-3-Clause (vedi `third_party/licenses/ANGLE-LICENSE`) | submodule `third_party/ANGLE`, pinnato a `8076064` (main, 2026-08-22) | verified |
+| MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 (vedi `third_party/licenses/MoltenVK-LICENSE`) | submodule `third_party/MoltenVK`, pinnato a `1484e7f` (main, 2026-08-22) | verified |
 | Tooling Python (`tools/*`) | sviluppato in-repo | TBD (placeholder radice) | sorgente in-repo | verified |
 
 ## Regole

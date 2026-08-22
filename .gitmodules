@@ -1,0 +1,8 @@
+[submodule "third_party/ANGLE"]
+	path = third_party/ANGLE
+	url = https://github.com/google/angle.git
+	shallow = true
+[submodule "third_party/MoltenVK"]
+	path = third_party/MoltenVK
+	url = https://github.com/KhronosGroup/MoltenVK.git
+	shallow = true
