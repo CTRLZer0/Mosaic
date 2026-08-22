@@ -39,6 +39,13 @@ int main() {
     require(router.resolve("/System/Library/Frameworks/AppKit.framework").has_value(),
             "framework route resolves");
 
+    router.addRoute("/System/Library/Frameworks/Foundation.framework/Foundation",
+                    {"/System/Library/Frameworks/Foundation.framework/Foundation", true});
+    require(router.resolve(
+                "/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation")
+                .has_value(),
+            "versioned macOS framework install names resolve canonically");
+
     objc::initializeRuntimeBridge();
     foundation::FoundationOverlay::apply();
 

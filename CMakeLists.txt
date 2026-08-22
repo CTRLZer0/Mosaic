@@ -20,7 +20,12 @@ include(MosaicModules)
 
 option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
+option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
 option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+if(MOSAIC_BUILD_TESTS)
+    enable_testing()
+endif()
 
 add_subdirectory(src/core)
 add_subdirectory(src/loader)
@@ -37,12 +42,19 @@ add_subdirectory(src/input)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
+add_subdirectory(src/runtime)
+
+add_subdirectory(tools/mosaic-run)
+
+if(MOSAIC_BUILD_EXAMPLES)
+    add_subdirectory(examples/hello)
+    add_subdirectory(examples/window)
+endif()
 
 if(MOSAIC_BUILD_DBT)
     add_subdirectory(src/dbt)
 endif()
 
 if(MOSAIC_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(tests/unit)
 endif()
