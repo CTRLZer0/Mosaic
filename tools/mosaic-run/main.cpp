@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
         std::cout << "Fixups:     " << execution.fixupCount << '\n'
                   << "Guest images:" << ' ' << execution.guestImageCount << '\n'
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
+                  << "Unwind images:" << ' ' << execution.unwindImageCount << '\n'
                   << "Selectors:   " << execution.selectorCount << '\n'
                   << "ObjC classes:" << ' ' << execution.objectiveCClassCount << '\n'
                   << "ObjC categories:" << ' ' << execution.objectiveCCategoryCount << '\n'

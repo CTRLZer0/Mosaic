@@ -75,4 +75,9 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
     set_tests_properties(app_dylib_execute PROPERTIES
         PASS_REGULAR_EXPRESSION "guest dylib returned 42 and Objective-C 42, re-export 21")
+
+    add_test(NAME app_dylib_initializer_count
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
+    set_tests_properties(app_dylib_initializer_count PROPERTIES
+        PASS_REGULAR_EXPRESSION "Initializers: 2")
 endif()
