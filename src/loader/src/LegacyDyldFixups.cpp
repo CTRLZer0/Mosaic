@@ -36,6 +36,8 @@ constexpr uint8_t kBindDoAndAddAddress = 0xa0;
 constexpr uint8_t kBindDoAndAddAddressScaled = 0xb0;
 constexpr uint8_t kBindDoTimesSkipping = 0xc0;
 constexpr uint8_t kBindThreaded = 0xd0;
+constexpr uint8_t kThreadedSetOrdinalTableSize = 0x00;
+constexpr uint8_t kThreadedApply = 0x01;
 constexpr uint8_t kPointerType = 1;
 constexpr uint8_t kWeakImportFlag = 0x1;
 constexpr int32_t kWeakLookupOrdinal = -3;
@@ -142,6 +144,17 @@ std::optional<uint64_t> addSigned(uint64_t value, int64_t addend) {
     return value >= magnitude ? std::optional<uint64_t>(value - magnitude) : std::nullopt;
 }
 
+std::optional<uint64_t> applySlide(uint64_t value, const MappedImage& image) {
+    if (image.loadAddress() >= image.preferredBaseAddress()) {
+        const uint64_t slide = image.loadAddress() - image.preferredBaseAddress();
+        return value <= std::numeric_limits<uint64_t>::max() - slide
+                   ? std::optional<uint64_t>(value + slide)
+                   : std::nullopt;
+    }
+    const uint64_t slide = image.preferredBaseAddress() - image.loadAddress();
+    return value >= slide ? std::optional<uint64_t>(value - slide) : std::nullopt;
+}
+
 struct LocationState {
     uint64_t segmentOffset = 0;
     size_t segmentIndex = 0;
@@ -192,25 +205,17 @@ core::Status applyRebase(MappedImage& image, LocationState& state,
         return status;
     }
     const uint64_t target = readLittle64(image.bytes(), memoryOffset);
-    uint64_t relocated = target;
-    if (image.loadAddress() >= image.preferredBaseAddress()) {
-        if (!addUnsigned(relocated, image.loadAddress() - image.preferredBaseAddress())) {
-            return invalid("legacy rebase target overflows after slide");
-        }
-    } else {
-        const uint64_t negativeSlide = image.preferredBaseAddress() - image.loadAddress();
-        if (relocated < negativeSlide) {
-            return invalid("legacy rebase target underflows after slide");
-        }
-        relocated -= negativeSlide;
+    const auto relocated = applySlide(target, image);
+    if (!relocated.has_value()) {
+        return invalid("legacy rebase target overflows after slide");
     }
-    writeLittle64(image.mutableBytesForRelocation(), memoryOffset, relocated);
+    writeLittle64(image.mutableBytesForRelocation(), memoryOffset, *relocated);
     FixupRecord record;
     record.kind = FixupKind::Rebase;
     record.preferredLocation = preferredLocation;
     record.runtimeLocation = runtimeLocation;
     record.targetAddress = target;
-    record.relocatedValue = relocated;
+    record.relocatedValue = *relocated;
     info.fixups.push_back(std::move(record));
     return advance(state, kPointerSize);
 }
@@ -371,6 +376,69 @@ core::Status applyBind(MappedImage& image, BindState& state,
     return advance(state, kPointerSize);
 }
 
+core::Status applyThreadedChain(MappedImage& image, const BindState& locationState,
+                                const std::vector<BindState>& ordinalTable,
+                                const SymbolResolver& resolver,
+                                ChainedFixupsInfo& info) {
+    BindState location = locationState;
+    while (true) {
+        uint64_t preferredLocation = 0;
+        uint64_t runtimeLocation = 0;
+        size_t memoryOffset = 0;
+        auto status = fixupLocation(image, location, preferredLocation, memoryOffset,
+                                    runtimeLocation);
+        if (!status) {
+            return status;
+        }
+        const uint64_t raw = readLittle64(image.bytes(), memoryOffset);
+        const bool isBind = (raw & (uint64_t{1} << 62U)) != 0;
+        if (isBind) {
+            const uint16_t ordinal = static_cast<uint16_t>(raw & 0xffffU);
+            if (ordinal >= ordinalTable.size()) {
+                return invalid("threaded legacy bind ordinal exceeds target table");
+            }
+            BindState target = ordinalTable[ordinal];
+            target.segmentIndex = location.segmentIndex;
+            target.segmentOffset = location.segmentOffset;
+            target.hasSegment = true;
+            status = applyBind(image, target, resolver, false, info);
+            if (!status) {
+                return status;
+            }
+        } else {
+            const uint64_t encodedTop8 = raw & 0x0007f80000000000ULL;
+            const uint64_t encodedBottom43 = raw & 0x000007ffffffffffULL;
+            const int64_t signedBottom43 =
+                static_cast<int64_t>(encodedBottom43 << 21U) >> 21U;
+            const uint64_t target = (encodedTop8 << 13U) |
+                                    (static_cast<uint64_t>(signedBottom43) &
+                                     0x00ffffffffffffffULL);
+            const auto relocated = applySlide(target, image);
+            if (!relocated.has_value()) {
+                return invalid("threaded legacy rebase target overflows after slide");
+            }
+            writeLittle64(image.mutableBytesForRelocation(), memoryOffset, *relocated);
+            FixupRecord record;
+            record.kind = FixupKind::Rebase;
+            record.preferredLocation = preferredLocation;
+            record.runtimeLocation = runtimeLocation;
+            record.targetAddress = target;
+            record.relocatedValue = *relocated;
+            record.pointerFormat = 1;
+            info.fixups.push_back(std::move(record));
+        }
+
+        const uint64_t delta = (raw & 0x3ff8000000000000ULL) >> 51U;
+        if (delta == 0) {
+            return core::Status::ok();
+        }
+        if (delta > std::numeric_limits<uint64_t>::max() / kPointerSize ||
+            !(status = advance(location, delta * kPointerSize))) {
+            return status ? invalid("threaded legacy bind delta overflows") : status;
+        }
+    }
+}
+
 core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                          const SymbolResolver& resolver, bool lazyStream,
                          bool weakLookupStream, ChainedFixupsInfo& info) {
@@ -378,6 +446,9 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
     if (weakLookupStream) {
         state.libraryOrdinal = kWeakLookupOrdinal;
     }
+    std::vector<BindState> threadedOrdinalTable;
+    uint64_t threadedTableLimit = 0;
+    bool threadedMode = false;
     size_t cursor = 0;
     while (cursor < stream.size()) {
         const uint8_t byte = stream[cursor++];
@@ -446,8 +517,18 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                 }
                 break;
             case kBindDo:
-                if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
-                    return status;
+                if (threadedMode) {
+                    if (state.symbol.empty() || state.type != kPointerType) {
+                        return invalid("threaded legacy bind target is incomplete");
+                    }
+                    if (threadedOrdinalTable.size() >= threadedTableLimit + 1) {
+                        return invalid("threaded legacy bind target table exceeds declared size");
+                    }
+                    threadedOrdinalTable.push_back(state);
+                } else {
+                    if (!(status = applyBind(image, state, resolver, weakLookupStream, info))) {
+                        return status;
+                    }
                 }
                 break;
             case kBindDoAndAddAddress:
@@ -482,8 +563,36 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                 break;
             }
             case kBindThreaded:
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "threaded legacy bind opcodes are unsupported");
+                if (lazyStream || weakLookupStream) {
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "threaded opcodes are only supported in the regular bind stream");
+                }
+                if (immediate == kThreadedSetOrdinalTableSize) {
+                    status = readULEB128(stream, cursor, threadedTableLimit);
+                    if (!status) {
+                        return status;
+                    }
+                    if (threadedTableLimit > 65535) {
+                        return invalid("threaded legacy bind target table is too large");
+                    }
+                    threadedOrdinalTable.clear();
+                    threadedOrdinalTable.reserve(
+                        static_cast<size_t>(threadedTableLimit + 1));
+                    threadedMode = true;
+                } else if (immediate == kThreadedApply) {
+                    if (!threadedMode) {
+                        return invalid("threaded legacy bind apply has no target table");
+                    }
+                    status = applyThreadedChain(image, state, threadedOrdinalTable,
+                                                resolver, info);
+                    if (!status) {
+                        return status;
+                    }
+                } else {
+                    return invalid("unknown threaded legacy bind sub-opcode");
+                }
+                break;
             default:
                 return invalid("unknown legacy bind opcode");
         }

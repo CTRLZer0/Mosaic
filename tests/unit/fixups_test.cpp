@@ -326,6 +326,87 @@ void testLegacyDylib(const std::string& path) {
             "legacy guest dylib applies both rebase and bind opcodes");
 }
 
+void testThreadedLegacyChain(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo originalInfo;
+    auto status = loader.inspectImage(path, originalInfo);
+    require(static_cast<bool>(status) && originalInfo.dyldInfo.has_value(),
+            "threaded fixture exposes legacy dyld info");
+    const auto segment = std::find_if(
+        originalInfo.segments.begin(), originalInfo.segments.end(), [](const auto& candidate) {
+            return candidate.name == "__DATA" && candidate.fileSize >= 16 &&
+                   candidate.virtualSize >= 16;
+        });
+    require(segment != originalInfo.segments.end(),
+            "threaded fixture has a writable data segment");
+    const size_t segmentIndex = static_cast<size_t>(segment - originalInfo.segments.begin());
+    require(segmentIndex < 16, "threaded fixture segment fits opcode immediate");
+
+    auto bytes = readFile(path);
+    const auto& dyldInfo = *originalInfo.dyldInfo;
+    require(dyldInfo.rebase.size > 0 && dyldInfo.bind.size >= 18,
+            "threaded fixture has replaceable opcode streams");
+    bytes[static_cast<size_t>(originalInfo.sliceOffset + dyldInfo.rebase.fileOffset)] = 0;
+    const size_t bindOffset =
+        static_cast<size_t>(originalInfo.sliceOffset + dyldInfo.bind.fileOffset);
+    std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(bindOffset),
+                static_cast<size_t>(dyldInfo.bind.size), uint8_t{0});
+    if (dyldInfo.lazyBind.size != 0) {
+        const size_t lazyBindOffset = static_cast<size_t>(
+            originalInfo.sliceOffset + dyldInfo.lazyBind.fileOffset);
+        std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(lazyBindOffset),
+                    static_cast<size_t>(dyldInfo.lazyBind.size), uint8_t{0});
+    }
+    const std::vector<uint8_t> opcodes{
+        0xd0, 0x00,                                      // target table, ld64 count quirk
+        0x12,                                            // libSystem ordinal
+        0x40, '_',  'p',  'u', 't', 's', 0x00,          // target symbol
+        0x51, 0x90,                                      // pointer target entry
+        static_cast<uint8_t>(0x70U | segmentIndex), 0x00,  // chain start
+        0xd1, 0x00,                                      // apply, done
+    };
+    std::copy(opcodes.begin(), opcodes.end(),
+              bytes.begin() + static_cast<std::ptrdiff_t>(bindOffset));
+
+    const size_t dataOffset =
+        static_cast<size_t>(originalInfo.sliceOffset + segment->fileOffset);
+    const uint64_t encodedBind = (uint64_t{1} << 62U) | (uint64_t{1} << 51U);
+    writeLittle64(bytes, dataOffset, encodedBind);
+    const uint64_t rebaseTarget = originalInfo.segments.front().virtualAddress;
+    const uint64_t encodedRebase =
+        (((rebaseTarget >> 56U) & 0xffU) << 43U) |
+        (rebaseTarget & 0x000007ffffffffffULL);
+    writeLittle64(bytes, dataOffset + 8, encodedRebase);
+    TemporaryFile fixture(bytes);
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    constexpr uint64_t kSlide = 0xc000;
+    status = loader.materializeImage(fixture.path().string(),
+                                     mapped.preferredBaseAddress() + kSlide, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    constexpr uint64_t kPutsAddress = 0x730000000ULL;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        fixture.path().string(), mapped,
+        [kPutsAddress](const auto& imported) {
+            require(imported.name == "_puts", "threaded target symbol is decoded");
+            return std::optional<uint64_t>(kPutsAddress);
+        },
+        fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.bindCount() == 1 && fixupInfo.rebaseCount() == 1,
+            "threaded chain applies one bind followed by one rebase");
+    const uint64_t preferredLocation = segment->virtualAddress;
+    const auto first = mapped.offsetForVMAddress(preferredLocation, 16);
+    require(first.has_value(), "threaded chain remains inside guest memory");
+    require(readLittle64(mapped.bytes(), *first) == kPutsAddress,
+            "threaded bind writes its resolved target");
+    require(readLittle64(mapped.bytes(), *first + 8) == rebaseTarget + kSlide,
+            "threaded rebase reconstructs and slides its packed target");
+}
+
 void testLegacyFailureIsTransactional(const std::string& path) {
     mosaic::loader::MachOLoader loader;
     mosaic::loader::ImageInfo originalInfo;
@@ -337,7 +418,7 @@ void testLegacyFailureIsTransactional(const std::string& path) {
                                 originalInfo.dyldInfo->bind.fileOffset;
     require(bindOffset < bytes.size() && originalInfo.dyldInfo->bind.size > 0,
             "transaction fixture has a mutable bind opcode");
-    bytes[static_cast<size_t>(bindOffset)] = 0xd0;  // BIND_OPCODE_THREADED
+    bytes[static_cast<size_t>(bindOffset)] = 0xd2;  // unknown threaded sub-opcode
     TemporaryFile malformed(bytes);
 
     mosaic::loader::MappedImage mapped;
@@ -352,8 +433,8 @@ void testLegacyFailureIsTransactional(const std::string& path) {
         malformed.path().string(), mapped,
         [](const auto&) { return std::optional<uint64_t>(0x720000000ULL); },
         fixupInfo);
-    require(status.code == mosaic::core::StatusCode::Unsupported,
-            "threaded legacy bind opcodes report Unsupported");
+    require(status.code == mosaic::core::StatusCode::InvalidFormat,
+            "unknown threaded legacy bind sub-opcode is rejected");
     require(std::equal(mapped.bytes().begin(), mapped.bytes().end(), before.begin()),
             "failed legacy relocation leaves guest memory unchanged");
 }
@@ -368,6 +449,7 @@ int main(int argc, char** argv) try {
     testArm64eAuthentication();
     testLegacyApplication(argv[3]);
     testLegacyDylib(argv[4]);
+    testThreadedLegacyChain(argv[3]);
     testLegacyFailureIsTransactional(argv[3]);
 
     mosaic::loader::MachOLoader loader;
