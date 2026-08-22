@@ -29,6 +29,7 @@ constexpr uint32_t kIdDylib = 0xd;
 constexpr uint32_t kLoadWeakDylib = 0x80000018;
 constexpr uint32_t kReexportDylib = 0x8000001f;
 constexpr uint32_t kLoadUpwardDylib = 0x80000023;
+constexpr uint32_t kRPath = 0x8000001c;
 constexpr uint32_t kSegment64 = 0x19;
 constexpr uint32_t kMain = 0x80000028;
 constexpr uint32_t kCodeSignature = 0x1d;
@@ -177,6 +178,29 @@ core::Status parseDylibName(std::span<const uint8_t> slice, uint64_t commandOffs
         return invalid("dylib name is not null terminated");
     }
     name.assign(begin, end);
+    return core::Status::ok();
+}
+
+core::Status parseRunPath(std::span<const uint8_t> slice, uint64_t commandOffset,
+                          uint32_t commandSize, std::string& path) {
+    constexpr uint32_t kRPathCommandSize = 12;
+    if (commandSize < kRPathCommandSize) {
+        return invalid("LC_RPATH command is truncated");
+    }
+    const uint32_t pathOffset = readLittle32(slice, commandOffset + 8);
+    if (pathOffset >= commandSize) {
+        return invalid("LC_RPATH string offset exceeds load command bounds");
+    }
+    const size_t capacity = commandSize - pathOffset;
+    const auto* begin = reinterpret_cast<const char*>(slice.data() + commandOffset + pathOffset);
+    const auto* end = static_cast<const char*>(std::memchr(begin, '\0', capacity));
+    if (end == nullptr) {
+        return invalid("LC_RPATH string is not null terminated");
+    }
+    path.assign(begin, end);
+    if (path.empty()) {
+        return invalid("LC_RPATH contains an empty path");
+    }
     return core::Status::ok();
 }
 
@@ -450,6 +474,13 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             } else {
                 parsed.dependencies.push_back(std::move(name));
             }
+        } else if (command == kRPath) {
+            std::string path;
+            auto status = parseRunPath(slice, commandOffset, commandSize, path);
+            if (!status) {
+                return status;
+            }
+            parsed.runPaths.push_back(std::move(path));
         }
 
         commandOffset += commandSize;

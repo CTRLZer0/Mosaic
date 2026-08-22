@@ -52,7 +52,7 @@ bool pathIsWithin(const std::filesystem::path& parent,
 
 std::optional<std::string> resolveGuestDependencyPath(
     const process::ApplicationInfo& application, const std::string& requesterPath,
-    std::string_view installName) {
+    const loader::ImageInfo& requester, std::string_view installName) {
     const std::filesystem::path bundle(application.bundlePath);
     std::vector<std::filesystem::path> candidates;
     constexpr std::string_view kRPath = "@rpath/";
@@ -60,6 +60,18 @@ std::optional<std::string> resolveGuestDependencyPath(
     constexpr std::string_view kExecutablePath = "@executable_path/";
     if (installName.starts_with(kRPath)) {
         const std::filesystem::path suffix(installName.substr(kRPath.size()));
+        for (const auto& runPath : requester.runPaths) {
+            if (runPath.starts_with(kLoaderPath)) {
+                candidates.push_back(std::filesystem::path(requesterPath).parent_path() /
+                                     runPath.substr(kLoaderPath.size()) / suffix);
+            } else if (runPath.starts_with(kExecutablePath)) {
+                candidates.push_back(
+                    std::filesystem::path(application.executablePath).parent_path() /
+                    runPath.substr(kExecutablePath.size()) / suffix);
+            } else if (std::filesystem::path(runPath).is_absolute()) {
+                candidates.push_back(std::filesystem::path(runPath) / suffix);
+            }
+        }
         candidates.push_back(bundle / "Contents" / "Frameworks" / suffix);
         candidates.push_back(bundle / "Frameworks" / suffix);
     } else if (installName.starts_with(kLoaderPath)) {
@@ -247,7 +259,7 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
                                              ? DependencyDisposition::HostForward
                                              : DependencyDisposition::CompatibilityLayer;
             } else if (const auto guestPath = resolveGuestDependencyPath(
-                           plan.application, requesterPath, installName)) {
+                           plan.application, requesterPath, requester, installName)) {
                 dependency.targetInstallName = *guestPath;
                 dependency.disposition = DependencyDisposition::GuestImage;
                 auto dependencyStatus = inspectGuestImage(*guestPath);
