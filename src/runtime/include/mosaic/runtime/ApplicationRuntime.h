@@ -70,7 +70,8 @@ struct PreparedApplication {
     loader::ChainedFixupsInfo fixups;
     objc::ObjectiveCImageInfo objectiveC;
     std::vector<PreparedGuestImage> guestImages;
-    std::vector<std::shared_ptr<void>> retainedLibraries;
+    std::vector<std::shared_ptr<void>> retainedRuntimeObjects;
+    size_t threadLocalImageCount = 0;
 
     bool isReadyForExecution() const;
 };
@@ -79,6 +80,7 @@ struct ExecutionResult {
     LaunchPlan plan;
     size_t fixupCount = 0;
     size_t initializerCount = 0;
+    size_t threadLocalImageCount = 0;
     size_t unwindImageCount = 0;
     size_t selectorCount = 0;
     size_t objectiveCClassCount = 0;
