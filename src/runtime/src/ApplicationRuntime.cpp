@@ -264,6 +264,10 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    status = objc::registerImage(prepared.image, prepared.objectiveC);
+    if (!status) {
+        return status;
+    }
     if (!prepared.image.entryPointAddress().has_value()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "prepared image has no callable entry point");
@@ -296,6 +300,9 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.fixupCount = prepared.fixups.fixups.size();
     result.initializerCount = initializerCount;
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
+    result.objectiveCClassCount = prepared.objectiveC.classesRegistered;
+    result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
+    result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
     result.exitCode = exitCode;
     out = std::move(result);
     return core::Status::ok();
