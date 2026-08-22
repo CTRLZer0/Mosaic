@@ -30,16 +30,27 @@ id& guestMainBundle() {
     return bundle;
 }
 
-std::vector<id>& retainedGuestBundles() {
-    static auto* bundles = new std::vector<id>;
-    return *bundles;
+id& guestProcessArguments() {
+    static id arguments = nil;
+    return arguments;
+}
+
+std::vector<id>& retainedFoundationObjects() {
+    static auto* objects = new std::vector<id>;
+    return *objects;
 }
 
 using ObjectMessage = id (*)(id, SEL);
 using ObjectCStringMessage = id (*)(id, SEL, const char*);
 using ObjectObjectMessage = id (*)(id, SEL, id);
+using VoidObjectMessage = void (*)(id, SEL, id);
 
 IMP& originalMainBundleImplementation() {
+    static IMP implementation = nullptr;
+    return implementation;
+}
+
+IMP& originalProcessArgumentsImplementation() {
     static IMP implementation = nullptr;
     return implementation;
 }
@@ -52,6 +63,17 @@ id mosaicMainBundle(id self, SEL command) {
         }
     }
     const auto original = reinterpret_cast<ObjectMessage>(originalMainBundleImplementation());
+    return original == nullptr ? nil : original(self, command);
+}
+
+id mosaicProcessArguments(id self, SEL command) {
+    {
+        std::lock_guard lock(mainBundleMutex());
+        if (guestProcessArguments() != nil) {
+            return guestProcessArguments();
+        }
+    }
+    const auto original = reinterpret_cast<ObjectMessage>(originalProcessArgumentsImplementation());
     return original == nullptr ? nil : original(self, command);
 }
 
@@ -113,8 +135,70 @@ core::Status FoundationOverlay::setGuestMainBundle(std::string_view bundlePath) 
     reinterpret_cast<ObjectMessage>(objc_msgSend)(bundle, sel_registerName("retain"));
     {
         std::lock_guard lock(mainBundleMutex());
-        retainedGuestBundles().push_back(bundle);
+        retainedFoundationObjects().push_back(bundle);
         guestMainBundle() = bundle;
+    }
+    return core::Status::ok();
+}
+
+core::Status
+FoundationOverlay::setGuestProcessArguments(const std::vector<std::string>& arguments) {
+    static std::once_flag swizzleOnce;
+    static core::Status swizzleStatus;
+    std::call_once(swizzleOnce, [] {
+        Class processInfoClass = objc_getClass("NSProcessInfo");
+        if (processInfoClass == nullptr) {
+            swizzleStatus = core::Status::error(core::StatusCode::NotFound,
+                                                "native Foundation did not provide NSProcessInfo");
+            return;
+        }
+        id processInfo = reinterpret_cast<ObjectMessage>(objc_msgSend)(
+            reinterpret_cast<id>(processInfoClass), sel_registerName("processInfo"));
+        Class concreteClass = object_getClass(processInfo);
+        const SEL argumentsSelector = sel_registerName("arguments");
+        Method method = class_getInstanceMethod(concreteClass, argumentsSelector);
+        if (method == nullptr) {
+            swizzleStatus = core::Status::error(core::StatusCode::NotFound,
+                                                "NSProcessInfo does not provide arguments");
+            return;
+        }
+        originalProcessArgumentsImplementation() = method_getImplementation(method);
+        if (!class_addMethod(concreteClass, argumentsSelector,
+                             reinterpret_cast<IMP>(mosaicProcessArguments),
+                             method_getTypeEncoding(method))) {
+            method_setImplementation(method, reinterpret_cast<IMP>(mosaicProcessArguments));
+        }
+        overrideRegistry().insert("NSProcessInfo");
+        swizzleStatus = core::Status::ok();
+    });
+    if (!swizzleStatus) {
+        return swizzleStatus;
+    }
+
+    Class stringClass = objc_getClass("NSString");
+    Class arrayClass = objc_getClass("NSMutableArray");
+    if (stringClass == nullptr || arrayClass == nullptr) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "native Foundation collection classes are unavailable");
+    }
+    id array = reinterpret_cast<ObjectMessage>(objc_msgSend)(reinterpret_cast<id>(arrayClass),
+                                                             sel_registerName("array"));
+    for (const auto& argument : arguments) {
+        id string = reinterpret_cast<ObjectCStringMessage>(objc_msgSend)(
+            reinterpret_cast<id>(stringClass), sel_registerName("stringWithUTF8String:"),
+            argument.c_str());
+        if (string == nil) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest argument is not valid UTF-8");
+        }
+        reinterpret_cast<VoidObjectMessage>(objc_msgSend)(array, sel_registerName("addObject:"),
+                                                          string);
+    }
+    reinterpret_cast<ObjectMessage>(objc_msgSend)(array, sel_registerName("retain"));
+    {
+        std::lock_guard lock(mainBundleMutex());
+        retainedFoundationObjects().push_back(array);
+        guestProcessArguments() = array;
     }
     return core::Status::ok();
 }

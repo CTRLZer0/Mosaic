@@ -13,7 +13,8 @@ mosaic_enable_warnings(mosaic_foundation_app)
 
 if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_foundation_execute
-        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_foundation_app>")
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_foundation_app>"
+            guest-argument)
     set_tests_properties(app_foundation_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "Foundation guest ran inside Mosaic;resource from guest bundle")
+        PASS_REGULAR_EXPRESSION "Foundation guest ran inside Mosaic;resource from guest bundle;Foundation process arguments match guest argv")
 endif()
