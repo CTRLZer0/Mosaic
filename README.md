@@ -63,13 +63,15 @@ ctest --test-dir build --output-on-failure
 
 La build host produce bundle macOS ARM64 che coprono C++, inizializzatori Mach-O,
 Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La suite li
-esegue tramite il custom loader di Mosaic:
+esegue tramite il custom loader di Mosaic. Include anche un'app che importa una dylib
+privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
 build/tools/mosaic-run/mosaic-run --execute build/examples/hello/MosaicHello.app
 build/tools/mosaic-run/mosaic-run --execute \
     build/examples/objc-class/MosaicObjectiveCClass.app
+build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.app
 ```
 

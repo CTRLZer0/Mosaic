@@ -17,6 +17,8 @@ std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposit
             return "forward";
         case mosaic::runtime::DependencyDisposition::CompatibilityLayer:
             return "compat";
+        case mosaic::runtime::DependencyDisposition::GuestImage:
+            return "guest";
         case mosaic::runtime::DependencyDisposition::Unresolved:
             return "unresolved";
     }
@@ -70,6 +72,7 @@ int main(int argc, char** argv) {
               << "Executable:  " << plan.application.executablePath << '\n'
               << "Architecture:" << ' ' << architectureName(plan.mainImage.architecture) << '\n'
               << "Segments:    " << plan.mainImage.segments.size() << '\n'
+              << "Guest images:" << ' ' << plan.guestImages.size() << '\n'
               << "Mapped size: " << plan.mappedImageSize << " bytes\n"
               << "Signature:   " << (plan.codeSignatureValid ? "valid" : "invalid")
               << (plan.adHocSignature ? " (ad-hoc)" : "") << '\n'
@@ -97,6 +100,7 @@ int main(int argc, char** argv) {
     }
     if (execute) {
         std::cout << "Fixups:     " << execution.fixupCount << '\n'
+                  << "Guest images:" << ' ' << execution.guestImageCount << '\n'
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
                   << "Selectors:   " << execution.selectorCount << '\n'
                   << "ObjC classes:" << ' ' << execution.objectiveCClassCount << '\n'

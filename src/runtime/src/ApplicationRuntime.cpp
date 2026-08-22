@@ -6,9 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -27,16 +30,67 @@ constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kInitializerOffsets = 0x16;
 
 struct RetainedExecution {
-    std::shared_ptr<exec::ExecutableMemory> memory;
+    std::vector<std::shared_ptr<exec::ExecutableMemory>> memories;
     std::vector<std::shared_ptr<void>> libraries;
 };
 
-void retainExecution(std::shared_ptr<exec::ExecutableMemory> memory,
+void retainExecution(std::vector<std::shared_ptr<exec::ExecutableMemory>> memories,
                      std::vector<std::shared_ptr<void>> libraries) {
     static auto* mutex = new std::mutex;
     static auto* executions = new std::vector<RetainedExecution>;
     std::lock_guard lock(*mutex);
-    executions->push_back({std::move(memory), std::move(libraries)});
+    executions->push_back({std::move(memories), std::move(libraries)});
+}
+
+bool pathIsWithin(const std::filesystem::path& parent,
+                  const std::filesystem::path& child) {
+    const auto [parentEnd, childEnd] =
+        std::mismatch(parent.begin(), parent.end(), child.begin(), child.end());
+    (void)childEnd;
+    return parentEnd == parent.end();
+}
+
+std::optional<std::string> resolveGuestDependencyPath(
+    const process::ApplicationInfo& application, const std::string& requesterPath,
+    std::string_view installName) {
+    const std::filesystem::path bundle(application.bundlePath);
+    std::vector<std::filesystem::path> candidates;
+    constexpr std::string_view kRPath = "@rpath/";
+    constexpr std::string_view kLoaderPath = "@loader_path/";
+    constexpr std::string_view kExecutablePath = "@executable_path/";
+    if (installName.starts_with(kRPath)) {
+        const std::filesystem::path suffix(installName.substr(kRPath.size()));
+        candidates.push_back(bundle / "Contents" / "Frameworks" / suffix);
+        candidates.push_back(bundle / "Frameworks" / suffix);
+    } else if (installName.starts_with(kLoaderPath)) {
+        candidates.push_back(std::filesystem::path(requesterPath).parent_path() /
+                             installName.substr(kLoaderPath.size()));
+    } else if (installName.starts_with(kExecutablePath)) {
+        candidates.push_back(std::filesystem::path(application.executablePath).parent_path() /
+                             installName.substr(kExecutablePath.size()));
+    } else if (std::filesystem::path(installName).is_absolute()) {
+        candidates.emplace_back(installName);
+    } else {
+        return std::nullopt;
+    }
+
+    std::error_code error;
+    const auto canonicalBundle = std::filesystem::weakly_canonical(bundle, error);
+    if (error) {
+        return std::nullopt;
+    }
+    for (const auto& candidate : candidates) {
+        if (!std::filesystem::is_regular_file(candidate, error) || error) {
+            error.clear();
+            continue;
+        }
+        const auto canonical = std::filesystem::weakly_canonical(candidate, error);
+        if (!error && pathIsWithin(canonicalBundle, canonical)) {
+            return canonical.string();
+        }
+        error.clear();
+    }
+    return std::nullopt;
 }
 
 std::string frameworkInstallName(std::string_view framework) {
@@ -97,16 +151,26 @@ core::Status runInitializers(const loader::MappedImage& image, size_t& initializ
 }  // namespace
 
 bool LaunchPlan::isReady() const {
+    const auto hasUnresolved = [](const auto& dependency) {
+        return dependency.disposition == DependencyDisposition::Unresolved;
+    };
     return mainImage.type == loader::ImageType::Executable &&
            mainImage.entryPointOffset.has_value() && codeSignatureValid &&
            mappedImageSize != 0 && entryPointAddress.has_value() &&
-           std::none_of(dependencies.begin(), dependencies.end(), [](const auto& dependency) {
-               return dependency.disposition == DependencyDisposition::Unresolved;
+           std::none_of(dependencies.begin(), dependencies.end(), hasUnresolved) &&
+           std::all_of(guestImages.begin(), guestImages.end(), [&](const auto& guest) {
+               return guest.image.type == loader::ImageType::DynamicLibrary &&
+                      guest.codeSignatureValid && guest.mappedImageSize != 0 &&
+                      std::none_of(guest.dependencies.begin(), guest.dependencies.end(),
+                                   hasUnresolved);
            });
 }
 
 bool PreparedApplication::isReadyForExecution() const {
-    return plan.isReady() && fixups.present && fixups.applied;
+    return plan.isReady() && fixups.present && fixups.applied &&
+           std::all_of(guestImages.begin(), guestImages.end(), [](const auto& guest) {
+               return guest.fixups.present && guest.fixups.applied;
+           });
 }
 
 ApplicationRuntime::ApplicationRuntime()
@@ -165,16 +229,79 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
     plan.mappedImageSize = mappedImage.bytes().size();
     plan.entryPointAddress = mappedImage.entryPointAddress();
 
-    for (const auto& installName : plan.mainImage.dependencies) {
-        DependencyPlan dependency;
-        dependency.installName = installName;
-        if (const auto route = router_.resolve(installName)) {
-            dependency.targetInstallName = route->targetInstallName;
-            dependency.disposition = route->forwardsToHost
-                                         ? DependencyDisposition::HostForward
-                                         : DependencyDisposition::CompatibilityLayer;
+    std::set<std::string> visitingGuestImages;
+    std::set<std::string> completedGuestImages;
+    std::function<core::Status(const std::string&)> inspectGuestImage;
+    std::function<core::Status(const std::string&, const loader::ImageInfo&,
+                               std::vector<DependencyPlan>&)>
+        classifyDependencies;
+    classifyDependencies =
+        [&](const std::string& requesterPath, const loader::ImageInfo& requester,
+            std::vector<DependencyPlan>& dependencies) -> core::Status {
+        for (const auto& installName : requester.dependencies) {
+            DependencyPlan dependency;
+            dependency.installName = installName;
+            if (const auto route = router_.resolve(installName)) {
+                dependency.targetInstallName = route->targetInstallName;
+                dependency.disposition = route->forwardsToHost
+                                             ? DependencyDisposition::HostForward
+                                             : DependencyDisposition::CompatibilityLayer;
+            } else if (const auto guestPath = resolveGuestDependencyPath(
+                           plan.application, requesterPath, installName)) {
+                dependency.targetInstallName = *guestPath;
+                dependency.disposition = DependencyDisposition::GuestImage;
+                auto dependencyStatus = inspectGuestImage(*guestPath);
+                if (!dependencyStatus) {
+                    return dependencyStatus;
+                }
+            }
+            dependencies.push_back(std::move(dependency));
         }
-        plan.dependencies.push_back(std::move(dependency));
+        return core::Status::ok();
+    };
+    inspectGuestImage = [&](const std::string& path) -> core::Status {
+        if (completedGuestImages.contains(path)) {
+            return core::Status::ok();
+        }
+        if (!visitingGuestImages.insert(path).second) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "cyclic guest dylib dependencies are not supported");
+        }
+        GuestImagePlan guest;
+        guest.path = path;
+        auto guestStatus = loader_.inspectImage(path, guest.image);
+        if (!guestStatus) {
+            return guestStatus;
+        }
+        if (guest.image.type != loader::ImageType::DynamicLibrary) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "private bundle dependency is not a Mach-O dylib");
+        }
+        loader::CodeSignatureInfo guestSignature;
+        guestStatus = signatureVerifier_.verify(path, guest.image, guestSignature);
+        if (!guestStatus) {
+            return guestStatus;
+        }
+        guest.codeSignatureValid = guestSignature.codeSlotsValid;
+        loader::MappedImage guestMapping;
+        guestStatus = loader_.materializeImage(path, 0, guestMapping);
+        if (!guestStatus) {
+            return guestStatus;
+        }
+        guest.mappedImageSize = guestMapping.bytes().size();
+        guestStatus = classifyDependencies(path, guest.image, guest.dependencies);
+        if (!guestStatus) {
+            return guestStatus;
+        }
+        visitingGuestImages.erase(path);
+        completedGuestImages.insert(path);
+        plan.guestImages.push_back(std::move(guest));
+        return core::Status::ok();
+    };
+    status = classifyDependencies(plan.application.executablePath, plan.mainImage,
+                                  plan.dependencies);
+    if (!status) {
+        return status;
     }
     out = std::move(plan);
     return core::Status::ok();
@@ -182,6 +309,13 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
 
 core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t loadAddress,
                                          PreparedApplication& out) const {
+    return prepareAtAddresses(bundlePath, loadAddress, {}, out);
+}
+
+core::Status ApplicationRuntime::prepareAtAddresses(
+    const std::string& bundlePath, uint64_t loadAddress,
+    const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
+    PreparedApplication& out) const {
     PreparedApplication prepared;
     auto status = preflight(bundlePath, prepared.plan);
     if (!status) {
@@ -196,6 +330,25 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
     if (!status) {
         return status;
     }
+    prepared.guestImages.reserve(prepared.plan.guestImages.size());
+    for (const auto& guestPlan : prepared.plan.guestImages) {
+        if (!guestPlan.image.chainedFixups.has_value()) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "guest dylib uses legacy dyld relocation opcodes");
+        }
+        PreparedGuestImage guest;
+        guest.plan = guestPlan;
+        uint64_t guestLoadAddress = 0;
+        if (const auto address = guestLoadAddresses.find(guestPlan.path);
+            address != guestLoadAddresses.end()) {
+            guestLoadAddress = address->second;
+        }
+        status = loader_.materializeImage(guestPlan.path, guestLoadAddress, guest.image);
+        if (!status) {
+            return status;
+        }
+        prepared.guestImages.push_back(std::move(guest));
+    }
 
     const bool usesAppKitCompatibility =
         std::any_of(prepared.plan.dependencies.begin(), prepared.plan.dependencies.end(),
@@ -203,6 +356,16 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
                         return dependency.disposition ==
                                    DependencyDisposition::CompatibilityLayer &&
                                dependency.targetInstallName == "@mosaic/AppKit";
+                    }) ||
+        std::any_of(prepared.plan.guestImages.begin(), prepared.plan.guestImages.end(),
+                    [](const auto& guest) {
+                        return std::any_of(
+                            guest.dependencies.begin(), guest.dependencies.end(),
+                            [](const auto& dependency) {
+                                return dependency.disposition ==
+                                           DependencyDisposition::CompatibilityLayer &&
+                                       dependency.targetInstallName == "@mosaic/AppKit";
+                            });
                     });
     if (usesAppKitCompatibility) {
         status = appKit_.initializeRuntime();
@@ -212,58 +375,119 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
     }
 
     std::unordered_map<std::string, std::shared_ptr<void>> libraries;
-    const loader::SymbolResolver resolver =
-        [this, &prepared, &libraries](const loader::ImportedSymbol& imported)
-        -> std::optional<uint64_t> {
-        if (const auto registered = compatibilitySymbols_.find(imported.name);
-            registered != compatibilitySymbols_.end()) {
-            return registered->second;
+    std::unordered_map<std::string, std::unordered_map<std::string, uint64_t>> guestExports;
+    for (const auto& guest : prepared.guestImages) {
+        auto& exports = guestExports[guest.plan.path];
+        for (const auto& symbol : guest.plan.image.exports) {
+            if (symbol.isReexport()) {
+                continue;
+            }
+            const uint64_t address = symbol.isAbsolute()
+                                         ? symbol.imageOffset
+                                         : guest.image.loadAddress() + symbol.imageOffset;
+            if (!symbol.isAbsolute() &&
+                !guest.image.offsetForRuntimeAddress(address).has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "guest dylib export points outside its image");
+            }
+            exports.emplace(symbol.name, address);
         }
-        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
-            appKitSymbol.has_value()) {
-            return appKitSymbol;
-        }
+    }
 
-        void* handle = RTLD_DEFAULT;
-        if (imported.libraryOrdinal > 0) {
-            const auto dependencyIndex = static_cast<size_t>(imported.libraryOrdinal - 1);
-            if (dependencyIndex >= prepared.plan.mainImage.dependencies.size()) {
-                return std::nullopt;
-            }
-            const auto& installName = prepared.plan.mainImage.dependencies[dependencyIndex];
-            const auto route = router_.resolve(installName);
-            if (!route.has_value() || !route->forwardsToHost) {
-                return std::nullopt;
-            }
-            auto library = libraries.find(route->targetInstallName);
-            if (library == libraries.end()) {
-                void* opened = dlopen(route->targetInstallName.c_str(), RTLD_LAZY | RTLD_LOCAL);
-                if (opened == nullptr) {
-                    return std::nullopt;
+    const auto resolverFor =
+        [this, &libraries, &guestExports](const std::vector<DependencyPlan>& dependencies) {
+        return loader::SymbolResolver(
+            [this, &libraries, &guestExports,
+             &dependencies](const loader::ImportedSymbol& imported)
+                -> std::optional<uint64_t> {
+                if (const auto registered = compatibilitySymbols_.find(imported.name);
+                    registered != compatibilitySymbols_.end()) {
+                    return registered->second;
                 }
-                auto retained = std::shared_ptr<void>(opened, [](void* value) {
-                    if (value != nullptr) {
-                        dlclose(value);
-                    }
-                });
-                library = libraries.emplace(route->targetInstallName, std::move(retained)).first;
-            }
-            handle = library->second.get();
-        }
 
-        std::string_view lookupName = imported.name;
-        if (!lookupName.empty() && lookupName.front() == '_') {
-            lookupName.remove_prefix(1);
-        }
-        const std::string terminatedName(lookupName);
-        if (void* symbol = dlsym(handle, terminatedName.c_str())) {
-            return reinterpret_cast<uint64_t>(symbol);
-        }
-        return std::nullopt;
+                void* handle = RTLD_DEFAULT;
+                if (imported.libraryOrdinal > 0) {
+                    const auto dependencyIndex =
+                        static_cast<size_t>(imported.libraryOrdinal - 1);
+                    if (dependencyIndex >= dependencies.size()) {
+                        return std::nullopt;
+                    }
+                    const auto& dependency = dependencies[dependencyIndex];
+                    if (dependency.disposition == DependencyDisposition::GuestImage) {
+                        const auto image = guestExports.find(dependency.targetInstallName);
+                        if (image == guestExports.end()) {
+                            return std::nullopt;
+                        }
+                        const auto symbol = image->second.find(imported.name);
+                        return symbol == image->second.end()
+                                   ? std::nullopt
+                                   : std::optional<uint64_t>(symbol->second);
+                    }
+                    if (dependency.disposition ==
+                        DependencyDisposition::CompatibilityLayer) {
+                        return appKit_.symbolAddressFor(imported.name);
+                    }
+                    if (dependency.disposition != DependencyDisposition::HostForward) {
+                        return std::nullopt;
+                    }
+                    auto library = libraries.find(dependency.targetInstallName);
+                    if (library == libraries.end()) {
+                        void* opened = dlopen(dependency.targetInstallName.c_str(),
+                                              RTLD_LAZY | RTLD_LOCAL);
+                        if (opened == nullptr) {
+                            return std::nullopt;
+                        }
+                        auto retained = std::shared_ptr<void>(opened, [](void* value) {
+                            if (value != nullptr) {
+                                dlclose(value);
+                            }
+                        });
+                        library = libraries
+                                      .emplace(dependency.targetInstallName,
+                                               std::move(retained))
+                                      .first;
+                    }
+                    handle = library->second.get();
+                } else {
+                    for (const auto& [path, exports] : guestExports) {
+                        (void)path;
+                        if (const auto symbol = exports.find(imported.name);
+                            symbol != exports.end()) {
+                            return symbol->second;
+                        }
+                    }
+                    if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                        appKitSymbol.has_value()) {
+                        return appKitSymbol;
+                    }
+                }
+
+                std::string_view lookupName = imported.name;
+                if (!lookupName.empty() && lookupName.front() == '_') {
+                    lookupName.remove_prefix(1);
+                }
+                const std::string terminatedName(lookupName);
+                if (void* symbol = dlsym(handle, terminatedName.c_str())) {
+                    return reinterpret_cast<uint64_t>(symbol);
+                }
+                return std::nullopt;
+            });
     };
 
+    for (auto& guest : prepared.guestImages) {
+        const auto resolver = resolverFor(guest.plan.dependencies);
+        status = chainedFixups_.apply(guest.plan.path, guest.image, resolver, guest.fixups);
+        if (!status) {
+            return status;
+        }
+        status = objc::prepareImage(guest.image, guest.objectiveC);
+        if (!status) {
+            return status;
+        }
+    }
+    const auto mainResolver = resolverFor(prepared.plan.dependencies);
     status = chainedFixups_.apply(prepared.plan.application.executablePath, prepared.image,
-                                  resolver, prepared.fixups);
+                                  mainResolver, prepared.fixups);
     if (!status) {
         return status;
     }
@@ -306,30 +530,70 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    std::vector<std::shared_ptr<exec::ExecutableMemory>> guestMemories;
+    std::unordered_map<std::string, uint64_t> guestLoadAddresses;
+    guestMemories.reserve(plan.guestImages.size());
+    for (const auto& guestPlan : plan.guestImages) {
+        auto guestMemory = std::make_shared<exec::ExecutableMemory>();
+        status = guestMemory->allocate(guestPlan.mappedImageSize, executionCapabilities);
+        if (!status) {
+            return status;
+        }
+        guestLoadAddresses.emplace(guestPlan.path, guestMemory->baseAddress());
+        guestMemories.push_back(std::move(guestMemory));
+    }
     PreparedApplication prepared;
-    status = prepare(bundlePath, executableMemory->baseAddress(), prepared);
+    status = prepareAtAddresses(bundlePath, executableMemory->baseAddress(),
+                                guestLoadAddresses, prepared);
     if (!status) {
         return status;
+    }
+    for (size_t index = 0; index < prepared.guestImages.size(); ++index) {
+        status = guestMemories[index]->installAndProtect(prepared.guestImages[index].image);
+        if (!status) {
+            return status;
+        }
     }
     status = executableMemory->installAndProtect(prepared.image);
     if (!status) {
         return status;
     }
+    std::vector<std::shared_ptr<exec::ExecutableMemory>> retainedMemories;
+    retainedMemories.reserve(guestMemories.size() + 1);
+    retainedMemories.insert(retainedMemories.end(), guestMemories.begin(),
+                            guestMemories.end());
+    retainedMemories.push_back(executableMemory);
+    retainExecution(std::move(retainedMemories), std::move(prepared.retainedLibraries));
+    for (auto& guest : prepared.guestImages) {
+        status = objc::registerImage(guest.image, guest.objectiveC);
+        if (!status) {
+            return status;
+        }
+    }
     status = objc::registerImage(prepared.image, prepared.objectiveC);
     if (!status) {
         return status;
     }
-    retainExecution(executableMemory, std::move(prepared.retainedLibraries));
     if (!prepared.image.entryPointAddress().has_value()) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "prepared image has no callable entry point");
     }
 
     size_t initializerCount = 0;
-    status = runInitializers(prepared.image, initializerCount);
+    for (const auto& guest : prepared.guestImages) {
+        size_t guestInitializerCount = 0;
+        status = runInitializers(guest.image, guestInitializerCount);
+        if (!status) {
+            return status;
+        }
+        initializerCount += guestInitializerCount;
+    }
+    size_t mainInitializerCount = 0;
+    status = runInitializers(prepared.image, mainInitializerCount);
     if (!status) {
         return status;
     }
+    initializerCount += mainInitializerCount;
 
     std::vector<std::string> ownedArguments;
     ownedArguments.reserve(arguments.size() + 1);
@@ -358,6 +622,18 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.objectiveCProtocolMethodCount = prepared.objectiveC.protocolMethodsRegistered;
     result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
     result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
+    result.guestImageCount = prepared.guestImages.size();
+    for (const auto& guest : prepared.guestImages) {
+        result.fixupCount += guest.fixups.fixups.size();
+        result.selectorCount += guest.objectiveC.selectorsRegistered;
+        result.objectiveCClassCount += guest.objectiveC.classesRegistered;
+        result.objectiveCCategoryCount += guest.objectiveC.categoriesRegistered;
+        result.objectiveCProtocolCount += guest.objectiveC.protocolsRegistered;
+        result.objectiveCProtocolMethodCount +=
+            guest.objectiveC.protocolMethodsRegistered;
+        result.objectiveCMethodCount += guest.objectiveC.methodsRegistered;
+        result.objectiveCIvarCount += guest.objectiveC.ivarsRegistered;
+    }
     result.imageRetainedForProcessLifetime = true;
     result.exitCode = exitCode;
     out = std::move(result);
