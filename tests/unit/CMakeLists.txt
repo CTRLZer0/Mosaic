@@ -23,3 +23,7 @@ if(MOSAIC_BUILD_DBT)
 endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
+
+add_executable(mosaic_loader_test loader_test.cpp)
+target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
+add_test(NAME unit_loader COMMAND mosaic_loader_test)
