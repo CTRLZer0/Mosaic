@@ -74,6 +74,7 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;
     std::vector<std::string> dependencies;
+    std::vector<std::string> runPaths;
     std::vector<SegmentInfo> segments;
     std::vector<ExportedSymbol> exports;
 };

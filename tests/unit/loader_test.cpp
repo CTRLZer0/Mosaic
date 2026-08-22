@@ -162,6 +162,7 @@ int main(int argc, char** argv) try {
         require(dylib.type == mosaic::loader::ImageType::DynamicLibrary,
                 "guest library is recognized as MH_DYLIB");
         require(!dylib.installName.empty(), "guest library exposes LC_ID_DYLIB");
+        require(!dylib.runPaths.empty(), "guest library exposes LC_RPATH entries");
         require(dylib.exportsTrie.has_value(), "guest library exposes an export trie");
         const auto exported =
             std::find_if(dylib.exports.begin(), dylib.exports.end(), [](const auto& symbol) {
