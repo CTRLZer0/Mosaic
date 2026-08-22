@@ -24,6 +24,7 @@ namespace mosaic::runtime {
 enum class DependencyDisposition {
     HostForward,
     CompatibilityLayer,
+    GuestImage,
     Unresolved,
 };
 
@@ -33,10 +34,19 @@ struct DependencyPlan {
     DependencyDisposition disposition = DependencyDisposition::Unresolved;
 };
 
+struct GuestImagePlan {
+    std::string path;
+    loader::ImageInfo image;
+    std::vector<DependencyPlan> dependencies;
+    uint64_t mappedImageSize = 0;
+    bool codeSignatureValid = false;
+};
+
 struct LaunchPlan {
     process::ApplicationInfo application;
     loader::ImageInfo mainImage;
     std::vector<DependencyPlan> dependencies;
+    std::vector<GuestImagePlan> guestImages;
     std::string cdHash;
     uint64_t mappedImageSize = 0;
     std::optional<uint64_t> entryPointAddress;
@@ -46,11 +56,19 @@ struct LaunchPlan {
     bool isReady() const;
 };
 
+struct PreparedGuestImage {
+    GuestImagePlan plan;
+    loader::MappedImage image;
+    loader::ChainedFixupsInfo fixups;
+    objc::ObjectiveCImageInfo objectiveC;
+};
+
 struct PreparedApplication {
     LaunchPlan plan;
     loader::MappedImage image;
     loader::ChainedFixupsInfo fixups;
     objc::ObjectiveCImageInfo objectiveC;
+    std::vector<PreparedGuestImage> guestImages;
     std::vector<std::shared_ptr<void>> retainedLibraries;
 
     bool isReadyForExecution() const;
@@ -67,6 +85,7 @@ struct ExecutionResult {
     size_t objectiveCProtocolMethodCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t objectiveCIvarCount = 0;
+    size_t guestImageCount = 0;
     bool imageRetainedForProcessLifetime = false;
     int exitCode = 0;
 };
@@ -86,6 +105,11 @@ public:
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 
 private:
+    core::Status prepareAtAddresses(
+        const std::string& bundlePath, uint64_t loadAddress,
+        const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
+        PreparedApplication& out) const;
+
     process::ApplicationBundle bundleInspector_;
     loader::MachOLoader loader_;
     loader::CodeSignatureVerifier signatureVerifier_;

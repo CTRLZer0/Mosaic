@@ -22,3 +22,20 @@ add_custom_command(TARGET mosaic_dylib_app POST_BUILD
         "$<TARGET_FILE:mosaic_guest_math>"
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_math>"
     VERBATIM)
+
+if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
+    add_test(NAME app_dylib_preflight
+        COMMAND mosaic_run "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
+    set_tests_properties(app_dylib_preflight PROPERTIES
+        PASS_REGULAR_EXPRESSION "\\[guest\\].*libMosaicGuestMath.dylib")
+
+    add_test(NAME app_dylib_prepare
+        COMMAND mosaic_run --prepare "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
+    set_tests_properties(app_dylib_prepare PROPERTIES
+        PASS_REGULAR_EXPRESSION "Preparation: READY")
+
+    add_test(NAME app_dylib_execute
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
+    set_tests_properties(app_dylib_execute PROPERTIES
+        PASS_REGULAR_EXPRESSION "guest dylib returned 42")
+endif()
