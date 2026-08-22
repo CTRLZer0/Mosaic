@@ -31,6 +31,7 @@ public:
     std::optional<uint64_t> symbolAddressFor(std::string_view symbolName) const;
     PresentationBackend presentationBackend() const;
     size_t presentedWindowCount() const;
+    size_t attachedViewCount() const;
     void setHostScene(void* scene) const;
 
 private:

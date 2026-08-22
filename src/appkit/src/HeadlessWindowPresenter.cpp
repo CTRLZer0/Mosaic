@@ -15,6 +15,42 @@ public:
         return nullptr;
     }
 
+    void* windowContentView(void* window) override {
+        (void)window;
+        return nullptr;
+    }
+
+    void* createView(const WindowRect& frame) override {
+        (void)frame;
+        return nullptr;
+    }
+
+    void* createLabel(void* text) override {
+        (void)text;
+        return nullptr;
+    }
+
+    void setViewFrame(void* view, const WindowRect& frame) override {
+        (void)view;
+        (void)frame;
+    }
+
+    void addSubview(void* parent, void* child) override {
+        (void)parent;
+        (void)child;
+        ++attachedViewCount_;
+    }
+
+    void setLabelText(void* label, void* text) override {
+        (void)label;
+        (void)text;
+    }
+
+    void setLabelAlignment(void* label, uint64_t alignment) override {
+        (void)label;
+        (void)alignment;
+    }
+
     void setTitle(void* window, void* title) override {
         (void)window;
         (void)title;
@@ -37,8 +73,13 @@ public:
         return presentedWindowCount_;
     }
 
+    size_t attachedViewCount() const override {
+        return attachedViewCount_;
+    }
+
 private:
     size_t presentedWindowCount_ = 0;
+    size_t attachedViewCount_ = 0;
 };
 
 }  // namespace
