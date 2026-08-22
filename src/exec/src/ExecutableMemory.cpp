@@ -1,0 +1,152 @@
+#include <mosaic/exec/ExecutableMemory.h>
+
+#include <libkern/OSCacheControl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+#include <limits>
+#include <string>
+
+namespace mosaic::exec {
+
+namespace {
+
+bool roundUp(size_t value, size_t alignment, size_t& result) {
+    if (alignment == 0 || value > std::numeric_limits<size_t>::max() - (alignment - 1)) {
+        return false;
+    }
+    result = (value + alignment - 1) & ~(alignment - 1);
+    return true;
+}
+
+int posixProtections(int32_t machProtections) {
+    int protections = PROT_NONE;
+    if ((machProtections & 1) != 0) {
+        protections |= PROT_READ;
+    }
+    if ((machProtections & 2) != 0) {
+        protections |= PROT_WRITE;
+    }
+    if ((machProtections & 4) != 0) {
+        protections |= PROT_EXEC;
+    }
+    return protections;
+}
+
+core::Status systemError(std::string_view operation) {
+    return core::Status::error(core::StatusCode::InternalError,
+                               std::string(operation) + ": " + std::strerror(errno));
+}
+
+}  // namespace
+
+ExecutableMemory::~ExecutableMemory() {
+    release();
+}
+
+ExecutableMemory::ExecutableMemory(ExecutableMemory&& other) noexcept
+    : address_(other.address_),
+      imageSize_(other.imageSize_),
+      allocationSize_(other.allocationSize_) {
+    other.address_ = nullptr;
+    other.imageSize_ = 0;
+    other.allocationSize_ = 0;
+}
+
+ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept {
+    if (this != &other) {
+        release();
+        address_ = other.address_;
+        imageSize_ = other.imageSize_;
+        allocationSize_ = other.allocationSize_;
+        other.address_ = nullptr;
+        other.imageSize_ = 0;
+        other.allocationSize_ = 0;
+    }
+    return *this;
+}
+
+core::Status ExecutableMemory::allocate(size_t imageSize) {
+    release();
+    if (imageSize == 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "cannot allocate an empty guest image");
+    }
+    const long pageSizeValue = sysconf(_SC_PAGESIZE);
+    if (pageSizeValue <= 0) {
+        return systemError("unable to query host page size");
+    }
+    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    if (!roundUp(imageSize, pageSize, allocationSize_)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "guest image allocation size overflows");
+    }
+    void* allocation = mmap(nullptr, allocationSize_, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (allocation == MAP_FAILED) {
+        allocationSize_ = 0;
+        return systemError("unable to allocate guest image memory");
+    }
+    address_ = allocation;
+    imageSize_ = imageSize;
+    return core::Status::ok();
+}
+
+core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& image) {
+    if (address_ == nullptr || image.bytes().size() != imageSize_ ||
+        image.loadAddress() != baseAddress()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "materialized image does not match executable allocation");
+    }
+    std::memcpy(address_, image.bytes().data(), image.bytes().size());
+    if (mprotect(address_, allocationSize_, PROT_NONE) != 0) {
+        return systemError("unable to clear guest image protections");
+    }
+
+    const long pageSizeValue = sysconf(_SC_PAGESIZE);
+    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    for (const auto& segment : image.info().segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
+            continue;
+        }
+        const int protections = posixProtections(segment.initialProtection);
+        if ((protections & PROT_WRITE) != 0 && (protections & PROT_EXEC) != 0) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "guest segment requests writable executable memory: " +
+                                           segment.name);
+        }
+        const uint64_t segmentOffset = segment.virtualAddress - image.preferredBaseAddress();
+        if (segmentOffset > imageSize_ || segment.virtualSize > imageSize_ - segmentOffset) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest segment exceeds executable allocation");
+        }
+        const size_t start = static_cast<size_t>(segmentOffset) & ~(pageSize - 1);
+        size_t end = 0;
+        if (!roundUp(static_cast<size_t>(segmentOffset + segment.virtualSize), pageSize, end) ||
+            end > allocationSize_) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest segment protection range overflows");
+        }
+        auto* segmentAddress = static_cast<uint8_t*>(address_) + start;
+        if (mprotect(segmentAddress, end - start, protections) != 0) {
+            return systemError("unable to apply guest segment protections");
+        }
+        if ((protections & PROT_EXEC) != 0) {
+            sys_icache_invalidate(segmentAddress, end - start);
+        }
+    }
+    return core::Status::ok();
+}
+
+void ExecutableMemory::release() {
+    if (address_ != nullptr) {
+        munmap(address_, allocationSize_);
+    }
+    address_ = nullptr;
+    imageSize_ = 0;
+    allocationSize_ = 0;
+}
+
+}  // namespace mosaic::exec

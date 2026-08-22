@@ -1,7 +1,11 @@
 #include <mosaic/runtime/ApplicationRuntime.h>
 
+#include <dlfcn.h>
+
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <unordered_map>
 
 namespace mosaic::runtime {
 
@@ -21,10 +25,15 @@ std::string frameworkInstallName(std::string_view framework) {
 
 bool LaunchPlan::isReady() const {
     return mainImage.type == loader::ImageType::Executable &&
-           mainImage.entryPointOffset.has_value() &&
+           mainImage.entryPointOffset.has_value() && codeSignatureValid &&
+           mappedImageSize != 0 && entryPointAddress.has_value() &&
            std::none_of(dependencies.begin(), dependencies.end(), [](const auto& dependency) {
                return dependency.disposition == DependencyDisposition::Unresolved;
            });
+}
+
+bool PreparedApplication::isReadyForExecution() const {
+    return plan.isReady() && fixups.present && fixups.applied;
 }
 
 ApplicationRuntime::ApplicationRuntime() {
@@ -58,6 +67,26 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
                                    "Mach-O executable has no LC_MAIN entry point");
     }
 
+    loader::CodeSignatureInfo signature;
+    status = signatureVerifier_.verify(plan.application.executablePath, plan.mainImage, signature);
+    if (!status) {
+        return status;
+    }
+    plan.codeSignatureValid = signature.codeSlotsValid;
+    if (!signature.codeDirectories.empty()) {
+        const auto& directory = signature.codeDirectories.front();
+        plan.cdHash = directory.cdHash;
+        plan.adHocSignature = directory.adHoc;
+    }
+
+    loader::MappedImage mappedImage;
+    status = loader_.materializeImage(plan.application.executablePath, 0, mappedImage);
+    if (!status) {
+        return status;
+    }
+    plan.mappedImageSize = mappedImage.bytes().size();
+    plan.entryPointAddress = mappedImage.entryPointAddress();
+
     for (const auto& installName : plan.mainImage.dependencies) {
         DependencyPlan dependency;
         dependency.installName = installName;
@@ -73,8 +102,145 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
     return core::Status::ok();
 }
 
+core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t loadAddress,
+                                         PreparedApplication& out) const {
+    PreparedApplication prepared;
+    auto status = preflight(bundlePath, prepared.plan);
+    if (!status) {
+        return status;
+    }
+    if (!prepared.plan.mainImage.chainedFixups.has_value()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "legacy dyld relocation opcodes are not implemented");
+    }
+    status = loader_.materializeImage(prepared.plan.application.executablePath, loadAddress,
+                                      prepared.image);
+    if (!status) {
+        return status;
+    }
+
+    std::unordered_map<std::string, std::shared_ptr<void>> libraries;
+    const loader::SymbolResolver resolver =
+        [this, &prepared, &libraries](const loader::ImportedSymbol& imported)
+        -> std::optional<uint64_t> {
+        if (const auto registered = compatibilitySymbols_.find(imported.name);
+            registered != compatibilitySymbols_.end()) {
+            return registered->second;
+        }
+
+        void* handle = RTLD_DEFAULT;
+        if (imported.libraryOrdinal > 0) {
+            const auto dependencyIndex = static_cast<size_t>(imported.libraryOrdinal - 1);
+            if (dependencyIndex >= prepared.plan.mainImage.dependencies.size()) {
+                return std::nullopt;
+            }
+            const auto& installName = prepared.plan.mainImage.dependencies[dependencyIndex];
+            const auto route = router_.resolve(installName);
+            if (!route.has_value() || !route->forwardsToHost) {
+                return std::nullopt;
+            }
+            auto library = libraries.find(route->targetInstallName);
+            if (library == libraries.end()) {
+                void* opened = dlopen(route->targetInstallName.c_str(), RTLD_LAZY | RTLD_LOCAL);
+                if (opened == nullptr) {
+                    return std::nullopt;
+                }
+                auto retained = std::shared_ptr<void>(opened, [](void* value) {
+                    if (value != nullptr) {
+                        dlclose(value);
+                    }
+                });
+                library = libraries.emplace(route->targetInstallName, std::move(retained)).first;
+            }
+            handle = library->second.get();
+        }
+
+        std::string_view lookupName = imported.name;
+        if (!lookupName.empty() && lookupName.front() == '_') {
+            lookupName.remove_prefix(1);
+        }
+        const std::string terminatedName(lookupName);
+        if (void* symbol = dlsym(handle, terminatedName.c_str())) {
+            return reinterpret_cast<uint64_t>(symbol);
+        }
+        return std::nullopt;
+    };
+
+    status = chainedFixups_.apply(prepared.plan.application.executablePath, prepared.image,
+                                  resolver, prepared.fixups);
+    if (!status) {
+        return status;
+    }
+    for (auto& [installName, library] : libraries) {
+        (void)installName;
+        prepared.retainedLibraries.push_back(std::move(library));
+    }
+    if (!prepared.isReadyForExecution()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "application preparation did not reach executable state");
+    }
+    out = std::move(prepared);
+    return core::Status::ok();
+}
+
+core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
+                                             const std::vector<std::string>& arguments,
+                                             ExecutionResult& out) const {
+    LaunchPlan plan;
+    auto status = preflight(bundlePath, plan);
+    if (!status) {
+        return status;
+    }
+    exec::ExecutableMemory executableMemory;
+    status = executableMemory.allocate(plan.mappedImageSize);
+    if (!status) {
+        return status;
+    }
+    PreparedApplication prepared;
+    status = prepare(bundlePath, executableMemory.baseAddress(), prepared);
+    if (!status) {
+        return status;
+    }
+    status = executableMemory.installAndProtect(prepared.image);
+    if (!status) {
+        return status;
+    }
+    if (!prepared.image.entryPointAddress().has_value()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "prepared image has no callable entry point");
+    }
+
+    std::vector<std::string> ownedArguments;
+    ownedArguments.reserve(arguments.size() + 1);
+    ownedArguments.push_back(prepared.plan.application.executablePath);
+    ownedArguments.insert(ownedArguments.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argumentPointers;
+    argumentPointers.reserve(ownedArguments.size() + 1);
+    for (auto& argument : ownedArguments) {
+        argumentPointers.push_back(argument.data());
+    }
+    argumentPointers.push_back(nullptr);
+
+    using MainFunction = int (*)(int, char**);
+    const auto mainFunction =
+        reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
+    const int exitCode = mainFunction(static_cast<int>(ownedArguments.size()),
+                                      argumentPointers.data());
+    ExecutionResult result;
+    result.plan = std::move(prepared.plan);
+    result.fixupCount = prepared.fixups.fixups.size();
+    result.exitCode = exitCode;
+    out = std::move(result);
+    return core::Status::ok();
+}
+
 void ApplicationRuntime::addRoute(const std::string& installName, routing::Route route) {
     router_.addRoute(installName, std::move(route));
+}
+
+void ApplicationRuntime::registerCompatibilitySymbol(std::string_view symbolName,
+                                                     uint64_t address) {
+    compatibilitySymbols_[std::string(symbolName)] = address;
 }
 
 }  // namespace mosaic::runtime
