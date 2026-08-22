@@ -1,0 +1,25 @@
+#include <iostream>
+
+#include <unistd.h>
+
+namespace {
+
+int initializedValue = 0;
+
+class GlobalInitializer {
+public:
+    GlobalInitializer() { initializedValue = getpid() > 0 ? 42 : -1; }
+};
+
+GlobalInitializer initializer;
+
+}  // namespace
+
+int main() {
+    if (initializedValue != 42) {
+        std::cerr << "global constructor was not called\n";
+        return 7;
+    }
+    std::cout << "global constructor ran inside Mosaic\n";
+    return 0;
+}

@@ -34,10 +34,15 @@ constexpr uint32_t kCodeSignature = 0x1d;
 constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
+constexpr size_t kSection64Size = 80;
 constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
 constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
+constexpr uint32_t kSectionTypeMask = 0xff;
+constexpr uint32_t kZeroFillSection = 0x1;
+constexpr uint32_t kGbZeroFillSection = 0xc;
+constexpr uint32_t kThreadLocalZeroFillSection = 0x12;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
@@ -214,6 +219,11 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             if (commandSize < kSegmentCommand64Size) {
                 return invalid("LC_SEGMENT_64 command is truncated");
             }
+            const uint32_t sectionCount = readLittle32(slice, commandOffset + 64);
+            if (static_cast<uint64_t>(sectionCount) * kSection64Size >
+                commandSize - kSegmentCommand64Size) {
+                return invalid("LC_SEGMENT_64 section table is truncated");
+            }
             SegmentInfo segment;
             segment.name = fixedString(slice, commandOffset + 8, 16);
             segment.virtualAddress = readLittle64(slice, commandOffset + 24);
@@ -224,6 +234,33 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             segment.initialProtection = static_cast<int32_t>(readLittle32(slice, commandOffset + 60));
             if (!rangeFits(segment.fileOffset, segment.fileSize, slice.size())) {
                 return invalid("Mach-O segment file range exceeds slice bounds");
+            }
+            segment.sections.reserve(sectionCount);
+            for (uint32_t sectionIndex = 0; sectionIndex < sectionCount; ++sectionIndex) {
+                const uint64_t sectionOffset = commandOffset + kSegmentCommand64Size +
+                                               static_cast<uint64_t>(sectionIndex) *
+                                                   kSection64Size;
+                SectionInfo section;
+                section.name = fixedString(slice, sectionOffset, 16);
+                section.segmentName = fixedString(slice, sectionOffset + 16, 16);
+                section.virtualAddress = readLittle64(slice, sectionOffset + 32);
+                section.size = readLittle64(slice, sectionOffset + 40);
+                section.fileOffset = readLittle32(slice, sectionOffset + 48);
+                section.alignment = readLittle32(slice, sectionOffset + 52);
+                section.flags = readLittle32(slice, sectionOffset + 64);
+                if (section.virtualAddress < segment.virtualAddress ||
+                    !rangeFits(section.virtualAddress - segment.virtualAddress, section.size,
+                               segment.virtualSize)) {
+                    return invalid("Mach-O section virtual range exceeds its segment");
+                }
+                const uint32_t sectionType = section.flags & kSectionTypeMask;
+                const bool zeroFill = sectionType == kZeroFillSection ||
+                                      sectionType == kGbZeroFillSection ||
+                                      sectionType == kThreadLocalZeroFillSection;
+                if (!zeroFill && !rangeFits(section.fileOffset, section.size, slice.size())) {
+                    return invalid("Mach-O section file range exceeds slice bounds");
+                }
+                segment.sections.push_back(std::move(section));
             }
             parsed.segments.push_back(std::move(segment));
         } else if (command == kMain) {
