@@ -39,6 +39,115 @@ struct RetainedExecution {
     std::vector<std::shared_ptr<void>> libraries;
 };
 
+struct DynamicUnwindSections {
+    uintptr_t dsoBase = 0;
+    uintptr_t dwarfSection = 0;
+    size_t dwarfSectionLength = 0;
+    uintptr_t compactUnwindSection = 0;
+    size_t compactUnwindSectionLength = 0;
+};
+
+struct GuestUnwindRecord {
+    uint64_t imageStart = 0;
+    uint64_t imageEnd = 0;
+    DynamicUnwindSections sections;
+};
+
+std::mutex& guestUnwindMutex() {
+    static auto* mutex = new std::mutex;
+    return *mutex;
+}
+
+std::vector<GuestUnwindRecord>& guestUnwindRecords() {
+    static auto* records = new std::vector<GuestUnwindRecord>;
+    return *records;
+}
+
+extern "C" int findGuestUnwindSections(uintptr_t address,
+                                        DynamicUnwindSections* sections) {
+    if (sections == nullptr) {
+        return 0;
+    }
+    std::lock_guard lock(guestUnwindMutex());
+    for (const auto& record : guestUnwindRecords()) {
+        if (address >= record.imageStart && address < record.imageEnd) {
+            *sections = record.sections;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+core::Status registerGuestUnwindInfo(const loader::MappedImage& image,
+                                     bool& registered) {
+    registered = false;
+    GuestUnwindRecord record;
+    record.imageStart = image.loadAddress();
+    if (image.bytes().size() > std::numeric_limits<uint64_t>::max() - record.imageStart) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "guest unwind image range overflows");
+    }
+    record.imageEnd = record.imageStart + image.bytes().size();
+    record.sections.dsoBase = record.imageStart;
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__eh_frame" && section.name != "__unwind_info") {
+                continue;
+            }
+            const auto address = image.runtimeAddressForVMAddress(section.virtualAddress);
+            if (!address.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "guest unwind section is outside mapped memory");
+            }
+            if (section.name == "__eh_frame") {
+                record.sections.dwarfSection = *address;
+                record.sections.dwarfSectionLength = static_cast<size_t>(section.size);
+            } else {
+                record.sections.compactUnwindSection = *address;
+                record.sections.compactUnwindSectionLength =
+                    static_cast<size_t>(section.size);
+            }
+        }
+    }
+    if (record.sections.dwarfSectionLength == 0 &&
+        record.sections.compactUnwindSectionLength == 0) {
+        return core::Status::ok();
+    }
+
+    using Finder = int (*)(uintptr_t, DynamicUnwindSections*);
+    using AddFinder = int (*)(Finder);
+    static std::once_flag finderOnce;
+    static int finderResult = std::numeric_limits<int>::min();
+    std::call_once(finderOnce, [] {
+        auto* symbol = dlsym(RTLD_DEFAULT, "__unw_add_find_dynamic_unwind_sections");
+        if (symbol == nullptr) {
+            return;
+        }
+        const auto addFinder = reinterpret_cast<AddFinder>(symbol);
+        finderResult = addFinder(&findGuestUnwindSections);
+    });
+    if (finderResult == 0) {
+        std::lock_guard lock(guestUnwindMutex());
+        guestUnwindRecords().push_back(record);
+        registered = true;
+        return core::Status::ok();
+    }
+
+    if (record.sections.dwarfSectionLength != 0) {
+        using AddEHFrameSection = void (*)(uintptr_t);
+        auto* symbol = dlsym(RTLD_DEFAULT, "__unw_add_dynamic_eh_frame_section");
+        if (symbol != nullptr) {
+            const auto addEHFrameSection = reinterpret_cast<AddEHFrameSection>(symbol);
+            addEHFrameSection(record.sections.dwarfSection);
+            registered = true;
+            return core::Status::ok();
+        }
+    }
+    return core::Status::error(
+        core::StatusCode::Unsupported,
+        "host libunwind cannot register the guest image's unwind metadata");
+}
+
 void retainExecution(std::vector<std::shared_ptr<exec::ExecutableMemory>> memories,
                      std::vector<std::shared_ptr<void>> libraries) {
     static auto* mutex = new std::mutex;
@@ -650,6 +759,21 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
                             guestMemories.end());
     retainedMemories.push_back(executableMemory);
     retainExecution(std::move(retainedMemories), std::move(prepared.retainedLibraries));
+    size_t unwindImageCount = 0;
+    for (const auto& guest : prepared.guestImages) {
+        bool registered = false;
+        status = registerGuestUnwindInfo(guest.image, registered);
+        if (!status) {
+            return status;
+        }
+        unwindImageCount += registered ? 1 : 0;
+    }
+    bool mainUnwindRegistered = false;
+    status = registerGuestUnwindInfo(prepared.image, mainUnwindRegistered);
+    if (!status) {
+        return status;
+    }
+    unwindImageCount += mainUnwindRegistered ? 1 : 0;
     for (auto& guest : prepared.guestImages) {
         status = objc::registerImage(guest.image, guest.objectiveC);
         if (!status) {
@@ -701,6 +825,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
     result.initializerCount = initializerCount;
+    result.unwindImageCount = unwindImageCount;
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
     result.objectiveCClassCount = prepared.objectiveC.classesRegistered;
     result.objectiveCCategoryCount = prepared.objectiveC.categoriesRegistered;

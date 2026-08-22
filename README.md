@@ -71,12 +71,16 @@ Include inoltre un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
 da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
+Un'ulteriore fixture C++ registra dinamicamente `__unwind_info` con libunwind e
+verifica un'eccezione lanciata da una dylib guest e catturata nel main executable.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
 build/tools/mosaic-run/mosaic-run --execute build/examples/hello/MosaicHello.app
 build/tools/mosaic-run/mosaic-run --execute \
     build/examples/legacy-fixups/MosaicLegacyFixups.app
+build/tools/mosaic-run/mosaic-run --execute \
+    build/examples/exceptions/MosaicExceptions.app
 build/tools/mosaic-run/mosaic-run --execute \
     build/examples/objc-class/MosaicObjectiveCClass.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
@@ -88,7 +92,8 @@ ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisc
 piano di routing. Con `--execute` verifica la firma embedded, materializza i segmenti,
 applica chained fixup oppure stream legacy `LC_DYLD_INFO(_ONLY)`, protegge le pagine con W^X, registra selector e classi
 Objective-C, incluse categorie e descrizioni dei protocolli, esegue gli initializer e
-trasferisce il controllo a `LC_MAIN`. Dopo la
+registra i metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
+`LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
 

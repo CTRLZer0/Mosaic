@@ -79,6 +79,7 @@ struct ExecutionResult {
     LaunchPlan plan;
     size_t fixupCount = 0;
     size_t initializerCount = 0;
+    size_t unwindImageCount = 0;
     size_t selectorCount = 0;
     size_t objectiveCClassCount = 0;
     size_t objectiveCCategoryCount = 0;
