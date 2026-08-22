@@ -1,5 +1,8 @@
 #include <iostream>
 
+#include <objc/message.h>
+#include <objc/runtime.h>
+
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Log.h>
 #include <mosaic/exec/DebugJITProvider.h>
@@ -52,8 +55,9 @@ int main() {
     foundation::FoundationOverlay::apply();
 
     appkit::AppKitCompat compat;
-    compat.registerMapping("NSWindow", "UIWindow");
     require(compat.mappingFor("NSWindow").has_value(), "AppKit class mapping resolves");
+    require(compat.mappingFor("NSWindow")->iOSClass == "UIWindow",
+            "AppKit default window mapping targets UIKit");
     require(static_cast<bool>(compat.initializeRuntime()),
             "AppKit compatibility runtime initializes");
     require(compat.symbolAddressFor("_NSApp").has_value(), "NSApp export resolves");
@@ -61,6 +65,34 @@ int main() {
             "NSApplication export resolves");
     require(compat.symbolAddressFor("_OBJC_CLASS_$_NSWindow").has_value(),
             "NSWindow export resolves");
+    require(compat.presentationBackend() == appkit::PresentationBackend::Headless,
+            "macOS tests select the headless window presenter");
+
+    struct GuestPoint {
+        double x;
+        double y;
+    };
+    struct GuestSize {
+        double width;
+        double height;
+    };
+    struct GuestRect {
+        GuestPoint origin;
+        GuestSize size;
+    };
+    using MessageId = id (*)(id, SEL);
+    using InitializeWindow = id (*)(id, SEL, GuestRect, uint64_t, uint64_t, BOOL);
+    using MessageVoidObject = void (*)(id, SEL, id);
+    Class compatibilityWindowClass = objc_getClass("NSWindow");
+    id compatibilityWindow = reinterpret_cast<MessageId>(objc_msgSend)(
+        reinterpret_cast<id>(compatibilityWindowClass), sel_registerName("alloc"));
+    compatibilityWindow = reinterpret_cast<InitializeWindow>(objc_msgSend)(
+        compatibilityWindow, sel_registerName("initWithContentRect:styleMask:backing:defer:"),
+        GuestRect{{0, 0}, {480, 320}}, 0, 0, NO);
+    reinterpret_cast<MessageVoidObject>(objc_msgSend)(
+        compatibilityWindow, sel_registerName("makeKeyAndOrderFront:"), nil);
+    require(compat.presentedWindowCount() == 1,
+            "NSWindow presentation reaches the selected backend");
 
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Mouse, 10.0, 12.0});
