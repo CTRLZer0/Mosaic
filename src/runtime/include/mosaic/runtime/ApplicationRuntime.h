@@ -63,6 +63,8 @@ struct ExecutionResult {
     size_t selectorCount = 0;
     size_t objectiveCClassCount = 0;
     size_t objectiveCCategoryCount = 0;
+    size_t objectiveCProtocolCount = 0;
+    size_t objectiveCProtocolMethodCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t objectiveCIvarCount = 0;
     bool imageRetainedForProcessLifetime = false;

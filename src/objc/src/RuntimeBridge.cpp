@@ -52,6 +52,18 @@ struct CategoryDescriptor {
     std::string name;
     std::vector<MethodDescriptor> instanceMethods;
     std::vector<MethodDescriptor> classMethods;
+    uint64_t protocolList = 0;
+};
+
+struct ProtocolDescriptor {
+    uint64_t address = 0;
+    std::string name;
+    uint64_t adoptedProtocolList = 0;
+    std::vector<uint64_t> adoptedProtocols;
+    std::vector<MethodDescriptor> requiredInstanceMethods;
+    std::vector<MethodDescriptor> requiredClassMethods;
+    std::vector<MethodDescriptor> optionalInstanceMethods;
+    std::vector<MethodDescriptor> optionalClassMethods;
 };
 
 uint32_t readLittle32(std::span<const uint8_t> bytes, size_t offset) {
@@ -121,7 +133,8 @@ std::optional<uint64_t> addRelativeOffset(uint64_t base, int32_t relative) {
 }
 
 core::Status parseMethodList(const loader::MappedImage& image, uint64_t listAddress,
-                             std::vector<MethodDescriptor>& out) {
+                             std::vector<MethodDescriptor>& out,
+                             bool requiresImplementation = true) {
     if (listAddress == 0) {
         return core::Status::ok();
     }
@@ -213,10 +226,12 @@ core::Status parseMethodList(const loader::MappedImage& image, uint64_t listAddr
             }
             method.implementation = readLittle64(image.bytes(), entryOffset + 16);
         }
-        if (method.selector == nullptr || method.implementation == 0 ||
-            !image.offsetForRuntimeAddress(method.implementation).has_value()) {
+        if (method.selector == nullptr ||
+            (requiresImplementation &&
+             (method.implementation == 0 ||
+              !image.offsetForRuntimeAddress(method.implementation).has_value()))) {
             return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "Objective-C category method has an invalid selector or IMP");
+                                       "Objective-C method has an invalid selector or IMP");
         }
         out.push_back(std::move(method));
     }
@@ -354,10 +369,131 @@ core::Status collectClasses(const loader::MappedImage& image,
     return core::Status::ok();
 }
 
+core::Status parsePointerList(const loader::MappedImage& image, uint64_t listAddress,
+                              std::vector<uint64_t>& out,
+                              std::string_view description) {
+    if (listAddress == 0) {
+        return core::Status::ok();
+    }
+    size_t countOffset = 0;
+    auto status = runtimeOffset(image, listAddress, sizeof(uint64_t), countOffset,
+                                description);
+    if (!status) {
+        return status;
+    }
+    const uint64_t count = readLittle64(image.bytes(), countOffset);
+    if (count > (std::numeric_limits<uint64_t>::max() - sizeof(uint64_t)) /
+                    sizeof(uint64_t)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   std::string(description) + " size overflows");
+    }
+    const uint64_t byteCount = sizeof(uint64_t) + count * sizeof(uint64_t);
+    size_t listOffset = 0;
+    status = runtimeOffset(image, listAddress, byteCount, listOffset, description);
+    if (!status) {
+        return status;
+    }
+    out.reserve(out.size() + static_cast<size_t>(count));
+    for (uint64_t index = 0; index < count; ++index) {
+        out.push_back(readLittle64(image.bytes(),
+                                   listOffset + sizeof(uint64_t) +
+                                       index * sizeof(uint64_t)));
+    }
+    return core::Status::ok();
+}
+
+core::Status parseProtocol(const loader::MappedImage& image, uint64_t protocolAddress,
+                           ProtocolDescriptor& out) {
+    size_t protocolOffset = 0;
+    auto status = runtimeOffset(image, protocolAddress, 56, protocolOffset,
+                                "Objective-C protocol metadata");
+    if (!status) {
+        return status;
+    }
+    ProtocolDescriptor descriptor;
+    descriptor.address = protocolAddress;
+    status = guestString(image, readLittle64(image.bytes(), protocolOffset + 8),
+                         descriptor.name, "Objective-C protocol name");
+    if (!status) {
+        return status;
+    }
+    descriptor.adoptedProtocolList = readLittle64(image.bytes(), protocolOffset + 16);
+    status = parsePointerList(image, descriptor.adoptedProtocolList,
+                              descriptor.adoptedProtocols,
+                              "Objective-C adopted protocol list");
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(image, readLittle64(image.bytes(), protocolOffset + 24),
+                             descriptor.requiredInstanceMethods, false);
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(image, readLittle64(image.bytes(), protocolOffset + 32),
+                             descriptor.requiredClassMethods, false);
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(image, readLittle64(image.bytes(), protocolOffset + 40),
+                             descriptor.optionalInstanceMethods, false);
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(image, readLittle64(image.bytes(), protocolOffset + 48),
+                             descriptor.optionalClassMethods, false);
+    if (!status) {
+        return status;
+    }
+    if (descriptor.name.empty()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Objective-C protocol has no name");
+    }
+    out = std::move(descriptor);
+    return core::Status::ok();
+}
+
+core::Status collectProtocols(const loader::MappedImage& image,
+                              std::vector<ProtocolDescriptor>& out) {
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_protolist") {
+                continue;
+            }
+            if (section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C protocol list has a partial pointer");
+            }
+            const auto sectionOffset =
+                image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C protocol list is outside guest memory");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                const uint64_t protocolAddress = readLittle64(
+                    image.bytes(), *sectionOffset + index * sizeof(uint64_t));
+                if (protocolAddress == 0 ||
+                    std::any_of(out.begin(), out.end(), [protocolAddress](const auto& candidate) {
+                        return candidate.address == protocolAddress;
+                    })) {
+                    continue;
+                }
+                ProtocolDescriptor descriptor;
+                auto status = parseProtocol(image, protocolAddress, descriptor);
+                if (!status) {
+                    return status;
+                }
+                out.push_back(std::move(descriptor));
+            }
+        }
+    }
+    return core::Status::ok();
+}
+
 core::Status parseCategory(const loader::MappedImage& image, uint64_t categoryAddress,
                            CategoryDescriptor& out) {
     size_t categoryOffset = 0;
-    auto status = runtimeOffset(image, categoryAddress, 32, categoryOffset,
+    auto status = runtimeOffset(image, categoryAddress, 40, categoryOffset,
                                 "Objective-C category metadata");
     if (!status) {
         return status;
@@ -380,6 +516,7 @@ core::Status parseCategory(const loader::MappedImage& image, uint64_t categoryAd
     if (!status) {
         return status;
     }
+    descriptor.protocolList = readLittle64(image.bytes(), categoryOffset + 32);
     if (descriptor.name.empty() || descriptor.targetClass == 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "Objective-C category has no name or target class");
@@ -426,6 +563,216 @@ core::Status collectCategories(const loader::MappedImage& image,
     return core::Status::ok();
 }
 
+void addProtocolMethods(Protocol* protocol, const std::vector<MethodDescriptor>& methods,
+                        BOOL required, BOOL instance, ObjectiveCImageInfo& info) {
+    for (const auto& method : methods) {
+        protocol_addMethodDescription(protocol, method.selector, method.types.c_str(), required,
+                                      instance);
+        ++info.protocolMethodsRegistered;
+    }
+}
+
+core::Status rewriteProtocolPointerList(
+    loader::MappedImage& image, uint64_t listAddress,
+    const std::unordered_map<uint64_t, Protocol*>& replacements) {
+    if (listAddress == 0) {
+        return core::Status::ok();
+    }
+    std::vector<uint64_t> pointers;
+    auto status = parsePointerList(image, listAddress, pointers,
+                                   "Objective-C protocol reference list");
+    if (!status) {
+        return status;
+    }
+    size_t listOffset = 0;
+    status = runtimeOffset(image, listAddress,
+                           sizeof(uint64_t) + pointers.size() * sizeof(uint64_t), listOffset,
+                           "Objective-C protocol reference list");
+    if (!status) {
+        return status;
+    }
+    for (size_t index = 0; index < pointers.size(); ++index) {
+        if (const auto replacement = replacements.find(pointers[index]);
+            replacement != replacements.end()) {
+            writeLittle64(image.mutableBytesForRelocation(),
+                          listOffset + sizeof(uint64_t) + index * sizeof(uint64_t),
+                          reinterpret_cast<uint64_t>(replacement->second));
+        }
+    }
+    return core::Status::ok();
+}
+
+core::Status classProtocolListAddress(const loader::MappedImage& image, uint64_t classAddress,
+                                      uint64_t& out) {
+    size_t classOffset = 0;
+    auto status = runtimeOffset(image, classAddress, kClassObjectSize, classOffset,
+                                "Objective-C class object");
+    if (!status) {
+        return status;
+    }
+    const uint64_t dataAddress =
+        readLittle64(image.bytes(), classOffset + kClassDataOffset) & kClassDataPointerMask;
+    size_t roOffset = 0;
+    status = runtimeOffset(image, dataAddress, kClassROSize, roOffset,
+                           "Objective-C class metadata");
+    if (!status) {
+        return status;
+    }
+    out = readLittle64(image.bytes(), roOffset + 40);
+    return core::Status::ok();
+}
+
+core::Status rewriteProtocolReferences(
+    loader::MappedImage& image, const std::vector<ClassDescriptor>& classes,
+    const std::vector<CategoryDescriptor>& categories,
+    const std::vector<ProtocolDescriptor>& protocols,
+    const std::unordered_map<uint64_t, Protocol*>& replacements) {
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_protolist" && section.name != "__objc_protorefs") {
+                continue;
+            }
+            const auto sectionOffset =
+                image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value() || section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C protocol section is invalid");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                const size_t pointerOffset = *sectionOffset + index * sizeof(uint64_t);
+                const uint64_t original = readLittle64(image.bytes(), pointerOffset);
+                if (const auto replacement = replacements.find(original);
+                    replacement != replacements.end()) {
+                    writeLittle64(image.mutableBytesForRelocation(), pointerOffset,
+                                  reinterpret_cast<uint64_t>(replacement->second));
+                }
+            }
+        }
+    }
+    for (const auto& descriptor : protocols) {
+        auto status = rewriteProtocolPointerList(image, descriptor.adoptedProtocolList,
+                                                 replacements);
+        if (!status) {
+            return status;
+        }
+    }
+    for (const auto& descriptor : classes) {
+        uint64_t protocolList = 0;
+        auto status = classProtocolListAddress(image, descriptor.address, protocolList);
+        if (!status) {
+            return status;
+        }
+        status = rewriteProtocolPointerList(image, protocolList, replacements);
+        if (!status) {
+            return status;
+        }
+        size_t classOffset = 0;
+        status = runtimeOffset(image, descriptor.address, kClassObjectSize, classOffset,
+                               "Objective-C class object");
+        if (!status) {
+            return status;
+        }
+        const uint64_t metaClass = readLittle64(image.bytes(), classOffset);
+        status = classProtocolListAddress(image, metaClass, protocolList);
+        if (!status) {
+            return status;
+        }
+        status = rewriteProtocolPointerList(image, protocolList, replacements);
+        if (!status) {
+            return status;
+        }
+    }
+    for (const auto& descriptor : categories) {
+        auto status = rewriteProtocolPointerList(image, descriptor.protocolList, replacements);
+        if (!status) {
+            return status;
+        }
+    }
+    return core::Status::ok();
+}
+
+core::Status registerProtocols(loader::MappedImage& image,
+                               const std::vector<ClassDescriptor>& classes,
+                               const std::vector<CategoryDescriptor>& categories,
+                               const std::vector<ProtocolDescriptor>& protocols,
+                               ObjectiveCImageInfo& info) {
+    struct Registration {
+        Protocol* protocol = nullptr;
+        bool registered = false;
+        bool newlyAllocated = false;
+    };
+    std::unordered_map<uint64_t, Registration> registrations;
+    std::unordered_map<uint64_t, Protocol*> replacements;
+    for (const auto& descriptor : protocols) {
+        Protocol* protocol = objc_getProtocol(descriptor.name.c_str());
+        const bool existing = protocol != nullptr;
+        if (!existing) {
+            protocol = objc_allocateProtocol(descriptor.name.c_str());
+        }
+        if (protocol == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Objective-C runtime could not allocate a guest protocol");
+        }
+        registrations.emplace(descriptor.address,
+                              Registration{protocol, existing, !existing});
+        replacements.emplace(descriptor.address, protocol);
+    }
+
+    size_t remaining = static_cast<size_t>(std::count_if(
+        registrations.begin(), registrations.end(),
+        [](const auto& entry) { return entry.second.newlyAllocated; }));
+    while (remaining > 0) {
+        bool madeProgress = false;
+        for (const auto& descriptor : protocols) {
+            auto& registration = registrations.at(descriptor.address);
+            if (registration.registered) {
+                continue;
+            }
+            bool dependenciesReady = true;
+            for (const uint64_t adopted : descriptor.adoptedProtocols) {
+                if (const auto dependency = registrations.find(adopted);
+                    dependency != registrations.end() && !dependency->second.registered) {
+                    dependenciesReady = false;
+                    break;
+                }
+            }
+            if (!dependenciesReady) {
+                continue;
+            }
+            for (const uint64_t adopted : descriptor.adoptedProtocols) {
+                Protocol* adoptedProtocol = reinterpret_cast<Protocol*>(adopted);
+                if (const auto dependency = registrations.find(adopted);
+                    dependency != registrations.end()) {
+                    adoptedProtocol = dependency->second.protocol;
+                }
+                if (adoptedProtocol == nullptr) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "Objective-C adopted protocol is unavailable");
+                }
+                protocol_addProtocol(registration.protocol, adoptedProtocol);
+            }
+            addProtocolMethods(registration.protocol, descriptor.requiredInstanceMethods, YES,
+                               YES, info);
+            addProtocolMethods(registration.protocol, descriptor.requiredClassMethods, YES, NO,
+                               info);
+            addProtocolMethods(registration.protocol, descriptor.optionalInstanceMethods, NO,
+                               YES, info);
+            addProtocolMethods(registration.protocol, descriptor.optionalClassMethods, NO, NO,
+                               info);
+            objc_registerProtocol(registration.protocol);
+            registration.registered = true;
+            ++info.protocolsRegistered;
+            --remaining;
+            madeProgress = true;
+        }
+        if (!madeProgress) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Objective-C protocol dependency graph cannot be resolved");
+        }
+    }
+    return rewriteProtocolReferences(image, classes, categories, protocols, replacements);
+}
+
 void installMethods(Class destination, const std::vector<MethodDescriptor>& methods,
                     ObjectiveCImageInfo& info) {
     for (const auto& method : methods) {
@@ -436,7 +783,8 @@ void installMethods(Class destination, const std::vector<MethodDescriptor>& meth
     }
 }
 
-core::Status registerCategories(const std::vector<CategoryDescriptor>& categories,
+core::Status registerCategories(const loader::MappedImage& image,
+                                const std::vector<CategoryDescriptor>& categories,
                                 ObjectiveCImageInfo& info) {
     for (const auto& category : categories) {
         Class targetClass = reinterpret_cast<Class>(category.targetClass);
@@ -447,6 +795,21 @@ core::Status registerCategories(const std::vector<CategoryDescriptor>& categorie
         }
         installMethods(targetClass, category.instanceMethods, info);
         installMethods(metaClass, category.classMethods, info);
+        std::vector<uint64_t> protocols;
+        auto status = parsePointerList(image, category.protocolList, protocols,
+                                       "Objective-C category protocol list");
+        if (!status) {
+            return status;
+        }
+        for (const uint64_t protocol : protocols) {
+            auto* runtimeProtocol = reinterpret_cast<Protocol*>(protocol);
+            if (runtimeProtocol == nullptr ||
+                (!class_conformsToProtocol(targetClass, runtimeProtocol) &&
+                 !class_addProtocol(targetClass, runtimeProtocol))) {
+                return core::Status::error(core::StatusCode::InternalError,
+                                           "Objective-C category protocol could not be installed");
+            }
+        }
         ++info.categoriesRegistered;
     }
     return core::Status::ok();
@@ -534,6 +897,15 @@ core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) 
     if (!status) {
         return status;
     }
+    std::vector<ProtocolDescriptor> protocols;
+    status = collectProtocols(image, protocols);
+    if (!status) {
+        return status;
+    }
+    status = registerProtocols(image, classes, categories, protocols, prepared);
+    if (!status) {
+        return status;
+    }
     out = prepared;
     return core::Status::ok();
 }
@@ -604,7 +976,7 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
             }
         }
     }
-    return registerCategories(categories, info);
+    return registerCategories(image, categories, info);
 }
 
 }  // namespace mosaic::objc
