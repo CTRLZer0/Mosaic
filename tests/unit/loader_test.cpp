@@ -155,6 +155,24 @@ int main(int argc, char** argv) try {
     require(universalSignature.codeSlotsValid,
             "CodeDirectory verification uses offsets relative to a FAT slice");
 
+    if (argc >= 2) {
+        mosaic::loader::ImageInfo dylib;
+        status = loader.inspectImage(argv[1], dylib);
+        require(static_cast<bool>(status), status.message);
+        require(dylib.type == mosaic::loader::ImageType::DynamicLibrary,
+                "guest library is recognized as MH_DYLIB");
+        require(!dylib.installName.empty(), "guest library exposes LC_ID_DYLIB");
+        require(dylib.exportsTrie.has_value(), "guest library exposes an export trie");
+        const auto exported =
+            std::find_if(dylib.exports.begin(), dylib.exports.end(), [](const auto& symbol) {
+                return symbol.name == "_mosaic_guest_add";
+            });
+        require(exported != dylib.exports.end() && !exported->isReexport(),
+                "export trie resolves the guest function");
+        require(exported->imageOffset != 0,
+                "regular guest export has a non-zero image offset");
+    }
+
     mosaic::loader::ImageInfo missing;
     status = loader.inspectImage("/definitely/missing/Mosaic.app/Mosaic", missing);
     require(status.code == mosaic::core::StatusCode::NotFound,

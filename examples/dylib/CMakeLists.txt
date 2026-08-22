@@ -1,0 +1,24 @@
+add_library(mosaic_guest_math SHARED math.cpp)
+set_target_properties(mosaic_guest_math PROPERTIES
+    OUTPUT_NAME MosaicGuestMath
+    MACOSX_RPATH ON)
+mosaic_enable_warnings(mosaic_guest_math)
+
+set(MOSAIC_DYLIB_EXECUTABLE MosaicDylib)
+configure_file(Info.plist.in MosaicDylib-Info.plist @ONLY)
+
+add_executable(mosaic_dylib_app MACOSX_BUNDLE main.cpp)
+set_target_properties(mosaic_dylib_app PROPERTIES
+    OUTPUT_NAME "${MOSAIC_DYLIB_EXECUTABLE}"
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicDylib-Info.plist"
+    BUILD_RPATH "@executable_path/../Frameworks")
+target_link_libraries(mosaic_dylib_app PRIVATE mosaic_guest_math)
+mosaic_enable_warnings(mosaic_dylib_app)
+
+add_custom_command(TARGET mosaic_dylib_app POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:mosaic_guest_math>"
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_math>"
+    VERBATIM)

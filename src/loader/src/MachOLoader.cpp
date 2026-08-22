@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <span>
 
@@ -31,6 +32,7 @@ constexpr uint32_t kLoadUpwardDylib = 0x80000023;
 constexpr uint32_t kSegment64 = 0x19;
 constexpr uint32_t kMain = 0x80000028;
 constexpr uint32_t kCodeSignature = 0x1d;
+constexpr uint32_t kDyldExportsTrie = 0x80000033;
 constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
@@ -43,6 +45,11 @@ constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kZeroFillSection = 0x1;
 constexpr uint32_t kGbZeroFillSection = 0xc;
 constexpr uint32_t kThreadLocalZeroFillSection = 0x12;
+constexpr uint64_t kExportFlagReexport = 0x08;
+constexpr uint64_t kExportFlagStubAndResolver = 0x10;
+constexpr size_t kMaximumExportDepth = 256;
+constexpr size_t kMaximumExportNameLength = 16 * 1024;
+constexpr size_t kMaximumExportCount = 1'000'000;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
@@ -173,6 +180,148 @@ core::Status parseDylibName(std::span<const uint8_t> slice, uint64_t commandOffs
     return core::Status::ok();
 }
 
+core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, size_t limit,
+                         uint64_t& out) {
+    uint64_t value = 0;
+    unsigned int shift = 0;
+    while (cursor < limit) {
+        const uint8_t byte = bytes[cursor++];
+        const uint64_t payload = byte & 0x7fU;
+        if (shift >= 64 || (shift == 63 && payload > 1)) {
+            return invalid("export trie ULEB128 value overflows");
+        }
+        value |= payload << shift;
+        if ((byte & 0x80U) == 0) {
+            out = value;
+            return core::Status::ok();
+        }
+        shift += 7;
+    }
+    return invalid("export trie ULEB128 value is truncated");
+}
+
+core::Status parseExportsTrie(std::span<const uint8_t> slice,
+                              const LinkeditDataInfo& data,
+                              std::vector<ExportedSymbol>& out) {
+    if (data.size == 0) {
+        return core::Status::ok();
+    }
+    if (!rangeFits(data.fileOffset, data.size, slice.size())) {
+        return invalid("export trie exceeds Mach-O slice bounds");
+    }
+    const auto trie = slice.subspan(static_cast<size_t>(data.fileOffset),
+                                    static_cast<size_t>(data.size));
+    std::vector<size_t> recursionStack;
+    std::function<core::Status(size_t, const std::string&)> visit;
+    visit = [&](size_t nodeOffset, const std::string& prefix) -> core::Status {
+        if (nodeOffset >= trie.size()) {
+            return invalid("export trie child offset exceeds trie bounds");
+        }
+        if (recursionStack.size() >= kMaximumExportDepth ||
+            std::find(recursionStack.begin(), recursionStack.end(), nodeOffset) !=
+                recursionStack.end()) {
+            return invalid("export trie is cyclic or exceeds its depth limit");
+        }
+        recursionStack.push_back(nodeOffset);
+        size_t cursor = nodeOffset;
+        uint64_t terminalSize = 0;
+        auto status = readULEB128(trie, cursor, trie.size(), terminalSize);
+        if (!status) {
+            recursionStack.pop_back();
+            return status;
+        }
+        if (terminalSize > trie.size() - cursor) {
+            recursionStack.pop_back();
+            return invalid("export trie terminal exceeds trie bounds");
+        }
+        const size_t terminalEnd = cursor + static_cast<size_t>(terminalSize);
+        if (terminalSize != 0) {
+            if (prefix.empty() || out.size() >= kMaximumExportCount) {
+                recursionStack.pop_back();
+                return invalid("export trie contains an invalid number of symbols");
+            }
+            ExportedSymbol symbol;
+            symbol.name = prefix;
+            status = readULEB128(trie, cursor, terminalEnd, symbol.flags);
+            if (!status) {
+                recursionStack.pop_back();
+                return status;
+            }
+            if ((symbol.flags & kExportFlagReexport) != 0) {
+                status = readULEB128(trie, cursor, terminalEnd, symbol.reexportOrdinal);
+                if (!status) {
+                    recursionStack.pop_back();
+                    return status;
+                }
+                const auto* begin = reinterpret_cast<const char*>(trie.data() + cursor);
+                const auto* terminator = static_cast<const char*>(
+                    std::memchr(begin, '\0', terminalEnd - cursor));
+                if (terminator == nullptr) {
+                    recursionStack.pop_back();
+                    return invalid("export trie re-export name is not terminated");
+                }
+                symbol.importName.assign(begin, terminator);
+                if (symbol.importName.empty()) {
+                    symbol.importName = symbol.name;
+                }
+            } else {
+                status = readULEB128(trie, cursor, terminalEnd, symbol.imageOffset);
+                if (!status) {
+                    recursionStack.pop_back();
+                    return status;
+                }
+                if ((symbol.flags & kExportFlagStubAndResolver) != 0) {
+                    status = readULEB128(trie, cursor, terminalEnd, symbol.resolverOffset);
+                    if (!status) {
+                        recursionStack.pop_back();
+                        return status;
+                    }
+                }
+            }
+            out.push_back(std::move(symbol));
+        }
+
+        cursor = terminalEnd;
+        if (cursor >= trie.size()) {
+            recursionStack.pop_back();
+            return invalid("export trie node has no child count");
+        }
+        const uint8_t childCount = trie[cursor++];
+        for (uint8_t child = 0; child < childCount; ++child) {
+            const auto* begin = reinterpret_cast<const char*>(trie.data() + cursor);
+            const auto* terminator = static_cast<const char*>(
+                std::memchr(begin, '\0', trie.size() - cursor));
+            if (terminator == nullptr) {
+                recursionStack.pop_back();
+                return invalid("export trie edge is not terminated");
+            }
+            const size_t edgeSize = static_cast<size_t>(terminator - begin);
+            if (edgeSize > kMaximumExportNameLength ||
+                prefix.size() > kMaximumExportNameLength - edgeSize) {
+                recursionStack.pop_back();
+                return invalid("export trie symbol name exceeds its safety limit");
+            }
+            std::string childPrefix = prefix;
+            childPrefix.append(begin, edgeSize);
+            cursor += edgeSize + 1;
+            uint64_t childOffset = 0;
+            status = readULEB128(trie, cursor, trie.size(), childOffset);
+            if (!status || childOffset > std::numeric_limits<size_t>::max()) {
+                recursionStack.pop_back();
+                return status ? invalid("export trie child offset overflows") : status;
+            }
+            status = visit(static_cast<size_t>(childOffset), childPrefix);
+            if (!status) {
+                recursionStack.pop_back();
+                return status;
+            }
+        }
+        recursionStack.pop_back();
+        return core::Status::ok();
+    };
+    return visit(0, "");
+}
+
 core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset,
                             uint64_t sliceSize, const std::string& path, ImageInfo& out) {
     if (!rangeFits(sliceOffset, sliceSize, bytes.size()) || sliceSize < kMachHeader64Size) {
@@ -272,7 +421,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 return invalid("Mach-O entry point exceeds slice bounds");
             }
             parsed.entryPointOffset = entryPoint;
-        } else if (command == kCodeSignature || command == kDyldChainedFixups) {
+        } else if (command == kCodeSignature || command == kDyldExportsTrie ||
+                   command == kDyldChainedFixups) {
             if (commandSize < kLinkeditDataCommandSize) {
                 return invalid("linkedit data command is truncated");
             }
@@ -284,6 +434,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             }
             if (command == kCodeSignature) {
                 parsed.codeSignature = data;
+            } else if (command == kDyldExportsTrie) {
+                parsed.exportsTrie = data;
             } else {
                 parsed.chainedFixups = data;
             }
@@ -305,6 +457,12 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
 
     if (commandOffset != commandsEnd) {
         return invalid("Mach-O load command count does not match declared size");
+    }
+    if (parsed.exportsTrie.has_value()) {
+        auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);
+        if (!status) {
+            return status;
+        }
     }
     out = std::move(parsed);
     return core::Status::ok();

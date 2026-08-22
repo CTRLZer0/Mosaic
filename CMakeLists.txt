@@ -51,6 +51,7 @@ endif()
 
 if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/foundation)
+    add_subdirectory(examples/dylib)
     add_subdirectory(examples/hello)
     add_subdirectory(examples/initializer)
     add_subdirectory(examples/objc-class)
