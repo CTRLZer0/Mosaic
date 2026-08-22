@@ -13,6 +13,7 @@
 #include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
+#include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
 
@@ -47,6 +48,7 @@ struct PreparedApplication {
     LaunchPlan plan;
     loader::MappedImage image;
     loader::ChainedFixupsInfo fixups;
+    objc::ObjectiveCImageInfo objectiveC;
     std::vector<std::shared_ptr<void>> retainedLibraries;
 
     bool isReadyForExecution() const;
@@ -56,6 +58,7 @@ struct ExecutionResult {
     LaunchPlan plan;
     size_t fixupCount = 0;
     size_t initializerCount = 0;
+    size_t selectorCount = 0;
     int exitCode = 0;
 };
 

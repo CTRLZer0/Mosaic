@@ -1,6 +1,7 @@
 #include <mosaic/loader/MappedImage.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace mosaic::loader {
 
@@ -39,6 +40,18 @@ std::optional<uint64_t> MappedImage::runtimeAddressForVMAddress(
         return std::nullopt;
     }
     return loadAddress_ + (preferredAddress - preferredBaseAddress_);
+}
+
+std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddress,
+                                                           uint64_t size) const {
+    if (runtimeAddress < loadAddress_) {
+        return std::nullopt;
+    }
+    const uint64_t runtimeOffset = runtimeAddress - loadAddress_;
+    if (runtimeOffset > std::numeric_limits<uint64_t>::max() - preferredBaseAddress_) {
+        return std::nullopt;
+    }
+    return offsetForVMAddress(preferredBaseAddress_ + runtimeOffset, size);
 }
 
 std::optional<uint64_t> MappedImage::runtimeAddressForFileOffset(uint64_t fileOffset) const {

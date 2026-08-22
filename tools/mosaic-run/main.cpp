@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
     if (execute) {
         std::cout << "Fixups:     " << execution.fixupCount << '\n'
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
+                  << "Selectors:   " << execution.selectorCount << '\n'
                   << "Execution:  EXITED (" << execution.exitCode << ")\n";
     }
     if (!plan.isReady() || (prepare && !prepared.isReadyForExecution())) {

@@ -226,6 +226,10 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
     if (!status) {
         return status;
     }
+    status = objc::prepareImage(prepared.image, prepared.objectiveC);
+    if (!status) {
+        return status;
+    }
     for (auto& [installName, library] : libraries) {
         (void)installName;
         prepared.retainedLibraries.push_back(std::move(library));
@@ -291,6 +295,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
     result.initializerCount = initializerCount;
+    result.selectorCount = prepared.objectiveC.selectorsRegistered;
     result.exitCode = exitCode;
     out = std::move(result);
     return core::Status::ok();

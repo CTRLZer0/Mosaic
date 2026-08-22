@@ -23,6 +23,8 @@ public:
 
     std::optional<size_t> offsetForVMAddress(uint64_t preferredAddress,
                                              uint64_t size = 1) const;
+    std::optional<size_t> offsetForRuntimeAddress(uint64_t runtimeAddress,
+                                                  uint64_t size = 1) const;
     std::optional<uint64_t> runtimeAddressForVMAddress(uint64_t preferredAddress) const;
     std::optional<uint64_t> runtimeAddressForFileOffset(uint64_t fileOffset) const;
 
