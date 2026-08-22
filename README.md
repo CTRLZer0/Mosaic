@@ -86,6 +86,8 @@ L'app hello include infine un `LC_LOAD_WEAK_DYLIB` intenzionalmente assente: pre
 e fixup lo trattano come opzionale, lasciando nullo il relativo weak import.
 La fixture initializer copre sia costruttori/distruttori C++ sia una sezione legacy
 `__mod_term_func`, registrata tramite `__cxa_atexit` e invocata all'uscita del processo.
+Un initializer esplicito verifica inoltre l'ABI dyld completa con `argc`, `argv`,
+`envp`, vettore Apple e program vars del guest.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
@@ -112,7 +114,7 @@ Objective-C, incluse categorie, descrizioni dei protocolli e metodi `+load` ordi
 superclassi → sottoclassi → categorie, esegue gli initializer e
 inizializza le pthread key e i template per le variabili thread-local, registra i
 metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
-`LC_MAIN`. Dopo la
+`LC_MAIN`, usando per entrambi l'ABI di avvio dyld e gli argomenti guest. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
 I terminator Mach-O ARM64 vengono registrati dopo gli initializer e quindi eseguiti in
