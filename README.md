@@ -104,6 +104,8 @@ build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.app
 build/tools/mosaic-run/mosaic-run --host-appkit --execute \
     build/examples/window/MosaicWindow.app
+build/tools/mosaic-run/mosaic-run --host-appkit --execute \
+    build/examples/native-cocoa/MosaicNativeCocoa.app
 ```
 
 `mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
@@ -131,6 +133,12 @@ run loop e restituisce il controllo al loader. Il test visivo si abilita in CMak
 `-DMOSAIC_TEST_NATIVE_UI=ON` perché richiede una sessione WindowServer; il prepare con
 AppKit host resta sempre incluso nella suite. La presentazione tramite UIKit su device
 resta una milestone successiva.
+
+La fixture `MosaicNativeCocoa` percorre anche l'avvio Cocoa canonico: il suo `LC_MAIN`
+chiama `NSApplicationMain`, AppKit legge `NSPrincipalClass` dall'`Info.plist` guest,
+istanzia una sottoclasse `NSApplication` registrata dal loader e presenta controlli
+AppKit host reali. Il test controlla inoltre che `NSBundle.mainBundle` mantenga
+l'identità `dev.mosaic.NativeCocoa` durante il lifecycle.
 
 Prima di allocare pagine guest, il runtime richiede l'attivazione di un
 `ExecutionProvider`. Su macOS e nel simulatore usa il provider nativo; su device il
