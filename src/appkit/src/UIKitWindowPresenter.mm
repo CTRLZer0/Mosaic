@@ -3,10 +3,25 @@
 #if TARGET_OS_IOS
 
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 
 #include <vector>
 
 #include "PlatformWindowPresenter.h"
+
+@interface MosaicUIKitButtonProxy : NSObject
+@property(nonatomic, unsafe_unretained) id guestButton;
+- (void)activate:(id)sender;
+@end
+
+@implementation MosaicUIKitButtonProxy
+- (void)activate:(id)sender {
+    if (self.guestButton != nil) {
+        reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(
+            self.guestButton, sel_registerName("performClick:"), sender);
+    }
+}
+@end
 
 namespace mosaic::appkit::detail {
 
@@ -118,6 +133,9 @@ public:
         for (void* view : retainedViews_) {
             CFRelease(view);
         }
+        for (void* proxy : retainedActionProxies_) {
+            CFRelease(proxy);
+        }
     }
 
     void* createWindow(const WindowRect& contentRect) override {
@@ -157,6 +175,21 @@ public:
                                    UIColor.labelColor);
         label.translatesAutoresizingMaskIntoConstraints = YES;
         return retainView(label);
+    }
+
+    void* createButton(void* title, void* guestButton) override {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration* configuration =
+            [UIButtonConfiguration filledButtonConfiguration];
+        configuration.title = title == nullptr ? @"" : (__bridge NSString*)title;
+        configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+        button.configuration = configuration;
+        MosaicUIKitButtonProxy* proxy = [[MosaicUIKitButtonProxy alloc] init];
+        proxy.guestButton = (__bridge id)guestButton;
+        [button addTarget:proxy action:@selector(activate:)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        retainedActionProxies_.push_back((__bridge_retained void*)proxy);
+        return retainView(button);
     }
 
     void setViewFrame(void* view, const WindowRect& frame) override {
@@ -251,6 +284,7 @@ private:
     void* hostScene_ = nullptr;
     std::vector<void*> windows_;
     std::vector<void*> retainedViews_;
+    std::vector<void*> retainedActionProxies_;
     size_t presentedWindowCount_ = 0;
     size_t attachedViewCount_ = 0;
 };

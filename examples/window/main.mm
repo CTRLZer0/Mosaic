@@ -9,6 +9,11 @@
 
 @implementation MosaicWindowDelegate
 
+- (void)guestButtonPressed:(id)sender {
+    (void)sender;
+    std::puts("AppKit guest button dispatched its target/action");
+}
+
 - (void)stopNativeWindow {
     [self.window orderOut:nil];
     [NSApp stop:nil];
@@ -39,6 +44,12 @@
     label.frame = NSMakeRect(36, 136, 448, 32);
     label.alignment = NSTextAlignmentCenter;
     [self.window.contentView addSubview:label];
+    NSButton* button = [NSButton buttonWithTitle:@"Run guest action"
+                                          target:self
+                                          action:@selector(guestButtonPressed:)];
+    button.frame = NSMakeRect(160, 72, 200, 36);
+    [self.window.contentView addSubview:button];
+    [button performClick:nil];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];

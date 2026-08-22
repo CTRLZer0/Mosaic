@@ -69,6 +69,8 @@ int main() {
             "NSView export resolves");
     require(compat.symbolAddressFor("_OBJC_CLASS_$_NSTextField").has_value(),
             "NSTextField export resolves");
+    require(compat.symbolAddressFor("_OBJC_CLASS_$_NSButton").has_value(),
+            "NSButton export resolves");
     require(compat.presentationBackend() == appkit::PresentationBackend::Headless,
             "macOS tests select the headless window presenter");
 

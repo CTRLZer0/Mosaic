@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "PlatformWindowPresenter.h"
 
@@ -40,6 +41,7 @@ std::once_flag gInitialization;
 core::Status gInitializationStatus;
 std::map<std::string, uint64_t> gSymbols;
 id gApplication = nil;
+std::vector<id> gRetainedUIObjects;
 
 using MessageId = id (*)(id, SEL);
 using MessageVoidObject = void (*)(id, SEL, id);
@@ -144,6 +146,9 @@ void viewAddSubview(id self, SEL command, id child) {
     detail::platformWindowPresenter().addSubview(
         reinterpret_cast<void*>(getObjectIvar(self, "_platformView")),
         reinterpret_cast<void*>(getObjectIvar(child, "_platformView")));
+    if (child != nil) {
+        gRetainedUIObjects.push_back(child);
+    }
 }
 
 id textFieldInitialize(id self, SEL command, Rect frame) {
@@ -187,6 +192,40 @@ id textFieldLabelWithString(id self, SEL command, id string) {
     const Rect emptyFrame{};
     instance = textFieldInitialize(instance, sel_registerName("initWithFrame:"), emptyFrame);
     textFieldSetStringValue(instance, sel_registerName("setStringValue:"), string);
+    return instance;
+}
+
+id buttonInitialize(id self, SEL command, Rect frame) {
+    (void)command;
+    setValueIvar(self, "_frame", frame);
+    void* platformButton = detail::platformWindowPresenter().createButton(nullptr, self);
+    detail::platformWindowPresenter().setViewFrame(platformButton, platformRect(frame));
+    setObjectIvar(self, "_platformView", reinterpret_cast<id>(platformButton));
+    return self;
+}
+
+void buttonPerformClick(id self, SEL command, id sender) {
+    (void)command;
+    (void)sender;
+    id target = getObjectIvar(self, "_target");
+    const SEL action = getValueIvar<SEL>(self, "_action");
+    if (target != nil && action != nullptr &&
+        class_respondsToSelector(object_getClass(target), action)) {
+        reinterpret_cast<MessageVoidObject>(objc_msgSend)(target, action, self);
+    }
+}
+
+id buttonWithTitle(id self, SEL command, id title, id target, SEL action) {
+    (void)command;
+    Class buttonClass = reinterpret_cast<Class>(self);
+    id instance = class_createInstance(buttonClass, 0);
+    setValueIvar(instance, "_frame", Rect{});
+    setObjectIvar(instance, "_title", title);
+    setObjectIvar(instance, "_target", target);
+    setValueIvar(instance, "_action", action);
+    setObjectIvar(instance, "_platformView",
+                  reinterpret_cast<id>(detail::platformWindowPresenter().createButton(
+                      reinterpret_cast<void*>(title), instance)));
     return instance;
 }
 
@@ -335,6 +374,34 @@ core::Status buildTextFieldClass(Class viewClass, Class& out) {
     return core::Status::ok();
 }
 
+core::Status buildButtonClass(Class viewClass, Class& out) {
+    Class buttonClass = objc_allocateClassPair(viewClass, "NSButton", 0);
+    if (buttonClass == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not allocate compatibility NSButton");
+    }
+    if (!class_addIvar(buttonClass, "_title", sizeof(id), 3, "@") ||
+        !class_addIvar(buttonClass, "_target", sizeof(id), 3, "@") ||
+        !class_addIvar(buttonClass, "_action", sizeof(SEL), 3, ":") ||
+        !addMethod(buttonClass, "initWithFrame:", reinterpret_cast<IMP>(buttonInitialize),
+                   "@@:{CGRect={CGPoint=dd}{CGSize=dd}}") ||
+        !addMethod(buttonClass, "performClick:", reinterpret_cast<IMP>(buttonPerformClick),
+                   "v@:@")) {
+        objc_disposeClassPair(buttonClass);
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not construct compatibility NSButton");
+    }
+    objc_registerClassPair(buttonClass);
+    Class metaClass = object_getClass(reinterpret_cast<id>(buttonClass));
+    if (!addMethod(metaClass, "buttonWithTitle:target:action:",
+                   reinterpret_cast<IMP>(buttonWithTitle), "@@:@@:")) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not install NSButton factory");
+    }
+    out = buttonClass;
+    return core::Status::ok();
+}
+
 core::Status buildWindowClass(Class objectClass, Class& out) {
     Class windowClass = objc_allocateClassPair(objectClass, "NSWindow", 0);
     if (windowClass == nullptr) {
@@ -403,6 +470,11 @@ void initializeCompatibilityRuntime() {
     if (!gInitializationStatus) {
         return;
     }
+    Class buttonClass = nullptr;
+    gInitializationStatus = buildButtonClass(viewClass, buttonClass);
+    if (!gInitializationStatus) {
+        return;
+    }
     Class windowClass = nullptr;
     gInitializationStatus = buildWindowClass(objectClass, windowClass);
     if (!gInitializationStatus) {
@@ -420,6 +492,7 @@ void initializeCompatibilityRuntime() {
     gSymbols.emplace("_OBJC_CLASS_$_NSView", reinterpret_cast<uint64_t>(viewClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSTextField",
                      reinterpret_cast<uint64_t>(textFieldClass));
+    gSymbols.emplace("_OBJC_CLASS_$_NSButton", reinterpret_cast<uint64_t>(buttonClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSEvent", reinterpret_cast<uint64_t>(eventClass));
 }
 
@@ -429,6 +502,7 @@ AppKitCompat::AppKitCompat() {
     registerMapping("NSApplication", "UIApplication");
     registerMapping("NSWindow", "UIWindow");
     registerMapping("NSView", "UIView");
+    registerMapping("NSButton", "UIButton");
 }
 
 void AppKitCompat::registerMapping(std::string_view macClass, std::string_view iOSClass) {

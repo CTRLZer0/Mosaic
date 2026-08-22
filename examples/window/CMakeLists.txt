@@ -18,7 +18,7 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_window_execute
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
     set_tests_properties(app_window_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "AppKit guest delegate launched through Mosaic")
+        PASS_REGULAR_EXPRESSION "AppKit guest button dispatched its target/action;AppKit guest delegate launched through Mosaic")
 
     add_test(NAME app_window_host_appkit_prepare
         COMMAND mosaic_run --host-appkit --prepare
@@ -31,7 +31,7 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
             COMMAND mosaic_run --host-appkit --execute
                 "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
         set_tests_properties(app_window_host_appkit_execute PROPERTIES
-            PASS_REGULAR_EXPRESSION "AppKit guest delegate launched through Mosaic;Execution:  EXITED \\(0\\)"
+            PASS_REGULAR_EXPRESSION "AppKit guest button dispatched its target/action;AppKit guest delegate launched through Mosaic;Execution:  EXITED \\(0\\)"
             TIMEOUT 10)
     endif()
 endif()
