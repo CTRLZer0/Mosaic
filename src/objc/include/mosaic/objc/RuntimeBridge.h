@@ -1,11 +1,20 @@
 #pragma once
 
+#include <cstddef>
 #include <string_view>
 
+#include <mosaic/core/Status.h>
+#include <mosaic/loader/MappedImage.h>
+
 namespace mosaic::objc {
+
+struct ObjectiveCImageInfo {
+    size_t selectorsRegistered = 0;
+};
 
 void initializeRuntimeBridge();
 bool hasNativeClass(std::string_view className);
 void* nativeClass(std::string_view className);
+core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out);
 
 }  // namespace mosaic::objc
