@@ -33,6 +33,11 @@ struct SegmentInfo {
     int32_t initialProtection = 0;
 };
 
+struct LinkeditDataInfo {
+    uint64_t fileOffset = 0;
+    uint64_t size = 0;
+};
+
 struct ImageInfo {
     std::string installName;
     std::string path;
@@ -42,6 +47,8 @@ struct ImageInfo {
     Architecture architecture = Architecture::Arm64;
     ImageType type = ImageType::Unknown;
     std::optional<uint64_t> entryPointOffset;
+    std::optional<LinkeditDataInfo> codeSignature;
+    std::optional<LinkeditDataInfo> chainedFixups;
     std::vector<std::string> dependencies;
     std::vector<SegmentInfo> segments;
 };

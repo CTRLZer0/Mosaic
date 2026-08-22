@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -109,6 +110,27 @@ int main(int argc, char** argv) try {
     const auto executable = readFile(argv[0]);
     require(image.sliceOffset + image.sliceSize <= executable.size(),
             "selected test executable slice is within its file");
+    require(image.codeSignature.has_value(), "test executable has an embedded code signature");
+    mosaic::loader::CodeSignatureVerifier signatureVerifier;
+    mosaic::loader::CodeSignatureInfo signature;
+    status = signatureVerifier.verify(argv[0], image, signature);
+    require(static_cast<bool>(status), status.message);
+    require(signature.present && signature.codeSlotsValid,
+            "embedded CodeDirectory authenticates every code page");
+    require(!signature.codeDirectories.empty(), "at least one SHA-256 CodeDirectory is available");
+    require(signature.codeDirectories.front().cdHash.size() == 40,
+            "CodeDirectory exposes the canonical 20-byte cdhash");
+
+    auto tamperedBytes = executable;
+    require(image.codeSignature->fileOffset > 64, "signed code range contains test bytes");
+    const size_t tamperOffset = static_cast<size_t>(image.sliceOffset + 64);
+    tamperedBytes[tamperOffset] ^= 0x01;
+    TemporaryFile tamperedFile(tamperedBytes);
+    mosaic::loader::CodeSignatureInfo tamperedSignature;
+    status = signatureVerifier.verify(tamperedFile.path().string(), image, tamperedSignature);
+    require(status.code == mosaic::core::StatusCode::IntegrityFailure,
+            "altering a signed page is detected as an integrity failure");
+
     std::vector<uint8_t> universal;
     appendBig32(universal, 0xcafebabe);  // FAT_MAGIC
     appendBig32(universal, 1);           // nfat_arch
@@ -126,6 +148,12 @@ int main(int argc, char** argv) try {
     require(universalImage.sliceOffset == 28, "FAT loader selects the ARM64 slice");
     require(universalImage.type == mosaic::loader::ImageType::Executable,
             "selected FAT slice is parsed as an executable");
+    mosaic::loader::CodeSignatureInfo universalSignature;
+    status = signatureVerifier.verify(universalFile.path().string(), universalImage,
+                                      universalSignature);
+    require(static_cast<bool>(status), status.message);
+    require(universalSignature.codeSlotsValid,
+            "CodeDirectory verification uses offsets relative to a FAT slice");
 
     mosaic::loader::ImageInfo missing;
     status = loader.inspectImage("/definitely/missing/Mosaic.app/Mosaic", missing);
