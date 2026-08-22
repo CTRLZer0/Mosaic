@@ -23,6 +23,16 @@ enum class ImageType {
     Unknown,
 };
 
+struct SectionInfo {
+    std::string name;
+    std::string segmentName;
+    uint64_t virtualAddress = 0;
+    uint64_t size = 0;
+    uint32_t fileOffset = 0;
+    uint32_t alignment = 0;
+    uint32_t flags = 0;
+};
+
 struct SegmentInfo {
     std::string name;
     uint64_t virtualAddress = 0;
@@ -31,6 +41,7 @@ struct SegmentInfo {
     uint64_t fileSize = 0;
     int32_t maximumProtection = 0;
     int32_t initialProtection = 0;
+    std::vector<SectionInfo> sections;
 };
 
 struct LinkeditDataInfo {

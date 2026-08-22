@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 
@@ -15,10 +17,63 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
     "Foundation", "CoreFoundation", "CoreGraphics", "QuartzCore", "Metal",
     "Security",   "Network",        "CFNetwork",     "AVFoundation",
 };
+constexpr uint32_t kSectionTypeMask = 0xff;
+constexpr uint32_t kModuleInitializerPointers = 0x9;
+constexpr uint32_t kInitializerOffsets = 0x16;
 
 std::string frameworkInstallName(std::string_view framework) {
     return "/System/Library/Frameworks/" + std::string(framework) + ".framework/" +
            std::string(framework);
+}
+
+core::Status runInitializers(const loader::MappedImage& image, size_t& initializerCount) {
+    initializerCount = 0;
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            const uint32_t sectionType = section.flags & kSectionTypeMask;
+            if (sectionType != kModuleInitializerPointers &&
+                sectionType != kInitializerOffsets) {
+                continue;
+            }
+            const uint64_t entrySize =
+                sectionType == kModuleInitializerPointers ? sizeof(uint64_t) : sizeof(uint32_t);
+            if (section.size % entrySize != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "initializer section has a partial entry");
+            }
+            const auto runtimeAddress =
+                image.runtimeAddressForVMAddress(section.virtualAddress);
+            if (!runtimeAddress.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "initializer section is outside guest memory");
+            }
+            const auto* entries = reinterpret_cast<const uint8_t*>(*runtimeAddress);
+            for (uint64_t index = 0; index < section.size / entrySize; ++index) {
+                uint64_t initializerAddress = 0;
+                if (sectionType == kModuleInitializerPointers) {
+                    std::memcpy(&initializerAddress, entries + index * entrySize,
+                                sizeof(initializerAddress));
+                } else {
+                    uint32_t initializerOffset = 0;
+                    std::memcpy(&initializerOffset, entries + index * entrySize,
+                                sizeof(initializerOffset));
+                    if (initializerOffset >
+                        std::numeric_limits<uint64_t>::max() - image.loadAddress()) {
+                        return core::Status::error(core::StatusCode::InvalidFormat,
+                                                   "initializer offset overflows");
+                    }
+                    initializerAddress = image.loadAddress() + initializerOffset;
+                }
+                if (initializerAddress == 0) {
+                    continue;
+                }
+                using InitializerFunction = void (*)();
+                reinterpret_cast<InitializerFunction>(initializerAddress)();
+                ++initializerCount;
+            }
+        }
+    }
+    return core::Status::ok();
 }
 
 }  // namespace
@@ -210,6 +265,12 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
                                    "prepared image has no callable entry point");
     }
 
+    size_t initializerCount = 0;
+    status = runInitializers(prepared.image, initializerCount);
+    if (!status) {
+        return status;
+    }
+
     std::vector<std::string> ownedArguments;
     ownedArguments.reserve(arguments.size() + 1);
     ownedArguments.push_back(prepared.plan.application.executablePath);
@@ -229,6 +290,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     ExecutionResult result;
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
+    result.initializerCount = initializerCount;
     result.exitCode = exitCode;
     out = std::move(result);
     return core::Status::ok();

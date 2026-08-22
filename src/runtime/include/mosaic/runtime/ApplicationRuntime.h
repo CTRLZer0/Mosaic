@@ -55,6 +55,7 @@ struct PreparedApplication {
 struct ExecutionResult {
     LaunchPlan plan;
     size_t fixupCount = 0;
+    size_t initializerCount = 0;
     int exitCode = 0;
 };
 
