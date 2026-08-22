@@ -59,6 +59,26 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+### Host mobile iOS/iPadOS
+
+Il primo host UIKit si può cross-compilare direttamente con l'SDK `iphoneos`:
+
+```bash
+cmake -B build-ios -G Ninja \
+  -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+  -DMOSAIC_BUILD_TESTS=OFF \
+  -DMOSAIC_BUILD_EXAMPLES=OFF \
+  -DMOSAIC_BUILD_HOST_TOOLS=OFF
+cmake --build build-ios --target mosaic_mobile_host
+```
+
+Il risultato è `build-ios/apps/mobile-host/MosaicMobile.app`. Per una build Xcode
+firmata si può valorizzare `MOSAIC_DEVELOPMENT_TEAM`; il team non è salvato nel
+repository e il bundle identifier usato per il provisioning è `dev.mosaic.Mobile`.
+
 ## Prime applicazioni eseguibili
 
 La build host produce bundle macOS ARM64 che coprono C++, inizializzatori Mach-O,
@@ -133,8 +153,14 @@ rendere la suite deterministica. Su macOS, `--host-appkit` inoltra invece il fra
 ad AppKit di sistema: la stessa immagine guest crea una `NSWindow` reale, percorre il
 run loop e restituisce il controllo al loader. Il test visivo si abilita in CMake con
 `-DMOSAIC_TEST_NATIVE_UI=ON` perché richiede una sessione WindowServer; il prepare con
-AppKit host resta sempre incluso nella suite. La presentazione tramite UIKit su device
-resta una milestone successiva.
+AppKit host resta sempre incluso nella suite.
+
+Su iOS/iPadOS lo shim `NSWindow` usa ora un presenter UIKit: associa la finestra alla
+`UIWindowScene` attiva, traduce titolo e dimensioni guest in una superficie adattiva e
+la presenta con `UIWindow.makeKeyAndVisible()`. `MosaicMobile` è il primo contenitore
+mobile ARM64 e percorre questa traduzione senza dipendere da AppKit. Il backend macOS
+headless implementa lo stesso confine ed è verificato dalla suite; la traduzione
+completa dell'albero `NSView` e degli eventi è il prossimo incremento dell'interfaccia.
 
 La fixture `MosaicNativeCocoa` percorre anche l'avvio Cocoa canonico: il suo `LC_MAIN`
 chiama `NSApplicationMain`, AppKit legge `NSPrincipalClass` dall'`Info.plist` guest,

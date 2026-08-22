@@ -24,6 +24,8 @@ option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
 option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
+set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
+    "Apple development team used to sign the optional iOS host")
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
@@ -45,6 +47,10 @@ add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
 add_subdirectory(src/runtime)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    add_subdirectory(apps/mobile-host)
+endif()
 
 if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(tools/mosaic-run)
