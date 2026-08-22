@@ -17,6 +17,15 @@ public:
 
 GlobalInitializer initializer;
 
+void legacyTerminator() {
+    constexpr char message[] = "Mach-O terminator ran after guest main\n";
+    static_cast<void>(write(STDOUT_FILENO, message, sizeof(message) - 1));
+}
+
+using Terminator = void (*)();
+__attribute__((used, section("__DATA,__mod_term_func")))
+Terminator legacyTerminatorPointer = legacyTerminator;
+
 }  // namespace
 
 int main() {

@@ -11,5 +11,5 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_initializer_execute
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_initializer_app>")
     set_tests_properties(app_initializer_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "global destructor ran after guest main")
+        PASS_REGULAR_EXPRESSION "Mach-O terminator ran after guest main;global destructor ran after guest main;Terminators:  1")
 endif()

@@ -145,6 +145,7 @@ int main(int argc, char** argv) {
         std::cout << "Fixups:     " << execution.fixupCount << '\n'
                   << "Guest images:" << ' ' << execution.guestImageCount << '\n'
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
+                  << "Terminators: " << ' ' << execution.terminatorCount << '\n'
                   << "TLV images:  " << ' ' << execution.threadLocalImageCount << '\n'
                   << "Unwind images:" << ' ' << execution.unwindImageCount << '\n'
                   << "Selectors:   " << execution.selectorCount << '\n'

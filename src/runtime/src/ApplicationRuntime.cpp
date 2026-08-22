@@ -31,6 +31,7 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
 };
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
+constexpr uint32_t kModuleTerminatorPointers = 0xa;
 constexpr uint32_t kInitializerOffsets = 0x16;
 
 [[noreturn]] void legacyDyldStubBinderSentinel() {
@@ -281,6 +282,65 @@ core::Status runInitializers(const loader::MappedImage& image, size_t& initializ
                 using InitializerFunction = void (*)();
                 reinterpret_cast<InitializerFunction>(initializerAddress)();
                 ++initializerCount;
+            }
+        }
+    }
+    return core::Status::ok();
+}
+
+core::Status registerTerminators(const loader::MappedImage& image,
+                                 size_t& terminatorCount) {
+    terminatorCount = 0;
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if ((section.flags & kSectionTypeMask) != kModuleTerminatorPointers) {
+                continue;
+            }
+            if (image.info().architecture == loader::Architecture::Arm64e) {
+                continue;
+            }
+            if (section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "terminator section has a partial entry");
+            }
+            const auto runtimeAddress =
+                image.runtimeAddressForVMAddress(section.virtualAddress);
+            if (!runtimeAddress.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "terminator section is outside guest memory");
+            }
+            const auto* entries = reinterpret_cast<const uint8_t*>(*runtimeAddress);
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                uint64_t terminatorAddress = 0;
+                std::memcpy(&terminatorAddress, entries + index * sizeof(uint64_t),
+                            sizeof(terminatorAddress));
+                const auto executableSegment =
+                    std::find_if(image.info().segments.begin(), image.info().segments.end(),
+                                 [&image, terminatorAddress](const auto& candidate) {
+                                     const auto start = image.runtimeAddressForVMAddress(
+                                         candidate.virtualAddress);
+                                     return start.has_value() &&
+                                            (candidate.initialProtection & 0x4) != 0 &&
+                                            terminatorAddress >= *start &&
+                                            terminatorAddress - *start < candidate.virtualSize;
+                                 });
+                if (terminatorAddress == 0 ||
+                    executableSegment == image.info().segments.end()) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "terminator does not point to guest code");
+                }
+                using Terminator = void (*)(void*);
+                using CxaAtExit = int (*)(Terminator, void*, void*);
+                static const auto cxaAtExit = reinterpret_cast<CxaAtExit>(
+                    dlsym(RTLD_DEFAULT, "__cxa_atexit"));
+                if (cxaAtExit == nullptr ||
+                    cxaAtExit(reinterpret_cast<Terminator>(terminatorAddress), nullptr,
+                              reinterpret_cast<void*>(image.loadAddress())) != 0) {
+                    return core::Status::error(
+                        core::StatusCode::InternalError,
+                        "could not register a guest Mach-O terminator");
+                }
+                ++terminatorCount;
             }
         }
     }
@@ -847,6 +907,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     }
 
     size_t initializerCount = 0;
+    size_t terminatorCount = 0;
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
         status = runInitializers(guest.image, guestInitializerCount);
@@ -854,6 +915,12 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
             return status;
         }
         initializerCount += guestInitializerCount;
+        size_t guestTerminatorCount = 0;
+        status = registerTerminators(guest.image, guestTerminatorCount);
+        if (!status) {
+            return status;
+        }
+        terminatorCount += guestTerminatorCount;
     }
     size_t mainInitializerCount = 0;
     status = runInitializers(prepared.image, mainInitializerCount);
@@ -861,6 +928,12 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
         return status;
     }
     initializerCount += mainInitializerCount;
+    size_t mainTerminatorCount = 0;
+    status = registerTerminators(prepared.image, mainTerminatorCount);
+    if (!status) {
+        return status;
+    }
+    terminatorCount += mainTerminatorCount;
 
     std::vector<char*> argumentPointers;
     argumentPointers.reserve(ownedArguments.size() + 1);
@@ -878,6 +951,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();
     result.initializerCount = initializerCount;
+    result.terminatorCount = terminatorCount;
     result.threadLocalImageCount = prepared.threadLocalImageCount;
     result.unwindImageCount = unwindImageCount;
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
