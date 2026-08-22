@@ -106,6 +106,8 @@ build/tools/mosaic-run/mosaic-run --host-appkit --execute \
     build/examples/window/MosaicWindow.app
 build/tools/mosaic-run/mosaic-run --host-appkit --execute \
     build/examples/native-cocoa/MosaicNativeCocoa.app
+build/tools/mosaic-run/mosaic-run --host-appkit --execute \
+    build/examples/native-nib/MosaicNativeNib.app
 ```
 
 `mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
@@ -139,6 +141,12 @@ chiama `NSApplicationMain`, AppKit legge `NSPrincipalClass` dall'`Info.plist` gu
 istanzia una sottoclasse `NSApplication` registrata dal loader e presenta controlli
 AppKit host reali. Il test controlla inoltre che `NSBundle.mainBundle` mantenga
 l'identità `dev.mosaic.NativeCocoa` durante il lifecycle.
+
+`MosaicNativeNib` estende lo stesso percorso a un'app Cocoa basata su Interface
+Builder. CMake compila `MainMenu.xib` con `ibtool` e lo inserisce nelle risorse del
+bundle; `NSApplicationMain` risolve `NSMainNibFile`, crea la finestra e la label
+archiviate e collega gli outlet a un delegate Objective-C guest. I test UI opzionali
+eseguono il bundle sia direttamente con il loader di macOS sia attraverso Mosaic.
 
 Prima di allocare pagine guest, il runtime richiede l'attivazione di un
 `ExecutionProvider`. Su macOS e nel simulatore usa il provider nativo; su device il
