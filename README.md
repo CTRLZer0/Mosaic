@@ -82,8 +82,13 @@ Objective-C, esegue gli initializer e trasferisce il controllo a `LC_MAIN`.
 Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
 eseguire il delegate dell'app di esempio. È intenzionalmente headless: verifica il
 percorso end-to-end del loader e del dispatch Objective-C, mentre la presentazione
-tramite UIKit e il provider JIT richiesto dai device iOS/iPadOS restano milestone
-successive.
+tramite UIKit resta una milestone successiva.
+
+Prima di allocare pagine guest, il runtime richiede l'attivazione di un
+`ExecutionProvider`. Su macOS e nel simulatore usa il provider nativo; su device il
+`DebugJITProvider` espone il punto di integrazione per l'attach al PID. Il trasporto
+appex, pairing e DDI necessario ad alimentare quel callback su iOS/iPadOS stock non è
+ancora incluso.
 
 Pacchetto SwiftPM:
 
