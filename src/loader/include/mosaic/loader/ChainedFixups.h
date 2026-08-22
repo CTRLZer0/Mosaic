@@ -24,6 +24,12 @@ enum class FixupKind {
     Bind,
 };
 
+enum class FixupEncoding {
+    None,
+    Chained,
+    LegacyDyldInfo,
+};
+
 struct FixupRecord {
     FixupKind kind = FixupKind::Rebase;
     uint64_t preferredLocation = 0;
@@ -42,6 +48,7 @@ struct FixupRecord {
 struct ChainedFixupsInfo {
     bool present = false;
     bool applied = false;
+    FixupEncoding encoding = FixupEncoding::None;
     std::vector<ImportedSymbol> imports;
     std::vector<FixupRecord> fixups;
 

@@ -400,6 +400,7 @@ core::Status ChainedFixups::apply(const std::string& path, MappedImage& image,
 
     ChainedFixupsInfo parsed;
     parsed.present = true;
+    parsed.encoding = FixupEncoding::Chained;
     status = parseImports(data, importsOffset, symbolsOffset, importsCount, importsFormat,
                           parsed.imports);
     if (!status) {

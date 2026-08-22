@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -28,6 +29,10 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kInitializerOffsets = 0x16;
+
+[[noreturn]] void legacyDyldStubBinderSentinel() {
+    std::abort();
+}
 
 struct RetainedExecution {
     std::vector<std::shared_ptr<exec::ExecutableMemory>> memories;
@@ -333,9 +338,10 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) {
         return status;
     }
-    if (!prepared.plan.mainImage.chainedFixups.has_value()) {
+    if (!prepared.plan.mainImage.chainedFixups.has_value() &&
+        !prepared.plan.mainImage.dyldInfo.has_value()) {
         return core::Status::error(core::StatusCode::Unsupported,
-                                   "legacy dyld relocation opcodes are not implemented");
+                                   "Mach-O executable has no supported relocation metadata");
     }
     status = loader_.materializeImage(prepared.plan.application.executablePath, loadAddress,
                                       prepared.image);
@@ -344,9 +350,10 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     }
     prepared.guestImages.reserve(prepared.plan.guestImages.size());
     for (const auto& guestPlan : prepared.plan.guestImages) {
-        if (!guestPlan.image.chainedFixups.has_value()) {
+        if (!guestPlan.image.chainedFixups.has_value() &&
+            !guestPlan.image.dyldInfo.has_value()) {
             return core::Status::error(core::StatusCode::Unsupported,
-                                       "guest dylib uses legacy dyld relocation opcodes");
+                                       "guest dylib has no supported relocation metadata");
         }
         PreparedGuestImage guest;
         guest.plan = guestPlan;
@@ -465,6 +472,10 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             [this, &libraries, &guestExports,
              &dependencies](const loader::ImportedSymbol& imported)
                 -> std::optional<uint64_t> {
+                if (imported.name == "dyld_stub_binder" ||
+                    imported.name == "_dyld_stub_binder") {
+                    return reinterpret_cast<uint64_t>(&legacyDyldStubBinderSentinel);
+                }
                 if (const auto registered = compatibilitySymbols_.find(imported.name);
                     registered != compatibilitySymbols_.end()) {
                     return registered->second;
@@ -539,9 +550,19 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             });
     };
 
+    const auto applyFixups =
+        [this](const std::string& path, loader::MappedImage& image,
+               const loader::SymbolResolver& resolver,
+               loader::ChainedFixupsInfo& fixups) -> core::Status {
+        if (image.info().chainedFixups.has_value()) {
+            return chainedFixups_.apply(path, image, resolver, fixups);
+        }
+        return legacyDyldFixups_.apply(path, image, resolver, fixups);
+    };
+
     for (auto& guest : prepared.guestImages) {
         const auto resolver = resolverFor(guest.plan.dependencies);
-        status = chainedFixups_.apply(guest.plan.path, guest.image, resolver, guest.fixups);
+        status = applyFixups(guest.plan.path, guest.image, resolver, guest.fixups);
         if (!status) {
             return status;
         }
@@ -551,8 +572,8 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         }
     }
     const auto mainResolver = resolverFor(prepared.plan.dependencies);
-    status = chainedFixups_.apply(prepared.plan.application.executablePath, prepared.image,
-                                  mainResolver, prepared.fixups);
+    status = applyFixups(prepared.plan.application.executablePath, prepared.image,
+                         mainResolver, prepared.fixups);
     if (!status) {
         return status;
     }
