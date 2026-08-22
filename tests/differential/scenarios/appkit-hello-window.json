@@ -1,0 +1,15 @@
+{
+  "name": "appkit-hello-window",
+  "description": "Launch a minimal NSApplication that shows one NSWindow and compare the event trace with the macOS baseline.",
+  "target": {
+    "bundle": "HelloWindow.app",
+    "entry": "main"
+  },
+  "interactions": [
+    { "type": "launch" },
+    { "type": "wait", "seconds": 2 },
+    { "type": "pointer", "action": "click", "x": 100, "y": 120 }
+  ],
+  "traces": ["objc-messages", "syscalls"],
+  "expected": "identical window lifecycle on both platforms"
+}

@@ -1,0 +1,24 @@
+add_executable(mosaic_smoke_test smoke_test.cpp)
+
+target_link_libraries(mosaic_smoke_test PRIVATE
+    mosaic::core
+    mosaic::loader
+    mosaic::routing
+    mosaic::objc
+    mosaic::foundation
+    mosaic::appkit
+    mosaic::nib
+    mosaic::vfs
+    mosaic::process
+    mosaic::xpc
+    mosaic::launchservices
+    mosaic::input
+    mosaic::graphics
+    mosaic::media)
+
+if(MOSAIC_BUILD_DBT)
+    target_link_libraries(mosaic_smoke_test PRIVATE mosaic::dbt)
+    target_compile_definitions(mosaic_smoke_test PRIVATE MOSAIC_WITH_DBT=1)
+endif()
+
+add_test(NAME unit_smoke COMMAND mosaic_smoke_test)

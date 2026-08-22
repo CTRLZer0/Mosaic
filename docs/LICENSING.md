@@ -1,0 +1,26 @@
+# Licensing & Provenance
+
+Mosaic adotta il principio *forward what already exists*: molte dipendenze sono componenti
+Apple o progetti open source esistenti. Ogni componente deve avere provenienza e licenza
+verificate **prima** di entrare nel repository.
+
+Matrice (da tenere aggiornata; colonna `stato` = `verified` / `to-verify`):
+
+| Componente | Origine | Licenza (SPDX) | Modalità integrazione | Stato |
+|---|---|---|---|---|
+| Darwin / libSystem / ObjC runtime | Sistema iOS host (inoltro nativo) | Apple (runtime di sistema) | forwarding a runtime | verified |
+| Foundation / CoreFoundation | Sistema iOS host + overlay in-repo | Apple (runtime di sistema) | forwarding + overlay proprietario | verified |
+| Metal / CoreGraphics / QuartzCore | Sistema iOS host | Apple (runtime di sistema) | forwarding a runtime | verified |
+| ANGLE | https://chromium.googlesource.com/angle/angle | BSD-3-Clause / Apache-2.0 | submodule `third_party/ANGLE` | to-verify |
+| MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 | submodule `third_party/MoltenVK` | to-verify |
+| Tooling Python (`tools/*`) | sviluppato in-repo | TBD (placeholder radice) | sorgente in-repo | verified |
+
+## Regole
+
+1. Nessun codice copiato da SDK Apple o da reverse engineering entra in `src/`.
+2. Le dipendenze vendored vivono solo in `third_party/`, pinnate e con licenza completa
+   copiata in `third_party/licenses/`.
+3. La licenza definitiva del progetto resta un placeholder finché la matrice non è
+   completamente `verified`: vedere il file `LICENSE` alla radice.
+4. Nuove dipendenze richiedono un ADR se introducono vincoli di licenza (copyleft,
+   patent grant, clausole di non-assertione).

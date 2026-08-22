@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cmake:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -G Ninja -DMOSAIC_BUILD_TESTS=ON -DMOSAIC_BUILD_DBT=ON -DMOSAIC_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  swiftpm:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build
+        working-directory: swift/MosaicKit
+      - name: Test
+        run: swift test
+        working-directory: swift/MosaicKit
+
+  tooling:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        tool: [api-diff, shimgen, difftest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Smoke-check CLI help (${{ matrix.tool }})
+        run: |
+          case ${{ matrix.tool }} in
+            api-diff) python3 tools/api-diff/api_diff.py --help ;;
+            shimgen) python3 tools/shimgen/shimgen.py --help ;;
+            difftest) python3 tools/difftest/difftest.py --help ;;
+          esac

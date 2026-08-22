@@ -1,0 +1,47 @@
+cmake_minimum_required(VERSION 3.28)
+
+project(Mosaic
+    VERSION 0.1.0
+    DESCRIPTION "macOS Application Compatibility Runtime for iOS and iPadOS"
+    LANGUAGES C CXX OBJC OBJCXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_OBJCXX_STANDARD 20)
+set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(MosaicModules)
+
+option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
+option(MOSAIC_BUILD_TESTS "Build test targets" ON)
+option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+
+add_subdirectory(src/core)
+add_subdirectory(src/loader)
+add_subdirectory(src/routing)
+add_subdirectory(src/objc)
+add_subdirectory(src/foundation)
+add_subdirectory(src/appkit)
+add_subdirectory(src/nib)
+add_subdirectory(src/vfs)
+add_subdirectory(src/process)
+add_subdirectory(src/xpc)
+add_subdirectory(src/launchservices)
+add_subdirectory(src/input)
+add_subdirectory(src/graphics)
+add_subdirectory(src/media)
+
+if(MOSAIC_BUILD_DBT)
+    add_subdirectory(src/dbt)
+endif()
+
+if(MOSAIC_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests/unit)
+endif()
