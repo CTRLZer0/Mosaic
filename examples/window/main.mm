@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 
 #include <cstdio>
 
@@ -35,6 +36,17 @@ int main() {
     @autoreleasepool {
         NSApplication* application = [NSApplication sharedApplication];
         MosaicWindowDelegate* delegate = [[MosaicWindowDelegate alloc] init];
+        Protocol* applicationDelegateProtocol =
+            NSProtocolFromString(@"NSApplicationDelegate");
+        const struct objc_method_description launchDescription =
+            protocol_getMethodDescription(
+                applicationDelegateProtocol,
+                @selector(applicationDidFinishLaunching:), NO, YES);
+        if (applicationDelegateProtocol == nil ||
+            ![delegate conformsToProtocol:applicationDelegateProtocol] ||
+            launchDescription.name == nullptr) {
+            return 11;
+        }
         application.delegate = delegate;
         [application run];
     }

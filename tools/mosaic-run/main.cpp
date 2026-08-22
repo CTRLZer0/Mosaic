@@ -101,6 +101,8 @@ int main(int argc, char** argv) {
                   << "Selectors:   " << execution.selectorCount << '\n'
                   << "ObjC classes:" << ' ' << execution.objectiveCClassCount << '\n'
                   << "ObjC categories:" << ' ' << execution.objectiveCCategoryCount << '\n'
+                  << "ObjC protocols:" << ' ' << execution.objectiveCProtocolCount << " ("
+                  << execution.objectiveCProtocolMethodCount << " methods)\n"
                   << "ObjC methods:" << ' ' << execution.objectiveCMethodCount << '\n'
                   << "ObjC ivars:  " << execution.objectiveCIvarCount << '\n'
                   << "Image life:  "

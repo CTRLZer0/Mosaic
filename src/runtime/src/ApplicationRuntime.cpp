@@ -354,6 +354,8 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
     result.objectiveCClassCount = prepared.objectiveC.classesRegistered;
     result.objectiveCCategoryCount = prepared.objectiveC.categoriesRegistered;
+    result.objectiveCProtocolCount = prepared.objectiveC.protocolsRegistered;
+    result.objectiveCProtocolMethodCount = prepared.objectiveC.protocolMethodsRegistered;
     result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
     result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
     result.imageRetainedForProcessLifetime = true;
