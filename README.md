@@ -77,6 +77,8 @@ verifica un'eccezione lanciata da una dylib guest e catturata nel main executabl
 La fixture TLV inizializza inoltre i descrittori `__thread_vars` nel formato dyld v2
 e verifica storage `thread_local` inizializzato e zero-fill isolato tra pthread,
 inclusi costruzione lazy e distruzione di oggetti C++ tramite `__tlv_atexit`.
+La fixture Foundation verifica che `NSBundle.mainBundle` esponga identifier e risorse
+del bundle guest, anziché quelli del processo host `mosaic-run`.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
@@ -106,6 +108,8 @@ metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
 `LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
+Prima degli initializer, l'overlay Foundation associa inoltre `NSBundle.mainBundle`
+al path dell'applicazione guest, rendendo disponibili `Info.plist` e `Resources`.
 
 Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
 eseguire il delegate dell'app di esempio. Il percorso predefinito è headless per

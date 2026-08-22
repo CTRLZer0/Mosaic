@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <mosaic/exec/NativeJITProvider.h>
+#include <mosaic/foundation/FoundationOverlay.h>
 
 #include "ThreadLocalVariables.h"
 
@@ -798,6 +799,11 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
         }
     }
     status = objc::registerImage(prepared.image, prepared.objectiveC);
+    if (!status) {
+        return status;
+    }
+    status = foundation::FoundationOverlay::setGuestMainBundle(
+        prepared.plan.application.bundlePath);
     if (!status) {
         return status;
     }
