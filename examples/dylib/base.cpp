@@ -16,3 +16,7 @@ BaseInitializer initializer;
 extern "C" int mosaic_guest_base_value() {
     return initializedBase;
 }
+
+extern "C" int mosaic_guest_reexported_value() {
+    return initializedBase;
+}

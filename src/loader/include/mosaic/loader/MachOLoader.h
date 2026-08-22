@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -74,6 +75,7 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;
     std::vector<std::string> dependencies;
+    std::vector<size_t> reexportedDependencyIndexes;
     std::vector<std::string> runPaths;
     std::vector<SegmentInfo> segments;
     std::vector<ExportedSymbol> exports;

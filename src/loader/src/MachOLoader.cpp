@@ -472,6 +472,10 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             if (command == kIdDylib) {
                 parsed.installName = std::move(name);
             } else {
+                if (command == kReexportDylib) {
+                    parsed.reexportedDependencyIndexes.push_back(
+                        parsed.dependencies.size());
+                }
                 parsed.dependencies.push_back(std::move(name));
             }
         } else if (command == kRPath) {
