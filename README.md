@@ -66,6 +66,7 @@ Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La s
 esegue tramite il custom loader di Mosaic. Una fixture dedicata viene linkata con
 `-no_fixup_chains` e verifica end-to-end anche gli opcode legacy
 `LC_DYLD_INFO_ONLY` (rebase, bind e lazy bind) nell'eseguibile e in una dylib privata.
+Il decoder copre anche le catene bind/rebase threaded ARM64 originali.
 Include inoltre un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
