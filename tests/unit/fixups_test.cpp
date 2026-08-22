@@ -45,6 +45,19 @@ private:
     std::filesystem::path path_;
 };
 
+std::vector<uint8_t> readFile(const std::string& path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    require(static_cast<bool>(input), "fixup test can read fixture image");
+    const auto size = input.tellg();
+    require(size >= 0, "fixup fixture size is available");
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    input.seekg(0);
+    require(bytes.empty() ||
+                static_cast<bool>(input.read(reinterpret_cast<char*>(bytes.data()), size)),
+            "fixup test reads the complete fixture image");
+    return bytes;
+}
+
 void writeLittle16(std::span<uint8_t> bytes, size_t offset, uint16_t value) {
     bytes[offset] = static_cast<uint8_t>(value);
     bytes[offset + 1] = static_cast<uint8_t>(value >> 8U);
@@ -248,7 +261,9 @@ void testLegacyApplication(const std::string& path) {
         path, mapped,
         [&sawPuts](const auto& imported) {
             sawPuts = sawPuts || imported.name == "_puts";
-            require(imported.name == "_puts" || imported.name == "dyld_stub_binder",
+            require(imported.name == "_puts" ||
+                        imported.name == "_mosaic_legacy_answer" ||
+                        imported.name == "dyld_stub_binder",
                     "legacy import name is decoded");
             return std::optional<uint64_t>(0x700000000ULL);
         },
@@ -280,15 +295,80 @@ void testLegacyApplication(const std::string& path) {
     }
 }
 
+void testLegacyDylib(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo imageInfo;
+    auto status = loader.inspectImage(path, imageInfo);
+    require(static_cast<bool>(status), status.message);
+    require(imageInfo.type == mosaic::loader::ImageType::DynamicLibrary,
+            "legacy guest is recognized as a dylib");
+    require(imageInfo.dyldInfo.has_value() && !imageInfo.chainedFixups.has_value(),
+            "legacy guest dylib exposes opcode fixups only");
+    const auto exported = std::find_if(
+        imageInfo.exports.begin(), imageInfo.exports.end(), [](const auto& symbol) {
+            return symbol.name == "_mosaic_legacy_answer";
+        });
+    require(exported != imageInfo.exports.end(),
+            "LC_DYLD_INFO export trie exposes the guest function");
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(path, 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    status = loader.materializeImage(path, mapped.preferredBaseAddress() + 0x8000, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        path, mapped,
+        [](const auto&) { return std::optional<uint64_t>(0x710000000ULL); },
+        fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.rebaseCount() > 0 && fixupInfo.bindCount() > 0,
+            "legacy guest dylib applies both rebase and bind opcodes");
+}
+
+void testLegacyFailureIsTransactional(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo originalInfo;
+    auto status = loader.inspectImage(path, originalInfo);
+    require(static_cast<bool>(status) && originalInfo.dyldInfo.has_value(),
+            "transaction fixture exposes legacy dyld info");
+    auto bytes = readFile(path);
+    const uint64_t bindOffset = originalInfo.sliceOffset +
+                                originalInfo.dyldInfo->bind.fileOffset;
+    require(bindOffset < bytes.size() && originalInfo.dyldInfo->bind.size > 0,
+            "transaction fixture has a mutable bind opcode");
+    bytes[static_cast<size_t>(bindOffset)] = 0xd0;  // BIND_OPCODE_THREADED
+    TemporaryFile malformed(bytes);
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(malformed.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    status = loader.materializeImage(
+        malformed.path().string(), mapped.preferredBaseAddress() + 0x4000, mapped);
+    require(static_cast<bool>(status), status.message);
+    const std::vector<uint8_t> before(mapped.bytes().begin(), mapped.bytes().end());
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        malformed.path().string(), mapped,
+        [](const auto&) { return std::optional<uint64_t>(0x720000000ULL); },
+        fixupInfo);
+    require(status.code == mosaic::core::StatusCode::Unsupported,
+            "threaded legacy bind opcodes report Unsupported");
+    require(std::equal(mapped.bytes().begin(), mapped.bytes().end(), before.begin()),
+            "failed legacy relocation leaves guest memory unchanged");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
-    require(argc == 4,
+    require(argc == 5,
             "fixup test receives chained and legacy bundle executables");
     testApplication(argv[1], false);
     testApplication(argv[2], true);
     testArm64eAuthentication();
     testLegacyApplication(argv[3]);
+    testLegacyDylib(argv[4]);
+    testLegacyFailureIsTransactional(argv[3]);
 
     mosaic::loader::MachOLoader loader;
     mosaic::loader::MappedImage unresolvedImage;

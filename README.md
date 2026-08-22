@@ -65,7 +65,8 @@ La build host produce bundle macOS ARM64 che coprono C++, inizializzatori Mach-O
 Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La suite li
 esegue tramite il custom loader di Mosaic. Una fixture dedicata viene linkata con
 `-no_fixup_chains` e verifica end-to-end anche gli opcode legacy
-`LC_DYLD_INFO_ONLY` (rebase, bind e lazy bind). Include inoltre un'app che importa una dylib
+`LC_DYLD_INFO_ONLY` (rebase, bind e lazy bind) nell'eseguibile e in una dylib privata.
+Include inoltre un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
 da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
