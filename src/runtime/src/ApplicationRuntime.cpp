@@ -167,9 +167,16 @@ bool pathIsWithin(const std::filesystem::path& parent,
     return parentEnd == parent.end();
 }
 
+struct RunPathImage {
+    std::string path;
+    std::vector<std::string> runPaths;
+};
+
+using RunPathStack = std::vector<RunPathImage>;
+
 std::optional<std::string> resolveGuestDependencyPath(
     const process::ApplicationInfo& application, const std::string& requesterPath,
-    const loader::ImageInfo& requester, std::string_view installName) {
+    const RunPathStack& runPathStack, std::string_view installName) {
     const std::filesystem::path bundle(application.bundlePath);
     std::vector<std::filesystem::path> candidates;
     constexpr std::string_view kRPath = "@rpath/";
@@ -177,16 +184,19 @@ std::optional<std::string> resolveGuestDependencyPath(
     constexpr std::string_view kExecutablePath = "@executable_path/";
     if (installName.starts_with(kRPath)) {
         const std::filesystem::path suffix(installName.substr(kRPath.size()));
-        for (const auto& runPath : requester.runPaths) {
-            if (runPath.starts_with(kLoaderPath)) {
-                candidates.push_back(std::filesystem::path(requesterPath).parent_path() /
-                                     runPath.substr(kLoaderPath.size()) / suffix);
-            } else if (runPath.starts_with(kExecutablePath)) {
-                candidates.push_back(
-                    std::filesystem::path(application.executablePath).parent_path() /
-                    runPath.substr(kExecutablePath.size()) / suffix);
-            } else if (std::filesystem::path(runPath).is_absolute()) {
-                candidates.push_back(std::filesystem::path(runPath) / suffix);
+        for (const auto& runPathImage : runPathStack) {
+            for (const auto& runPath : runPathImage.runPaths) {
+                if (runPath.starts_with(kLoaderPath)) {
+                    candidates.push_back(
+                        std::filesystem::path(runPathImage.path).parent_path() /
+                        runPath.substr(kLoaderPath.size()) / suffix);
+                } else if (runPath.starts_with(kExecutablePath)) {
+                    candidates.push_back(
+                        std::filesystem::path(application.executablePath).parent_path() /
+                        runPath.substr(kExecutablePath.size()) / suffix);
+                } else if (std::filesystem::path(runPath).is_absolute()) {
+                    candidates.push_back(std::filesystem::path(runPath) / suffix);
+                }
             }
         }
         candidates.push_back(bundle / "Contents" / "Frameworks" / suffix);
@@ -360,13 +370,18 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
 
     std::set<std::string> visitingGuestImages;
     std::set<std::string> completedGuestImages;
-    std::function<core::Status(const std::string&)> inspectGuestImage;
+    std::function<core::Status(const std::string&, const RunPathStack&)>
+        inspectGuestImage;
     std::function<core::Status(const std::string&, const loader::ImageInfo&,
-                               std::vector<DependencyPlan>&)>
+                               std::vector<DependencyPlan>&, const RunPathStack&)>
         classifyDependencies;
     classifyDependencies =
         [&](const std::string& requesterPath, const loader::ImageInfo& requester,
-            std::vector<DependencyPlan>& dependencies) -> core::Status {
+            std::vector<DependencyPlan>& dependencies,
+            const RunPathStack& inheritedRunPaths) -> core::Status {
+        RunPathStack activeRunPaths = inheritedRunPaths;
+        activeRunPaths.insert(activeRunPaths.begin(),
+                              {requesterPath, requester.runPaths});
         for (const auto& installName : requester.dependencies) {
             DependencyPlan dependency;
             dependency.installName = installName;
@@ -376,10 +391,12 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
                                              ? DependencyDisposition::HostForward
                                              : DependencyDisposition::CompatibilityLayer;
             } else if (const auto guestPath = resolveGuestDependencyPath(
-                           plan.application, requesterPath, requester, installName)) {
+                           plan.application, requesterPath, activeRunPaths,
+                           installName)) {
                 dependency.targetInstallName = *guestPath;
                 dependency.disposition = DependencyDisposition::GuestImage;
-                auto dependencyStatus = inspectGuestImage(*guestPath);
+                auto dependencyStatus =
+                    inspectGuestImage(*guestPath, activeRunPaths);
                 if (!dependencyStatus) {
                     return dependencyStatus;
                 }
@@ -388,7 +405,8 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
         }
         return core::Status::ok();
     };
-    inspectGuestImage = [&](const std::string& path) -> core::Status {
+    inspectGuestImage = [&](const std::string& path,
+                            const RunPathStack& inheritedRunPaths) -> core::Status {
         if (completedGuestImages.contains(path)) {
             return core::Status::ok();
         }
@@ -418,7 +436,8 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
             return guestStatus;
         }
         guest.mappedImageSize = guestMapping.bytes().size();
-        guestStatus = classifyDependencies(path, guest.image, guest.dependencies);
+        guestStatus = classifyDependencies(path, guest.image, guest.dependencies,
+                                           inheritedRunPaths);
         if (!guestStatus) {
             return guestStatus;
         }
@@ -428,7 +447,7 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
         return core::Status::ok();
     };
     status = classifyDependencies(plan.application.executablePath, plan.mainImage,
-                                  plan.dependencies);
+                                  plan.dependencies, {});
     if (!status) {
         return status;
     }

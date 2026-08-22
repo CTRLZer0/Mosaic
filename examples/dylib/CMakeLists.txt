@@ -36,7 +36,7 @@ add_executable(mosaic_dylib_app MACOSX_BUNDLE main.mm)
 set_target_properties(mosaic_dylib_app PROPERTIES
     OUTPUT_NAME "${MOSAIC_DYLIB_EXECUTABLE}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicDylib-Info.plist"
-    BUILD_RPATH "@executable_path/../Frameworks")
+    BUILD_RPATH "@executable_path/../Frameworks;@executable_path/../Shared")
 target_link_libraries(mosaic_dylib_app
     PRIVATE mosaic_guest_math mosaic_guest_facade mosaic_guest_object
             "${MOSAIC_DYLIB_FOUNDATION_FRAMEWORK}")
@@ -46,12 +46,16 @@ mosaic_enable_warnings(mosaic_dylib_app)
 add_custom_command(TARGET mosaic_dylib_app POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Shared"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_base>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:mosaic_guest_math>"
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_math>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:mosaic_guest_base>"
-        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_base>"
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Shared/$<TARGET_FILE_NAME:mosaic_guest_base>"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:mosaic_guest_object>"
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_object>"
