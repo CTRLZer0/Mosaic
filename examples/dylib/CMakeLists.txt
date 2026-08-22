@@ -4,6 +4,15 @@ set_target_properties(mosaic_guest_base PROPERTIES
     MACOSX_RPATH ON)
 mosaic_enable_warnings(mosaic_guest_base)
 
+add_library(mosaic_guest_facade SHARED facade.cpp)
+set_target_properties(mosaic_guest_facade PROPERTIES
+    OUTPUT_NAME MosaicGuestFacade
+    MACOSX_RPATH ON)
+add_dependencies(mosaic_guest_facade mosaic_guest_base)
+target_link_options(mosaic_guest_facade PRIVATE
+    "LINKER:-reexport_library,$<TARGET_FILE:mosaic_guest_base>")
+mosaic_enable_warnings(mosaic_guest_facade)
+
 add_library(mosaic_guest_math SHARED math.cpp)
 set_target_properties(mosaic_guest_math PROPERTIES
     OUTPUT_NAME MosaicGuestMath
@@ -29,7 +38,9 @@ set_target_properties(mosaic_dylib_app PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicDylib-Info.plist"
     BUILD_RPATH "@executable_path/../Frameworks")
 target_link_libraries(mosaic_dylib_app
-    PRIVATE mosaic_guest_math mosaic_guest_object "${MOSAIC_DYLIB_FOUNDATION_FRAMEWORK}")
+    PRIVATE mosaic_guest_math mosaic_guest_facade mosaic_guest_object
+            "${MOSAIC_DYLIB_FOUNDATION_FRAMEWORK}")
+target_link_directories(mosaic_dylib_app PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 mosaic_enable_warnings(mosaic_dylib_app)
 
 add_custom_command(TARGET mosaic_dylib_app POST_BUILD
@@ -44,6 +55,9 @@ add_custom_command(TARGET mosaic_dylib_app POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:mosaic_guest_object>"
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_object>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:mosaic_guest_facade>"
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_facade>"
     VERBATIM)
 
 if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
@@ -60,5 +74,5 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_dylib_execute
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>")
     set_tests_properties(app_dylib_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "guest dylib returned 42 and Objective-C 42")
+        PASS_REGULAR_EXPRESSION "guest dylib returned 42 and Objective-C 42, re-export 21")
 endif()

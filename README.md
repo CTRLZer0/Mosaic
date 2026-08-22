@@ -66,7 +66,7 @@ Foundation, classi Objective-C definite dal guest e un primo flusso AppKit. La s
 esegue tramite il custom loader di Mosaic. Include anche un'app che importa una dylib
 privata da `Contents/Frameworks`, risolta attraverso il suo export trie:
 il fixture include dipendenze transitive, initializer e una classe Objective-C esportata
-da una delle dylib guest.
+da una delle dylib guest, oltre a un facade `LC_REEXPORT_DYLIB`.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure

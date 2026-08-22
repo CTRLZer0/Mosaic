@@ -405,6 +405,59 @@ core::Status ApplicationRuntime::prepareAtAddresses(
             exports.emplace(symbol.name, address);
         }
     }
+    bool madeReexportProgress = true;
+    while (madeReexportProgress) {
+        madeReexportProgress = false;
+        for (const auto& guest : prepared.guestImages) {
+            auto& exports = guestExports.at(guest.plan.path);
+            for (const size_t dependencyIndex :
+                 guest.plan.image.reexportedDependencyIndexes) {
+                if (dependencyIndex >= guest.plan.dependencies.size()) {
+                    return core::Status::error(
+                        core::StatusCode::InvalidFormat,
+                        "guest dylib LC_REEXPORT_DYLIB ordinal is invalid");
+                }
+                const auto& dependency = guest.plan.dependencies[dependencyIndex];
+                if (dependency.disposition != DependencyDisposition::GuestImage) {
+                    continue;
+                }
+                const auto targetImage = guestExports.find(dependency.targetInstallName);
+                if (targetImage == guestExports.end()) {
+                    continue;
+                }
+                for (const auto& [name, address] : targetImage->second) {
+                    const auto [position, inserted] = exports.emplace(name, address);
+                    (void)position;
+                    madeReexportProgress = madeReexportProgress || inserted;
+                }
+            }
+            for (const auto& symbol : guest.plan.image.exports) {
+                if (!symbol.isReexport() || exports.contains(symbol.name)) {
+                    continue;
+                }
+                if (symbol.reexportOrdinal == 0 ||
+                    symbol.reexportOrdinal > guest.plan.dependencies.size()) {
+                    return core::Status::error(core::StatusCode::InvalidFormat,
+                                               "guest dylib re-export ordinal is invalid");
+                }
+                const auto& dependency =
+                    guest.plan.dependencies[static_cast<size_t>(symbol.reexportOrdinal - 1)];
+                if (dependency.disposition != DependencyDisposition::GuestImage) {
+                    continue;
+                }
+                const auto targetImage = guestExports.find(dependency.targetInstallName);
+                if (targetImage == guestExports.end()) {
+                    continue;
+                }
+                const auto targetSymbol = targetImage->second.find(symbol.importName);
+                if (targetSymbol == targetImage->second.end()) {
+                    continue;
+                }
+                exports.emplace(symbol.name, targetSymbol->second);
+                madeReexportProgress = true;
+            }
+        }
+    }
 
     const auto resolverFor =
         [this, &libraries, &guestExports](const std::vector<DependencyPlan>& dependencies) {

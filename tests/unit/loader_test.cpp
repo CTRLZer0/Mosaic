@@ -173,6 +173,18 @@ int main(int argc, char** argv) try {
         require(exported->imageOffset != 0,
                 "regular guest export has a non-zero image offset");
     }
+    if (argc >= 3) {
+        mosaic::loader::ImageInfo facade;
+        status = loader.inspectImage(argv[2], facade);
+        require(static_cast<bool>(status), status.message);
+        require(facade.reexportedDependencyIndexes.size() == 1,
+                "LC_REEXPORT_DYLIB is preserved in dependency metadata");
+        const size_t reexportIndex = facade.reexportedDependencyIndexes.front();
+        require(reexportIndex < facade.dependencies.size() &&
+                    facade.dependencies[reexportIndex].find("MosaicGuestBase") !=
+                        std::string::npos,
+                "facade re-exports the expected guest base library");
+    }
 
     mosaic::loader::ImageInfo missing;
     status = loader.inspectImage("/definitely/missing/Mosaic.app/Mosaic", missing);
