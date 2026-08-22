@@ -10,7 +10,7 @@ bool NativeJITProvider::prepare() {
     return false;
 }
 
-bool NativeJITProvider::enableForProcess(pid_t targetPID) {
+bool NativeJITProvider::enableForProcess(pid_t) {
     return false;
 }
 

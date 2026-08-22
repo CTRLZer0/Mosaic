@@ -2,10 +2,12 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 namespace mosaic::process {
@@ -63,6 +65,13 @@ core::Status readFile(const std::filesystem::path& path, std::vector<uint8_t>& b
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+bool isWithin(const std::filesystem::path& parent, const std::filesystem::path& child) {
+    const auto [parentEnd, childEnd] =
+        std::mismatch(parent.begin(), parent.end(), child.begin(), child.end());
+    (void)childEnd;
+    return parentEnd == parent.end();
 }
 
 }  // namespace
@@ -133,7 +142,15 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
         return core::Status::error(core::StatusCode::NotFound,
                                    "bundle executable not found: " + executable.string());
     }
-    parsed.executablePath = std::filesystem::absolute(executable).lexically_normal().string();
+    const auto canonicalBundle = std::filesystem::weakly_canonical(bundle, error);
+    if (error) {
+        return invalid("unable to canonicalize application bundle path");
+    }
+    const auto canonicalExecutable = std::filesystem::weakly_canonical(executable, error);
+    if (error || !isWithin(canonicalBundle, canonicalExecutable)) {
+        return invalid("bundle executable resolves outside the application bundle");
+    }
+    parsed.executablePath = canonicalExecutable.string();
     out = std::move(parsed);
     return core::Status::ok();
 }

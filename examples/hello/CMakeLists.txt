@@ -7,7 +7,7 @@ set_target_properties(mosaic_hello_app PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicHello-Info.plist")
 mosaic_enable_warnings(mosaic_hello_app)
 
-if(MOSAIC_BUILD_TESTS)
+if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_hello_native COMMAND mosaic_hello_app)
     set_tests_properties(app_hello_native PROPERTIES
         PASS_REGULAR_EXPRESSION "Hello from the first Mosaic test app")

@@ -19,8 +19,10 @@ scheduling) — vedi `docs/adr/`.
 
 ## Milestone indicative
 
-1. **M0 — scaffold**: build verde, smoke test, CI. *(questo commit)*
-2. **M1 — loader**: mapping Mach-O reale (ARM64/ARM64e), chained fixups, code signature check.
-3. **M2 — routing + forwarding**: framework router completo, Darwin forwarding end-to-end.
-4. **M3 — AppKit minimo**: NSWindow/NSView mappati su UIKit per un'app demo.
-5. **M4 — tooling chiuso**: api-diff → shimgen → compatdb pipeline automatica.
+1. **M0 — scaffold**: build verde e smoke test. *(completata)*
+2. **M0.5 — app preflight**: discovery `.app`, parsing Mach-O ARM64/ARM64e, routing
+   iniziale e fixture console/AppKit testabili. *(completata)*
+3. **M1 — loader**: mapping Mach-O reale, chained fixups e code signature check.
+4. **M2 — routing + forwarding**: framework router completo, Darwin forwarding end-to-end.
+5. **M3 — AppKit minimo**: NSWindow/NSView mappati su UIKit per un'app demo.
+6. **M4 — tooling chiuso**: api-diff → shimgen → compatdb pipeline automatica.
