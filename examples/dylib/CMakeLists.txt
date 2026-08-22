@@ -1,7 +1,14 @@
+add_library(mosaic_guest_base SHARED base.cpp)
+set_target_properties(mosaic_guest_base PROPERTIES
+    OUTPUT_NAME MosaicGuestBase
+    MACOSX_RPATH ON)
+mosaic_enable_warnings(mosaic_guest_base)
+
 add_library(mosaic_guest_math SHARED math.cpp)
 set_target_properties(mosaic_guest_math PROPERTIES
     OUTPUT_NAME MosaicGuestMath
     MACOSX_RPATH ON)
+target_link_libraries(mosaic_guest_math PRIVATE mosaic_guest_base)
 mosaic_enable_warnings(mosaic_guest_math)
 
 set(MOSAIC_DYLIB_EXECUTABLE MosaicDylib)
@@ -21,6 +28,9 @@ add_custom_command(TARGET mosaic_dylib_app POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE:mosaic_guest_math>"
         "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_math>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "$<TARGET_FILE:mosaic_guest_base>"
+        "$<TARGET_BUNDLE_DIR:mosaic_dylib_app>/Contents/Frameworks/$<TARGET_FILE_NAME:mosaic_guest_base>"
     VERBATIM)
 
 if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
