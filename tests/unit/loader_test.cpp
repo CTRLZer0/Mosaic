@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -9,6 +10,7 @@
 
 #include <mosaic/core/Status.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/MappedImage.h>
 
 #include "TestSupport.h"
 
@@ -78,6 +80,31 @@ int main(int argc, char** argv) try {
     status = loader.loadImage(argv[0]);
     require(static_cast<bool>(status), status.message);
     require(loader.images().size() == 1, "loadImage records a validated image");
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(argv[0], 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    require(!mapped.bytes().empty(), "materialized image owns guest memory");
+    require(mapped.loadAddress() == mapped.preferredBaseAddress(),
+            "default materialization preserves preferred addresses");
+    require(mapped.slide() == 0, "default materialization has no slide");
+    require(mapped.entryPointAddress().has_value(),
+            "materialized executable resolves its runtime entry point");
+    const auto text = std::find_if(image.segments.begin(), image.segments.end(),
+                                   [](const auto& segment) { return segment.name == "__TEXT"; });
+    require(text != image.segments.end(), "test executable contains __TEXT");
+    const auto textOffset = mapped.offsetForVMAddress(text->virtualAddress, text->fileSize);
+    require(textOffset.has_value(), "__TEXT preferred address maps to guest memory");
+    require(mapped.bytes()[*textOffset] == 0xcf && mapped.bytes()[*textOffset + 1] == 0xfa,
+            "materialized __TEXT starts with the Mach-O magic");
+
+    mosaic::loader::MappedImage slid;
+    constexpr uint64_t kTestSlide = 0x4000;
+    status = loader.materializeImage(argv[0], mapped.preferredBaseAddress() + kTestSlide, slid);
+    require(static_cast<bool>(status), status.message);
+    require(slid.slide() == kTestSlide, "explicit load address applies a deterministic slide");
+    require(*slid.entryPointAddress() == *mapped.entryPointAddress() + kTestSlide,
+            "runtime entry point follows the image slide");
 
     const auto executable = readFile(argv[0]);
     require(image.sliceOffset + image.sliceSize <= executable.size(),
