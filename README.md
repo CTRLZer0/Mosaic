@@ -32,12 +32,16 @@ reimplementa solo ciò che manca.
 │   ├── input/              Input, clipboard, drag-and-drop
 │   ├── graphics/           Metal nativo, CoreGraphics/QuartzCore, ANGLE, MoltenVK
 │   ├── media/              Pipeline audio/video
+│   ├── exec/               Provider di esecuzione e abilitazione JIT
+│   ├── runtime/            Bundle discovery e launch preflight
 │   └── dbt/                Backend x86_64 dynamic binary translation (opzionale)
 ├── swift/MosaicKit/        Pacchetto SwiftPM: Swift runtime overlay
 ├── tools/
 │   ├── api-diff/           Diff automatico API macOS ↔ iOS
 │   ├── shimgen/            Generazione automatica degli shim
-│   └── difftest/           Differential testing harness macOS ↔ Mosaic
+│   ├── difftest/           Differential testing harness macOS ↔ Mosaic
+│   └── mosaic-run/         CLI host per il preflight delle app
+├── examples/               App macOS minime usate dai test end-to-end
 ├── db/                     Compatibility database (schema + seed)
 ├── tests/
 │   ├── unit/               Test unitari (CTest)
@@ -54,6 +58,24 @@ cmake -B build -G Ninja -DMOSAIC_BUILD_TESTS=ON -DMOSAIC_BUILD_DBT=OFF
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+## Primo preflight di applicazioni
+
+La build host produce due bundle di prova: una semplice app console e una piccola app
+AppKit con finestra. La suite verifica entrambi i bundle e il routing delle loro
+dipendenze:
+
+```bash
+ctest --test-dir build -R app_ --output-on-failure
+build/tools/mosaic-run/mosaic-run build/examples/hello/MosaicHello.app
+build/tools/mosaic-run/mosaic-run build/examples/window/MosaicWindow.app
+```
+
+`mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
+ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisce il
+piano di routing. `Preflight: READY` significa che questo piano è completo; in questa
+milestone il runtime non mappa ancora le pagine del guest e non trasferisce il controllo
+all'entry point. Questo è il confine intenzionale prima di relocazioni e chained fixups.
 
 Pacchetto SwiftPM:
 

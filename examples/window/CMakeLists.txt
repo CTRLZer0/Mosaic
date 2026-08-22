@@ -9,7 +9,7 @@ find_library(MOSAIC_APPKIT_FRAMEWORK AppKit REQUIRED)
 target_link_libraries(mosaic_window_app PRIVATE "${MOSAIC_APPKIT_FRAMEWORK}")
 mosaic_enable_warnings(mosaic_window_app)
 
-if(MOSAIC_BUILD_TESTS)
+if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_window_preflight
         COMMAND mosaic_run "$<TARGET_BUNDLE_DIR:mosaic_window_app>")
     set_tests_properties(app_window_preflight PROPERTIES

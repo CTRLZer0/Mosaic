@@ -20,6 +20,7 @@ include(MosaicModules)
 
 option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
+option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
 option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 
@@ -44,9 +45,11 @@ add_subdirectory(src/media)
 add_subdirectory(src/exec)
 add_subdirectory(src/runtime)
 
-add_subdirectory(tools/mosaic-run)
+if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    add_subdirectory(tools/mosaic-run)
+endif()
 
-if(MOSAIC_BUILD_EXAMPLES)
+if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/hello)
     add_subdirectory(examples/window)
 endif()

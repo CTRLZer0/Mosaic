@@ -10,7 +10,7 @@ bool DebugJITProvider::prepare() {
     return false;
 }
 
-bool DebugJITProvider::enableForProcess(pid_t targetPID) {
+bool DebugJITProvider::enableForProcess(pid_t) {
     return false;
 }
 
