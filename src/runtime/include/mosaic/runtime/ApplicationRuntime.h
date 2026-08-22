@@ -62,6 +62,7 @@ struct ExecutionResult {
     size_t initializerCount = 0;
     size_t selectorCount = 0;
     size_t objectiveCClassCount = 0;
+    size_t objectiveCCategoryCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t objectiveCIvarCount = 0;
     int exitCode = 0;

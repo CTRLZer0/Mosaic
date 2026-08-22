@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -20,6 +21,8 @@ namespace mosaic::objc {
 namespace {
 
 constexpr uint32_t kMethodEntrySizeMask = 0x0000fffcU;
+constexpr uint32_t kSmallMethodListFlag = 0x80000000U;
+constexpr uint32_t kDirectSelectorFlag = 0x40000000U;
 constexpr uint64_t kClassDataPointerMask = 0x00007ffffffffff8ULL;
 constexpr size_t kClassObjectSize = 40;
 constexpr size_t kClassSuperclassOffset = 8;
@@ -35,6 +38,20 @@ struct ClassDescriptor {
     std::string name;
     size_t methodCount = 0;
     size_t ivarCount = 0;
+};
+
+struct MethodDescriptor {
+    SEL selector = nullptr;
+    std::string types;
+    uint64_t implementation = 0;
+};
+
+struct CategoryDescriptor {
+    uint64_t address = 0;
+    uint64_t targetClass = 0;
+    std::string name;
+    std::vector<MethodDescriptor> instanceMethods;
+    std::vector<MethodDescriptor> classMethods;
 };
 
 uint32_t readLittle32(std::span<const uint8_t> bytes, size_t offset) {
@@ -85,6 +102,124 @@ core::Status guestString(const loader::MappedImage& image, uint64_t address, std
                                    std::string(description) + " is not terminated");
     }
     out.assign(begin, terminator);
+    return core::Status::ok();
+}
+
+std::optional<uint64_t> addRelativeOffset(uint64_t base, int32_t relative) {
+    if (relative >= 0) {
+        const auto positive = static_cast<uint64_t>(relative);
+        if (base > std::numeric_limits<uint64_t>::max() - positive) {
+            return std::nullopt;
+        }
+        return base + positive;
+    }
+    const auto magnitude = static_cast<uint64_t>(-static_cast<int64_t>(relative));
+    if (base < magnitude) {
+        return std::nullopt;
+    }
+    return base - magnitude;
+}
+
+core::Status parseMethodList(const loader::MappedImage& image, uint64_t listAddress,
+                             std::vector<MethodDescriptor>& out) {
+    if (listAddress == 0) {
+        return core::Status::ok();
+    }
+    size_t headerOffset = 0;
+    auto status = runtimeOffset(image, listAddress, 8, headerOffset,
+                                "Objective-C method list");
+    if (!status) {
+        return status;
+    }
+    const uint32_t flagsAndSize = readLittle32(image.bytes(), headerOffset);
+    const uint32_t entrySize = flagsAndSize & kMethodEntrySizeMask;
+    const uint32_t count = readLittle32(image.bytes(), headerOffset + 4);
+    const bool small = (flagsAndSize & kSmallMethodListFlag) != 0;
+    const bool directSelectors = (flagsAndSize & kDirectSelectorFlag) != 0;
+    const uint32_t minimumEntrySize = small ? 12U : 24U;
+    if (entrySize < minimumEntrySize ||
+        count > (std::numeric_limits<uint64_t>::max() - 8U) / entrySize) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Objective-C method list has an invalid size");
+    }
+    const uint64_t byteCount = 8U + static_cast<uint64_t>(count) * entrySize;
+    size_t listOffset = 0;
+    status = runtimeOffset(image, listAddress, byteCount, listOffset,
+                           "Objective-C method list");
+    if (!status) {
+        return status;
+    }
+    out.reserve(out.size() + count);
+    for (uint32_t index = 0; index < count; ++index) {
+        const size_t entryOffset = listOffset + 8U + static_cast<size_t>(index) * entrySize;
+        const uint64_t entryAddress = listAddress + 8U + static_cast<uint64_t>(index) * entrySize;
+        MethodDescriptor method;
+        if (small) {
+            const auto nameAddress = addRelativeOffset(
+                entryAddress,
+                static_cast<int32_t>(readLittle32(image.bytes(), entryOffset)));
+            const auto typesAddress = addRelativeOffset(
+                entryAddress + 4,
+                static_cast<int32_t>(readLittle32(image.bytes(), entryOffset + 4)));
+            const auto implementationAddress = addRelativeOffset(
+                entryAddress + 8,
+                static_cast<int32_t>(readLittle32(image.bytes(), entryOffset + 8)));
+            if (!nameAddress.has_value() || !typesAddress.has_value() ||
+                !implementationAddress.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C relative method pointer overflows");
+            }
+            if (directSelectors) {
+                std::string selectorName;
+                status = guestString(image, *nameAddress, selectorName,
+                                     "Objective-C direct selector");
+                if (!status) {
+                    return status;
+                }
+                method.selector = sel_registerName(selectorName.c_str());
+            } else {
+                size_t selectorOffset = 0;
+                status = runtimeOffset(image, *nameAddress, sizeof(uint64_t), selectorOffset,
+                                       "Objective-C selector reference");
+                if (!status) {
+                    return status;
+                }
+                method.selector = reinterpret_cast<SEL>(
+                    readLittle64(image.bytes(), selectorOffset));
+            }
+            status = guestString(image, *typesAddress, method.types,
+                                 "Objective-C method type encoding");
+            if (!status) {
+                return status;
+            }
+            method.implementation = *implementationAddress;
+        } else {
+            const uint64_t selector = readLittle64(image.bytes(), entryOffset);
+            if (image.offsetForRuntimeAddress(selector).has_value()) {
+                std::string selectorName;
+                status = guestString(image, selector, selectorName,
+                                     "Objective-C selector name");
+                if (!status) {
+                    return status;
+                }
+                method.selector = sel_registerName(selectorName.c_str());
+            } else {
+                method.selector = reinterpret_cast<SEL>(selector);
+            }
+            status = guestString(image, readLittle64(image.bytes(), entryOffset + 8),
+                                 method.types, "Objective-C method type encoding");
+            if (!status) {
+                return status;
+            }
+            method.implementation = readLittle64(image.bytes(), entryOffset + 16);
+        }
+        if (method.selector == nullptr || method.implementation == 0 ||
+            !image.offsetForRuntimeAddress(method.implementation).has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Objective-C category method has an invalid selector or IMP");
+        }
+        out.push_back(std::move(method));
+    }
     return core::Status::ok();
 }
 
@@ -219,6 +354,104 @@ core::Status collectClasses(const loader::MappedImage& image,
     return core::Status::ok();
 }
 
+core::Status parseCategory(const loader::MappedImage& image, uint64_t categoryAddress,
+                           CategoryDescriptor& out) {
+    size_t categoryOffset = 0;
+    auto status = runtimeOffset(image, categoryAddress, 32, categoryOffset,
+                                "Objective-C category metadata");
+    if (!status) {
+        return status;
+    }
+    CategoryDescriptor descriptor;
+    descriptor.address = categoryAddress;
+    status = guestString(image, readLittle64(image.bytes(), categoryOffset), descriptor.name,
+                         "Objective-C category name");
+    if (!status) {
+        return status;
+    }
+    descriptor.targetClass = readLittle64(image.bytes(), categoryOffset + 8);
+    status = parseMethodList(image, readLittle64(image.bytes(), categoryOffset + 16),
+                             descriptor.instanceMethods);
+    if (!status) {
+        return status;
+    }
+    status = parseMethodList(image, readLittle64(image.bytes(), categoryOffset + 24),
+                             descriptor.classMethods);
+    if (!status) {
+        return status;
+    }
+    if (descriptor.name.empty() || descriptor.targetClass == 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Objective-C category has no name or target class");
+    }
+    out = std::move(descriptor);
+    return core::Status::ok();
+}
+
+core::Status collectCategories(const loader::MappedImage& image,
+                               std::vector<CategoryDescriptor>& out) {
+    for (const auto& segment : image.info().segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__objc_catlist" && section.name != "__objc_nlcatlist") {
+                continue;
+            }
+            if (section.size % sizeof(uint64_t) != 0) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C category list has a partial pointer");
+            }
+            const auto sectionOffset =
+                image.offsetForVMAddress(section.virtualAddress, section.size);
+            if (!sectionOffset.has_value()) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "Objective-C category list is outside guest memory");
+            }
+            for (uint64_t index = 0; index < section.size / sizeof(uint64_t); ++index) {
+                const uint64_t categoryAddress = readLittle64(
+                    image.bytes(), *sectionOffset + index * sizeof(uint64_t));
+                if (categoryAddress == 0 ||
+                    std::any_of(out.begin(), out.end(), [categoryAddress](const auto& candidate) {
+                        return candidate.address == categoryAddress;
+                    })) {
+                    continue;
+                }
+                CategoryDescriptor descriptor;
+                auto status = parseCategory(image, categoryAddress, descriptor);
+                if (!status) {
+                    return status;
+                }
+                out.push_back(std::move(descriptor));
+            }
+        }
+    }
+    return core::Status::ok();
+}
+
+void installMethods(Class destination, const std::vector<MethodDescriptor>& methods,
+                    ObjectiveCImageInfo& info) {
+    for (const auto& method : methods) {
+        class_replaceMethod(destination, method.selector,
+                            reinterpret_cast<IMP>(method.implementation),
+                            method.types.c_str());
+        ++info.methodsRegistered;
+    }
+}
+
+core::Status registerCategories(const std::vector<CategoryDescriptor>& categories,
+                                ObjectiveCImageInfo& info) {
+    for (const auto& category : categories) {
+        Class targetClass = reinterpret_cast<Class>(category.targetClass);
+        Class metaClass = object_getClass(reinterpret_cast<id>(targetClass));
+        if (metaClass == nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Objective-C category target class is unavailable");
+        }
+        installMethods(targetClass, category.instanceMethods, info);
+        installMethods(metaClass, category.classMethods, info);
+        ++info.categoriesRegistered;
+    }
+    return core::Status::ok();
+}
+
 core::Status imageInfoAddress(const loader::MappedImage& image, uint64_t& out) {
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -296,6 +529,11 @@ core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) 
     if (!status) {
         return status;
     }
+    std::vector<CategoryDescriptor> categories;
+    status = collectCategories(image, categories);
+    if (!status) {
+        return status;
+    }
     out = prepared;
     return core::Status::ok();
 }
@@ -303,60 +541,70 @@ core::Status prepareImage(loader::MappedImage& image, ObjectiveCImageInfo& out) 
 core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo& info) {
     std::vector<ClassDescriptor> classes;
     auto status = collectClasses(image, classes);
-    if (!status || classes.empty()) {
-        return status;
-    }
-    uint64_t objcImageInfo = 0;
-    status = imageInfoAddress(image, objcImageInfo);
     if (!status) {
         return status;
     }
-    using ReadClassPair = Class (*)(Class, const void*);
-    auto* symbol = dlsym(RTLD_DEFAULT, "objc_readClassPair");
-    if (symbol == nullptr) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "host Objective-C runtime lacks objc_readClassPair");
+    std::vector<CategoryDescriptor> categories;
+    status = collectCategories(image, categories);
+    if (!status) {
+        return status;
     }
-    const auto readClassPair = reinterpret_cast<ReadClassPair>(symbol);
-    std::unordered_map<uint64_t, bool> guestClasses;
-    for (const auto& descriptor : classes) {
-        guestClasses.emplace(descriptor.address, false);
-    }
-
-    size_t remaining = classes.size();
-    while (remaining > 0) {
-        bool madeProgress = false;
-        for (const auto& descriptor : classes) {
-            if (guestClasses.at(descriptor.address)) {
-                continue;
-            }
-            if (const auto superclass = guestClasses.find(descriptor.superclass);
-                superclass != guestClasses.end() && !superclass->second) {
-                continue;
-            }
-            if (objc_getClass(descriptor.name.c_str()) != nullptr) {
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "Objective-C guest class conflicts with a host class");
-            }
-            Class guestClass = reinterpret_cast<Class>(descriptor.address);
-            if (readClassPair(guestClass, reinterpret_cast<const void*>(objcImageInfo)) !=
-                guestClass) {
-                return core::Status::error(core::StatusCode::InternalError,
-                                           "Objective-C runtime rejected a guest class pair");
-            }
-            guestClasses.at(descriptor.address) = true;
-            ++info.classesRegistered;
-            info.methodsRegistered += descriptor.methodCount;
-            info.ivarsRegistered += descriptor.ivarCount;
-            --remaining;
-            madeProgress = true;
+    if (!classes.empty()) {
+        uint64_t objcImageInfo = 0;
+        status = imageInfoAddress(image, objcImageInfo);
+        if (!status) {
+            return status;
         }
-        if (!madeProgress) {
+        using ReadClassPair = Class (*)(Class, const void*);
+        auto* symbol = dlsym(RTLD_DEFAULT, "objc_readClassPair");
+        if (symbol == nullptr) {
             return core::Status::error(core::StatusCode::Unsupported,
-                                       "Objective-C guest superclass graph cannot be resolved");
+                                       "host Objective-C runtime lacks objc_readClassPair");
+        }
+        const auto readClassPair = reinterpret_cast<ReadClassPair>(symbol);
+        std::unordered_map<uint64_t, bool> guestClasses;
+        for (const auto& descriptor : classes) {
+            guestClasses.emplace(descriptor.address, false);
+        }
+
+        size_t remaining = classes.size();
+        while (remaining > 0) {
+            bool madeProgress = false;
+            for (const auto& descriptor : classes) {
+                if (guestClasses.at(descriptor.address)) {
+                    continue;
+                }
+                if (const auto superclass = guestClasses.find(descriptor.superclass);
+                    superclass != guestClasses.end() && !superclass->second) {
+                    continue;
+                }
+                if (objc_getClass(descriptor.name.c_str()) != nullptr) {
+                    return core::Status::error(
+                        core::StatusCode::Unsupported,
+                        "Objective-C guest class conflicts with a host class");
+                }
+                Class guestClass = reinterpret_cast<Class>(descriptor.address);
+                if (readClassPair(guestClass, reinterpret_cast<const void*>(objcImageInfo)) !=
+                    guestClass) {
+                    return core::Status::error(
+                        core::StatusCode::InternalError,
+                        "Objective-C runtime rejected a guest class pair");
+                }
+                guestClasses.at(descriptor.address) = true;
+                ++info.classesRegistered;
+                info.methodsRegistered += descriptor.methodCount;
+                info.ivarsRegistered += descriptor.ivarCount;
+                --remaining;
+                madeProgress = true;
+            }
+            if (!madeProgress) {
+                return core::Status::error(
+                    core::StatusCode::Unsupported,
+                    "Objective-C guest superclass graph cannot be resolved");
+            }
         }
     }
-    return core::Status::ok();
+    return registerCategories(categories, info);
 }
 
 }  // namespace mosaic::objc

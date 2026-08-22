@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
                   << "Selectors:   " << execution.selectorCount << '\n'
                   << "ObjC classes:" << ' ' << execution.objectiveCClassCount << '\n'
+                  << "ObjC categories:" << ' ' << execution.objectiveCCategoryCount << '\n'
                   << "ObjC methods:" << ' ' << execution.objectiveCMethodCount << '\n'
                   << "ObjC ivars:  " << execution.objectiveCIvarCount << '\n'
                   << "Execution:  EXITED (" << execution.exitCode << ")\n";
