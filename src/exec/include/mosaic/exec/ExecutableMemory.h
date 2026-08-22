@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::exec {
@@ -18,7 +19,7 @@ public:
     ExecutableMemory(ExecutableMemory&& other) noexcept;
     ExecutableMemory& operator=(ExecutableMemory&& other) noexcept;
 
-    core::Status allocate(size_t imageSize);
+    core::Status allocate(size_t imageSize, const JITCapabilities& capabilities);
     core::Status installAndProtect(const loader::MappedImage& image);
 
     uint64_t baseAddress() const { return reinterpret_cast<uint64_t>(address_); }

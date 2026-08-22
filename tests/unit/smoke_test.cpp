@@ -3,10 +3,12 @@
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Log.h>
 #include <mosaic/exec/DebugJITProvider.h>
+#include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/InterpreterProvider.h>
 #include <mosaic/exec/JITActivationState.h>
 #include <mosaic/exec/JITRequest.h>
+#include <mosaic/exec/NativeJITProvider.h>
 #include <mosaic/foundation/FoundationOverlay.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 #include <mosaic/input/InputSubsystem.h>
@@ -74,9 +76,31 @@ int main() {
     require(provider.isAvailable(), "interpreter provider is available");
     require(provider.enableForProcess(0), "interpreter provider accepts current process");
     require(!provider.capabilities().jitEnabled, "interpreter provider does not advertise JIT");
+    exec::ExecutableMemory unauthorizedMemory;
+    require(!static_cast<bool>(
+                unauthorizedMemory.allocate(4096, provider.capabilities())),
+            "executable memory rejects a provider without JIT capability");
 
     exec::DebugJITProvider debugJIT;
     require(!debugJIT.isAvailable(), "debug JIT remains unavailable before integration");
+
+    bool debugActivationCalled = false;
+    exec::DebugJITProvider configuredDebugJIT([&debugActivationCalled](pid_t targetPID) {
+        debugActivationCalled = targetPID == 42;
+        return debugActivationCalled;
+    });
+    require(configuredDebugJIT.isAvailable(), "configured debug JIT is available");
+    require(configuredDebugJIT.prepare(), "configured debug JIT prepares");
+    require(configuredDebugJIT.enableForProcess(42), "configured debug JIT activates");
+    require(debugActivationCalled && configuredDebugJIT.capabilities().jitEnabled,
+            "debug JIT reports executable memory only after activation");
+
+    exec::NativeJITProvider nativeJIT;
+    require(nativeJIT.isAvailable(), "native execution is available on macOS");
+    require(nativeJIT.prepare() && nativeJIT.enableForProcess(0),
+            "native execution provider enables the current process");
+    require(nativeJIT.capabilities().jitEnabled,
+            "native execution provider authorizes executable memory");
 
     require(exec::kMosaicJITProtocolVersion == 1, "JIT protocol version is stable");
     exec::MosaicJITRequest request;

@@ -10,6 +10,7 @@
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Status.h>
 #include <mosaic/exec/ExecutableMemory.h>
+#include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/loader/ChainedFixups.h>
 #include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
@@ -69,6 +70,7 @@ struct ExecutionResult {
 class ApplicationRuntime {
 public:
     ApplicationRuntime();
+    explicit ApplicationRuntime(std::shared_ptr<exec::ExecutionProvider> executionProvider);
 
     core::Status preflight(const std::string& bundlePath, LaunchPlan& out) const;
     core::Status prepare(const std::string& bundlePath, uint64_t loadAddress,
@@ -86,6 +88,7 @@ private:
     loader::ChainedFixups chainedFixups_;
     routing::FrameworkRouter router_;
     appkit::AppKitCompat appKit_;
+    std::shared_ptr<exec::ExecutionProvider> executionProvider_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
 };
 

@@ -68,8 +68,13 @@ ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept
     return *this;
 }
 
-core::Status ExecutableMemory::allocate(size_t imageSize) {
+core::Status ExecutableMemory::allocate(size_t imageSize,
+                                        const JITCapabilities& capabilities) {
     release();
+    if (!capabilities.jitEnabled) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "execution provider has not enabled executable memory");
+    }
     if (imageSize == 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "cannot allocate an empty guest image");

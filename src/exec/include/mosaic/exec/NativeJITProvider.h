@@ -10,6 +10,10 @@ public:
     bool prepare() override;
     bool enableForProcess(pid_t targetPID) override;
     JITCapabilities capabilities() override;
+
+private:
+    bool prepared_ = false;
+    bool enabled_ = false;
 };
 
 }  // namespace mosaic::exec

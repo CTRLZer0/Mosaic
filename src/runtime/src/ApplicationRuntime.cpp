@@ -1,6 +1,7 @@
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -8,6 +9,8 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
+
+#include <mosaic/exec/NativeJITProvider.h>
 
 namespace mosaic::runtime {
 
@@ -91,7 +94,12 @@ bool PreparedApplication::isReadyForExecution() const {
     return plan.isReady() && fixups.present && fixups.applied;
 }
 
-ApplicationRuntime::ApplicationRuntime() {
+ApplicationRuntime::ApplicationRuntime()
+    : ApplicationRuntime(std::make_shared<exec::NativeJITProvider>()) {}
+
+ApplicationRuntime::ApplicationRuntime(
+    std::shared_ptr<exec::ExecutionProvider> executionProvider)
+    : executionProvider_(std::move(executionProvider)) {
     router_.addRoute("/usr/lib/libSystem.B.dylib", {"/usr/lib/libSystem.B.dylib", true});
     router_.addRoute("/usr/lib/libc++.1.dylib", {"/usr/lib/libc++.1.dylib", true});
     router_.addRoute("/usr/lib/libobjc.A.dylib", {"/usr/lib/libobjc.A.dylib", true});
@@ -268,8 +276,18 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     if (!status) {
         return status;
     }
+    if (executionProvider_ == nullptr || !executionProvider_->isAvailable()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "no native execution provider is available");
+    }
+    if (!executionProvider_->prepare() ||
+        !executionProvider_->enableForProcess(getpid())) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "execution provider could not enable the current process");
+    }
+    const auto executionCapabilities = executionProvider_->capabilities();
     exec::ExecutableMemory executableMemory;
-    status = executableMemory.allocate(plan.mappedImageSize);
+    status = executableMemory.allocate(plan.mappedImageSize, executionCapabilities);
     if (!status) {
         return status;
     }

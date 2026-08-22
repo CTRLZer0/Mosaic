@@ -1,21 +1,34 @@
 #include <mosaic/exec/DebugJITProvider.h>
 
+#include <utility>
+
 namespace mosaic::exec {
 
+DebugJITProvider::DebugJITProvider(ActivationHandler activationHandler)
+    : activationHandler_(std::move(activationHandler)) {}
+
 bool DebugJITProvider::isAvailable() {
-    return false;
+    return static_cast<bool>(activationHandler_);
 }
 
 bool DebugJITProvider::prepare() {
-    return false;
+    prepared_ = isAvailable();
+    return prepared_;
 }
 
-bool DebugJITProvider::enableForProcess(pid_t) {
-    return false;
+bool DebugJITProvider::enableForProcess(pid_t targetPID) {
+    if (!prepared_ || targetPID <= 0) {
+        return false;
+    }
+    enabled_ = activationHandler_(targetPID);
+    return enabled_;
 }
 
 JITCapabilities DebugJITProvider::capabilities() {
-    return {};
+    JITCapabilities capabilities;
+    capabilities.jitEnabled = enabled_;
+    capabilities.supportsPIDAttach = isAvailable();
+    return capabilities;
 }
 
 }  // namespace mosaic::exec
