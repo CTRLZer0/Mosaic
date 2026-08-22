@@ -1,0 +1,251 @@
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <unistd.h>
+
+#include <mosaic/core/Status.h>
+#include <mosaic/loader/ChainedFixups.h>
+#include <mosaic/loader/CodeSignature.h>
+#include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/MappedImage.h>
+
+#include "TestSupport.h"
+
+namespace {
+
+class TemporaryFile {
+public:
+    explicit TemporaryFile(std::span<const uint8_t> contents) {
+        path_ = std::filesystem::temp_directory_path() /
+                ("mosaic-arm64e-fixups-" + std::to_string(getpid()) + ".bin");
+        std::ofstream output(path_, std::ios::binary | std::ios::trunc);
+        output.write(reinterpret_cast<const char*>(contents.data()),
+                     static_cast<std::streamsize>(contents.size()));
+    }
+
+    ~TemporaryFile() {
+        std::error_code ignored;
+        std::filesystem::remove(path_, ignored);
+    }
+
+    const std::filesystem::path& path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+};
+
+void writeLittle16(std::span<uint8_t> bytes, size_t offset, uint16_t value) {
+    bytes[offset] = static_cast<uint8_t>(value);
+    bytes[offset + 1] = static_cast<uint8_t>(value >> 8U);
+}
+
+void writeLittle32(std::span<uint8_t> bytes, size_t offset, uint32_t value) {
+    for (unsigned int byte = 0; byte < 4; ++byte) {
+        bytes[offset + byte] = static_cast<uint8_t>(value >> (byte * 8U));
+    }
+}
+
+void writeLittle64(std::span<uint8_t> bytes, size_t offset, uint64_t value) {
+    for (unsigned int byte = 0; byte < 8; ++byte) {
+        bytes[offset + byte] = static_cast<uint8_t>(value >> (byte * 8U));
+    }
+}
+
+void writeSegment(std::span<uint8_t> bytes, size_t offset, std::string_view name,
+                  uint64_t vmAddress, uint64_t fileOffset, int32_t protections) {
+    writeLittle32(bytes, offset, 0x19);  // LC_SEGMENT_64
+    writeLittle32(bytes, offset + 4, 72);
+    std::memcpy(bytes.data() + offset + 8, name.data(), name.size());
+    writeLittle64(bytes, offset + 24, vmAddress);
+    writeLittle64(bytes, offset + 32, 0x1000);
+    writeLittle64(bytes, offset + 40, fileOffset);
+    writeLittle64(bytes, offset + 48, 0x1000);
+    writeLittle32(bytes, offset + 56, static_cast<uint32_t>(protections));
+    writeLittle32(bytes, offset + 60, static_cast<uint32_t>(protections));
+}
+
+std::vector<uint8_t> makeArm64eFixupImage() {
+    constexpr size_t kFixupDataOffset = 0x2000;
+    constexpr size_t kFixupDataSize = 88;
+    std::vector<uint8_t> bytes(kFixupDataOffset + 0x1000, 0);
+
+    writeLittle32(bytes, 0, 0xfeedfacf);   // MH_MAGIC_64
+    writeLittle32(bytes, 4, 0x0100000c);   // CPU_TYPE_ARM64
+    writeLittle32(bytes, 8, 2);            // CPU_SUBTYPE_ARM64E
+    writeLittle32(bytes, 12, 2);           // MH_EXECUTE
+    writeLittle32(bytes, 16, 5);           // ncmds
+    writeLittle32(bytes, 20, 256);         // sizeofcmds
+    writeSegment(bytes, 32, "__TEXT", 0x100000000ULL, 0, 5);
+    writeSegment(bytes, 104, "__DATA", 0x100001000ULL, 0x1000, 3);
+    writeSegment(bytes, 176, "__LINKEDIT", 0x100002000ULL, 0x2000, 1);
+
+    writeLittle32(bytes, 248, 0x80000028);  // LC_MAIN
+    writeLittle32(bytes, 252, 24);
+    writeLittle64(bytes, 256, 0x200);
+    writeLittle32(bytes, 272, 0x80000034);  // LC_DYLD_CHAINED_FIXUPS
+    writeLittle32(bytes, 276, 16);
+    writeLittle32(bytes, 280, kFixupDataOffset);
+    writeLittle32(bytes, 284, kFixupDataSize);
+
+    const uint64_t bind = (uint64_t{3} << 32U) | (uint64_t{1} << 51U) |
+                          (uint64_t{1} << 62U);
+    writeLittle64(bytes, 0x1000, bind);
+    const uint64_t authenticatedRebase = 0x200 | (uint64_t{0x1234} << 32U) |
+                                         (uint64_t{1} << 48U) |
+                                         (uint64_t{2} << 49U) |
+                                         (uint64_t{1} << 63U);
+    writeLittle64(bytes, 0x1008, authenticatedRebase);
+
+    auto fixups = std::span(bytes).subspan(kFixupDataOffset, kFixupDataSize);
+    writeLittle32(fixups, 0, 0);    // fixups_version
+    writeLittle32(fixups, 4, 28);   // starts_offset
+    writeLittle32(fixups, 8, 68);   // imports_offset
+    writeLittle32(fixups, 12, 72);  // symbols_offset
+    writeLittle32(fixups, 16, 1);   // imports_count
+    writeLittle32(fixups, 20, 1);   // DYLD_CHAINED_IMPORT
+    writeLittle32(fixups, 24, 0);   // uncompressed symbols
+    writeLittle32(fixups, 28, 3);   // seg_count
+    writeLittle32(fixups, 32, 0);
+    writeLittle32(fixups, 36, 16);
+    writeLittle32(fixups, 40, 0);
+    writeLittle32(fixups, 44, 24);      // starts-in-segment size
+    writeLittle16(fixups, 48, 0x1000);  // page_size
+    writeLittle16(fixups, 50, 9);       // DYLD_CHAINED_PTR_ARM64E_USERLAND
+    writeLittle64(fixups, 52, 0x1000);  // segment_offset
+    writeLittle32(fixups, 60, 0);
+    writeLittle16(fixups, 64, 1);       // page_count
+    writeLittle16(fixups, 66, 0);       // page_start
+    writeLittle32(fixups, 68, 1);       // lib ordinal 1, name offset 0
+    constexpr std::string_view kSymbol = "_arm64e_target";
+    std::memcpy(fixups.data() + 72, kSymbol.data(), kSymbol.size());
+    return bytes;
+}
+
+uint64_t readLittle64(std::span<const uint8_t> bytes, size_t offset) {
+    uint64_t value = 0;
+    for (unsigned int byte = 0; byte < 8; ++byte) {
+        value |= static_cast<uint64_t>(bytes[offset + byte]) << (byte * 8U);
+    }
+    return value;
+}
+
+void testApplication(const std::string& path, bool expectsRebases) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo imageInfo;
+    auto status = loader.inspectImage(path, imageInfo);
+    require(static_cast<bool>(status), status.message);
+    require(imageInfo.chainedFixups.has_value(), "test app exposes LC_DYLD_CHAINED_FIXUPS");
+
+    mosaic::loader::CodeSignatureVerifier signatureVerifier;
+    mosaic::loader::CodeSignatureInfo signature;
+    status = signatureVerifier.verify(path, imageInfo, signature);
+    require(static_cast<bool>(status), status.message);
+    require(signature.codeSlotsValid, "fixups are applied only after code integrity succeeds");
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(path, 0, mapped);
+    require(static_cast<bool>(status), status.message);
+
+    mosaic::loader::ChainedFixups fixups;
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    const mosaic::loader::SymbolResolver resolver = [](const auto& imported) {
+        const uint64_t bucket = std::hash<std::string>{}(imported.name) & 0xfffffU;
+        return std::optional<uint64_t>(0x700000000ULL + bucket * 16);
+    };
+    status = fixups.apply(path, mapped, resolver, fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.present && fixupInfo.applied, "chained-fixup payload is applied");
+    require(!fixupInfo.imports.empty(), "chained-fixup import table is decoded");
+    require(fixupInfo.bindCount() > 0, "test app applies symbol binds");
+    if (expectsRebases) {
+        require(fixupInfo.rebaseCount() > 0, "Objective-C test app applies internal rebases");
+    }
+    for (const auto& fixup : fixupInfo.fixups) {
+        const auto offset = mapped.offsetForVMAddress(fixup.preferredLocation, 8);
+        require(offset.has_value(), "fixup record points into mapped guest memory");
+        require(readLittle64(mapped.bytes(), *offset) == fixup.relocatedValue,
+                "relocated pointer contains its resolved target");
+    }
+}
+
+void testArm64eAuthentication() {
+    const auto fixtureBytes = makeArm64eFixupImage();
+    TemporaryFile fixture(fixtureBytes);
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::MappedImage mapped;
+    auto status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    require(mapped.info().architecture == mosaic::loader::Architecture::Arm64e,
+            "synthetic fixup image is ARM64e");
+
+    const mosaic::loader::SymbolResolver resolver = [](const auto& imported) {
+        require(imported.name == "_arm64e_target", "ARM64e import name is decoded");
+        return std::optional<uint64_t>(0x700000000ULL);
+    };
+    mosaic::loader::ChainedFixups fixups;
+    mosaic::loader::ChainedFixupsInfo missingSigner;
+    const std::vector<uint8_t> unrelocatedBytes(mapped.bytes().begin(), mapped.bytes().end());
+    status = fixups.apply(fixture.path().string(), mapped, resolver, missingSigner);
+    require(status.code == mosaic::core::StatusCode::Unsupported,
+            "authenticated ARM64e pointer cannot be emitted without a signer");
+    require(std::equal(mapped.bytes().begin(), mapped.bytes().end(), unrelocatedBytes.begin()),
+            "failed relocation leaves guest memory unchanged");
+
+    status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo applied;
+    const mosaic::loader::AuthenticatedPointerSigner signer =
+        [](uint64_t target, const auto& fixup) {
+        require(fixup.diversity == 0x1234 && fixup.addressDiversity && fixup.key == 2,
+                "ARM64e authentication metadata is preserved");
+        return std::optional<uint64_t>(target | 0xa000000000000000ULL);
+    };
+    status = fixups.apply(fixture.path().string(), mapped, resolver, applied, signer);
+    require(static_cast<bool>(status), status.message);
+    require(applied.bindCount() == 1 && applied.rebaseCount() == 1,
+            "ARM64e bind and authenticated rebase are both applied");
+    require(applied.authenticatedCount() == 1,
+            "ARM64e authenticated pointer is reported separately");
+    require(applied.fixups[0].targetAddress == 0x700000003ULL,
+            "ARM64e signed bind addend is sign-extended and applied");
+    require(applied.fixups[1].targetAddress == 0x100000200ULL,
+            "ARM64e authenticated rebase uses the image-relative target");
+    require(applied.fixups[1].relocatedValue == 0xa000000100000200ULL,
+            "ARM64e signer controls the emitted authenticated value");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+    require(argc == 3, "fixup test receives console and AppKit bundle executables");
+    testApplication(argv[1], false);
+    testApplication(argv[2], true);
+    testArm64eAuthentication();
+
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::MappedImage unresolvedImage;
+    auto status = loader.materializeImage(argv[1], 0, unresolvedImage);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo unresolvedInfo;
+    status = mosaic::loader::ChainedFixups().apply(
+        argv[1], unresolvedImage,
+        [](const auto&) -> std::optional<uint64_t> { return std::nullopt; }, unresolvedInfo);
+    require(status.code == mosaic::core::StatusCode::NotFound,
+            "an unresolved required import blocks relocation");
+
+    std::cout << "chained fixup tests passed\n";
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << "chained fixup test failed: " << error.what() << '\n';
+    return 1;
+}

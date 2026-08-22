@@ -27,3 +27,11 @@ add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
 add_test(NAME unit_loader COMMAND mosaic_loader_test)
+
+if(TARGET mosaic_hello_app AND TARGET mosaic_window_app)
+    add_executable(mosaic_fixups_test fixups_test.cpp)
+    target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
+    add_test(NAME unit_fixups COMMAND mosaic_fixups_test
+        "$<TARGET_FILE:mosaic_hello_app>"
+        "$<TARGET_FILE:mosaic_window_app>")
+endif()
