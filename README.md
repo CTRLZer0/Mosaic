@@ -91,6 +91,8 @@ build/tools/mosaic-run/mosaic-run --execute \
     build/examples/thread-local/MosaicThreadLocal.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/dylib/MosaicDylib.app
 build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.app
+build/tools/mosaic-run/mosaic-run --host-appkit --execute \
+    build/examples/window/MosaicWindow.app
 ```
 
 `mosaic-run` legge `Info.plist`, individua `CFBundleExecutable`, seleziona la slice
@@ -106,9 +108,13 @@ registrazione, mapping e librerie risolte restano vive fino alla terminazione de
 processo: il runtime non offre ancora l'unload delle immagini guest.
 
 Il primo adattatore AppKit implementa `NSApplication` e `NSWindow` sufficienti a
-eseguire il delegate dell'app di esempio. È intenzionalmente headless: verifica il
-percorso end-to-end del loader e del dispatch Objective-C, mentre la presentazione
-tramite UIKit resta una milestone successiva.
+eseguire il delegate dell'app di esempio. Il percorso predefinito è headless per
+rendere la suite deterministica. Su macOS, `--host-appkit` inoltra invece il framework
+ad AppKit di sistema: la stessa immagine guest crea una `NSWindow` reale, percorre il
+run loop e restituisce il controllo al loader. Il test visivo si abilita in CMake con
+`-DMOSAIC_TEST_NATIVE_UI=ON` perché richiede una sessione WindowServer; il prepare con
+AppKit host resta sempre incluso nella suite. La presentazione tramite UIKit su device
+resta una milestone successiva.
 
 Prima di allocare pagine guest, il runtime richiede l'attivazione di un
 `ExecutionProvider`. Su macOS e nel simulatore usa il provider nativo; su device il

@@ -23,6 +23,7 @@ option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
 option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
