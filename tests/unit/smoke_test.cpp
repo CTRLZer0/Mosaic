@@ -1,4 +1,3 @@
-#include <cassert>
 #include <iostream>
 
 #include <mosaic/appkit/AppKitCompat.h>
@@ -20,50 +19,57 @@
 #include <mosaic/vfs/VirtualFileSystem.h>
 #include <mosaic/xpc/XPCBridge.h>
 
+#include "TestSupport.h"
+
 int main() {
     using namespace mosaic;
 
-    assert(loader::hostArchitecture() == loader::Architecture::Arm64 ||
-           loader::hostArchitecture() == loader::Architecture::Arm64e);
+    require(loader::hostArchitecture() == loader::Architecture::Arm64 ||
+                loader::hostArchitecture() == loader::Architecture::Arm64e,
+            "host architecture is supported");
 
     vfs::VirtualFileSystem fs;
     fs.mount("/Applications", "/private/var/containers/Bundle/Application");
-    assert(fs.classify("/Applications/Foo.app") == vfs::PathClass::HostBacked);
+    require(fs.classify("/Applications/Foo.app") == vfs::PathClass::HostBacked,
+            "VFS mount resolves descendants");
 
     routing::FrameworkRouter router;
     router.addRoute("/System/Library/Frameworks/AppKit.framework",
                     {"/System/iOSSupport/System/Library/Frameworks/UIKit.framework", false});
-    assert(router.resolve("/System/Library/Frameworks/AppKit.framework").has_value());
+    require(router.resolve("/System/Library/Frameworks/AppKit.framework").has_value(),
+            "framework route resolves");
 
     objc::initializeRuntimeBridge();
     foundation::FoundationOverlay::apply();
 
     appkit::AppKitCompat compat;
     compat.registerMapping("NSWindow", "UIWindow");
-    assert(compat.mappingFor("NSWindow").has_value());
+    require(compat.mappingFor("NSWindow").has_value(), "AppKit class mapping resolves");
 
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Mouse, 10.0, 12.0});
-    assert(input.pendingEvents() == 1);
+    require(input.pendingEvents() == 1, "input event is queued");
 
     graphics::GraphicsBridge graphics;
     graphics.setPreferredBackend(graphics::Backend::NativeMetal);
-    assert(graphics.supportsBackend(graphics::Backend::NativeMetal));
+    require(graphics.supportsBackend(graphics::Backend::NativeMetal),
+            "native Metal backend is supported");
 
     exec::InterpreterProvider interpreter;
     exec::ExecutionProvider& provider = interpreter;
-    assert(provider.isAvailable());
-    assert(provider.enableForProcess(0));
-    assert(!provider.capabilities().jitEnabled);
+    require(provider.isAvailable(), "interpreter provider is available");
+    require(provider.enableForProcess(0), "interpreter provider accepts current process");
+    require(!provider.capabilities().jitEnabled, "interpreter provider does not advertise JIT");
 
     exec::DebugJITProvider debugJIT;
-    assert(!debugJIT.isAvailable());
+    require(!debugJIT.isAvailable(), "debug JIT remains unavailable before integration");
 
-    assert(exec::kMosaicJITProtocolVersion == 1);
+    require(exec::kMosaicJITProtocolVersion == 1, "JIT protocol version is stable");
     exec::MosaicJITRequest request;
     request.targetPID = 42;
     request.requestID = 1;
-    assert(request.protocolVersion == exec::kMosaicJITProtocolVersion);
+    require(request.protocolVersion == exec::kMosaicJITProtocolVersion,
+            "JIT request initializes its protocol version");
 
     core::logMessage(core::LogLevel::Info, "smoke", "all module stubs linked and executed");
     std::cout << "mosaic smoke test passed" << std::endl;
