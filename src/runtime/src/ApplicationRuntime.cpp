@@ -833,6 +833,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.objectiveCProtocolMethodCount = prepared.objectiveC.protocolMethodsRegistered;
     result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
     result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
+    result.objectiveCLoadMethodCount = prepared.objectiveC.loadMethodsInvoked;
     result.guestImageCount = prepared.guestImages.size();
     for (const auto& guest : prepared.guestImages) {
         result.fixupCount += guest.fixups.fixups.size();
@@ -844,6 +845,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
             guest.objectiveC.protocolMethodsRegistered;
         result.objectiveCMethodCount += guest.objectiveC.methodsRegistered;
         result.objectiveCIvarCount += guest.objectiveC.ivarsRegistered;
+        result.objectiveCLoadMethodCount += guest.objectiveC.loadMethodsInvoked;
     }
     result.imageRetainedForProcessLifetime = true;
     result.exitCode = exitCode;

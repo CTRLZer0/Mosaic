@@ -87,6 +87,7 @@ struct ExecutionResult {
     size_t objectiveCProtocolMethodCount = 0;
     size_t objectiveCMethodCount = 0;
     size_t objectiveCIvarCount = 0;
+    size_t objectiveCLoadMethodCount = 0;
     size_t guestImageCount = 0;
     bool imageRetainedForProcessLifetime = false;
     int exitCode = 0;
