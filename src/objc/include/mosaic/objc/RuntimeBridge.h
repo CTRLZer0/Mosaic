@@ -16,6 +16,7 @@ struct ObjectiveCImageInfo {
     size_t protocolMethodsRegistered = 0;
     size_t methodsRegistered = 0;
     size_t ivarsRegistered = 0;
+    size_t loadMethodsInvoked = 0;
 };
 
 void initializeRuntimeBridge();

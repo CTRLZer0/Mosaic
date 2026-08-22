@@ -38,6 +38,7 @@ struct ClassDescriptor {
     std::string name;
     size_t methodCount = 0;
     size_t ivarCount = 0;
+    uint64_t loadImplementation = 0;
 };
 
 struct MethodDescriptor {
@@ -323,6 +324,36 @@ core::Status parseClass(const loader::MappedImage& image, uint64_t classAddress,
         return status;
     }
     descriptor.methodCount += classMethodCount;
+    size_t metaClassOffset = 0;
+    status = runtimeOffset(image, metaClassAddress, kClassObjectSize, metaClassOffset,
+                           "Objective-C metaclass object");
+    if (!status) {
+        return status;
+    }
+    const uint64_t metaClassData =
+        readLittle64(image.bytes(), metaClassOffset + kClassDataOffset) &
+        kClassDataPointerMask;
+    size_t metaClassROOffset = 0;
+    status = runtimeOffset(image, metaClassData, kClassROSize, metaClassROOffset,
+                           "Objective-C metaclass metadata");
+    if (!status) {
+        return status;
+    }
+    std::vector<MethodDescriptor> classMethods;
+    status = parseMethodList(
+        image,
+        readLittle64(image.bytes(), metaClassROOffset + kClassROMethodsOffset),
+        classMethods);
+    if (!status) {
+        return status;
+    }
+    const auto loadMethod = std::find_if(classMethods.begin(), classMethods.end(),
+                                         [](const auto& method) {
+        return std::string_view(sel_getName(method.selector)) == "load";
+    });
+    if (loadMethod != classMethods.end()) {
+        descriptor.loadImplementation = loadMethod->implementation;
+    }
     if (descriptor.name.empty() || descriptor.superclass == 0) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Objective-C root classes are not supported yet");
@@ -815,6 +846,57 @@ core::Status registerCategories(const loader::MappedImage& image,
     return core::Status::ok();
 }
 
+core::Status invokeLoadMethods(const std::vector<ClassDescriptor>& classes,
+                               const std::vector<CategoryDescriptor>& categories,
+                               ObjectiveCImageInfo& info) {
+    using LoadMethod = void (*)(id, SEL);
+    const SEL loadSelector = sel_registerName("load");
+    std::unordered_map<uint64_t, bool> invokedClasses;
+    for (const auto& descriptor : classes) {
+        invokedClasses.emplace(descriptor.address, false);
+    }
+    size_t remaining = classes.size();
+    while (remaining > 0) {
+        bool madeProgress = false;
+        for (const auto& descriptor : classes) {
+            if (invokedClasses.at(descriptor.address)) {
+                continue;
+            }
+            if (const auto superclass = invokedClasses.find(descriptor.superclass);
+                superclass != invokedClasses.end() && !superclass->second) {
+                continue;
+            }
+            if (descriptor.loadImplementation != 0) {
+                reinterpret_cast<LoadMethod>(descriptor.loadImplementation)(
+                    reinterpret_cast<id>(descriptor.address), loadSelector);
+                ++info.loadMethodsInvoked;
+            }
+            invokedClasses.at(descriptor.address) = true;
+            --remaining;
+            madeProgress = true;
+        }
+        if (!madeProgress) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "Objective-C +load superclass graph cannot be resolved");
+        }
+    }
+    for (const auto& category : categories) {
+        const auto loadMethod = std::find_if(
+            category.classMethods.begin(), category.classMethods.end(),
+            [](const auto& method) {
+                return std::string_view(sel_getName(method.selector)) == "load";
+            });
+        if (loadMethod == category.classMethods.end()) {
+            continue;
+        }
+        reinterpret_cast<LoadMethod>(loadMethod->implementation)(
+            reinterpret_cast<id>(category.targetClass), loadSelector);
+        ++info.loadMethodsInvoked;
+    }
+    return core::Status::ok();
+}
+
 core::Status imageInfoAddress(const loader::MappedImage& image, uint64_t& out) {
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
@@ -976,7 +1058,11 @@ core::Status registerImage(const loader::MappedImage& image, ObjectiveCImageInfo
             }
         }
     }
-    return registerCategories(image, categories, info);
+    status = registerCategories(image, categories, info);
+    if (!status) {
+        return status;
+    }
+    return invokeLoadMethods(classes, categories, info);
 }
 
 }  // namespace mosaic::objc

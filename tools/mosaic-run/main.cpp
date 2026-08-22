@@ -124,6 +124,7 @@ int main(int argc, char** argv) {
                   << execution.objectiveCProtocolMethodCount << " methods)\n"
                   << "ObjC methods:" << ' ' << execution.objectiveCMethodCount << '\n'
                   << "ObjC ivars:  " << execution.objectiveCIvarCount << '\n'
+                  << "ObjC +load:  " << execution.objectiveCLoadMethodCount << '\n'
                   << "Image life:  "
                   << (execution.imageRetainedForProcessLifetime ? "process" : "temporary")
                   << '\n'

@@ -91,7 +91,8 @@ build/tools/mosaic-run/mosaic-run --execute build/examples/window/MosaicWindow.a
 ARM64/ARM64e anche nei Mach-O Universal, valida segmenti e `LC_MAIN` e costruisce il
 piano di routing. Con `--execute` verifica la firma embedded, materializza i segmenti,
 applica chained fixup oppure stream legacy `LC_DYLD_INFO(_ONLY)`, protegge le pagine con W^X, registra selector e classi
-Objective-C, incluse categorie e descrizioni dei protocolli, esegue gli initializer e
+Objective-C, incluse categorie, descrizioni dei protocolli e metodi `+load` ordinati
+superclassi → sottoclassi → categorie, esegue gli initializer e
 registra i metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
 `LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del

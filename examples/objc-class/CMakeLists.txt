@@ -16,4 +16,9 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_objc_class_app>")
     set_tests_properties(app_objc_class_execute PROPERTIES
         PASS_REGULAR_EXPRESSION "Objective-C guest class returned 42")
+
+    add_test(NAME app_objc_load_methods
+        COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_objc_class_app>")
+    set_tests_properties(app_objc_load_methods PROPERTIES
+        PASS_REGULAR_EXPRESSION "ObjC [+]load:  3")
 endif()
