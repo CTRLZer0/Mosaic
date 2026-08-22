@@ -25,6 +25,7 @@ public:
     virtual void* windowContentView(void* window) = 0;
     virtual void* createView(const WindowRect& frame) = 0;
     virtual void* createLabel(void* text) = 0;
+    virtual void* createButton(void* title, void* guestButton) = 0;
     virtual void setViewFrame(void* view, const WindowRect& frame) = 0;
     virtual void addSubview(void* parent, void* child) = 0;
     virtual void setLabelText(void* label, void* text) = 0;

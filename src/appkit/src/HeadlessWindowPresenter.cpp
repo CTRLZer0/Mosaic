@@ -30,6 +30,12 @@ public:
         return nullptr;
     }
 
+    void* createButton(void* title, void* guestButton) override {
+        (void)title;
+        (void)guestButton;
+        return nullptr;
+    }
+
     void setViewFrame(void* view, const WindowRect& frame) override {
         (void)view;
         (void)frame;

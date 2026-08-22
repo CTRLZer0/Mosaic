@@ -25,12 +25,13 @@ struct GuestRect {
 
 using MessageId = id (*)(id, SEL);
 using MessageIdObject = id (*)(id, SEL, id);
+using MessageIdTitleTargetAction = id (*)(id, SEL, id, id, SEL);
 using InitializeWindow = id (*)(id, SEL, GuestRect, uint64_t, uint64_t, BOOL);
 using MessageVoidObject = void (*)(id, SEL, id);
 using MessageVoidRect = void (*)(id, SEL, GuestRect);
 using MessageVoidInteger = void (*)(id, SEL, uint64_t);
 
-id makeCompatibilityWindow(UIWindowScene* scene) {
+id makeCompatibilityWindow(UIWindowScene* scene, id actionTarget) {
     mosaic::appkit::AppKitCompat compatibility;
     compatibility.setHostScene((__bridge void*)scene);
     const auto status = compatibility.initializeRuntime();
@@ -65,6 +66,17 @@ id makeCompatibilityWindow(UIWindowScene* scene) {
             label, sel_registerName("setAlignment:"), 1);
         reinterpret_cast<MessageVoidObject>(objc_msgSend)(
             contentView, sel_registerName("addSubview:"), label);
+        Class buttonClass = objc_getClass("NSButton");
+        if (buttonClass != nullptr) {
+            id button = reinterpret_cast<MessageIdTitleTargetAction>(objc_msgSend)(
+                reinterpret_cast<id>(buttonClass),
+                sel_registerName("buttonWithTitle:target:action:"), @"Run guest action",
+                actionTarget, sel_registerName("compatibilityButtonPressed:"));
+            reinterpret_cast<MessageVoidRect>(objc_msgSend)(
+                button, sel_registerName("setFrame:"), GuestRect{{250, 12}, {220, 36}});
+            reinterpret_cast<MessageVoidObject>(objc_msgSend)(
+                contentView, sel_registerName("addSubview:"), button);
+        }
     }
     reinterpret_cast<MessageVoidObject>(objc_msgSend)(
         window, sel_registerName("makeKeyAndOrderFront:"), nil);
@@ -79,6 +91,11 @@ id makeCompatibilityWindow(UIWindowScene* scene) {
 
 @implementation MosaicMobileSceneDelegate
 
+- (void)compatibilityButtonPressed:(id)sender {
+    (void)sender;
+    NSLog(@"UIKit dispatched NSButton target/action into the compatibility host");
+}
+
 - (void)scene:(UIScene*)scene
     willConnectToSession:(UISceneSession*)session
                 options:(UISceneConnectionOptions*)connectionOptions {
@@ -87,7 +104,7 @@ id makeCompatibilityWindow(UIWindowScene* scene) {
     if (![scene isKindOfClass:UIWindowScene.class]) {
         return;
     }
-    self.compatibilityWindow = makeCompatibilityWindow((UIWindowScene*)scene);
+    self.compatibilityWindow = makeCompatibilityWindow((UIWindowScene*)scene, self);
 }
 
 @end
