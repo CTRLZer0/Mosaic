@@ -84,6 +84,8 @@ del bundle guest e che `NSProcessInfo.arguments` coincida con l'`argv` consegnat
 `LC_MAIN`, anziché mostrare l'identità del processo host `mosaic-run`.
 L'app hello include infine un `LC_LOAD_WEAK_DYLIB` intenzionalmente assente: preflight
 e fixup lo trattano come opzionale, lasciando nullo il relativo weak import.
+La fixture initializer copre sia costruttori/distruttori C++ sia una sezione legacy
+`__mod_term_func`, registrata tramite `__cxa_atexit` e invocata all'uscita del processo.
 
 ```bash
 ctest --test-dir build -R app_ --output-on-failure
@@ -113,6 +115,8 @@ metadati compact/DWARF per l'unwinding C++ e trasferisce il controllo a
 `LC_MAIN`. Dopo la
 registrazione, mapping e librerie risolte restano vive fino alla terminazione del
 processo: il runtime non offre ancora l'unload delle immagini guest.
+I terminator Mach-O ARM64 vengono registrati dopo gli initializer e quindi eseguiti in
+ordine inverso durante la terminazione del processo.
 Prima degli initializer, l'overlay Foundation associa inoltre `NSBundle.mainBundle`
 al path dell'applicazione guest, rendendo disponibili `Info.plist` e `Resources`, e
 sincronizza gli argomenti esposti da `NSProcessInfo`.

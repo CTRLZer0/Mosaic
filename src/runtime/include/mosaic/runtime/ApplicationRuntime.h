@@ -81,6 +81,7 @@ struct ExecutionResult {
     LaunchPlan plan;
     size_t fixupCount = 0;
     size_t initializerCount = 0;
+    size_t terminatorCount = 0;
     size_t threadLocalImageCount = 0;
     size_t unwindImageCount = 0;
     size_t selectorCount = 0;
