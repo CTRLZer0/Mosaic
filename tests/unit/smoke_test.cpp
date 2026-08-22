@@ -3,6 +3,11 @@
 
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Log.h>
+#include <mosaic/exec/DebugJITProvider.h>
+#include <mosaic/exec/ExecutionProvider.h>
+#include <mosaic/exec/InterpreterProvider.h>
+#include <mosaic/exec/JITActivationState.h>
+#include <mosaic/exec/JITRequest.h>
 #include <mosaic/foundation/FoundationOverlay.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 #include <mosaic/input/InputSubsystem.h>
@@ -44,6 +49,21 @@ int main() {
     graphics::GraphicsBridge graphics;
     graphics.setPreferredBackend(graphics::Backend::NativeMetal);
     assert(graphics.supportsBackend(graphics::Backend::NativeMetal));
+
+    exec::InterpreterProvider interpreter;
+    exec::ExecutionProvider& provider = interpreter;
+    assert(provider.isAvailable());
+    assert(provider.enableForProcess(0));
+    assert(!provider.capabilities().jitEnabled);
+
+    exec::DebugJITProvider debugJIT;
+    assert(!debugJIT.isAvailable());
+
+    assert(exec::kMosaicJITProtocolVersion == 1);
+    exec::MosaicJITRequest request;
+    request.targetPID = 42;
+    request.requestID = 1;
+    assert(request.protocolVersion == exec::kMosaicJITProtocolVersion);
 
     core::logMessage(core::LogLevel::Info, "smoke", "all module stubs linked and executed");
     std::cout << "mosaic smoke test passed" << std::endl;

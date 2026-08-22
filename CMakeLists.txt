@@ -36,6 +36,7 @@ add_subdirectory(src/launchservices)
 add_subdirectory(src/input)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
+add_subdirectory(src/exec)
 
 if(MOSAIC_BUILD_DBT)
     add_subdirectory(src/dbt)

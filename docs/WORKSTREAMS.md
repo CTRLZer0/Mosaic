@@ -9,7 +9,7 @@ Il whitepaper prevede workstream paralleli senza riduzione dello scope. Ogni wor
 | WS-2 | Compatibility layers | `src/objc`, `src/foundation`, `src/appkit`, `src/nib` | WS-1 |
 | WS-3 | Desktop experience | `src/windowserver`*, `src/input`, `src/launchservices`, `src/xpc` | WS-2 |
 | WS-4 | Graphics & media | `src/graphics`, `src/media`, `third_party` (ANGLE, MoltenVK) | WS-1 |
-| WS-5 | Translation backend | `src/dbt` (x86_64 → ARM64) | WS-1 |
+| WS-5 | Translation & execution backend | `src/dbt`, `src/exec`, `src/mosaicjit`, `third_party/StikJIT` | WS-1, ADR 0003 |
 | WS-6 | Tooling & QA | `tools/api-diff`, `tools/shimgen`, `tools/difftest`, `db/`, `tests/*` | WS-2 |
 | WS-7 | Swift overlay | `swift/MosaicKit` | WS-2 |
 
