@@ -9,6 +9,8 @@
 
 namespace mosaic::loader {
 
+class MappedImage;
+
 enum class Architecture {
     Arm64,
     Arm64e,
@@ -47,6 +49,8 @@ struct ImageInfo {
 class MachOLoader {
 public:
     core::Status inspectImage(const std::string& path, ImageInfo& out) const;
+    core::Status materializeImage(const std::string& path, uint64_t loadAddress,
+                                  MappedImage& out) const;
     core::Status loadImage(const std::string& path);
     const std::vector<ImageInfo>& images() const { return images_; }
 

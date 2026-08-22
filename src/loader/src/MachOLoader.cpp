@@ -1,5 +1,7 @@
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/MappedImage.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -32,6 +34,7 @@ constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
 constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kEntryPointCommandSize = 24;
+constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
@@ -252,9 +255,7 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     return core::Status::ok();
 }
 
-}  // namespace
-
-core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out) const {
+core::Status readImageBytes(const std::string& path, std::vector<uint8_t>& bytes) {
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
     if (!stream) {
         return core::Status::error(core::StatusCode::NotFound,
@@ -264,19 +265,109 @@ core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out) 
     if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
         return invalid("unable to determine Mach-O image size");
     }
-    std::vector<uint8_t> bytes(static_cast<size_t>(end));
+    bytes.resize(static_cast<size_t>(end));
     stream.seekg(0);
     if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
         return invalid("unable to read complete Mach-O image");
     }
+    return core::Status::ok();
+}
+
+}  // namespace
+
+core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out) const {
+    std::vector<uint8_t> bytes;
+    auto status = readImageBytes(path, bytes);
+    if (!status) {
+        return status;
+    }
 
     uint64_t sliceOffset = 0;
     uint64_t sliceSize = 0;
-    auto status = selectSlice(bytes, sliceOffset, sliceSize);
+    status = selectSlice(bytes, sliceOffset, sliceSize);
     if (!status) {
         return status;
     }
     return parseThinSlice(bytes, sliceOffset, sliceSize, path, out);
+}
+
+core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loadAddress,
+                                           MappedImage& out) const {
+    ImageInfo info;
+    auto status = inspectImage(path, info);
+    if (!status) {
+        return status;
+    }
+
+    std::vector<const SegmentInfo*> mappedSegments;
+    for (const auto& segment : info.segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
+            continue;
+        }
+        if (segment.fileSize > segment.virtualSize) {
+            return invalid("Mach-O segment file size exceeds virtual size");
+        }
+        mappedSegments.push_back(&segment);
+    }
+    if (mappedSegments.empty()) {
+        return invalid("Mach-O image has no materializable segments");
+    }
+    std::sort(mappedSegments.begin(), mappedSegments.end(), [](const auto* left, const auto* right) {
+        return left->virtualAddress < right->virtualAddress;
+    });
+
+    const uint64_t preferredBase = mappedSegments.front()->virtualAddress;
+    uint64_t imageEnd = preferredBase;
+    for (const auto* segment : mappedSegments) {
+        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() - segment->virtualSize) {
+            return invalid("Mach-O segment virtual range overflows");
+        }
+        if (segment->virtualAddress < imageEnd) {
+            return invalid("Mach-O materializable segments overlap");
+        }
+        imageEnd = segment->virtualAddress + segment->virtualSize;
+    }
+    const uint64_t imageSize = imageEnd - preferredBase;
+    if (imageSize == 0 || imageSize > kMaximumMappedImageSize ||
+        imageSize > std::numeric_limits<size_t>::max()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "Mach-O materialized image exceeds the 1 GiB safety limit");
+    }
+    if (loadAddress == 0) {
+        loadAddress = preferredBase;
+    } else if (loadAddress < preferredBase) {
+        return invalid("requested load address would require a negative slide");
+    }
+
+    std::vector<uint8_t> fileBytes;
+    status = readImageBytes(path, fileBytes);
+    if (!status) {
+        return status;
+    }
+    MappedImage mapped;
+    mapped.info_ = info;
+    mapped.info_.slide = loadAddress - preferredBase;
+    mapped.preferredBaseAddress_ = preferredBase;
+    mapped.loadAddress_ = loadAddress;
+    mapped.bytes_.resize(static_cast<size_t>(imageSize), 0);
+    const auto slice = std::span<const uint8_t>(fileBytes).subspan(info.sliceOffset, info.sliceSize);
+    for (const auto* segment : mappedSegments) {
+        if (segment->fileSize == 0) {
+            continue;
+        }
+        const uint64_t destination = segment->virtualAddress - preferredBase;
+        std::copy_n(slice.begin() + static_cast<size_t>(segment->fileOffset),
+                    static_cast<size_t>(segment->fileSize),
+                    mapped.bytes_.begin() + static_cast<size_t>(destination));
+    }
+    if (info.entryPointOffset.has_value()) {
+        mapped.entryPointAddress_ = mapped.runtimeAddressForFileOffset(*info.entryPointOffset);
+        if (!mapped.entryPointAddress_.has_value()) {
+            return invalid("LC_MAIN entry point is not contained in a file-backed segment");
+        }
+    }
+    out = std::move(mapped);
+    return core::Status::ok();
 }
 
 core::Status MachOLoader::loadImage(const std::string& path) {
