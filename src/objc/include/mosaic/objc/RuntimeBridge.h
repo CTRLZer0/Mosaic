@@ -11,6 +11,7 @@ namespace mosaic::objc {
 struct ObjectiveCImageInfo {
     size_t selectorsRegistered = 0;
     size_t classesRegistered = 0;
+    size_t categoriesRegistered = 0;
     size_t methodsRegistered = 0;
     size_t ivarsRegistered = 0;
 };

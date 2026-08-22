@@ -38,12 +38,24 @@
 
 @end
 
+@interface MosaicCounter (MosaicGuestCategory)
+- (NSInteger)doubledValue;
+@end
+
+@implementation MosaicCounter (MosaicGuestCategory)
+
+- (NSInteger)doubledValue {
+    return [self value] * 2;
+}
+
+@end
+
 int main(void) {
     @autoreleasepool {
         MosaicCounter* counter = [[MosaicCounter alloc] initWithValue:41];
         [counter increment];
         const NSInteger value = [counter value];
-        if (value != [MosaicCounter expectedValue]) {
+        if (value != [MosaicCounter expectedValue] || [counter doubledValue] != 84) {
             return 9;
         }
         printf("Objective-C guest class returned %ld\n", (long)value);

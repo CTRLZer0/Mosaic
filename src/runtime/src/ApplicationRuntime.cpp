@@ -337,6 +337,7 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     result.initializerCount = initializerCount;
     result.selectorCount = prepared.objectiveC.selectorsRegistered;
     result.objectiveCClassCount = prepared.objectiveC.classesRegistered;
+    result.objectiveCCategoryCount = prepared.objectiveC.categoriesRegistered;
     result.objectiveCMethodCount = prepared.objectiveC.methodsRegistered;
     result.objectiveCIvarCount = prepared.objectiveC.ivarsRegistered;
     result.exitCode = exitCode;
