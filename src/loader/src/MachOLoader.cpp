@@ -30,10 +30,13 @@ constexpr uint32_t kReexportDylib = 0x8000001f;
 constexpr uint32_t kLoadUpwardDylib = 0x80000023;
 constexpr uint32_t kSegment64 = 0x19;
 constexpr uint32_t kMain = 0x80000028;
+constexpr uint32_t kCodeSignature = 0x1d;
+constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
 constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kEntryPointCommandSize = 24;
+constexpr size_t kLinkeditDataCommandSize = 16;
 constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
@@ -232,6 +235,21 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 return invalid("Mach-O entry point exceeds slice bounds");
             }
             parsed.entryPointOffset = entryPoint;
+        } else if (command == kCodeSignature || command == kDyldChainedFixups) {
+            if (commandSize < kLinkeditDataCommandSize) {
+                return invalid("linkedit data command is truncated");
+            }
+            LinkeditDataInfo data;
+            data.fileOffset = readLittle32(slice, commandOffset + 8);
+            data.size = readLittle32(slice, commandOffset + 12);
+            if (!rangeFits(data.fileOffset, data.size, slice.size())) {
+                return invalid("linkedit data range exceeds slice bounds");
+            }
+            if (command == kCodeSignature) {
+                parsed.codeSignature = data;
+            } else {
+                parsed.chainedFixups = data;
+            }
         } else if (command == kIdDylib || isDependencyCommand(command)) {
             std::string name;
             auto status = parseDylibName(slice, commandOffset, commandSize, name);
