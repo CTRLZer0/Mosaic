@@ -13,6 +13,7 @@ namespace mosaic::appkit::detail {
 namespace {
 
 constexpr NSInteger kGuestTitleTag = 0x4D4F5341;
+constexpr NSInteger kGuestContentTag = 0x4D4F5342;
 
 UIWindowScene* activeWindowScene() {
     UIWindowScene* fallback = nil;
@@ -76,7 +77,15 @@ UIViewController* makeRootViewController(const WindowRect& contentRect) {
         [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular],
         UIColor.tertiaryLabelColor);
 
-    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[mark, title, subtitle, status, geometry]];
+    UIView* guestContent = [[UIView alloc] initWithFrame:CGRectZero];
+    guestContent.translatesAutoresizingMaskIntoConstraints = NO;
+    guestContent.tag = kGuestContentTag;
+    guestContent.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    guestContent.layer.cornerRadius = 18;
+    guestContent.clipsToBounds = YES;
+
+    UIStackView* stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[mark, title, subtitle, status, geometry, guestContent]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 18;
@@ -94,6 +103,8 @@ UIViewController* makeRootViewController(const WindowRect& contentRect) {
         [stack.leadingAnchor constraintEqualToAnchor:safeArea.leadingAnchor constant:28],
         [stack.trailingAnchor constraintLessThanOrEqualToAnchor:safeArea.trailingAnchor constant:-28],
         [stack.centerYAnchor constraintEqualToAnchor:safeArea.centerYAnchor],
+        [guestContent.widthAnchor constraintEqualToAnchor:stack.widthAnchor],
+        [guestContent.heightAnchor constraintEqualToConstant:140],
     ]];
     return controller;
 }
@@ -103,6 +114,9 @@ public:
     ~UIKitWindowPresenter() override {
         for (void* window : windows_) {
             CFRelease(window);
+        }
+        for (void* view : retainedViews_) {
+            CFRelease(view);
         }
     }
 
@@ -115,9 +129,76 @@ public:
         }
         UIWindow* window = [[UIWindow alloc] initWithWindowScene:scene];
         window.rootViewController = makeRootViewController(contentRect);
+        window.rootViewController.view.frame = scene.coordinateSpace.bounds;
+        [window.rootViewController.view layoutIfNeeded];
         void* retainedWindow = (__bridge_retained void*)window;
         windows_.push_back(retainedWindow);
         return retainedWindow;
+    }
+
+    void* windowContentView(void* window) override {
+        if (window == nullptr) {
+            return nullptr;
+        }
+        UIWindow* nativeWindow = (__bridge UIWindow*)window;
+        return (__bridge void*)[nativeWindow.rootViewController.view
+            viewWithTag:kGuestContentTag];
+    }
+
+    void* createView(const WindowRect& frame) override {
+        UIView* view = [[UIView alloc] initWithFrame:rect(frame)];
+        return retainView(view);
+    }
+
+    void* createLabel(void* text) override {
+        NSString* string = text == nullptr ? @"" : (__bridge NSString*)text;
+        UILabel* label = makeLabel(string,
+                                   [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline],
+                                   UIColor.labelColor);
+        label.translatesAutoresizingMaskIntoConstraints = YES;
+        return retainView(label);
+    }
+
+    void setViewFrame(void* view, const WindowRect& frame) override {
+        if (view != nullptr) {
+            [(__bridge UIView*)view setFrame:rect(frame)];
+        }
+    }
+
+    void addSubview(void* parent, void* child) override {
+        if (parent == nullptr || child == nullptr) {
+            return;
+        }
+        UIView* parentView = (__bridge UIView*)parent;
+        UIView* childView = (__bridge UIView*)child;
+        CGRect frame = childView.frame;
+        const CGFloat parentWidth = CGRectGetWidth(parentView.bounds);
+        if (parentWidth > 32 && CGRectGetMaxX(frame) > parentWidth - 16) {
+            frame.origin.x = 16;
+            frame.size.width = parentWidth - 32;
+        }
+        if (CGRectGetHeight(parentView.bounds) > 0) {
+            frame.origin.y = CGRectGetHeight(parentView.bounds) - CGRectGetMaxY(frame);
+            childView.frame = frame;
+        }
+        childView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                     UIViewAutoresizingFlexibleTopMargin |
+                                     UIViewAutoresizingFlexibleBottomMargin;
+        [parentView addSubview:childView];
+        ++attachedViewCount_;
+    }
+
+    void setLabelText(void* label, void* text) override {
+        if (label != nullptr && [(__bridge id)label isKindOfClass:UILabel.class]) {
+            ((__bridge UILabel*)label).text = text == nullptr ? @"" : (__bridge NSString*)text;
+        }
+    }
+
+    void setLabelAlignment(void* label, uint64_t alignment) override {
+        if (label != nullptr && [(__bridge id)label isKindOfClass:UILabel.class]) {
+            ((__bridge UILabel*)label).textAlignment =
+                static_cast<NSTextAlignment>(alignment);
+        }
     }
 
     void setTitle(void* window, void* title) override {
@@ -152,10 +233,26 @@ public:
         return presentedWindowCount_;
     }
 
+    size_t attachedViewCount() const override {
+        return attachedViewCount_;
+    }
+
 private:
+    static CGRect rect(const WindowRect& frame) {
+        return CGRectMake(frame.x, frame.y, frame.width, frame.height);
+    }
+
+    void* retainView(UIView* view) {
+        void* retainedView = (__bridge_retained void*)view;
+        retainedViews_.push_back(retainedView);
+        return retainedView;
+    }
+
     void* hostScene_ = nullptr;
     std::vector<void*> windows_;
+    std::vector<void*> retainedViews_;
     size_t presentedWindowCount_ = 0;
+    size_t attachedViewCount_ = 0;
 };
 
 }  // namespace

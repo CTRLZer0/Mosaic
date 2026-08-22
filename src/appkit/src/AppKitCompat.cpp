@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
@@ -31,6 +32,10 @@ struct Rect {
     Size size;
 };
 
+detail::WindowRect platformRect(Rect rect) {
+    return {rect.origin.x, rect.origin.y, rect.size.width, rect.size.height};
+}
+
 std::once_flag gInitialization;
 core::Status gInitializationStatus;
 std::map<std::string, uint64_t> gSymbols;
@@ -49,6 +54,28 @@ void setObjectIvar(id object, const char* name, id value) {
     if (ivar != nullptr) {
         object_setIvar(object, ivar, value);
     }
+}
+
+template <typename Value>
+void setValueIvar(id object, const char* name, const Value& value) {
+    Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
+    if (ivar == nullptr) {
+        return;
+    }
+    auto* address = reinterpret_cast<std::byte*>(object) + ivar_getOffset(ivar);
+    std::memcpy(address, &value, sizeof(Value));
+}
+
+template <typename Value>
+Value getValueIvar(id object, const char* name) {
+    Value value{};
+    Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
+    if (ivar == nullptr) {
+        return value;
+    }
+    const auto* address = reinterpret_cast<const std::byte*>(object) + ivar_getOffset(ivar);
+    std::memcpy(&value, address, sizeof(Value));
+    return value;
 }
 
 id applicationShared(id self, SEL command) {
@@ -92,16 +119,95 @@ void applicationRun(id self, SEL command) {
     }
 }
 
+id viewInitialize(id self, SEL command, Rect frame) {
+    (void)command;
+    setValueIvar(self, "_frame", frame);
+    void* platformView = detail::platformWindowPresenter().createView(platformRect(frame));
+    setObjectIvar(self, "_platformView", reinterpret_cast<id>(platformView));
+    return self;
+}
+
+void viewSetFrame(id self, SEL command, Rect frame) {
+    (void)command;
+    setValueIvar(self, "_frame", frame);
+    detail::platformWindowPresenter().setViewFrame(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformView")), platformRect(frame));
+}
+
+Rect viewFrame(id self, SEL command) {
+    (void)command;
+    return getValueIvar<Rect>(self, "_frame");
+}
+
+void viewAddSubview(id self, SEL command, id child) {
+    (void)command;
+    detail::platformWindowPresenter().addSubview(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformView")),
+        reinterpret_cast<void*>(getObjectIvar(child, "_platformView")));
+}
+
+id textFieldInitialize(id self, SEL command, Rect frame) {
+    (void)command;
+    setValueIvar(self, "_frame", frame);
+    void* platformLabel = detail::platformWindowPresenter().createLabel(nullptr);
+    detail::platformWindowPresenter().setViewFrame(platformLabel, platformRect(frame));
+    setObjectIvar(self, "_platformView", reinterpret_cast<id>(platformLabel));
+    return self;
+}
+
+void textFieldSetStringValue(id self, SEL command, id string) {
+    (void)command;
+    setObjectIvar(self, "_stringValue", string);
+    detail::platformWindowPresenter().setLabelText(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformView")),
+        reinterpret_cast<void*>(string));
+}
+
+id textFieldStringValue(id self, SEL command) {
+    (void)command;
+    return getObjectIvar(self, "_stringValue");
+}
+
+void textFieldSetAlignment(id self, SEL command, uint64_t alignment) {
+    (void)command;
+    setValueIvar(self, "_alignment", alignment);
+    detail::platformWindowPresenter().setLabelAlignment(
+        reinterpret_cast<void*>(getObjectIvar(self, "_platformView")), alignment);
+}
+
+uint64_t textFieldAlignment(id self, SEL command) {
+    (void)command;
+    return getValueIvar<uint64_t>(self, "_alignment");
+}
+
+id textFieldLabelWithString(id self, SEL command, id string) {
+    (void)command;
+    Class textFieldClass = reinterpret_cast<Class>(self);
+    id instance = class_createInstance(textFieldClass, 0);
+    const Rect emptyFrame{};
+    instance = textFieldInitialize(instance, sel_registerName("initWithFrame:"), emptyFrame);
+    textFieldSetStringValue(instance, sel_registerName("setStringValue:"), string);
+    return instance;
+}
+
 id windowInitialize(id self, SEL command, Rect contentRect, uint64_t styleMask,
                     uint64_t backingStoreType, BOOL deferred) {
     (void)command;
     (void)styleMask;
     (void)backingStoreType;
     (void)deferred;
-    const detail::WindowRect rect{contentRect.origin.x, contentRect.origin.y,
-                                  contentRect.size.width, contentRect.size.height};
-    id platformWindow = reinterpret_cast<id>(detail::platformWindowPresenter().createWindow(rect));
+    id platformWindow = reinterpret_cast<id>(
+        detail::platformWindowPresenter().createWindow(platformRect(contentRect)));
     setObjectIvar(self, "_platformWindow", platformWindow);
+    Class viewClass = objc_getClass("NSView");
+    if (viewClass != nullptr) {
+        id contentView = class_createInstance(viewClass, 0);
+        setValueIvar(contentView, "_frame", contentRect);
+        setObjectIvar(contentView, "_platformView",
+                      reinterpret_cast<id>(detail::platformWindowPresenter()
+                                               .windowContentView(platformWindow)));
+        setObjectIvar(self, "_contentView", contentView);
+    }
     return self;
 }
 
@@ -116,6 +222,11 @@ void windowSetTitle(id self, SEL command, id title) {
 id windowTitle(id self, SEL command) {
     (void)command;
     return getObjectIvar(self, "_title");
+}
+
+id windowContentView(id self, SEL command) {
+    (void)command;
+    return getObjectIvar(self, "_contentView");
 }
 
 void windowCenter(id self, SEL command) {
@@ -164,6 +275,66 @@ core::Status buildApplicationClass(Class objectClass, Class& out) {
     return core::Status::ok();
 }
 
+core::Status buildViewClass(Class objectClass, Class& out) {
+    Class viewClass = objc_allocateClassPair(objectClass, "NSView", 0);
+    if (viewClass == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not allocate compatibility NSView");
+    }
+    if (!class_addIvar(viewClass, "_frame", sizeof(Rect), 3,
+                       "{CGRect={CGPoint=dd}{CGSize=dd}}") ||
+        !class_addIvar(viewClass, "_platformView", sizeof(id), 3, "@") ||
+        !addMethod(viewClass, "initWithFrame:", reinterpret_cast<IMP>(viewInitialize),
+                   "@@:{CGRect={CGPoint=dd}{CGSize=dd}}") ||
+        !addMethod(viewClass, "setFrame:", reinterpret_cast<IMP>(viewSetFrame),
+                   "v@:{CGRect={CGPoint=dd}{CGSize=dd}}") ||
+        !addMethod(viewClass, "frame", reinterpret_cast<IMP>(viewFrame),
+                   "{CGRect={CGPoint=dd}{CGSize=dd}}@:") ||
+        !addMethod(viewClass, "addSubview:", reinterpret_cast<IMP>(viewAddSubview),
+                   "v@:@")) {
+        objc_disposeClassPair(viewClass);
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not construct compatibility NSView");
+    }
+    objc_registerClassPair(viewClass);
+    out = viewClass;
+    return core::Status::ok();
+}
+
+core::Status buildTextFieldClass(Class viewClass, Class& out) {
+    Class textFieldClass = objc_allocateClassPair(viewClass, "NSTextField", 0);
+    if (textFieldClass == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not allocate compatibility NSTextField");
+    }
+    if (!class_addIvar(textFieldClass, "_stringValue", sizeof(id), 3, "@") ||
+        !class_addIvar(textFieldClass, "_alignment", sizeof(uint64_t), 3, "Q") ||
+        !addMethod(textFieldClass, "initWithFrame:",
+                   reinterpret_cast<IMP>(textFieldInitialize),
+                   "@@:{CGRect={CGPoint=dd}{CGSize=dd}}") ||
+        !addMethod(textFieldClass, "setStringValue:",
+                   reinterpret_cast<IMP>(textFieldSetStringValue), "v@:@") ||
+        !addMethod(textFieldClass, "stringValue",
+                   reinterpret_cast<IMP>(textFieldStringValue), "@@:") ||
+        !addMethod(textFieldClass, "setAlignment:",
+                   reinterpret_cast<IMP>(textFieldSetAlignment), "v@:Q") ||
+        !addMethod(textFieldClass, "alignment",
+                   reinterpret_cast<IMP>(textFieldAlignment), "Q@:")) {
+        objc_disposeClassPair(textFieldClass);
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not construct compatibility NSTextField");
+    }
+    objc_registerClassPair(textFieldClass);
+    Class metaClass = object_getClass(reinterpret_cast<id>(textFieldClass));
+    if (!addMethod(metaClass, "labelWithString:",
+                   reinterpret_cast<IMP>(textFieldLabelWithString), "@@:@")) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "could not install NSTextField.labelWithString");
+    }
+    out = textFieldClass;
+    return core::Status::ok();
+}
+
 core::Status buildWindowClass(Class objectClass, Class& out) {
     Class windowClass = objc_allocateClassPair(objectClass, "NSWindow", 0);
     if (windowClass == nullptr) {
@@ -172,11 +343,14 @@ core::Status buildWindowClass(Class objectClass, Class& out) {
     }
     if (!class_addIvar(windowClass, "_title", sizeof(id), 3, "@") ||
         !class_addIvar(windowClass, "_platformWindow", sizeof(id), 3, "@") ||
+        !class_addIvar(windowClass, "_contentView", sizeof(id), 3, "@") ||
         !addMethod(windowClass, "initWithContentRect:styleMask:backing:defer:",
                    reinterpret_cast<IMP>(windowInitialize),
                    "@@:{CGRect={CGPoint=dd}{CGSize=dd}}QQB") ||
         !addMethod(windowClass, "setTitle:", reinterpret_cast<IMP>(windowSetTitle), "v@:@") ||
         !addMethod(windowClass, "title", reinterpret_cast<IMP>(windowTitle), "@@:") ||
+        !addMethod(windowClass, "contentView", reinterpret_cast<IMP>(windowContentView),
+                   "@@:") ||
         !addMethod(windowClass, "center", reinterpret_cast<IMP>(windowCenter), "v@:") ||
         !addMethod(windowClass, "makeKeyAndOrderFront:",
                    reinterpret_cast<IMP>(windowMakeKeyAndOrderFront), "v@:@")) {
@@ -219,6 +393,16 @@ void initializeCompatibilityRuntime() {
     if (!gInitializationStatus) {
         return;
     }
+    Class viewClass = nullptr;
+    gInitializationStatus = buildViewClass(objectClass, viewClass);
+    if (!gInitializationStatus) {
+        return;
+    }
+    Class textFieldClass = nullptr;
+    gInitializationStatus = buildTextFieldClass(viewClass, textFieldClass);
+    if (!gInitializationStatus) {
+        return;
+    }
     Class windowClass = nullptr;
     gInitializationStatus = buildWindowClass(objectClass, windowClass);
     if (!gInitializationStatus) {
@@ -233,6 +417,9 @@ void initializeCompatibilityRuntime() {
     gSymbols.emplace("_OBJC_CLASS_$_NSApplication",
                      reinterpret_cast<uint64_t>(applicationClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSWindow", reinterpret_cast<uint64_t>(windowClass));
+    gSymbols.emplace("_OBJC_CLASS_$_NSView", reinterpret_cast<uint64_t>(viewClass));
+    gSymbols.emplace("_OBJC_CLASS_$_NSTextField",
+                     reinterpret_cast<uint64_t>(textFieldClass));
     gSymbols.emplace("_OBJC_CLASS_$_NSEvent", reinterpret_cast<uint64_t>(eventClass));
 }
 
@@ -281,6 +468,10 @@ PresentationBackend AppKitCompat::presentationBackend() const {
 
 size_t AppKitCompat::presentedWindowCount() const {
     return detail::platformWindowPresenter().presentedWindowCount();
+}
+
+size_t AppKitCompat::attachedViewCount() const {
+    return detail::platformWindowPresenter().attachedViewCount();
 }
 
 void AppKitCompat::setHostScene(void* scene) const {

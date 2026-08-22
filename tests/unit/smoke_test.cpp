@@ -65,6 +65,10 @@ int main() {
             "NSApplication export resolves");
     require(compat.symbolAddressFor("_OBJC_CLASS_$_NSWindow").has_value(),
             "NSWindow export resolves");
+    require(compat.symbolAddressFor("_OBJC_CLASS_$_NSView").has_value(),
+            "NSView export resolves");
+    require(compat.symbolAddressFor("_OBJC_CLASS_$_NSTextField").has_value(),
+            "NSTextField export resolves");
     require(compat.presentationBackend() == appkit::PresentationBackend::Headless,
             "macOS tests select the headless window presenter");
 
@@ -81,8 +85,10 @@ int main() {
         GuestSize size;
     };
     using MessageId = id (*)(id, SEL);
+    using MessageIdObject = id (*)(id, SEL, id);
     using InitializeWindow = id (*)(id, SEL, GuestRect, uint64_t, uint64_t, BOOL);
     using MessageVoidObject = void (*)(id, SEL, id);
+    using MessageVoidRect = void (*)(id, SEL, GuestRect);
     Class compatibilityWindowClass = objc_getClass("NSWindow");
     id compatibilityWindow = reinterpret_cast<MessageId>(objc_msgSend)(
         reinterpret_cast<id>(compatibilityWindowClass), sel_registerName("alloc"));
@@ -93,6 +99,23 @@ int main() {
         compatibilityWindow, sel_registerName("makeKeyAndOrderFront:"), nil);
     require(compat.presentedWindowCount() == 1,
             "NSWindow presentation reaches the selected backend");
+    id contentView = reinterpret_cast<MessageId>(objc_msgSend)(
+        compatibilityWindow, sel_registerName("contentView"));
+    require(contentView != nil, "NSWindow exposes a compatibility content view");
+    Class textFieldClass = objc_getClass("NSTextField");
+    id stringToken = class_createInstance(objc_getClass("NSObject"), 0);
+    id textField = reinterpret_cast<MessageIdObject>(objc_msgSend)(
+        reinterpret_cast<id>(textFieldClass), sel_registerName("labelWithString:"),
+        stringToken);
+    reinterpret_cast<MessageVoidRect>(objc_msgSend)(
+        textField, sel_registerName("setFrame:"), GuestRect{{20, 30}, {240, 28}});
+    reinterpret_cast<MessageVoidObject>(objc_msgSend)(
+        contentView, sel_registerName("addSubview:"), textField);
+    require(reinterpret_cast<MessageId>(objc_msgSend)(
+                textField, sel_registerName("stringValue")) == stringToken,
+            "NSTextField preserves its guest string value");
+    require(compat.attachedViewCount() == 1,
+            "NSView.addSubview reaches the selected backend");
 
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Mouse, 10.0, 12.0});

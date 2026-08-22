@@ -24,6 +24,7 @@ scheduling) — vedi `docs/adr/`.
    iniziale e fixture console/AppKit testabili. *(completata)*
 3. **M1 — loader**: mapping Mach-O reale, chained fixups e code signature check.
 4. **M2 — routing + forwarding**: framework router completo, Darwin forwarding end-to-end.
-5. **M3 — AppKit minimo** *(in corso)*: `NSWindow` è presentato come `UIWindow` dal
-   primo host iOS/iPadOS ARM64; seguono albero `NSView`, controlli ed eventi.
+5. **M3 — AppKit minimo** *(in corso)*: `NSWindow`, `NSView` e il primo controllo
+   `NSTextField` sono presentati tramite UIKit dal primo host iOS/iPadOS ARM64;
+   seguono controlli aggiuntivi ed eventi.
 6. **M4 — tooling chiuso**: api-diff → shimgen → compatdb pipeline automatica.

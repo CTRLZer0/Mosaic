@@ -34,6 +34,11 @@
                     backing:NSBackingStoreBuffered
                       defer:NO];
     self.window.title = @"Hello from Mosaic";
+    NSTextField* label =
+        [NSTextField labelWithString:@"Guest NSTextField attached to NSWindow.contentView"];
+    label.frame = NSMakeRect(36, 136, 448, 32);
+    label.alignment = NSTextAlignmentCenter;
+    [self.window.contentView addSubview:label];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];

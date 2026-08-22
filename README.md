@@ -157,10 +157,12 @@ AppKit host resta sempre incluso nella suite.
 
 Su iOS/iPadOS lo shim `NSWindow` usa ora un presenter UIKit: associa la finestra alla
 `UIWindowScene` attiva, traduce titolo e dimensioni guest in una superficie adattiva e
-la presenta con `UIWindow.makeKeyAndVisible()`. `MosaicMobile` è il primo contenitore
+la presenta con `UIWindow.makeKeyAndVisible()`. Gli shim `NSView`,
+`NSWindow.contentView` e `NSTextField` traducono inoltre frame, testo, allineamento e
+`addSubview:` nei corrispondenti oggetti UIKit. `MosaicMobile` è il primo contenitore
 mobile ARM64 e percorre questa traduzione senza dipendere da AppKit. Il backend macOS
-headless implementa lo stesso confine ed è verificato dalla suite; la traduzione
-completa dell'albero `NSView` e degli eventi è il prossimo incremento dell'interfaccia.
+headless implementa lo stesso confine ed è verificato dalla suite; controlli aggiuntivi
+e traduzione degli eventi sono i prossimi incrementi dell'interfaccia.
 
 La fixture `MosaicNativeCocoa` percorre anche l'avvio Cocoa canonico: il suo `LC_MAIN`
 chiama `NSApplicationMain`, AppKit legge `NSPrincipalClass` dall'`Info.plist` guest,

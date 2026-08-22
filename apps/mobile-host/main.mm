@@ -24,8 +24,11 @@ struct GuestRect {
 };
 
 using MessageId = id (*)(id, SEL);
+using MessageIdObject = id (*)(id, SEL, id);
 using InitializeWindow = id (*)(id, SEL, GuestRect, uint64_t, uint64_t, BOOL);
 using MessageVoidObject = void (*)(id, SEL, id);
+using MessageVoidRect = void (*)(id, SEL, GuestRect);
+using MessageVoidInteger = void (*)(id, SEL, uint64_t);
 
 id makeCompatibilityWindow(UIWindowScene* scene) {
     mosaic::appkit::AppKitCompat compatibility;
@@ -47,6 +50,22 @@ id makeCompatibilityWindow(UIWindowScene* scene) {
         GuestRect{{0, 0}, {720, 480}}, 0, 0, NO);
     reinterpret_cast<MessageVoidObject>(objc_msgSend)(
         window, sel_registerName("setTitle:"), @"Mosaic Mobile Runtime");
+
+    id contentView = reinterpret_cast<MessageId>(objc_msgSend)(
+        window, sel_registerName("contentView"));
+    Class textFieldClass = objc_getClass("NSTextField");
+    id label = nil;
+    if (contentView != nil && textFieldClass != nullptr) {
+        label = reinterpret_cast<MessageIdObject>(objc_msgSend)(
+            reinterpret_cast<id>(textFieldClass), sel_registerName("labelWithString:"),
+            @"This NSTextField is rendered by UIKit");
+        reinterpret_cast<MessageVoidRect>(objc_msgSend)(
+            label, sel_registerName("setFrame:"), GuestRect{{28, 50}, {664, 40}});
+        reinterpret_cast<MessageVoidInteger>(objc_msgSend)(
+            label, sel_registerName("setAlignment:"), 1);
+        reinterpret_cast<MessageVoidObject>(objc_msgSend)(
+            contentView, sel_registerName("addSubview:"), label);
+    }
     reinterpret_cast<MessageVoidObject>(objc_msgSend)(
         window, sel_registerName("makeKeyAndOrderFront:"), nil);
     return window;
