@@ -84,6 +84,7 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> exportsTrie;
     std::optional<DyldInfo> dyldInfo;
     std::vector<std::string> dependencies;
+    std::vector<size_t> weakDependencyIndexes;
     std::vector<size_t> reexportedDependencyIndexes;
     std::vector<std::string> runPaths;
     std::vector<SegmentInfo> segments;

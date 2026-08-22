@@ -185,6 +185,18 @@ int main(int argc, char** argv) try {
                         std::string::npos,
                 "facade re-exports the expected guest base library");
     }
+    if (argc >= 4) {
+        mosaic::loader::ImageInfo weakExecutable;
+        status = loader.inspectImage(argv[3], weakExecutable);
+        require(static_cast<bool>(status), status.message);
+        require(weakExecutable.weakDependencyIndexes.size() == 1,
+                "LC_LOAD_WEAK_DYLIB is preserved in dependency metadata");
+        const size_t weakIndex = weakExecutable.weakDependencyIndexes.front();
+        require(weakIndex < weakExecutable.dependencies.size() &&
+                    weakExecutable.dependencies[weakIndex].find("MosaicHelloOptional") !=
+                        std::string::npos,
+                "weak dependency metadata references the optional guest library");
+    }
 
     mosaic::loader::ImageInfo missing;
     status = loader.inspectImage("/definitely/missing/Mosaic.app/Mosaic", missing);
