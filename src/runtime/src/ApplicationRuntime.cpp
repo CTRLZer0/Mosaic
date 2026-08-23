@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <mosaic/exec/NativeJITProvider.h>
+#include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/foundation/FoundationOverlay.h>
 
 #include "ThreadLocalVariables.h"
@@ -879,6 +880,9 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     status = executableMemory->installAndProtect(prepared.image);
     if (!status) {
         return status;
+    }
+    if (executionCapabilities.scriptedRegions) {
+        exec::detachScriptedRegions();
     }
     std::vector<std::shared_ptr<exec::ExecutableMemory>> retainedMemories;
     retainedMemories.reserve(guestMemories.size() + 1);

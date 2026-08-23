@@ -8,10 +8,12 @@ namespace mosaic::exec {
 
 class DebugJITProvider final : public ExecutionProvider {
 public:
-    using ActivationHandler = std::function<bool(pid_t)>;
+    using ActivationHook = std::function<bool(pid_t targetPID)>;
 
     DebugJITProvider() = default;
-    explicit DebugJITProvider(ActivationHandler activationHandler);
+    explicit DebugJITProvider(ActivationHook activationHook);
+
+    void setScriptedRegionsEnabled(bool enabled);
 
     bool isAvailable() override;
     bool prepare() override;
@@ -19,9 +21,10 @@ public:
     JITCapabilities capabilities() override;
 
 private:
-    ActivationHandler activationHandler_;
+    ActivationHook activationHook_;
     bool prepared_ = false;
     bool enabled_ = false;
+    bool scriptedRegionsEnabled_ = true;
 };
 
 }  // namespace mosaic::exec

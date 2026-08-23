@@ -32,6 +32,7 @@ private:
     void* address_ = nullptr;
     size_t imageSize_ = 0;
     size_t allocationSize_ = 0;
+    bool scripted_ = false;
 };
 
 }  // namespace mosaic::exec

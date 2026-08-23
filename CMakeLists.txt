@@ -46,6 +46,7 @@ add_subdirectory(src/input)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
+add_subdirectory(src/mosaicjit)
 add_subdirectory(src/runtime)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")

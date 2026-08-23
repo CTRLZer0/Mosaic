@@ -36,6 +36,7 @@ reimplementa solo ciò che manca.
 │   ├── runtime/            Bundle discovery e launch preflight
 │   └── dbt/                Backend x86_64 dynamic binary translation (opzionale)
 ├── swift/MosaicKit/        Pacchetto SwiftPM: Swift runtime overlay
+├── ios/                    App shell iOS (xcodegen): import pairing file MosaicJIT
 ├── tools/
 │   ├── api-diff/           Diff automatico API macOS ↔ iOS
 │   ├── shimgen/            Generazione automatica degli shim
@@ -78,6 +79,14 @@ cmake --build build-ios --target mosaic_mobile_host
 Il risultato è `build-ios/apps/mobile-host/MosaicMobile.app`. Per una build Xcode
 firmata si può valorizzare `MOSAIC_DEVELOPMENT_TEAM`; il team non è salvato nel
 repository e il bundle identifier usato per il provisioning è `dev.mosaic.Mobile`.
+
+Il mobile-host è l'**unica app utente**: integra la schermata di gestione
+(libreria delle app macOS importate + file di pairing MosaicJIT) con il runtime
+di compatibilità. Build firmata e installazione su device:
+
+```bash
+scripts/build_mobile_host.sh "<UDID-del-device>"
+```
 
 ## Prime applicazioni eseguibili
 

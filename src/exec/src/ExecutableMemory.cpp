@@ -1,5 +1,7 @@
 #include <mosaic/exec/ExecutableMemory.h>
 
+#include <mosaic/exec/ScriptedRegions.h>
+
 #include <libkern/OSCacheControl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -96,6 +98,7 @@ core::Status ExecutableMemory::allocate(size_t imageSize,
     }
     address_ = allocation;
     imageSize_ = imageSize;
+    scripted_ = capabilities.scriptedRegions;
     return core::Status::ok();
 }
 
@@ -135,6 +138,14 @@ core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& imag
                                        "guest segment protection range overflows");
         }
         auto* segmentAddress = static_cast<uint8_t*>(address_) + start;
+        if ((protections & PROT_EXEC) != 0 && scripted_) {
+            if (!prepareScriptedRegion(segmentAddress, end - start)) {
+                return core::Status::error(
+                    core::StatusCode::InternalError,
+                    "scripted region preparation failed for segment: " + segment.name);
+            }
+            continue;
+        }
         if (mprotect(segmentAddress, end - start, protections) != 0) {
             return systemError("unable to apply guest segment protections");
         }

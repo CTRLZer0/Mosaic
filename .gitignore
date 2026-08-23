@@ -24,6 +24,14 @@ xcuserdata/
 # Generated code (shimgen output is committed only after review)
 generated/
 
+# Staged third-party build artifacts
+third_party/staged/
+
+# Generated Xcode projects and builds (regenerate with xcodegen)
+ios/Mosaic.xcodeproj/
+ios/.build/
+ios/DerivedData/
+
 # Python tooling
 __pycache__/
 *.pyc
