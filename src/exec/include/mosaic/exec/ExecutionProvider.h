@@ -8,6 +8,7 @@ namespace mosaic::exec {
 struct JITCapabilities {
     bool jitEnabled = false;
     bool supportsPIDAttach = false;
+    bool scriptedRegions = false;
     uint64_t maxTranslatedCodeCacheBytes = 0;
 };
 

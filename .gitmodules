@@ -6,3 +6,6 @@
 	path = third_party/MoltenVK
 	url = https://github.com/KhronosGroup/MoltenVK.git
 	shallow = true
+[submodule "third_party/StikJIT"]
+	path = third_party/StikJIT
+	url = https://github.com/StikDebug/StikJIT.git

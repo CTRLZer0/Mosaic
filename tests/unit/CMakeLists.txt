@@ -24,6 +24,10 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_jit_test jit_test.cpp)
+target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
+add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
 if(TARGET mosaic_guest_math AND TARGET mosaic_guest_facade AND
