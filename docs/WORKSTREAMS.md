@@ -1,9 +1,8 @@
-# Workstream
+# Workstreams
 
-Il whitepaper prevede workstream paralleli senza riduzione dello scope. Ogni workstream
-è indipendente a livello di moduli CMake e può procedere con propri milestone.
+The whitepaper defines parallel workstreams without reducing the overall project scope. Each workstream is independent at the CMake module level and can progress against its own milestones.
 
-| ID | Workstream | Moduli | Dipendenze |
+| ID | Workstream | Modules | Dependencies |
 |---|---|---|---|
 | WS-1 | Runtime foundations | `src/core`, `src/loader`, `src/vfs`, `src/process` | — |
 | WS-2 | Compatibility layers | `src/objc`, `src/foundation`, `src/appkit`, `src/nib` | WS-1 |
@@ -13,18 +12,13 @@ Il whitepaper prevede workstream paralleli senza riduzione dello scope. Ogni wor
 | WS-6 | Tooling & QA | `tools/api-diff`, `tools/shimgen`, `tools/difftest`, `db/`, `tests/*` | WS-2 |
 | WS-7 | Swift overlay | `swift/MosaicKit` | WS-2 |
 
-\* il Mosaic Window Server è l'unico modulo senza skeleton dedicato: la sua struttura
-verrà definita dall'ADR che ne approva l'architettura interna (compositor, surface tree,
-scheduling) — vedi `docs/adr/`.
+\* The Mosaic Window Server is currently the only module without a dedicated skeleton. Its internal architecture — compositor, surface tree, and scheduling model — will be defined by the ADR that formally approves it. See `docs/adr/`.
 
-## Milestone indicative
+## Planned milestones
 
-1. **M0 — scaffold**: build verde e smoke test. *(completata)*
-2. **M0.5 — app preflight**: discovery `.app`, parsing Mach-O ARM64/ARM64e, routing
-   iniziale e fixture console/AppKit testabili. *(completata)*
-3. **M1 — loader**: mapping Mach-O reale, chained fixups e code signature check.
-4. **M2 — routing + forwarding**: framework router completo, Darwin forwarding end-to-end.
-5. **M3 — AppKit minimo** *(in corso)*: `NSWindow`, `NSView`, `NSTextField` e
-   `NSButton` sono presentati tramite UIKit dal primo host iOS/iPadOS ARM64; il
-   target/action dei pulsanti rientra nel guest. Seguono altri controlli ed eventi.
-6. **M4 — tooling chiuso**: api-diff → shimgen → compatdb pipeline automatica.
+1. **M0 — Scaffold**: green build and smoke tests. *(completed)*
+2. **M0.5 — Application preflight**: `.app` discovery, ARM64/ARM64e Mach-O parsing, initial routing, and testable console/AppKit fixtures. *(completed)*
+3. **M1 — Loader**: real Mach-O mapping, chained fixups, and code-signature validation.
+4. **M2 — Routing + forwarding**: complete framework router and end-to-end Darwin forwarding.
+5. **M3 — Minimal AppKit** *(in progress)*: `NSWindow`, `NSView`, `NSTextField`, and `NSButton` are presented through UIKit by the first ARM64 iOS/iPadOS host; button target/action dispatch returns into the guest. Additional controls and event handling follow.
+6. **M4 — Tooling loop complete**: automated api-diff → shimgen → compatdb pipeline.
