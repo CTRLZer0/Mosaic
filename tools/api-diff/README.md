@@ -1,16 +1,16 @@
 # api-diff
 
-Diff automatico delle API tra macOS e iOS a partire dai dump degli SDK.
+Automatically compares macOS and iOS APIs using SDK dumps.
 
-Output JSON (`mosaic.api-diff/1`) con tre categorie:
+The tool emits JSON in the `mosaic.api-diff/1` format with three categories:
 
-- `missing_on_ios`: simboli/classi assenti su iOS → candidati per re-implementazione;
-- `signature_mismatches`: firme divergenti → candidati per traduzione;
-- `forwardable`: simboli identici → inoltro diretto al runtime nativo.
+- `missing_on_ios`: symbols or classes unavailable on iOS → candidates for reimplementation;
+- `signature_mismatches`: APIs with incompatible signatures → candidates for translation or adaptation;
+- `forwardable`: matching symbols → candidates for direct forwarding to the native runtime.
 
-L'output alimenta `tools/shimgen` e il compatibility database (`db/`).
+The generated report feeds `tools/shimgen` and the compatibility database under `db/`.
 
-Uso:
+## Usage
 
 ```bash
 python3 api_diff.py --macos-sdk <dump> --ios-sdk <dump> --output diff.json
