@@ -528,6 +528,25 @@ typedef NS_ENUM(NSInteger, MOSAICTapAction) {
 
 #pragma mark - Drag & drop
 
+- (nullable UIDragPreviewParameters*)collectionView:(UICollectionView*)collectionView
+    dragPreviewParametersForItemAtIndexPath:(NSIndexPath*)indexPath {
+    MosaicGridCell* cell = (MosaicGridCell*)[collectionView cellForItemAtIndexPath:indexPath];
+    if (![cell isKindOfClass:MosaicGridCell.class]) {
+        return nil;
+    }
+    UIDragPreviewParameters* parameters = [[UIDragPreviewParameters alloc] init];
+    parameters.backgroundColor = UIColor.clearColor;
+    // The system otherwise snapshots the full transparent collection cell and
+    // composites it against a dark rounded rectangle. Restrict the lifted
+    // preview to the icon itself, whose continuous corner radius is already
+    // the visual boundary users see in the grid.
+    CGRect iconFrame = [cell.contentView convertRect:cell.iconView.bounds
+                                             fromView:cell.iconView];
+    parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:iconFrame
+                                                        cornerRadius:22];
+    return parameters;
+}
+
 - (NSArray<UIDragItem*>*)collectionView:(UICollectionView*)collectionView
     itemsForBeginningDragSession:(id<UIDragSession>)session
                  atIndexPath:(NSIndexPath*)indexPath {
