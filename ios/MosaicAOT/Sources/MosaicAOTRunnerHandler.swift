@@ -10,6 +10,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let request = item.userInfo,
             let requestID = request["requestID"] as? String,
             let sourcePath = request["guestPath"] as? String,
+            let executableName = request["executableName"] as? String,
             let groupURL = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: mosaicAppGroupIdentifier
             )
@@ -36,8 +37,10 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             )
             let executableURL = try stageExecutable(
                 sourcePath: sourcePath,
-                requestID: requestID
+                requestID: requestID,
+                executableName: executableName
             )
+            setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
             try writeProgress(
                 phase: "dlopen",
                 message: "Firma accettata; caricamento Mach-O con dyld…",
@@ -158,16 +161,22 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         ], to: url)
     }
 
-    private func stageExecutable(sourcePath: String, requestID: String) throws -> URL {
+    private func stageExecutable(
+        sourcePath: String,
+        requestID: String,
+        executableName: String
+    ) throws -> URL {
         let fileManager = FileManager.default
         let directory = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Documents/MosaicRunner", isDirectory: true)
             .appendingPathComponent(requestID, isDirectory: true)
+            .appendingPathComponent("Guest.app/Contents/MacOS", isDirectory: true)
         try fileManager.createDirectory(
             at: directory,
             withIntermediateDirectories: true
         )
-        let destination = directory.appendingPathComponent("main.dylib")
+        let safeName = URL(fileURLWithPath: executableName).lastPathComponent
+        let destination = directory.appendingPathComponent(safeName)
         if fileManager.fileExists(atPath: destination.path) {
             try fileManager.removeItem(at: destination)
         }

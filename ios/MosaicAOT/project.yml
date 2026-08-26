@@ -10,11 +10,26 @@ settings:
     DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
 targets:
+  MosaicSys:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicSystemCompat.c
+    settings:
+      base:
+        PRODUCT_NAME: MSys
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicSys
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
   MosaicAppKitCompat:
     type: framework
     platform: iOS
     sources:
       - path: Compat
+        excludes:
+          - MosaicSystemCompat.c
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
@@ -27,6 +42,8 @@ targets:
     sources:
       - path: Sources
     dependencies:
+      - target: MosaicSys
+        embed: true
       - target: MosaicAppKitCompat
         embed: true
     settings:
