@@ -13,10 +13,11 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"11";
+static NSString* const kDylibCacheVersion = @"12";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
+static NSString* const kGuestBundleCacheVersion = @"2";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
@@ -280,6 +281,292 @@ static BOOL PrepareSignedDylib(NSString* bundlePath, NSError** error) {
     return YES;
 }
 
+#if TARGET_OS_IOS
+@interface MOSAICPreparedGuestBundle : NSObject
+@property(nonatomic, strong) NSURL* bundleURL;
+@property(nonatomic, copy) NSString* cacheKey;
+@property(nonatomic, copy) NSString* executableRelativePath;
+@end
+
+@implementation MOSAICPreparedGuestBundle
+@end
+
+/// Returns a thin ARM64 slice for a Mach-O file. Non-Mach-O resources and
+/// images for another architecture simply return nil: callers use this while
+/// walking an arbitrary application bundle.
+static NSData* OptionalARM64MachOSlice(NSString* path) {
+    NSData* file = [NSData dataWithContentsOfFile:path
+                                         options:NSDataReadingMappedIfSafe error:nil];
+    if (file.length < sizeof(struct mach_header_64)) {
+        return nil;
+    }
+    const uint8_t* bytes = (const uint8_t*)file.bytes;
+    const uint32_t magic = *(const uint32_t*)bytes;
+    if (magic == MH_MAGIC_64) {
+        const struct mach_header_64* header = (const struct mach_header_64*)bytes;
+        return header->cputype == CPU_TYPE_ARM64 ? file : nil;
+    }
+    if (magic != FAT_MAGIC && magic != FAT_CIGAM &&
+        magic != FAT_MAGIC_64 && magic != FAT_CIGAM_64) {
+        return nil;
+    }
+
+    const BOOL swapped = magic == FAT_CIGAM || magic == FAT_CIGAM_64;
+    const BOOL wide = magic == FAT_MAGIC_64 || magic == FAT_CIGAM_64;
+    const struct fat_header* header = (const struct fat_header*)bytes;
+    const uint32_t count = swapped ? CFSwapInt32BigToHost(header->nfat_arch)
+                                   : header->nfat_arch;
+    const uint64_t tableSize = sizeof(struct fat_header) +
+        (uint64_t)count * (wide ? sizeof(struct fat_arch_64) : sizeof(struct fat_arch));
+    if (count == 0 || count > 64 || tableSize > file.length) {
+        return nil;
+    }
+    for (uint32_t index = 0; index < count; ++index) {
+        uint32_t cpuType = 0;
+        uint64_t offset = 0;
+        uint64_t size = 0;
+        if (wide) {
+            const struct fat_arch_64* arch =
+                (const struct fat_arch_64*)(bytes + sizeof(struct fat_header)) + index;
+            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
+            offset = swapped ? CFSwapInt64BigToHost(arch->offset) : arch->offset;
+            size = swapped ? CFSwapInt64BigToHost(arch->size) : arch->size;
+        } else {
+            const struct fat_arch* arch =
+                (const struct fat_arch*)(bytes + sizeof(struct fat_header)) + index;
+            cpuType = swapped ? CFSwapInt32BigToHost(arch->cputype) : arch->cputype;
+            offset = swapped ? CFSwapInt32BigToHost(arch->offset) : arch->offset;
+            size = swapped ? CFSwapInt32BigToHost(arch->size) : arch->size;
+        }
+        if (cpuType == CPU_TYPE_ARM64 && offset <= file.length &&
+            size <= file.length - offset) {
+            return [file subdataWithRange:NSMakeRange((NSUInteger)offset, (NSUInteger)size)];
+        }
+    }
+    return nil;
+}
+
+static NSString* SafeCacheComponent(NSString* value) {
+    NSCharacterSet* allowed = [NSCharacterSet
+        characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSArray<NSString*>* pieces = [value componentsSeparatedByCharactersInSet:
+        allowed.invertedSet];
+    NSString* safe = [pieces componentsJoinedByString:@"_"];
+    return safe.length > 0 ? safe : @"guest";
+}
+
+static NSString* GuestBundleCacheKey(NSString* bundlePath) {
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
+        [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"]] ?: @{};
+    NSString* executablePath = GuestExecutablePath(bundlePath);
+    NSDictionary* attributes = [NSFileManager.defaultManager
+        attributesOfItemAtPath:executablePath error:nil] ?: @{};
+    unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
+    long long modified = (long long)[attributes[NSFileModificationDate] timeIntervalSince1970];
+    NSString* raw = [NSString stringWithFormat:@"%@-%@-%@-%llu-%lld-v%@",
+        info[@"CFBundleIdentifier"] ?: bundlePath.lastPathComponent,
+        info[@"CFBundleShortVersionString"] ?: @"0",
+        info[@"CFBundleVersion"] ?: @"0", size, modified, kGuestBundleCacheVersion];
+    return SafeCacheComponent(raw);
+}
+
+static BOOL ReplaceFileAtomically(NSData* data, NSString* path,
+                                  NSNumber* permissions, NSError** error) {
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSString* temporary = [[path stringByDeletingLastPathComponent]
+        stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.%@.tmp",
+            path.lastPathComponent, NSUUID.UUID.UUIDString]];
+    if (![data writeToFile:temporary options:0 error:error]) {
+        return NO;
+    }
+    if (permissions != nil) {
+        [fileManager setAttributes:@{NSFilePosixPermissions : permissions}
+                      ofItemAtPath:temporary error:nil];
+    }
+    [fileManager removeItemAtPath:path error:nil];
+    if (![fileManager moveItemAtPath:temporary toPath:path error:error]) {
+        [fileManager removeItemAtPath:temporary error:nil];
+        return NO;
+    }
+    return YES;
+}
+
+/// Builds an APFS-friendly persistent copy of the complete guest bundle in the
+/// App Group. The launcher is replaced with the already signed AOT image;
+/// dylibs/frameworks are platform-patched and signed once, then reused.
+static MOSAICPreparedGuestBundle* PrepareSharedGuestBundle(
+    NSString* bundlePath, NSString* signedMainPath,
+    void (^outputHandler)(NSString* line), NSError** error) {
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSURL* groupURL = [fileManager
+        containerURLForSecurityApplicationGroupIdentifier:kRunnerAppGroup];
+    if (groupURL == nil) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:20 userInfo:@{
+                NSLocalizedDescriptionKey : @"Il contenitore condiviso AOT non è accessibile."
+            }];
+        }
+        return nil;
+    }
+
+    NSString* cacheKey = GuestBundleCacheKey(bundlePath);
+    NSURL* cacheRoot = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/bundles"
+                                                   isDirectory:YES]
+        URLByAppendingPathComponent:cacheKey isDirectory:YES];
+    NSURL* cachedBundle = [cacheRoot URLByAppendingPathComponent:@"Guest.app"
+                                                      isDirectory:YES];
+    NSURL* marker = [cacheRoot URLByAppendingPathComponent:@"ready.version"];
+    NSString* readyVersion = [NSString stringWithContentsOfURL:marker
+                                                       encoding:NSUTF8StringEncoding
+                                                          error:nil];
+    NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent;
+    NSString* executableRelative = [@"Contents/MacOS"
+        stringByAppendingPathComponent:executableName ?: @"MosaicGuest"];
+    if ([readyVersion isEqualToString:kGuestBundleCacheVersion] &&
+        [fileManager fileExistsAtPath:
+            [cachedBundle.path stringByAppendingPathComponent:executableRelative]]) {
+        MOSAICPreparedGuestBundle* prepared = [[MOSAICPreparedGuestBundle alloc] init];
+        prepared.bundleURL = cachedBundle;
+        prepared.cacheKey = cacheKey;
+        prepared.executableRelativePath = executableRelative;
+        return prepared;
+    }
+
+    if (outputHandler != nil) {
+        outputHandler(@"Prima preparazione del bundle completo (framework e risorse)…");
+    }
+    NSURL* bundlesRoot = [cacheRoot URLByDeletingLastPathComponent];
+    if (![fileManager createDirectoryAtURL:bundlesRoot withIntermediateDirectories:YES
+                                attributes:nil error:error]) {
+        return nil;
+    }
+    NSURL* temporaryRoot = [bundlesRoot URLByAppendingPathComponent:
+        [NSString stringWithFormat:@".%@.%@.tmp", cacheKey, NSUUID.UUID.UUIDString]
+                                                    isDirectory:YES];
+    NSURL* temporaryBundle = [temporaryRoot URLByAppendingPathComponent:@"Guest.app"
+                                                             isDirectory:YES];
+    [fileManager removeItemAtURL:temporaryRoot error:nil];
+    if (![fileManager createDirectoryAtURL:temporaryRoot withIntermediateDirectories:YES
+                                attributes:nil error:error] ||
+        ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath]
+                              toURL:temporaryBundle error:error]) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+
+    NSString* stagedMain = [temporaryBundle.path
+        stringByAppendingPathComponent:executableRelative];
+    NSDictionary* mainAttributes = [fileManager attributesOfItemAtPath:stagedMain error:nil];
+    [fileManager removeItemAtPath:stagedMain error:nil];
+    if (![fileManager copyItemAtPath:signedMainPath toPath:stagedMain error:error]) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+    [fileManager setAttributes:@{NSFilePosixPermissions :
+        mainAttributes[NSFilePosixPermissions] ?: @0755} ofItemAtPath:stagedMain error:nil];
+
+    NSError* identityError = nil;
+    MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&identityError);
+    if (identity == nil) {
+        if (error != nullptr) {
+            *error = identityError;
+        }
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+
+    NSDirectoryEnumerator<NSURL*>* enumerator = [fileManager
+        enumeratorAtURL:temporaryBundle
+ includingPropertiesForKeys:@[ NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey ]
+                    options:NSDirectoryEnumerationSkipsHiddenFiles
+               errorHandler:^BOOL(NSURL* url, NSError* enumerationError) {
+        if (error != nullptr && *error == nil) {
+            *error = enumerationError;
+        }
+        return NO;
+    }];
+    NSUInteger signedDependencyCount = 0;
+    for (NSURL* fileURL in enumerator) {
+        @autoreleasepool {
+            NSString* relative = [fileURL.path substringFromIndex:
+                MIN(fileURL.path.length, temporaryBundle.path.length + 1)];
+            if ([relative isEqualToString:executableRelative] ||
+                [relative hasPrefix:@"Contents/Resources/Mosaic/"]) {
+                continue;
+            }
+            NSNumber* regular = nil;
+            NSNumber* symbolic = nil;
+            [fileURL getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+            [fileURL getResourceValue:&symbolic forKey:NSURLIsSymbolicLinkKey error:nil];
+            if (!regular.boolValue || symbolic.boolValue) {
+                continue;
+            }
+            NSData* image = OptionalARM64MachOSlice(fileURL.path);
+            if (image == nil) {
+                continue;
+            }
+            MOSAICMachOInfo* info = MOSAICParseMachO(image, nil);
+            if (info == nil || (info.filetype != MH_DYLIB && info.filetype != MH_BUNDLE)) {
+                continue;  // helper executables need process virtualization later.
+            }
+            NSError* patchError = nil;
+            NSData* patched = MOSAICPatchGuestDylib(image, &patchError);
+            image = nil;  // release the mapped/original bytes before signing a large framework.
+            NSData* signedImage = patched != nil ? MOSAICSignGuestMachO(
+                patched, identity, kRunnerExtensionIdentifier, &patchError) : nil;
+            patched = nil;
+            NSDictionary* attributes = [fileManager attributesOfItemAtPath:fileURL.path
+                                                                       error:nil];
+            if (signedImage == nil || !ReplaceFileAtomically(
+                    signedImage, fileURL.path, attributes[NSFilePosixPermissions], &patchError)) {
+                if (error != nullptr) {
+                    *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:21 userInfo:@{
+                        NSLocalizedDescriptionKey : [NSString stringWithFormat:
+                            @"Preparazione di %@ fallita: %@", relative,
+                            patchError.localizedDescription ?: @"errore sconosciuto"]
+                    }];
+                }
+                [fileManager removeItemAtURL:temporaryRoot error:nil];
+                return nil;
+            }
+            ++signedDependencyCount;
+            if (outputHandler != nil) {
+                outputHandler([NSString stringWithFormat:@"SDK/AOT: preparato %@",
+                    relative.lastPathComponent]);
+            }
+        }
+    }
+    if (error != nullptr && *error != nil) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+
+    if (![kGuestBundleCacheVersion writeToURL:
+            [temporaryRoot URLByAppendingPathComponent:@"ready.version"]
+                                      atomically:YES encoding:NSUTF8StringEncoding error:error]) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+    [fileManager removeItemAtURL:cacheRoot error:nil];
+    if (![fileManager moveItemAtURL:temporaryRoot toURL:cacheRoot error:error]) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+    if (outputHandler != nil) {
+        outputHandler([NSString stringWithFormat:
+            @"Bundle AOT pronto: %lu dipendenze native firmate.",
+            (unsigned long)signedDependencyCount]);
+    }
+
+    MOSAICPreparedGuestBundle* prepared = [[MOSAICPreparedGuestBundle alloc] init];
+    prepared.bundleURL = cachedBundle;
+    prepared.cacheKey = cacheKey;
+    prepared.executableRelativePath = executableRelative;
+    return prepared;
+}
+#endif
+
 static uint64_t GuestEntryOffset(void* imageHeader) {
     const struct mach_header_64* header = (const struct mach_header_64*)imageHeader;
     if (header->magic != MH_MAGIC_64) {
@@ -392,7 +679,7 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
 
 #if TARGET_OS_IOS
 static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
-    NSString* dylibPath, NSString* bundlePath, NSDate* startedAt,
+    MOSAICPreparedGuestBundle* preparedBundle, NSDate* startedAt,
     void (^outputHandler)(NSString* line)) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSFileManager* fileManager = NSFileManager.defaultManager;
@@ -409,7 +696,6 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     NSURL* requestDirectory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests"
                                                          isDirectory:YES]
         URLByAppendingPathComponent:requestID isDirectory:YES];
-    NSURL* stagedDylib = [requestDirectory URLByAppendingPathComponent:@"main.dylib"];
     NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses"
                                                        isDirectory:YES];
     NSURL* responseURL = [responseDirectory
@@ -422,9 +708,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     if (![fileManager createDirectoryAtURL:requestDirectory
                 withIntermediateDirectories:YES attributes:nil error:&error] ||
         ![fileManager createDirectoryAtURL:responseDirectory
-                withIntermediateDirectories:YES attributes:nil error:&error] ||
-        ![fileManager copyItemAtURL:[NSURL fileURLWithPath:dylibPath]
-                              toURL:stagedDylib error:&error]) {
+                withIntermediateDirectories:YES attributes:nil error:&error]) {
         result.title = @"Preparazione runner fallita";
         result.message = error.localizedDescription ?: @"Copia del guest non riuscita.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
@@ -452,11 +736,11 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     }
 
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
-    NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent ?: @"MosaicGuest";
     item.userInfo = @{
         @"requestID" : requestID,
-        @"guestPath" : stagedDylib.path,
-        @"executableName" : executableName,
+        @"guestBundlePath" : preparedBundle.bundleURL.path,
+        @"bundleCacheKey" : preparedBundle.cacheKey,
+        @"executableRelativePath" : preparedBundle.executableRelativePath,
     };
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[ item ]
                                                                error:&error];
@@ -467,7 +751,10 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         return result;
     }
 
-    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
+    // A first complex-app launch may clone hundreds of MB into the extension's
+    // executable container. It is cached afterwards; allow that one-time stage
+    // to complete instead of reporting the old misleading 20-second timeout.
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:180.0];
     NSDictionary* response = nil;
     NSDictionary* lastProgress = nil;
     NSString* lastPhase = nil;
@@ -527,7 +814,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     }
     if (response == nil) {
         result.title = @"Runner AOT in attesa";
-        result.message = @"L'estensione non ha iniziato la richiesta entro 20 secondi.";
+        result.message = @"L'estensione non ha iniziato la richiesta entro 180 secondi.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -576,8 +863,18 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
 #if TARGET_OS_IOS
     // A normal app sandbox cannot map newly added executable files, even when
     // their Apple signature is valid. An NSExtension process has a dedicated
-    // executable-mapping container, so stage and run the signed AOT guest there.
-    return LaunchWithRunnerExtension(dylibPath, bundlePath, startedAt, outputHandler);
+    // executable-mapping container. Preserve the complete .app layout there:
+    // Chromium discovers its framework and resources relative to argv[0].
+    MOSAICPreparedGuestBundle* preparedBundle = PrepareSharedGuestBundle(
+        bundlePath, dylibPath, outputHandler, &error);
+    if (preparedBundle == nil) {
+        result.ran = NO;
+        result.title = @"Preparazione bundle guest fallita";
+        result.message = error.localizedDescription ?: @"Errore sconosciuto";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+    return LaunchWithRunnerExtension(preparedBundle, startedAt, outputHandler);
 #endif
 
     // Diagnostic logging: dump the exact file state dyld will read, so failures

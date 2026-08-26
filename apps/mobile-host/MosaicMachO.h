@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) uint32_t loadCommandFreeSpace; ///< slack between load commands and __text
 @property(nonatomic, assign) BOOL hasLoadDylinker;       ///< LC_LOAD_DYLINKER present
 @property(nonatomic, assign) uint32_t loadDylinkerOffset;
+@property(nonatomic, assign) BOOL hasDylibIdentifier;    ///< LC_ID_DYLIB present
+@property(nonatomic, assign) uint32_t dylibIdentifierOffset;
 @property(nonatomic, assign) BOOL hasCodeSignature;
 @property(nonatomic, assign) uint32_t codeSignatureCommandOffset;
 @property(nonatomic, assign) uint32_t codeSignatureDataOffset;
@@ -45,6 +47,12 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICExtractMachOFromAOT(NSString* aotPath,
 /// The input is returned as a new patched image; the input is not modified.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestMachO(NSData* machO,
                                                           NSString* dylibName,
+                                                          NSError** error);
+
+/// Rewrites an existing guest dylib/framework for iOS without changing its
+/// Mach-O type or install name. This is used for the dependency graph of
+/// complex bundles (Chromium, ANGLE, embedded frameworks).
+FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestDylib(NSData* machO,
                                                           NSError** error);
 
 /// Adds or updates the LC_CODE_SIGNATURE load command (dataoff = codeLimit,
