@@ -70,6 +70,10 @@ static NSData* DEROctets(NSData* data) {
     return DERBytes(0x04, data);
 }
 
+static NSData* DERNull() {
+    return DERBytes(0x05, NSData.data);
+}
+
 static NSData* DERUTCTime(NSDate* date) {
     NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
     formatter.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
@@ -285,13 +289,13 @@ static NSData* OIDECDSASHA256() {
 
 // 1.2.840.113635.100.9.1 — cdhashes plist attribute.
 static NSData* OIDAppleCDHashesPlist() {
-    static const uint8_t bytes[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x06, 0x09, 0x01};
+    static const uint8_t bytes[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x09, 0x01};
     return DERObjectIdentifier(bytes, sizeof(bytes));
 }
 
 // 1.2.840.113635.100.9.2 — cdhash attribute.
 static NSData* OIDAppleCDHash() {
-    static const uint8_t bytes[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x06, 0x09, 0x02};
+    static const uint8_t bytes[] = {0x2a, 0x86, 0x48, 0x86, 0xf7, 0x63, 0x64, 0x09, 0x02};
     return DERObjectIdentifier(bytes, sizeof(bytes));
 }
 
@@ -305,6 +309,11 @@ static NSData* SHA1Data(NSData* data) {
     NSMutableData* digest = [NSMutableData dataWithLength:CC_SHA1_DIGEST_LENGTH];
     CC_SHA1(data.bytes, (CC_LONG)data.length, (unsigned char*)digest.mutableBytes);
     return digest;
+}
+
+static NSData* CodeDirectoryHash(NSData* codeDirectory) {
+    NSData* sha256 = SHA256Data(codeDirectory);
+    return [sha256 subdataWithRange:NSMakeRange(0, CC_SHA1_DIGEST_LENGTH)];
 }
 
 static NSData* EmptyHash(NSUInteger length) {
@@ -795,8 +804,8 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
     NSData* strongestCodeDirectory = alternateCodeDirectory != nil
         ? alternateCodeDirectory : signedContent;
     NSArray<NSData*>* codeDirectoryHashes = alternateCodeDirectory != nil
-        ? @[ SHA1Data(signedContent), SHA256Data(alternateCodeDirectory) ]
-        : @[ SHA256Data(signedContent) ];
+        ? @[ SHA1Data(signedContent), CodeDirectoryHash(alternateCodeDirectory) ]
+        : @[ CodeDirectoryHash(signedContent) ];
     NSDictionary* hashes = @{ @"cdhashes" : codeDirectoryHashes };
     NSData* cdhashesPlist = [NSPropertyListSerialization
         dataWithPropertyList:hashes
@@ -812,15 +821,10 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
         return nil;
     }
 
-    // cdhash attribute (1.2.840.113635.100.9.2): SEQUENCE { sha256 OID, OCTET hex }.
+    // cdhash attribute (1.2.840.113635.100.9.2): the strongest full digest is
+    // stored as raw bytes. The plist attribute above uses the 20-byte cdhash.
     NSData* sha256OfAlternate = SHA256Data(strongestCodeDirectory);
-    NSMutableString* hexString = [NSMutableString string];
-    const uint8_t* hashBytes = (const uint8_t*)sha256OfAlternate.bytes;
-    for (NSUInteger i = 0; i < sha256OfAlternate.length; ++i) {
-        [hexString appendFormat:@"%02X", hashBytes[i]];
-    }
-    NSData* hexData = [hexString dataUsingEncoding:NSASCIIStringEncoding];
-    NSData* cdhashValue = DERSequence(@[ OIDSHA256(), DEROctets(hexData) ]);
+    NSData* cdhashValue = DERSequence(@[ OIDSHA256(), DEROctets(sha256OfAlternate) ]);
 
     // Signed attributes (content-type, message-digest, signing-time, cdhashes,
     // cdhash). DER SET OF requires sorting; build each attribute, sort, wrap.
@@ -894,18 +898,19 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
 
     // SignerInfo (version 1, issuerAndSerialNumber).
     NSData* issuerAndSerial = DERSequence(@[ issuer, serial ]);
-    NSData* digestAlgorithm = DERSequence(@[ OIDSHA256() ]);
+    NSData* digestAlgorithm = DERSequence(@[ OIDSHA256(), DERNull() ]);
     NSData* signedAttrsEncoded = DERBytes(0xa0, signedAttrsContent);  // [0] IMPLICIT
-    NSData* signatureAlgorithm =
-        DERSequence(@[ isRSA ? OIDSHA256WithRSA() : OIDECDSASHA256() ]);
+    NSData* signatureAlgorithm = isRSA
+        ? DERSequence(@[ OIDSHA256WithRSA(), DERNull() ])
+        : DERSequence(@[ OIDECDSASHA256() ]);
     NSData* signerInfo = DERSequence(@[
         DERInteger(1), issuerAndSerial, digestAlgorithm, signedAttrsEncoded,
         signatureAlgorithm, DEROctets(signature)
     ]);
 
     // SignedData.
-    NSMutableData* certificates = [NSMutableData data];
-    [certificates appendData:certificateDER];
+    NSMutableArray<NSData*>* certificateChain =
+        [NSMutableArray arrayWithObject:certificateDER];
     // Apple chain (WWDR G3, Root), matching current `codesign` output.
     static const char* const kWWDRG3PEM =
         "-----BEGIN CERTIFICATE-----\n"
@@ -973,8 +978,22 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
                                                    withString:@""];
         NSData* der = [[NSData alloc] initWithBase64EncodedString:base64 options:0];
         if (der != nil) {
-            [certificates appendData:der];
+            [certificateChain addObject:der];
         }
+    }
+    [certificateChain sortUsingComparator:^NSComparisonResult(NSData* a, NSData* b) {
+        NSUInteger common = MIN(a.length, b.length);
+        int result = memcmp(a.bytes, b.bytes, common);
+        if (result != 0) {
+            return result < 0 ? NSOrderedAscending : NSOrderedDescending;
+        }
+        return a.length < b.length ? NSOrderedAscending
+                                   : (a.length > b.length ? NSOrderedDescending
+                                                          : NSOrderedSame);
+    }];
+    NSMutableData* certificates = [NSMutableData data];
+    for (NSData* der in certificateChain) {
+        [certificates appendData:der];
     }
 
     NSData* signedData = DERSequence(@[
