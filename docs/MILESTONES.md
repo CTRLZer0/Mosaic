@@ -2,7 +2,7 @@
 
 ## 2026-08-26 — First AppKit window on iPadOS
 
-![Mosaic first AppKit window on iPadOS](../assets/milestones/2026-08-26-first-appkit-window.svg)
+![Mosaic first AppKit window on iPadOS](../assets/milestones/026-08-26-first-appkit-window.jpg)
 
 Mosaic successfully rendered a guest AppKit window on iPadOS with an `NSTextField` attached to `NSWindow.contentView`, while the host UIKit layer remained active and received touch input.
 
