@@ -1170,9 +1170,6 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
         return nil;
     }
 
-    // "Code" = everything up to the signature offset.
-    NSData* codeBytes = [machO subdataWithRange:NSMakeRange(0, (NSUInteger)info.codeLimit)];
-
     NSData* requirements = BuildRequirementsBlob(bundleId, identity.commonName);
     NSData* requirementsSHA256 = SHA256Data(requirements);
     NSData* emptySHA256 = EmptyHash(CC_SHA256_DIGEST_LENGTH);
@@ -1202,7 +1199,7 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
     // makes AMFI reject the image even though codesign --strict accepts it.
     const uint64_t execSegFlags = xmlEntitlements.length > 0 ? 0x10 : 0;
     NSData* codeDirectory256 = BuildCodeDirectory(
-        codeBytes, info.codeLimit, 32, 2, specialHashes256, bundleId,
+        machO, info.codeLimit, 32, 2, specialHashes256, bundleId,
         identity.teamID, info.textVMSize, execSegFlags);
 
     // Current iOS uses one SHA-256 CodeDirectory as the primary slot. Keeping

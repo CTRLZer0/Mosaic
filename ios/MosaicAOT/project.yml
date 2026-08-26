@@ -30,12 +30,27 @@ targets:
       - path: Compat
         excludes:
           - MosaicSystemCompat.c
+          - MosaicMacOSCompat.m
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit
+  MosaicMacOSCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicMacOSCompat.m
+    settings:
+      base:
+        PRODUCT_NAME: MC
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicMacOSCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore
   MosaicAOT:
     type: app-extension
     platform: iOS
@@ -45,6 +60,8 @@ targets:
       - target: MosaicSys
         embed: true
       - target: MosaicAppKitCompat
+        embed: true
+      - target: MosaicMacOSCompat
         embed: true
     settings:
       base:

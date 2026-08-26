@@ -9,8 +9,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let item = context.inputItems.first as? NSExtensionItem,
             let request = item.userInfo,
             let requestID = request["requestID"] as? String,
-            let sourcePath = request["guestPath"] as? String,
-            let executableName = request["executableName"] as? String,
+            let sourceBundlePath = request["guestBundlePath"] as? String,
+            let bundleCacheKey = request["bundleCacheKey"] as? String,
+            let executableRelativePath = request["executableRelativePath"] as? String,
             let groupURL = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: mosaicAppGroupIdentifier
             )
@@ -35,10 +36,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 startedAt: startedAt,
                 to: responseURL
             )
-            let executableURL = try stageExecutable(
-                sourcePath: sourcePath,
-                requestID: requestID,
-                executableName: executableName
+            let executableURL = try stageBundle(
+                sourceBundlePath: sourceBundlePath,
+                groupURL: groupURL,
+                cacheKey: bundleCacheKey,
+                executableRelativePath: executableRelativePath
             )
             setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
             try writeProgress(
@@ -161,34 +163,74 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         ], to: url)
     }
 
-    private func stageExecutable(
-        sourcePath: String,
-        requestID: String,
-        executableName: String
+    private func stageBundle(
+        sourceBundlePath: String,
+        groupURL: URL,
+        cacheKey: String,
+        executableRelativePath: String
     ) throws -> URL {
         let fileManager = FileManager.default
-        let directory = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .appendingPathComponent("Documents/MosaicRunner", isDirectory: true)
-            .appendingPathComponent(requestID, isDirectory: true)
-            .appendingPathComponent("Guest.app/Contents/MacOS", isDirectory: true)
-        try fileManager.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true
-        )
-        let safeName = URL(fileURLWithPath: executableName).lastPathComponent
-        let destination = directory.appendingPathComponent(safeName)
-        if fileManager.fileExists(atPath: destination.path) {
-            try fileManager.removeItem(at: destination)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        guard !cacheKey.isEmpty,
+              cacheKey.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              !executableRelativePath.hasPrefix("/"),
+              !executableRelativePath.split(separator: "/").contains("..")
+        else {
+            throw runnerError("Percorso del bundle guest non valido.")
         }
-        try fileManager.copyItem(
-            at: URL(fileURLWithPath: sourcePath),
-            to: destination
+
+        let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true)
+            .standardizedFileURL
+        let allowedSourceRoot = groupURL
+            .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
+            .standardizedFileURL.path + "/"
+        guard sourceBundle.path.hasPrefix(allowedSourceRoot) else {
+            throw runnerError("Il bundle guest non proviene dal contenitore condiviso.")
+        }
+
+        let bundlesRoot = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Documents/MosaicRunner/Bundles", isDirectory: true)
+        let destinationRoot = bundlesRoot.appendingPathComponent(cacheKey, isDirectory: true)
+        let destinationBundle = destinationRoot
+            .appendingPathComponent("Guest.app", isDirectory: true)
+        let destinationExecutable = destinationBundle
+            .appendingPathComponent(executableRelativePath)
+        let marker = destinationRoot.appendingPathComponent("ready.version")
+        if fileManager.fileExists(atPath: destinationExecutable.path),
+           (try? String(contentsOf: marker, encoding: .utf8)) == cacheKey {
+            return destinationExecutable
+        }
+
+        try fileManager.createDirectory(at: bundlesRoot, withIntermediateDirectories: true)
+        let temporaryRoot = bundlesRoot.appendingPathComponent(
+            ".\(cacheKey).\(UUID().uuidString).tmp",
+            isDirectory: true
         )
+        try? fileManager.removeItem(at: temporaryRoot)
+        try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
+        let temporaryBundle = temporaryRoot.appendingPathComponent("Guest.app", isDirectory: true)
+        do {
+            // Both containers live on the same APFS volume. Foundation uses
+            // clone/copyfile where possible, so the 400+ MB Chromium resources
+            // are paid once and subsequent launches reuse this directory.
+            try fileManager.copyItem(at: sourceBundle, to: temporaryBundle)
+            try cacheKey.write(
+                to: temporaryRoot.appendingPathComponent("ready.version"),
+                atomically: true,
+                encoding: .utf8
+            )
+            try? fileManager.removeItem(at: destinationRoot)
+            try fileManager.moveItem(at: temporaryRoot, to: destinationRoot)
+        } catch {
+            try? fileManager.removeItem(at: temporaryRoot)
+            throw error
+        }
+
         try fileManager.setAttributes(
             [.posixPermissions: 0o755],
-            ofItemAtPath: destination.path
+            ofItemAtPath: destinationExecutable.path
         )
-        return destination
+        return destinationExecutable
     }
 
     private func writeResponse(_ response: [String: Any], to url: URL) throws {

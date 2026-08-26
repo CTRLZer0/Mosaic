@@ -20,6 +20,43 @@ const CGPoint NSZeroPoint = {0.0, 0.0};
 static NSMutableDictionary* MosaicWindowState;
 static NSMutableArray<NSDictionary*>* MosaicViews;
 
+static NSMethodSignature* MosaicFallbackSignature(SEL selector) {
+    NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
+    NSString* name = NSStringFromSelector(selector);
+    for (NSUInteger index = 0; index < name.length; ++index) {
+        if ([name characterAtIndex:index] == ':') {
+            [types appendString:@"@"];
+        }
+    }
+    return [NSMethodSignature signatureWithObjCTypes:types.UTF8String];
+}
+
+static void MosaicReturnZero(NSInvocation* invocation) {
+    NSUInteger length = invocation.methodSignature.methodReturnLength;
+    if (length == 0) {
+        return;
+    }
+    void* zero = calloc(1, length);
+    [invocation setReturnValue:zero];
+    free(zero);
+}
+
+/// Base object for optional AppKit surface area. Chromium probes a large
+/// number of desktop-only classes even when the corresponding feature is not
+/// used. Unknown selectors are accepted and return zero/nil, while the core
+/// window/view classes below provide real bridge behaviour.
+@interface MOSAICAppKitStub : NSObject @end
+@implementation MOSAICAppKitStub
+- (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
+    return [super methodSignatureForSelector:selector] ?: MosaicFallbackSignature(selector);
+}
+- (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
++ (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
+    return [super methodSignatureForSelector:selector] ?: MosaicFallbackSignature(selector);
+}
++ (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
+@end
+
 static void MosaicPublishUI(void) {
     if (MosaicWindowState == nil) {
         return;
@@ -36,7 +73,7 @@ static void MosaicPublishUI(void) {
     fflush(stdout);
 }
 
-@interface NSView : NSObject
+@interface NSView : MOSAICAppKitStub
 @property(nonatomic, assign) CGRect frame;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (void)addSubview:(NSView*)view;
@@ -136,7 +173,7 @@ static void MosaicPublishUI(void) {
 }
 @end
 
-@interface NSWindow : NSObject
+@interface NSWindow : MOSAICAppKitStub
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, strong) NSView* contentView;
 @property(nonatomic, assign) CGRect contentRect;
@@ -193,7 +230,7 @@ static void MosaicPublishUI(void) {
 }
 @end
 
-@interface NSEvent : NSObject
+@interface NSEvent : MOSAICAppKitStub
 + (instancetype)otherEventWithType:(NSEventType)type
                            location:(CGPoint)location
                       modifierFlags:(NSUInteger)modifierFlags
@@ -228,7 +265,7 @@ static void MosaicPublishUI(void) {
 }
 @end
 
-@interface NSApplication : NSObject
+@interface NSApplication : MOSAICAppKitStub
 @property(nonatomic, strong) id<NSApplicationDelegate> delegate;
 + (instancetype)sharedApplication;
 - (void)run;
@@ -236,6 +273,79 @@ static void MosaicPublishUI(void) {
 - (void)postEvent:(NSEvent*)event atStart:(BOOL)atStart;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
 @end
+
+// Desktop classes referenced by Chromium outside the initial Mosaic window
+// subset. Keep their Objective-C identity valid so class refs bind cleanly;
+// feature-specific methods can be promoted from the fallback base as the
+// corresponding iOS bridge is implemented.
+#define MOSAIC_APPKIT_STUB(name) \
+    @interface name : MOSAICAppKitStub @end \
+    @implementation name @end
+
+#define MOSAIC_APPKIT_VIEW_STUB(name) \
+    @interface name : NSView @end \
+    @implementation name @end
+
+MOSAIC_APPKIT_STUB(NSAccessibilityCustomAction)
+MOSAIC_APPKIT_STUB(NSAccessibilityElement)
+MOSAIC_APPKIT_STUB(NSAccessibilityRemoteUIElement)
+MOSAIC_APPKIT_STUB(NSAlert)
+MOSAIC_APPKIT_STUB(NSAnimation)
+MOSAIC_APPKIT_STUB(NSAnimationContext)
+MOSAIC_APPKIT_STUB(NSAppearance)
+MOSAIC_APPKIT_STUB(NSBezierPath)
+MOSAIC_APPKIT_STUB(NSBitmapImageRep)
+MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
+MOSAIC_APPKIT_STUB(NSColor)
+MOSAIC_APPKIT_STUB(NSColorSampler)
+MOSAIC_APPKIT_STUB(NSColorSpace)
+MOSAIC_APPKIT_VIEW_STUB(NSControl)
+MOSAIC_APPKIT_STUB(NSCursor)
+MOSAIC_APPKIT_STUB(NSCustomTouchBarItem)
+MOSAIC_APPKIT_STUB(NSDraggingItem)
+MOSAIC_APPKIT_STUB(NSFont)
+MOSAIC_APPKIT_STUB(NSFontDescriptor)
+MOSAIC_APPKIT_STUB(NSFontManager)
+MOSAIC_APPKIT_VIEW_STUB(NSGlassEffectView)
+MOSAIC_APPKIT_STUB(NSGraphicsContext)
+MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
+MOSAIC_APPKIT_STUB(NSImage)
+MOSAIC_APPKIT_VIEW_STUB(NSImageView)
+MOSAIC_APPKIT_STUB(NSMenu)
+MOSAIC_APPKIT_STUB(NSMenuItem)
+MOSAIC_APPKIT_STUB(NSNextStepFrame)
+MOSAIC_APPKIT_STUB(NSOpenPanel)
+MOSAIC_APPKIT_STUB(NSPasteboard)
+MOSAIC_APPKIT_STUB(NSPasteboardItem)
+@interface NSPopUpButton : NSControl @end
+@implementation NSPopUpButton @end
+MOSAIC_APPKIT_STUB(NSPopUpButtonCell)
+MOSAIC_APPKIT_STUB(NSPopover)
+MOSAIC_APPKIT_STUB(NSPreviewRepresentingActivityItem)
+MOSAIC_APPKIT_STUB(NSPrintInfo)
+MOSAIC_APPKIT_STUB(NSPrintPanel)
+MOSAIC_APPKIT_STUB(NSRunningApplication)
+MOSAIC_APPKIT_STUB(NSSavePanel)
+MOSAIC_APPKIT_STUB(NSScreen)
+MOSAIC_APPKIT_STUB(NSScroller)
+MOSAIC_APPKIT_STUB(NSShadow)
+MOSAIC_APPKIT_STUB(NSSharingService)
+MOSAIC_APPKIT_STUB(NSSharingServicePicker)
+MOSAIC_APPKIT_STUB(NSSpeechSynthesizer)
+MOSAIC_APPKIT_STUB(NSSpellChecker)
+MOSAIC_APPKIT_STUB(NSStatusBar)
+MOSAIC_APPKIT_STUB(NSStatusBarButton)
+MOSAIC_APPKIT_STUB(NSTextInputContext)
+MOSAIC_APPKIT_STUB(NSThemeFrame)
+MOSAIC_APPKIT_STUB(NSTitlebarAccessoryViewController)
+MOSAIC_APPKIT_STUB(NSToolbar)
+MOSAIC_APPKIT_STUB(NSTouchBar)
+MOSAIC_APPKIT_STUB(NSTrackingArea)
+MOSAIC_APPKIT_STUB(NSViewController)
+MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)
+MOSAIC_APPKIT_STUB(NSWindowController)
+MOSAIC_APPKIT_STUB(NSWorkspace)
+MOSAIC_APPKIT_STUB(NSWorkspaceOpenConfiguration)
 
 @implementation NSApplication
 + (instancetype)sharedApplication {
@@ -261,4 +371,3 @@ static void MosaicPublishUI(void) {
 }
 - (void)activateIgnoringOtherApps:(BOOL)flag { (void)flag; }
 @end
-

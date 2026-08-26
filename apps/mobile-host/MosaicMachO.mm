@@ -73,6 +73,27 @@ static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement)
     return YES;
 }
 
+static BOOL IsMacOSOnlyFramework(NSString* path) {
+    static NSSet<NSString*>* names;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        names = [NSSet setWithArray:@[
+            @"ApplicationServices", @"Carbon", @"CoreWLAN", @"DiskArbitration",
+            @"ForceFeedback", @"IOBluetooth", @"OpenDirectory", @"OpenGL",
+            @"Quartz", @"ScreenCaptureKit", @"SecurityInterface",
+            @"ServiceManagement"
+        ]];
+    });
+    if (![path hasPrefix:@"/System/Library/Frameworks/"]) {
+        return NO;
+    }
+    NSString* component = [path substringFromIndex:
+        @"/System/Library/Frameworks/".length];
+    NSString* framework = component.pathComponents.firstObject;
+    return [framework.pathExtension isEqualToString:@"framework"] &&
+        [names containsObject:framework.stringByDeletingPathExtension];
+}
+
 static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
     uint8_t* cursor = (uint8_t*)header + sizeof(*header);
     for (uint32_t index = 0; index < header->ncmds; ++index) {
@@ -96,14 +117,30 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
             }
             NSString* path = [NSString stringWithUTF8String:name];
             NSString* replacement = nil;
-            if ([path containsString:@"/AppKit.framework/"]) {
+            if ([path containsString:@"/AppKit.framework/"] ||
+                [path containsString:@"/Cocoa.framework/"]) {
                 replacement = @"@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat";
             } else if ([path isEqualToString:@"/usr/lib/libSystem.B.dylib"]) {
                 replacement = @"@rpath/MSys.framework/MSys";
-            } else if ([path containsString:@"/Foundation.framework/Versions/"]) {
-                replacement = @"/System/Library/Frameworks/Foundation.framework/Foundation";
-            } else if ([path containsString:@"/CoreFoundation.framework/Versions/"]) {
-                replacement = @"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+            } else if (IsMacOSOnlyFramework(path) ||
+                       [path isEqualToString:@"/usr/lib/libcups.2.dylib"] ||
+                       [path isEqualToString:@"/usr/lib/libpmenergy.dylib"] ||
+                       [path isEqualToString:@"/usr/lib/libpmsample.dylib"]) {
+                replacement = @"@rpath/MC.framework/MC";
+            } else if ([path hasPrefix:@"/System/Library/Frameworks/"] &&
+                       [path containsString:@".framework/Versions/"]) {
+                // iOS exposes its public frameworks through the dyld shared
+                // cache without the macOS `Versions/A` component. Derive the
+                // canonical path generically so AVFoundation, Metal,
+                // IOSurface, CoreMedia, Security, etc. stay fully native.
+                NSRange frameworkRange = [path rangeOfString:@".framework/"];
+                if (frameworkRange.location != NSNotFound) {
+                    NSString* frameworkRoot = [path substringToIndex:
+                        frameworkRange.location + @".framework".length];
+                    NSString* frameworkName = frameworkRoot.lastPathComponent;
+                    frameworkName = [frameworkName stringByDeletingPathExtension];
+                    replacement = [frameworkRoot stringByAppendingPathComponent:frameworkName];
+                }
             }
             if (replacement != nil && !RewriteDylibPath(dylib, replacement)) {
                 if (error != nullptr) {
@@ -158,6 +195,8 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
     info.textVMAddress = 0;
     info.loadCommandFreeSpace = 0;
     info.hasLoadDylinker = NO;
+    info.hasDylibIdentifier = NO;
+    info.dylibIdentifierOffset = 0;
     info.hasCodeSignature = NO;
     info.linkEditCommandOffset = 0;
     info.linkEditFileOffset = 0;
@@ -211,6 +250,10 @@ MOSAICMachOInfo* MOSAICParseMachO(NSData* data, NSError** error) {
             case LC_LOAD_DYLINKER:
                 info.hasLoadDylinker = YES;
                 info.loadDylinkerOffset = commandOffset;
+                break;
+            case LC_ID_DYLIB:
+                info.hasDylibIdentifier = YES;
+                info.dylibIdentifierOffset = commandOffset;
                 break;
             case LC_CODE_SIGNATURE: {
                 const struct linkedit_data_command* cs =
@@ -286,7 +329,8 @@ NSData* MOSAICExtractMachOFromAOT(NSString* aotPath, NSError** error) {
                                               (NSUInteger)header.imageSize)];
 }
 
-NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** error) {
+static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
+                               BOOL convertExecutable, NSError** error) {
     NSError* parseError = nil;
     MOSAICMachOInfo* info = MOSAICParseMachO(machO, &parseError);
     if (info == nil) {
@@ -300,10 +344,25 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
     uint8_t* bytes = (uint8_t*)patched.mutableBytes;
     struct mach_header_64* header = (struct mach_header_64*)bytes;
 
-    // 1. Convert the executable into a dylib (LiveContainer LCPatchExecSlice).
-    header->filetype = MH_DYLIB;
-    header->flags |= kMHNoReexportedDylibs;
-    header->flags &= ~kMHPIE;
+    // 1. Only the process launcher needs LiveContainer's executable-to-dylib
+    // conversion. Existing frameworks and dylibs must retain their type and
+    // LC_ID_DYLIB or their dependent install names become invalid.
+    if (convertExecutable) {
+        if (info.filetype != MH_EXECUTE) {
+            if (error != nullptr) {
+                *error = MachOError(@"L'immagine principale non è un eseguibile Mach-O.");
+            }
+            return nil;
+        }
+        header->filetype = MH_DYLIB;
+        header->flags |= kMHNoReexportedDylibs;
+        header->flags &= ~kMHPIE;
+    } else if (info.filetype != MH_DYLIB && info.filetype != MH_BUNDLE) {
+        if (error != nullptr) {
+            *error = MachOError(@"La dipendenza guest non è una dylib o un bundle.");
+        }
+        return nil;
+    }
 
     // 2. Shrink __PAGEZERO to a single page just below the 4 GiB boundary so
     //    dyld does not try to reserve the whole zero page range.
@@ -341,6 +400,10 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
     // shared cache.
     if (!RewriteGuestDependencies(header, error)) {
         return nil;
+    }
+
+    if (!convertExecutable) {
+        return patched;
     }
 
     // 4. Insert LC_ID_DYLIB (needed for dlopen). Prefer load-command slack;
@@ -401,6 +464,14 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
     }
 
     return patched;
+}
+
+NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** error) {
+    return PatchGuestImage(machO, dylibName, YES, error);
+}
+
+NSData* MOSAICPatchGuestDylib(NSData* machO, NSError** error) {
+    return PatchGuestImage(machO, @"", NO, error);
 }
 
 NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
@@ -490,7 +561,11 @@ NSData* MOSAICWriteCodeSignature(NSData* preparedImage, NSData* blob, NSError** 
         }
         return nil;
     }
-    NSMutableData* signedImage = [preparedImage mutableCopy];
+    // MOSAICPrepareCodeSignature creates a mutable zero-padded buffer. Reuse
+    // it when possible: a Chromium framework can exceed 240 MB and another
+    // full copy here would produce a needlessly high memory peak on iPad.
+    NSMutableData* signedImage = [preparedImage isKindOfClass:NSMutableData.class]
+        ? (NSMutableData*)preparedImage : [preparedImage mutableCopy];
     memcpy((uint8_t*)signedImage.mutableBytes + info.codeLimit, blob.bytes, blob.length);
     return signedImage;
 }
