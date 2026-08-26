@@ -98,6 +98,8 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
             NSString* replacement = nil;
             if ([path containsString:@"/AppKit.framework/"]) {
                 replacement = @"@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat";
+            } else if ([path isEqualToString:@"/usr/lib/libSystem.B.dylib"]) {
+                replacement = @"@rpath/MSys.framework/MSys";
             } else if ([path containsString:@"/Foundation.framework/Versions/"]) {
                 replacement = @"/System/Library/Frameworks/Foundation.framework/Foundation";
             } else if ([path containsString:@"/CoreFoundation.framework/Versions/"]) {

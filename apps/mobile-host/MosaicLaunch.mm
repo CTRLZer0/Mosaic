@@ -13,7 +13,7 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"10";
+static NSString* const kDylibCacheVersion = @"11";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
@@ -392,7 +392,7 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
 
 #if TARGET_OS_IOS
 static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
-    NSString* dylibPath, NSDate* startedAt,
+    NSString* dylibPath, NSString* bundlePath, NSDate* startedAt,
     void (^outputHandler)(NSString* line)) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSFileManager* fileManager = NSFileManager.defaultManager;
@@ -452,9 +452,11 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     }
 
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
+    NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent ?: @"MosaicGuest";
     item.userInfo = @{
         @"requestID" : requestID,
         @"guestPath" : stagedDylib.path,
+        @"executableName" : executableName,
     };
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[ item ]
                                                                error:&error];
@@ -575,7 +577,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     // A normal app sandbox cannot map newly added executable files, even when
     // their Apple signature is valid. An NSExtension process has a dedicated
     // executable-mapping container, so stage and run the signed AOT guest there.
-    return LaunchWithRunnerExtension(dylibPath, startedAt, outputHandler);
+    return LaunchWithRunnerExtension(dylibPath, bundlePath, startedAt, outputHandler);
 #endif
 
     // Diagnostic logging: dump the exact file state dyld will read, so failures

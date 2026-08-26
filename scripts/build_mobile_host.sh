@@ -104,6 +104,10 @@ if [ -d "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework"
 fi
+if [ -d "$APPEX_OUT/Frameworks/MSys.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MSys.framework"
+fi
 codesign --force --sign "$IDENTITY" \
     --entitlements ios/MosaicAOT/MosaicAOT.entitlements \
     --timestamp=none --generate-entitlement-der "$APPEX_OUT"
