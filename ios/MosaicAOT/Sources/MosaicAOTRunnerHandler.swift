@@ -3,7 +3,7 @@ import Foundation
 
 private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 
-final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
+final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     func beginRequest(with context: NSExtensionContext) {
         guard
             let item = context.inputItems.first as? NSExtensionItem,

@@ -508,7 +508,7 @@ static BOOL LoadRunnerEntitlements(NSData** xmlEntitlements,
     if (executablePath.length == 0) {
         NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
         NSString* extensionPath =
-            [plugInsPath stringByAppendingPathComponent:@"MosaicJIT.appex"];
+            [plugInsPath stringByAppendingPathComponent:@"MosaicAOT.appex"];
         executablePath = [NSBundle bundleWithPath:extensionPath].executablePath;
     }
 
@@ -519,7 +519,7 @@ static BOOL LoadRunnerEntitlements(NSData** xmlEntitlements,
     if (executable == nil) {
 #if TARGET_OS_IOS
         if (error != nullptr && *error == nil) {
-            *error = SignerError(@"Runner JIT-less firmato non trovato nel bundle.");
+            *error = SignerError(@"Runner AOT firmato non trovato nel bundle.");
         }
         return NO;
 #else

@@ -31,17 +31,17 @@ xcodebuild -project build-ios/Mosaic.xcodeproj \
     -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration build
 
-# Build the JIT-less execution runner. It is an NSExtension because iOS grants
+# Build the AOT execution runner. It is an NSExtension because iOS grants
 # extension containers the executable-mapping sandbox capability that a normal
 # application data container does not receive.
-(cd ios/MosaicJIT && xcodegen generate --spec project.yml > /dev/null)
-xcodebuild -project ios/MosaicJIT/MosaicJIT.xcodeproj \
-    -target MosaicJIT \
+(cd ios/MosaicAOT && xcodegen generate --spec project.yml > /dev/null)
+xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+    -target MosaicAOT \
     -configuration Debug \
     -sdk iphoneos \
     CODE_SIGNING_ALLOWED=NO \
-    SYMROOT="$(pwd)/ios/MosaicJIT/.build/sym" \
-    OBJROOT="$(pwd)/ios/MosaicJIT/.build/obj" build
+    SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
+    OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
 
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
@@ -59,15 +59,15 @@ latest_profile() {
 }
 
 OUT_APP="/tmp/MosaicMobile.app"
-APPEX_OUT="/tmp/MosaicJIT.appex"
+APPEX_OUT="/tmp/MosaicAOT.appex"
 rm -rf "$OUT_APP" "$APPEX_OUT"
 cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
-cp -R ios/MosaicJIT/.build/sym/Debug-iphoneos/MosaicJIT.appex "$APPEX_OUT"
+cp -R ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex "$APPEX_OUT"
 xattr -cr "$OUT_APP" "$APPEX_OUT"
 
 # Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
 # integrala nel bundle. I guest vengono firmati ON-DEVICE con lo stesso
-# certificato (JIT-less, nessun debugger richiesto al lancio).
+# certificato (AOT, nessun debugger richiesto al lancio).
 # In alternativa l'utente può importare il proprio .p12 dalle Impostazioni.
 P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
 mkdir -p "$OUT_APP/Mosaic"
@@ -98,17 +98,17 @@ rm -f "$TMP_KC" "$ALL_P12"
 
 echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
-RUNNER_PROFILE=$(latest_profile dev.mosaic.Mobile.MosaicJIT)
+RUNNER_PROFILE=$(latest_profile dev.mosaic.Mobile.MosaicAOT)
 cp "$RUNNER_PROFILE" "$APPEX_OUT/embedded.mobileprovision"
 if [ -d "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework"
 fi
 codesign --force --sign "$IDENTITY" \
-    --entitlements ios/MosaicJIT/MosaicJIT.entitlements \
+    --entitlements ios/MosaicAOT/MosaicAOT.entitlements \
     --timestamp=none --generate-entitlement-der "$APPEX_OUT"
 mkdir -p "$OUT_APP/PlugIns"
-cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicJIT.appex"
+cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOT.appex"
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"

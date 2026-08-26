@@ -15,8 +15,8 @@ static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kDylibCacheVersion = @"10";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
-static NSString* const kRunnerExtensionName = @"MosaicJIT.appex";
-static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicJIT";
+static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
+static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
