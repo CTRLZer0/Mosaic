@@ -1,47 +1,31 @@
-# ADR 0002: Piattaforma target — iPad reale via rete
+# ADR 0002: Target platform — physical iPad over the network
 
-- **Stato:** accettata
-- **Data:** 2026-08-22
+- **Status:** accepted
+- **Date:** 2026-08-22
 
-## Contesto
+## Context
 
-Il runtime deve girare su hardware ARM64/ARM64e reale. Le opzioni erano:
-simulatore iOS (su Mac host), Mac Catalyst, iPad fisico. La disponibilità di un iPad
-di test in rete locale con developer mode attivo rende possibile lo sviluppo diretto
-su hardware vero, che è l'unico caso fedele per Mach-O, PAC e forwarding Darwin.
+The runtime must execute on real ARM64/ARM64e hardware. The options considered were the iOS Simulator on a Mac host, Mac Catalyst, and a physical iPad. Having a development iPad available on the local network with Developer Mode enabled makes it possible to develop directly on real hardware, which is the only faithful environment for Mach-O behavior, PAC, and native Darwin forwarding.
 
-## Decisione
+## Decision
 
-1. **Target primario: iPad Pro 11-inch (M4)** (`IPAD_MODEL`, ARM64e con PAC),
-   iPadOS 27.0 (build OS_BUILD), **developer mode abilitato**.
-   - Identificatore CoreDevice: `REDACTED-DEVICE-ID`
-   - Rete: `device.coredevice.local`
-2. **Deployment:** `xcrun devicectl device install app --device <id>` via rete;
-   firma con le identità *Apple Development* già presenti nel keychain.
-3. **Target secondario:** iPhone 15 (`REDACTED-DEVICE-ID-2`),
-   stesso flusso, usato per verifiche di compatibilità architetturale.
-4. **Banco di sviluppo quotidiano: Mac host arm64** — stesse semantiche Mach-O/ARM64;
-   unit test e smoke test girano lì in CI, il dispositivo è la fase d'integrazione.
-5. Il simulatore NON è target: le sue librerie sono stub x86_64/arm64-simulator e
-   falserebbe il principio di forwarding dal runtime nativo.
+1. **Primary target: iPad Pro 11-inch (M4)** (`IPAD_MODEL`, ARM64e with PAC), running iPadOS 27.0 (build OS_BUILD), with **Developer Mode enabled**.
+   - CoreDevice identifier: `REDACTED-DEVICE-ID`
+   - Network endpoint: `device.coredevice.local`
+2. **Deployment:** `xcrun devicectl device install app --device <id>` over the network, signed with the existing *Apple Development* identities in the keychain.
+3. **Secondary target:** iPhone 15 (`REDACTED-DEVICE-ID-2`), using the same workflow for architecture-compatibility validation.
+4. **Daily development environment: ARM64 Mac host** — it provides matching Mach-O/ARM64 semantics for most development work. Unit and smoke tests run there and in CI; the physical device is the integration stage.
+5. The iOS Simulator is **not** a target. Its simulator runtime and libraries do not reproduce the native-device environment closely enough for Mosaic's forwarding model.
 
-## Vincoli e rischi noti
+## Known constraints and risks
 
-- **Codiciigning dinamico**: iPadOS impone che le pagine eseguibili provengano da
-  immagini firmate dal kernel (`CS_KILL`). `MAP_JIT` richiede l'entitlement
-  *dynamic-codesigning*, non coperto dai certificati Apple Development standard.
-  Implicazioni concrete:
-  - il backend DBT privilegia **traduzione AOT** incorporata nel bundle firmato,
-    non emissione di codice a runtime;
-  - il JIT resta un'opzione condizionata (entitlement dedicato o attach da debugger);
-  - il custom loader deve trattare le immagini come dati e produrre metadati per il
-    traduttore, non mappare ed eseguire direttamente.
-- iPadOS 27.0 è una build beta: possibili cambiamenti ABI tra beta; i pin dei test
-  vanno aggiornati ad ogni upgrade OS.
+- **Dynamic code signing:** iPadOS requires executable pages to originate from code accepted by the platform's code-signing policy (`CS_KILL`). `MAP_JIT` requires the *dynamic-codesigning* entitlement, which is not provided by standard Apple Development certificates. Practical implications:
+  - the DBT backend prioritizes **AOT translation** embedded in the signed bundle rather than runtime code emission;
+  - JIT remains a conditional execution path, requiring either dedicated platform support or debugger-based attachment;
+  - the custom loader must treat guest images as data and produce metadata for the execution backend rather than assuming arbitrary executable mappings are available.
+- iPadOS 27.0 is a beta build. ABI or platform behavior may change between beta releases, so test baselines must be reviewed after OS upgrades.
 
-## Conseguenze
+## Consequences
 
-- WS-1 (loader) produce in prima battuta un *parser+relocator* che alimenta il DBT,
-  non un dyld sostitutivo che esegue direttamente.
-- La pipeline CI si articola in due stadi: host (veloce, ogni push) e device
-  (integrazione, manuale o scheduled).
+- WS-1 initially produces a *parser + relocator* pipeline that feeds the execution backend rather than a drop-in dyld replacement that directly executes arbitrary mapped guest code.
+- CI is split into two stages: host validation (fast, on every push) and device integration (manual or scheduled).
