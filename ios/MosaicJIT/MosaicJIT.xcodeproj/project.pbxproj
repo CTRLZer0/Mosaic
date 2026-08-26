@@ -8,18 +8,67 @@
 
 /* Begin PBXBuildFile section */
 		4456D3BB535AFE1278285E4B /* MosaicRunnerHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF705F72CB8A023EA8F85028 /* MosaicRunnerHandler.swift */; };
+		4B2F987EE36C112DBC20B8A9 /* MosaicAppKitCompat.m in Sources */ = {isa = PBXBuildFile; fileRef = 18BFFC90616BDA2608062F30 /* MosaicAppKitCompat.m */; };
+		784DD9127F84ABC3794AB826 /* MosaicAppKitCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 34B860925A5879257715A0C2 /* MosaicAppKitCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		8EFD40195B0ADC424CD83B5B /* MosaicAppKitCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 34B860925A5879257715A0C2 /* MosaicAppKitCompat.framework */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		FF3D9290C79ED4B8F29A3E35 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8E3520ED11D034F574D722DB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CDFB044103B318F1995E4318;
+			remoteInfo = MosaicAppKitCompat;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		3FFDBA9FEAD4F9371742E3E0 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				784DD9127F84ABC3794AB826 /* MosaicAppKitCompat.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		18BFFC90616BDA2608062F30 /* MosaicAppKitCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicAppKitCompat.m; sourceTree = "<group>"; };
 		2962EA1C359D8BE3AA03D799 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		34B860925A5879257715A0C2 /* MosaicAppKitCompat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicAppKitCompat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		CF705F72CB8A023EA8F85028 /* MosaicRunnerHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MosaicRunnerHandler.swift; sourceTree = "<group>"; };
 		F3395BD46200D1D7826AE213 /* MosaicJIT.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MosaicJIT.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFrameworksBuildPhase section */
+		812748BE88D12BBA2FD8BF3B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8EFD40195B0ADC424CD83B5B /* MosaicAppKitCompat.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
 /* Begin PBXGroup section */
+		20CECCCF54ECBB015909AEEC /* Compat */ = {
+			isa = PBXGroup;
+			children = (
+				18BFFC90616BDA2608062F30 /* MosaicAppKitCompat.m */,
+			);
+			path = Compat;
+			sourceTree = "<group>";
+		};
 		2A95FCE1905102D115166B3B = {
 			isa = PBXGroup;
 			children = (
+				20CECCCF54ECBB015909AEEC /* Compat */,
 				DFE58019B318FB834103E9AC /* Sources */,
 				B05EBDA3E2D05379556B6DC6 /* Products */,
 			);
@@ -28,6 +77,7 @@
 		B05EBDA3E2D05379556B6DC6 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				34B860925A5879257715A0C2 /* MosaicAppKitCompat.framework */,
 				F3395BD46200D1D7826AE213 /* MosaicJIT.appex */,
 			);
 			name = Products;
@@ -50,10 +100,13 @@
 			buildConfigurationList = B28F7B4AFF738C410A9E4CF3 /* Build configuration list for PBXNativeTarget "MosaicJIT" */;
 			buildPhases = (
 				08F33C49A8883B2983E37F4D /* Sources */,
+				812748BE88D12BBA2FD8BF3B /* Frameworks */,
+				3FFDBA9FEAD4F9371742E3E0 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				FAFE1A5B439D20A6D9C219E9 /* PBXTargetDependency */,
 			);
 			name = MosaicJIT;
 			packageProductDependencies = (
@@ -61,6 +114,23 @@
 			productName = MosaicJIT;
 			productReference = F3395BD46200D1D7826AE213 /* MosaicJIT.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		CDFB044103B318F1995E4318 /* MosaicAppKitCompat */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 59603F5ADA082BBBC224C61F /* Build configuration list for PBXNativeTarget "MosaicAppKitCompat" */;
+			buildPhases = (
+				6A04C3B8DEBD98978065862D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MosaicAppKitCompat;
+			packageProductDependencies = (
+			);
+			productName = MosaicAppKitCompat;
+			productReference = 34B860925A5879257715A0C2 /* MosaicAppKitCompat.framework */;
+			productType = "com.apple.product-type.framework";
 		};
 /* End PBXNativeTarget section */
 
@@ -72,6 +142,10 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					6AC937C7D58C7BB18715CFE0 = {
+						DevelopmentTeam = LR6H5GZD2U;
+						ProvisioningStyle = Automatic;
+					};
+					CDFB044103B318F1995E4318 = {
 						DevelopmentTeam = LR6H5GZD2U;
 						ProvisioningStyle = Automatic;
 					};
@@ -91,6 +165,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				CDFB044103B318F1995E4318 /* MosaicAppKitCompat */,
 				6AC937C7D58C7BB18715CFE0 /* MosaicJIT */,
 			);
 		};
@@ -105,9 +180,48 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		6A04C3B8DEBD98978065862D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B2F987EE36C112DBC20B8A9 /* MosaicAppKitCompat.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		FAFE1A5B439D20A6D9C219E9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CDFB044103B318F1995E4318 /* MosaicAppKitCompat */;
+			targetProxy = FF3D9290C79ED4B8F29A3E35 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		43BE9225EE6A40CF0484C549 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
 		59D83B9C559972F8F79E52CC /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -123,6 +237,29 @@
 				SDKROOT = iphoneos;
 				SWIFT_STRICT_CONCURRENCY = minimal;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		6058D93519564E65DDC243CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Release;
 		};
@@ -270,6 +407,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		59603F5ADA082BBBC224C61F /* Build configuration list for PBXNativeTarget "MosaicAppKitCompat" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				43BE9225EE6A40CF0484C549 /* Debug */,
+				6058D93519564E65DDC243CC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		B28F7B4AFF738C410A9E4CF3 /* Build configuration list for PBXNativeTarget "MosaicJIT" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
