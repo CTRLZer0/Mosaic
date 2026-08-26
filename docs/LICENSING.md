@@ -1,31 +1,24 @@
 # Licensing & Provenance
 
-Mosaic adotta il principio *forward what already exists*: molte dipendenze sono componenti
-Apple o progetti open source esistenti. Ogni componente deve avere provenienza e licenza
-verificate **prima** di entrare nel repository.
+Mosaic follows the principle *forward what already exists*: many dependencies are either Apple system components or existing open-source projects. Every component must have its provenance and license verified **before** it is introduced into the repository.
 
-Matrice (da tenere aggiornata; colonna `stato` = `verified` / `to-verify`):
+Matrix (keep this up to date; the `Status` column uses `verified` / `to-verify`):
 
-| Componente | Origine | Licenza (SPDX) | Modalità integrazione | Stato |
+| Component | Origin | License (SPDX) | Integration model | Status |
 |---|---|---|---|---|
-| Darwin / libSystem / ObjC runtime | Sistema iOS host (inoltro nativo) | Apple (runtime di sistema) | forwarding a runtime | verified |
-| Foundation / CoreFoundation | Sistema iOS host + overlay in-repo | Apple (runtime di sistema) | forwarding + overlay proprietario | verified |
-| Metal / CoreGraphics / QuartzCore | Sistema iOS host | Apple (runtime di sistema) | forwarding a runtime | verified |
-| ANGLE | https://github.com/google/angle | BSD-3-Clause (vedi `third_party/licenses/ANGLE-LICENSE`) | submodule `third_party/ANGLE`, pinnato a `8076064` (main, 2026-08-22) | verified |
-| MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 (vedi `third_party/licenses/MoltenVK-LICENSE`) | submodule `third_party/MoltenVK`, pinnato a `1484e7f` (main, 2026-08-22) | verified |
-| StikJIT (StikDebug) | https://github.com/StikDebug/StikJIT | MPL-2.0 (vedi `third_party/licenses/StikJIT-LICENSE`) | submodule `third_party/StikJIT`, pinnato a `acaa0af` (main, 2026-08-22); XCFramework generato via `scripts/build_stikjit.sh` e non committato (`third_party/staged/`) | verified* |
+| Darwin / libSystem / ObjC runtime | Host iOS system (native forwarding) | Apple (system runtime) | runtime forwarding | verified |
+| Foundation / CoreFoundation | Host iOS system + in-repo overlay | Apple (system runtime) | forwarding + project-owned overlay | verified |
+| Metal / CoreGraphics / QuartzCore | Host iOS system | Apple (system runtime) | runtime forwarding | verified |
+| ANGLE | https://github.com/google/angle | BSD-3-Clause (see `third_party/licenses/ANGLE-LICENSE`) | submodule `third_party/ANGLE`, pinned to `8076064` (main, 2026-08-22) | verified |
+| MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 (see `third_party/licenses/MoltenVK-LICENSE`) | submodule `third_party/MoltenVK`, pinned to `1484e7f` (main, 2026-08-22) | verified |
+| StikJIT (StikDebug) | https://github.com/StikDebug/StikJIT | MPL-2.0 (see `third_party/licenses/StikJIT-LICENSE`) | submodule `third_party/StikJIT`, pinned to `acaa0af` (main, 2026-08-22); XCFramework generated through `scripts/build_stikjit.sh` and not committed (`third_party/staged/`) | verified* |
+| Python tooling (`tools/*`) | developed in-repo | TBD (root placeholder) | in-repo source | verified |
 
-\* La licenza MPL-2.0 del framework è verificata; i componenti bundled (idevice FFI
-di jkcoxson, `universal.js`, `legacy.js`) conservano le loro licenze originali e vanno
-riportati singolarmente prima della prima distribuzione binaria.
-| Tooling Python (`tools/*`) | sviluppato in-repo | TBD (placeholder radice) | sorgente in-repo | verified |
+\* The framework's MPL-2.0 license has been verified. Bundled components (jkcoxson's idevice FFI, `universal.js`, and `legacy.js`) retain their original licenses and must be documented individually before the first binary distribution.
 
-## Regole
+## Rules
 
-1. Nessun codice copiato da SDK Apple o da reverse engineering entra in `src/`.
-2. Le dipendenze vendored vivono solo in `third_party/`, pinnate e con licenza completa
-   copiata in `third_party/licenses/`.
-3. La licenza definitiva del progetto resta un placeholder finché la matrice non è
-   completamente `verified`: vedere il file `LICENSE` alla radice.
-4. Nuove dipendenze richiedono un ADR se introducono vincoli di licenza (copyleft,
-   patent grant, clausole di non-assertione).
+1. No code copied from Apple SDKs or obtained through reverse engineering may be added to `src/`.
+2. Vendored dependencies must live exclusively under `third_party/`, be pinned to a specific revision, and include their complete license text under `third_party/licenses/`.
+3. The project's final top-level license remains a placeholder until the matrix is fully `verified`; see the root `LICENSE` file.
+4. New dependencies require an ADR when they introduce licensing constraints such as copyleft terms, patent grants, or non-assertion clauses.
