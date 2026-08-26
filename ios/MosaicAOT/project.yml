@@ -1,4 +1,4 @@
-name: MosaicJIT
+name: MosaicAOT
 options:
   bundleIdPrefix: dev.mosaic
   deploymentTarget:
@@ -21,7 +21,7 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
-  MosaicJIT:
+  MosaicAOT:
     type: app-extension
     platform: iOS
     sources:
@@ -31,13 +31,13 @@ targets:
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicJIT
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: minimal
     entitlements:
-      path: MosaicJIT.entitlements
+      path: MosaicAOT.entitlements
       properties:
-        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicJIT
+        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicAOT
         com.apple.developer.team-identifier: LR6H5GZD2U
         get-task-allow: true
         com.apple.security.application-groups:
@@ -45,10 +45,10 @@ targets:
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: MosaicRunner
+        CFBundleDisplayName: MosaicAOT
         NSExtension:
           NSExtensionPointIdentifier: com.apple.ar.viewer
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicRunnerHandler
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicAOTRunnerHandler
           NSExtensionContextClass: NSExtensionContext
           NSExtensionContextHostClass: NSExtensionContext
           NSExtensionAttributes:
