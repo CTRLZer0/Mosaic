@@ -12,7 +12,7 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"5";
+static NSString* const kDylibCacheVersion = @"6";
 
 @implementation MOSAICGuestLaunchResult
 @end
