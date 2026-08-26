@@ -1,6 +1,20 @@
-# Mosaic
+<div align="center">
+
+<img src="assets/logo-nobg.png" width="520" alt="Mosaic" />
+
+<br>
 
 **macOS Application Compatibility Runtime for iOS and iPadOS.**
+
+<br>
+
+![Platforms: iOS / iPadOS](https://img.shields.io/badge/Platforms-iOS%20%2F%20iPadOS-2f6feb?style=flat-square)
+![Runtime: Darwin / ARM64](https://img.shields.io/badge/Runtime-Darwin%20%2F%20ARM64-8a63d2?style=flat-square)
+![Status: active development](https://img.shields.io/badge/Status-active%20development-0ea5e9?style=flat-square)
+
+</div>
+
+---
 
 Mosaic esegue applicazioni macOS su iPadOS/iOS sfruttando il fatto che entrambi i sistemi
 condividono Darwin, Mach, ARM64, libSystem, Objective-C, Foundation, CoreGraphics, QuartzCore
