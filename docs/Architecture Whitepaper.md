@@ -1,43 +1,43 @@
 # Mosaic — Architecture Whitepaper
 
-Il whitepaper completo definisce **Mosaic** come *macOS Application Compatibility Runtime for iOS and iPadOS*.
+The complete whitepaper defines **Mosaic** as a *macOS Application Compatibility Runtime for iOS and iPadOS*.
 
-La versione corrente comprende:
+The current scope includes:
 
-- custom Mach-O loader;
-- ARM64 e ARM64e;
+- a custom Mach-O loader;
+- ARM64 and ARM64e support;
 - framework routing;
 - native Darwin forwarding;
-- Objective-C runtime nativo;
-- Foundation native + overlay;
-- AppKit compatibility layer;
-- Mosaic Window Server;
+- native Objective-C runtime integration;
+- native Foundation plus compatibility overlays;
+- an AppKit compatibility layer;
+- the Mosaic Window Server;
 - NIB/storyboard compatibility;
-- virtual filesystem;
-- virtual process manager;
+- a virtual filesystem;
+- a virtual process manager;
 - XPC;
 - LaunchServices / NSWorkspace;
-- input, clipboard e drag-and-drop;
-- Metal nativo;
+- input, clipboard, and drag-and-drop support;
+- native Metal;
 - CoreGraphics / QuartzCore;
 - ANGLE;
 - MoltenVK;
-- audio/video;
-- Swift runtime;
-- backend x86_64/DBT;
-- compatibility database;
-- API-diff automatico macOS ↔ iOS;
-- generazione automatica degli shim;
-- differential testing macOS ↔ Mosaic;
-- provenance/licensing delle dipendenze;
-- workstream paralleli senza riduzione dello scope.
+- audio/video support;
+- Swift runtime support;
+- an x86_64/DBT backend;
+- a compatibility database;
+- automated macOS ↔ iOS API diffing;
+- automated shim generation;
+- differential testing between macOS and Mosaic;
+- dependency provenance and licensing tracking;
+- parallel workstreams without reducing project scope.
 
-Il principio architetturale centrale è:
+The central architectural principle is:
 
 > **Forward what already exists, translate what differs, and reimplement only what is missing.**
 
-Mosaic non deve diventare un mini-macOS. Deve sfruttare il fatto che iPadOS/iOS possiedono già Darwin, Mach, ARM64, libSystem, Objective-C, Foundation, CoreFoundation, CoreGraphics, QuartzCore, Metal e buona parte dello stack multimediale e di rete.
+Mosaic should not become a miniature macOS. It should take advantage of the fact that iPadOS and iOS already provide Darwin, Mach, ARM64, libSystem, Objective-C, Foundation, CoreFoundation, CoreGraphics, QuartzCore, Metal, and a large portion of the networking and multimedia stack.
 
-La parte originale di Mosaic dovrebbe quindi concentrarsi principalmente su **loader, routing, AppKit, desktop services e compatibility tooling**, riutilizzando tutto il resto quando tecnicamente e legalmente possibile.
+Mosaic-specific development should therefore focus primarily on the **loader, routing, AppKit compatibility, desktop services, and compatibility tooling**, while reusing existing host functionality wherever technically and legally possible.
 
-Il documento completo, con tutte le 60 sezioni tecniche, è allegato nel file Markdown.
+The complete technical whitepaper is maintained in Markdown alongside the rest of the project documentation.
