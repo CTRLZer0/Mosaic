@@ -21,9 +21,9 @@ FOUNDATION_EXPORT MOSAICSigningIdentity* _Nullable MOSAICLoadSigningIdentity(
 
 /// Builds the embedded code signature (superblob) for a Mach-O image whose
 /// LC_CODE_SIGNATURE command is already final (see MOSAICPrepareCodeSignature):
-/// SHA-1 + SHA-256 code directories, a designated requirement and a CMS
-/// signature created with the given identity, following the same structure
-/// `codesign`/ZSign produce. Returns the raw superblob bytes.
+/// a SHA-256 code directory, designated requirement, runner entitlements and
+/// a CMS signature created with the given identity, following the same
+/// structure `codesign`/ZSign produce. Returns the raw superblob bytes.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICBuildSignatureBlob(
     NSData* machO, MOSAICSigningIdentity* identity, NSString* bundleId,
     NSError** error);

@@ -3,6 +3,7 @@
 
 #import <CommonCrypto/CommonCrypto.h>
 #import <mach-o/loader.h>
+#import <TargetConditionals.h>
 
 // ---------------------------------------------------------------------------
 // DER helpers (RFC 5652 / X.690)
@@ -409,6 +410,132 @@ static NSError* SignerError(NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.signer" code:1 userInfo:@{
         NSLocalizedDescriptionKey : message
     }];
+}
+
+// ---------------------------------------------------------------------------
+// Runner entitlements
+// ---------------------------------------------------------------------------
+
+static uint32_t ReadBigEndianUInt32(const uint8_t* bytes) {
+    uint32_t value = 0;
+    memcpy(&value, bytes, sizeof(value));
+    return CFSwapInt32BigToHost(value);
+}
+
+/// Returns one complete blob from an embedded-signature superblob. The blob
+/// includes its magic and length header because CodeDirectory special slots
+/// hash the complete blob, not just its payload.
+static NSData* CodeSignatureSlot(NSData* executable, uint32_t requestedType,
+                                 uint32_t expectedMagic, NSError** error) {
+    NSError* parseError = nil;
+    MOSAICMachOInfo* info = MOSAICParseMachO(executable, &parseError);
+    if (info == nil) {
+        if (error != nullptr) {
+            *error = parseError;
+        }
+        return nil;
+    }
+    if (info.codeSignatureDataSize < 12 ||
+        info.codeSignatureDataOffset > executable.length ||
+        info.codeSignatureDataSize > executable.length - info.codeSignatureDataOffset) {
+        if (error != nullptr) {
+            *error = SignerError(@"Firma del runner assente o troncata.");
+        }
+        return nil;
+    }
+
+    NSData* signature = [executable subdataWithRange:NSMakeRange(
+        (NSUInteger)info.codeSignatureDataOffset,
+        (NSUInteger)info.codeSignatureDataSize)];
+    const uint8_t* bytes = (const uint8_t*)signature.bytes;
+    if (ReadBigEndianUInt32(bytes) != 0xfade0cc0) {
+        if (error != nullptr) {
+            *error = SignerError(@"Superblob del runner non valido.");
+        }
+        return nil;
+    }
+    const uint32_t superblobLength = ReadBigEndianUInt32(bytes + 4);
+    const uint32_t count = ReadBigEndianUInt32(bytes + 8);
+    if (superblobLength < 12 || superblobLength > signature.length ||
+        count > (superblobLength - 12) / 8) {
+        if (error != nullptr) {
+            *error = SignerError(@"Indice della firma del runner non valido.");
+        }
+        return nil;
+    }
+
+    for (uint32_t index = 0; index < count; ++index) {
+        const uint8_t* entry = bytes + 12 + index * 8;
+        if (ReadBigEndianUInt32(entry) != requestedType) {
+            continue;
+        }
+        const uint32_t offset = ReadBigEndianUInt32(entry + 4);
+        if (offset > superblobLength || superblobLength - offset < 8) {
+            break;
+        }
+        const uint32_t magic = ReadBigEndianUInt32(bytes + offset);
+        const uint32_t length = ReadBigEndianUInt32(bytes + offset + 4);
+        if (magic != expectedMagic || length < 8 || length > superblobLength - offset) {
+            break;
+        }
+        return [signature subdataWithRange:NSMakeRange(offset, length)];
+    }
+
+    if (error != nullptr) {
+        *error = SignerError([NSString stringWithFormat:
+            @"La firma del runner non contiene lo slot entitlement %u.", requestedType]);
+    }
+    return nil;
+}
+
+/// Uses the entitlement blobs produced by Apple's own codesign invocation for
+/// the embedded extension. This keeps both the XML and DER representations,
+/// including the application identifier, byte-for-byte aligned with the
+/// provisioning profile installed on the device.
+static BOOL LoadRunnerEntitlements(NSData** xmlEntitlements,
+                                   NSData** derEntitlements, NSError** error) {
+    NSString* executablePath =
+        NSProcessInfo.processInfo.environment[@"MOSAIC_RUNNER_EXECUTABLE"];
+    if (executablePath.length == 0) {
+        NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
+        NSString* extensionPath =
+            [plugInsPath stringByAppendingPathComponent:@"MosaicJIT.appex"];
+        executablePath = [NSBundle bundleWithPath:extensionPath].executablePath;
+    }
+
+    NSData* executable = executablePath.length > 0
+        ? [NSData dataWithContentsOfFile:executablePath
+                                options:NSDataReadingMappedIfSafe error:error]
+        : nil;
+    if (executable == nil) {
+#if TARGET_OS_IOS
+        if (error != nullptr && *error == nil) {
+            *error = SignerError(@"Runner JIT-less firmato non trovato nel bundle.");
+        }
+        return NO;
+#else
+        // Command-line signing tests can still exercise unsigned metadata by
+        // omitting MOSAIC_RUNNER_EXECUTABLE.
+        *xmlEntitlements = nil;
+        *derEntitlements = nil;
+        return YES;
+#endif
+    }
+
+    NSError* innerError = nil;
+    NSData* xml = CodeSignatureSlot(executable, 5, 0xfade7171, &innerError);
+    NSData* der = xml != nil
+        ? CodeSignatureSlot(executable, 7, 0xfade7172, &innerError)
+        : nil;
+    if (xml == nil || der == nil) {
+        if (error != nullptr) {
+            *error = innerError;
+        }
+        return NO;
+    }
+    *xmlEntitlements = xml;
+    *derEntitlements = der;
+    return YES;
 }
 
 // ---------------------------------------------------------------------------
@@ -869,13 +996,20 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
 // ---------------------------------------------------------------------------
 
 static NSData* BuildSuperBlob(NSData* codeDirectory1, NSData* codeDirectory256,
-                              NSData* requirements, NSData* cms) {
+                              NSData* requirements, NSData* xmlEntitlements,
+                              NSData* derEntitlements, NSData* cms) {
     NSMutableArray* entries = [NSMutableArray array];
     if (codeDirectory1.length > 0) {
         [entries addObject:@{ @"type" : @0x00000000, @"blob" : codeDirectory1 }];
     }
     if (requirements.length > 0) {
         [entries addObject:@{ @"type" : @0x00000002, @"blob" : requirements }];
+    }
+    if (xmlEntitlements.length > 0) {
+        [entries addObject:@{ @"type" : @0x00000005, @"blob" : xmlEntitlements }];
+    }
+    if (derEntitlements.length > 0) {
+        [entries addObject:@{ @"type" : @0x00000007, @"blob" : derEntitlements }];
     }
     if (codeDirectory256.length > 0) {
         [entries addObject:@{ @"type" : @0x00001000, @"blob" : codeDirectory256 }];
@@ -1024,8 +1158,25 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
     NSData* requirementsSHA256 = SHA256Data(requirements);
     NSData* emptySHA256 = EmptyHash(CC_SHA256_DIGEST_LENGTH);
 
-    // Special slots (in memory order: slot -2 requirements, slot -1 Info.plist).
-    NSArray* specialHashes256 = @[ requirementsSHA256, emptySHA256 ];
+    NSData* xmlEntitlements = nil;
+    NSData* derEntitlements = nil;
+    if (!LoadRunnerEntitlements(&xmlEntitlements, &derEntitlements, error)) {
+        return nil;
+    }
+
+    NSArray* specialHashes256;
+    if (xmlEntitlements.length > 0 && derEntitlements.length > 0) {
+        // Stored in ascending memory order: -7 DER, -6 launch constraints,
+        // -5 XML, -4 application, -3 resources, -2 requirements, -1 Info.
+        specialHashes256 = @[
+            SHA256Data(derEntitlements), emptySHA256,
+            SHA256Data(xmlEntitlements), emptySHA256, emptySHA256,
+            requirementsSHA256, emptySHA256
+        ];
+    } else {
+        // macOS command-line fallback without an embedded runner.
+        specialHashes256 = @[ requirementsSHA256, emptySHA256 ];
+    }
 
     NSData* codeDirectory256 = BuildCodeDirectory(codeBytes, info.codeLimit, 32, 2,
                                                   specialHashes256, bundleId,
@@ -1045,7 +1196,8 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
     [cmsSlot appendBytes:&cmsLength length:4];
     [cmsSlot appendData:cms];
 
-    return BuildSuperBlob(codeDirectory256, nil, requirements, cmsSlot);
+    return BuildSuperBlob(codeDirectory256, nil, requirements, xmlEntitlements,
+                          derEntitlements, cmsSlot);
 }
 
 NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identity,
