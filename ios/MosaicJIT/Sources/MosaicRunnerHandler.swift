@@ -21,9 +21,13 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
         let responseURL = groupURL
             .appendingPathComponent("MosaicRunner/responses", isDirectory: true)
             .appendingPathComponent("\(requestID).plist")
+        let outputURL = groupURL
+            .appendingPathComponent("MosaicRunner/output", isDirectory: true)
+            .appendingPathComponent("\(requestID).log")
         let startedAt = Date()
 
         do {
+            try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
                 message: "Preparazione del guest nel runner…",
@@ -69,8 +73,10 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
                 startedAt: startedAt,
                 to: responseURL
             )
-            let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                entry(1, buffer.baseAddress)
+            let exitCode = try captureOutput(to: outputURL) {
+                arguments.withUnsafeMutableBufferPointer { buffer in
+                    entry(1, buffer.baseAddress)
+                }
             }
             try writeResponse([
                 "state": "completed",
@@ -88,6 +94,53 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
             ], to: responseURL)
             context.cancelRequest(withError: error)
         }
+    }
+
+    private func prepareOutput(at url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data().write(to: url, options: .atomic)
+    }
+
+    private func captureOutput(to url: URL, run: () -> Int32) throws -> Int32 {
+        let output = try FileHandle(forWritingTo: url)
+        let pipe = Pipe()
+        let savedStdout = dup(STDOUT_FILENO)
+        let savedStderr = dup(STDERR_FILENO)
+        guard savedStdout >= 0, savedStderr >= 0 else {
+            try? output.close()
+            throw runnerError("Impossibile catturare stdout/stderr del guest.")
+        }
+
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
+            try? output.write(contentsOf: data)
+            try? output.synchronize()
+        }
+
+        fflush(nil)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+        dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+        let exitCode = run()
+        fflush(nil)
+        dup2(savedStdout, STDOUT_FILENO)
+        dup2(savedStderr, STDERR_FILENO)
+        close(savedStdout)
+        close(savedStderr)
+        try? pipe.fileHandleForWriting.close()
+        // Give the readability handler one scheduling turn to drain the final
+        // bytes before publishing the completed response.
+        usleep(20_000)
+        pipe.fileHandleForReading.readabilityHandler = nil
+        try? output.synchronize()
+        try? output.close()
+        return exitCode
     }
 
     private func writeProgress(

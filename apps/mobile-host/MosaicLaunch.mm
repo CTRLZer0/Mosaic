@@ -414,6 +414,10 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                                                        isDirectory:YES];
     NSURL* responseURL = [responseDirectory
         URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
+    NSURL* outputURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/output"
+                                                   isDirectory:YES]
+        URLByAppendingPathComponent:requestID]
+        URLByAppendingPathExtension:@"log"];
     NSError* error = nil;
     if (![fileManager createDirectoryAtURL:requestDirectory
                 withIntermediateDirectories:YES attributes:nil error:&error] ||
@@ -465,7 +469,21 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     NSDictionary* response = nil;
     NSDictionary* lastProgress = nil;
     NSString* lastPhase = nil;
+    NSDate* runningSince = nil;
+    NSUInteger outputOffset = 0;
     while ([deadline timeIntervalSinceNow] > 0.0) {
+        NSData* output = [NSData dataWithContentsOfURL:outputURL];
+        if (output.length > outputOffset) {
+            NSData* delta = [output subdataWithRange:
+                NSMakeRange(outputOffset, output.length - outputOffset)];
+            outputOffset = output.length;
+            NSString* text = [[NSString alloc] initWithData:delta
+                                                   encoding:NSUTF8StringEncoding];
+            if (outputHandler != nil && text.length > 0) {
+                outputHandler([text stringByTrimmingCharactersInSet:
+                    NSCharacterSet.newlineCharacterSet]);
+            }
+        }
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
         if (response != nil) {
             NSString* state = response[@"state"];
@@ -476,7 +494,8 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
             NSString* phase = response[@"phase"];
             if (![phase isEqualToString:lastPhase]) {
                 lastPhase = phase;
-                if (outputHandler != nil && [response[@"message"] length] > 0) {
+                if (![phase isEqualToString:@"running"] && outputHandler != nil &&
+                    [response[@"message"] length] > 0) {
                     outputHandler(response[@"message"]);
                 }
             }
@@ -484,16 +503,22 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
             // Reaching the entry point is therefore a successful launch, not
             // a condition that should leave the host spinner waiting for exit.
             if ([phase isEqualToString:@"running"]) {
-                result.ran = YES;
-                result.title = @"Guest avviato";
-                result.message = response[@"message"] ?: @"Entry point in esecuzione.";
-                NSNumber* runnerDuration = response[@"duration"];
-                result.duration = runnerDuration != nil
-                    ? runnerDuration.doubleValue
-                    : [[NSDate date] timeIntervalSinceDate:startedAt];
-                [fileManager removeItemAtURL:responseURL error:nil];
-                [fileManager removeItemAtURL:requestDirectory error:nil];
-                return result;
+                if (runningSince == nil) {
+                    runningSince = [NSDate date];
+                }
+                if (-[runningSince timeIntervalSinceNow] >= 0.5) {
+                    result.ran = YES;
+                    result.title = @"Guest avviato";
+                    result.message = @"Entry point attivo nel runner AOT (event loop in esecuzione).";
+                    NSNumber* runnerDuration = response[@"duration"];
+                    result.duration = runnerDuration != nil
+                        ? runnerDuration.doubleValue
+                        : [[NSDate date] timeIntervalSinceDate:startedAt];
+                    [fileManager removeItemAtURL:responseURL error:nil];
+                    [fileManager removeItemAtURL:requestDirectory error:nil];
+                    [fileManager removeItemAtURL:outputURL error:nil];
+                    return result;
+                }
             }
         }
         [NSThread sleepForTimeInterval:0.05];
@@ -524,6 +549,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         : [[NSDate date] timeIntervalSinceDate:startedAt];
     [fileManager removeItemAtURL:responseURL error:nil];
     [fileManager removeItemAtURL:requestDirectory error:nil];
+    [fileManager removeItemAtURL:outputURL error:nil];
     return result;
 }
 #endif
