@@ -1,0 +1,71 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// A single imported macOS application bundle.
+@interface MOSAICLibraryEntry : NSObject
+
+@property(nonatomic, copy) NSString* entryID;
+@property(nonatomic, copy) NSString* name;
+@property(nonatomic, copy, nullable) NSString* bundleIdentifier;
+@property(nonatomic, copy, nullable) NSString* version;
+@property(nonatomic, copy) NSString* executablePath;
+@property(nonatomic, copy) NSString* relativePath;
+@property(nonatomic, strong, nullable) NSURL* bundleURL;
+@property(nonatomic, strong) NSDate* importedAt;
+@property(nonatomic, strong, nullable) NSDate* lastLaunchAt;
+
+/// Usage statistics, persisted alongside the entry.
+@property(nonatomic, assign) NSInteger launchCount;
+@property(nonatomic, assign) NSTimeInterval totalExecutionTime;
+
+/// Custom grid order; lower values come first.
+@property(nonatomic, assign) NSInteger orderIndex;
+
+- (NSTimeInterval)averageExecutionTime;
+
+@end
+
+typedef NS_ENUM(NSInteger, MOSAICSortMode) {
+    MOSAICSortModeCustom = 0,
+    MOSAICSortModeName,
+    MOSAICSortModeImportDate,
+    MOSAICSortModeLastLaunch,
+    MOSAICSortModeSize,
+};
+
+/// Owns the library of imported apps: persistence, import, removal, icons,
+/// sizes and usage statistics.
+@interface MOSAICLibraryManager : NSObject
+
+@property(nonatomic, readonly) NSArray<MOSAICLibraryEntry*>* apps;
+
++ (instancetype)sharedManager;
+
+- (NSURL*)applicationsDirectory;
+- (NSURL*)bundleURLForEntry:(MOSAICLibraryEntry*)entry;
+- (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
+
+/// Imports any mix of .app bundles and .zip archives. Returns the entries
+/// successfully imported; `errors` collects per-URL failure descriptions.
+- (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
+                                              errors:(NSArray<NSError*>* _Nullable * _Nullable)errors;
+
+- (void)removeEntry:(MOSAICLibraryEntry*)entry;
+- (void)markLaunched:(MOSAICLibraryEntry*)entry duration:(NSTimeInterval)duration;
+- (void)reorderApps:(NSArray<MOSAICLibraryEntry*>*)orderedApps;
+
+/// Total on-disk size of the bundle, in bytes.
+- (uint64_t)bundleSizeForEntry:(MOSAICLibraryEntry*)entry;
+- (uint64_t)totalLibrarySize;
+
+/// Icon extracted from the bundle (.icns), or a monogram fallback.
+- (UIImage*)iconForEntry:(MOSAICLibraryEntry*)entry;
+
++ (NSString*)formattedSize:(uint64_t)bytes;
++ (NSString*)formattedDate:(NSDate*)date;
+
+@end
+
+NS_ASSUME_NONNULL_END

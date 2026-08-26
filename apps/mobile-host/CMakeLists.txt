@@ -11,11 +11,37 @@ else()
 endif()
 configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
-add_executable(mosaic_mobile_host MACOSX_BUNDLE main.mm)
+set(MOSAIC_MOBILE_HOST_SOURCES
+    main.mm
+    MosaicZip.mm
+    MosaicLibrary.mm
+    MosaicRuntime.mm
+    MosaicMachO.mm
+    MosaicSigner.mm
+    MosaicCertificate.mm
+    MosaicLaunch.mm
+    MosaicAppDetailSheet.mm
+    MosaicGuestConsoleController.mm
+    MosaicLogManager.mm
+    MosaicAppLogsController.mm
+    MosaicLogDetailController.mm
+    MosaicOptionPickerController.mm
+    MosaicSettingsController.mm
+    MosaicSettingsSidebarController.mm
+    MosaicGridController.mm)
+
+add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
+# Static resources bundled with the app (credits banner, …).
+set(MOSAIC_MOBILE_HOST_RESOURCES
+    Resources/credits-banner.png)
+set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicMobile-Info.plist"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
+target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
     set_target_properties(mosaic_mobile_host PROPERTIES
         XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic
@@ -24,17 +50,31 @@ if(MOSAIC_DEVELOPMENT_TEAM)
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS
             "${CMAKE_CURRENT_SOURCE_DIR}/MosaicMobile.entitlements")
 endif()
-set_source_files_properties(main.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
-find_library(MOSAIC_MOBILE_HOST_REPLAYKIT_FRAMEWORK ReplayKit REQUIRED)
-find_library(MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK Network REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
+# CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
+# libSystem); on macOS it also ships as a framework. Link it only when
+# find_library locates it, so iOS builds don't fail.
+find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
 target_link_libraries(mosaic_mobile_host PRIVATE
+    mosaic::aot
     mosaic::appkit
     mosaic::runtime
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
-    "${MOSAIC_MOBILE_HOST_REPLAYKIT_FRAMEWORK}"
-    "${MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK}")
+    "${MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
+    z)
+if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
+    target_link_libraries(mosaic_mobile_host PRIVATE
+        "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
+endif()
 mosaic_enable_warnings(mosaic_mobile_host)
+target_compile_options(mosaic_mobile_host PRIVATE
+    -Wno-gnu-conditional-omitted-operand
+    -Wno-unused-parameter)

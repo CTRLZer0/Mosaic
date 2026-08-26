@@ -1,0 +1,42 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Outcome of an AOT execution, ready for presentation.
+@interface MOSAICExecutionOutcome : NSObject
+@property(nonatomic, assign) BOOL ran;
+@property(nonatomic, copy) NSString* title;
+@property(nonatomic, copy) NSString* message;
+@property(nonatomic, assign) NSTimeInterval duration;
+@end
+
+/// Summary of a bundle's runtime plan, for the technical details section.
+@interface MOSAICRuntimeSummary : NSObject
+@property(nonatomic, copy) NSString* displayName;
+@property(nonatomic, copy) NSString* architecture;
+@property(nonatomic, assign) NSInteger forwardCount;
+@property(nonatomic, assign) NSInteger compatibilityCount;
+@property(nonatomic, assign) NSInteger guestCount;
+@property(nonatomic, assign) BOOL codeSignatureValid;
+@end
+
+/// Runs a guest bundle's AOT image. Executes on the calling thread.
+FOUNDATION_EXPORT MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath);
+
+/// Inspects a bundle without executing it. Returns nil if the bundle cannot
+/// be preflighted (missing AOT image, invalid Mach-O, etc.).
+FOUNDATION_EXPORT MOSAICRuntimeSummary* _Nullable MOSAICRuntimeSummaryForBundle(NSString* bundlePath);
+
+/// Generates the AOT image for a guest bundle directly on this device,
+/// writing it to Contents/Resources/Mosaic/main.aot inside the bundle.
+/// Returns YES on success. Executes on the calling thread.
+FOUNDATION_EXPORT BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error);
+
+/// Detects the guest executable's architecture without requiring an AOT
+/// image. Returns @"arm64", @"arm64e", @"x86-64" or nil when unknown.
+FOUNDATION_EXPORT NSString* _Nullable MOSAICDetectArchitecture(NSString* bundlePath);
+
+/// Returns whether the architecture can be executed by this host.
+FOUNDATION_EXPORT BOOL MOSAICArchitectureIsSupported(NSString* architecture);
+
+NS_ASSUME_NONNULL_END

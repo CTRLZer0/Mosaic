@@ -27,20 +27,9 @@ xcodebuild -project build-ios/Mosaic.xcodeproj \
     -target mosaic_mobile_host \
     -configuration Debug \
     -sdk iphoneos \
+    CODE_SIGNING_ALLOWED=NO \
     -allowProvisioningUpdates \
-    -allowProvisioningDeviceRegistration build || true
-
-if [ ! -d ios/MosaicJIT/MosaicJIT.xcodeproj ]; then
-    (cd ios/MosaicJIT && xcodegen generate)
-fi
-xcodebuild -project ios/MosaicJIT/MosaicJIT.xcodeproj \
-    -target MosaicJIT \
-    -configuration Debug \
-    -sdk iphoneos \
-    SYMROOT="$(pwd)/ios/MosaicJIT/.build/sym" \
-    OBJROOT="$(pwd)/ios/MosaicJIT/.build/obj" \
-    -allowProvisioningUpdates \
-    -allowProvisioningDeviceRegistration build || true
+    -allowProvisioningDeviceRegistration build
 
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
@@ -58,24 +47,42 @@ latest_profile() {
 }
 
 OUT_APP="/tmp/MosaicMobile.app"
-APPEX_OUT="/tmp/MosaicJIT.appex"
-rm -rf "$OUT_APP" "$APPEX_OUT"
+rm -rf "$OUT_APP"
 cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
-cp -R ios/MosaicJIT/.build/sym/Debug-iphoneos/MosaicJIT.appex "$APPEX_OUT"
-xattr -cr "$OUT_APP" "$APPEX_OUT"
+xattr -cr "$OUT_APP"
 
-cp "$(latest_profile dev.mosaic.Mobile.MosaicJIT)" "$APPEX_OUT/embedded.mobileprovision"
-if [ -d "$APPEX_OUT/Frameworks/StikJIT.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/StikJIT.framework"
-fi
-codesign --force --sign "$IDENTITY" \
-    --entitlements ios/MosaicJIT/MosaicJIT.entitlements \
-    --timestamp=none --generate-entitlement-der "$APPEX_OUT"
+# Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
+# integrala nel bundle. I guest vengono firmati ON-DEVICE con lo stesso
+# certificato (JIT-less, nessun debugger richiesto al lancio).
+# In alternativa l'utente può importare il proprio .p12 dalle Impostazioni.
+P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
+mkdir -p "$OUT_APP/Mosaic"
 
-mkdir -p "$OUT_APP/PlugIns"
-rm -rf "$OUT_APP/PlugIns/MosaicJIT.appex"
-cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicJIT.appex"
+# `security export` non filtra per identità, quindi passiamo da un keychain
+# temporaneo: importiamo tutte le identità, eliminiamo i certificati non
+# target e riesportiamo — nel .p12 resta solo l'identità del bundle.
+TMP_KC="$(mktemp -u /tmp/mosaic-signing.XXXXXX.keychain-db)"
+ALL_P12="/tmp/mosaic-all-identities.p12"
+rm -f "$ALL_P12"
+security export -k ~/Library/Keychains/login.keychain-db \
+    -t identities -f pkcs12 -P "$P12_PASSWORD" -o "$ALL_P12"
+security create-keychain -p "$P12_PASSWORD" "$TMP_KC" > /dev/null 2>&1
+security import "$ALL_P12" -k "$TMP_KC" -P "$P12_PASSWORD" -A > /dev/null 2>&1
+for sha in $(security find-certificate -a -Z "$TMP_KC" 2>/dev/null | grep "SHA-1" | awk '{print $3}'); do
+    if [ "$sha" != "$IDENTITY" ]; then
+        security delete-certificate -Z "$sha" "$TMP_KC" > /dev/null 2>&1 || true
+    fi
+done
+security export -k "$TMP_KC" -t identities -f pkcs12 -P "$P12_PASSWORD" \
+    -o "$OUT_APP/Mosaic/signing.p12" > /dev/null 2>&1
+rm -f "$TMP_KC" "$ALL_P12"
+
+/usr/libexec/PlistBuddy -c "Add :password string '$P12_PASSWORD'" \
+    "$OUT_APP/Mosaic/signing.plist" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Set :password '$P12_PASSWORD'" \
+        "$OUT_APP/Mosaic/signing.plist"
+
+echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
@@ -83,9 +90,11 @@ codesign --force --sign "$IDENTITY" \
     --entitlements apps/mobile-host/MosaicMobile.entitlements \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP (con PlugIns/MosaicJIT.appex)"
+echo "Bundle firmato: $OUT_APP"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
+    echo "App installata. Avvio (nessun debugger richiesto: i guest vengono"
+    echo "firmati on-device e caricati via dlopen)..."
     xcrun devicectl device process launch --device "$DEVICE" dev.mosaic.Mobile
 fi
