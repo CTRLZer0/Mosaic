@@ -5,6 +5,7 @@
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
 #import <sys/stat.h>
+#import <TargetConditionals.h>
 
 #import "MosaicCertificate.h"
 #import "MosaicMachO.h"
@@ -13,6 +14,20 @@
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kDylibCacheVersion = @"6";
+static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
+static NSString* const kRunnerExtensionName = @"MosaicJIT.appex";
+
+#if TARGET_OS_IOS
+// `NSExtension` is a private Foundation facade used by the system itself to
+// start an embedded extension on demand. Keep the declaration deliberately
+// small so the runner is isolated behind one call site.
+@interface NSExtension : NSObject
++ (nullable instancetype)extensionWithIdentifier:(NSString*)identifier
+                                            error:(NSError**)error;
+- (nullable NSUUID*)beginExtensionRequestWithInputItems:(NSArray*)inputItems
+                                                   error:(NSError**)error;
+@end
+#endif
 
 @implementation MOSAICGuestLaunchResult
 @end
@@ -381,6 +396,106 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
     return exitCode;
 }
 
+#if TARGET_OS_IOS
+static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
+    NSString* dylibPath, NSDate* startedAt) {
+    MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSURL* groupURL = [fileManager
+        containerURLForSecurityApplicationGroupIdentifier:kRunnerAppGroup];
+    if (groupURL == nil) {
+        result.title = @"Runner AOT non disponibile";
+        result.message = @"Il contenitore condiviso di Mosaic non è accessibile.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    NSString* requestID = NSUUID.UUID.UUIDString;
+    NSURL* requestDirectory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests"
+                                                         isDirectory:YES]
+        URLByAppendingPathComponent:requestID isDirectory:YES];
+    NSURL* stagedDylib = [requestDirectory URLByAppendingPathComponent:@"main.dylib"];
+    NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses"
+                                                       isDirectory:YES];
+    NSURL* responseURL = [responseDirectory
+        URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
+    NSError* error = nil;
+    if (![fileManager createDirectoryAtURL:requestDirectory
+                withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![fileManager createDirectoryAtURL:responseDirectory
+                withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![fileManager copyItemAtURL:[NSURL fileURLWithPath:dylibPath]
+                              toURL:stagedDylib error:&error]) {
+        result.title = @"Preparazione runner fallita";
+        result.message = error.localizedDescription ?: @"Copia del guest non riuscita.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    NSString* pluginPath = [NSBundle.mainBundle.builtInPlugInsPath
+        stringByAppendingPathComponent:kRunnerExtensionName];
+    NSBundle* pluginBundle = [NSBundle bundleWithPath:pluginPath];
+    NSString* extensionIdentifier = pluginBundle.bundleIdentifier;
+    if (extensionIdentifier.length == 0) {
+        result.title = @"Runner AOT non installato";
+        result.message = @"MosaicRunner.appex non è presente nel bundle mobile.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    NSExtension* extension = [NSExtension extensionWithIdentifier:extensionIdentifier
+                                                            error:&error];
+    if (extension == nil) {
+        result.title = @"Runner AOT non disponibile";
+        result.message = error.localizedDescription ?: @"Impossibile aprire l'estensione.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    NSExtensionItem* item = [[NSExtensionItem alloc] init];
+    item.userInfo = @{
+        @"requestID" : requestID,
+        @"guestPath" : stagedDylib.path,
+    };
+    NSUUID* request = [extension beginExtensionRequestWithInputItems:@[ item ]
+                                                               error:&error];
+    if (request == nil) {
+        result.title = @"Avvio runner fallito";
+        result.message = error.localizedDescription ?: @"La richiesta NSExtension è fallita.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
+    NSDictionary* response = nil;
+    while ([deadline timeIntervalSinceNow] > 0.0) {
+        response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+        if (response != nil) {
+            break;
+        }
+        [NSThread sleepForTimeInterval:0.05];
+    }
+    if (response == nil) {
+        result.title = @"Runner AOT in attesa";
+        result.message = @"L'estensione è partita ma non ha restituito un risultato entro 20 secondi.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    result.ran = [response[@"state"] isEqualToString:@"completed"];
+    result.title = response[@"title"] ?: (result.ran ? @"Guest terminato"
+                                                       : @"Avvio guest fallito");
+    result.message = response[@"message"] ?: @"Risposta runner priva di dettagli.";
+    NSNumber* runnerDuration = response[@"duration"];
+    result.duration = runnerDuration != nil
+        ? runnerDuration.doubleValue
+        : [[NSDate date] timeIntervalSinceDate:startedAt];
+    [fileManager removeItemAtURL:responseURL error:nil];
+    [fileManager removeItemAtURL:requestDirectory error:nil];
+    return result;
+}
+#endif
+
 MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
                                            NSArray<NSString*>* arguments,
                                            void (^outputHandler)(NSString* line)) {
@@ -397,6 +512,14 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     }
 
     NSString* dylibPath = [bundlePath stringByAppendingPathComponent:kDylibRelativePath];
+
+#if TARGET_OS_IOS
+    // A normal app sandbox cannot map newly added executable files, even when
+    // their Apple signature is valid. An NSExtension process has a dedicated
+    // executable-mapping container, so stage and run the signed AOT guest there.
+    (void)outputHandler;
+    return LaunchWithRunnerExtension(dylibPath, startedAt);
+#endif
 
     // Diagnostic logging: dump the exact file state dyld will read, so failures
     // like "not a mach-o" can be matched against the on-disk bytes.
