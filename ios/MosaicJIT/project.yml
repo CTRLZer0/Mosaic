@@ -10,11 +10,25 @@ settings:
     DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
 targets:
+  MosaicAppKitCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
   MosaicJIT:
     type: app-extension
     platform: iOS
     sources:
       - path: Sources
+    dependencies:
+      - target: MosaicAppKitCompat
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicJIT

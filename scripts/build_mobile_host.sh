@@ -100,6 +100,10 @@ echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
 RUNNER_PROFILE=$(latest_profile dev.mosaic.Mobile.MosaicJIT)
 cp "$RUNNER_PROFILE" "$APPEX_OUT/embedded.mobileprovision"
+if [ -d "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework"
+fi
 codesign --force --sign "$IDENTITY" \
     --entitlements ios/MosaicJIT/MosaicJIT.entitlements \
     --timestamp=none --generate-entitlement-der "$APPEX_OUT"

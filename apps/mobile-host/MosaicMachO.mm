@@ -56,6 +56,66 @@ static BOOL IsMachO64Magic(uint32_t magic) {
     return magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 
+static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement) {
+    const uint32_t offset = dylib->dylib.name.offset;
+    if (offset >= dylib->cmdsize) {
+        return NO;
+    }
+    const char* utf8 = replacement.UTF8String;
+    const size_t length = utf8 != nullptr ? strlen(utf8) + 1 : 0;
+    const size_t capacity = dylib->cmdsize - offset;
+    if (length == 0 || length > capacity) {
+        return NO;
+    }
+    char* destination = (char*)dylib + offset;
+    memset(destination, 0, capacity);
+    memcpy(destination, utf8, length);
+    return YES;
+}
+
+static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
+    uint8_t* cursor = (uint8_t*)header + sizeof(*header);
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        struct load_command* command = (struct load_command*)cursor;
+        if (command->cmd == LC_LOAD_DYLIB || command->cmd == LC_LOAD_WEAK_DYLIB ||
+            command->cmd == LC_REEXPORT_DYLIB || command->cmd == LC_LOAD_UPWARD_DYLIB) {
+            struct dylib_command* dylib = (struct dylib_command*)command;
+            if (dylib->dylib.name.offset >= dylib->cmdsize) {
+                if (error != nullptr) {
+                    *error = MachOError(@"Dipendenza Mach-O con nome non valido.");
+                }
+                return NO;
+            }
+            const char* name = (const char*)dylib + dylib->dylib.name.offset;
+            const size_t capacity = dylib->cmdsize - dylib->dylib.name.offset;
+            if (memchr(name, '\0', capacity) == nullptr) {
+                if (error != nullptr) {
+                    *error = MachOError(@"Dipendenza Mach-O non terminata.");
+                }
+                return NO;
+            }
+            NSString* path = [NSString stringWithUTF8String:name];
+            NSString* replacement = nil;
+            if ([path containsString:@"/AppKit.framework/"]) {
+                replacement = @"@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat";
+            } else if ([path containsString:@"/Foundation.framework/Versions/"]) {
+                replacement = @"/System/Library/Frameworks/Foundation.framework/Foundation";
+            } else if ([path containsString:@"/CoreFoundation.framework/Versions/"]) {
+                replacement = @"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+            }
+            if (replacement != nil && !RewriteDylibPath(dylib, replacement)) {
+                if (error != nullptr) {
+                    *error = MachOError([NSString stringWithFormat:
+                        @"Spazio insufficiente per riscrivere %@.", path]);
+                }
+                return NO;
+            }
+        }
+        cursor += command->cmdsize;
+    }
+    return YES;
+}
+
 @implementation MOSAICMachOInfo
 @end
 
@@ -272,6 +332,13 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
         struct version_min_command* versionMin =
             (struct version_min_command*)(bytes + info.versionMinCommandOffset);
         versionMin->cmd = kLCVersionMinIPhoneOS;
+    }
+
+    // macOS AppKit is replaced by the compatibility framework embedded in the
+    // runner. Versioned Foundation paths are canonicalised for the iOS dyld
+    // shared cache.
+    if (!RewriteGuestDependencies(header, error)) {
+        return nil;
     }
 
     // 4. Insert LC_ID_DYLIB (needed for dlopen). Prefer load-command slack;
