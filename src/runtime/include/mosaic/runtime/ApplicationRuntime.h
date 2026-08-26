@@ -108,6 +108,10 @@ public:
     core::Status executeMain(const std::string& bundlePath,
                              const std::vector<std::string>& arguments,
                              ExecutionResult& out) const;
+    core::Status executeAOTImage(const std::string& bundlePath,
+                                 const std::string& aotImagePath,
+                                 const std::vector<std::string>& arguments,
+                                 ExecutionResult& out) const;
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 
@@ -116,6 +120,10 @@ private:
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
         PreparedApplication& out) const;
+    core::Status executeMainImpl(const std::string& bundlePath,
+                                 const std::vector<std::string>& arguments,
+                                 const std::string* aotImagePath,
+                                 ExecutionResult& out) const;
 
     process::ApplicationBundle bundleInspector_;
     loader::MachOLoader loader_;

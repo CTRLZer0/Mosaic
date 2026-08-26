@@ -3,6 +3,8 @@
 #include <string_view>
 #include <vector>
 
+#include <mosaic/aot/AOTExecutionProvider.h>
+#include <mosaic/exec/NativeJITProvider.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 namespace {
@@ -40,12 +42,13 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 void printUsage(std::ostream& stream) {
-    stream << "Usage: mosaic-run [--host-appkit] [--prepare|--execute] "
+    stream << "Usage: mosaic-run [--host-appkit] [--prepare|--execute] [--aot FILE] "
               "<application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
+              "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n";
 }
 
@@ -55,6 +58,7 @@ int main(int argc, char** argv) {
     bool prepare = false;
     bool execute = false;
     bool hostAppKit = false;
+    std::string aotImagePath;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
         const std::string_view option(argv[bundleIndex]);
@@ -74,6 +78,10 @@ int main(int argc, char** argv) {
             hostAppKit = true;
             continue;
         }
+        if (option == "--aot" && aotImagePath.empty() && bundleIndex + 1 < argc) {
+            aotImagePath = argv[++bundleIndex];
+            continue;
+        }
         break;
     }
     if (bundleIndex >= argc || (!execute && bundleIndex + 1 != argc)) {
@@ -81,7 +89,22 @@ int main(int argc, char** argv) {
         return 64;
     }
 
-    mosaic::runtime::ApplicationRuntime runtime;
+    std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;
+    if (!aotImagePath.empty()) {
+        if (!execute) {
+            std::cerr << "mosaic-run: --aot requires --execute\n";
+            return 64;
+        }
+        aotProvider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
+        const auto aotStatus = aotProvider->loadImage(aotImagePath);
+        if (!aotStatus) {
+            std::cerr << "mosaic-run: " << aotStatus.message << '\n';
+            return 1;
+        }
+    }
+    mosaic::runtime::ApplicationRuntime runtime(
+        aotProvider ? std::static_pointer_cast<mosaic::exec::ExecutionProvider>(aotProvider)
+                    : std::make_shared<mosaic::exec::NativeJITProvider>());
     if (hostAppKit) {
         constexpr auto kAppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
         runtime.addRoute(kAppKit, {kAppKit, true});
@@ -96,7 +119,10 @@ int main(int argc, char** argv) {
         for (int index = bundleIndex + 1; index < argc; ++index) {
             arguments.emplace_back(argv[index]);
         }
-        status = runtime.executeMain(std::string(bundlePath), arguments, execution);
+        status = aotImagePath.empty()
+            ? runtime.executeMain(std::string(bundlePath), arguments, execution)
+            : runtime.executeAOTImage(std::string(bundlePath), aotImagePath,
+                                      arguments, execution);
     } else if (prepare) {
         status = runtime.prepare(std::string(bundlePath), 0, prepared);
     } else {

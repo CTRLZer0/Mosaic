@@ -3,7 +3,9 @@
 #include <mosaic/exec/ScriptedRegions.h>
 
 #include <libkern/OSCacheControl.h>
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -51,10 +53,12 @@ ExecutableMemory::~ExecutableMemory() {
 ExecutableMemory::ExecutableMemory(ExecutableMemory&& other) noexcept
     : address_(other.address_),
       imageSize_(other.imageSize_),
-      allocationSize_(other.allocationSize_) {
+      allocationSize_(other.allocationSize_),
+      scripted_(other.scripted_) {
     other.address_ = nullptr;
     other.imageSize_ = 0;
     other.allocationSize_ = 0;
+    other.scripted_ = false;
 }
 
 ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept {
@@ -63,9 +67,11 @@ ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept
         address_ = other.address_;
         imageSize_ = other.imageSize_;
         allocationSize_ = other.allocationSize_;
+        scripted_ = other.scripted_;
         other.address_ = nullptr;
         other.imageSize_ = 0;
         other.allocationSize_ = 0;
+        other.scripted_ = false;
     }
     return *this;
 }
@@ -73,7 +79,7 @@ ExecutableMemory& ExecutableMemory::operator=(ExecutableMemory&& other) noexcept
 core::Status ExecutableMemory::allocate(size_t imageSize,
                                         const JITCapabilities& capabilities) {
     release();
-    if (!capabilities.jitEnabled) {
+    if (!capabilities.jitEnabled && !capabilities.fileBackedExec) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "execution provider has not enabled executable memory");
     }
@@ -102,6 +108,58 @@ core::Status ExecutableMemory::allocate(size_t imageSize,
     return core::Status::ok();
 }
 
+core::Status ExecutableMemory::allocateFromFile(size_t imageSize, const char* filePath,
+                                                uint64_t fileOffset) {
+    release();
+    if (imageSize == 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "cannot map an empty AOT image");
+    }
+    const long pageSizeValue = sysconf(_SC_PAGESIZE);
+    if (pageSizeValue <= 0) {
+        return systemError("unable to query host page size");
+    }
+    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    if (fileOffset % pageSize != 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "AOT file offset is not page aligned");
+    }
+    if (!roundUp(imageSize, pageSize, allocationSize_)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "AOT image mapping size overflows");
+    }
+    int fd = open(filePath, O_RDONLY);
+    if (fd < 0) {
+        return systemError("unable to open AOT image");
+    }
+    struct stat fileInfo {};
+    if (fstat(fd, &fileInfo) != 0) {
+        const auto status = systemError("unable to inspect AOT image");
+        close(fd);
+        allocationSize_ = 0;
+        return status;
+    }
+    if (fileOffset > static_cast<uint64_t>(std::numeric_limits<off_t>::max()) ||
+        fileOffset > static_cast<uint64_t>(fileInfo.st_size) ||
+        allocationSize_ > static_cast<uint64_t>(fileInfo.st_size) - fileOffset) {
+        close(fd);
+        allocationSize_ = 0;
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "AOT file is smaller than its mapped payload");
+    }
+    void* allocation = mmap(nullptr, allocationSize_, PROT_READ, MAP_PRIVATE, fd,
+                            static_cast<off_t>(fileOffset));
+    close(fd);
+    if (allocation == MAP_FAILED) {
+        allocationSize_ = 0;
+        return systemError("unable to map AOT image from file");
+    }
+    address_ = allocation;
+    imageSize_ = imageSize;
+    scripted_ = false;
+    return core::Status::ok();
+}
+
 core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& image) {
     if (address_ == nullptr || image.bytes().size() != imageSize_ ||
         image.loadAddress() != baseAddress()) {
@@ -109,13 +167,75 @@ core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& imag
                                    "materialized image does not match executable allocation");
     }
     std::memcpy(address_, image.bytes().data(), image.bytes().size());
+    return applySegmentProtections(image.info(), image.preferredBaseAddress());
+}
+
+core::Status ExecutableMemory::installAOTDataAndProtect(
+    const loader::MappedImage& image) {
+    if (address_ == nullptr || image.bytes().size() != imageSize_ ||
+        image.loadAddress() != baseAddress()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "prepared AOT image does not match its file mapping");
+    }
+    const long pageSizeValue = sysconf(_SC_PAGESIZE);
+    if (pageSizeValue <= 0) {
+        return systemError("unable to query host page size");
+    }
+    const size_t pageSize = static_cast<size_t>(pageSizeValue);
+    for (const auto& segment : image.info().segments) {
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
+            continue;
+        }
+        if (segment.virtualAddress < image.preferredBaseAddress()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT segment precedes the preferred image base");
+        }
+        const uint64_t segmentOffset =
+            segment.virtualAddress - image.preferredBaseAddress();
+        if (segmentOffset > imageSize_ || segment.virtualSize > imageSize_ - segmentOffset) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT segment exceeds its file mapping");
+        }
+        const bool executable = (segment.initialProtection & 0x4) != 0;
+        const auto* prepared = image.bytes().data() + segmentOffset;
+        auto* mapped = static_cast<uint8_t*>(address_) + segmentOffset;
+        if (executable) {
+            if (std::memcmp(mapped, prepared, static_cast<size_t>(segment.virtualSize)) != 0) {
+                return core::Status::error(
+                    core::StatusCode::IntegrityFailure,
+                    "AOT fixups would modify executable code in segment: " + segment.name);
+            }
+            continue;
+        }
+        const size_t start = static_cast<size_t>(segmentOffset) & ~(pageSize - 1);
+        size_t end = 0;
+        if (!roundUp(static_cast<size_t>(segmentOffset + segment.virtualSize), pageSize, end) ||
+            end > allocationSize_) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "AOT writable segment range overflows");
+        }
+        auto* writableStart = static_cast<uint8_t*>(address_) + start;
+        if (mprotect(writableStart, end - start, PROT_READ | PROT_WRITE) != 0) {
+            return systemError("unable to make AOT data writable for fixups");
+        }
+        std::memcpy(mapped, prepared, static_cast<size_t>(segment.virtualSize));
+    }
+    return applySegmentProtections(image.info(), image.preferredBaseAddress());
+}
+
+core::Status ExecutableMemory::applySegmentProtections(
+    const loader::ImageInfo& info, uint64_t preferredBaseAddress) {
+    if (address_ == nullptr) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "no allocation to protect");
+    }
     if (mprotect(address_, allocationSize_, PROT_NONE) != 0) {
         return systemError("unable to clear guest image protections");
     }
 
     const long pageSizeValue = sysconf(_SC_PAGESIZE);
     const size_t pageSize = static_cast<size_t>(pageSizeValue);
-    for (const auto& segment : image.info().segments) {
+    for (const auto& segment : info.segments) {
         if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
             continue;
         }
@@ -125,7 +245,11 @@ core::Status ExecutableMemory::installAndProtect(const loader::MappedImage& imag
                                        "guest segment requests writable executable memory: " +
                                            segment.name);
         }
-        const uint64_t segmentOffset = segment.virtualAddress - image.preferredBaseAddress();
+        if (segment.virtualAddress < preferredBaseAddress) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "guest segment precedes the preferred image base");
+        }
+        const uint64_t segmentOffset = segment.virtualAddress - preferredBaseAddress;
         if (segmentOffset > imageSize_ || segment.virtualSize > imageSize_ - segmentOffset) {
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "guest segment exceeds executable allocation");
@@ -163,6 +287,7 @@ void ExecutableMemory::release() {
     address_ = nullptr;
     imageSize_ = 0;
     allocationSize_ = 0;
+    scripted_ = false;
 }
 
 }  // namespace mosaic::exec

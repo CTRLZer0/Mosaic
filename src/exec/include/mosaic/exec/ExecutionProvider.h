@@ -9,6 +9,7 @@ struct JITCapabilities {
     bool jitEnabled = false;
     bool supportsPIDAttach = false;
     bool scriptedRegions = false;
+    bool fileBackedExec = false;
     uint64_t maxTranslatedCodeCacheBytes = 0;
 };
 
