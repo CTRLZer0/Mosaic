@@ -73,25 +73,28 @@ static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement)
     return YES;
 }
 
-static BOOL IsMacOSOnlyFramework(NSString* path) {
-    static NSSet<NSString*>* names;
+static NSString* MacOSFrameworkAlias(NSString* path) {
+    static NSDictionary<NSString*, NSString*>* aliases;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        names = [NSSet setWithArray:@[
-            @"ApplicationServices", @"Carbon", @"CoreWLAN", @"DiskArbitration",
-            @"ForceFeedback", @"IOBluetooth", @"OpenDirectory", @"OpenGL",
-            @"Quartz", @"ScreenCaptureKit", @"SecurityInterface",
-            @"ServiceManagement"
-        ]];
+        aliases = @{
+            @"Cocoa" : @"M0", @"ApplicationServices" : @"M1",
+            @"Carbon" : @"M2", @"CoreWLAN" : @"M3",
+            @"DiskArbitration" : @"M4", @"ForceFeedback" : @"M5",
+            @"IOBluetooth" : @"M6", @"OpenDirectory" : @"M7",
+            @"OpenGL" : @"M8", @"Quartz" : @"M9",
+            @"ScreenCaptureKit" : @"MA", @"SecurityInterface" : @"MB",
+            @"ServiceManagement" : @"MD"
+        };
     });
     if (![path hasPrefix:@"/System/Library/Frameworks/"]) {
-        return NO;
+        return nil;
     }
     NSString* component = [path substringFromIndex:
         @"/System/Library/Frameworks/".length];
     NSString* framework = component.pathComponents.firstObject;
-    return [framework.pathExtension isEqualToString:@"framework"] &&
-        [names containsObject:framework.stringByDeletingPathExtension];
+    return [framework.pathExtension isEqualToString:@"framework"]
+        ? aliases[framework.stringByDeletingPathExtension] : nil;
 }
 
 static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
@@ -117,16 +120,20 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
             }
             NSString* path = [NSString stringWithUTF8String:name];
             NSString* replacement = nil;
-            if ([path containsString:@"/AppKit.framework/"] ||
-                [path containsString:@"/Cocoa.framework/"]) {
+            if ([path containsString:@"/AppKit.framework/"]) {
                 replacement = @"@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat";
             } else if ([path isEqualToString:@"/usr/lib/libSystem.B.dylib"]) {
                 replacement = @"@rpath/MSys.framework/MSys";
-            } else if (IsMacOSOnlyFramework(path) ||
-                       [path isEqualToString:@"/usr/lib/libcups.2.dylib"] ||
-                       [path isEqualToString:@"/usr/lib/libpmenergy.dylib"] ||
-                       [path isEqualToString:@"/usr/lib/libpmsample.dylib"]) {
-                replacement = @"@rpath/MC.framework/MC";
+            } else if (MacOSFrameworkAlias(path) != nil) {
+                NSString* alias = MacOSFrameworkAlias(path);
+                replacement = [NSString stringWithFormat:@"@rpath/%@.framework/%@",
+                    alias, alias];
+            } else if ([path isEqualToString:@"/usr/lib/libcups.2.dylib"]) {
+                replacement = @"@rpath/ME.framework/ME";
+            } else if ([path isEqualToString:@"/usr/lib/libpmenergy.dylib"]) {
+                replacement = @"@rpath/MF.framework/MF";
+            } else if ([path isEqualToString:@"/usr/lib/libpmsample.dylib"]) {
+                replacement = @"@rpath/MG.framework/MG";
             } else if ([path hasPrefix:@"/System/Library/Frameworks/"] &&
                        [path containsString:@".framework/Versions/"]) {
                 // iOS exposes its public frameworks through the dyld shared

@@ -43,6 +43,8 @@ targets:
     platform: iOS
     sources:
       - path: Compat/MosaicMacOSCompat.m
+    dependencies:
+      - target: MosaicAppKitCompat
     settings:
       base:
         PRODUCT_NAME: MC
@@ -50,7 +52,7 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
   MosaicAOT:
     type: app-extension
     platform: iOS

@@ -13,11 +13,11 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"12";
+static NSString* const kDylibCacheVersion = @"13";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
-static NSString* const kGuestBundleCacheVersion = @"2";
+static NSString* const kGuestBundleCacheVersion = @"3";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
@@ -286,6 +286,7 @@ static BOOL PrepareSignedDylib(NSString* bundlePath, NSError** error) {
 @property(nonatomic, strong) NSURL* bundleURL;
 @property(nonatomic, copy) NSString* cacheKey;
 @property(nonatomic, copy) NSString* executableRelativePath;
+@property(nonatomic, assign) NSTimeInterval startupGracePeriod;
 @end
 
 @implementation MOSAICPreparedGuestBundle
@@ -430,6 +431,9 @@ static MOSAICPreparedGuestBundle* PrepareSharedGuestBundle(
         prepared.bundleURL = cachedBundle;
         prepared.cacheKey = cacheKey;
         prepared.executableRelativePath = executableRelative;
+        prepared.startupGracePeriod = [fileManager fileExistsAtPath:
+            [cachedBundle.path stringByAppendingPathComponent:@"Contents/Frameworks"]]
+            ? 5.0 : 0.5;
         return prepared;
     }
 
@@ -563,6 +567,9 @@ static MOSAICPreparedGuestBundle* PrepareSharedGuestBundle(
     prepared.bundleURL = cachedBundle;
     prepared.cacheKey = cacheKey;
     prepared.executableRelativePath = executableRelative;
+    prepared.startupGracePeriod = [fileManager fileExistsAtPath:
+        [cachedBundle.path stringByAppendingPathComponent:@"Contents/Frameworks"]]
+        ? 5.0 : 0.5;
     return prepared;
 }
 #endif
@@ -795,7 +802,8 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                 if (runningSince == nil) {
                     runningSince = [NSDate date];
                 }
-                if (-[runningSince timeIntervalSinceNow] >= 0.5) {
+                if (-[runningSince timeIntervalSinceNow] >=
+                    preparedBundle.startupGracePeriod) {
                     result.ran = YES;
                     result.title = @"Guest avviato";
                     result.message = @"Entry point attivo nel runner AOT (event loop in esecuzione).";

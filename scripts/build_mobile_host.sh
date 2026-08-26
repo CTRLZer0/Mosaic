@@ -65,6 +65,18 @@ cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
 cp -R ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex "$APPEX_OUT"
 xattr -cr "$OUT_APP" "$APPEX_OUT"
 
+# A single guest can link several macOS umbrella frameworks at once. dyld
+# rejects duplicate LC_LOAD_DYLIB entries, so give every compatibility route a
+# distinct install name while reusing the same small implementation.
+for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG; do
+    cp -R "$APPEX_OUT/Frameworks/MC.framework" \
+        "$APPEX_OUT/Frameworks/$alias.framework"
+    mv "$APPEX_OUT/Frameworks/$alias.framework/MC" \
+        "$APPEX_OUT/Frameworks/$alias.framework/$alias"
+    install_name_tool -id "@rpath/$alias.framework/$alias" \
+        "$APPEX_OUT/Frameworks/$alias.framework/$alias"
+done
+
 # Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
 # integrala nel bundle. I guest vengono firmati ON-DEVICE con lo stesso
 # certificato (AOT, nessun debugger richiesto al lancio).
@@ -112,6 +124,10 @@ if [ -d "$APPEX_OUT/Frameworks/MC.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MC.framework"
 fi
+for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG; do
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/$alias.framework"
+done
 codesign --force --sign "$IDENTITY" \
     --entitlements ios/MosaicAOT/MosaicAOT.entitlements \
     --timestamp=none --generate-entitlement-der "$APPEX_OUT"
