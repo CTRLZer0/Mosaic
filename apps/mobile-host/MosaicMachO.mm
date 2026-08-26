@@ -299,6 +299,12 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
     } else if (info.hasLoadDylinker && info.loadDylinkerOffset != 0) {
         struct load_command* dylinker = (struct load_command*)(bytes + info.loadDylinkerOffset);
         const uint32_t available = dylinker->cmdsize;
+        if (available <= sizeof(struct dylib_command)) {
+            if (error != nullptr) {
+                *error = MachOError(@"LC_LOAD_DYLINKER troppo piccolo per LC_ID_DYLIB.");
+            }
+            return nil;
+        }
         struct dylib_command* dylib = (struct dylib_command*)dylinker;
         memset(dylib, 0, available);
         dylib->cmd = LC_ID_DYLIB;
@@ -308,7 +314,13 @@ NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** erro
         dylib->dylib.current_version = 0x10000;
         dylib->dylib.compatibility_version = 0x10000;
         const uint32_t nameBytes = available - (uint32_t)sizeof(struct dylib_command);
-        memcpy((uint8_t*)dylib + dylib->dylib.name.offset, name, MIN(nameLength, nameBytes));
+        // `memset` above provides the terminator. Never overwrite the last
+        // available byte when the original LC_LOAD_DYLINKER command is too
+        // small for the requested install name: dyld rejects an unterminated
+        // LC_ID_DYLIB as a malformed Mach-O.
+        const uint32_t copyBytes = nameBytes > 0
+            ? MIN(nameLength - 1, nameBytes - 1) : 0;
+        memcpy((uint8_t*)dylib + dylib->dylib.name.offset, name, copyBytes);
         inserted = YES;
     }
 
