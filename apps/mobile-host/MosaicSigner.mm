@@ -616,7 +616,7 @@ static NSData* BuildCodeDirectory(NSData* codeBytes, uint64_t codeLimit,
                                   uint8_t hashSize, uint8_t hashType,
                                   NSArray<NSData*>* specialHashes,
                                   NSString* bundleId, NSString* teamId,
-                                  uint64_t execSegLimit) {
+                                  uint64_t execSegLimit, uint64_t execSegFlags) {
     const uint32_t headerLength = 88;
     NSData* bundleIdData = [bundleId dataUsingEncoding:NSUTF8StringEncoding];
     NSData* teamIdData = [teamId dataUsingEncoding:NSUTF8StringEncoding];
@@ -684,7 +684,7 @@ static NSData* BuildCodeDirectory(NSData* codeBytes, uint64_t codeLimit,
     [cd appendBytes:&value64 length:8];        // execSegBase
     value64 = CFSwapInt64HostToBig(execSegLimit);
     [cd appendBytes:&value64 length:8];        // execSegLimit
-    value64 = 0;
+    value64 = CFSwapInt64HostToBig(execSegFlags);
     [cd appendBytes:&value64 length:8];        // execSegFlags
 
     [cd appendData:bundleIdData];
@@ -1178,9 +1178,13 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
         specialHashes256 = @[ requirementsSHA256, emptySHA256 ];
     }
 
-    NSData* codeDirectory256 = BuildCodeDirectory(codeBytes, info.codeLimit, 32, 2,
-                                                  specialHashes256, bundleId,
-                                                  identity.teamID, info.textVMSize);
+    // get-task-allow entitlements require CS_EXECSEG_ALLOW_UNSIGNED. Apple's
+    // codesign emits 0x10 for a dylib (0x11 for a main executable); omitting it
+    // makes AMFI reject the image even though codesign --strict accepts it.
+    const uint64_t execSegFlags = xmlEntitlements.length > 0 ? 0x10 : 0;
+    NSData* codeDirectory256 = BuildCodeDirectory(
+        codeBytes, info.codeLimit, 32, 2, specialHashes256, bundleId,
+        identity.teamID, info.textVMSize, execSegFlags);
 
     // Current iOS uses one SHA-256 CodeDirectory as the primary slot. Keeping
     // SHA-1 as primary is accepted by macOS tooling but rejected by AMFI on
