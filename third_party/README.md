@@ -1,21 +1,17 @@
 # third_party
 
-Policy per le dipendenze esterne (ANGLE, MoltenVK, ...).
+Policy for external dependencies such as ANGLE and MoltenVK.
 
-1. Ogni dipendenza vive in una propria sottodirectory, idealmente come git submodule
-   pinnato a un commit verificato.
-2. Prima dell'integrazione va aggiornata la matrice in `docs/LICENSING.md`:
-   provenienza, licenza SPDX, modalità di integrazione e impatto sul licensing del progetto.
-3. Non modificare mai i sorgenti vendored direttamente: le patch locali vanno tenute in
-   `patches/<dependency>/*.patch` e applicate in modo riproducibile dal build.
-4. Le licenze complete dei progetti upstream vanno copiate in `third_party/licenses/`.
+1. Each dependency lives in its own subdirectory, ideally as a Git submodule pinned to a verified commit.
+2. Before integration, update the matrix in `docs/LICENSING.md` with provenance, SPDX license, integration model, and impact on the project's licensing.
+3. Never modify vendored upstream sources directly. Local changes must be maintained as reproducible patches under `patches/<dependency>/*.patch` and applied by the build process.
+4. Complete upstream license texts must be copied into `third_party/licenses/`.
 
-Stato attuale:
+Current status:
 
-| Dipendenza | Commit pinnato | Note |
+| Dependency | Pinned commit | Notes |
 |---|---|---|
-| `ANGLE` | `8076064` | clone shallow di `main`; valutare il passaggio a uno snapshot branch `chromium/XXXXX` per stabilità |
-| `MoltenVK` | `1484e7f` | clone shallow di `main`; le dipendenze esterne si scaricano con `Scripts/fetch_dependencies` |
+| `ANGLE` | `8076064` | shallow clone of `main`; consider moving to a `chromium/XXXXX` snapshot branch for improved stability |
+| `MoltenVK` | `1484e7f` | shallow clone of `main`; external dependencies are fetched through `Scripts/fetch_dependencies` |
 
-Entrambe le dipendenze non sono ancora collegate al build CMake: l'integrazione grafica
-(WS-4) avverrà tramite opzioni dedicate (`MOSAIC_ENABLE_ANGLE`, `MOSAIC_ENABLE_MOLTENVK`).
+Neither dependency is currently wired into the CMake build. Graphics integration (WS-4) will be enabled through dedicated options such as `MOSAIC_ENABLE_ANGLE` and `MOSAIC_ENABLE_MOLTENVK`.
