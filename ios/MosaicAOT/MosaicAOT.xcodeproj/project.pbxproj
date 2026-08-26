@@ -13,6 +13,7 @@
 		5E53662C9460DF6B36A1A043 /* MosaicMacOSCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C28EDFB9DEB1754DFC5173C /* MosaicMacOSCompat.framework */; };
 		B5657E49EE906A3CA0D223AD /* MosaicSys.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6C6D1829A7AA690357C332D7 /* MosaicSys.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B644E3AF29B3B7F207F77D4B /* MosaicMacOSCompat.m in Sources */ = {isa = PBXBuildFile; fileRef = 1E2CD6C05CD351FFA9021F4F /* MosaicMacOSCompat.m */; };
+		C2E2E1B44AD08DAF37795E44 /* MosaicAppKitCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C78384A45ED4FD9A5D2D12DC /* MosaicAppKitCompat.framework */; };
 		C2E4FA2F8E21DA80A98BC159 /* MosaicAppKitCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C78384A45ED4FD9A5D2D12DC /* MosaicAppKitCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		E087BB0995ACCABAE3578D5B /* MosaicSystemCompat.c in Sources */ = {isa = PBXBuildFile; fileRef = 8171C27C41F1719ADCDFE877 /* MosaicSystemCompat.c */; };
 		E625DE140AE9061AA9AA9B1D /* MosaicMacOSCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6C28EDFB9DEB1754DFC5173C /* MosaicMacOSCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -21,6 +22,13 @@
 
 /* Begin PBXContainerItemProxy section */
 		101E2A47B2C424C2420DFCC3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BD9E65D06AA294B3C243491C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D411D09E033616019D047AA5;
+			remoteInfo = MosaicAppKitCompat;
+		};
+		B3826F2632CC14ADABE3ACBF /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = BD9E65D06AA294B3C243491C /* Project object */;
 			proxyType = 1;
@@ -72,6 +80,14 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		6F4D3DE9C18B9C6FE13D59AA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C2E2E1B44AD08DAF37795E44 /* MosaicAppKitCompat.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		8E0C85628EB309D41C4B481E /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -132,10 +148,12 @@
 			buildConfigurationList = D72F2EC55B75ADC1A5D17D1A /* Build configuration list for PBXNativeTarget "MosaicMacOSCompat" */;
 			buildPhases = (
 				059C472158CDF61B51B7D85E /* Sources */,
+				6F4D3DE9C18B9C6FE13D59AA /* Frameworks */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				1ADE830CFB6B3B6612E7D9F9 /* PBXTargetDependency */,
 			);
 			name = MosaicMacOSCompat;
 			packageProductDependencies = (
@@ -290,6 +308,11 @@
 			target = 677698808AACFF3C62C518EE /* MosaicSys */;
 			targetProxy = E5F9D06359498C768E6A56D8 /* PBXContainerItemProxy */;
 		};
+		1ADE830CFB6B3B6612E7D9F9 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D411D09E033616019D047AA5 /* MosaicAppKitCompat */;
+			targetProxy = B3826F2632CC14ADABE3ACBF /* PBXContainerItemProxy */;
+		};
 		2CA98E0A4719A5C4B4FBCFBB /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = D411D09E033616019D047AA5 /* MosaicAppKitCompat */;
@@ -408,7 +431,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicMacOSCompat;
 				PRODUCT_NAME = MC;
 				SDKROOT = iphoneos;
@@ -600,7 +623,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicMacOSCompat;
 				PRODUCT_NAME = MC;
 				SDKROOT = iphoneos;
