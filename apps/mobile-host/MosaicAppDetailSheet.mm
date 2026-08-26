@@ -1,0 +1,524 @@
+#import "MosaicAppDetailSheet.h"
+
+#import "MosaicRuntime.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface MosaicAppDetailSheet ()
+@property(nonatomic, strong) MOSAICLibraryEntry* entry;
+@property(nonatomic, copy, nullable) NSString* architecture;
+@property(nonatomic, strong) UIImageView* iconView;
+@property(nonatomic, strong) UILabel* nameLabel;
+@property(nonatomic, strong) UILabel* subtitleLabel;
+@property(nonatomic, strong) UILabel* aotBadgeLabel;
+@property(nonatomic, strong) UIButton* runButton;
+@property(nonatomic, strong, nullable) UIButton* buildAOTButton;
+@property(nonatomic, strong) UIStackView* actionsStack;
+@property(nonatomic, strong) UIStackView* primaryStack;
+@property(nonatomic, strong) UIStackView* infoStack;
+@property(nonatomic, strong, nullable) UILabel* statusValueLabel;
+@property(nonatomic, strong) UIStackView* technicalStack;
+@property(nonatomic, strong) UIButton* technicalToggle;
+@property(nonatomic, assign) BOOL technicalExpanded;
+@property(nonatomic, assign) BOOL technicalLoading;
+@property(nonatomic, assign) BOOL buildingAOT;
+@end
+
+@implementation MosaicAppDetailSheet
+
+- (instancetype)initWithEntry:(MOSAICLibraryEntry*)entry {
+    self = [super initWithNibName:nil bundle:nil];
+    if (self) {
+        _entry = entry;
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+
+    if ([self respondsToSelector:@selector(setIsModalInPresentation:)]) {
+        self.modalInPresentation = NO;
+    }
+
+    [self buildHeader];
+    [self buildActions];
+    [self buildInfoRows];
+    [self buildTechnicalSection];
+    [self buildConstraints];
+}
+
+#pragma mark - Layout
+
+- (void)buildHeader {
+    self.iconView = [[UIImageView alloc] initWithImage:
+        [MOSAICLibraryManager.sharedManager iconForEntry:self.entry]];
+    self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.iconView.contentMode = UIViewContentModeScaleAspectFill;
+    self.iconView.layer.cornerRadius = 18;
+    self.iconView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.iconView.clipsToBounds = YES;
+    [self.view addSubview:self.iconView];
+
+    self.nameLabel = [[UILabel alloc] init];
+    self.nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    self.nameLabel.adjustsFontForContentSizeCategory = YES;
+    self.nameLabel.text = self.entry.name;
+    self.nameLabel.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:self.nameLabel];
+
+    NSMutableArray<NSString*>* subtitleParts = [NSMutableArray array];
+    if (self.entry.version.length > 0) {
+        [subtitleParts addObject:[@"Versione " stringByAppendingString:self.entry.version]];
+    }
+    if (self.entry.bundleIdentifier.length > 0) {
+        [subtitleParts addObject:self.entry.bundleIdentifier];
+    }
+    self.subtitleLabel = [[UILabel alloc] init];
+    self.subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.subtitleLabel.adjustsFontForContentSizeCategory = YES;
+    self.subtitleLabel.textColor = UIColor.secondaryLabelColor;
+    self.subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    self.subtitleLabel.numberOfLines = 0;
+    self.subtitleLabel.text = [subtitleParts componentsJoinedByString:@" • "];
+    [self.view addSubview:self.subtitleLabel];
+}
+
+- (void)buildActions {
+    BOOL aotReady = [MOSAICLibraryManager.sharedManager isAOTReady:self.entry];
+    self.architecture = MOSAICDetectArchitecture(
+        [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path);
+    BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
+
+    self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration* configuration = [UIButtonConfiguration filledButtonConfiguration];
+    configuration.title = @"Apri";
+    configuration.image = [UIImage systemImageNamed:@"play.fill"];
+    configuration.imagePadding = 8;
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    self.runButton.configuration = configuration;
+    self.runButton.enabled = aotReady && supported;
+    [self.runButton addTarget:self
+                       action:@selector(runTapped)
+             forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.runButton];
+
+    if (!aotReady && supported) {
+        self.buildAOTButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        self.buildAOTButton.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButtonConfiguration* buildConfiguration =
+            [UIButtonConfiguration borderedProminentButtonConfiguration];
+        buildConfiguration.title = @"Genera immagine AOT";
+        buildConfiguration.image = [UIImage systemImageNamed:@"hammer.fill"];
+        buildConfiguration.imagePadding = 8;
+        buildConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+        self.buildAOTButton.configuration = buildConfiguration;
+        [self.buildAOTButton addTarget:self
+                                action:@selector(buildAOTTapped)
+                      forControlEvents:UIControlEventTouchUpInside];
+        [self.view addSubview:self.buildAOTButton];
+    }
+
+    UIButton* shareButton = [self actionButtonWithTitle:@"Condividi"
+                                                  image:@"square.and.arrow.up"
+                                                 action:@selector(shareTapped)];
+    UIButton* copyButton = [self actionButtonWithTitle:@"Copia ID"
+                                                 image:@"doc.on.doc"
+                                                action:@selector(copyTapped)];
+    UIButton* deleteButton = [self actionButtonWithTitle:@"Elimina"
+                                                   image:@"trash"
+                                                  action:@selector(deleteTapped)];
+    deleteButton.tintColor = UIColor.systemRedColor;
+
+    self.actionsStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        shareButton, copyButton, deleteButton
+    ]];
+    self.actionsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.actionsStack.axis = UILayoutConstraintAxisHorizontal;
+    self.actionsStack.distribution = UIStackViewDistributionFillEqually;
+    self.actionsStack.spacing = 10;
+
+    NSMutableArray* primaryViews = [NSMutableArray arrayWithObject:self.runButton];
+    if (self.buildAOTButton) {
+        [primaryViews addObject:self.buildAOTButton];
+    }
+    [primaryViews addObject:self.actionsStack];
+
+    self.primaryStack = [[UIStackView alloc] initWithArrangedSubviews:primaryViews];
+    self.primaryStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.primaryStack.axis = UILayoutConstraintAxisVertical;
+    self.primaryStack.spacing = 10;
+    [self.view addSubview:self.primaryStack];
+}
+
+- (UIButton*)actionButtonWithTitle:(NSString*)title
+                             image:(NSString*)imageName
+                            action:(SEL)action {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* configuration =
+        [UIButtonConfiguration grayButtonConfiguration];
+    configuration.title = title;
+    configuration.image = [UIImage systemImageNamed:imageName];
+    configuration.imagePadding = 6;
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    button.configuration = configuration;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+
+- (void)buildInfoRows {
+    self.infoStack = [[UIStackView alloc] init];
+    self.infoStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.infoStack.axis = UILayoutConstraintAxisVertical;
+    self.infoStack.spacing = 0;
+    [self.view addSubview:self.infoStack];
+
+    MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
+    uint64_t size = [manager bundleSizeForEntry:self.entry];
+
+    [self addInfoRowWithTitle:@"Dimensione" value:[MOSAICLibraryManager formattedSize:size]];
+    [self addInfoRowWithTitle:@"Bundle ID" value:self.entry.bundleIdentifier ?: @"—"];
+    [self addInfoRowWithTitle:@"Versione" value:self.entry.version ?: @"—"];
+    NSString* archLabel = self.architecture ?: @"—";
+    [self addInfoRowWithTitle:@"Architettura" value:archLabel];
+    [self addInfoRowWithTitle:@"Importata" value:[MOSAICLibraryManager formattedDate:self.entry.importedAt]];
+    [self addInfoRowWithTitle:@"Ultimo avvio" value:[MOSAICLibraryManager formattedDate:self.entry.lastLaunchAt]];
+    [self addInfoRowWithTitle:@"Avvii" value:[NSString stringWithFormat:@"%ld", (long)self.entry.launchCount]];
+
+    BOOL aotReady = [manager isAOTReady:self.entry];
+    BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
+    NSString* statusText = @"Immagine AOT mancante";
+    UIColor* statusColor = UIColor.systemOrangeColor;
+    if (aotReady) {
+        statusText = @"Pronta (AOT)";
+        statusColor = UIColor.systemGreenColor;
+    } else if (!supported) {
+        statusText = @"Architettura non supportata";
+        statusColor = UIColor.systemRedColor;
+    }
+    self.statusValueLabel = [self addInfoRowWithTitle:@"Stato"
+                                                value:statusText
+                                          valueColor:statusColor];
+}
+
+- (UILabel*)addInfoRowWithTitle:(NSString*)title value:(NSString*)value {
+    return [self addInfoRowWithTitle:title value:value valueColor:UIColor.labelColor];
+}
+
+- (UILabel*)addInfoRowWithTitle:(NSString*)title
+                      value:(NSString*)value
+                valueColor:(UIColor*)valueColor {
+    UIStackView* row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.distribution = UIStackViewDistributionFill;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    row.layoutMargins = UIEdgeInsetsMake(10, 16, 10, 16);
+    row.layoutMarginsRelativeArrangement = YES;
+
+    UILabel* titleLabel = [[UILabel alloc] init];
+    titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    titleLabel.adjustsFontForContentSizeCategory = YES;
+    titleLabel.text = title;
+    titleLabel.textColor = UIColor.secondaryLabelColor;
+    titleLabel.textAlignment = NSTextAlignmentLeft;
+
+    UILabel* valueLabel = [[UILabel alloc] init];
+    valueLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    valueLabel.adjustsFontForContentSizeCategory = YES;
+    valueLabel.text = value;
+    valueLabel.textColor = valueColor;
+    valueLabel.textAlignment = NSTextAlignmentRight;
+    valueLabel.numberOfLines = 0;
+
+    [row addArrangedSubview:titleLabel];
+    [row addArrangedSubview:valueLabel];
+    [titleLabel setContentHuggingPriority:UILayoutPriorityRequired
+                                  forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIView* separator = [UIView new];
+    separator.backgroundColor = UIColor.separatorColor;
+    separator.translatesAutoresizingMaskIntoConstraints = NO;
+    [separator.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
+    [self.infoStack addArrangedSubview:row];
+    [self.infoStack addArrangedSubview:separator];
+    return valueLabel;
+}
+
+- (void)buildTechnicalSection {
+    self.technicalStack = [[UIStackView alloc] init];
+    self.technicalStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.technicalStack.axis = UILayoutConstraintAxisVertical;
+    self.technicalStack.spacing = 0;
+    [self.view addSubview:self.technicalStack];
+
+    self.technicalToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.technicalToggle.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration* configuration =
+        [UIButtonConfiguration plainButtonConfiguration];
+    configuration.title = @"Dettagli tecnici";
+    configuration.image = [UIImage systemImageNamed:@"chevron.down"];
+    configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
+    configuration.imagePadding = 8;
+    self.technicalToggle.configuration = configuration;
+    [self.technicalToggle addTarget:self
+                             action:@selector(technicalToggleTapped)
+                   forControlEvents:UIControlEventTouchUpInside];
+    [self.technicalStack addArrangedSubview:self.technicalToggle];
+}
+
+- (void)buildConstraints {
+    UILayoutGuide* safeArea = self.view.safeAreaLayoutGuide;
+
+    [self.iconView.topAnchor constraintEqualToAnchor:safeArea.topAnchor constant:28].active = YES;
+    [self.iconView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor].active = YES;
+    [self.iconView.widthAnchor constraintEqualToConstant:84].active = YES;
+    [self.iconView.heightAnchor constraintEqualToConstant:84].active = YES;
+
+    [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:14].active = YES;
+    [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
+    [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20].active = YES;
+
+    [self.subtitleLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:4].active = YES;
+    [self.subtitleLabel.leadingAnchor constraintEqualToAnchor:self.nameLabel.leadingAnchor].active = YES;
+    [self.subtitleLabel.trailingAnchor constraintEqualToAnchor:self.nameLabel.trailingAnchor].active = YES;
+
+    [self.primaryStack.topAnchor constraintEqualToAnchor:self.subtitleLabel.bottomAnchor constant:18].active = YES;
+    [self.primaryStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
+    [self.primaryStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20].active = YES;
+
+    [self.infoStack.topAnchor constraintEqualToAnchor:self.primaryStack.bottomAnchor constant:18].active = YES;
+    [self.infoStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor].active = YES;
+    [self.infoStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor].active = YES;
+
+    [self.technicalStack.topAnchor constraintEqualToAnchor:self.infoStack.bottomAnchor constant:12].active = YES;
+    [self.technicalStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
+    [self.technicalStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20].active = YES;
+}
+
+#pragma mark - Technical details
+
+- (void)technicalToggleTapped {
+    if (self.technicalExpanded) {
+        self.technicalExpanded = NO;
+        [self collapseTechnical];
+        return;
+    }
+    self.technicalExpanded = YES;
+    [self expandTechnical];
+}
+
+- (void)expandTechnical {
+    self.technicalLoading = YES;
+    UIButtonConfiguration* configuration = self.technicalToggle.configuration;
+    configuration.title = @"Dettagli tecnici";
+    configuration.image = [UIImage systemImageNamed:@"chevron.up"];
+    self.technicalToggle.configuration = configuration;
+
+    UIActivityIndicatorView* spinner =
+        [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [spinner startAnimating];
+    [self.technicalStack addArrangedSubview:spinner];
+
+    MOSAICLibraryEntry* entry = self.entry;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        MOSAICRuntimeSummary* summary = MOSAICRuntimeSummaryForBundle(
+            [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry].path);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [spinner removeFromSuperview];
+            self.technicalLoading = NO;
+            [self populateTechnicalWithSummary:summary];
+        });
+    });
+}
+
+- (void)populateTechnicalWithSummary:(nullable MOSAICRuntimeSummary*)summary {
+    if (!summary) {
+        [self addTechnicalRowWithTitle:@"Eseguibile" value:self.entry.executablePath];
+        [self addTechnicalRowWithTitle:@"Architettura" value:self.architecture ?: @"—"];
+        [self addTechnicalRowWithTitle:@"Firma codice" value:@"—"];
+        [self addTechnicalRowWithTitle:@"Dipendenze" value:@"—"];
+        return;
+    }
+    [self addTechnicalRowWithTitle:@"Eseguibile" value:self.entry.executablePath];
+    [self addTechnicalRowWithTitle:@"Architettura" value:summary.architecture];
+    [self addTechnicalRowWithTitle:@"Firma codice"
+                             value:summary.codeSignatureValid ? @"Valida" : @"Ad-hoc / non valida"];
+    [self addTechnicalRowWithTitle:@"Dipendenze"
+                             value:[NSString stringWithFormat:@"%ld forward • %ld compat • %ld guest",
+                                             (long)summary.forwardCount,
+                                             (long)summary.compatibilityCount,
+                                             (long)summary.guestCount]];
+    if (self.entry.launchCount > 0) {
+        [self addTechnicalRowWithTitle:@"Durata media"
+                                 value:[NSString stringWithFormat:@"%.1f s", self.entry.averageExecutionTime]];
+    }
+}
+
+- (void)addTechnicalRowWithTitle:(NSString*)title value:(NSString*)value {
+    UIStackView* row = [[UIStackView alloc] init];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.distribution = UIStackViewDistributionFill;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    row.layoutMargins = UIEdgeInsetsMake(8, 0, 8, 0);
+    row.layoutMarginsRelativeArrangement = YES;
+
+    UILabel* titleLabel = [[UILabel alloc] init];
+    titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    titleLabel.adjustsFontForContentSizeCategory = YES;
+    titleLabel.text = title;
+    titleLabel.textColor = UIColor.secondaryLabelColor;
+    titleLabel.textAlignment = NSTextAlignmentLeft;
+
+    UILabel* valueLabel = [[UILabel alloc] init];
+    valueLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    valueLabel.adjustsFontForContentSizeCategory = YES;
+    valueLabel.text = value;
+    valueLabel.textColor = UIColor.secondaryLabelColor;
+    valueLabel.textAlignment = NSTextAlignmentRight;
+    valueLabel.numberOfLines = 0;
+
+    [row addArrangedSubview:titleLabel];
+    [row addArrangedSubview:valueLabel];
+    [titleLabel setContentHuggingPriority:UILayoutPriorityRequired
+                                  forAxis:UILayoutConstraintAxisHorizontal];
+    [self.technicalStack addArrangedSubview:row];
+}
+
+- (void)collapseTechnical {
+    UIButtonConfiguration* configuration = self.technicalToggle.configuration;
+    configuration.image = [UIImage systemImageNamed:@"chevron.down"];
+    self.technicalToggle.configuration = configuration;
+
+    NSArray* arranged = [self.technicalStack.arrangedSubviews copy];
+    for (UIView* view in arranged) {
+        if (view == self.technicalToggle) {
+            continue;
+        }
+        [self.technicalStack removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+}
+
+#pragma mark - Actions
+
+- (void)runTapped {
+    if (self.delegate) {
+        [self.delegate detailSheet:self didRequestRun:self.entry];
+    }
+}
+
+- (void)buildAOTTapped {
+    if (self.buildingAOT) {
+        return;
+    }
+    self.buildingAOT = YES;
+    self.buildAOTButton.enabled = NO;
+    UIButtonConfiguration* configuration = self.buildAOTButton.configuration;
+    configuration.title = @"Generazione in corso…";
+    configuration.image = nil;
+    self.buildAOTButton.configuration = configuration;
+
+    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError* buildError = nil;
+        BOOL ok = MOSAICBuildAOTImage(bundleURL.path, &buildError);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.buildingAOT = NO;
+            self.buildAOTButton.enabled = YES;
+            UIButtonConfiguration* current = self.buildAOTButton.configuration;
+            current.title = @"Genera immagine AOT";
+            current.image = [UIImage systemImageNamed:@"hammer.fill"];
+            self.buildAOTButton.configuration = current;
+
+            if (!ok) {
+                UIAlertController* alert = [UIAlertController
+                    alertControllerWithTitle:@"Generazione AOT non riuscita"
+                                     message:buildError.localizedDescription
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                          style:UIAlertActionStyleCancel
+                                                        handler:nil]];
+                [self presentViewController:alert animated:YES completion:nil];
+                return;
+            }
+
+            [self hideBuildAOTButton];
+            self.runButton.enabled = YES;
+            self.statusValueLabel.text = @"Pronta (AOT)";
+            self.statusValueLabel.textColor = UIColor.systemGreenColor;
+            if (self.delegate) {
+                [self.delegate detailSheet:self didFinishAOTBuild:self.entry];
+            }
+
+            UIAlertController* alert = [UIAlertController
+                alertControllerWithTitle:@"Immagine AOT generata"
+                                 message:@"L'app è ora pronta per l'esecuzione."
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                      style:UIAlertActionStyleCancel
+                                                    handler:nil]];
+            [self presentViewController:alert animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)hideBuildAOTButton {
+    if (!self.buildAOTButton) {
+        return;
+    }
+    [self.primaryStack removeArrangedSubview:self.buildAOTButton];
+    [self.buildAOTButton removeFromSuperview];
+    self.buildAOTButton = nil;
+    self.runButton.enabled = YES;
+}
+
+- (void)shareTapped {
+    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry];
+    UIActivityViewController* activity =
+        [[UIActivityViewController alloc] initWithActivityItems:@[ bundleURL ]
+                                          applicationActivities:nil];
+    if (activity.popoverPresentationController != nil) {
+        activity.popoverPresentationController.sourceView = self.view;
+        activity.popoverPresentationController.sourceRect = self.view.bounds;
+    }
+    [self presentViewController:activity animated:YES completion:nil];
+}
+
+- (void)copyTapped {
+    if (self.entry.bundleIdentifier.length > 0) {
+        UIPasteboard.generalPasteboard.string = self.entry.bundleIdentifier;
+    }
+}
+
+- (void)deleteTapped {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Elimina app"
+                         message:[NSString stringWithFormat:
+                             @"Vuoi rimuovere \"%@\" dalla libreria? Il bundle verrà "
+                              "cancellato dal dispositivo.",
+                             self.entry.name]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction* action) {
+        (void)action;
+        if (self.delegate) {
+            [self.delegate detailSheet:self didRequestDelete:self.entry];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+@end
+
+NS_ASSUME_NONNULL_END

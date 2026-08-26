@@ -1,0 +1,863 @@
+#import "MosaicGridController.h"
+
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+#import "MosaicAppDetailSheet.h"
+#import "MosaicGuestConsoleController.h"
+#import "MosaicLibrary.h"
+#import "MosaicRuntime.h"
+#import "MosaicSettingsController.h"
+#import "MosaicSettingsSidebarController.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+static NSString* const kSortModeKey = @"MOSAICSortMode";
+static NSString* const kTapActionKey = @"MOSAICTapAction";
+static NSString* const kDragReorderKey = @"MOSAICDragReorder";
+static NSString* const kLongPressMenuKey = @"MOSAICLongPressMenu";
+static NSString* const kEditScreenRequestNotification = @"MOSAICEditScreenRequest";
+
+/// Reads a BOOL setting that defaults to YES when never set.
+static BOOL MOSAICBoolSetting(NSString* key, BOOL defaultValue) {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    return [defaults objectForKey:key] ? [defaults boolForKey:key] : defaultValue;
+}
+
+/// What a single tap on an app icon does. Configurable from Settings.
+typedef NS_ENUM(NSInteger, MOSAICTapAction) {
+    MOSAICTapActionLaunch = 0,  // default: open immediately
+    MOSAICTapActionDetails = 1, // show the info sheet instead
+};
+
+#pragma mark - Grid cell
+
+@interface MosaicGridCell : UICollectionViewCell
+@property(nonatomic, strong) UIImageView* iconView;
+@property(nonatomic, strong) UILabel* nameLabel;
+@property(nonatomic, strong) UIImageView* readyBadge;
+@property(nonatomic, strong) UIButton* deleteBadge;
+@property(nonatomic, assign) BOOL jiggling;
+
+- (void)setAOTReady:(BOOL)ready;
+@end
+
+@implementation MosaicGridCell
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) {
+        return nil;
+    }
+    self.backgroundColor = UIColor.clearColor;
+
+    self.iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.iconView.contentMode = UIViewContentModeScaleAspectFill;
+    self.iconView.layer.cornerRadius = 22;
+    self.iconView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.iconView.clipsToBounds = YES;
+    self.iconView.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    [self.contentView addSubview:self.iconView];
+
+    self.nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2];
+    self.nameLabel.adjustsFontForContentSizeCategory = YES;
+    self.nameLabel.textAlignment = NSTextAlignmentCenter;
+    self.nameLabel.numberOfLines = 2;
+    self.nameLabel.textColor = UIColor.labelColor;
+    [self.contentView addSubview:self.nameLabel];
+
+    self.readyBadge = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"checkmark.circle.fill"]];
+    self.readyBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    self.readyBadge.tintColor = UIColor.systemGreenColor;
+    self.readyBadge.contentMode = UIViewContentModeScaleAspectFit;
+    self.readyBadge.hidden = YES;
+    [self.contentView addSubview:self.readyBadge];
+
+    self.deleteBadge = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.deleteBadge.translatesAutoresizingMaskIntoConstraints = NO;
+    self.deleteBadge.hidden = YES;
+    [self.deleteBadge setImage:[UIImage systemImageNamed:@"minus.circle.fill"]
+                      forState:UIControlStateNormal];
+    self.deleteBadge.tintColor = UIColor.systemRedColor;
+    [self.contentView addSubview:self.deleteBadge];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.iconView.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:6],
+        [self.iconView.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
+        [self.iconView.widthAnchor constraintEqualToConstant:76],
+        [self.iconView.heightAnchor constraintEqualToConstant:76],
+
+        [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:6],
+        [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:4],
+        [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-4],
+        [self.nameLabel.bottomAnchor constraintLessThanOrEqualToAnchor:self.contentView.bottomAnchor],
+
+        [self.readyBadge.trailingAnchor constraintEqualToAnchor:self.iconView.trailingAnchor constant:4],
+        [self.readyBadge.bottomAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:4],
+        [self.readyBadge.widthAnchor constraintEqualToConstant:24],
+        [self.readyBadge.heightAnchor constraintEqualToConstant:24],
+
+        [self.deleteBadge.topAnchor constraintEqualToAnchor:self.iconView.topAnchor constant:-6],
+        [self.deleteBadge.leadingAnchor constraintEqualToAnchor:self.iconView.leadingAnchor constant:-6],
+        [self.deleteBadge.widthAnchor constraintEqualToConstant:26],
+        [self.deleteBadge.heightAnchor constraintEqualToConstant:26],
+    ]];
+    return self;
+}
+
+- (void)setAOTReady:(BOOL)ready {
+    self.readyBadge.hidden = !ready;
+}
+
+- (void)setJiggling:(BOOL)jiggling {
+    if (_jiggling == jiggling) {
+        return;
+    }
+    _jiggling = jiggling;
+    self.deleteBadge.hidden = !jiggling;
+    if (jiggling) {
+        [self startWobble];
+    } else {
+        [self stopWobble];
+    }
+}
+
+- (void)startWobble {
+    CAKeyframeAnimation* wobble = [CAKeyframeAnimation animationWithKeyPath:@"transform.rotation.z"];
+    wobble.values = @[ @(-0.035), @(0.035), @(-0.035) ];
+    wobble.duration = 0.22;
+    wobble.repeatCount = HUGE_VALF;
+    [self.iconView.layer addAnimation:wobble forKey:@"mosaic.wobble"];
+}
+
+- (void)stopWobble {
+    [self.iconView.layer removeAnimationForKey:@"mosaic.wobble"];
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.jiggling = NO;
+    [self stopWobble];
+    self.readyBadge.hidden = YES;
+}
+
+@end
+
+#pragma mark - Home controller
+
+@interface MosaicGridController () <
+    UICollectionViewDataSource,
+    UICollectionViewDelegate,
+    UICollectionViewDragDelegate,
+    UICollectionViewDropDelegate,
+    UISearchResultsUpdating,
+    UIDocumentPickerDelegate,
+    MosaicAppDetailSheetDelegate>
+
+@property(nonatomic, strong) UICollectionView* collectionView;
+@property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* entries;
+@property(nonatomic, strong) UISearchController* searchController;
+@property(nonatomic, assign) MOSAICSortMode sortMode;
+@property(nonatomic, assign) BOOL jiggleMode;
+@property(nonatomic, assign) BOOL executing;
+@property(nonatomic, strong) MOSAICLibraryEntry* pendingLaunchEntry;
+@property(nonatomic, strong, nullable) MOSAICLibraryEntry* draggingEntry;
+@property(nonatomic, strong, nullable) NSIndexPath* lastDropDestination;
+@end
+
+@implementation MosaicGridController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.title = @"Mosaic";
+
+    self.entries = [NSMutableArray array];
+    self.sortMode = (MOSAICSortMode)[NSUserDefaults.standardUserDefaults
+        integerForKey:kSortModeKey];
+
+    [self buildSearchController];
+    [self buildCollectionView];
+    [self buildNavigationItems];
+
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(editScreenRequested)
+                                               name:kEditScreenRequestNotification
+                                             object:nil];
+
+    [self applySortAndReload];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (!self.executing) {
+        [self applySortAndReload];
+    }
+}
+
+#pragma mark - Setup
+
+- (void)buildSearchController {
+    self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
+    self.searchController.searchResultsUpdater = self;
+    self.searchController.obscuresBackgroundDuringPresentation = NO;
+    self.searchController.hidesNavigationBarDuringPresentation = NO;
+    self.navigationItem.searchController = self.searchController;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
+}
+
+- (void)buildCollectionView {
+    UICollectionViewCompositionalLayout* layout =
+        [[UICollectionViewCompositionalLayout alloc] initWithSectionProvider:
+            ^NSCollectionLayoutSection*(NSInteger section,
+                                        id<NSCollectionLayoutEnvironment> environment) {
+        (void)section;
+        CGFloat width = environment.container.effectiveContentSize.width;
+        NSInteger columnCount = [self columnCountForWidth:width];
+
+        NSCollectionLayoutSize* itemSize = [NSCollectionLayoutSize
+            sizeWithWidthDimension:[NSCollectionLayoutDimension
+                fractionalWidthDimension:1.0 / (CGFloat)columnCount]
+                   heightDimension:[NSCollectionLayoutDimension fractionalHeightDimension:1.0]];
+        NSCollectionLayoutItem* item =
+            [NSCollectionLayoutItem itemWithLayoutSize:itemSize];
+
+        NSCollectionLayoutSize* groupSize = [NSCollectionLayoutSize
+            sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
+                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:130]];
+        NSCollectionLayoutGroup* group =
+            [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:groupSize
+                                                  repeatingSubitem:item
+                                                             count:columnCount];
+        group.interItemSpacing = [NSCollectionLayoutSpacing fixedSpacing:16];
+
+        NSCollectionLayoutSection* layoutSection =
+            [NSCollectionLayoutSection sectionWithGroup:group];
+        layoutSection.interGroupSpacing = 16;
+        layoutSection.contentInsets = NSDirectionalEdgeInsetsMake(20, 24, 24, 24);
+        return layoutSection;
+    }];
+
+    self.collectionView =
+        [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
+    self.collectionView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.collectionView.backgroundColor = UIColor.systemBackgroundColor;
+    self.collectionView.dataSource = self;
+    self.collectionView.delegate = self;
+    self.collectionView.dragDelegate = self;
+    self.collectionView.dropDelegate = self;
+    self.collectionView.dragInteractionEnabled = YES;
+    self.collectionView.alwaysBounceVertical = YES;
+    [self.collectionView registerClass:MosaicGridCell.class
+            forCellWithReuseIdentifier:@"MosaicGridCell"];
+    [self.view addSubview:self.collectionView];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.collectionView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+    ]];
+}
+
+- (void)buildNavigationItems {
+    UIBarButtonItem* addButton =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                      target:self
+                                                      action:@selector(addApplicationTapped)];
+    self.navigationItem.rightBarButtonItems = @[ addButton ];
+
+    UIMenu* sortMenu = [self sortMenu];
+    UIBarButtonItem* sortButton =
+        [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
+                                         style:UIBarButtonItemStylePlain
+                                        target:nil
+                                        action:nil];
+    sortButton.menu = sortMenu;
+    self.navigationItem.leftBarButtonItem = sortButton;
+
+    UIBarButtonItem* settingsButton = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"gearshape"]
+                style:UIBarButtonItemStylePlain
+               target:self
+               action:@selector(openSettings)];
+    self.navigationItem.rightBarButtonItems = @[ addButton, settingsButton ];
+}
+
+- (NSInteger)columnCountForWidth:(CGFloat)width {
+    CGFloat usable = width - 48;  // section insets
+    NSInteger columns = (NSInteger)floor(usable / 110.0);
+    return MAX(3, MIN(columns, 8));
+}
+
+#pragma mark - Sorting & data
+
+- (NSArray<MOSAICLibraryEntry*>*)sortedApps {
+    NSArray<MOSAICLibraryEntry*>* apps = MOSAICLibraryManager.sharedManager.apps;
+    switch (self.sortMode) {
+        case MOSAICSortModeName:
+            return [apps sortedArrayUsingComparator:^NSComparisonResult(
+                MOSAICLibraryEntry* a, MOSAICLibraryEntry* b) {
+                return [a.name localizedCaseInsensitiveCompare:b.name];
+            }];
+        case MOSAICSortModeImportDate:
+            return [apps sortedArrayUsingComparator:^NSComparisonResult(
+                MOSAICLibraryEntry* a, MOSAICLibraryEntry* b) {
+                return [b.importedAt compare:a.importedAt];
+            }];
+        case MOSAICSortModeLastLaunch:
+            return [apps sortedArrayUsingComparator:^NSComparisonResult(
+                MOSAICLibraryEntry* a, MOSAICLibraryEntry* b) {
+                if (!a.lastLaunchAt && !b.lastLaunchAt) {
+                    return NSOrderedSame;
+                }
+                if (!a.lastLaunchAt) {
+                    return NSOrderedDescending;
+                }
+                if (!b.lastLaunchAt) {
+                    return NSOrderedAscending;
+                }
+                return [b.lastLaunchAt compare:a.lastLaunchAt];
+            }];
+        case MOSAICSortModeSize:
+            return [apps sortedArrayUsingComparator:^NSComparisonResult(
+                MOSAICLibraryEntry* a, MOSAICLibraryEntry* b) {
+                uint64_t sizeA = [MOSAICLibraryManager.sharedManager bundleSizeForEntry:a];
+                uint64_t sizeB = [MOSAICLibraryManager.sharedManager bundleSizeForEntry:b];
+                if (sizeA == sizeB) {
+                    return NSOrderedSame;
+                }
+                return sizeA < sizeB ? NSOrderedDescending : NSOrderedAscending;
+            }];
+        case MOSAICSortModeCustom:
+        default:
+            return [apps sortedArrayUsingComparator:^NSComparisonResult(
+                MOSAICLibraryEntry* a, MOSAICLibraryEntry* b) {
+                if (a.orderIndex == b.orderIndex) {
+                    return [a.importedAt compare:b.importedAt];
+                }
+                return a.orderIndex < b.orderIndex ? NSOrderedAscending : NSOrderedDescending;
+            }];
+    }
+}
+
+- (UIMenu*)sortMenu {
+    NSArray<NSNumber*>* modes = @[
+        @(MOSAICSortModeCustom), @(MOSAICSortModeName),
+        @(MOSAICSortModeImportDate), @(MOSAICSortModeLastLaunch), @(MOSAICSortModeSize),
+    ];
+    NSArray<NSString*>* titles = @[
+        @"Ordine personalizzato", @"Nome", @"Data di import", @"Ultimo avvio", @"Dimensione",
+    ];
+    NSMutableArray<UIAction*>* actions = [NSMutableArray array];
+    [modes enumerateObjectsUsingBlock:^(NSNumber* modeNumber, NSUInteger index, BOOL* stop) {
+        (void)stop;
+        MOSAICSortMode mode = (MOSAICSortMode)modeNumber.integerValue;
+        UIAction* action = [UIAction actionWithTitle:titles[index]
+                                               image:nil
+                                          identifier:nil
+                                             handler:^(UIAction* action) {
+            (void)action;
+            [self setSortMode:mode];
+        }];
+        if (mode == self.sortMode) {
+            action.state = UIMenuElementStateOn;
+        }
+        [actions addObject:action];
+    }];
+    return [UIMenu menuWithTitle:@"Ordinamento" children:actions];
+}
+
+- (void)setSortMode:(MOSAICSortMode)mode {
+    _sortMode = mode;
+    [NSUserDefaults.standardUserDefaults setInteger:mode forKey:kSortModeKey];
+    [self applySortAndReload];
+    UIBarButtonItem* sortButton = self.navigationItem.leftBarButtonItem;
+    sortButton.menu = [self sortMenu];
+}
+
+- (void)applySortAndReload {
+    NSArray<MOSAICLibraryEntry*>* sorted = [self sortedApps];
+    NSString* query = self.searchController.searchBar.text;
+    if (query.length > 0) {
+        NSMutableArray* filtered = [NSMutableArray array];
+        for (MOSAICLibraryEntry* entry in sorted) {
+            if ([entry.name localizedCaseInsensitiveContainsString:query]) {
+                [filtered addObject:entry];
+            }
+        }
+        sorted = filtered;
+    }
+    [self.entries removeAllObjects];
+    [self.entries addObjectsFromArray:sorted];
+    [self.collectionView reloadData];
+    [self updateEmptyState];
+}
+
+- (void)updateEmptyState {
+    if (self.entries.count > 0) {
+        self.collectionView.backgroundView = nil;
+        return;
+    }
+    UIContentUnavailableConfiguration* empty =
+        [UIContentUnavailableConfiguration emptyConfiguration];
+    empty.image = [UIImage systemImageNamed:@"square.stack.3d.up.slash"];
+    empty.text = @"Nessuna app";
+    empty.secondaryText =
+        self.searchController.searchBar.text.length > 0
+            ? @"Nessun risultato per la ricerca."
+            : @"Importa un bundle .app o un archivio .zip con il pulsante +.";
+    UIContentUnavailableView* view =
+        [[UIContentUnavailableView alloc] initWithConfiguration:empty];
+    self.collectionView.backgroundView = view;
+}
+
+#pragma mark - Collection view data source
+
+- (NSInteger)collectionView:(UICollectionView*)collectionView
+     numberOfItemsInSection:(NSInteger)section {
+    return (NSInteger)self.entries.count;
+}
+
+- (UICollectionViewCell*)collectionView:(UICollectionView*)collectionView
+                 cellForItemAtIndexPath:(NSIndexPath*)indexPath {
+    MosaicGridCell* cell = (MosaicGridCell*)[collectionView
+        dequeueReusableCellWithReuseIdentifier:@"MosaicGridCell"
+                                  forIndexPath:indexPath];
+    MOSAICLibraryEntry* entry = self.entries[indexPath.item];
+    cell.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
+    cell.nameLabel.text = entry.name;
+    [cell setAOTReady:[MOSAICLibraryManager.sharedManager isAOTReady:entry]];
+    cell.deleteBadge.tag = indexPath.item;
+    [cell.deleteBadge removeTarget:nil
+                           action:NULL
+                 forControlEvents:UIControlEventAllEvents];
+    [cell.deleteBadge addTarget:self
+                         action:@selector(deleteBadgeTapped:)
+               forControlEvents:UIControlEventTouchUpInside];
+    cell.jiggling = self.jiggleMode;
+    return cell;
+}
+
+- (void)collectionView:(UICollectionView*)collectionView
+       willDisplayCell:(UICollectionViewCell*)cell
+    forItemAtIndexPath:(NSIndexPath*)indexPath {
+    (void)indexPath;
+    MosaicGridCell* gridCell = (MosaicGridCell*)cell;
+    gridCell.jiggling = self.jiggleMode;
+}
+
+#pragma mark - Collection view delegate
+
+- (void)collectionView:(UICollectionView*)collectionView
+    didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
+    if (self.jiggleMode) {
+        return;
+    }
+    if (indexPath.item >= (NSInteger)self.entries.count) {
+        return;
+    }
+    MOSAICLibraryEntry* entry = self.entries[indexPath.item];
+    MOSAICTapAction tapAction = (MOSAICTapAction)[NSUserDefaults.standardUserDefaults
+        integerForKey:kTapActionKey];
+    if (tapAction == MOSAICTapActionDetails) {
+        [self showDetailForEntry:entry];
+    } else {
+        [self launchEntry:entry];
+    }
+}
+
+- (nullable UIContextMenuConfiguration*)collectionView:(UICollectionView*)collectionView
+    contextMenuConfigurationForItemAtIndexPath:(NSIndexPath*)indexPath
+                                         point:(CGPoint)point {
+    (void)collectionView;
+    (void)point;
+    if (self.jiggleMode || indexPath.item >= (NSInteger)self.entries.count) {
+        return nil;
+    }
+    if (!MOSAICBoolSetting(kLongPressMenuKey, YES)) {
+        return nil;
+    }
+    MOSAICLibraryEntry* entry = self.entries[indexPath.item];
+
+    UIAction* run = [UIAction actionWithTitle:@"Apri"
+                                        image:[UIImage systemImageNamed:@"play.fill"]
+                                   identifier:nil
+                                      handler:^(UIAction* action) {
+        (void)action;
+        [self launchEntry:entry];
+    }];
+    UIAction* details = [UIAction actionWithTitle:@"Dettagli"
+                                            image:[UIImage systemImageNamed:@"info.circle"]
+                                       identifier:nil
+                                          handler:^(UIAction* action) {
+        (void)action;
+        [self showDetailForEntry:entry];
+    }];
+    UIAction* edit = [UIAction actionWithTitle:@"Modifica schermata"
+                                         image:[UIImage systemImageNamed:@"paintbrush"]
+                                    identifier:nil
+                                       handler:^(UIAction* action) {
+        (void)action;
+        [self enterJiggleMode];
+    }];
+    UIAction* remove = [UIAction actionWithTitle:@"Elimina"
+                                           image:[UIImage systemImageNamed:@"trash"]
+                                      identifier:nil
+                                         handler:^(UIAction* action) {
+        (void)action;
+        [self confirmDeleteEntry:entry];
+    }];
+    remove.attributes = UIMenuElementAttributesDestructive;
+
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+                                                    previewProvider:nil
+                                                     actionProvider:^UIMenu*(NSArray* elements) {
+        (void)elements;
+        return [UIMenu menuWithChildren:@[ run, details, edit, remove ]];
+    }];
+}
+
+#pragma mark - Drag & drop
+
+- (NSArray<UIDragItem*>*)collectionView:(UICollectionView*)collectionView
+    itemsForBeginningDragSession:(id<UIDragSession>)session
+                 atIndexPath:(NSIndexPath*)indexPath {
+    (void)session;
+    if (indexPath.item >= (NSInteger)self.entries.count) {
+        return @[];
+    }
+    // Reordering only makes sense in the custom order, without an active
+    // search filter (same constraint as the iOS home screen).
+    if (self.sortMode != MOSAICSortModeCustom) {
+        return @[];
+    }
+    if (!MOSAICBoolSetting(kDragReorderKey, YES)) {
+        return @[];
+    }
+    NSString* query = self.searchController.searchBar.text;
+    if (query.length > 0) {
+        return @[];
+    }
+    MOSAICLibraryEntry* entry = self.entries[indexPath.item];
+    NSItemProvider* provider = [[NSItemProvider alloc] initWithObject:entry.entryID];
+    UIDragItem* item = [[UIDragItem alloc] initWithItemProvider:provider];
+    item.localObject = entry;
+    self.draggingEntry = entry;
+    self.lastDropDestination = indexPath;
+    return @[ item ];
+}
+
+- (UICollectionViewDropProposal*)collectionView:(UICollectionView*)collectionView
+                                dropSessionDidUpdate:(id<UIDropSession>)session
+                            withDestinationIndexPath:(nullable NSIndexPath*)destinationIndexPath {
+    (void)destinationIndexPath;
+    if (!session.localDragSession) {
+        return [[UICollectionViewDropProposal alloc]
+            initWithDropOperation:UIDropOperationForbidden];
+    }
+    return [[UICollectionViewDropProposal alloc]
+        initWithDropOperation:UIDropOperationMove
+                       intent:UICollectionViewDropIntentInsertAtDestinationIndexPath];
+}
+
+- (void)collectionView:(UICollectionView*)collectionView
+       performDropWithCoordinator:(id<UICollectionViewDropCoordinator>)coordinator {
+    // Canonical reorder pattern: compute the destination from the drop
+    // coordinator, move the item in the model and animate the cell. The model
+    // is NOT mutated during hover (live reordering is skipped on purpose: it
+    // fought the destination tracking and the icons never moved).
+    id<UICollectionViewDropItem> dropItem = coordinator.items.firstObject;
+    if (dropItem == nil) {
+        return;
+    }
+    MOSAICLibraryEntry* entry = dropItem.dragItem.localObject;
+    if (![entry isKindOfClass:[MOSAICLibraryEntry class]]) {
+        return;
+    }
+    NSUInteger sourceIndex = [self.entries indexOfObject:entry];
+    if (sourceIndex == NSNotFound) {
+        return;
+    }
+
+    NSInteger target = coordinator.destinationIndexPath
+        ? (NSInteger)coordinator.destinationIndexPath.item
+        : (NSInteger)sourceIndex;
+    target = MAX(0, MIN(target, (NSInteger)self.entries.count));
+
+    if ((NSInteger)sourceIndex != target) {
+        [self.entries removeObjectAtIndex:sourceIndex];
+        if ((NSInteger)sourceIndex < target) {
+            target -= 1;
+        }
+        target = MAX(0, MIN(target, (NSInteger)self.entries.count));
+        [self.entries insertObject:entry atIndex:(NSUInteger)target];
+        [collectionView performBatchUpdates:^{
+            [collectionView moveItemAtIndexPath:
+                [NSIndexPath indexPathForItem:(NSInteger)sourceIndex inSection:0]
+                                    toIndexPath:[NSIndexPath indexPathForItem:target inSection:0]];
+        } completion:nil];
+    }
+
+    [coordinator dropItem:dropItem.dragItem
+        toItemAtIndexPath:[NSIndexPath indexPathForItem:target inSection:0]];
+    self.draggingEntry = nil;
+    self.lastDropDestination = nil;
+    [MOSAICLibraryManager.sharedManager reorderApps:self.entries];
+}
+
+- (void)collectionView:(UICollectionView*)collectionView
+    dropSessionDidEnd:(id<UIDropSession>)session {
+    (void)collectionView;
+    (void)session;
+    self.draggingEntry = nil;
+    self.lastDropDestination = nil;
+}
+
+#pragma mark - Jiggle mode
+
+- (void)enterJiggleMode {
+    self.jiggleMode = YES;
+    self.searchController.searchBar.text = @"";
+    if (self.sortMode != MOSAICSortModeCustom) {
+        [self setSortMode:MOSAICSortModeCustom];
+    }
+    for (MosaicGridCell* cell in self.collectionView.visibleCells) {
+        cell.jiggling = YES;
+    }
+    UIBarButtonItem* done = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                             target:self
+                             action:@selector(exitJiggleMode)];
+    self.navigationItem.rightBarButtonItems = @[ done ];
+}
+
+- (void)exitJiggleMode {
+    self.jiggleMode = NO;
+    for (MosaicGridCell* cell in self.collectionView.visibleCells) {
+        cell.jiggling = NO;
+    }
+    [self buildNavigationItems];
+}
+
+- (void)editScreenRequested {
+    // Settings asked to edit the home screen: dismiss it (if still up) and
+    // start jiggle mode.
+    if (self.presentedViewController) {
+        [self dismissViewControllerAnimated:YES completion:^{
+            [self enterJiggleMode];
+        }];
+    } else {
+        [self enterJiggleMode];
+    }
+}
+
+- (void)deleteBadgeTapped:(UIButton*)sender {
+    NSInteger item = sender.tag;
+    if (item >= (NSInteger)self.entries.count) {
+        return;
+    }
+    [self confirmDeleteEntry:self.entries[item]];
+}
+
+- (void)confirmDeleteEntry:(MOSAICLibraryEntry*)entry {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Elimina app"
+                         message:[NSString stringWithFormat:
+                             @"Vuoi rimuovere \"%@\" dalla libreria?", entry.name]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction* action) {
+        (void)action;
+        [MOSAICLibraryManager.sharedManager removeEntry:entry];
+        [self applySortAndReload];
+        if (self.jiggleMode && self.entries.count == 0) {
+            [self exitJiggleMode];
+        }
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - Detail sheet
+
+- (void)showDetailForEntry:(MOSAICLibraryEntry*)entry {
+    MosaicAppDetailSheet* sheet = [[MosaicAppDetailSheet alloc] initWithEntry:entry];
+    sheet.delegate = self;
+    UINavigationController* navigation =
+        [[UINavigationController alloc] initWithRootViewController:sheet];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (navigation.sheetPresentationController) {
+        navigation.sheetPresentationController.detents = @[
+            [UISheetPresentationControllerDetent mediumDetent],
+            [UISheetPresentationControllerDetent largeDetent],
+        ];
+        navigation.sheetPresentationController.prefersGrabberVisible = YES;
+    }
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+- (void)detailSheet:(MosaicAppDetailSheet*)sheet didRequestRun:(MOSAICLibraryEntry*)entry {
+    [self dismissViewControllerAnimated:YES completion:^{
+        [self launchEntry:entry];
+    }];
+}
+
+- (void)detailSheet:(MosaicAppDetailSheet*)sheet didRequestDelete:(MOSAICLibraryEntry*)entry {
+    [MOSAICLibraryManager.sharedManager removeEntry:entry];
+    [self dismissViewControllerAnimated:YES completion:^{
+        [self applySortAndReload];
+    }];
+}
+
+- (void)detailSheet:(MosaicAppDetailSheet*)sheet didFinishAOTBuild:(MOSAICLibraryEntry*)entry {
+    (void)sheet;
+    (void)entry;
+    [self applySortAndReload];
+}
+
+#pragma mark - Launch
+
+- (void)launchEntry:(MOSAICLibraryEntry*)entry {
+    if (self.executing) {
+        return;
+    }
+    if (![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
+        UIAlertController* missing = [UIAlertController
+            alertControllerWithTitle:@"App non pronta"
+                             message:@"Questa app non contiene Contents/Resources/Mosaic/main.aot. "
+                                      "Preparala sul Mac con mosaic-aot e importala di nuovo."
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [missing addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+        [self presentViewController:missing animated:YES completion:nil];
+        return;
+    }
+    self.executing = YES;
+
+    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
+    MosaicGuestConsoleController* console =
+        [[MosaicGuestConsoleController alloc] initWithBundlePath:bundleURL.path
+                                                        appName:entry.name
+                                                     appVersion:entry.version
+                                               bundleIdentifier:entry.bundleIdentifier];
+    UINavigationController* navigation =
+        [[UINavigationController alloc] initWithRootViewController:console];
+    navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+    navigation.navigationBar.barStyle = UIBarStyleBlack;
+    __weak __typeof__(self) weakSelf = self;
+    console.completionHandler = ^(MOSAICGuestLaunchResult* result) {
+        __strong __typeof__(self) strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf.executing = NO;
+        [MOSAICLibraryManager.sharedManager markLaunched:entry duration:result.duration];
+        [strongSelf applySortAndReload];
+    };
+    [self presentViewController:navigation animated:YES completion:nil];
+}
+
+#pragma mark - Import
+
+- (void)addApplicationTapped {
+    NSMutableArray<UTType*>* types = [NSMutableArray arrayWithObjects:
+        UTTypeApplicationBundle, UTTypeArchive, UTTypeFolder, UTTypeContent, nil];
+    UIDocumentPickerViewController* picker =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = YES;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController*)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+    if (urls.count == 0) {
+        return;
+    }
+    NSArray<NSError*>* errors = nil;
+    NSArray<MOSAICLibraryEntry*>* imported =
+        [MOSAICLibraryManager.sharedManager importBundlesAtURLs:urls errors:&errors];
+    if (imported.count == 0 && errors.count == 0) {
+        return;
+    }
+    [self applySortAndReload];
+
+    if (imported.count > 0 && errors.count == 0) {
+        UIAlertController* success = [UIAlertController
+            alertControllerWithTitle:@"Import completato"
+                             message:[NSString stringWithFormat:
+                                 @"%lu app importate nella libreria.",
+                                 (unsigned long)imported.count]
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [success addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+        [self presentViewController:success animated:YES completion:nil];
+        return;
+    }
+
+    NSMutableString* detail = [NSMutableString string];
+    if (imported.count > 0) {
+        [detail appendFormat:@"Importate %lu app.\n", (unsigned long)imported.count];
+    }
+    for (NSError* error in errors) {
+        [detail appendFormat:@"• %@\n", error.localizedDescription ?: @"Errore sconosciuto"];
+    }
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:imported.count > 0 ? @"Import parziale" : @"Import non riuscito"
+                         message:detail
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
+}
+
+#pragma mark - Search
+
+- (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
+    (void)searchController;
+    [self applySortAndReload];
+}
+
+#pragma mark - Settings
+
+- (void)openSettings {
+    // Settings are split into categories with a sidebar on the left (iPad),
+    // collapsing to a push navigation on iPhone.
+    MosaicSettingsSidebarController* sidebar = [[MosaicSettingsSidebarController alloc] init];
+    UINavigationController* sidebarNav =
+        [[UINavigationController alloc] initWithRootViewController:sidebar];
+
+    MosaicSettingsController* detail =
+        [[MosaicSettingsController alloc] initWithCategory:MOSAICSettingsCategoryInteraction];
+    UINavigationController* detailNav =
+        [[UINavigationController alloc] initWithRootViewController:detail];
+
+    UISplitViewController* split = [[UISplitViewController alloc] init];
+    split.primaryBackgroundStyle = UISplitViewControllerBackgroundStyleSidebar;
+    split.preferredDisplayMode = UISplitViewControllerDisplayModeOneBesideSecondary;
+    split.viewControllers = @[ sidebarNav, detailNav ];
+    split.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:split animated:YES completion:nil];
+}
+
+@end
+
+NS_ASSUME_NONNULL_END

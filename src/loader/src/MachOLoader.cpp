@@ -19,6 +19,7 @@ constexpr uint32_t kMachMagic64 = 0xfeedfacf;
 constexpr uint32_t kFatMagic = 0xcafebabe;
 constexpr uint32_t kFatMagic64 = 0xcafebabf;
 constexpr uint32_t kCpuTypeArm64 = 0x0100000c;
+constexpr uint32_t kCpuTypeX86_64 = 0x01000007;
 constexpr uint32_t kCpuSubtypeMask = 0xff000000;
 constexpr uint32_t kCpuSubtypeArm64e = 2;
 constexpr uint32_t kMachExecute = 2;
@@ -114,6 +115,7 @@ core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
 
     std::optional<std::pair<uint64_t, uint64_t>> arm64Slice;
     std::optional<std::pair<uint64_t, uint64_t>> arm64eSlice;
+    std::optional<std::pair<uint64_t, uint64_t>> x86_64Slice;
     for (uint32_t index = 0; index < architectureCount; ++index) {
         const uint64_t entryOffset = 8 + static_cast<uint64_t>(index) * entrySize;
         const uint32_t cpuType = readBig32(bytes, entryOffset);
@@ -122,29 +124,37 @@ core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
                                                      : readBig32(bytes, entryOffset + 8);
         const uint64_t size = magic == kFatMagic64 ? readBig64(bytes, entryOffset + 16)
                                                    : readBig32(bytes, entryOffset + 12);
-        if (cpuType != kCpuTypeArm64) {
-            continue;
-        }
         if (!rangeFits(offset, size, bytes.size()) || size == 0) {
-            return invalid("FAT ARM64 slice exceeds file bounds");
+            return invalid("FAT architecture slice exceeds file bounds");
         }
-        if (cpuSubtype == kCpuSubtypeArm64e) {
-            arm64eSlice = std::pair(offset, size);
-        } else if (!arm64Slice.has_value()) {
-            arm64Slice = std::pair(offset, size);
+        if (cpuType == kCpuTypeArm64) {
+            if (cpuSubtype == kCpuSubtypeArm64e) {
+                arm64eSlice = std::pair(offset, size);
+            } else if (!arm64Slice.has_value()) {
+                arm64Slice = std::pair(offset, size);
+            }
+        } else if (cpuType == kCpuTypeX86_64 && !x86_64Slice.has_value()) {
+            x86_64Slice = std::pair(offset, size);
         }
     }
 
+    // The host can only execute ARM64/ARM64e slices. x86-64 slices are
+    // retained so inspection can report the binary's real architecture.
     const auto selected = hostArchitecture() == Architecture::Arm64e && arm64eSlice.has_value()
                               ? arm64eSlice
                               : (arm64Slice.has_value() ? arm64Slice : arm64eSlice);
-    if (!selected.has_value()) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "universal binary has no ARM64 slice");
+    if (selected.has_value()) {
+        sliceOffset = selected->first;
+        sliceSize = selected->second;
+        return core::Status::ok();
     }
-    sliceOffset = selected->first;
-    sliceSize = selected->second;
-    return core::Status::ok();
+    if (x86_64Slice.has_value()) {
+        sliceOffset = x86_64Slice->first;
+        sliceSize = x86_64Slice->second;
+        return core::Status::ok();
+    }
+    return core::Status::error(core::StatusCode::Unsupported,
+                               "universal binary has no supported architecture slice");
 }
 
 ImageType imageType(uint32_t fileType) {
@@ -359,12 +369,13 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
         return core::Status::error(core::StatusCode::Unsupported,
                                    "only little-endian 64-bit Mach-O images are supported");
     }
-    if (readLittle32(slice, 4) != kCpuTypeArm64) {
+    const uint32_t cpuType = readLittle32(slice, 4);
+    const uint32_t cpuSubtype = readLittle32(slice, 8) & ~kCpuSubtypeMask;
+    if (cpuType != kCpuTypeArm64 && cpuType != kCpuTypeX86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
-                                   "Mach-O image is not ARM64/ARM64e");
+                                   "Mach-O image is not ARM64/ARM64e or x86-64");
     }
 
-    const uint32_t cpuSubtype = readLittle32(slice, 8) & ~kCpuSubtypeMask;
     const uint32_t commandCount = readLittle32(slice, 16);
     const uint32_t commandsSize = readLittle32(slice, 20);
     if (!rangeFits(kMachHeader64Size, commandsSize, slice.size())) {
@@ -375,8 +386,12 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     parsed.path = path;
     parsed.sliceOffset = sliceOffset;
     parsed.sliceSize = sliceSize;
-    parsed.architecture = cpuSubtype == kCpuSubtypeArm64e ? Architecture::Arm64e
-                                                          : Architecture::Arm64;
+    if (cpuType == kCpuTypeX86_64) {
+        parsed.architecture = Architecture::X86_64;
+    } else {
+        parsed.architecture = cpuSubtype == kCpuSubtypeArm64e ? Architecture::Arm64e
+                                                              : Architecture::Arm64;
+    }
     parsed.type = imageType(readLittle32(slice, 12));
 
     uint64_t commandOffset = kMachHeader64Size;

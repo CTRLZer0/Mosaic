@@ -1,6 +1,8 @@
 #!/bin/bash
-# Mosaic JIT Server (macOS): attiva il JIT sul device lanciando Mosaic
-# in stato sospeso e agganciando LLDB (CS_DEBUGGED persistente).
+# Mosaic Launch Server (macOS): avvia Mosaic in stato sospeso e aggancia
+# LLDB (CS_DEBUGGED persistente) per ottenere da iOS il permesso di rendere
+# eseguibile la memoria del guest. L'immagine guest resta AOT (pre-generata,
+# nessuna compilazione runtime).
 #
 # usage: jit-server.sh <device-id> [bundle-id]
 set -euo pipefail
@@ -58,8 +60,8 @@ for _ in $(seq 1 15); do
     sleep 2
     if xcrun devicectl device info processes -d "$DEV" 2>/dev/null | grep -q "MosaicMobile.app/MosaicMobile"; then
         echo ""
-        echo "✅ Mosaic attivo CON JIT (pid $PID, sessione LLDB persistente)."
-        echo "   Torna all'app e premi Avvia sull'esempio."
+        echo "✅ Mosaic attivo (pid $PID, sessione LLDB persistente)."
+        echo "   Permesso di esecuzione iOS ottenuto: puoi avviare i guest AOT."
         echo "   Per terminare: pkill -f jit-server-hold"
         exit 0
     fi
@@ -69,4 +71,4 @@ echo "❌ il processo non è vivo dopo l'attach; log:"
 tail -8 "$HOLD_LOG"
 
 echo ""
-echo "✅ JIT attivo su $BUNDLE (pid $PID). Apri Mosaic e premi Avvia."
+echo "✅ Permesso di esecuzione attivo su $BUNDLE (pid $PID). Apri Mosaic e premi Avvia."

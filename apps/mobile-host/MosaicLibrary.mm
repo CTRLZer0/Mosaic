@@ -1,0 +1,571 @@
+#import "MosaicLibrary.h"
+
+#import "MosaicZip.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
+
+/// URL of the bundle's AOT image.
+static NSString* AOTImagePathForBundle(NSString* bundlePath) {
+    return [bundlePath stringByAppendingPathComponent:kAOTRelativePath];
+}
+
+/// Data model ------------------------------------------------------------------
+
+@implementation MOSAICLibraryEntry
+
+- (NSTimeInterval)averageExecutionTime {
+    if (self.launchCount <= 0) {
+        return 0.0;
+    }
+    return self.totalExecutionTime / (NSTimeInterval)self.launchCount;
+}
+
+- (nullable NSURL*)bundleURL {
+    if (_bundleURL) {
+        return _bundleURL;
+    }
+    return [MOSAICLibraryManager.sharedManager bundleURLForEntry:self];
+}
+
+@end
+
+/// Icon helpers ----------------------------------------------------------------
+
+@implementation MOSAICLibraryEntry (Icons)
+
+- (nullable NSURL*)ICNSURL {
+    NSURL* resources =
+        [self.bundleURL URLByAppendingPathComponent:@"Contents/Resources"];
+    NSArray<NSURL*>* files = [NSFileManager.defaultManager
+        contentsOfDirectoryAtURL:resources
+        includingPropertiesForKeys:nil
+                           options:0
+                             error:nil];
+    for (NSURL* file in files) {
+        if ([file.pathExtension.lowercaseString isEqualToString:@"icns"]) {
+            return file;
+        }
+    }
+    return nil;
+}
+
+@end
+
+/// The ICNS container is a sequence of chunks; each chunk holds a PNG payload
+/// for a specific pixel size (ic10 = 1024px, ic09 = 512px, ic08 = 256px, …).
+/// Chunks appear in the file in increasing size order, so we must decode every
+/// payload and keep the largest, otherwise we'd always end up with the tiny
+/// 16/32px icons and a blurry grid.
+@implementation MOSAICLibraryEntry (IconParsing)
+
++ (nullable UIImage*)imageFromICNSData:(NSData*)data {
+    if (data.length < 8) {
+        return nil;
+    }
+    const uint8_t* bytes = (const uint8_t*)data.bytes;
+    if (bytes[0] != 'i' || bytes[1] != 'c' || bytes[2] != 'n' || bytes[3] != 's') {
+        return nil;
+    }
+    // Chunk types that carry PNG payloads, from the 1024px modern ones down to
+    // the legacy 16/32px sizes. We still scan the whole file and pick the
+    // largest decodable payload regardless of file order.
+    static const char* const kPNGChunkTypes[] = {
+        "ic10", "ic14", "ic13", "ic09", "ic12", "ic08",
+        "icp6", "ic07", "ic11", "icp5", "icp4",
+    };
+    NSUInteger offset = 8;
+    UIImage* best = nil;
+    CGFloat bestPixels = 0;
+    while (offset + 8 <= data.length) {
+        uint32_t chunkLength = CFSwapInt32BigToHost(*(uint32_t*)(bytes + offset + 4));
+        if (chunkLength < 8 || offset + chunkLength > data.length) {
+            break;
+        }
+        for (size_t i = 0; i < sizeof(kPNGChunkTypes) / sizeof(kPNGChunkTypes[0]); ++i) {
+            if (memcmp(bytes + offset, kPNGChunkTypes[i], 4) == 0) {
+                NSData* payload = [data subdataWithRange:
+                    NSMakeRange(offset + 8, chunkLength - 8)];
+                UIImage* image = [UIImage imageWithData:payload];
+                if (image != nil) {
+                    CGFloat pixels = image.size.width * image.size.height;
+                    if (pixels > bestPixels) {
+                        best = image;
+                        bestPixels = pixels;
+                    }
+                }
+                break;
+            }
+        }
+        offset += chunkLength;
+    }
+    return best;
+}
+
+@end
+
+/// Library manager -------------------------------------------------------------
+
+@interface MOSAICLibraryManager ()
+@property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* apps;
+@property(nonatomic, strong) NSCache<NSString*, UIImage*>* iconCache;
+@end
+
+@implementation MOSAICLibraryManager
+
++ (instancetype)sharedManager {
+    static MOSAICLibraryManager* manager;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        manager = [[MOSAICLibraryManager alloc] init];
+        [manager reload];
+    });
+    return manager;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _apps = [NSMutableArray array];
+        _iconCache = [[NSCache alloc] init];
+        _iconCache.countLimit = 64;
+    }
+    return self;
+}
+
+#pragma mark - Directories
+
+- (NSURL*)documentsDirectory {
+    return [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                inDomains:NSUserDomainMask]
+        .firstObject;
+}
+
+- (NSURL*)applicationsDirectory {
+    return [self.documentsDirectory URLByAppendingPathComponent:@"Applications"];
+}
+
+- (NSURL*)indexURL {
+    return [self.applicationsDirectory URLByAppendingPathComponent:@".library.json"];
+}
+
+- (NSURL*)bundleURLForEntry:(MOSAICLibraryEntry*)entry {
+    return [self.applicationsDirectory URLByAppendingPathComponent:entry.relativePath];
+}
+
+- (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry {
+    NSString* aotPath = AOTImagePathForBundle([self bundleURLForEntry:entry].path);
+    return [NSFileManager.defaultManager fileExistsAtPath:aotPath];
+}
+
+#pragma mark - Persistence
+
+- (NSDateFormatter*)isoFormatter {
+    NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+    formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    return formatter;
+}
+
+- (void)reload {
+    NSData* data = [NSData dataWithContentsOfFile:self.indexURL.path];
+    if (!data) {
+        return;
+    }
+    NSError* parseError = nil;
+    NSArray* json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
+    if (![json isKindOfClass:[NSArray class]]) {
+        return;
+    }
+    NSDateFormatter* formatter = [self isoFormatter];
+    [_apps removeAllObjects];
+    NSMutableSet<NSString*>* seenRelativePaths = [NSMutableSet set];
+    BOOL removedDuplicates = NO;
+    for (NSDictionary* item in json) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
+        entry.entryID = item[@"id"];
+        entry.name = item[@"name"];
+        entry.bundleIdentifier = item[@"bundleIdentifier"];
+        entry.version = item[@"version"];
+        entry.executablePath = item[@"executablePath"];
+        entry.relativePath = item[@"relativePath"];
+        entry.importedAt = [formatter dateFromString:item[@"importedAt"]];
+        entry.lastLaunchAt = [formatter dateFromString:item[@"lastLaunchAt"]];
+        entry.launchCount = [item[@"launchCount"] integerValue];
+        entry.totalExecutionTime = [item[@"totalExecutionTime"] doubleValue];
+        entry.orderIndex = [item[@"orderIndex"] integerValue];
+        if (entry.entryID && entry.name && entry.relativePath &&
+            ![seenRelativePaths containsObject:entry.relativePath]) {
+            [seenRelativePaths addObject:entry.relativePath];
+            [_apps addObject:entry];
+        } else if (entry.relativePath != nil &&
+                   [seenRelativePaths containsObject:entry.relativePath]) {
+            removedDuplicates = YES;
+        }
+    }
+    if (removedDuplicates) {
+        [self save];
+    }
+}
+
+- (void)save {
+    NSDateFormatter* formatter = [self isoFormatter];
+    NSMutableArray* json = [NSMutableArray array];
+    for (MOSAICLibraryEntry* entry in _apps) {
+        NSMutableDictionary* item = [NSMutableDictionary dictionary];
+        item[@"id"] = entry.entryID;
+        item[@"name"] = entry.name;
+        if (entry.bundleIdentifier) {
+            item[@"bundleIdentifier"] = entry.bundleIdentifier;
+        }
+        if (entry.version) {
+            item[@"version"] = entry.version;
+        }
+        item[@"executablePath"] = entry.executablePath;
+        item[@"relativePath"] = entry.relativePath;
+        item[@"importedAt"] = [formatter stringFromDate:entry.importedAt];
+        if (entry.lastLaunchAt) {
+            item[@"lastLaunchAt"] = [formatter stringFromDate:entry.lastLaunchAt];
+        }
+        item[@"launchCount"] = @(entry.launchCount);
+        item[@"totalExecutionTime"] = @(entry.totalExecutionTime);
+        item[@"orderIndex"] = @(entry.orderIndex);
+        [json addObject:item];
+    }
+    NSError* writeError = nil;
+    NSData* data = [NSJSONSerialization dataWithJSONObject:json
+                                                   options:NSJSONWritingPrettyPrinted
+                                                     error:&writeError];
+    if (!data || writeError) {
+        return;
+    }
+    [NSFileManager.defaultManager createDirectoryAtURL:self.applicationsDirectory
+                           withIntermediateDirectories:YES
+                                            attributes:nil
+                                                 error:nil];
+    [data writeToFile:self.indexURL.path options:NSDataWritingAtomic error:nil];
+}
+
+#pragma mark - Import
+
+- (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
+                                              errors:(NSArray<NSError*>* _Nullable * _Nullable)errors {
+    NSMutableArray<MOSAICLibraryEntry*>* imported = [NSMutableArray array];
+    NSMutableArray<NSError*>* failures = [NSMutableArray array];
+    for (NSURL* url in urls) {
+        NSError* error = nil;
+        BOOL isZip = [url.pathExtension.lowercaseString isEqualToString:@"zip"];
+        MOSAICLibraryEntry* entry = nil;
+        if (isZip) {
+            entry = [self importArchiveAtURL:url error:&error];
+        } else {
+            entry = [self importAppBundleAtURL:url error:&error];
+        }
+        if (entry) {
+            [imported addObject:entry];
+        } else {
+            [failures addObject:error ?: [NSError errorWithDomain:@"dev.mosaic.library"
+                                                             code:1
+                                                         userInfo:@{
+                NSLocalizedDescriptionKey : @"Errore sconosciuto durante l'import."
+            }]];
+        }
+    }
+    if (imported.count > 0) {
+        [self save];
+    }
+    if (errors != nullptr) {
+        *errors = [failures copy];
+    }
+    return [imported copy];
+}
+
+- (MOSAICLibraryEntry*)importAppBundleAtURL:(NSURL*)url error:(NSError**)error {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    @try {
+        NSURL* infoPlistURL = [url URLByAppendingPathComponent:@"Contents/Info.plist"];
+        NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
+        NSString* executableName = info[@"CFBundleExecutable"];
+        if (!info || !executableName) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:2 userInfo:@{
+                    NSLocalizedDescriptionKey :
+                        @"Non è un bundle macOS valido (manca Contents/Info.plist o "
+                         "CFBundleExecutable)."
+                }];
+            }
+            return nil;
+        }
+        NSString* executableRelative =
+            [@"Contents/MacOS/" stringByAppendingString:executableName];
+        NSString* executableAbsolute =
+            [url.path stringByAppendingPathComponent:executableRelative];
+        if (![NSFileManager.defaultManager fileExistsAtPath:executableAbsolute]) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:3 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Eseguibile principale mancante in Contents/MacOS."
+                }];
+            }
+            return nil;
+        }
+
+        [NSFileManager.defaultManager createDirectoryAtURL:self.applicationsDirectory
+                               withIntermediateDirectories:YES
+                                                attributes:nil
+                                                     error:nil];
+        NSString* bundleName = url.lastPathComponent != nil
+            ? url.lastPathComponent : @"Guest.app";
+        NSURL* destination =
+            [self.applicationsDirectory URLByAppendingPathComponent:bundleName];
+        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
+            [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
+        }
+        NSError* copyError = nil;
+        if (![NSFileManager.defaultManager copyItemAtURL:url toURL:destination
+                                                   error:&copyError]) {
+            if (error != nullptr) {
+                *error = copyError;
+            }
+            return nil;
+        }
+
+        MOSAICLibraryEntry* entry = [self makeEntryFromBundle:destination
+                                                         info:info
+                                                   bundleName:bundleName
+                                              executablePath:executableRelative];
+        NSIndexSet* replacedEntries = [_apps indexesOfObjectsPassingTest:^BOOL(
+            MOSAICLibraryEntry* candidate, NSUInteger index, BOOL* stop) {
+            (void)index;
+            (void)stop;
+            return [candidate.relativePath isEqualToString:bundleName];
+        }];
+        if (replacedEntries.count > 0) {
+            [_apps removeObjectsAtIndexes:replacedEntries];
+        }
+        entry.orderIndex = (NSInteger)_apps.count;
+        [_apps addObject:entry];
+        return entry;
+    } @finally {
+        if (scoped) {
+            [url stopAccessingSecurityScopedResource];
+        }
+    }
+}
+
+- (MOSAICLibraryEntry*)importArchiveAtURL:(NSURL*)url error:(NSError**)error {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* temporaryDirectory = nil;
+    @try {
+        NSString* unique = [[NSUUID UUID] UUIDString];
+        temporaryDirectory =
+            [NSURL fileURLWithPath:[NSTemporaryDirectory()
+                stringByAppendingPathComponent:[@"MosaicImport-" stringByAppendingString:unique]]];
+        NSArray<NSString*>* extracted =
+            [MosaicZip extractArchiveAtURL:url
+                               toDirectory:temporaryDirectory
+                                     error:error];
+        if (!extracted) {
+            return nil;
+        }
+        NSArray<NSURL*>* bundles = [MosaicZip appBundlesInDirectory:temporaryDirectory];
+        if (bundles.count == 0) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:4 userInfo:@{
+                    NSLocalizedDescriptionKey :
+                        @"L'archivio non contiene alcun bundle .app macOS."
+                }];
+            }
+            return nil;
+        }
+        // Import the first bundle found; the library model has no concept of
+        // archives containing multiple apps.
+        NSURL* bundleURL = bundles.firstObject;
+        return [self importAppBundleAtURL:bundleURL error:error];
+    } @finally {
+        if (scoped) {
+            [url stopAccessingSecurityScopedResource];
+        }
+        if (temporaryDirectory != nil) {
+            [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
+        }
+    }
+}
+
+- (MOSAICLibraryEntry*)makeEntryFromBundle:(NSURL*)bundleURL
+                                      info:(NSDictionary*)info
+                                bundleName:(NSString*)bundleName
+                           executablePath:(NSString*)executablePath {
+    MOSAICLibraryEntry* entry = [[MOSAICLibraryEntry alloc] init];
+    entry.entryID = [[NSUUID UUID] UUIDString];
+    NSString* displayName = info[@"CFBundleName"];
+    if (displayName.length == 0) {
+        displayName = info[@"CFBundleDisplayName"];
+    }
+    if (displayName.length == 0) {
+        displayName = [bundleName stringByDeletingPathExtension];
+    }
+    entry.name = displayName;
+    entry.bundleIdentifier = info[@"CFBundleIdentifier"];
+    entry.version = info[@"CFBundleShortVersionString"];
+    entry.executablePath = executablePath;
+    entry.relativePath = bundleName;
+    entry.bundleURL = bundleURL;
+    entry.importedAt = [NSDate date];
+    entry.orderIndex = (NSInteger)_apps.count;
+    return entry;
+}
+
+#pragma mark - Mutations
+
+- (void)removeEntry:(MOSAICLibraryEntry*)entry {
+    NSURL* bundleURL = [self bundleURLForEntry:entry];
+    [NSFileManager.defaultManager removeItemAtURL:bundleURL error:nil];
+    [_apps removeObject:entry];
+    [_iconCache removeObjectForKey:entry.entryID];
+    [self save];
+}
+
+- (void)markLaunched:(MOSAICLibraryEntry*)entry duration:(NSTimeInterval)duration {
+    entry.lastLaunchAt = [NSDate date];
+    entry.launchCount += 1;
+    entry.totalExecutionTime += duration;
+    [self save];
+}
+
+- (void)reorderApps:(NSArray<MOSAICLibraryEntry*>*)orderedApps {
+    [orderedApps enumerateObjectsUsingBlock:^(MOSAICLibraryEntry* entry,
+                                              NSUInteger index,
+                                              BOOL* stop) {
+        (void)stop;
+        entry.orderIndex = (NSInteger)index;
+    }];
+    [self save];
+}
+
+#pragma mark - Sizes
+
+- (uint64_t)bundleSizeForEntry:(MOSAICLibraryEntry*)entry {
+    NSURL* bundleURL = [self bundleURLForEntry:entry];
+    NSDirectoryEnumerator* enumerator =
+        [NSFileManager.defaultManager enumeratorAtURL:bundleURL
+                            includingPropertiesForKeys:@[ NSURLFileSizeKey, NSURLIsDirectoryKey ]
+                                               options:0
+                                          errorHandler:nil];
+    uint64_t total = 0;
+    for (NSURL* fileURL in enumerator) {
+        NSNumber* isDirectory = nil;
+        NSNumber* fileSize = nil;
+        [fileURL getResourceValue:&isDirectory forKey:NSURLIsDirectoryKey error:nil];
+        if (isDirectory.boolValue) {
+            continue;
+        }
+        [fileURL getResourceValue:&fileSize forKey:NSURLFileSizeKey error:nil];
+        total += fileSize.unsignedLongLongValue;
+    }
+    return total;
+}
+
+- (uint64_t)totalLibrarySize {
+    uint64_t total = 0;
+    for (MOSAICLibraryEntry* entry in _apps) {
+        total += [self bundleSizeForEntry:entry];
+    }
+    return total;
+}
+
+#pragma mark - Icons
+
+- (UIImage*)iconForEntry:(MOSAICLibraryEntry*)entry {
+    UIImage* cached = [self.iconCache objectForKey:entry.entryID];
+    if (cached) {
+        return cached;
+    }
+    UIImage* icon = nil;
+    NSURL* icnsURL = entry.ICNSURL;
+    if (icnsURL != nil) {
+        NSData* data = [NSData dataWithContentsOfURL:icnsURL];
+        icon = [MOSAICLibraryEntry imageFromICNSData:data];
+    }
+    if (!icon) {
+        icon = [self monogramForEntry:entry];
+    }
+    if (icon) {
+        [self.iconCache setObject:icon forKey:entry.entryID];
+    }
+    return icon;
+}
+
+- (UIImage*)monogramForEntry:(MOSAICLibraryEntry*)entry {
+    NSString* initial = entry.name.length > 0
+        ? [[entry.name substringToIndex:1] uppercaseString] : @"?";
+    CGFloat size = 120.0;
+    UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.opaque = YES;
+    format.scale = 3.0;
+    UIGraphicsImageRenderer* renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+        UIColor* background = [UIColor colorWithDynamicProvider:^UIColor*(
+            UITraitCollection* traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor colorWithWhite:0.22 alpha:1.0]
+                : [UIColor colorWithWhite:0.92 alpha:1.0];
+        }];
+        [background setFill];
+        UIBezierPath* path =
+            [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size, size)
+                                       cornerRadius:size * 0.225];
+        [path fill];
+        UIColor* textColor = [UIColor colorWithDynamicProvider:^UIColor*(
+            UITraitCollection* traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+                ? [UIColor whiteColor]
+                : [UIColor blackColor];
+        }];
+        NSDictionary* attributes = @{
+            NSFontAttributeName : [UIFont systemFontOfSize:size * 0.45
+                                                     weight:UIFontWeightSemibold],
+            NSForegroundColorAttributeName : textColor,
+        };
+        CGSize textSize = [initial sizeWithAttributes:attributes];
+        [initial drawAtPoint:CGPointMake((size - textSize.width) / 2.0,
+                                         (size - textSize.height) / 2.0)
+              withAttributes:attributes];
+    }];
+}
+
+#pragma mark - Formatting
+
++ (NSString*)formattedSize:(uint64_t)bytes {
+    static NSByteCountFormatter* formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSByteCountFormatter alloc] init];
+        formatter.countStyle = NSByteCountFormatterCountStyleFile;
+        formatter.allowedUnits = NSByteCountFormatterUseAll;
+    });
+    return [formatter stringFromByteCount:(long long)bytes];
+}
+
++ (NSString*)formattedDate:(NSDate*)date {
+    if (!date) {
+        return @"—";
+    }
+    static NSDateFormatter* formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateStyle = NSDateFormatterMediumStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+    });
+    return [formatter stringFromDate:date];
+}
+
+@end
+
+NS_ASSUME_NONNULL_END

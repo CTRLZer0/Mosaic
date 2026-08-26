@@ -15,6 +15,7 @@ class MappedImage;
 enum class Architecture {
     Arm64,
     Arm64e,
+    X86_64,
 };
 
 enum class ImageType {

@@ -63,6 +63,13 @@ void appendBig32(std::vector<uint8_t>& bytes, uint32_t value) {
     bytes.push_back(static_cast<uint8_t>(value));
 }
 
+void appendLittle32(std::vector<uint8_t>& bytes, uint32_t value) {
+    bytes.push_back(static_cast<uint8_t>(value));
+    bytes.push_back(static_cast<uint8_t>(value >> 8U));
+    bytes.push_back(static_cast<uint8_t>(value >> 16U));
+    bytes.push_back(static_cast<uint8_t>(value >> 24U));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -196,6 +203,54 @@ int main(int argc, char** argv) try {
                     weakExecutable.dependencies[weakIndex].find("MosaicHelloOptional") !=
                         std::string::npos,
                 "weak dependency metadata references the optional guest library");
+    }
+
+    // x86-64 slices must be recognized (not rejected) so callers can report
+    // the binary's real architecture, even though the host cannot execute it.
+    {
+        std::vector<uint8_t> thinX86;
+        appendLittle32(thinX86, 0xfeedfacf);  // MH_MAGIC_64 (little-endian)
+        appendLittle32(thinX86, 0x01000007);  // CPU_TYPE_X86_64
+        appendLittle32(thinX86, 3);           // CPU_SUBTYPE_X86_64_ALL
+        appendLittle32(thinX86, 2);           // filetype MH_EXECUTE
+        appendLittle32(thinX86, 0);           // ncmds
+        appendLittle32(thinX86, 0);           // sizeofcmds
+        appendLittle32(thinX86, 0);           // flags
+        appendLittle32(thinX86, 0);           // reserved
+        TemporaryFile x86File(thinX86);
+        mosaic::loader::ImageInfo x86Image;
+        status = loader.inspectImage(x86File.path().string(), x86Image);
+        require(static_cast<bool>(status), status.message);
+        require(x86Image.architecture == mosaic::loader::Architecture::X86_64,
+                "thin x86-64 image is recognized as X86_64");
+    }
+
+    // A universal binary containing only an x86-64 slice is recognized too.
+    {
+        std::vector<uint8_t> thinX86;
+        appendLittle32(thinX86, 0xfeedfacf);
+        appendLittle32(thinX86, 0x01000007);
+        appendLittle32(thinX86, 3);
+        appendLittle32(thinX86, 2);
+        appendLittle32(thinX86, 0);
+        appendLittle32(thinX86, 0);
+        appendLittle32(thinX86, 0);
+        appendLittle32(thinX86, 0);
+        std::vector<uint8_t> universal;
+        appendBig32(universal, 0xcafebabe);  // FAT_MAGIC
+        appendBig32(universal, 1);           // nfat_arch
+        appendBig32(universal, 0x01000007);  // CPU_TYPE_X86_64
+        appendBig32(universal, 3);           // CPU_SUBTYPE_X86_64_ALL
+        appendBig32(universal, 28);
+        appendBig32(universal, static_cast<uint32_t>(thinX86.size()));
+        appendBig32(universal, 0);
+        universal.insert(universal.end(), thinX86.begin(), thinX86.end());
+        TemporaryFile universalFile(universal);
+        mosaic::loader::ImageInfo x86Image;
+        status = loader.inspectImage(universalFile.path().string(), x86Image);
+        require(static_cast<bool>(status), status.message);
+        require(x86Image.architecture == mosaic::loader::Architecture::X86_64,
+                "universal x86-64-only image is recognized as X86_64");
     }
 
     mosaic::loader::ImageInfo missing;
