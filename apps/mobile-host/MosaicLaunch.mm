@@ -392,7 +392,8 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
 
 #if TARGET_OS_IOS
 static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
-    NSString* dylibPath, NSDate* startedAt) {
+    NSString* dylibPath, NSDate* startedAt,
+    void (^outputHandler)(NSString* line)) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSFileManager* fileManager = NSFileManager.defaultManager;
     NSURL* groupURL = [fileManager
@@ -462,16 +463,53 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
 
     NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:20.0];
     NSDictionary* response = nil;
+    NSDictionary* lastProgress = nil;
+    NSString* lastPhase = nil;
     while ([deadline timeIntervalSinceNow] > 0.0) {
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
         if (response != nil) {
-            break;
+            NSString* state = response[@"state"];
+            if (![state isEqualToString:@"progress"]) {
+                break;
+            }
+            lastProgress = response;
+            NSString* phase = response[@"phase"];
+            if (![phase isEqualToString:lastPhase]) {
+                lastPhase = phase;
+                if (outputHandler != nil && [response[@"message"] length] > 0) {
+                    outputHandler(response[@"message"]);
+                }
+            }
+            // A GUI guest normally keeps its main loop alive indefinitely.
+            // Reaching the entry point is therefore a successful launch, not
+            // a condition that should leave the host spinner waiting for exit.
+            if ([phase isEqualToString:@"running"]) {
+                result.ran = YES;
+                result.title = @"Guest avviato";
+                result.message = response[@"message"] ?: @"Entry point in esecuzione.";
+                NSNumber* runnerDuration = response[@"duration"];
+                result.duration = runnerDuration != nil
+                    ? runnerDuration.doubleValue
+                    : [[NSDate date] timeIntervalSinceDate:startedAt];
+                [fileManager removeItemAtURL:responseURL error:nil];
+                [fileManager removeItemAtURL:requestDirectory error:nil];
+                return result;
+            }
         }
         [NSThread sleepForTimeInterval:0.05];
     }
     if (response == nil) {
         result.title = @"Runner AOT in attesa";
-        result.message = @"L'estensione è partita ma non ha restituito un risultato entro 20 secondi.";
+        result.message = @"L'estensione non ha iniziato la richiesta entro 20 secondi.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+    if ([response[@"state"] isEqualToString:@"progress"]) {
+        result.title = @"Runner AOT bloccato";
+        NSString* phase = lastProgress[@"phase"] ?: @"sconosciuta";
+        NSString* detail = lastProgress[@"message"] ?: @"Nessun dettaglio.";
+        result.message = [NSString stringWithFormat:
+            @"Timeout durante la fase '%@': %@", phase, detail];
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -511,8 +549,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     // A normal app sandbox cannot map newly added executable files, even when
     // their Apple signature is valid. An NSExtension process has a dedicated
     // executable-mapping container, so stage and run the signed AOT guest there.
-    (void)outputHandler;
-    return LaunchWithRunnerExtension(dylibPath, startedAt);
+    return LaunchWithRunnerExtension(dylibPath, startedAt, outputHandler);
 #endif
 
     // Diagnostic logging: dump the exact file state dyld will read, so failures

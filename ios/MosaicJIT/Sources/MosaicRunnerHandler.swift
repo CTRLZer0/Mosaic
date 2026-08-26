@@ -21,18 +21,36 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
         let responseURL = groupURL
             .appendingPathComponent("MosaicRunner/responses", isDirectory: true)
             .appendingPathComponent("\(requestID).plist")
+        let startedAt = Date()
 
         do {
+            try writeProgress(
+                phase: "staging",
+                message: "Preparazione del guest nel runner…",
+                startedAt: startedAt,
+                to: responseURL
+            )
             let executableURL = try stageExecutable(
                 sourcePath: sourcePath,
                 requestID: requestID
             )
-            let startedAt = Date()
+            try writeProgress(
+                phase: "dlopen",
+                message: "Firma accettata; caricamento Mach-O con dyld…",
+                startedAt: startedAt,
+                to: responseURL
+            )
             guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
                 let reason = dlerror().map { String(cString: $0) }
                     ?? "dyld non ha fornito dettagli."
                 throw runnerError("dlopen: \(reason)")
             }
+            try writeProgress(
+                phase: "symbols",
+                message: "Mach-O caricato; ricerca dell’entry point…",
+                startedAt: startedAt,
+                to: responseURL
+            )
             guard let symbol = dlsym(handle, "main") else {
                 throw runnerError("Il guest non esporta il simbolo main.")
             }
@@ -45,6 +63,12 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
             let argument = strdup(executableURL.path)
             defer { free(argument) }
             var arguments: [UnsafeMutablePointer<CChar>?] = [argument, nil]
+            try writeProgress(
+                phase: "running",
+                message: "Entry point avviato nel runner AOT.",
+                startedAt: startedAt,
+                to: responseURL
+            )
             let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
                 entry(1, buffer.baseAddress)
             }
@@ -64,6 +88,21 @@ final class MosaicRunnerHandler: NSObject, NSExtensionRequestHandling {
             ], to: responseURL)
             context.cancelRequest(withError: error)
         }
+    }
+
+    private func writeProgress(
+        phase: String,
+        message: String,
+        startedAt: Date,
+        to url: URL
+    ) throws {
+        try writeResponse([
+            "state": "progress",
+            "phase": phase,
+            "title": "Avvio guest",
+            "message": message,
+            "duration": Date().timeIntervalSince(startedAt),
+        ], to: url)
     }
 
     private func stageExecutable(sourcePath: String, requestID: String) throws -> URL {
