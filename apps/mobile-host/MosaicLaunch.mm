@@ -12,7 +12,7 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"2";
+static NSString* const kDylibCacheVersion = @"5";
 
 @implementation MOSAICGuestLaunchResult
 @end
@@ -132,19 +132,46 @@ static BOOL CachedDylibUsable(NSString* dylibPath, NSString* versionPath) {
     if (data.length < 32) {
         return NO;
     }
-    const uint32_t* words = (const uint32_t*)data.bytes;
-    if (words[0] != MH_MAGIC_64) {
+    const struct mach_header_64* header =
+        (const struct mach_header_64*)data.bytes;
+    if (header->magic != MH_MAGIC_64) {
         return NO;
     }
-    const uint32_t filetype = words[3];
-    const uint32_t flags = words[6];
-    if (filetype != MH_DYLIB) {
+    if (header->filetype != MH_DYLIB) {
         return NO;
     }
-    if ((flags & kMHNoDynamicAccess) != 0) {
+    if ((header->flags & kMHNoDynamicAccess) != 0 ||
+        header->sizeofcmds > data.length - sizeof(*header)) {
         return NO;
     }
-    return YES;
+
+    const uint8_t* cursor = (const uint8_t*)data.bytes + sizeof(*header);
+    const uint8_t* commandsEnd = cursor + header->sizeofcmds;
+    BOOL hasValidInstallName = NO;
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        if ((size_t)(commandsEnd - cursor) < sizeof(struct load_command)) {
+            return NO;
+        }
+        const struct load_command* command = (const struct load_command*)cursor;
+        if (command->cmdsize < sizeof(struct load_command) ||
+            command->cmdsize > (uint32_t)(commandsEnd - cursor)) {
+            return NO;
+        }
+        if (command->cmd == LC_ID_DYLIB) {
+            if (command->cmdsize < sizeof(struct dylib_command)) {
+                return NO;
+            }
+            const struct dylib_command* dylib = (const struct dylib_command*)cursor;
+            const uint32_t nameOffset = dylib->dylib.name.offset;
+            if (nameOffset >= command->cmdsize ||
+                memchr(cursor + nameOffset, '\0', command->cmdsize - nameOffset) == nullptr) {
+                return NO;
+            }
+            hasValidInstallName = YES;
+        }
+        cursor += command->cmdsize;
+    }
+    return cursor == commandsEnd && hasValidInstallName;
 }
 
 static BOOL PrepareSignedDylib(NSString* bundlePath, NSError** error) {

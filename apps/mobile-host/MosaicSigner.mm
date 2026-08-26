@@ -496,7 +496,10 @@ static NSData* BuildCodeDirectory(NSData* codeBytes, uint64_t codeLimit,
     const uint32_t bundleIdBytes = (uint32_t)bundleIdData.length + 1;
     const uint32_t teamIdBytes = teamIdData.length > 0 ? (uint32_t)teamIdData.length + 1 : 0;
     const uint32_t nSpecialSlots = (uint32_t)specialHashes.count;
-    const uint32_t pageSize = 4096;
+    // arm64 iOS uses 16 KiB code-signing pages. A 4 KiB CodeDirectory can be
+    // verified by macOS' `codesign`, but AMFI rejects it when dyld maps the
+    // generated library on current iOS devices.
+    const uint32_t pageSize = 16384;
     const uint32_t nCodeSlots = (uint32_t)((codeLimit + pageSize - 1) / pageSize);
 
     NSMutableData* specialData = [NSMutableData data];
@@ -540,8 +543,8 @@ static NSData* BuildCodeDirectory(NSData* codeBytes, uint64_t codeLimit,
     [cd appendBytes:&hashTypeByte length:1];   // hashType
     uint8_t platformByte = 0;
     [cd appendBytes:&platformByte length:1];   // platform
-    uint8_t pageSizeByte = 12;
-    [cd appendBytes:&pageSizeByte length:1];   // pageSize (2^12 = 4096)
+    uint8_t pageSizeByte = 14;
+    [cd appendBytes:&pageSizeByte length:1];   // pageSize (2^14 = 16384)
     value = 0;
     [cd appendBytes:&value length:4];          // spare2
     [cd appendBytes:&value length:4];          // scatterOffset
@@ -662,9 +665,12 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
     }
 
     // cdhashes plist (Apple attribute 1.2.840.113635.100.9.1).
-    NSDictionary* hashes = @{
-        @"cdhashes" : @[ SHA1Data(signedContent), SHA256Data(alternateCodeDirectory) ]
-    };
+    NSData* strongestCodeDirectory = alternateCodeDirectory != nil
+        ? alternateCodeDirectory : signedContent;
+    NSArray<NSData*>* codeDirectoryHashes = alternateCodeDirectory != nil
+        ? @[ SHA1Data(signedContent), SHA256Data(alternateCodeDirectory) ]
+        : @[ SHA256Data(signedContent) ];
+    NSDictionary* hashes = @{ @"cdhashes" : codeDirectoryHashes };
     NSData* cdhashesPlist = [NSPropertyListSerialization
         dataWithPropertyList:hashes
                       format:NSPropertyListXMLFormat_v1_0
@@ -680,7 +686,7 @@ static NSData* BuildCMS(NSData* signedContent, NSData* alternateCodeDirectory,
     }
 
     // cdhash attribute (1.2.840.113635.100.9.2): SEQUENCE { sha256 OID, OCTET hex }.
-    NSData* sha256OfAlternate = SHA256Data(alternateCodeDirectory);
+    NSData* sha256OfAlternate = SHA256Data(strongestCodeDirectory);
     NSMutableString* hexString = [NSMutableString string];
     const uint8_t* hashBytes = (const uint8_t*)sha256OfAlternate.bytes;
     for (NSUInteger i = 0; i < sha256OfAlternate.length; ++i) {
@@ -1041,24 +1047,20 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
     NSData* codeBytes = [machO subdataWithRange:NSMakeRange(0, (NSUInteger)info.codeLimit)];
 
     NSData* requirements = BuildRequirementsBlob(bundleId, identity.commonName);
-    NSData* requirementsSHA1 = SHA1Data(requirements);
     NSData* requirementsSHA256 = SHA256Data(requirements);
-    NSData* emptySHA1 = EmptyHash(CC_SHA1_DIGEST_LENGTH);
     NSData* emptySHA256 = EmptyHash(CC_SHA256_DIGEST_LENGTH);
 
     // Special slots (in memory order: slot -2 requirements, slot -1 Info.plist).
-    NSArray* specialHashes1 = @[ requirementsSHA1, emptySHA1 ];
     NSArray* specialHashes256 = @[ requirementsSHA256, emptySHA256 ];
 
-    NSData* codeDirectory1 = BuildCodeDirectory(codeBytes, info.codeLimit, 20, 1,
-                                                specialHashes1, bundleId,
-                                                identity.teamID, info.textVMSize);
     NSData* codeDirectory256 = BuildCodeDirectory(codeBytes, info.codeLimit, 32, 2,
                                                   specialHashes256, bundleId,
                                                   identity.teamID, info.textVMSize);
 
-    // CMS signs the SHA-1 code directory (matching ZSign/codesign layout).
-    NSData* cms = BuildCMS(codeDirectory1, codeDirectory256, identity, error);
+    // Current iOS uses one SHA-256 CodeDirectory as the primary slot. Keeping
+    // SHA-1 as primary is accepted by macOS tooling but rejected by AMFI on
+    // modern devices, even when an alternate SHA-256 directory is present.
+    NSData* cms = BuildCMS(codeDirectory256, nil, identity, error);
     if (cms == nil) {
         return nil;
     }
@@ -1069,7 +1071,7 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
     [cmsSlot appendBytes:&cmsLength length:4];
     [cmsSlot appendData:cms];
 
-    return BuildSuperBlob(codeDirectory1, codeDirectory256, requirements, cmsSlot);
+    return BuildSuperBlob(codeDirectory256, nil, requirements, cmsSlot);
 }
 
 NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identity,
