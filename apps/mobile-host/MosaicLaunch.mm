@@ -13,9 +13,10 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"6";
+static NSString* const kDylibCacheVersion = @"7";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kRunnerExtensionName = @"MosaicJIT.appex";
+static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicJIT";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
@@ -31,16 +32,6 @@ static NSString* const kRunnerExtensionName = @"MosaicJIT.appex";
 
 @implementation MOSAICGuestLaunchResult
 @end
-
-static NSString* GuestBundleIdentifier(NSString* bundlePath) {
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
-        [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"]];
-    NSString* identifier = info[@"CFBundleIdentifier"];
-    if (identifier.length > 0) {
-        return identifier;
-    }
-    return bundlePath.lastPathComponent;
-}
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
     NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
@@ -242,8 +233,11 @@ static BOOL PrepareSignedDylib(NSString* bundlePath, NSError** error) {
         return NO;
     }
 
-    NSString* bundleId = GuestBundleIdentifier(bundlePath);
-    NSData* signedImage = MOSAICSignGuestMachO(patched, identity, bundleId, &innerError);
+    // The guest is loaded inside MosaicRunner, so its CodeDirectory and
+    // entitlement application identifier must describe that extension rather
+    // than the original macOS bundle.
+    NSData* signedImage = MOSAICSignGuestMachO(
+        patched, identity, kRunnerExtensionIdentifier, &innerError);
     if (signedImage == nil) {
         if (error != nullptr) {
             *error = innerError;
