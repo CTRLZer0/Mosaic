@@ -31,6 +31,18 @@ xcodebuild -project build-ios/Mosaic.xcodeproj \
     -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration build
 
+# Build the JIT-less execution runner. It is an NSExtension because iOS grants
+# extension containers the executable-mapping sandbox capability that a normal
+# application data container does not receive.
+(cd ios/MosaicJIT && xcodegen generate --spec project.yml > /dev/null)
+xcodebuild -project ios/MosaicJIT/MosaicJIT.xcodeproj \
+    -target MosaicJIT \
+    -configuration Debug \
+    -sdk iphoneos \
+    CODE_SIGNING_ALLOWED=NO \
+    SYMROOT="$(pwd)/ios/MosaicJIT/.build/sym" \
+    OBJROOT="$(pwd)/ios/MosaicJIT/.build/obj" build
+
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
         [ -f "$f" ] || continue
@@ -47,9 +59,11 @@ latest_profile() {
 }
 
 OUT_APP="/tmp/MosaicMobile.app"
-rm -rf "$OUT_APP"
+APPEX_OUT="/tmp/MosaicJIT.appex"
+rm -rf "$OUT_APP" "$APPEX_OUT"
 cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
-xattr -cr "$OUT_APP"
+cp -R ios/MosaicJIT/.build/sym/Debug-iphoneos/MosaicJIT.appex "$APPEX_OUT"
+xattr -cr "$OUT_APP" "$APPEX_OUT"
 
 # Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
 # integrala nel bundle. I guest vengono firmati ON-DEVICE con lo stesso
@@ -84,17 +98,25 @@ rm -f "$TMP_KC" "$ALL_P12"
 
 echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
+RUNNER_PROFILE=$(latest_profile dev.mosaic.Mobile.MosaicJIT)
+cp "$RUNNER_PROFILE" "$APPEX_OUT/embedded.mobileprovision"
+codesign --force --sign "$IDENTITY" \
+    --entitlements ios/MosaicJIT/MosaicJIT.entitlements \
+    --timestamp=none --generate-entitlement-der "$APPEX_OUT"
+mkdir -p "$OUT_APP/PlugIns"
+cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicJIT.appex"
+
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
 codesign --force --sign "$IDENTITY" \
     --entitlements apps/mobile-host/MosaicMobile.entitlements \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP"
+echo "Bundle firmato: $OUT_APP (con runner AOT NSExtension)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
-    echo "App installata. Avvio (nessun debugger richiesto: i guest vengono"
-    echo "firmati on-device e caricati via dlopen)..."
+    echo "App installata. Avvio (nessun debugger/JIT: i guest vengono"
+    echo "firmati e caricati nel runner NSExtension)..."
     xcrun devicectl device process launch --device "$DEVICE" dev.mosaic.Mobile
 fi

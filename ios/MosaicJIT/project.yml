@@ -19,6 +19,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicJIT
         ENABLE_DEBUG_DYLIB: NO
+        SWIFT_STRICT_CONCURRENCY: minimal
     entitlements:
       path: MosaicJIT.entitlements
       properties:
@@ -27,16 +28,21 @@ targets:
         get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.shared
-    dependencies:
-      - framework: ../../third_party/staged/StikJIT.framework
-        embed: true
     info:
       path: Sources/Info.plist
       properties:
-        CFBundleDisplayName: MosaicJIT
+        CFBundleDisplayName: MosaicRunner
         NSExtension:
-          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).BroadcastHandler
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicRunnerHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

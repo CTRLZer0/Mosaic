@@ -7,49 +7,20 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		03005B65457C565CD5EE62E7 /* StikJIT.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5F86649527F6FA8FA1315E34 /* StikJIT.framework */; };
-		6C388C00D8F0E442D60A3548 /* BroadcastHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE07FD299D11C20EF64486FD /* BroadcastHandler.swift */; };
-		F3C8186CB84590DA3F9EF37A /* StikJIT.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5F86649527F6FA8FA1315E34 /* StikJIT.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		4456D3BB535AFE1278285E4B /* MosaicRunnerHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF705F72CB8A023EA8F85028 /* MosaicRunnerHandler.swift */; };
 /* End PBXBuildFile section */
-
-/* Begin PBXCopyFilesBuildPhase section */
-		3FFDBA9FEAD4F9371742E3E0 /* Embed Frameworks */ = {
-			isa = PBXCopyFilesBuildPhase;
-			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
-			files = (
-				F3C8186CB84590DA3F9EF37A /* StikJIT.framework in Embed Frameworks */,
-			);
-			name = "Embed Frameworks";
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		2962EA1C359D8BE3AA03D799 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
-		5F86649527F6FA8FA1315E34 /* StikJIT.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = StikJIT.framework; path = ../../third_party/staged/StikJIT.framework; sourceTree = "<group>"; };
-		EE07FD299D11C20EF64486FD /* BroadcastHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BroadcastHandler.swift; sourceTree = "<group>"; };
+		CF705F72CB8A023EA8F85028 /* MosaicRunnerHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MosaicRunnerHandler.swift; sourceTree = "<group>"; };
 		F3395BD46200D1D7826AE213 /* MosaicJIT.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MosaicJIT.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
-
-/* Begin PBXFrameworksBuildPhase section */
-		812748BE88D12BBA2FD8BF3B /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				03005B65457C565CD5EE62E7 /* StikJIT.framework in Frameworks */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		2A95FCE1905102D115166B3B = {
 			isa = PBXGroup;
 			children = (
 				DFE58019B318FB834103E9AC /* Sources */,
-				FC00CA4E0BFE265645D9CCB9 /* Frameworks */,
 				B05EBDA3E2D05379556B6DC6 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -65,18 +36,10 @@
 		DFE58019B318FB834103E9AC /* Sources */ = {
 			isa = PBXGroup;
 			children = (
-				EE07FD299D11C20EF64486FD /* BroadcastHandler.swift */,
 				2962EA1C359D8BE3AA03D799 /* Info.plist */,
+				CF705F72CB8A023EA8F85028 /* MosaicRunnerHandler.swift */,
 			);
 			path = Sources;
-			sourceTree = "<group>";
-		};
-		FC00CA4E0BFE265645D9CCB9 /* Frameworks */ = {
-			isa = PBXGroup;
-			children = (
-				5F86649527F6FA8FA1315E34 /* StikJIT.framework */,
-			);
-			name = Frameworks;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -87,8 +50,6 @@
 			buildConfigurationList = B28F7B4AFF738C410A9E4CF3 /* Build configuration list for PBXNativeTarget "MosaicJIT" */;
 			buildPhases = (
 				08F33C49A8883B2983E37F4D /* Sources */,
-				812748BE88D12BBA2FD8BF3B /* Frameworks */,
-				3FFDBA9FEAD4F9371742E3E0 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -140,7 +101,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				6C388C00D8F0E442D60A3548 /* BroadcastHandler.swift in Sources */,
+				4456D3BB535AFE1278285E4B /* MosaicRunnerHandler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -152,10 +113,6 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicJIT.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				FRAMEWORK_SEARCH_PATHS = (
-					"$(inherited)",
-					"\"../../third_party/staged\"",
-				);
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -164,6 +121,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicJIT;
 				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = minimal;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
@@ -296,10 +254,6 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicJIT.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
-				FRAMEWORK_SEARCH_PATHS = (
-					"$(inherited)",
-					"\"../../third_party/staged\"",
-				);
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -308,6 +262,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicJIT;
 				SDKROOT = iphoneos;
+				SWIFT_STRICT_CONCURRENCY = minimal;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
