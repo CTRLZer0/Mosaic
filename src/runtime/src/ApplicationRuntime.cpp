@@ -18,6 +18,7 @@
 
 #include <mosaic/exec/NativeJITProvider.h>
 #include <mosaic/exec/ScriptedRegions.h>
+#include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
 
 #include "ThreadLocalVariables.h"
@@ -833,6 +834,20 @@ core::Status ApplicationRuntime::prepareAtAddresses(
 core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
                                              const std::vector<std::string>& arguments,
                                              ExecutionResult& out) const {
+    return executeMainImpl(bundlePath, arguments, nullptr, out);
+}
+
+core::Status ApplicationRuntime::executeAOTImage(const std::string& bundlePath,
+                                                 const std::string& aotImagePath,
+                                                 const std::vector<std::string>& arguments,
+                                                 ExecutionResult& out) const {
+    return executeMainImpl(bundlePath, arguments, &aotImagePath, out);
+}
+
+core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
+                                                 const std::vector<std::string>& arguments,
+                                                 const std::string* aotImagePath,
+                                                 ExecutionResult& out) const {
     LaunchPlan plan;
     auto status = preflight(bundlePath, plan);
     if (!status) {
@@ -849,9 +864,64 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
     }
     const auto executionCapabilities = executionProvider_->capabilities();
     auto executableMemory = std::make_shared<exec::ExecutableMemory>();
-    status = executableMemory->allocate(plan.mappedImageSize, executionCapabilities);
-    if (!status) {
-        return status;
+    if (aotImagePath != nullptr) {
+        aot::AOTImageBuilder builder;
+        aot::AOTHeader describedHeader;
+        std::vector<aot::AOTSegmentDescriptor> aotSegments;
+        status = builder.describe(*aotImagePath, describedHeader, aotSegments);
+        if (!status) {
+            return status;
+        }
+        if (!executionCapabilities.fileBackedExec) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "the selected execution provider cannot run file-backed AOT images");
+        }
+        if (!plan.guestImages.empty()) {
+            return core::Status::error(
+                core::StatusCode::Unsupported,
+                "AOT v2 currently requires a self-contained app without guest dylibs");
+        }
+        if (describedHeader.imageSize != plan.mappedImageSize) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "AOT image layout does not match the selected application");
+        }
+        uint64_t preferredBaseAddress = std::numeric_limits<uint64_t>::max();
+        for (const auto& segment : plan.mainImage.segments) {
+            if (segment.virtualSize != 0 && segment.name != "__PAGEZERO") {
+                preferredBaseAddress =
+                    std::min(preferredBaseAddress, segment.virtualAddress);
+            }
+        }
+        if (preferredBaseAddress == std::numeric_limits<uint64_t>::max() ||
+            !plan.entryPointAddress.has_value() ||
+            *plan.entryPointAddress < preferredBaseAddress ||
+            describedHeader.entryPointAddress < describedHeader.baseAddress) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "AOT image has an invalid entry point");
+        }
+        const uint64_t expectedEntryOffset =
+            *plan.entryPointAddress - preferredBaseAddress;
+        const uint64_t aotEntryOffset = describedHeader.entryPointAddress != 0
+            ? describedHeader.entryPointAddress - describedHeader.baseAddress
+            : 0;
+        if (expectedEntryOffset != aotEntryOffset) {
+            return core::Status::error(
+                core::StatusCode::IntegrityFailure,
+                "AOT entry point does not match the selected application");
+        }
+        status = executableMemory->allocateFromFile(
+            static_cast<size_t>(describedHeader.imageSize), aotImagePath->c_str(),
+            describedHeader.payloadOffset);
+        if (!status) {
+            return status;
+        }
+    } else {
+        status = executableMemory->allocate(plan.mappedImageSize, executionCapabilities);
+        if (!status) {
+            return status;
+        }
     }
     std::vector<std::shared_ptr<exec::ExecutableMemory>> guestMemories;
     std::unordered_map<std::string, uint64_t> guestLoadAddresses;
@@ -877,7 +947,11 @@ core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
             return status;
         }
     }
-    status = executableMemory->installAndProtect(prepared.image);
+    if (aotImagePath != nullptr) {
+        status = executableMemory->installAOTDataAndProtect(prepared.image);
+    } else {
+        status = executableMemory->installAndProtect(prepared.image);
+    }
     if (!status) {
         return status;
     }

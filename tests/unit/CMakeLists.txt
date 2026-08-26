@@ -50,3 +50,11 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
         "$<TARGET_FILE:mosaic_legacy_fixups_app>"
         "$<TARGET_FILE:mosaic_legacy_guest>")
 endif()
+
+if(TARGET mosaic_hello_app)
+    add_executable(mosaic_aot_test aot_test.cpp)
+    target_link_libraries(mosaic_aot_test PRIVATE mosaic::aot mosaic::runtime)
+    add_test(NAME aot_hello_execute COMMAND mosaic_aot_test
+        "$<TARGET_BUNDLE_DIR:mosaic_hello_app>"
+        "$<TARGET_FILE:mosaic_hello_app>")
+endif()

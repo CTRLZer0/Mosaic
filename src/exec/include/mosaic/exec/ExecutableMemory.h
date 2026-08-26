@@ -20,13 +20,20 @@ public:
     ExecutableMemory& operator=(ExecutableMemory&& other) noexcept;
 
     core::Status allocate(size_t imageSize, const JITCapabilities& capabilities);
+
+    core::Status allocateFromFile(size_t imageSize, const char* filePath,
+                                  uint64_t fileOffset);
+
     core::Status installAndProtect(const loader::MappedImage& image);
+    core::Status installAOTDataAndProtect(const loader::MappedImage& image);
 
     uint64_t baseAddress() const { return reinterpret_cast<uint64_t>(address_); }
     size_t size() const { return imageSize_; }
     bool isAllocated() const { return address_ != nullptr; }
 
 private:
+    core::Status applySegmentProtections(const loader::ImageInfo& info,
+                                         uint64_t preferredBaseAddress);
     void release();
 
     void* address_ = nullptr;
