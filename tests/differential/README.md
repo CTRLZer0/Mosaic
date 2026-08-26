@@ -1,7 +1,7 @@
 # Differential testing
 
-Scenari di confronto comportamentale macOS ↔ Mosaic.
+Behavioral comparison scenarios for macOS ↔ Mosaic.
 
-- `scenarios/*.json`: definizione degli scenari (app, interazioni, trace da raccogliere);
-- esecuzione tramite `tools/difftest/difftest.py`;
-- le divergenze confermate diventano righe nella tabella `quirks` del compatibility database.
+- `scenarios/*.json`: scenario definitions describing the application, interactions, and traces to collect;
+- execution is handled through `tools/difftest/difftest.py`;
+- confirmed divergences are recorded as rows in the compatibility database's `quirks` table.
