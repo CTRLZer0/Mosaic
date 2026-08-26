@@ -1,9 +1,8 @@
 # difftest
 
-Harness di differential testing: esegue lo stesso scenario su macOS host e dentro Mosaic,
-poi confronta tracce (syscall, messaggi ObjC, output rendering) per individuare divergenze.
+Differential-testing harness that runs the same scenario on native macOS and inside Mosaic, then compares collected traces such as syscalls, Objective-C messages, and rendering output to identify behavioral divergences.
 
-- scenari: `tests/differential/scenarios/*.json`;
-- esecuzione: `python3 difftest.py --scenario <file> [--baseline <trace>]`.
+- scenarios: `tests/differential/scenarios/*.json`;
+- execution: `python3 difftest.py --scenario <file> [--baseline <trace>]`.
 
-Le divergenze trovate vanno registrate nel compatibility database come `quirk`.
+Confirmed divergences should be recorded in the compatibility database as `quirk` entries.
