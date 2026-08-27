@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-27 — add the NSResponder base class for AppKit guests.
+ * - 2026-08-27 — expose the AppKit image-compression property key.
  */
 
 #import <Foundation/Foundation.h>
@@ -84,6 +85,9 @@ NSString* const NSLabColorSpace = @"NSLabColorSpace";
 NSString* const NSAdobeRGB1998ColorSpace = @"NSAdobeRGB1998ColorSpace";
 NSString* const NSDeviceNColorSpace = @"NSDeviceNColorSpace";
 NSString* const NSIndexedColorSpace = @"NSIndexedColorSpace";
+
+// NSBitmapImageRepPropertyKey constants used by image encoders.
+NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";
 
 // NSPasteboard type constants (AppKit NSPasteboard.h). Same rationale as the
 // color space names: guests bind these NSString globals by symbol.
