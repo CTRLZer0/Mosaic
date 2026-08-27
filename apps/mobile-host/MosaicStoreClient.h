@@ -37,18 +37,18 @@ typedef void (^MOSAICStoreImageCompletion)(UIImage* _Nullable image);
 - (instancetype)initWithCountryCode:(NSString*)countryCode NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
 
-- (NSURLSessionDataTask*)fetchChart:(MOSAICStoreChart)chart
-                            genreID:(nullable NSNumber*)genreID
-                         completion:(MOSAICStoreAppsCompletion)completion;
+- (nullable NSURLSessionDataTask*)fetchChart:(MOSAICStoreChart)chart
+                                      genreID:(nullable NSNumber*)genreID
+                                   completion:(MOSAICStoreAppsCompletion)completion;
 
-- (NSURLSessionDataTask*)searchForQuery:(NSString*)query
-                             completion:(MOSAICStoreAppsCompletion)completion;
+- (nullable NSURLSessionDataTask*)searchForQuery:(NSString*)query
+                                       completion:(MOSAICStoreAppsCompletion)completion;
 
-- (NSURLSessionDataTask*)lookupAppWithID:(NSNumber*)adamID
-                              completion:(MOSAICStoreAppCompletion)completion;
+- (nullable NSURLSessionDataTask*)lookupAppWithID:(NSNumber*)adamID
+                                        completion:(MOSAICStoreAppCompletion)completion;
 
-- (NSURLSessionDataTask*)fetchReviewsForAppID:(NSNumber*)adamID
-                                   completion:(MOSAICStoreReviewsCompletion)completion;
+- (nullable NSURLSessionDataTask*)fetchReviewsForAppID:(NSNumber*)adamID
+                                             completion:(MOSAICStoreReviewsCompletion)completion;
 
 - (nullable NSURLSessionDataTask*)loadImageAtURLString:(nullable NSString*)urlString
                                             completion:(MOSAICStoreImageCompletion)completion;
