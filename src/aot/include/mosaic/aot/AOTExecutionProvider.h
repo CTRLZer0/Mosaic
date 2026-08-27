@@ -12,6 +12,10 @@ namespace mosaic::aot {
 
 class AOTExecutionProvider final : public exec::ExecutionProvider {
 public:
+    /// Build and validate an AOT image in one operation. The generated image
+    /// becomes the provider's prepared artifact only after validation passes.
+    core::Status prepareImage(const std::string& guestExecutablePath,
+                              const std::string& outputPath);
     core::Status loadImage(const std::string& aotPath);
     const AOTHeader& header() const { return header_; }
     const std::vector<AOTSegmentDescriptor>& segments() const { return segments_; }

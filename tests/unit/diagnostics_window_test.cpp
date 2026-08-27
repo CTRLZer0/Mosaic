@@ -36,6 +36,15 @@ int main() {
                 markdown.find("Succeeded") != std::string::npos,
             "diagnostic bundle export includes metadata and events");
 
+    // A partially written metadata file must not make diagnostics listing
+    // throw or expose an unsafe session identity.
+    {
+        std::ofstream malformed(root / "broken.meta");
+        malformed << "id=broken\nstarted_at_unix_ms=not-a-timestamp\n";
+    }
+    require(store.list().size() == 1,
+            "diagnostics listing ignores malformed metadata safely");
+
     input::InputSubsystem input;
     input.postEvent({input::EventType::PointerDown, input::PointerType::Touch, 5.0, 6.0});
     require(input.takePendingEvents().size() == 1 && input.pendingEvents() == 0,

@@ -4,6 +4,17 @@
 
 namespace mosaic::aot {
 
+core::Status AOTExecutionProvider::prepareImage(const std::string& guestExecutablePath,
+                                                const std::string& outputPath) {
+    std::vector<AOTSegmentDescriptor> generatedSegments;
+    AOTImageBuilder builder;
+    const auto status = builder.build(guestExecutablePath, outputPath, generatedSegments);
+    if (!status) {
+        return status;
+    }
+    return loadImage(outputPath);
+}
+
 core::Status AOTExecutionProvider::loadImage(const std::string& aotPath) {
     AOTImageBuilder builder;
     core::Status status = builder.describe(aotPath, header_, segments_);
