@@ -99,6 +99,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsShim.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsLegacyCompat.m
     settings:
       base:
         # CoreGraphics è nativo su iOS ma privo della famiglia display
@@ -143,6 +144,9 @@ targets:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicUmbrellaShim.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
       - path: ../../src/compatibility/shims/ios/location/MosaicCoreLocationCompat.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalCompat.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreTextCompat.m
+      - path: ../../src/compatibility/shims/ios/security/MosaicSecurityCompat.m
     settings:
       base:
         # Re-export native iOS frameworks and add compatibility symbols. The

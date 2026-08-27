@@ -18,8 +18,7 @@
 // aliases (MU…NX) so each guest load command has a unique dyld path.
 
 
-// ===== GENERATED-STUB-BLOCK-BEGIN =====
-/* Generated ABI fallbacks. Functional implementations live in category files. */
+// Compatibility identities that are not provided by the iOS SDK.
 @interface NSAffineTransform : NSObject @end
 @implementation NSAffineTransform @end
 @interface ASWebAuthenticationSessionWebBrowserSessionManager : NSObject @end
@@ -42,38 +41,8 @@
 @implementation NSUserNotificationCenter @end
 @interface SFUniversalLink : NSObject @end
 @implementation SFUniversalLink @end
-/* C entry points retained for legacy guests. Prefer typed category shims. */
-__attribute__((used, visibility("default"))) void* AuthorizationCopyRights(void) { return 0; }
-__attribute__((used, visibility("default"))) void* AuthorizationCreate(void) { return 0; }
-__attribute__((used, visibility("default"))) void* AuthorizationExecuteWithPrivileges(void) { return 0; }
-__attribute__((used, visibility("default"))) void* AuthorizationFree(void) { return 0; }
-__attribute__((used, visibility("default"))) void* AuthorizationRightGet(void) { return 0; }
-__attribute__((used, visibility("default"))) void* AuthorizationRightSet(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CTFontCollectionCreateMatchingFontDescriptorsForFamily(void) { return 0; }
-__attribute__((used, visibility("default"))) void* MTLCopyAllDevicesWithObserver(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecACLCopyContents(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecACLSetContents(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecAccessCopyACLList(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecAccessCreate(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecCodeCopyGuestWithAttributes(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecIdentityCopyPreferred(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainAddCallback(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainCopyDefault(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainFindGenericPassword(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainGetStatus(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainGetUserInteractionAllowed(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainItemCopyKeychain(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainItemCreateFromContent(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainItemDelete(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainItemFreeContent(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecKeychainSetUserInteractionAllowed(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecTrustSettingsCopyCertificates(void) { return 0; }
-__attribute__((used, visibility("default"))) void* SecTrustSettingsCopyTrustSettings(void) { return 0; }
-/* Data symbols retained for legacy guests. */
+/* The provider contains only ObjC class identities and native re-exports. */
 NSString* const NSUserNotificationDefaultSoundName = @"NSUserNotificationDefaultSoundName";
-__attribute__((used, visibility("default"))) void* const MTLDeviceRemovalRequestedNotification = 0;
-__attribute__((used, visibility("default"))) void* const MTLDeviceWasRemovedNotification = 0;
-// ===== GENERATED-STUB-BLOCK-END =====
 
 // Return the host GPU through the macOS ownership contract.
 __attribute__((visibility("default")))
