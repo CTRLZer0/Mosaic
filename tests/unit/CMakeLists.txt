@@ -68,3 +68,7 @@ if(TARGET mosaic_hello_app)
         "$<TARGET_BUNDLE_DIR:mosaic_hello_app>"
         "$<TARGET_FILE:mosaic_hello_app>")
 endif()
+
+add_executable(mosaic_apple_disk_unpacker_test apple_disk_unpacker_test.cpp)
+target_link_libraries(mosaic_apple_disk_unpacker_test PRIVATE mosaic::vfs)
+add_test(NAME apple_disk_unpacker_safety COMMAND mosaic_apple_disk_unpacker_test)
