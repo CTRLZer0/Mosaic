@@ -14,8 +14,8 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/system/MosaicSystemCompat.c
-      - path: ../../src/compatibility/shims/ios/system/MosaicDlopenCompat.c
+      - path: Compat/MosaicSystemCompat.c
+      - path: Compat/MosaicDlopenCompat.c
     settings:
       base:
         PRODUCT_NAME: MSys
@@ -28,7 +28,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/hardware/MosaicIOKitShim.m
+      - path: Compat/MosaicIOKitShim.m
     settings:
       base:
         # Identità dyld DISTINTA dal vero IOKit: il guest viene riscritto su
@@ -45,7 +45,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/audio/MosaicAudioShim.m
+      - path: Compat/MosaicAudioShim.m
     settings:
       base:
         # AudioUnit su iOS non esiste come framework separato: l'API vive in
@@ -63,7 +63,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/media/MosaicCoreMediaIOShim.m
+      - path: Compat/MosaicCoreMediaIOShim.m
     settings:
       base:
         # CoreMediaIO (cattura video macOS) non esiste su iOS: shim di stub
@@ -80,7 +80,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/foundation/MosaicCoreFoundationShim.m
+      - path: Compat/MosaicCoreFoundationShim.m
     settings:
       base:
         # CoreFoundation è nativo su iOS, ma alcuni simboli dati macOS-only
@@ -98,7 +98,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsShim.m
+      - path: Compat/MosaicCoreGraphicsShim.m
     settings:
       base:
         # CoreGraphics è nativo su iOS ma privo della famiglia display
@@ -116,7 +116,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/input/MosaicHIToolboxShim.m
+      - path: Compat/MosaicHIToolboxShim.m
     settings:
       base:
         # HIToolbox non esiste su iOS, ma GLFW lo cerca a runtime con
@@ -140,7 +140,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/graphics/MosaicUmbrellaShim.m
+      - path: Compat/MosaicUmbrellaShim.m
     settings:
       base:
         # Umbrella compat: ri-esporta i framework nativi iOS che il guest
@@ -170,7 +170,18 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
+      - path: Compat
+        excludes:
+          - MosaicSystemCompat.c
+          - MosaicDlopenCompat.c
+          - MosaicMacOSCompat.m
+          - MosaicIOKitShim.m
+          - MosaicAudioShim.m
+          - MosaicCoreMediaIOShim.m
+          - MosaicCoreFoundationShim.m
+          - MosaicCoreGraphicsShim.m
+          - MosaicUmbrellaShim.m
+          - MosaicHIToolboxShim.m
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
@@ -186,7 +197,7 @@ targets:
     type: framework
     platform: iOS
     sources:
-      - path: ../../src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m
+      - path: Compat/MosaicMacOSCompat.m
     dependencies:
       - target: MosaicAppKitCompat
     settings:

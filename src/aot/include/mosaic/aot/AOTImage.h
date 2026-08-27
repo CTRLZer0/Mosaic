@@ -1,12 +1,3 @@
-/*
- * Mosaic — normalized AOT image format.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: portable metadata and serialization API for file-backed guest images.
- * Changelog:
- * - 2026-08-27: expose the format for automatic bundle preparation.
- */
 #pragma once
 
 #include <cstddef>

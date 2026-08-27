@@ -1,12 +1,3 @@
-/*
- * Mosaic — mobile runtime bridge.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: presentation-neutral bridge to analysis, planning and preparation.
- * Changelog:
- * - 2026-08-27: route AOT generation through the shared preparation service.
- */
 #import "MosaicRuntime.h"
 
 #import "MosaicLaunch.h"
@@ -18,7 +9,6 @@
 
 #include <mosaic/aot/AOTExecutionProvider.h>
 #include <mosaic/aot/AOTImage.h>
-#include <mosaic/aot/AOTPreparation.h>
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/DependencyInspector.h>
 #include <mosaic/exec/ExecutionProvider.h>
@@ -169,12 +159,49 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
 #endif
 
 BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error) {
-    mosaic::aot::AOTPreparationResult preparation;
-    const mosaic::core::Status status = mosaic::aot::AOTPreparationService().ensureForBundle(
-        std::string(bundlePath.fileSystemRepresentation), preparation);
-    if (!status) {
+    NSURL* bundleURL = [NSURL fileURLWithPath:bundlePath];
+    NSURL* infoPlistURL = [bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
+    NSString* executableName = info[@"CFBundleExecutable"];
+    if (!info || executableName.length == 0) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.aot" code:1 userInfo:@{
+                NSLocalizedDescriptionKey : @"Bundle non valido: manca CFBundleExecutable."
+            }];
+        }
+        return NO;
+    }
+
+    NSString* executableRelative =
+        [@"Contents/MacOS/" stringByAppendingString:executableName];
+    NSString* executablePath =
+        [bundlePath stringByAppendingPathComponent:executableRelative];
+    if (![NSFileManager.defaultManager fileExistsAtPath:executablePath]) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.aot" code:2 userInfo:@{
+                NSLocalizedDescriptionKey :
+                    [NSString stringWithFormat:@"Eseguibile principale mancante: %@",
+                                                executableRelative]
+            }];
+        }
+        return NO;
+    }
+
+    NSString* aotPath = AOTImagePathForBundle(bundlePath);
+    NSString* aotDirectory = [aotPath stringByDeletingLastPathComponent];
+    [NSFileManager.defaultManager createDirectoryAtPath:aotDirectory
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+
+    mosaic::aot::AOTImageBuilder builder;
+    std::vector<mosaic::aot::AOTSegmentDescriptor> segments;
+    const std::string executableFile(executablePath.fileSystemRepresentation);
+    const std::string outputFile(aotPath.fileSystemRepresentation);
+    mosaic::core::Status status = builder.build(executableFile, outputFile, segments);
+    if (!status) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.aot" code:3 userInfo:@{
                 NSLocalizedDescriptionKey :
                     [NSString stringWithUTF8String:status.message.c_str()]
             }];
@@ -415,8 +442,6 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         [dependencyRecords addObject:@{
             @"installName" : StringFromUTF8(dependency.installName),
             @"resolvedPath" : StringFromUTF8(dependency.resolvedPath),
-            @"sdk" : StringFromUTF8(dependency.sdk),
-            @"category" : StringFromUTF8(dependency.category),
             @"disposition" : DependencyDispositionLabel(dependency.disposition),
             @"dispositionCode" : @(static_cast<NSInteger>(dependency.disposition)),
             @"reason" : StringFromUTF8(dependency.reason),
@@ -509,7 +534,7 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
     }
     NSString* nextAction = @"Avvia l'app con il provider selezionato.";
     if (plan.requiresPreparation) {
-        nextAction = @"L'immagine AOT verrà generata automaticamente al primo avvio.";
+        nextAction = @"Genera l'immagine AOT prima di avviare l'app.";
     } else if (!plan.available || plan.provider == mosaic::exec::ProviderKind::Unknown) {
         nextAction = @"Nessun provider pronto: verifica compatibilità e dipendenze.";
     } else if (plan.usesJIT) {
