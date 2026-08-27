@@ -26,11 +26,9 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
 
 - (instancetype)initWithCountryCode:(NSString*)countryCode {
     self = [super init];
-    if (!self) {
-        return nil;
-    }
+    if (!self) return nil;
 
-    NSString* normalized = [countryCode lowercaseString];
+    NSString* normalized = countryCode.lowercaseString;
     _countryCode = normalized.length == 2 ? normalized : @"us";
 
     NSURLSessionConfiguration* configuration =
@@ -50,7 +48,7 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     [self.session invalidateAndCancel];
 }
 
-#pragma mark - Helpers
+#pragma mark - Generic helpers
 
 - (NSError*)errorWithCode:(NSInteger)code description:(NSString*)description {
     return [NSError errorWithDomain:kMOSAICStoreErrorDomain
@@ -64,18 +62,27 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
 }
 
 - (nullable NSString*)labelFromObject:(id)object {
-    if (![object isKindOfClass:NSDictionary.class]) {
-        return nil;
-    }
-    return [self stringValue:((NSDictionary*)object)[@"label"]];
+    return [object isKindOfClass:NSDictionary.class]
+        ? [self stringValue:((NSDictionary*)object)[@"label"]] : nil;
 }
 
 - (nullable NSDictionary*)attributesFromObject:(id)object {
-    if (![object isKindOfClass:NSDictionary.class]) {
-        return nil;
-    }
+    if (![object isKindOfClass:NSDictionary.class]) return nil;
     id attributes = ((NSDictionary*)object)[@"attributes"];
     return [attributes isKindOfClass:NSDictionary.class] ? attributes : nil;
+}
+
+- (NSString*)largerArtworkURLString:(NSString*)urlString {
+    NSRegularExpression* expression = [NSRegularExpression
+        regularExpressionWithPattern:@"[0-9]+x[0-9]+bb"
+                              options:0
+                                error:nil];
+    if (expression == nil) return urlString;
+    NSRange range = NSMakeRange(0, urlString.length);
+    return [expression stringByReplacingMatchesInString:urlString
+                                                 options:0
+                                                   range:range
+                                            withTemplate:@"256x256bb"];
 }
 
 - (NSURLSessionDataTask*)performJSONRequest:(NSURLRequest*)request
@@ -97,31 +104,32 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
                                   (long)http.statusCode]];
         }
         if (failure == nil && data == nil) {
-            failure = [self errorWithCode:3 description:@"Apple Store ha restituito una risposta vuota."];
+            failure = [self errorWithCode:3
+                              description:@"Apple Store ha restituito una risposta vuota."];
         }
         if (failure == nil && data.length > kMOSAICStoreMaximumJSONBytes) {
-            failure = [self errorWithCode:4 description:@"La risposta Apple Store supera il limite di sicurezza."];
+            failure = [self errorWithCode:4
+                              description:@"La risposta Apple Store supera il limite di sicurezza."];
         }
         if (failure == nil) {
             NSError* jsonError = nil;
             root = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
             if (root == nil) {
-                failure = jsonError ?: [self errorWithCode:5 description:@"Risposta JSON Apple Store non valida."];
+                failure = jsonError ?: [self errorWithCode:5
+                                               description:@"Risposta JSON Apple Store non valida."];
             }
         }
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(root, failure);
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(root, failure); });
     }];
     [task resume];
     return task;
 }
 
+#pragma mark - Normalization
+
 - (NSMutableDictionary<NSString*, id>*)normalizedLookupItem:(NSDictionary*)item {
     NSMutableDictionary<NSString*, id>* value = [NSMutableDictionary dictionary];
-
-    NSDictionary<NSString*, NSString*>* strings = @{
+    NSDictionary<NSString*, NSString*>* stringFields = @{
         @"name" : @"trackName",
         @"seller" : @"sellerName",
         @"version" : @"version",
@@ -141,39 +149,27 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         @"fileSizeBytes" : @"fileSizeBytes",
         @"currency" : @"currency",
     };
-    [strings enumerateKeysAndObjectsUsingBlock:^(NSString* target, NSString* source, BOOL* stop) {
+    [stringFields enumerateKeysAndObjectsUsingBlock:^(NSString* target,
+                                                       NSString* source,
+                                                       BOOL* stop) {
         (void)stop;
         NSString* text = [self stringValue:item[source]];
-        if (text != nil) {
-            value[target] = text;
-        }
+        if (text != nil) value[target] = text;
     }];
 
-    NSNumber* adamID = [item[@"trackId"] isKindOfClass:NSNumber.class] ? item[@"trackId"] : nil;
-    if (adamID != nil) {
-        value[@"adamID"] = adamID;
-    }
-    NSNumber* rating = [item[@"averageUserRating"] isKindOfClass:NSNumber.class]
-        ? item[@"averageUserRating"] : nil;
-    if (rating != nil) {
-        value[@"rating"] = rating;
-    }
-    NSNumber* ratingCount = [item[@"userRatingCount"] isKindOfClass:NSNumber.class]
-        ? item[@"userRatingCount"] : nil;
-    if (ratingCount != nil) {
-        value[@"ratingCount"] = ratingCount;
-    }
-    NSNumber* price = [item[@"price"] isKindOfClass:NSNumber.class] ? item[@"price"] : nil;
-    if (price != nil) {
-        value[@"numericPrice"] = price;
+    for (NSString* key in @[ @"trackId", @"averageUserRating", @"userRatingCount", @"price" ]) {
+        id number = item[key];
+        if (![number isKindOfClass:NSNumber.class]) continue;
+        if ([key isEqualToString:@"trackId"]) value[@"adamID"] = number;
+        else if ([key isEqualToString:@"averageUserRating"]) value[@"rating"] = number;
+        else if ([key isEqualToString:@"userRatingCount"]) value[@"ratingCount"] = number;
+        else value[@"numericPrice"] = number;
     }
 
     for (NSString* key in @[ @"genres", @"languageCodesISO2A", @"advisories",
                               @"screenshotUrls", @"ipadScreenshotUrls" ]) {
         id array = item[key];
-        if ([array isKindOfClass:NSArray.class]) {
-            value[key] = array;
-        }
+        if ([array isKindOfClass:NSArray.class]) value[key] = array;
     }
     return value;
 }
@@ -183,17 +179,13 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     NSUInteger count = MIN(rawResults.count, kMOSAICStoreSearchLimit);
     for (NSUInteger index = 0; index < count; ++index) {
         id raw = rawResults[index];
-        if (![raw isKindOfClass:NSDictionary.class]) {
-            continue;
-        }
+        if (![raw isKindOfClass:NSDictionary.class]) continue;
         NSDictionary* item = (NSDictionary*)raw;
         NSString* kind = [self stringValue:item[@"kind"]];
-        if (kind != nil && ![kind isEqualToString:@"mac-software"]) {
-            continue;
-        }
-        NSMutableDictionary* normalized = [self normalizedLookupItem:item];
-        if ([normalized[@"name"] isKindOfClass:NSString.class] && normalized[@"adamID"] != nil) {
-            [apps addObject:normalized];
+        if (kind != nil && ![kind isEqualToString:@"mac-software"]) continue;
+        NSMutableDictionary* app = [self normalizedLookupItem:item];
+        if ([app[@"name"] isKindOfClass:NSString.class] && app[@"adamID"] != nil) {
+            [apps addObject:app];
         }
     }
     return apps;
@@ -201,79 +193,59 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
 
 - (NSArray<NSDictionary<NSString*, id>*>*)normalizedChartEntries:(id)rawEntries {
     NSArray* entries = nil;
-    if ([rawEntries isKindOfClass:NSArray.class]) {
-        entries = rawEntries;
-    } else if ([rawEntries isKindOfClass:NSDictionary.class]) {
-        entries = @[ rawEntries ];
-    } else {
-        return @[];
-    }
+    if ([rawEntries isKindOfClass:NSArray.class]) entries = rawEntries;
+    else if ([rawEntries isKindOfClass:NSDictionary.class]) entries = @[ rawEntries ];
+    else return @[];
 
     NSMutableArray<NSDictionary<NSString*, id>*>* apps = [NSMutableArray array];
     NSUInteger rank = 1;
     for (id raw in entries) {
-        if (![raw isKindOfClass:NSDictionary.class]) {
-            continue;
-        }
+        if (![raw isKindOfClass:NSDictionary.class]) continue;
         NSDictionary* entry = (NSDictionary*)raw;
         NSString* name = [self labelFromObject:entry[@"im:name"]];
         NSDictionary* idAttributes = [self attributesFromObject:entry[@"id"]];
         NSString* rawID = [self stringValue:idAttributes[@"im:id"]];
-        NSNumber* adamID = rawID.length > 0 ? @([rawID longLongValue]) : nil;
-        if (name.length == 0 || adamID == nil || adamID.longLongValue <= 0) {
-            continue;
-        }
+        long long numericID = rawID.longLongValue;
+        if (name.length == 0 || numericID <= 0) continue;
 
         NSMutableDictionary<NSString*, id>* app = [NSMutableDictionary dictionary];
         app[@"name"] = name;
-        app[@"adamID"] = adamID;
+        app[@"adamID"] = @(numericID);
         app[@"rank"] = @(rank++);
 
         NSString* seller = [self labelFromObject:entry[@"im:artist"]];
-        if (seller != nil) {
-            app[@"seller"] = seller;
-        }
         NSString* summary = [self labelFromObject:entry[@"summary"]];
-        if (summary != nil) {
-            app[@"description"] = summary;
-        }
         NSString* price = [self labelFromObject:entry[@"im:price"]];
-        if (price != nil) {
-            app[@"price"] = price;
-        }
+        if (seller != nil) app[@"seller"] = seller;
+        if (summary != nil) app[@"description"] = summary;
+        if (price != nil) app[@"price"] = price;
 
-        NSDictionary* categoryAttributes = [self attributesFromObject:entry[@"category"]];
-        NSString* genre = [self stringValue:categoryAttributes[@"label"]];
-        if (genre != nil) {
-            app[@"genre"] = genre;
-        }
+        NSDictionary* category = [self attributesFromObject:entry[@"category"]];
+        NSString* genre = [self stringValue:category[@"label"]];
+        if (genre != nil) app[@"genre"] = genre;
 
         id rawImages = entry[@"im:image"];
         if ([rawImages isKindOfClass:NSArray.class]) {
             NSString* artwork = [self labelFromObject:[(NSArray*)rawImages lastObject]];
-            if (artwork != nil) {
-                app[@"artwork"] = artwork;
-            }
+            if (artwork != nil) app[@"artwork"] = [self largerArtworkURLString:artwork];
         }
 
         id rawLink = entry[@"link"];
-        NSDictionary* linkAttributes = nil;
+        NSDictionary* selectedLink = nil;
         if ([rawLink isKindOfClass:NSDictionary.class]) {
-            linkAttributes = [self attributesFromObject:rawLink];
+            selectedLink = [self attributesFromObject:rawLink];
         } else if ([rawLink isKindOfClass:NSArray.class]) {
             for (id candidate in (NSArray*)rawLink) {
-                NSDictionary* candidateAttributes = [self attributesFromObject:candidate];
-                NSString* href = [self stringValue:candidateAttributes[@"href"]];
+                NSDictionary* attributes = [self attributesFromObject:candidate];
+                NSString* href = [self stringValue:attributes[@"href"]];
                 if ([href hasPrefix:@"https://apps.apple.com/"]) {
-                    linkAttributes = candidateAttributes;
+                    selectedLink = attributes;
                     break;
                 }
             }
         }
-        NSString* url = [self stringValue:linkAttributes[@"href"]];
-        if (url != nil) {
-            app[@"url"] = url;
-        }
+        NSString* url = [self stringValue:selectedLink[@"href"]];
+        if (url != nil) app[@"url"] = url;
         [apps addObject:app];
     }
     return apps;
@@ -281,12 +253,12 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
 
 #pragma mark - Public catalog
 
-- (NSURLSessionDataTask*)fetchChart:(MOSAICStoreChart)chart
-                            genreID:(nullable NSNumber*)genreID
-                         completion:(MOSAICStoreAppsCompletion)completion {
+- (nullable NSURLSessionDataTask*)fetchChart:(MOSAICStoreChart)chart
+                                      genreID:(nullable NSNumber*)genreID
+                                   completion:(MOSAICStoreAppsCompletion)completion {
     NSString* feed = nil;
     switch (chart) {
-        case MOSAICStoreChartTrending: feed = @"topfreemacapps"; break;
+        case MOSAICStoreChartTrending:
         case MOSAICStoreChartTopFree: feed = @"topfreemacapps"; break;
         case MOSAICStoreChartTopPaid: feed = @"toppaidmacapps"; break;
         case MOSAICStoreChartTopGrossing: feed = @"topgrossingmacapps"; break;
@@ -294,9 +266,7 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
 
     NSString* path = [NSString stringWithFormat:@"/%@/rss/%@/limit=%lu",
         self.countryCode, feed, (unsigned long)kMOSAICStoreChartLimit];
-    if (genreID != nil) {
-        path = [path stringByAppendingFormat:@"/genre=%@", genreID];
-    }
+    if (genreID != nil) path = [path stringByAppendingFormat:@"/genre=%@", genreID];
     path = [path stringByAppendingString:@"/json"];
 
     NSURLComponents* components = [[NSURLComponents alloc] init];
@@ -305,9 +275,10 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     components.path = path;
     NSURL* url = components.URL;
     if (url == nil) {
-        NSError* error = [self errorWithCode:10 description:@"Impossibile costruire la URL della classifica Mac."];
+        NSError* error = [self errorWithCode:10
+                                 description:@"Impossibile costruire la URL della classifica Mac."];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], error); });
-        return [[NSURLSessionDataTask alloc] init];
+        return nil;
     }
 
     NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
@@ -320,13 +291,12 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         NSDictionary* dictionary = [root isKindOfClass:NSDictionary.class] ? root : nil;
         NSDictionary* feedObject = [dictionary[@"feed"] isKindOfClass:NSDictionary.class]
             ? dictionary[@"feed"] : nil;
-        NSArray* apps = [self normalizedChartEntries:feedObject[@"entry"]];
-        completion(apps, nil);
+        completion([self normalizedChartEntries:feedObject[@"entry"]], nil);
     }];
 }
 
-- (NSURLSessionDataTask*)searchForQuery:(NSString*)query
-                             completion:(MOSAICStoreAppsCompletion)completion {
+- (nullable NSURLSessionDataTask*)searchForQuery:(NSString*)query
+                                       completion:(MOSAICStoreAppsCompletion)completion {
     NSURLComponents* components = [[NSURLComponents alloc] init];
     components.scheme = @"https";
     components.host = @"itunes.apple.com";
@@ -342,9 +312,10 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     ];
     NSURL* url = components.URL;
     if (url == nil) {
-        NSError* error = [self errorWithCode:11 description:@"Impossibile costruire la ricerca Apple Store."];
+        NSError* error = [self errorWithCode:11
+                                 description:@"Impossibile costruire la ricerca Apple Store."];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], error); });
-        return [[NSURLSessionDataTask alloc] init];
+        return nil;
     }
 
     return [self performJSONRequest:[NSURLRequest requestWithURL:url]
@@ -356,15 +327,16 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         NSDictionary* dictionary = [root isKindOfClass:NSDictionary.class] ? root : nil;
         id rawResults = dictionary[@"results"];
         if (![rawResults isKindOfClass:NSArray.class]) {
-            completion(@[], [self errorWithCode:12 description:@"Risultati ricerca Apple Store non validi."]);
+            completion(@[], [self errorWithCode:12
+                                    description:@"Risultati ricerca Apple Store non validi."]);
             return;
         }
         completion([self normalizedSearchResults:rawResults], nil);
     }];
 }
 
-- (NSURLSessionDataTask*)lookupAppWithID:(NSNumber*)adamID
-                              completion:(MOSAICStoreAppCompletion)completion {
+- (nullable NSURLSessionDataTask*)lookupAppWithID:(NSNumber*)adamID
+                                        completion:(MOSAICStoreAppCompletion)completion {
     NSURLComponents* components = [[NSURLComponents alloc] init];
     components.scheme = @"https";
     components.host = @"itunes.apple.com";
@@ -376,9 +348,10 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     ];
     NSURL* url = components.URL;
     if (url == nil) {
-        NSError* error = [self errorWithCode:13 description:@"Impossibile costruire il lookup Apple Store."];
+        NSError* error = [self errorWithCode:13
+                                 description:@"Impossibile costruire il lookup Apple Store."];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, error); });
-        return [[NSURLSessionDataTask alloc] init];
+        return nil;
     }
 
     return [self performJSONRequest:[NSURLRequest requestWithURL:url]
@@ -393,16 +366,18 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         NSDictionary* item = [results.firstObject isKindOfClass:NSDictionary.class]
             ? results.firstObject : nil;
         if (item == nil) {
-            completion(nil, [self errorWithCode:14 description:@"L'app non è disponibile in questo Store."]);
+            completion(nil, [self errorWithCode:14
+                                    description:@"L'app non è disponibile in questo Store."]);
             return;
         }
         completion([self normalizedLookupItem:item], nil);
     }];
 }
 
-- (NSURLSessionDataTask*)fetchReviewsForAppID:(NSNumber*)adamID
-                                   completion:(MOSAICStoreReviewsCompletion)completion {
-    NSString* path = [NSString stringWithFormat:@"/%@/rss/customerreviews/page=1/id=%@/sortby=mostrecent/json",
+- (nullable NSURLSessionDataTask*)fetchReviewsForAppID:(NSNumber*)adamID
+                                             completion:(MOSAICStoreReviewsCompletion)completion {
+    NSString* path = [NSString stringWithFormat:
+        @"/%@/rss/customerreviews/page=1/id=%@/sortBy=mostRecent/json",
         self.countryCode, adamID.stringValue];
     NSURLComponents* components = [[NSURLComponents alloc] init];
     components.scheme = @"https";
@@ -410,9 +385,10 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
     components.path = path;
     NSURL* url = components.URL;
     if (url == nil) {
-        NSError* error = [self errorWithCode:15 description:@"Impossibile costruire la richiesta recensioni."];
+        NSError* error = [self errorWithCode:15
+                                 description:@"Impossibile costruire la richiesta recensioni."];
         dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], error); });
-        return [[NSURLSessionDataTask alloc] init];
+        return nil;
     }
 
     return [self performJSONRequest:[NSURLRequest requestWithURL:url]
@@ -428,20 +404,17 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         NSArray* entries = [rawEntries isKindOfClass:NSArray.class] ? rawEntries : @[];
         NSMutableArray<NSDictionary<NSString*, id>*>* reviews = [NSMutableArray array];
         for (id raw in entries) {
-            if (![raw isKindOfClass:NSDictionary.class] || reviews.count >= 5) {
-                continue;
-            }
+            if (![raw isKindOfClass:NSDictionary.class] || reviews.count >= 5) continue;
             NSDictionary* entry = (NSDictionary*)raw;
             NSString* content = [self labelFromObject:entry[@"content"]];
             NSString* title = [self labelFromObject:entry[@"title"]];
-            NSString* author = [self labelFromObject:entry[@"author"]];
+            NSString* author = nil;
             if ([entry[@"author"] isKindOfClass:NSDictionary.class]) {
                 author = [self labelFromObject:((NSDictionary*)entry[@"author"])[@"name"]];
             }
             NSString* ratingString = [self labelFromObject:entry[@"im:rating"]];
-            if (content.length == 0 || ratingString.length == 0) {
-                continue;
-            }
+            if (content.length == 0 || ratingString.length == 0) continue;
+
             NSMutableDictionary* review = [NSMutableDictionary dictionary];
             review[@"content"] = content;
             review[@"rating"] = @([ratingString integerValue]);
@@ -481,7 +454,7 @@ static NSUInteger const kMOSAICStoreSearchLimit = 50;
         NSHTTPURLResponse* http = [response isKindOfClass:NSHTTPURLResponse.class]
             ? (NSHTTPURLResponse*)response : nil;
         if (error == nil && data.length > 0 && data.length <= kMOSAICStoreMaximumImageBytes &&
-            http.statusCode >= 200 && http.statusCode < 300) {
+            http != nil && http.statusCode >= 200 && http.statusCode < 300) {
             image = [UIImage imageWithData:data];
             if (image != nil) {
                 [self.imageCache setObject:image forKey:urlString cost:(NSUInteger)data.length];
