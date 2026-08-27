@@ -16,6 +16,18 @@ targets:
     sources:
       - path: ../../src/compatibility/shims/ios/system/MosaicSystemCompat.c
       - path: ../../src/compatibility/shims/ios/system/MosaicDlopenCompat.c
+      - path: ../../src/process/src/CommandRuntime.cpp
+      - path: ../../src/process/src/CommandRuntimeSupport.cpp
+      - path: ../../src/process/src/CommandRuntimeFilesystem.cpp
+      - path: ../../src/process/src/CommandRuntimeLexer.cpp
+      - path: ../../src/process/src/CommandRuntimeParser.cpp
+      - path: ../../src/process/src/CommandBuiltins.cpp
+      - path: ../../src/process/src/CommandBuiltinsShell.cpp
+      - path: ../../src/process/src/CommandBuiltinsSystem.cpp
+      - path: ../../src/process/src/CommandBuiltinsRead.cpp
+      - path: ../../src/process/src/CommandBuiltinsText.cpp
+      - path: ../../src/process/src/CommandBuiltinsWrite.cpp
+      - path: ../../src/process/src/CommandRuntimeBridge.cpp
     settings:
       base:
         PRODUCT_NAME: MSys
@@ -23,6 +35,8 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/process/include
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
   MosaicIOKitShim:
     type: framework
