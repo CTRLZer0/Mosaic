@@ -182,6 +182,13 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
     [self.mutableSessions insertObject:session atIndex:0];
     self.activeLogID = logID;
     [self saveSessions];
+    NSURL* logURL = [self.logsDirectory URLByAppendingPathComponent:
+        [NSString stringWithFormat:@"%@.log", logID]];
+    [NSFileManager.defaultManager createFileAtPath:logURL.path
+                                           contents:nil
+                                         attributes:nil];
+    [self appendLine:@"[Mosaic] sessione avviata; log persistente attivo."
+          toSession:logID];
     return logID;
     }
 }
@@ -204,6 +211,7 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
         [handle seekToEndOfFile];
         [handle writeData:[[line stringByAppendingString:@"\n"]
             dataUsingEncoding:NSUTF8StringEncoding]];
+        [handle synchronizeFile];
         [handle closeFile];
     } @catch (NSException* exception) {
         [handle closeFile];
@@ -230,19 +238,22 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
 
 - (void)reconcileIncompleteSessions {
     @synchronized (self) {
-    if (self.activeLogID.length == 0) {
-        return;
-    }
+    BOOL changed = NO;
     for (MOSAICLogSession* session in self.mutableSessions) {
-        if ([session.logID isEqualToString:self.activeLogID] && session.endedAt == nil) {
+        if (session.endedAt == nil) {
             session.crashed = YES;
-            session.outcome = @"Crash rilevato al riavvio dell'host";
+            session.outcome = @"Interruzione rilevata al riavvio dell'host";
             session.endedAt = [NSDate date];
-            break;
+            [self appendLine:
+                @"[Mosaic] l'host è stato interrotto prima del completamento della run; sessione conservata per analisi."
+                  toSession:session.logID];
+            changed = YES;
         }
     }
     self.activeLogID = nil;
-    [self saveSessions];
+    if (changed) {
+        [self saveSessions];
+    }
     }
 }
 

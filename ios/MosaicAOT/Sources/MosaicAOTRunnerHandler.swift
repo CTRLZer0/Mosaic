@@ -3,9 +3,9 @@ import Foundation
 
 private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 
-// File-scope crash diagnostics: gli handler di segnale sono @convention(c) e
-// non possono catturare stato, quindi fd e vecchie disposizioni sono globali.
-// nonisolated(unsafe): accesso solo dal thread del guest.
+// The signal handler only reads this descriptor and writes a static record.
+// Keep it outside the handler closure because @convention(c) closures cannot
+// capture Swift state.
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
 // Chromium uses `brk #0` for CHECK/NOTREACHED failures in static
@@ -15,14 +15,22 @@ private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIG
 
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     let fd = mosaicCrashLogFD
-    guard fd >= 0 else { return }
-    let header = "[MosaicRunner] segnale \(signal) nel processo guest; backtrace:\n"
-    header.withCString { bytes in
-        _ = write(fd, bytes, strlen(bytes))
+    if fd >= 0 {
+        let message: StaticString
+        switch signal {
+        case SIGSEGV: message = "[MosaicRunner] guest fatal signal: SIGSEGV\n"
+        case SIGBUS: message = "[MosaicRunner] guest fatal signal: SIGBUS\n"
+        case SIGABRT: message = "[MosaicRunner] guest fatal signal: SIGABRT\n"
+        case SIGILL: message = "[MosaicRunner] guest fatal signal: SIGILL\n"
+        case SIGFPE: message = "[MosaicRunner] guest fatal signal: SIGFPE\n"
+        case SIGTRAP: message = "[MosaicRunner] guest fatal signal: SIGTRAP\n"
+        default: message = "[MosaicRunner] guest fatal signal: unknown\n"
+        }
+        message.withUTF8Buffer { bytes in
+            _ = write(fd, bytes.baseAddress, bytes.count)
+        }
+        _ = fsync(fd)
     }
-    var frames = [UnsafeMutableRawPointer?](repeating: nil, count: 64)
-    let count = backtrace(&frames, 64)
-    backtrace_symbols_fd(&frames, count, fd)
     _exit(128 + signal)
 }
 
@@ -182,77 +190,79 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory)
                 }
 
-                // Precarica tutti gli shim con RTLD_GLOBAL. Diversi framework
-                // desktop (in particolare GLFW/HIToolbox) risolvono funzioni
-                // anche tramite dlsym(NULL, ...), non solo col binding dyld a
-                // due livelli del guest.
-                let loadedShims = self.installCompatibilityShims()
-                guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
-                    let reason = dlerror().map { String(cString: $0) }
-                        ?? "dyld non ha fornito dettagli."
-                    throw self.runnerError("dlopen: \(reason)")
-                }
-                try self.writeProgress(
-                    phase: "symbols",
-                    message: "Mach-O caricato; ricerca dell’entry point…",
-                    startedAt: startedAt,
-                    to: responseURL
-                )
-                guard let symbol = dlsym(handle, "main") else {
-                    throw self.runnerError("Il guest non esporta il simbolo main.")
-                }
-
-                typealias GuestMain = @convention(c) (
-                    Int32,
-                    UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
-                ) -> Int32
-                typealias GuestGLFWGetError = @convention(c) (
-                    UnsafeMutablePointer<UnsafePointer<CChar>?>?
-                ) -> Int32
-                let entry = unsafeBitCast(symbol, to: GuestMain.self)
-                let glfwGetError = dlsym(handle, "glfwGetError").map {
-                    unsafeBitCast($0, to: GuestGLFWGetError.self)
-                }
-                let argument = strdup(executableURL.path)
-                defer { free(argument) }
-                // Chromium (Brave) in un'estensione iOS non può spawnare i
-                // child process (zygote/GPU/renderer): posix_spawn è vietato
-                // dal sandbox. --single-process evita ogni spawning;
-                // --no-sandbox evita la sandbox Seatbelt macOS;
-                // --enable-logging=stderr affida a stderr (canalizzato nel
-                // log) i log di init del browser.
-                // --disable-breakpad: senza, Crashpad/Breakpad installa i
-                // propri handler e cancella i nostri handler diagnostici.
-                // --js-flags plafona l'heap V8: single-process dentro un'appex
-                // viene ucciso da jetsam molto prima della VRAM desktop.
-                let diagnosticFlags = [
-                    "--single-process",
-                    "--no-sandbox",
-                    "--enable-logging=stderr",
-                    "--disable-breakpad",
-                    "--js-flags=--max-old-space-size=512",
-                ]
-                var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
-                defer {
-                    for flag in arguments.dropFirst() {
-                        free(flag)
-                    }
-                }
-                for flag in diagnosticFlags {
-                    arguments.append(strdup(flag))
-                }
-                arguments.append(nil)
-                try self.writeProgress(
-                    phase: "running",
-                    message: "Entry point avviato nel runner AOT (main thread).",
-                    startedAt: startedAt,
-                    to: responseURL
-                )
                 return try self.captureOutput(to: outputURL) {
+                    // Install output capture and crash diagnostics before
+                    // loading any guest image. Static initializers run during
+                    // dlopen and must be covered by the same run record.
+                    try? self.writeProgress(
+                        phase: "running",
+                        message: "Runner isolato; caricamento del guest…",
+                        startedAt: startedAt,
+                        to: responseURL
+                    )
+
+                    // Load compatibility providers globally. Some desktop
+                    // frameworks resolve symbols through dlsym(NULL, ...).
+                    let loadedShims = self.installCompatibilityShims()
                     let prelude = "[MosaicRunner] cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
                     }
+
+                    guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
+                        let reason = dlerror().map { String(cString: $0) }
+                            ?? "dyld non ha fornito dettagli."
+                        throw self.runnerError("dlopen: \(reason)")
+                    }
+                    try self.writeProgress(
+                        phase: "symbols",
+                        message: "Mach-O caricato; ricerca dell’entry point…",
+                        startedAt: startedAt,
+                        to: responseURL
+                    )
+                    guard let symbol = dlsym(handle, "main") else {
+                        throw self.runnerError("Il guest non esporta il simbolo main.")
+                    }
+
+                    typealias GuestMain = @convention(c) (
+                        Int32,
+                        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+                    ) -> Int32
+                    typealias GuestGLFWGetError = @convention(c) (
+                        UnsafeMutablePointer<UnsafePointer<CChar>?>?
+                    ) -> Int32
+                    let entry = unsafeBitCast(symbol, to: GuestMain.self)
+                    let glfwGetError = dlsym(handle, "glfwGetError").map {
+                        unsafeBitCast($0, to: GuestGLFWGetError.self)
+                    }
+                    let argument = strdup(executableURL.path)
+                    defer { free(argument) }
+                    // Chromium cannot spawn child processes inside an iOS
+                    // extension. These flags keep startup in one process and
+                    // route browser diagnostics to the persistent log.
+                    let diagnosticFlags = [
+                        "--single-process",
+                        "--no-sandbox",
+                        "--enable-logging=stderr",
+                        "--disable-breakpad",
+                        "--js-flags=--max-old-space-size=512",
+                    ]
+                    var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
+                    defer {
+                        for flag in arguments.dropFirst() {
+                            free(flag)
+                        }
+                    }
+                    for flag in diagnosticFlags {
+                        arguments.append(strdup(flag))
+                    }
+                    arguments.append(nil)
+                    try self.writeProgress(
+                        phase: "running",
+                        message: "Entry point avviato nel runner AOT (main thread).",
+                        startedAt: startedAt,
+                        to: responseURL
+                    )
                     let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
                         entry(1, buffer.baseAddress)
                     }
@@ -302,15 +312,30 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             at: url.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try Data().write(to: url, options: .atomic)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            guard FileManager.default.createFile(
+                atPath: url.path,
+                contents: nil,
+                attributes: [.posixPermissions: 0o600]
+            ) else {
+                throw runnerError("Impossibile creare il log del runner.")
+            }
+        }
     }
 
-    private func captureOutput(to url: URL, run: () -> Int32) throws -> Int32 {
+    private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
         let output = try FileHandle(forWritingTo: url)
+        try output.seekToEnd()
+        let crashLogFD = open(url.path, O_WRONLY | O_APPEND)
+        guard crashLogFD >= 0 else {
+            try? output.close()
+            throw runnerError("Impossibile aprire il log del runner.")
+        }
         let pipe = Pipe()
         let savedStdout = dup(STDOUT_FILENO)
         let savedStderr = dup(STDERR_FILENO)
         guard savedStdout >= 0, savedStderr >= 0 else {
+            close(crashLogFD)
             try? output.close()
             throw runnerError("Impossibile catturare stdout/stderr del guest.")
         }
@@ -334,12 +359,10 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
 
-        // Un crash silenzioso del guest (SEGV/BUS/ABORT/ILL) non produce
-        // alcun output: installa handler che scrivono segnale + backtrace nel
-        // file di log prima di uscire, così l'host non vede solo un
-        // "heartbeat perso" senza motivo.
-        installCrashLogging(to: output.fileDescriptor)
-        defer { restoreCrashLogging() }
+        // Install before invoking any guest code, including static initializers
+        // reached by dlopen. The crash path writes to an independent O_APPEND
+        // descriptor, so it cannot race FileHandle's current offset.
+        installCrashLogging(to: crashLogFD)
 
         // Marker iniziale: attesta end-to-end che lo streaming host->runner
         // funziona (l'host lo mostra in console se il tail è attivo).
@@ -375,23 +398,35 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         }
         heartbeat.resume()
 
-        let exitCode = run()
-        heartbeat.cancel()
-        fflush(nil)
-        dup2(savedStdout, STDOUT_FILENO)
-        dup2(savedStderr, STDERR_FILENO)
-        close(savedStdout)
-        close(savedStderr)
-        try? pipe.fileHandleForWriting.close()
-        // Give the readability handler one scheduling turn to drain the final
-        // bytes before publishing the completed response.
-        usleep(20_000)
-        pipe.fileHandleForReading.readabilityHandler = nil
-        outputLock.lock()
-        try? output.synchronize()
-        outputLock.unlock()
-        try? output.close()
-        return exitCode
+        defer {
+            heartbeat.cancel()
+            fflush(nil)
+            dup2(savedStdout, STDOUT_FILENO)
+            dup2(savedStderr, STDERR_FILENO)
+            close(savedStdout)
+            close(savedStderr)
+            try? pipe.fileHandleForWriting.close()
+            // Give the readability handler one scheduling turn to drain the
+            // final bytes before the output handle is closed.
+            usleep(20_000)
+            pipe.fileHandleForReading.readabilityHandler = nil
+            outputLock.lock()
+            try? output.synchronize()
+            outputLock.unlock()
+            try? output.close()
+            restoreCrashLogging()
+            close(crashLogFD)
+        }
+
+        do {
+            return try run()
+        } catch {
+            let diagnostic = "[MosaicRunner] runner error: \(error.localizedDescription)\n"
+            diagnostic.withCString { bytes in
+                _ = write(STDERR_FILENO, bytes, strlen(bytes))
+            }
+            throw error
+        }
     }
 
     private func writeProgress(

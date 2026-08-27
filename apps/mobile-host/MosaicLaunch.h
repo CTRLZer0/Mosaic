@@ -20,7 +20,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// UUID of the shared input stream consumed by the runner while this guest is
 /// alive. It is nil when preparation fails before the extension starts.
 @property(nonatomic, copy, nullable) NSString* inputKey;
+/// YES when the runner remains alive after the initial launch result. The
+/// caller must keep the run session open until the termination callback.
+@property(nonatomic, assign) BOOL remainsRunning;
 @end
+
+typedef void (^MOSAICGuestTerminationHandler)(MOSAICGuestLaunchResult* result);
 
 /// Launches a guest bundle without any debugger: extracts the Mach-O from the
 /// AOT image, converts it to a signed dylib (with the host's certificate) and
@@ -30,7 +35,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// guest writes to stdout/stderr.
 FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuest(
     NSString* bundlePath, NSArray<NSString*>* arguments,
-    void (^_Nullable outputHandler)(NSString* line));
+    void (^_Nullable outputHandler)(NSString* line),
+    MOSAICGuestTerminationHandler _Nullable terminationHandler);
 
 /// Appends one normalized input event to the active guest's shared stream.
 /// Events are JSON lines so short taps and key presses are not lost between

@@ -110,7 +110,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath) {
     // dell'host e caricato via dlopen — dyld mappa i segmenti eseguibili
     // senza bisogno di un debugger. Il vecchio percorso resta disponibile
     // negli strumenti host (mosaic-run) e nei test.
-    MOSAICGuestLaunchResult* launch = MOSAICLaunchGuest(bundlePath, @[], nil);
+    MOSAICGuestLaunchResult* launch = MOSAICLaunchGuest(bundlePath, @[], nil, nil);
     outcome.ran = launch.ran;
     outcome.title = launch.title;
     outcome.message = launch.message;
