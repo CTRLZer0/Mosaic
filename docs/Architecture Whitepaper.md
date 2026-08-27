@@ -18,10 +18,10 @@ The current scope includes:
 - XPC;
 - LaunchServices / NSWorkspace;
 - input, clipboard, and drag-and-drop support;
-- native Metal;
+- native Metal (the default graphics backend on iOS/iPadOS);
 - CoreGraphics / QuartzCore;
-- ANGLE;
-- MoltenVK;
+- ANGLE (OpenGL ES-to-Metal compatibility path);
+- MoltenVK (optional Vulkan-to-Metal path for Vulkan-native applications);
 - audio/video support;
 - Swift runtime support;
 - an x86_64/DBT backend;
@@ -39,5 +39,16 @@ The central architectural principle is:
 Mosaic should not become a miniature macOS. It should take advantage of the fact that iPadOS and iOS already provide Darwin, Mach, ARM64, libSystem, Objective-C, Foundation, CoreFoundation, CoreGraphics, QuartzCore, Metal, and a large portion of the networking and multimedia stack.
 
 Mosaic-specific development should therefore focus primarily on the **loader, routing, AppKit compatibility, desktop services, and compatibility tooling**, while reusing existing host functionality wherever technically and legally possible.
+
+## Graphics backend policy
+
+Metal is the preferred backend. It is the API exposed directly by Apple GPUs
+and is the path with the least translation overhead. OpenGL guests such as
+MemDBG should use an OpenGL-to-Metal layer (ANGLE when bundled and validated),
+with the current OpenGL ES surface retained as a fallback for bring-up. Vulkan
+is supported as an opt-in compatibility backend through MoltenVK: it is useful
+for games that already depend on Vulkan, but adding it does not improve an
+OpenGL application and introduces a second translation layer. Backend choice
+is therefore a compatibility/profile decision, not a global switch.
 
 The complete technical whitepaper is maintained in Markdown alongside the rest of the project documentation.
