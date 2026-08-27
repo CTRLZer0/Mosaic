@@ -15,8 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) UILabel* aotBadgeLabel;
 @property(nonatomic, strong) UIButton* runButton;
 @property(nonatomic, strong, nullable) UIButton* buildAOTButton;
-@property(nonatomic, strong) UIStackView* actionsStack;
-@property(nonatomic, strong) UIStackView* inspectorStack;
+@property(nonatomic, strong) UIButton* toolsButton;
 @property(nonatomic, strong) UIStackView* primaryStack;
 @property(nonatomic, strong) UIStackView* infoStack;
 @property(nonatomic, strong, nullable) UILabel* statusValueLabel;
@@ -129,94 +128,30 @@ NS_ASSUME_NONNULL_BEGIN
         [self.view addSubview:self.buildAOTButton];
     }
 
-    UIButton* shareButton = [self actionButtonWithTitle:@"Condividi"
-                                                  image:@"square.and.arrow.up"
-                                                 action:@selector(shareTapped)];
-    UIButton* copyButton = [self actionButtonWithTitle:@"Copia ID"
-                                                 image:@"doc.on.doc"
-                                                action:@selector(copyTapped)];
-    UIButton* deleteButton = [self actionButtonWithTitle:@"Elimina"
-                                                   image:@"trash"
-                                                  action:@selector(deleteTapped)];
-    deleteButton.tintColor = UIColor.systemRedColor;
-
-    self.actionsStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        shareButton, copyButton, deleteButton
-    ]];
-    self.actionsStack.translatesAutoresizingMaskIntoConstraints = NO;
-    self.actionsStack.axis = UILayoutConstraintAxisHorizontal;
-    self.actionsStack.distribution = UIStackViewDistributionFillEqually;
-    self.actionsStack.spacing = 10;
-
-    UIButton* analyzeButton = [self actionButtonWithTitle:@"Analizza compatibilità"
-                                                     image:@"checkmark.seal"
-                                                    action:@selector(analyzeTapped)];
-    UIButton* planButton = [self actionButtonWithTitle:@"Piano di esecuzione"
-                                                  image:@"arrow.triangle.branch"
-                                                 action:@selector(planTapped)];
-    UIButton* dependenciesButton = [self actionButtonWithTitle:@"Dipendenze"
-                                                          image:@"shippingbox"
-                                                         action:@selector(dependenciesTapped)];
-    UIButton* logsButton = [self actionButtonWithTitle:@"Log"
-                                                image:@"doc.text"
-                                               action:@selector(logsTapped)];
-    UIButton* dataButton = [self actionButtonWithTitle:@"Dati app"
-                                                image:@"folder"
-                                               action:@selector(dataTapped)];
-    UIButton* reportButton = [self actionButtonWithTitle:@"Esporta report"
-                                                  image:@"square.and.arrow.up"
-                                                 action:@selector(reportTapped)];
-    UIButton* diagnosticButton = [self actionButtonWithTitle:@"Pacchetto diagnostico"
-                                                       image:@"stethoscope"
-                                                      action:@selector(diagnosticTapped)];
-    UIButton* profileButton = [self actionButtonWithTitle:@"Profilo compatibilità"
-                                                    image:@"person.text.rectangle"
-                                                   action:@selector(profileTapped)];
-    self.inspectorStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        [self actionRowWithButtons:@[ analyzeButton, planButton ]],
-        [self actionRowWithButtons:@[ dependenciesButton, logsButton ]],
-        [self actionRowWithButtons:@[ dataButton, reportButton ]],
-        [self actionRowWithButtons:@[ diagnosticButton, profileButton ]],
-    ]];
-    self.inspectorStack.translatesAutoresizingMaskIntoConstraints = NO;
-    self.inspectorStack.axis = UILayoutConstraintAxisVertical;
-    self.inspectorStack.spacing = 8;
+    self.toolsButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.toolsButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration* toolsConfiguration =
+        [UIButtonConfiguration borderedButtonConfiguration];
+    toolsConfiguration.title = @"Strumenti e diagnostica";
+    toolsConfiguration.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
+    toolsConfiguration.imagePadding = 8;
+    toolsConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    self.toolsButton.configuration = toolsConfiguration;
+    [self.toolsButton addTarget:self
+                         action:@selector(toolsTapped)
+               forControlEvents:UIControlEventTouchUpInside];
 
     NSMutableArray* primaryViews = [NSMutableArray arrayWithObject:self.runButton];
     if (self.buildAOTButton) {
         [primaryViews addObject:self.buildAOTButton];
     }
-    [primaryViews addObject:self.actionsStack];
-    [primaryViews addObject:self.inspectorStack];
+    [primaryViews addObject:self.toolsButton];
 
     self.primaryStack = [[UIStackView alloc] initWithArrangedSubviews:primaryViews];
     self.primaryStack.translatesAutoresizingMaskIntoConstraints = NO;
     self.primaryStack.axis = UILayoutConstraintAxisVertical;
     self.primaryStack.spacing = 10;
     [self.view addSubview:self.primaryStack];
-}
-
-- (UIStackView*)actionRowWithButtons:(NSArray<UIButton*>*)buttons {
-    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.distribution = UIStackViewDistributionFillEqually;
-    row.spacing = 8;
-    return row;
-}
-
-- (UIButton*)actionButtonWithTitle:(NSString*)title
-                             image:(NSString*)imageName
-                            action:(SEL)action {
-    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration* configuration =
-        [UIButtonConfiguration grayButtonConfiguration];
-    configuration.title = title;
-    configuration.image = [UIImage systemImageNamed:imageName];
-    configuration.imagePadding = 6;
-    configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
-    button.configuration = configuration;
-    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    return button;
 }
 
 - (void)buildInfoRows {
@@ -230,13 +165,13 @@ NS_ASSUME_NONNULL_BEGIN
     uint64_t size = [manager bundleSizeForEntry:self.entry];
 
     [self addInfoRowWithTitle:@"Dimensione" value:[MOSAICLibraryManager formattedSize:size]];
-    [self addInfoRowWithTitle:@"Bundle ID" value:self.entry.bundleIdentifier ?: @"—"];
     [self addInfoRowWithTitle:@"Versione" value:self.entry.version ?: @"—"];
     NSString* archLabel = self.architecture ?: @"—";
     [self addInfoRowWithTitle:@"Architettura" value:archLabel];
-    [self addInfoRowWithTitle:@"Importata" value:[MOSAICLibraryManager formattedDate:self.entry.importedAt]];
-    [self addInfoRowWithTitle:@"Ultimo avvio" value:[MOSAICLibraryManager formattedDate:self.entry.lastLaunchAt]];
-    [self addInfoRowWithTitle:@"Avvii" value:[NSString stringWithFormat:@"%ld", (long)self.entry.launchCount]];
+    NSString* launchSummary = [NSString stringWithFormat:@"%@ · %ld avvii",
+        [MOSAICLibraryManager formattedDate:self.entry.lastLaunchAt],
+        (long)self.entry.launchCount];
+    [self addInfoRowWithTitle:@"Ultimo avvio" value:launchSummary];
 
     BOOL aotReady = [manager isAOTReady:self.entry];
     BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
@@ -456,6 +391,87 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 #pragma mark - Actions
+
+- (void)toolsTapped {
+    UIAlertController* menu = [UIAlertController
+        alertControllerWithTitle:@"Strumenti"
+                         message:@"Azioni avanzate per questa applicazione"
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Analizza compatibilità"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self analyzeTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Piano di esecuzione"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self planTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Dipendenze"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self dependenciesTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Log"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self logsTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Dati app"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self dataTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Profilo compatibilità"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self profileTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Esporta report compatibilità"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self reportTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Esporta pacchetto diagnostico"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self diagnosticTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Condividi bundle"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self shareTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Copia ID bundle"
+                                             style:UIAlertActionStyleDefault
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self copyTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Elimina app"
+                                             style:UIAlertActionStyleDestructive
+                                           handler:^(UIAlertAction* action) {
+        (void)action;
+        [self deleteTapped];
+    }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                             style:UIAlertActionStyleCancel
+                                           handler:nil]];
+    if (menu.popoverPresentationController != nil) {
+        menu.popoverPresentationController.sourceView = self.toolsButton;
+        menu.popoverPresentationController.sourceRect = self.toolsButton.bounds;
+    }
+    [self presentViewController:menu animated:YES completion:nil];
+}
 
 - (void)runTapped {
     if (self.delegate) {
