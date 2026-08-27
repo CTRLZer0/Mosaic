@@ -8,6 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, copy) NSString* message;
 @property(nonatomic, assign) NSTimeInterval duration;
+/// UUID of the shared input stream consumed by the runner while this guest is
+/// alive. It is nil when preparation fails before the extension starts.
+@property(nonatomic, copy, nullable) NSString* inputKey;
 @end
 
 /// Launches a guest bundle without any debugger: extracts the Mach-O from the
@@ -19,5 +22,12 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuest(
     NSString* bundlePath, NSArray<NSString*>* arguments,
     void (^_Nullable outputHandler)(NSString* line));
+
+/// Appends one normalized input event to the active guest's shared stream.
+/// Events are JSON lines so short taps and key presses are not lost between
+/// two framebuffer polls. Returns NO when the key/path or serialization is
+/// invalid.
+FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEvent(
+    NSString* inputKey, NSDictionary<NSString*, id>* event);
 
 NS_ASSUME_NONNULL_END

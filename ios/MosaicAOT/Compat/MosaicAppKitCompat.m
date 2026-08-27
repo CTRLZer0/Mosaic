@@ -5,6 +5,7 @@
 #import <objc/message.h>
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +19,25 @@
 typedef NSUInteger NSWindowStyleMask;
 typedef NSUInteger NSBackingStoreType;
 typedef NSUInteger NSEventType;
+enum {
+    NSEventTypeLeftMouseDown = 1,
+    NSEventTypeLeftMouseUp = 2,
+    NSEventTypeRightMouseDown = 3,
+    NSEventTypeRightMouseUp = 4,
+    NSEventTypeMouseMoved = 5,
+    NSEventTypeLeftMouseDragged = 6,
+    NSEventTypeRightMouseDragged = 7,
+    NSEventTypeMouseEntered = 8,
+    NSEventTypeMouseExited = 9,
+    NSEventTypeKeyDown = 10,
+    NSEventTypeKeyUp = 11,
+    NSEventTypeFlagsChanged = 12,
+    NSEventTypeScrollWheel = 22,
+    NSEventTypeApplicationDefined = 15,
+    NSEventTypeOtherMouseDown = 25,
+    NSEventTypeOtherMouseUp = 26,
+    NSEventTypeOtherMouseDragged = 27,
+};
 
 @class NSApplication;
 NSApplication* NSApp = nil;
@@ -215,6 +235,14 @@ id NSAccessibilityUnignoredChildrenForOnlyChild(id originalChild) {
 static NSMutableDictionary* MosaicWindowState;
 static NSMutableArray<NSDictionary*>* MosaicViews;
 static volatile BOOL MosaicApplicationRunning = NO;
+@class NSView;
+static NSView* MosaicEventView;
+@class NSWindow;
+static NSWindow* MosaicEventWindow;
+static NSUInteger MosaicInputOffset = 0;
+static BOOL MosaicLoggedInput = NO;
+static CGPoint MosaicLastEventLocation = {0.0, 0.0};
+static void MosaicPollInputEvents(void);
 
 // GLFW exposes an NSOpenGLContext to the guest, while iOS only offers EAGL.
 // Keep a small off-screen OpenGL ES target behind that object. The
@@ -235,6 +263,17 @@ static int MosaicFramebufferWidth = 1400;
 static int MosaicFramebufferHeight = 900;
 static BOOL MosaicFramebufferReady = NO;
 static CFAbsoluteTime MosaicLastFrameTime = 0;
+// flushBuffer is also the guest's swap point.  A desktop guest can otherwise
+// render an uncapped loop while the iOS host is still encoding the previous
+// image, which needlessly saturates the CPU/GPU and overheats the device.
+// Pace the producer at the rate the streamed surface can actually display.
+static const CFTimeInterval MosaicFrameInterval = 1.0 / 12.0;
+static uint8_t* MosaicReadbackPixels;
+static uint8_t* MosaicReadbackFlipRow;
+static size_t MosaicReadbackCapacity;
+static size_t MosaicReadbackRowCapacity;
+static uint64_t MosaicLastPixelHash;
+static BOOL MosaicLastPixelHashValid = NO;
 static BOOL MosaicLoggedContextState = NO;
 static BOOL MosaicLoggedFlush = NO;
 static BOOL MosaicLoggedFrameSkip = NO;
@@ -390,7 +429,40 @@ static NSString* MosaicFramePath(void) {
         [NSString stringWithFormat:@"%@.png", safe]];
 }
 
+static NSString* MosaicSafeGuestKey(void) {
+    const char* rawKey = getenv("MOSAIC_GUEST_FRAME_KEY");
+    NSString* key = [NSString stringWithUTF8String:rawKey ?: ""];
+    if (key.length == 0) {
+        key = [NSString stringWithFormat:@"pid-%d", getpid()];
+    }
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safe = [NSMutableString string];
+    for (NSUInteger index = 0; index < key.length; ++index) {
+        unichar character = [key characterAtIndex:index];
+        if ([allowed characterIsMember:character]) {
+            [safe appendFormat:@"%C", character];
+        }
+    }
+    return safe;
+}
+
+static NSString* MosaicInputPath(void) {
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
+    if (groupURL == nil) {
+        return nil;
+    }
+    NSURL* directoryURL = [groupURL URLByAppendingPathComponent:
+        @"MosaicRunner/input" isDirectory:YES];
+    return [[directoryURL URLByAppendingPathComponent:MosaicSafeGuestKey()]
+        URLByAppendingPathExtension:@"jsonl"].path;
+}
+
 static void MosaicPublishFramebuffer(void) {
+    // Drain host touch/mouse/keyboard events before publishing this frame so
+    // GLFW sees them in the same iteration as the guest draw call.
+    MosaicPollInputEvents();
     if (!MosaicFramebufferReady || MosaicEAGLContext == nil) {
         if (!MosaicLoggedFrameSkip) {
             MosaicLoggedFrameSkip = YES;
@@ -399,7 +471,14 @@ static void MosaicPublishFramebuffer(void) {
         return;
     }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - MosaicLastFrameTime < (1.0 / 15.0)) {
+    if (MosaicLastFrameTime > 0.0) {
+        CFTimeInterval remaining = MosaicFrameInterval - (now - MosaicLastFrameTime);
+        if (remaining > 0.0) {
+            usleep((useconds_t)(remaining * 1000000.0));
+            now = CFAbsoluteTimeGetCurrent();
+        }
+    }
+    if (MosaicLastFrameTime > 0.0 && now - MosaicLastFrameTime < MosaicFrameInterval) {
         return;
     }
     MosaicLastFrameTime = now;
@@ -421,8 +500,14 @@ static void MosaicPublishFramebuffer(void) {
     bindFramebuffer(0x8D40, MosaicFramebuffer);
     const size_t rowBytes = (size_t)MosaicFramebufferWidth * 4;
     const size_t byteCount = rowBytes * (size_t)MosaicFramebufferHeight;
-    uint8_t* pixels = (uint8_t*)malloc(byteCount);
-    if (pixels == NULL) {
+    if (MosaicReadbackCapacity < byteCount) {
+        uint8_t* pixels = (uint8_t*)realloc(MosaicReadbackPixels, byteCount);
+        if (pixels != NULL) {
+            MosaicReadbackPixels = pixels;
+            MosaicReadbackCapacity = byteCount;
+        }
+    }
+    if (MosaicReadbackPixels == NULL) {
         if (!MosaicLoggedFrameSkip) {
             MosaicLoggedFrameSkip = YES;
             MosaicLogOpenGLState("flush skipped: framebuffer readback allocation failed");
@@ -430,20 +515,40 @@ static void MosaicPublishFramebuffer(void) {
         return;
     }
     readPixels(0, 0, MosaicFramebufferWidth, MosaicFramebufferHeight,
-               0x1908, 0x1401, pixels);
-    // OpenGL's origin is bottom-left; UIKit/CGImage expects top-left.
-    uint8_t* row = (uint8_t*)malloc(rowBytes);
-    if (row != NULL) {
-        for (int y = 0; y < MosaicFramebufferHeight / 2; ++y) {
-            uint8_t* top = pixels + (size_t)y * rowBytes;
-            uint8_t* bottom = pixels + (size_t)(MosaicFramebufferHeight - y - 1) * rowBytes;
-            memcpy(row, top, rowBytes);
-            memcpy(top, bottom, rowBytes);
-            memcpy(bottom, row, rowBytes);
-        }
-        free(row);
+               0x1908, 0x1401, MosaicReadbackPixels);
+    // MemDBG and many native utilities redraw an unchanged desktop surface on
+    // every swap. Avoid PNG work and host file notifications when the pixels
+    // are identical; input is still drained and the producer remains paced.
+    uint64_t pixelHash = 1469598103934665603ULL;
+    for (size_t index = 0; index < byteCount; ++index) {
+        pixelHash ^= MosaicReadbackPixels[index];
+        pixelHash *= 1099511628211ULL;
     }
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount, NULL);
+    if (MosaicLastPixelHashValid && pixelHash == MosaicLastPixelHash) {
+        return;
+    }
+    MosaicLastPixelHash = pixelHash;
+    MosaicLastPixelHashValid = YES;
+    // OpenGL's origin is bottom-left; UIKit/CGImage expects top-left.
+    if (MosaicReadbackRowCapacity < rowBytes) {
+        uint8_t* row = (uint8_t*)realloc(MosaicReadbackFlipRow, rowBytes);
+        if (row != NULL) {
+            MosaicReadbackFlipRow = row;
+            MosaicReadbackRowCapacity = rowBytes;
+        }
+    }
+    if (MosaicReadbackFlipRow != NULL) {
+        for (int y = 0; y < MosaicFramebufferHeight / 2; ++y) {
+            uint8_t* top = MosaicReadbackPixels + (size_t)y * rowBytes;
+            uint8_t* bottom = MosaicReadbackPixels +
+                (size_t)(MosaicFramebufferHeight - y - 1) * rowBytes;
+            memcpy(MosaicReadbackFlipRow, top, rowBytes);
+            memcpy(top, bottom, rowBytes);
+            memcpy(bottom, MosaicReadbackFlipRow, rowBytes);
+        }
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, MosaicReadbackPixels,
+                                                               byteCount, NULL);
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     CGImageRef image = provider != NULL && colorSpace != NULL
         ? CGImageCreate(MosaicFramebufferWidth, MosaicFramebufferHeight, 8, 32, rowBytes,
@@ -485,7 +590,6 @@ static void MosaicPublishFramebuffer(void) {
     if (image != NULL) CFRelease(image);
     if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
     if (provider != NULL) CGDataProviderRelease(provider);
-    free(pixels);
 }
 
 __attribute__((visibility("default")))
@@ -577,8 +681,12 @@ static void MosaicPublishUI(void) {
 - (void)setFrameSize:(CGSize)size;
 - (void)setNeedsDisplay:(BOOL)needsDisplay;
 - (void)displayIfNeeded;
+- (void)interpretKeyEvents:(NSArray*)events;
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange;
 - (CGRect)bounds;
 - (void)setBounds:(CGRect)bounds;
+- (CGPoint)convertPoint:(CGPoint)point fromView:(NSView*)view;
+- (CGPoint)convertPoint:(CGPoint)point toView:(NSView*)view;
 - (CGRect)convertRectToBacking:(CGRect)rect;
 - (NSDictionary*)mosaicDescription;
 @end
@@ -643,8 +751,46 @@ static void MosaicPublishUI(void) {
     return rect;
 }
 
+- (CGPoint)convertPoint:(CGPoint)point fromView:(NSView*)view {
+    // GLFW sends window coordinates (fromView:nil) to its content view. The
+    // compatibility window has no title-bar offset, so that conversion is an
+    // identity. For a non-nil sibling, account for the two simple frame
+    // origins used by the bridge rather than returning the generic zero value.
+    if (view == nil || view == self) {
+        return point;
+    }
+    CGPoint fromOrigin = view.frame.origin;
+    CGPoint toOrigin = self.frame.origin;
+    return CGPointMake(point.x + fromOrigin.x - toOrigin.x,
+                       point.y + fromOrigin.y - toOrigin.y);
+}
+
+- (CGPoint)convertPoint:(CGPoint)point toView:(NSView*)view {
+    if (view == nil || view == self) {
+        return point;
+    }
+    CGPoint fromOrigin = self.frame.origin;
+    CGPoint toOrigin = view.frame.origin;
+    return CGPointMake(point.x + fromOrigin.x - toOrigin.x,
+                       point.y + fromOrigin.y - toOrigin.y);
+}
+
 - (void)setNeedsDisplay:(BOOL)needsDisplay { (void)needsDisplay; }
 - (void)displayIfNeeded {}
+- (void)interpretKeyEvents:(NSArray*)events {
+    for (id event in events) {
+        NSString* characters = [event respondsToSelector:@selector(characters)]
+            ? [event valueForKey:@"characters"] : nil;
+        if (characters.length > 0 && [self respondsToSelector:
+                                      @selector(insertText:replacementRange:)]) {
+            [self insertText:characters replacementRange:NSMakeRange(NSNotFound, 0)];
+        }
+    }
+}
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)string;
+    (void)replacementRange;
+}
 @end
 
 @interface NSTextField : NSView
@@ -744,6 +890,8 @@ static void MosaicPublishUI(void) {
         _contentRect = contentRect;
         _frame = contentRect;
         _contentView = [[NSView alloc] initWithFrame:contentRect];
+        MosaicEventView = _contentView;
+        MosaicEventWindow = self;
         MosaicViews = [NSMutableArray array];
         MosaicWindowState = [@{
             @"visible": @NO,
@@ -763,6 +911,8 @@ static void MosaicPublishUI(void) {
 
 - (void)setContentView:(NSView*)contentView {
     _contentView = contentView;
+    MosaicEventView = contentView;
+    MosaicEventWindow = self;
     // GLFWContentView is initialized with `init` (like the real AppKit
     // subclass) and therefore starts with a zero frame.  NSWindow normally
     // resizes it to the current content area when it is attached; mirror that
@@ -860,18 +1010,98 @@ static void MosaicPublishUI(void) {
 @end
 
 @interface NSEvent : MOSAICAppKitStub
+@property(nonatomic, assign) NSEventType type;
+@property(nonatomic, assign) CGPoint locationInWindow;
+@property(nonatomic, assign) NSUInteger modifierFlags;
+@property(nonatomic, assign) NSInteger buttonNumber;
+@property(nonatomic, assign) NSTimeInterval timestamp;
+@property(nonatomic, assign) NSInteger windowNumber;
+@property(nonatomic, assign) short subtype;
+@property(nonatomic, assign) NSInteger data1;
+@property(nonatomic, assign) NSInteger data2;
+@property(nonatomic, assign) double scrollingDeltaX;
+@property(nonatomic, assign) double scrollingDeltaY;
+@property(nonatomic, assign) double deltaX;
+@property(nonatomic, assign) double deltaY;
+@property(nonatomic, assign) NSUInteger keyCode;
+@property(nonatomic, copy) NSString* characters;
+@property(nonatomic, copy) NSString* charactersIgnoringModifiers;
+@property(nonatomic, assign) BOOL isARepeat;
+@property(nonatomic, strong) NSWindow* window;
 + (instancetype)otherEventWithType:(NSEventType)type
                            location:(CGPoint)location
                       modifierFlags:(NSUInteger)modifierFlags
                           timestamp:(NSTimeInterval)timestamp
                        windowNumber:(NSInteger)windowNumber
                             context:(id)context
-                            subtype:(short)subtype
+                              subtype:(short)subtype
                               data1:(NSInteger)data1
                               data2:(NSInteger)data2;
++ (instancetype)mosaicEventWithType:(NSEventType)type
+                            location:(CGPoint)location
+                      modifierFlags:(NSUInteger)modifierFlags
+                        buttonNumber:(NSInteger)buttonNumber
+                     scrollingDeltaX:(double)scrollingDeltaX
+                     scrollingDeltaY:(double)scrollingDeltaY
+                            keyCode:(NSUInteger)keyCode
+                         characters:(NSString*)characters
+              charactersIgnoringModifiers:(NSString*)charactersIgnoringModifiers
+                            isRepeat:(BOOL)isRepeat;
++ (CGPoint)mouseLocation;
++ (CGPoint)mouseLocationOutsideOfEventStream;
+- (BOOL)hasPreciseScrollingDeltas;
+- (BOOL)isDirectionInvertedFromDevice;
 @end
 
 @implementation NSEvent
+@synthesize type = _type;
+@synthesize locationInWindow = _locationInWindow;
+@synthesize modifierFlags = _modifierFlags;
+@synthesize buttonNumber = _buttonNumber;
+@synthesize timestamp = _timestamp;
+@synthesize windowNumber = _windowNumber;
+@synthesize subtype = _subtype;
+@synthesize data1 = _data1;
+@synthesize data2 = _data2;
+@synthesize scrollingDeltaX = _scrollingDeltaX;
+@synthesize scrollingDeltaY = _scrollingDeltaY;
+@synthesize deltaX = _deltaX;
+@synthesize deltaY = _deltaY;
+@synthesize keyCode = _keyCode;
+@synthesize characters = _characters;
+@synthesize charactersIgnoringModifiers = _charactersIgnoringModifiers;
+@synthesize isARepeat = _isARepeat;
+@synthesize window = _window;
+
++ (instancetype)mosaicEventWithType:(NSEventType)type
+                            location:(CGPoint)location
+                      modifierFlags:(NSUInteger)modifierFlags
+                        buttonNumber:(NSInteger)buttonNumber
+                     scrollingDeltaX:(double)scrollingDeltaX
+                     scrollingDeltaY:(double)scrollingDeltaY
+                            keyCode:(NSUInteger)keyCode
+                         characters:(NSString*)characters
+              charactersIgnoringModifiers:(NSString*)charactersIgnoringModifiers
+                            isRepeat:(BOOL)isRepeat {
+    NSEvent* event = [[self alloc] init];
+    event.type = type;
+    event.locationInWindow = location;
+    event.modifierFlags = modifierFlags;
+    event.buttonNumber = buttonNumber;
+    event.timestamp = CFAbsoluteTimeGetCurrent();
+    event.scrollingDeltaX = scrollingDeltaX;
+    event.scrollingDeltaY = scrollingDeltaY;
+    event.deltaX = scrollingDeltaX;
+    event.deltaY = scrollingDeltaY;
+    event.keyCode = keyCode;
+    event.characters = characters ?: @"";
+    event.charactersIgnoringModifiers = charactersIgnoringModifiers ?: event.characters;
+    event.isARepeat = isRepeat;
+    event.window = MosaicEventWindow;
+    MosaicLastEventLocation = location;
+    return event;
+}
+
 + (instancetype)otherEventWithType:(NSEventType)type
                            location:(CGPoint)location
                       modifierFlags:(NSUInteger)modifierFlags
@@ -881,18 +1111,134 @@ static void MosaicPublishUI(void) {
                             subtype:(short)subtype
                               data1:(NSInteger)data1
                               data2:(NSInteger)data2 {
-    (void)type;
-    (void)location;
-    (void)modifierFlags;
-    (void)timestamp;
-    (void)windowNumber;
+    NSEvent* event = [self mosaicEventWithType:type
+                                      location:location
+                                modifierFlags:modifierFlags
+                                  buttonNumber:0
+                               scrollingDeltaX:0.0
+                               scrollingDeltaY:0.0
+                                      keyCode:0
+                                   characters:nil
+                        charactersIgnoringModifiers:nil
+                                      isRepeat:NO];
+    event.timestamp = timestamp;
+    event.windowNumber = windowNumber;
+    event.subtype = subtype;
+    event.data1 = data1;
+    event.data2 = data2;
     (void)context;
-    (void)subtype;
-    (void)data1;
-    (void)data2;
-    return [[self alloc] init];
+    return event;
 }
+
++ (CGPoint)mouseLocation { return MosaicLastEventLocation; }
++ (CGPoint)mouseLocationOutsideOfEventStream { return MosaicLastEventLocation; }
+- (BOOL)hasPreciseScrollingDeltas { return YES; }
+- (BOOL)isDirectionInvertedFromDevice { return NO; }
 @end
+
+static void MosaicSendInputEventToView(NSDictionary* payload) {
+    if (MosaicEventView == nil || ![payload isKindOfClass:NSDictionary.class]) {
+        return;
+    }
+    NSString* kind = payload[@"kind"];
+    CGFloat width = MAX(1.0, MosaicEventView.bounds.size.width);
+    CGFloat height = MAX(1.0, MosaicEventView.bounds.size.height);
+    CGFloat x = MIN(MAX([payload[@"x"] doubleValue], 0.0), width);
+    CGFloat y = MIN(MAX([payload[@"y"] doubleValue], 0.0), height);
+    // UIKit and ImGui use a top-left origin, while an AppKit event location is
+    // measured from the bottom-left of the content view.
+    CGPoint location = CGPointMake(x, height - y);
+    NSUInteger modifiers = (NSUInteger)[payload[@"modifiers"] unsignedIntegerValue];
+    NSInteger button = [payload[@"button"] integerValue];
+    NSUInteger keyCode = [payload[@"keyCode"] unsignedIntegerValue];
+    NSEventType eventType = NSEventTypeApplicationDefined;
+    if ([kind isEqualToString:@"mouseDown"]) {
+        eventType = button == 1 ? NSEventTypeRightMouseDown :
+                   button == 2 ? NSEventTypeOtherMouseDown : NSEventTypeLeftMouseDown;
+    } else if ([kind isEqualToString:@"mouseUp"]) {
+        eventType = button == 1 ? NSEventTypeRightMouseUp :
+                   button == 2 ? NSEventTypeOtherMouseUp : NSEventTypeLeftMouseUp;
+    } else if ([kind isEqualToString:@"mouseMove"]) {
+        eventType = [payload[@"buttons"] integerValue] != 0
+            ? NSEventTypeLeftMouseDragged : NSEventTypeMouseMoved;
+    } else if ([kind isEqualToString:@"scroll"]) {
+        eventType = NSEventTypeScrollWheel;
+    } else if ([kind isEqualToString:@"keyDown"]) {
+        eventType = NSEventTypeKeyDown;
+    } else if ([kind isEqualToString:@"keyUp"]) {
+        eventType = NSEventTypeKeyUp;
+    } else if ([kind isEqualToString:@"flagsChanged"]) {
+        eventType = NSEventTypeFlagsChanged;
+    }
+    NSEvent* event = [NSEvent mosaicEventWithType:eventType
+                                          location:location
+                                    modifierFlags:modifiers
+                                      buttonNumber:button
+                                   scrollingDeltaX:[payload[@"deltaX"] doubleValue]
+                                   scrollingDeltaY:[payload[@"deltaY"] doubleValue]
+                                          keyCode:keyCode
+                                       characters:payload[@"characters"]
+                            charactersIgnoringModifiers:payload[@"charactersIgnoringModifiers"]
+                                          isRepeat:[payload[@"repeat"] boolValue]];
+    SEL selector = NULL;
+    if ([kind isEqualToString:@"mouseDown"]) {
+        selector = button == 1 ? @selector(rightMouseDown:) :
+                   button == 2 ? @selector(otherMouseDown:) : @selector(mouseDown:);
+    } else if ([kind isEqualToString:@"mouseUp"]) {
+        selector = button == 1 ? @selector(rightMouseUp:) :
+                   button == 2 ? @selector(otherMouseUp:) : @selector(mouseUp:);
+    } else if ([kind isEqualToString:@"mouseMove"]) {
+        selector = [payload[@"buttons"] integerValue] != 0
+            ? @selector(mouseDragged:) : @selector(mouseMoved:);
+    } else if ([kind isEqualToString:@"scroll"]) {
+        selector = @selector(scrollWheel:);
+    } else if ([kind isEqualToString:@"keyDown"]) {
+        selector = @selector(keyDown:);
+    } else if ([kind isEqualToString:@"keyUp"]) {
+        selector = @selector(keyUp:);
+    } else if ([kind isEqualToString:@"flagsChanged"]) {
+        selector = @selector(flagsChanged:);
+    }
+    if (selector == NULL || ![MosaicEventView respondsToSelector:selector]) {
+        return;
+    }
+    typedef void (*EventMessage)(id, SEL, id);
+    ((EventMessage)objc_msgSend)(MosaicEventView, selector, event);
+    if (!MosaicLoggedInput) {
+        MosaicLoggedInput = YES;
+        MosaicLogOpenGLState("input event stream attached to GLFWContentView");
+    }
+}
+
+static void MosaicPollInputEvents(void) {
+    NSString* path = MosaicInputPath();
+    if (path.length == 0 || MosaicEventView == nil) {
+        return;
+    }
+    NSData* data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    if (data.length == 0) {
+        return;
+    }
+    if (MosaicInputOffset > data.length) {
+        MosaicInputOffset = 0;
+    }
+    NSData* newline = [NSData dataWithBytes:"\n" length:1];
+    NSUInteger cursor = MosaicInputOffset;
+    while (cursor < data.length) {
+        NSRange range = [data rangeOfData:newline options:0
+                                    range:NSMakeRange(cursor, data.length - cursor)];
+        if (range.location == NSNotFound) {
+            break; // Host may be midway through appending the final line.
+        }
+        NSData* line = [data subdataWithRange:NSMakeRange(cursor, range.location - cursor)];
+        NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
+        if ([payload isKindOfClass:NSDictionary.class]) {
+            MosaicSendInputEventToView(payload);
+        }
+        cursor = range.location + range.length;
+    }
+    MosaicInputOffset = cursor;
+}
 
 @interface NSApplication : MOSAICAppKitStub
 @property(nonatomic, strong) id<NSApplicationDelegate> delegate;
@@ -1044,6 +1390,7 @@ typedef unsigned int MOSAIC_GLuint;
     // work while the guest is attached to the runner.
     while (MosaicApplicationRunning) {
         @autoreleasepool {
+            MosaicPollInputEvents();
             [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                      beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
@@ -1052,8 +1399,45 @@ typedef unsigned int MOSAIC_GLuint;
 
 - (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; }
 - (void)postEvent:(NSEvent*)event atStart:(BOOL)atStart {
-    (void)event;
     (void)atStart;
+    [self sendEvent:event];
+}
+- (void)sendEvent:(NSEvent*)event {
+    if (event == nil || MosaicEventView == nil) {
+        return;
+    }
+    SEL selector = NULL;
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown: selector = @selector(mouseDown:); break;
+        case NSEventTypeLeftMouseUp: selector = @selector(mouseUp:); break;
+        case NSEventTypeRightMouseDown: selector = @selector(rightMouseDown:); break;
+        case NSEventTypeRightMouseUp: selector = @selector(rightMouseUp:); break;
+        case NSEventTypeMouseMoved: selector = @selector(mouseMoved:); break;
+        case NSEventTypeLeftMouseDragged: selector = @selector(mouseDragged:); break;
+        case NSEventTypeRightMouseDragged: selector = @selector(rightMouseDragged:); break;
+        case NSEventTypeOtherMouseDown: selector = @selector(otherMouseDown:); break;
+        case NSEventTypeOtherMouseUp: selector = @selector(otherMouseUp:); break;
+        case NSEventTypeOtherMouseDragged: selector = @selector(otherMouseDragged:); break;
+        case NSEventTypeScrollWheel: selector = @selector(scrollWheel:); break;
+        case NSEventTypeKeyDown: selector = @selector(keyDown:); break;
+        case NSEventTypeKeyUp: selector = @selector(keyUp:); break;
+        case NSEventTypeFlagsChanged: selector = @selector(flagsChanged:); break;
+        default: break;
+    }
+    if (selector != NULL && [MosaicEventView respondsToSelector:selector]) {
+        typedef void (*EventMessage)(id, SEL, id);
+        ((EventMessage)objc_msgSend)(MosaicEventView, selector, event);
+    }
+}
+- (NSEvent*)nextEventMatchingMask:(NSUInteger)mask
+                         untilDate:(NSDate*)expiration
+                            inMode:(NSString*)mode
+                           dequeue:(BOOL)dequeue {
+    (void)mask;
+    (void)expiration;
+    (void)mode;
+    (void)dequeue;
+    return nil;
 }
 - (void)activateIgnoringOtherApps:(BOOL)flag { (void)flag; }
 @end
