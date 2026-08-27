@@ -16,9 +16,12 @@ Matrix (keep this up to date; the `Status` column uses `verified` / `to-verify`)
 
 \* The framework's MPL-2.0 license has been verified. Bundled components (jkcoxson's idevice FFI, `universal.js`, and `legacy.js`) retain their original licenses and must be documented individually before the first binary distribution.
 
+Mosaic-owned source is licensed under **AGPL-3.0-only**; see the repository
+root `LICENSE`. Third-party code keeps its original license and provenance.
+
 ## Rules
 
 1. No code copied from Apple SDKs or obtained through reverse engineering may be added to `src/`.
 2. Vendored dependencies must live exclusively under `third_party/`, be pinned to a specific revision, and include their complete license text under `third_party/licenses/`.
-3. The project's final top-level license remains a placeholder until the matrix is fully `verified`; see the root `LICENSE` file.
+3. The top-level Mosaic license is AGPL-3.0-only; third-party components are never relicensed by inclusion.
 4. New dependencies require an ADR when they introduce licensing constraints such as copyleft terms, patent grants, or non-assertion clauses.

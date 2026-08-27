@@ -61,6 +61,12 @@ UIKit · CoreGraphics · QuartzCore · Metal
 iOS / iPadOS
 ```
 
+Launches follow a generic planning path: the application is analyzed, a
+declarative compatibility profile is resolved, and the execution planner picks
+the best registered provider (normally prepared AOT on iOS, with native/JIT or
+interpreter fallbacks where available). Profiles live under `db/compat/` and
+are not hard-coded into `src/`.
+
 At a high level, Mosaic:
 
 - loads **ARM64 / ARM64e Mach-O** applications and their private dependencies;

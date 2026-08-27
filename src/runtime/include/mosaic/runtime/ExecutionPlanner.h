@@ -1,0 +1,37 @@
+// Mosaic — policy-driven execution planning.
+// SPDX-License-Identifier: AGPL-3.0-only
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include <mosaic/compatibility/CompatibilityProfile.h>
+#include <mosaic/exec/ProviderRegistry.h>
+
+namespace mosaic::runtime {
+
+struct ExecutionPlan {
+    compatibility::ExecutionPreference requestedPreference =
+        compatibility::ExecutionPreference::Auto;
+    exec::ProviderKind provider = exec::ProviderKind::Unknown;
+    std::string providerName;
+    bool available = false;
+    bool requiresPreparation = false;
+    bool usesJIT = false;
+    std::string rationale;
+    std::vector<exec::ProviderSnapshot> candidates;
+
+    bool isReady() const { return available && provider != exec::ProviderKind::Unknown; }
+};
+
+/// Selects an execution provider from registry metadata. The mobile frontend
+/// supplies a compatibility profile and displays this result; it does not
+/// contain backend-specific policy or if/else application workarounds.
+class ExecutionPlanner {
+public:
+    ExecutionPlan plan(compatibility::CompatibilityState compatibilityState,
+                       compatibility::ExecutionPreference preference,
+                       const std::vector<exec::ProviderSnapshot>& candidates) const;
+};
+
+}  // namespace mosaic::runtime

@@ -10,6 +10,9 @@ public:
     bool prepare() override;
     bool enableForProcess(pid_t targetPID) override;
     JITCapabilities capabilities() override;
+    ProviderKind kind() const override { return ProviderKind::Native; }
+    std::string_view name() const override { return "Native"; }
+    bool isPrepared() const override { return prepared_; }
 
 private:
     bool prepared_ = false;
