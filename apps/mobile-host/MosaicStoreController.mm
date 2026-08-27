@@ -9,6 +9,7 @@
  *
  * Changelog:
  *   2026-08-27: Add ranked discovery shelves, real artwork and rich app details.
+ *   2026-08-27: Use current Mac genre IDs and three-row chart groups on iPad.
  */
 #import "MosaicStoreController.h"
 
@@ -24,8 +25,6 @@ static NSString* const kMOSAICStoreAppCellIdentifier = @"MosaicStoreAppCell";
 static NSString* const kMOSAICStoreSectionHeaderIdentifier = @"MosaicStoreSectionHeader";
 static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeaderKind";
 
-#pragma mark - App cell
-
 @interface MosaicStoreAppCell : UICollectionViewCell
 @property(nonatomic, strong) UILabel* rankLabel;
 @property(nonatomic, strong) UIImageView* iconView;
@@ -39,12 +38,10 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (!self) {
-        return nil;
-    }
+    if (!self) return nil;
 
     self.contentView.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    self.contentView.layer.cornerRadius = 16;
+    self.contentView.layer.cornerRadius = 15;
     self.contentView.layer.cornerCurve = kCACornerCurveContinuous;
 
     self.rankLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -58,7 +55,7 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
     self.iconView.contentMode = UIViewContentModeScaleAspectFill;
     self.iconView.clipsToBounds = YES;
-    self.iconView.layer.cornerRadius = 16;
+    self.iconView.layer.cornerRadius = 15;
     self.iconView.layer.cornerCurve = kCACornerCurveContinuous;
     self.iconView.backgroundColor = UIColor.tertiarySystemBackgroundColor;
     self.iconView.image = [UIImage systemImageNamed:@"macwindow"];
@@ -93,20 +90,16 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
         [self.rankLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:8],
         [self.rankLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
         [self.rankLabel.widthAnchor constraintEqualToConstant:28],
-
         [self.iconView.leadingAnchor constraintEqualToAnchor:self.rankLabel.trailingAnchor constant:4],
         [self.iconView.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-        [self.iconView.widthAnchor constraintEqualToConstant:68],
-        [self.iconView.heightAnchor constraintEqualToConstant:68],
-
+        [self.iconView.widthAnchor constraintEqualToConstant:66],
+        [self.iconView.heightAnchor constraintEqualToConstant:66],
         [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.iconView.trailingAnchor constant:12],
         [self.nameLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.priceLabel.leadingAnchor constant:-10],
-        [self.nameLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:15],
-
+        [self.nameLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:13],
         [self.sellerLabel.leadingAnchor constraintEqualToAnchor:self.nameLabel.leadingAnchor],
         [self.sellerLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.priceLabel.leadingAnchor constant:-10],
-        [self.sellerLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:4],
-
+        [self.sellerLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:3],
         [self.priceLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-12],
         [self.priceLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
         [self.priceLabel.widthAnchor constraintGreaterThanOrEqualToConstant:58],
@@ -119,15 +112,13 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     [super prepareForReuse];
     self.representedIdentifier = nil;
     self.rankLabel.text = @"";
+    self.rankLabel.hidden = NO;
     self.iconView.image = [UIImage systemImageNamed:@"macwindow"];
     self.nameLabel.text = @"";
     self.sellerLabel.text = @"";
     self.priceLabel.text = @"";
 }
-
 @end
-
-#pragma mark - Section header
 
 @interface MosaicStoreSectionHeaderView : UICollectionReusableView
 @property(nonatomic, strong) UILabel* titleLabel;
@@ -135,26 +126,20 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 @end
 
 @implementation MosaicStoreSectionHeaderView
-
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (!self) {
-        return nil;
-    }
-
+    if (!self) return nil;
     self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     self.titleLabel.adjustsFontForContentSizeCategory = YES;
     [self addSubview:self.titleLabel];
-
     self.subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     self.subtitleLabel.textColor = UIColor.secondaryLabelColor;
     self.subtitleLabel.adjustsFontForContentSizeCategory = YES;
     [self addSubview:self.subtitleLabel];
-
     [NSLayoutConstraint activateConstraints:@[
         [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [self.titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
@@ -166,15 +151,9 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     ]];
     return self;
 }
-
 @end
 
-#pragma mark - Store controller
-
-@interface MosaicStoreController () <
-    UICollectionViewDataSource,
-    UICollectionViewDelegate,
-    UISearchResultsUpdating>
+@interface MosaicStoreController () <UICollectionViewDataSource, UICollectionViewDelegate, UISearchResultsUpdating>
 @property(nonatomic, strong) UICollectionView* collectionView;
 @property(nonatomic, strong) UISearchController* searchController;
 @property(nonatomic, strong) UISegmentedControl* modeControl;
@@ -198,10 +177,8 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     self.homeSections = @[];
     self.searchResults = @[];
     self.discoveryTasks = [NSMutableArray array];
-
     NSString* country = [NSLocale.currentLocale objectForKey:NSLocaleCountryCode];
     self.client = [[MosaicStoreClient alloc] initWithCountryCode:country ?: @"US"];
-
     [self buildNavigation];
     [self buildCollectionView];
     [self loadDiscovery];
@@ -209,29 +186,19 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
 - (void)dealloc {
     [self.searchTask cancel];
-    for (NSURLSessionDataTask* task in self.discoveryTasks) {
-        [task cancel];
-    }
+    for (NSURLSessionDataTask* task in self.discoveryTasks) [task cancel];
 }
-
-#pragma mark - Setup
 
 - (void)buildNavigation {
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-
-    self.modeControl = [[UISegmentedControl alloc]
-        initWithItems:@[ @"Scopri", @"Acquistate" ]];
+    self.modeControl = [[UISegmentedControl alloc] initWithItems:@[ @"Scopri", @"Acquistate" ]];
     self.modeControl.selectedSegmentIndex = 0;
-    [self.modeControl addTarget:self
-                         action:@selector(modeChanged:)
-               forControlEvents:UIControlEventValueChanged];
+    [self.modeControl addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
     self.navigationItem.titleView = self.modeControl;
 
     UIBarButtonItem* accountButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"person.crop.circle"]
-                style:UIBarButtonItemStylePlain
-               target:self
-               action:@selector(accountTapped)];
+                style:UIBarButtonItemStylePlain target:self action:@selector(accountTapped)];
     accountButton.accessibilityLabel = @"Account Apple";
     self.navigationItem.rightBarButtonItem = accountButton;
 
@@ -246,72 +213,68 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
 - (void)buildCollectionView {
     __weak __typeof__(self) weakSelf = self;
-    UICollectionViewCompositionalLayout* layout =
-        [[UICollectionViewCompositionalLayout alloc] initWithSectionProvider:
-            ^NSCollectionLayoutSection*(NSInteger sectionIndex,
-                                        id<NSCollectionLayoutEnvironment> environment) {
+    UICollectionViewCompositionalLayout* layout = [[UICollectionViewCompositionalLayout alloc]
+        initWithSectionProvider:^NSCollectionLayoutSection*(NSInteger sectionIndex,
+                                                            id<NSCollectionLayoutEnvironment> environment) {
         (void)sectionIndex;
-        (void)environment;
-        __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return nil;
-        }
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return nil;
 
-        NSCollectionLayoutSize* itemSize = [NSCollectionLayoutSize
-            sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
-                   heightDimension:[NSCollectionLayoutDimension fractionalHeightDimension:1.0]];
-        NSCollectionLayoutItem* item = [NSCollectionLayoutItem itemWithLayoutSize:itemSize];
-
-        if ([strongSelf isShowingSearchResults]) {
+        if ([self isShowingSearchResults]) {
+            NSCollectionLayoutSize* itemSize = [NSCollectionLayoutSize
+                sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
+                       heightDimension:[NSCollectionLayoutDimension absoluteDimension:90]];
+            NSCollectionLayoutItem* item = [NSCollectionLayoutItem itemWithLayoutSize:itemSize];
             NSCollectionLayoutSize* groupSize = [NSCollectionLayoutSize
                 sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
-                       heightDimension:[NSCollectionLayoutDimension absoluteDimension:96]];
-            NSCollectionLayoutGroup* group =
-                [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:groupSize subitems:@[ item ]];
-            NSCollectionLayoutSection* section =
-                [NSCollectionLayoutSection sectionWithGroup:group];
-            section.interGroupSpacing = 10;
-            section.contentInsets = NSDirectionalEdgeInsetsMake(12, 18, 24, 18);
+                       heightDimension:[NSCollectionLayoutDimension absoluteDimension:90]];
+            NSCollectionLayoutGroup* group = [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:groupSize subitems:@[item]];
+            NSCollectionLayoutSection* section = [NSCollectionLayoutSection sectionWithGroup:group];
+            section.interGroupSpacing = 9;
+            section.contentInsets = NSDirectionalEdgeInsetsMake(12, 20, 28, 20);
             return section;
         }
 
+        CGFloat containerWidth = environment.container.effectiveContentSize.width;
+        CGFloat groupWidth = MIN(510.0, MAX(360.0, containerWidth * 0.43));
+        NSCollectionLayoutSize* itemSize = [NSCollectionLayoutSize
+            sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
+                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:86]];
+        NSCollectionLayoutItem* item = [NSCollectionLayoutItem itemWithLayoutSize:itemSize];
         NSCollectionLayoutSize* groupSize = [NSCollectionLayoutSize
-            sizeWithWidthDimension:[NSCollectionLayoutDimension absoluteDimension:340]
-                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:96]];
-        NSCollectionLayoutGroup* group =
-            [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:groupSize subitems:@[ item ]];
-        NSCollectionLayoutSection* section =
-            [NSCollectionLayoutSection sectionWithGroup:group];
+            sizeWithWidthDimension:[NSCollectionLayoutDimension absoluteDimension:groupWidth]
+                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:274]];
+        NSCollectionLayoutGroup* group = [NSCollectionLayoutGroup
+            verticalGroupWithLayoutSize:groupSize repeatingSubitem:item count:3];
+        group.interItemSpacing = [NSCollectionLayoutSpacing fixedSpacing:8];
+
+        NSCollectionLayoutSection* section = [NSCollectionLayoutSection sectionWithGroup:group];
         section.interGroupSpacing = 12;
-        section.orthogonalScrollingBehavior = UICollectionLayoutSectionOrthogonalScrollingBehaviorContinuousGroupLeadingBoundary;
-        section.contentInsets = NSDirectionalEdgeInsetsMake(8, 20, 28, 20);
+        section.orthogonalScrollingBehavior = UICollectionLayoutSectionOrthogonalScrollingBehaviorGroupPaging;
+        section.contentInsets = NSDirectionalEdgeInsetsMake(8, 20, 30, 20);
 
         NSCollectionLayoutSize* headerSize = [NSCollectionLayoutSize
             sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
                    heightDimension:[NSCollectionLayoutDimension absoluteDimension:54]];
-        NSCollectionLayoutBoundarySupplementaryItem* header =
-            [NSCollectionLayoutBoundarySupplementaryItem
-                boundarySupplementaryItemWithLayoutSize:headerSize
-                                            elementKind:kMOSAICStoreSectionHeaderKind
-                                              alignment:NSRectAlignmentTop];
-        section.boundarySupplementaryItems = @[ header ];
+        NSCollectionLayoutBoundarySupplementaryItem* header = [NSCollectionLayoutBoundarySupplementaryItem
+            boundarySupplementaryItemWithLayoutSize:headerSize
+                                        elementKind:kMOSAICStoreSectionHeaderKind
+                                          alignment:NSRectAlignmentTop];
+        section.boundarySupplementaryItems = @[header];
         return section;
     }];
 
-    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero
-                                             collectionViewLayout:layout];
+    self.collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero collectionViewLayout:layout];
     self.collectionView.translatesAutoresizingMaskIntoConstraints = NO;
     self.collectionView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.collectionView.dataSource = self;
     self.collectionView.delegate = self;
     self.collectionView.alwaysBounceVertical = YES;
-    [self.collectionView registerClass:MosaicStoreAppCell.class
-            forCellWithReuseIdentifier:kMOSAICStoreAppCellIdentifier];
+    [self.collectionView registerClass:MosaicStoreAppCell.class forCellWithReuseIdentifier:kMOSAICStoreAppCellIdentifier];
     [self.collectionView registerClass:MosaicStoreSectionHeaderView.class
              forSupplementaryViewOfKind:kMOSAICStoreSectionHeaderKind
                     withReuseIdentifier:kMOSAICStoreSectionHeaderIdentifier];
     [self.view addSubview:self.collectionView];
-
     [NSLayoutConstraint activateConstraints:@[
         [self.collectionView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
         [self.collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
@@ -320,73 +283,38 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     ]];
 }
 
-#pragma mark - Discovery
-
 - (void)loadDiscovery {
-    if (self.loadingDiscovery) {
-        return;
-    }
+    if (self.loadingDiscovery) return;
     self.loadingDiscovery = YES;
     self.lastErrorMessage = nil;
     [self updateBackgroundState];
-
     for (NSURLSessionDataTask* task in self.discoveryTasks) [task cancel];
     [self.discoveryTasks removeAllObjects];
 
     NSArray<NSDictionary<NSString*, id>*>* definitions = @[
-        @{
-            @"title" : @"In tendenza",
-            @"subtitle" : @"Le app Mac più scaricate nel tuo Store",
-            @"chart" : @(MOSAICStoreChartTrending),
-        },
-        @{
-            @"title" : @"Giochi popolari",
-            @"subtitle" : @"I giochi gratuiti più scaricati su Mac",
-            @"chart" : @(MOSAICStoreChartTopFree),
-            @"genre" : @12006,
-        },
-        @{
-            @"title" : @"Produttività",
-            @"subtitle" : @"Le app per lavorare più popolari",
-            @"chart" : @(MOSAICStoreChartTopFree),
-            @"genre" : @12014,
-        },
-        @{
-            @"title" : @"Utility",
-            @"subtitle" : @"Strumenti utili per il tuo Mac",
-            @"chart" : @(MOSAICStoreChartTopFree),
-            @"genre" : @12019,
-        },
-        @{
-            @"title" : @"Top a pagamento",
-            @"subtitle" : @"Le app a pagamento più scaricate",
-            @"chart" : @(MOSAICStoreChartTopPaid),
-        },
+        @{ @"title": @"In tendenza", @"subtitle": @"Le app Mac più scaricate nel tuo Store", @"chart": @(MOSAICStoreChartTrending) },
+        @{ @"title": @"Giochi popolari", @"subtitle": @"I giochi gratuiti più scaricati su Mac", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6014 },
+        @{ @"title": @"Produttività", @"subtitle": @"Le app per lavorare più popolari", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6007 },
+        @{ @"title": @"Utility", @"subtitle": @"Strumenti utili per il tuo Mac", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6002 },
+        @{ @"title": @"Foto e video", @"subtitle": @"Le app creative più scaricate", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6008 },
+        @{ @"title": @"Sviluppatori", @"subtitle": @"Strumenti per sviluppo e debugging", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6026 },
+        @{ @"title": @"Top a pagamento", @"subtitle": @"Le app a pagamento più scaricate", @"chart": @(MOSAICStoreChartTopPaid) },
     ];
 
     NSMutableArray* slots = [NSMutableArray arrayWithCapacity:definitions.count];
-    for (NSUInteger index = 0; index < definitions.count; ++index) [slots addObject:NSNull.null];
-
+    for (NSUInteger i = 0; i < definitions.count; ++i) [slots addObject:NSNull.null];
     dispatch_group_t group = dispatch_group_create();
     __block NSError* firstError = nil;
     __weak __typeof__(self) weakSelf = self;
 
-    [definitions enumerateObjectsUsingBlock:^(NSDictionary<NSString*,id>* definition,
-                                              NSUInteger index,
-                                              BOOL* stop) {
+    [definitions enumerateObjectsUsingBlock:^(NSDictionary<NSString*,id>* definition, NSUInteger index, BOOL* stop) {
         (void)stop;
         dispatch_group_enter(group);
         MOSAICStoreChart chart = (MOSAICStoreChart)[definition[@"chart"] integerValue];
-        NSNumber* genre = [definition[@"genre"] isKindOfClass:NSNumber.class]
-            ? definition[@"genre"] : nil;
-        NSURLSessionDataTask* task = [self.client fetchChart:chart genreID:genre
-            completion:^(NSArray<NSDictionary<NSString*,id>*>* apps, NSError* error) {
+        NSNumber* genre = [definition[@"genre"] isKindOfClass:NSNumber.class] ? definition[@"genre"] : nil;
+        NSURLSessionDataTask* task = [self.client fetchChart:chart genreID:genre completion:^(NSArray<NSDictionary<NSString*,id>*>* apps, NSError* error) {
             if (apps.count > 0) {
-                slots[index] = @{
-                    @"title" : definition[@"title"],
-                    @"subtitle" : definition[@"subtitle"],
-                    @"apps" : apps,
-                };
+                slots[index] = @{ @"title": definition[@"title"], @"subtitle": definition[@"subtitle"], @"apps": apps };
             } else if (firstError == nil && error != nil) {
                 firstError = error;
             }
@@ -396,36 +324,27 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     }];
 
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-        __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        NSMutableArray<NSDictionary<NSString*, id>*>* sections = [NSMutableArray array];
-        for (id slot in slots) {
-            if ([slot isKindOfClass:NSDictionary.class]) [sections addObject:slot];
-        }
-        strongSelf.homeSections = sections;
-        strongSelf.loadingDiscovery = NO;
-        strongSelf.lastErrorMessage = sections.count == 0 ? firstError.localizedDescription : nil;
-        [strongSelf.collectionView reloadData];
-        [strongSelf.collectionView.collectionViewLayout invalidateLayout];
-        [strongSelf updateBackgroundState];
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        NSMutableArray* sections = [NSMutableArray array];
+        for (id slot in slots) if ([slot isKindOfClass:NSDictionary.class]) [sections addObject:slot];
+        self.homeSections = sections;
+        self.loadingDiscovery = NO;
+        self.lastErrorMessage = sections.count == 0 ? firstError.localizedDescription : nil;
+        [self.collectionView reloadData];
+        [self.collectionView.collectionViewLayout invalidateLayout];
+        [self updateBackgroundState];
     });
 }
 
-#pragma mark - Search
-
 - (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
-    if (self.modeControl.selectedSegmentIndex != 0) {
-        return;
-    }
-    NSString* query = [searchController.searchBar.text
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-
+    if (self.modeControl.selectedSegmentIndex != 0) return;
+    NSString* query = [searchController.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     self.searchGeneration += 1;
     NSUInteger generation = self.searchGeneration;
     [self.searchTask cancel];
     self.searchTask = nil;
     self.lastErrorMessage = nil;
-
     if (query.length < 2) {
         self.loadingSearch = NO;
         self.searchResults = @[];
@@ -434,7 +353,6 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
         [self updateBackgroundState];
         return;
     }
-
     self.loadingSearch = YES;
     self.searchResults = @[];
     [self.collectionView reloadData];
@@ -442,37 +360,27 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     [self updateBackgroundState];
 
     __weak __typeof__(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(kMOSAICStoreSearchDelay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil || generation != strongSelf.searchGeneration) {
-            return;
-        }
-        strongSelf.searchTask = [strongSelf.client searchForQuery:query
-            completion:^(NSArray<NSDictionary<NSString*,id>*>* apps, NSError* error) {
-            if (generation != strongSelf.searchGeneration) {
-                return;
-            }
-            strongSelf.searchTask = nil;
-            strongSelf.loadingSearch = NO;
-            strongSelf.searchResults = apps;
-            strongSelf.lastErrorMessage = error.localizedDescription;
-            [strongSelf.collectionView reloadData];
-            [strongSelf.collectionView.collectionViewLayout invalidateLayout];
-            [strongSelf updateBackgroundState];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kMOSAICStoreSearchDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || generation != self.searchGeneration) return;
+        self.searchTask = [self.client searchForQuery:query completion:^(NSArray<NSDictionary<NSString*,id>*>* apps, NSError* error) {
+            if (generation != self.searchGeneration) return;
+            self.searchTask = nil;
+            self.loadingSearch = NO;
+            self.searchResults = apps;
+            self.lastErrorMessage = error.localizedDescription;
+            [self.collectionView reloadData];
+            [self.collectionView.collectionViewLayout invalidateLayout];
+            [self updateBackgroundState];
         }];
     });
 }
 
 - (BOOL)isShowingSearchResults {
     if (self.modeControl.selectedSegmentIndex != 0) return NO;
-    NSString* query = [self.searchController.searchBar.text
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* query = [self.searchController.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return query.length >= 2;
 }
-
-#pragma mark - Modes and capabilities
 
 - (void)modeChanged:(UISegmentedControl*)sender {
     self.searchGeneration += 1;
@@ -481,12 +389,10 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     self.loadingSearch = NO;
     self.searchResults = @[];
     self.lastErrorMessage = nil;
-
     BOOL discover = sender.selectedSegmentIndex == 0;
     self.searchController.searchBar.userInteractionEnabled = discover;
     self.searchController.searchBar.alpha = discover ? 1.0 : 0.45;
     if (!discover) self.searchController.searchBar.text = @"";
-
     [self.collectionView reloadData];
     [self.collectionView.collectionViewLayout invalidateLayout];
     [self updateBackgroundState];
@@ -494,25 +400,14 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 }
 
 - (void)accountTapped {
-    const mosaic::store::StoreCapabilities capabilities =
-        mosaic::store::catalogOnlyCapabilities();
-    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()] ?:
-        @"Backend Store autenticato non disponibile.";
-    NSString* message = [NSString stringWithFormat:
-        @"%@\n\nMosaic non richiede né conserva la password del tuo Account Apple. "
-         "Gli acquisti e i download verranno abilitati soltanto quando un provider "
-         "autenticato può completare l'intero flusso Apple.", diagnostic];
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Account Apple"
-                         message:message
-                  preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
+    const mosaic::store::StoreCapabilities capabilities = mosaic::store::catalogOnlyCapabilities();
+    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()] ?: @"Backend Store autenticato non disponibile.";
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Account Apple"
+        message:[NSString stringWithFormat:@"%@\n\nMosaic non richiede né conserva la password del tuo Account Apple. Gli acquisti e i download verranno abilitati soltanto quando un provider autenticato può completare l'intero flusso Apple.", diagnostic]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
-
-#pragma mark - Data source
 
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView*)collectionView {
     (void)collectionView;
@@ -521,12 +416,9 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     return (NSInteger)self.homeSections.count;
 }
 
-- (NSInteger)collectionView:(UICollectionView*)collectionView
-     numberOfItemsInSection:(NSInteger)section {
+- (NSInteger)collectionView:(UICollectionView*)collectionView numberOfItemsInSection:(NSInteger)section {
     (void)collectionView;
-    if ([self isShowingSearchResults]) {
-        return section == 0 ? (NSInteger)self.searchResults.count : 0;
-    }
+    if ([self isShowingSearchResults]) return section == 0 ? (NSInteger)self.searchResults.count : 0;
     if (section < 0 || section >= (NSInteger)self.homeSections.count) return 0;
     NSArray* apps = self.homeSections[(NSUInteger)section][@"apps"];
     return [apps isKindOfClass:NSArray.class] ? (NSInteger)apps.count : 0;
@@ -534,58 +426,41 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
 - (nullable NSDictionary<NSString*, id>*)appAtIndexPath:(NSIndexPath*)indexPath {
     if ([self isShowingSearchResults]) {
-        if (indexPath.section != 0 || indexPath.item < 0 ||
-            indexPath.item >= (NSInteger)self.searchResults.count) return nil;
+        if (indexPath.section != 0 || indexPath.item < 0 || indexPath.item >= (NSInteger)self.searchResults.count) return nil;
         return self.searchResults[(NSUInteger)indexPath.item];
     }
     if (indexPath.section < 0 || indexPath.section >= (NSInteger)self.homeSections.count) return nil;
     NSArray* apps = self.homeSections[(NSUInteger)indexPath.section][@"apps"];
-    if (![apps isKindOfClass:NSArray.class] || indexPath.item < 0 ||
-        indexPath.item >= (NSInteger)apps.count) return nil;
+    if (![apps isKindOfClass:NSArray.class] || indexPath.item < 0 || indexPath.item >= (NSInteger)apps.count) return nil;
     return apps[(NSUInteger)indexPath.item];
 }
 
-- (UICollectionViewCell*)collectionView:(UICollectionView*)collectionView
-                 cellForItemAtIndexPath:(NSIndexPath*)indexPath {
-    MosaicStoreAppCell* cell = (MosaicStoreAppCell*)[collectionView
-        dequeueReusableCellWithReuseIdentifier:kMOSAICStoreAppCellIdentifier
-                                  forIndexPath:indexPath];
-    NSDictionary<NSString*, id>* app = [self appAtIndexPath:indexPath];
+- (UICollectionViewCell*)collectionView:(UICollectionView*)collectionView cellForItemAtIndexPath:(NSIndexPath*)indexPath {
+    MosaicStoreAppCell* cell = (MosaicStoreAppCell*)[collectionView dequeueReusableCellWithReuseIdentifier:kMOSAICStoreAppCellIdentifier forIndexPath:indexPath];
+    NSDictionary* app = [self appAtIndexPath:indexPath];
     if (app == nil) return cell;
-
     NSNumber* adamID = [app[@"adamID"] isKindOfClass:NSNumber.class] ? app[@"adamID"] : nil;
-    NSString* identifier = adamID.stringValue ?: [NSString stringWithFormat:@"%ld:%ld",
-        (long)indexPath.section, (long)indexPath.item];
+    NSString* identifier = adamID.stringValue ?: [NSString stringWithFormat:@"%ld:%ld", (long)indexPath.section, (long)indexPath.item];
     cell.representedIdentifier = identifier;
-
     NSNumber* rank = [app[@"rank"] isKindOfClass:NSNumber.class] ? app[@"rank"] : nil;
-    cell.rankLabel.text = rank != nil ? rank.stringValue : @"";
+    cell.rankLabel.text = rank.stringValue ?: @"";
     cell.rankLabel.hidden = rank == nil;
     cell.nameLabel.text = [app[@"name"] isKindOfClass:NSString.class] ? app[@"name"] : @"App";
     cell.sellerLabel.text = [app[@"seller"] isKindOfClass:NSString.class] ? app[@"seller"] : @"";
     NSString* price = [app[@"price"] isKindOfClass:NSString.class] ? app[@"price"] : nil;
     cell.priceLabel.text = price.length > 0 ? price : @"Vedi";
     cell.iconView.image = [UIImage systemImageNamed:@"macwindow"];
-
     NSString* artwork = [app[@"artwork"] isKindOfClass:NSString.class] ? app[@"artwork"] : nil;
     __weak MosaicStoreAppCell* weakCell = cell;
     [self.client loadImageAtURLString:artwork completion:^(UIImage* image) {
         MosaicStoreAppCell* strongCell = weakCell;
-        if (strongCell != nil && image != nil &&
-            [strongCell.representedIdentifier isEqualToString:identifier]) {
-            strongCell.iconView.image = image;
-        }
+        if (strongCell != nil && image != nil && [strongCell.representedIdentifier isEqualToString:identifier]) strongCell.iconView.image = image;
     }];
     return cell;
 }
 
-- (UICollectionReusableView*)collectionView:(UICollectionView*)collectionView
-           viewForSupplementaryElementOfKind:(NSString*)kind
-                                 atIndexPath:(NSIndexPath*)indexPath {
-    MosaicStoreSectionHeaderView* header = (MosaicStoreSectionHeaderView*)[collectionView
-        dequeueReusableSupplementaryViewOfKind:kind
-                                      withReuseIdentifier:kMOSAICStoreSectionHeaderIdentifier
-                                      forIndexPath:indexPath];
+- (UICollectionReusableView*)collectionView:(UICollectionView*)collectionView viewForSupplementaryElementOfKind:(NSString*)kind atIndexPath:(NSIndexPath*)indexPath {
+    MosaicStoreSectionHeaderView* header = (MosaicStoreSectionHeaderView*)[collectionView dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:kMOSAICStoreSectionHeaderIdentifier forIndexPath:indexPath];
     if (indexPath.section >= 0 && indexPath.section < (NSInteger)self.homeSections.count) {
         NSDictionary* section = self.homeSections[(NSUInteger)indexPath.section];
         header.titleLabel.text = section[@"title"];
@@ -594,74 +469,43 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     return header;
 }
 
-#pragma mark - Selection
-
-- (void)collectionView:(UICollectionView*)collectionView
-    didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
+- (void)collectionView:(UICollectionView*)collectionView didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
     [collectionView deselectItemAtIndexPath:indexPath animated:YES];
-    NSDictionary<NSString*, id>* app = [self appAtIndexPath:indexPath];
+    NSDictionary* app = [self appAtIndexPath:indexPath];
     if (app == nil) return;
-
-    MosaicStoreAppDetailController* detail =
-        [[MosaicStoreAppDetailController alloc] initWithApp:app client:self.client];
+    MosaicStoreAppDetailController* detail = [[MosaicStoreAppDetailController alloc] initWithApp:app client:self.client];
     [self.navigationController pushViewController:detail animated:YES];
 }
 
-#pragma mark - Empty/loading states
-
 - (void)updateBackgroundState {
     if (self.modeControl.selectedSegmentIndex == 1) {
-        UIContentUnavailableConfiguration* configuration =
-            [UIContentUnavailableConfiguration emptyConfiguration];
-        configuration.image = [UIImage systemImageNamed:@"person.crop.circle.badge.exclamationmark"];
-        configuration.text = @"Acquisti non disponibili";
-        configuration.secondaryText =
-            @"Il catalogo pubblico è disponibile, ma cronologia acquisti e download "
-             "richiedono ancora un provider Apple autenticato.";
-        self.collectionView.backgroundView =
-            [[UIContentUnavailableView alloc] initWithConfiguration:configuration];
+        UIContentUnavailableConfiguration* c = [UIContentUnavailableConfiguration emptyConfiguration];
+        c.image = [UIImage systemImageNamed:@"person.crop.circle.badge.exclamationmark"];
+        c.text = @"Acquisti non disponibili";
+        c.secondaryText = @"Il catalogo pubblico è disponibile, ma cronologia acquisti e download richiedono ancora un provider Apple autenticato.";
+        self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
         return;
     }
-
     if ([self isShowingSearchResults]) {
-        if (self.searchResults.count > 0) {
-            self.collectionView.backgroundView = nil;
-            return;
-        }
-        UIContentUnavailableConfiguration* configuration = self.loadingSearch
-            ? [UIContentUnavailableConfiguration loadingConfiguration]
-            : [UIContentUnavailableConfiguration emptyConfiguration];
+        if (self.searchResults.count > 0) { self.collectionView.backgroundView = nil; return; }
+        UIContentUnavailableConfiguration* c = self.loadingSearch ? [UIContentUnavailableConfiguration loadingConfiguration] : [UIContentUnavailableConfiguration emptyConfiguration];
         if (!self.loadingSearch) {
-            configuration.image = [UIImage systemImageNamed:
-                self.lastErrorMessage.length > 0 ? @"wifi.exclamationmark" : @"magnifyingglass"];
-            configuration.text = self.lastErrorMessage.length > 0
-                ? @"Ricerca non disponibile" : @"Nessun risultato";
-            configuration.secondaryText = self.lastErrorMessage.length > 0
-                ? self.lastErrorMessage : @"Prova con un nome o una parola chiave diversa.";
+            c.image = [UIImage systemImageNamed:self.lastErrorMessage.length > 0 ? @"wifi.exclamationmark" : @"magnifyingglass"];
+            c.text = self.lastErrorMessage.length > 0 ? @"Ricerca non disponibile" : @"Nessun risultato";
+            c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : @"Prova con un nome o una parola chiave diversa.";
         }
-        self.collectionView.backgroundView =
-            [[UIContentUnavailableView alloc] initWithConfiguration:configuration];
+        self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
         return;
     }
-
-    if (self.homeSections.count > 0) {
-        self.collectionView.backgroundView = nil;
-        return;
-    }
-
-    UIContentUnavailableConfiguration* configuration = self.loadingDiscovery
-        ? [UIContentUnavailableConfiguration loadingConfiguration]
-        : [UIContentUnavailableConfiguration emptyConfiguration];
+    if (self.homeSections.count > 0) { self.collectionView.backgroundView = nil; return; }
+    UIContentUnavailableConfiguration* c = self.loadingDiscovery ? [UIContentUnavailableConfiguration loadingConfiguration] : [UIContentUnavailableConfiguration emptyConfiguration];
     if (!self.loadingDiscovery) {
-        configuration.image = [UIImage systemImageNamed:@"bag"];
-        configuration.text = @"Mac App Store";
-        configuration.secondaryText = self.lastErrorMessage.length > 0
-            ? self.lastErrorMessage : @"Le classifiche non sono disponibili in questo momento.";
+        c.image = [UIImage systemImageNamed:@"bag"];
+        c.text = @"Mac App Store";
+        c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : @"Le classifiche non sono disponibili in questo momento.";
     }
-    self.collectionView.backgroundView =
-        [[UIContentUnavailableView alloc] initWithConfiguration:configuration];
+    self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
 }
 
 @end
-
 NS_ASSUME_NONNULL_END
