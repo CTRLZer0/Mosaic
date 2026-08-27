@@ -1,3 +1,12 @@
+/*
+ * Mosaic — CoreFoundation compatibility shim
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: iOS foundation SDK compatibility shim.
+ * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ */
+
 #import <CoreFoundation/CoreFoundation.h>
 
 //
