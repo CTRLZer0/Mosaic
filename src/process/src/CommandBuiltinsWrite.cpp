@@ -1,0 +1,282 @@
+/*
+ * Mosaic — virtual command builtins.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: sandboxed filesystem-mutating commands used by the virtual CLI runtime.
+ * Changelog: 2026-08-27 — initial mkdir/rmdir/touch/cp/mv/rm compatibility set.
+ */
+#include <mosaic/process/CommandRuntime.h>
+#include "CommandRuntimeInternal.h"
+
+#include <filesystem>
+#include <fstream>
+
+namespace mosaic::process::detail {
+namespace {
+
+bool samePath(const std::filesystem::path& left, const std::filesystem::path& right) {
+    return left.lexically_normal() == right.lexically_normal();
+}
+
+bool pathContains(const std::filesystem::path& parent, const std::filesystem::path& child) {
+    const auto normalizedParent = parent.lexically_normal();
+    const auto normalizedChild = child.lexically_normal();
+    auto left = normalizedParent.begin();
+    auto right = normalizedChild.begin();
+    for (; left != normalizedParent.end(); ++left, ++right) {
+        if (right == normalizedChild.end() || *left != *right) return false;
+    }
+    return true;
+}
+
+CommandResult mutateFailure(const std::string& name, const std::string& subject,
+                            const std::error_code& error) {
+    return failure(1, name + ": " + subject + ": " + error.message());
+}
+
+}  // namespace
+
+std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
+                                             const std::vector<std::string>& argv,
+                                             CommandEnvironment& environment,
+                                             std::string_view standardInput,
+                                             const std::string& name) {
+    (void)runtime;
+    (void)standardInput;
+
+    if (name == "mkdir") {
+        bool parents = false;
+        std::vector<std::string> operands;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (argv[index] == "-p") parents = true;
+            else if (!argv[index].empty() && argv[index][0] == '-') {
+                return failure(kUsageError, "mkdir: unsupported option");
+            } else operands.push_back(argv[index]);
+        }
+        if (operands.empty()) return failure(kUsageError, "mkdir: missing operand");
+        CommandResult result;
+        for (const auto& operand : operands) {
+            std::string error;
+            const auto path = resolvePath(environment, operand, true, error);
+            if (!path.has_value()) {
+                result.exitCode = 1;
+                result.stderrText += "mkdir: " + error + "\n";
+                continue;
+            }
+            std::error_code ec;
+            if (parents) std::filesystem::create_directories(*path, ec);
+            else std::filesystem::create_directory(*path, ec);
+            if (ec) {
+                result.exitCode = 1;
+                result.stderrText += "mkdir: " + operand + ": " + ec.message() + "\n";
+            }
+        }
+        return result;
+    }
+
+    if (name == "rmdir") {
+        if (argv.size() < 2) return failure(kUsageError, "rmdir: missing operand");
+        std::string normalizationError;
+        const auto normalized = normalizedEnvironment(environment, normalizationError);
+        if (!normalized.has_value()) return failure(kIoError, "rmdir: " + normalizationError);
+        CommandResult result;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (!argv[index].empty() && argv[index][0] == '-') {
+                return failure(kUsageError, "rmdir: unsupported option");
+            }
+            std::string error;
+            const auto path = resolvePath(environment, argv[index], false, error);
+            if (!path.has_value()) {
+                result.exitCode = 1;
+                result.stderrText += "rmdir: " + error + "\n";
+                continue;
+            }
+            if (samePath(*path, normalized->root)) {
+                result.exitCode = 1;
+                result.stderrText += "rmdir: refusing to remove Mosaic command root\n";
+                continue;
+            }
+            std::error_code ec;
+            const bool removed = std::filesystem::remove(*path, ec);
+            if (ec || !removed) {
+                result.exitCode = 1;
+                result.stderrText += "rmdir: " + argv[index] + ": " +
+                    (ec ? ec.message() : "directory not empty") + "\n";
+            }
+        }
+        return result;
+    }
+
+    if (name == "touch") {
+        if (argv.size() < 2) return failure(kUsageError, "touch: missing file operand");
+        CommandResult result;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (!argv[index].empty() && argv[index][0] == '-') {
+                return failure(kUsageError, "touch: unsupported option");
+            }
+            std::string error;
+            const auto path = resolvePath(environment, argv[index], true, error);
+            if (!path.has_value()) {
+                result.exitCode = 1;
+                result.stderrText += "touch: " + error + "\n";
+                continue;
+            }
+            std::error_code ec;
+            if (!std::filesystem::exists(*path, ec)) {
+                std::ofstream create(*path, std::ios::binary | std::ios::app);
+                if (!create) {
+                    result.exitCode = 1;
+                    result.stderrText += "touch: cannot create " + argv[index] + "\n";
+                    continue;
+                }
+            }
+            ec.clear();
+            std::filesystem::last_write_time(*path, std::filesystem::file_time_type::clock::now(), ec);
+            if (ec) {
+                result.exitCode = 1;
+                result.stderrText += "touch: " + argv[index] + ": " + ec.message() + "\n";
+            }
+        }
+        return result;
+    }
+
+    if (name == "rm") {
+        bool recursive = false;
+        bool force = false;
+        std::vector<std::string> operands;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (argv[index].size() > 1 && argv[index][0] == '-') {
+                for (size_t flag = 1; flag < argv[index].size(); ++flag) {
+                    if (argv[index][flag] == 'r' || argv[index][flag] == 'R') recursive = true;
+                    else if (argv[index][flag] == 'f') force = true;
+                    else return failure(kUsageError, "rm: unsupported option");
+                }
+            } else operands.push_back(argv[index]);
+        }
+        if (operands.empty()) return force ? CommandResult{} : failure(kUsageError, "rm: missing operand");
+        std::string normalizationError;
+        const auto normalized = normalizedEnvironment(environment, normalizationError);
+        if (!normalized.has_value()) return failure(kIoError, "rm: " + normalizationError);
+
+        CommandResult result;
+        for (const auto& operand : operands) {
+            std::string error;
+            const auto path = resolvePath(environment, operand, force, error);
+            if (!path.has_value()) {
+                if (!force) {
+                    result.exitCode = 1;
+                    result.stderrText += "rm: " + error + "\n";
+                }
+                continue;
+            }
+            if (samePath(*path, normalized->root)) {
+                result.exitCode = 1;
+                result.stderrText += "rm: refusing to remove Mosaic command root\n";
+                continue;
+            }
+            std::error_code ec;
+            if (recursive) {
+                std::filesystem::remove_all(*path, ec);
+            } else {
+                const bool removed = std::filesystem::remove(*path, ec);
+                if (!removed && !force && !ec) ec = std::make_error_code(std::errc::operation_not_permitted);
+            }
+            if (ec && !force) {
+                result.exitCode = 1;
+                result.stderrText += "rm: " + operand + ": " + ec.message() + "\n";
+            }
+        }
+        return result;
+    }
+
+    if (name == "cp") {
+        bool recursive = false;
+        std::vector<std::string> operands;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (argv[index].size() > 1 && argv[index][0] == '-') {
+                for (size_t flag = 1; flag < argv[index].size(); ++flag) {
+                    if (argv[index][flag] == 'r' || argv[index][flag] == 'R') recursive = true;
+                    else if (argv[index][flag] == 'f') {}
+                    else return failure(kUsageError, "cp: unsupported option");
+                }
+            } else operands.push_back(argv[index]);
+        }
+        if (operands.size() != 2) {
+            return failure(kUsageError, "cp: expected one source and one destination");
+        }
+        std::string error;
+        const auto source = resolvePath(environment, operands[0], false, error);
+        if (!source.has_value()) return failure(1, "cp: " + error);
+        auto destination = resolvePath(environment, operands[1], true, error);
+        if (!destination.has_value()) return failure(1, "cp: " + error);
+
+        std::error_code ec;
+        const bool sourceIsDirectory = std::filesystem::is_directory(*source, ec);
+        ec.clear();
+        if (std::filesystem::is_directory(*destination, ec)) {
+            *destination /= source->filename();
+        }
+        ec.clear();
+        if (sourceIsDirectory && pathContains(*source, *destination)) {
+            return failure(1, "cp: refusing to copy a directory into itself");
+        }
+        if (sourceIsDirectory) {
+            if (!recursive) return failure(1, "cp: source is a directory; use -r");
+            std::filesystem::copy(*source, *destination,
+                                  std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::overwrite_existing,
+                                  ec);
+        } else {
+            std::filesystem::copy_file(*source, *destination,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
+        if (ec) return mutateFailure("cp", operands[0], ec);
+        return CommandResult{};
+    }
+
+    if (name == "mv") {
+        if (argv.size() != 3) return failure(kUsageError, "mv: expected one source and one destination");
+        std::string normalizationError;
+        const auto normalized = normalizedEnvironment(environment, normalizationError);
+        if (!normalized.has_value()) return failure(kIoError, "mv: " + normalizationError);
+        std::string error;
+        const auto source = resolvePath(environment, argv[1], false, error);
+        if (!source.has_value()) return failure(1, "mv: " + error);
+        if (samePath(*source, normalized->root)) return failure(1, "mv: refusing to move Mosaic command root");
+        auto destination = resolvePath(environment, argv[2], true, error);
+        if (!destination.has_value()) return failure(1, "mv: " + error);
+        std::error_code ec;
+        const bool sourceIsDirectory = std::filesystem::is_directory(*source, ec);
+        ec.clear();
+        if (std::filesystem::is_directory(*destination, ec)) *destination /= source->filename();
+        ec.clear();
+        if (sourceIsDirectory && pathContains(*source, *destination)) {
+            return failure(1, "mv: refusing to move a directory into itself");
+        }
+        std::filesystem::rename(*source, *destination, ec);
+        if (!ec) return CommandResult{};
+
+        // APFS/container boundaries can make rename return EXDEV. Fall back to
+        // copy + remove while preserving the same sandbox checks.
+        ec.clear();
+        if (sourceIsDirectory) {
+            std::filesystem::copy(*source, *destination,
+                                  std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::overwrite_existing,
+                                  ec);
+        } else {
+            std::filesystem::copy_file(*source, *destination,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
+        if (ec) return mutateFailure("mv", argv[1], ec);
+        ec.clear();
+        std::filesystem::remove_all(*source, ec);
+        if (ec) return mutateFailure("mv", argv[1], ec);
+        return CommandResult{};
+    }
+
+    return std::nullopt;
+}
+
+}  // namespace mosaic::process::detail

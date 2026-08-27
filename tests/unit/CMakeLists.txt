@@ -24,6 +24,10 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
+target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
+add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
