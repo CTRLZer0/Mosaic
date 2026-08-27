@@ -29,6 +29,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicOptionPickerController.mm
     MosaicSettingsController.mm
     MosaicSettingsSidebarController.mm
+    MosaicStoreClient.mm
+    MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
     MosaicGridController.mm)
 
