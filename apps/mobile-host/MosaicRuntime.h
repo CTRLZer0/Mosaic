@@ -36,9 +36,9 @@ FOUNDATION_EXPORT MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bund
 /// be preflighted (missing AOT image, invalid Mach-O, etc.).
 FOUNDATION_EXPORT MOSAICRuntimeSummary* _Nullable MOSAICRuntimeSummaryForBundle(NSString* bundlePath);
 
-/// Generates the AOT image for a guest bundle directly on this device,
-/// writing it to Contents/Resources/Mosaic/main.aot inside the bundle.
-/// Returns YES on success. Executes on the calling thread.
+/// Ensures the AOT image for a guest bundle exists and is current, generating
+/// it in Contents/Resources/Mosaic/main.aot when needed. Executes on the
+/// calling thread.
 FOUNDATION_EXPORT BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error);
 
 /// Detects the guest executable's architecture without requiring an AOT
