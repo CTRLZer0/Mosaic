@@ -66,6 +66,28 @@ private final class MainThreadProbe: @unchecked Sendable {
     }
 }
 
+/// Resident set size of the runner process. `os_proc_available_memory()` is
+/// useful for jetsam diagnostics but is not the amount owned by this guest;
+/// logging both values makes memory growth and system pressure distinguishable.
+private func mosaicResidentMemoryMB() -> UInt64 {
+    var info = mach_task_basic_info()
+    var count = mach_msg_type_number_t(
+        MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size
+    )
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(
+                mach_task_self_,
+                task_flavor_t(MACH_TASK_BASIC_INFO),
+                $0,
+                &count
+            )
+        }
+    }
+    guard result == KERN_SUCCESS else { return 0 }
+    return UInt64(info.resident_size) / (1024 * 1024)
+}
+
 final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     // Keep CFBundle objects alive for the duration of the guest. dlopen() is
     // enough for dyld symbol binding, but APIs such as
@@ -330,9 +352,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         // senza scrivere nulla per molto tempo. Un tick periodico sul file di
         // output permette all'host di distinguere "guest silenzioso ma vivo"
         // da "processo morto" (crash/exit brusco) anche senza risposta finale.
-        // Il tick include la memoria disponibile (os_proc_available_memory) e
-        // il contatore della probe del main thread: una morte con memoria
-        // esaurita punta a jetsam, un contatore fermo ma process vivo a
+        // Il tick include RSS del runner, memoria disponibile e contatore della
+        // probe del main thread: una crescita dell'RSS con memoria disponibile
+        // in calo punta a jetsam, un contatore fermo ma process vivo a
         // deadlock/watchdog. SIGKILL non è intercettabile: questa telemetria
         // nel file di log è l'unica traccia post-mortem disponibile.
         let mainProbe = MainThreadProbe()
@@ -345,8 +367,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let elapsed = Int(Date().timeIntervalSince(startedTick))
             // Megabyte disponibili per il processo corrente (soglia jetsam).
             let availableMB = os_proc_available_memory() / (1024 * 1024)
+            let residentMB = mosaicResidentMemoryMB()
             outputLock.lock()
-            try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s mem=\(availableMB)MB main=\(mainProbe.count)\n".utf8))
+            try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe.count)\n".utf8))
             try? output.synchronize()
             outputLock.unlock()
         }

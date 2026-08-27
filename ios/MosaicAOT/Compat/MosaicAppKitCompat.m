@@ -274,16 +274,90 @@ static uint8_t* MosaicReadbackPixels;
 static uint8_t* MosaicReadbackFlipRow;
 static size_t MosaicReadbackCapacity;
 static size_t MosaicReadbackRowCapacity;
+static uint8_t* MosaicEncodePixels;
+static size_t MosaicEncodeCapacity;
+static volatile int32_t MosaicFrameEncodeBusy = 0;
 static uint64_t MosaicLastPixelHash;
 static BOOL MosaicLastPixelHashValid = NO;
 static BOOL MosaicLoggedContextState = NO;
 static BOOL MosaicLoggedFlush = NO;
 static BOOL MosaicLoggedFrameSkip = NO;
 static BOOL MosaicLoggedFramePublish = NO;
+static BOOL MosaicLoggedThermalThrottle = NO;
+static NSString* MosaicFramePath(void);
 
 static void MosaicLogOpenGLState(const char* message) {
     fprintf(stderr, "[MosaicOpenGL] %s\n", message);
     fflush(stderr);
+}
+
+static void MosaicEncodeAndPublishFrame(const uint8_t* pixels, size_t byteCount,
+                                        size_t rowBytes) {
+    if (pixels == NULL || byteCount == 0) {
+        return;
+    }
+    // OpenGL's origin is bottom-left; UIKit/CGImage expects top-left.
+    if (MosaicReadbackRowCapacity < rowBytes) {
+        uint8_t* row = (uint8_t*)realloc(MosaicReadbackFlipRow, rowBytes);
+        if (row != NULL) {
+            MosaicReadbackFlipRow = row;
+            MosaicReadbackRowCapacity = rowBytes;
+        }
+    }
+    if (MosaicReadbackFlipRow != NULL) {
+        for (int y = 0; y < MosaicFramebufferHeight / 2; ++y) {
+            uint8_t* top = (uint8_t*)pixels + (size_t)y * rowBytes;
+            uint8_t* bottom = (uint8_t*)pixels +
+                (size_t)(MosaicFramebufferHeight - y - 1) * rowBytes;
+            memcpy(MosaicReadbackFlipRow, top, rowBytes);
+            memcpy(top, bottom, rowBytes);
+            memcpy(bottom, MosaicReadbackFlipRow, rowBytes);
+        }
+    }
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels,
+                                                               byteCount, NULL);
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = provider != NULL && colorSpace != NULL
+        ? CGImageCreate(MosaicFramebufferWidth, MosaicFramebufferHeight, 8, 32, rowBytes,
+                        colorSpace, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
+                        provider, NULL, false, kCGRenderingIntentDefault)
+        : NULL;
+    NSMutableData* png = [NSMutableData data];
+    CGImageDestinationRef destination = image != NULL
+        ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png,
+                                            CFSTR("public.png"), 1, NULL)
+        : NULL;
+    if (destination != NULL) {
+        CGImageDestinationAddImage(destination, image, NULL);
+        if (CGImageDestinationFinalize(destination)) {
+            NSString* path = MosaicFramePath();
+            NSData* pngData = [png copy];
+            if ([pngData writeToFile:path atomically:YES]) {
+                if (!MosaicLoggedFramePublish) {
+                    MosaicLoggedFramePublish = YES;
+                    char message[512];
+                    snprintf(message, sizeof(message), "frame PNG published: %s",
+                             path.fileSystemRepresentation);
+                    MosaicLogOpenGLState(message);
+                }
+                fprintf(stdout, "__MOSAIC_FRAME__%s\n", path.fileSystemRepresentation);
+                fflush(stdout);
+            } else if (!MosaicLoggedFramePublish) {
+                MosaicLoggedFramePublish = YES;
+                MosaicLogOpenGLState("frame PNG write failed");
+            }
+        } else if (!MosaicLoggedFramePublish) {
+            MosaicLoggedFramePublish = YES;
+            MosaicLogOpenGLState("frame PNG encoding failed");
+        }
+        CFRelease(destination);
+    } else if (!MosaicLoggedFramePublish) {
+        MosaicLoggedFramePublish = YES;
+        MosaicLogOpenGLState("frame PNG destination creation failed");
+    }
+    if (image != NULL) CFRelease(image);
+    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+    if (provider != NULL) CGDataProviderRelease(provider);
 }
 
 __attribute__((visibility("default")))
@@ -473,14 +547,27 @@ static void MosaicPublishFramebuffer(void) {
         return;
     }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    CFTimeInterval frameInterval = MosaicFrameInterval;
+    if (@available(iOS 11.0, *)) {
+        NSProcessInfoThermalState thermalState = NSProcessInfo.processInfo.thermalState;
+        if (thermalState == NSProcessInfoThermalStateSerious) {
+            frameInterval = 1.0 / 8.0;
+        } else if (thermalState == NSProcessInfoThermalStateCritical) {
+            frameInterval = 1.0 / 4.0;
+        }
+        if (frameInterval != MosaicFrameInterval && !MosaicLoggedThermalThrottle) {
+            MosaicLoggedThermalThrottle = YES;
+            MosaicLogOpenGLState("thermal state elevated; frame stream throttled");
+        }
+    }
     if (MosaicLastFrameTime > 0.0) {
-        CFTimeInterval remaining = MosaicFrameInterval - (now - MosaicLastFrameTime);
+        CFTimeInterval remaining = frameInterval - (now - MosaicLastFrameTime);
         if (remaining > 0.0) {
             usleep((useconds_t)(remaining * 1000000.0));
             now = CFAbsoluteTimeGetCurrent();
         }
     }
-    if (MosaicLastFrameTime > 0.0 && now - MosaicLastFrameTime < MosaicFrameInterval) {
+    if (MosaicLastFrameTime > 0.0 && now - MosaicLastFrameTime < frameInterval) {
         return;
     }
     MosaicLastFrameTime = now;
@@ -519,79 +606,44 @@ static void MosaicPublishFramebuffer(void) {
     readPixels(0, 0, MosaicFramebufferWidth, MosaicFramebufferHeight,
                0x1908, 0x1401, MosaicReadbackPixels);
     // MemDBG and many native utilities redraw an unchanged desktop surface on
-    // every swap. Avoid PNG work and host file notifications when the pixels
-    // are identical; input is still drained and the producer remains paced.
+    // every swap. Sample the readback instead of hashing every byte; the full
+    // PNG path is asynchronous and therefore never blocks the guest event loop.
     uint64_t pixelHash = 1469598103934665603ULL;
-    for (size_t index = 0; index < byteCount; ++index) {
+    for (size_t index = 0; index < byteCount; index += 16) {
         pixelHash ^= MosaicReadbackPixels[index];
         pixelHash *= 1099511628211ULL;
     }
     if (MosaicLastPixelHashValid && pixelHash == MosaicLastPixelHash) {
         return;
     }
+    // Drop frames while one PNG is being encoded. The last hash is committed
+    // only after acquiring the single in-flight slot, so a dropped update is
+    // retried by the next swap.
+    if (!__sync_bool_compare_and_swap(&MosaicFrameEncodeBusy, 0, 1)) {
+        return;
+    }
+    if (MosaicEncodeCapacity < byteCount) {
+        uint8_t* pixels = (uint8_t*)realloc(MosaicEncodePixels, byteCount);
+        if (pixels != NULL) {
+            MosaicEncodePixels = pixels;
+            MosaicEncodeCapacity = byteCount;
+        }
+    }
+    if (MosaicEncodePixels == NULL || MosaicEncodeCapacity < byteCount) {
+        __sync_lock_release(&MosaicFrameEncodeBusy);
+        if (!MosaicLoggedFrameSkip) {
+            MosaicLoggedFrameSkip = YES;
+            MosaicLogOpenGLState("flush skipped: asynchronous frame allocation failed");
+        }
+        return;
+    }
     MosaicLastPixelHash = pixelHash;
     MosaicLastPixelHashValid = YES;
-    // OpenGL's origin is bottom-left; UIKit/CGImage expects top-left.
-    if (MosaicReadbackRowCapacity < rowBytes) {
-        uint8_t* row = (uint8_t*)realloc(MosaicReadbackFlipRow, rowBytes);
-        if (row != NULL) {
-            MosaicReadbackFlipRow = row;
-            MosaicReadbackRowCapacity = rowBytes;
-        }
-    }
-    if (MosaicReadbackFlipRow != NULL) {
-        for (int y = 0; y < MosaicFramebufferHeight / 2; ++y) {
-            uint8_t* top = MosaicReadbackPixels + (size_t)y * rowBytes;
-            uint8_t* bottom = MosaicReadbackPixels +
-                (size_t)(MosaicFramebufferHeight - y - 1) * rowBytes;
-            memcpy(MosaicReadbackFlipRow, top, rowBytes);
-            memcpy(top, bottom, rowBytes);
-            memcpy(bottom, MosaicReadbackFlipRow, rowBytes);
-        }
-    }
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, MosaicReadbackPixels,
-                                                               byteCount, NULL);
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    CGImageRef image = provider != NULL && colorSpace != NULL
-        ? CGImageCreate(MosaicFramebufferWidth, MosaicFramebufferHeight, 8, 32, rowBytes,
-                        colorSpace, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
-                        provider, NULL, false, kCGRenderingIntentDefault)
-        : NULL;
-    NSMutableData* png = [NSMutableData data];
-    CGImageDestinationRef destination = image != NULL
-        ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL)
-        : NULL;
-    if (destination != NULL) {
-        CGImageDestinationAddImage(destination, image, NULL);
-        if (CGImageDestinationFinalize(destination)) {
-            NSString* path = MosaicFramePath();
-            NSData* pngData = [png copy];
-            if ([pngData writeToFile:path atomically:YES]) {
-                if (!MosaicLoggedFramePublish) {
-                    MosaicLoggedFramePublish = YES;
-                    char message[512];
-                    snprintf(message, sizeof(message), "frame PNG published: %s",
-                             path.fileSystemRepresentation);
-                    MosaicLogOpenGLState(message);
-                }
-                fprintf(stdout, "__MOSAIC_FRAME__%s\n", path.fileSystemRepresentation);
-                fflush(stdout);
-            } else if (!MosaicLoggedFramePublish) {
-                MosaicLoggedFramePublish = YES;
-                MosaicLogOpenGLState("frame PNG write failed");
-            }
-        } else if (!MosaicLoggedFramePublish) {
-            MosaicLoggedFramePublish = YES;
-            MosaicLogOpenGLState("frame PNG encoding failed");
-        }
-        CFRelease(destination);
-    } else if (!MosaicLoggedFramePublish) {
-        MosaicLoggedFramePublish = YES;
-        MosaicLogOpenGLState("frame PNG destination creation failed");
-    }
-    if (image != NULL) CFRelease(image);
-    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
-    if (provider != NULL) CGDataProviderRelease(provider);
+    memcpy(MosaicEncodePixels, MosaicReadbackPixels, byteCount);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        MosaicEncodeAndPublishFrame(MosaicEncodePixels, byteCount, rowBytes);
+        __sync_lock_release(&MosaicFrameEncodeBusy);
+    });
 }
 
 __attribute__((visibility("default")))
