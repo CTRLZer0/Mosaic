@@ -67,6 +67,11 @@ the best registered provider (normally prepared AOT on iOS, with native/JIT or
 interpreter fallbacks where available). Profiles live under `db/compat/` and
 are not hard-coded into `src/`.
 
+Runtime services also expose a persistent run-session store and a frontend-
+independent Window Server model. This keeps diagnostics, focus, z-order and
+input routing out of UIKit presenters and leaves room for multiple guest
+windows and external displays.
+
 At a high level, Mosaic:
 
 - loads **ARM64 / ARM64e Mach-O** applications and their private dependencies;
