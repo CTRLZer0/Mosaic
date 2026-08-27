@@ -4,7 +4,7 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: library presentation, document-type routing and Store navigation.
- * Changelog: 2026-08-27 — expose disk-image imports, external URL routing and Mac App Store navigation.
+ * Changelog: 2026-08-27 — broaden document-provider imports for DMG compatibility.
  */
 
 #import "MosaicGridController.h"
@@ -1135,8 +1135,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 #pragma mark - Import
 
 - (void)addApplicationTapped {
-    NSMutableArray<UTType*>* types = [NSMutableArray arrayWithObjects:
-        UTTypeApplicationBundle, UTTypeArchive, UTTypeDiskImage, UTTypeFolder, UTTypeContent, nil];
+    NSArray<UTType*>* types = @[UTTypeItem];
     UIDocumentPickerViewController* picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
     picker.delegate = self;
