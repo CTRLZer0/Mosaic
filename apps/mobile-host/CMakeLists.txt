@@ -70,6 +70,7 @@ find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 # CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
 # libSystem); on macOS it also ships as a framework. Link it only when
 # find_library locates it, so iOS builds don't fail.
@@ -83,6 +84,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
     z)
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
