@@ -1,3 +1,12 @@
+/*
+ * Mosaic — mobile runtime bridge.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: presentation-neutral bridge to analysis, planning and preparation.
+ * Changelog:
+ * - 2026-08-27: route AOT generation through the shared preparation service.
+ */
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -27,9 +36,9 @@ FOUNDATION_EXPORT MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bund
 /// be preflighted (missing AOT image, invalid Mach-O, etc.).
 FOUNDATION_EXPORT MOSAICRuntimeSummary* _Nullable MOSAICRuntimeSummaryForBundle(NSString* bundlePath);
 
-/// Generates the AOT image for a guest bundle directly on this device,
-/// writing it to Contents/Resources/Mosaic/main.aot inside the bundle.
-/// Returns YES on success. Executes on the calling thread.
+/// Ensures the AOT image for a guest bundle exists and is current, generating
+/// it in Contents/Resources/Mosaic/main.aot when needed. Executes on the
+/// calling thread.
 FOUNDATION_EXPORT BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error);
 
 /// Detects the guest executable's architecture without requiring an AOT

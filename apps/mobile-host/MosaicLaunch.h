@@ -1,3 +1,12 @@
+/*
+ * Mosaic — guest launch bridge.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: preparation, staging and execution-request transport.
+ * Changelog:
+ * - 2026-08-27: make AOT preparation part of the launch pipeline.
+ */
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN

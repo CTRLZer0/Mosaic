@@ -1,3 +1,12 @@
+/*
+ * Mosaic — ZIP application importer.
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: bounded ZIP extraction for application bundles.
+ * Changelog: 2026-08-27 — standardized module header.
+ */
+
 #import "MosaicZip.h"
 
 #import <zlib.h>
