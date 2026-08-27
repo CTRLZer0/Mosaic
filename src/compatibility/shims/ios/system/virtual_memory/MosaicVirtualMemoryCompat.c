@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: oversized guest reservations and Darwin VM interposition.
  * Changelog:
+ * - 2026-08-28 — descend Mach submaps before selecting free cage gaps.
  * - 2026-08-28 — enumerate recursive Mach VM regions for valid cage placement.
  * - 2026-08-28 — added sparse Chromium cages and demand materialization.
  */
@@ -127,14 +128,21 @@ static bool MosaicFindFreeVirtualGap(mach_port_t task,
         vm_region_submap_info_data_64_t regionInfo = {0};
         mach_msg_type_number_t regionInfoCount = VM_REGION_SUBMAP_INFO_COUNT_64;
         natural_t nestingDepth = 0;
-        kern_return_t status = vm_region_recurse_64(
-            task,
-            &regionAddress,
-            &regionSize,
-            &nestingDepth,
-            (vm_region_recurse_info_t)&regionInfo,
-            &regionInfoCount
-        );
+        kern_return_t status = KERN_SUCCESS;
+        do {
+            regionInfo = (vm_region_submap_info_data_64_t){0};
+            regionInfoCount = VM_REGION_SUBMAP_INFO_COUNT_64;
+            status = vm_region_recurse_64(
+                task,
+                &regionAddress,
+                &regionSize,
+                &nestingDepth,
+                (vm_region_recurse_info_t)&regionInfo,
+                &regionInfoCount
+            );
+            if (status != KERN_SUCCESS || !regionInfo.is_submap) break;
+            nestingDepth += 1;
+        } while (nestingDepth < 32);
         if (status != KERN_SUCCESS) {
             if (status == KERN_INVALID_ADDRESS) {
                 const vm_address_t alignedCursor =
@@ -204,26 +212,13 @@ static void MosaicReleaseSparseFences(mach_port_t task,
     }
 }
 
-static void* MosaicCreateSparseVirtualReservation(void* hint,
-                                                  size_t length,
-                                                  kern_return_t* failureStatus) {
-    mach_port_t task = mach_task_self();
-    const vm_size_t fenceStride = (vm_size_t)1 << 30;
-    vm_address_t base = 0;
-    kern_return_t status = KERN_SUCCESS;
-    if (!MosaicFindFreeVirtualGap(task, hint, length, fenceStride,
-                                  &base, &status)) {
-        if (failureStatus != NULL) *failureStatus = status;
-        return MAP_FAILED;
-    }
-
-    const size_t fenceCount = (length + (size_t)fenceStride - 1) /
-        (size_t)fenceStride;
+static bool MosaicTryCreateSparseAt(mach_port_t task,
+                                    vm_address_t base,
+                                    size_t fenceCount,
+                                    vm_size_t fenceStride,
+                                    kern_return_t* failureStatus) {
     size_t mappedFenceCount = 0;
-    static MosaicNativeMmap nativeMmap = NULL;
-    if (nativeMmap == NULL) {
-        nativeMmap = (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
-    }
+    kern_return_t status = KERN_SUCCESS;
     for (size_t index = 0; index < fenceCount; ++index) {
         vm_address_t fenceAddress =
             base + (vm_address_t)(index * (size_t)fenceStride);
@@ -233,17 +228,6 @@ static void* MosaicCreateSparseVirtualReservation(void* hint,
             vm_deallocate(task, fenceAddress, vm_page_size);
             status = KERN_INVALID_ADDRESS;
         }
-        if (status != KERN_SUCCESS && nativeMmap != NULL) {
-            void* mapping = nativeMmap((void*)(uintptr_t)expectedAddress,
-                                       vm_page_size,
-                                       PROT_NONE,
-                                       MAP_FIXED | MAP_PRIVATE | MAP_ANON,
-                                       -1,
-                                       0);
-            if (mapping == (void*)(uintptr_t)expectedAddress) {
-                status = KERN_SUCCESS;
-            }
-        }
         if (status != KERN_SUCCESS) break;
         mappedFenceCount += 1;
         status = vm_protect(task, fenceAddress, vm_page_size,
@@ -251,13 +235,57 @@ static void* MosaicCreateSparseVirtualReservation(void* hint,
         if (status != KERN_SUCCESS) break;
     }
 
-    if (status != KERN_SUCCESS || mappedFenceCount != fenceCount) {
-        MosaicReleaseSparseFences(task, base, mappedFenceCount, fenceStride);
-        if (failureStatus != NULL) *failureStatus = status;
-        return MAP_FAILED;
+    if (status == KERN_SUCCESS && mappedFenceCount == fenceCount) {
+        if (failureStatus != NULL) *failureStatus = KERN_SUCCESS;
+        return true;
     }
-    if (failureStatus != NULL) *failureStatus = KERN_SUCCESS;
-    return (void*)(uintptr_t)base;
+    MosaicReleaseSparseFences(task, base, mappedFenceCount, fenceStride);
+    if (failureStatus != NULL) *failureStatus = status;
+    return false;
+}
+
+static void* MosaicCreateSparseVirtualReservation(void* hint,
+                                                  size_t length,
+                                                  kern_return_t* failureStatus) {
+    mach_port_t task = mach_task_self();
+    const vm_size_t fenceStride = (vm_size_t)1 << 30;
+    vm_address_t base = 0;
+    kern_return_t status = KERN_SUCCESS;
+    const bool foundGap = MosaicFindFreeVirtualGap(task, hint, length,
+                                                   fenceStride, &base, &status);
+
+    const size_t fenceCount = (length + (size_t)fenceStride - 1) /
+        (size_t)fenceStride;
+    if (foundGap && MosaicTryCreateSparseAt(task, base, fenceCount,
+                                            fenceStride, &status)) {
+        return (void*)(uintptr_t)base;
+    }
+
+    // The region walker can be restricted by the iOS process sandbox. Ask
+    // mmap for kernel-selected page addresses and use them as fresh probes;
+    // only vm_allocate(VM_FLAGS_FIXED) is used to claim the final fences.
+    static MosaicNativeMmap nativeMmap = NULL;
+    static MosaicNativeMunmap nativeMunmap = NULL;
+    if (nativeMmap == NULL) {
+        nativeMmap = (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
+        nativeMunmap = (MosaicNativeMunmap)dlsym(RTLD_NEXT, "munmap");
+    }
+    if (nativeMmap != NULL && nativeMunmap != NULL) {
+        for (size_t attempt = 0; attempt < 64; ++attempt) {
+            void* probe = nativeMmap(NULL, vm_page_size, PROT_NONE,
+                                     MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (probe == MAP_FAILED) continue;
+            const vm_address_t probeAddress = (vm_address_t)(uintptr_t)probe;
+            (void)nativeMunmap(probe, vm_page_size);
+            if (probeAddress > UINTPTR_MAX - length) continue;
+            if (MosaicTryCreateSparseAt(task, probeAddress, fenceCount,
+                                        fenceStride, &status)) {
+                return (void*)(uintptr_t)probeAddress;
+            }
+        }
+    }
+    if (failureStatus != NULL) *failureStatus = status;
+    return MAP_FAILED;
 }
 
 static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
