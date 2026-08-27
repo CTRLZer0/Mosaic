@@ -1,12 +1,3 @@
-/*
- * Mosaic — graphics backend selection.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: native Metal capability and compatibility-backend policy.
- * Changelog:
- * - 2026-08-27: expose the real host Metal device capability.
- */
 #pragma once
 
 #include <string_view>
@@ -32,7 +23,6 @@ public:
     void setPreferredBackend(Backend backend);
     Backend preferredBackend() const { return backend_; }
     static bool supportsBackend(Backend backend);
-    static bool nativeMetalAvailable();
 
 private:
     Backend backend_ = Backend::NativeMetal;

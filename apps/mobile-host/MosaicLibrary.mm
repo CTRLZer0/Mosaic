@@ -1,15 +1,5 @@
-/*
- * Mosaic — application library.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: safe import, persistence and lifecycle metadata for guest bundles.
- * Changelog:
- * - 2026-08-27: accept DMG sources through the disk-image backend.
- */
 #import "MosaicLibrary.h"
 
-#import "MosaicDiskImage.h"
 #import "MosaicZip.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -120,7 +110,6 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 @interface MOSAICLibraryManager ()
 @property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* apps;
 @property(nonatomic, strong) NSCache<NSString*, UIImage*>* iconCache;
-- (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url error:(NSError**)error;
 @end
 
 @implementation MOSAICLibraryManager
@@ -311,14 +300,10 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     NSMutableArray<NSError*>* failures = [NSMutableArray array];
     for (NSURL* url in urls) {
         NSError* error = nil;
-        NSString* extension = url.pathExtension.lowercaseString;
-        BOOL isZip = [extension isEqualToString:@"zip"];
-        BOOL isDiskImage = [extension isEqualToString:@"dmg"];
+        BOOL isZip = [url.pathExtension.lowercaseString isEqualToString:@"zip"];
         MOSAICLibraryEntry* entry = nil;
         if (isZip) {
             entry = [self importArchiveAtURL:url error:&error];
-        } else if (isDiskImage) {
-            entry = [self importDiskImageAtURL:url error:&error];
         } else {
             entry = [self importAppBundleAtURL:url error:&error];
         }
@@ -449,30 +434,6 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
         if (temporaryDirectory != nil) {
             [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
         }
-    }
-}
-
-- (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url error:(NSError**)error {
-    BOOL scoped = [url startAccessingSecurityScopedResource];
-    NSURL* temporaryDirectory = [NSURL fileURLWithPath:
-        [NSTemporaryDirectory() stringByAppendingPathComponent:
-            [@"MosaicDMG-" stringByAppendingString:NSUUID.UUID.UUIDString]]
-        isDirectory:YES];
-    @try {
-        NSArray<NSURL*>* bundles = [MOSAICDiskImage
-            extractApplicationBundlesAtURL:url toDirectory:temporaryDirectory error:error];
-        if (bundles.count == 0) {
-            if (error != nullptr && *error == nil) {
-                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:5 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Il DMG non contiene alcun bundle .app macOS."
-                }];
-            }
-            return nil;
-        }
-        return [self importAppBundleAtURL:bundles.firstObject error:error];
-    } @finally {
-        if (scoped) [url stopAccessingSecurityScopedResource];
-        [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
     }
 }
 

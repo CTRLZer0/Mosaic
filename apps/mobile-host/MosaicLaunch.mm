@@ -1,12 +1,3 @@
-/*
- * Mosaic — guest launch bridge.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: preparation, staging and execution-request transport.
- * Changelog:
- * - 2026-08-27: make AOT preparation part of the launch pipeline.
- */
 #import "MosaicLaunch.h"
 
 #import <dlfcn.h>
@@ -20,7 +11,6 @@
 
 #import "MosaicCertificate.h"
 #import "MosaicMachO.h"
-#import "MosaicRuntime.h"
 #import "MosaicSigner.h"
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
@@ -1025,16 +1015,6 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     NSDate* startedAt = [NSDate date];
 
     NSError* error = nil;
-    NSString* architecture = MOSAICDetectArchitecture(bundlePath);
-    if (MOSAICArchitectureIsSupported(architecture)) {
-        if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
-        NSError* aotError = nil;
-        if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
-            outputHandler([NSString stringWithFormat:
-                @"AOT non disponibile, continuo con il percorso firmato: %@",
-                aotError.localizedDescription ?: @"errore sconosciuto"]);
-        }
-    }
     if (!PrepareSignedDylib(bundlePath, &error)) {
         result.ran = NO;
         result.title = @"Preparazione guest fallita";

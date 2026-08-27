@@ -1,12 +1,3 @@
-/*
- * Mosaic — application library.
- * Copyright (C) 2026 Mosaic contributors.
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Module: safe import, persistence and lifecycle metadata for guest bundles.
- * Changelog:
- * - 2026-08-27: accept DMG sources through the disk-image backend.
- */
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
@@ -69,7 +60,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
 - (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry;
 
-/// Imports any mix of .app bundles, .zip archives and .dmg disk images. Returns the entries
+/// Imports any mix of .app bundles and .zip archives. Returns the entries
 /// successfully imported; `errors` collects per-URL failure descriptions.
 - (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
                                               errors:(NSArray<NSError*>* _Nullable * _Nullable)errors;

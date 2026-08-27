@@ -14,7 +14,6 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
     MosaicZip.mm
-    MosaicDiskImage.mm
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicMachO.mm
