@@ -9,6 +9,7 @@
 #include <mosaic/process/CommandRuntime.h>
 #include <mosaic/process/CommandRuntimeC.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +44,13 @@ CommandEnvironment makeEnvironment(const fs::path& root) {
         {"USER", "mosaic"},
     };
     return environment;
+}
+
+std::string readPipe(FILE* pipe) {
+    std::string output;
+    char buffer[128]{};
+    while (std::fgets(buffer, sizeof(buffer), pipe) != nullptr) output += buffer;
+    return output;
 }
 
 }  // namespace
@@ -122,8 +130,9 @@ int main() {
     require(result.outputTruncated && result.stdoutText.size() == 4,
             "output limit truncates bounded result");
 
-    // Validate the exact C ABI consumed by MosaicSys. Initialize its singleton
-    // only after the process cwd and root override point into this test root.
+    // Validate the exact C ABI consumed by MosaicSys. The bridge deliberately
+    // creates a fresh child environment for every invocation, matching
+    // system()/popen() instead of behaving like a persistent terminal session.
     fs::current_path(root / "workspace");
 #if defined(_WIN32)
     _putenv_s("MOSAIC_CLI_ROOT", root.string().c_str());
@@ -131,16 +140,33 @@ int main() {
     setenv("MOSAIC_CLI_ROOT", root.string().c_str(), 1);
 #endif
     require(mosaic_command_system("true") == 0, "virtual system status");
-    FILE* pipe = mosaic_command_popen("echo bridge", "r");
+    require(mosaic_command_system("mkdir -p bridge-cd") == 0, "bridge filesystem command");
+    require(mosaic_command_system("cd bridge-cd") == 0, "bridge child cd");
+
+    FILE* pipe = mosaic_command_popen("pwd", "r");
     require(pipe != nullptr, "virtual popen creates read stream");
-    char buffer[64]{};
-    require(std::fgets(buffer, sizeof(buffer), pipe) != nullptr, "read popen output");
-    require(std::string(buffer) == "bridge\n", "virtual popen output");
-    const int closeStatus = mosaic_command_pclose(pipe);
+    require(readPipe(pipe) == "/workspace\n", "system child cwd does not leak to next child");
+    int closeStatus = mosaic_command_pclose(pipe);
 #if !defined(_WIN32)
     require(WIFEXITED(closeStatus) && WEXITSTATUS(closeStatus) == 0, "virtual pclose status");
 #else
     require(closeStatus == 0, "virtual pclose status");
+#endif
+
+#if defined(_WIN32)
+    _putenv_s("MOSAIC_BRIDGE_REFRESH", "fresh");
+#else
+    setenv("MOSAIC_BRIDGE_REFRESH", "fresh", 1);
+#endif
+    pipe = mosaic_command_popen("echo $MOSAIC_BRIDGE_REFRESH", "r");
+    require(pipe != nullptr, "second virtual popen");
+    require(readPipe(pipe) == "fresh\n", "child environment refreshes from parent process");
+    closeStatus = mosaic_command_pclose(pipe);
+#if !defined(_WIN32)
+    require(WIFEXITED(closeStatus) && WEXITSTATUS(closeStatus) == 0,
+            "second virtual pclose status");
+#else
+    require(closeStatus == 0, "second virtual pclose status");
 #endif
     require(mosaic_command_popen("echo no", "w") == nullptr, "write-mode popen rejected");
 

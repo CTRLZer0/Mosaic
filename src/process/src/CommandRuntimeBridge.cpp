@@ -3,8 +3,8 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: process-global adapter for system(), popen() and pclose() interposition.
- * Changelog: 2026-08-27 — initial synchronous read-only process bridge.
+ * Module: process adapter for system(), popen() and pclose() interposition.
+ * Changelog: 2026-08-27 — initial synchronous read-only process bridge; isolate each child environment.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include <mosaic/process/CommandRuntimeC.h>
@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -30,7 +29,6 @@ namespace {
 
 struct BridgeState {
     CommandRuntime runtime;
-    CommandEnvironment environment;
     std::unordered_map<FILE*, int> streams;
 };
 
@@ -49,36 +47,69 @@ char** processEnvironment() {
 #endif
 }
 
-BridgeState makeBridgeState() {
-    BridgeState state;
-    if (char** environment = processEnvironment(); environment != nullptr) {
-        for (char** item = environment; *item != nullptr; ++item) {
+bool pathContains(const std::filesystem::path& parent, const std::filesystem::path& child) {
+    const auto normalizedParent = parent.lexically_normal();
+    const auto normalizedChild = child.lexically_normal();
+    auto left = normalizedParent.begin();
+    auto right = normalizedChild.begin();
+    for (; left != normalizedParent.end(); ++left, ++right) {
+        if (right == normalizedChild.end() || *left != *right) return false;
+    }
+    return true;
+}
+
+std::string virtualPath(const std::filesystem::path& root,
+                        const std::filesystem::path& hostPath) {
+    if (!pathContains(root, hostPath)) return "/";
+    const auto relative = hostPath.lexically_normal().lexically_relative(root.lexically_normal());
+    return relative.empty() || relative == "." ? "/" : "/" + relative.generic_string();
+}
+
+CommandEnvironment childEnvironment() {
+    CommandEnvironment environment;
+    if (char** nativeEnvironment = processEnvironment(); nativeEnvironment != nullptr) {
+        for (char** item = nativeEnvironment; *item != nullptr; ++item) {
             const std::string entry(*item);
             const size_t separator = entry.find('=');
             if (separator != std::string::npos) {
-                state.environment.variables.emplace(entry.substr(0, separator),
-                                                    entry.substr(separator + 1));
+                environment.variables.emplace(entry.substr(0, separator), entry.substr(separator + 1));
             }
         }
     }
 
-    const auto rootOverride = state.environment.variables.find("MOSAIC_CLI_ROOT");
-    const auto home = state.environment.variables.find("HOME");
-    const std::filesystem::path current = safeCurrentPath();
-    state.environment.root = rootOverride != state.environment.variables.end() && !rootOverride->second.empty()
+    const std::filesystem::path nativeCwd = safeCurrentPath();
+    const auto rootOverride = environment.variables.find("MOSAIC_CLI_ROOT");
+    const auto cwdOverride = environment.variables.find("MOSAIC_CLI_CWD");
+    const auto nativeHome = environment.variables.find("HOME");
+
+    environment.root = rootOverride != environment.variables.end() && !rootOverride->second.empty()
         ? std::filesystem::path(rootOverride->second)
-        : (home != state.environment.variables.end() && !home->second.empty()
-               ? std::filesystem::path(home->second)
-               : current);
-    state.environment.cwd = current;
-    state.environment.variables.try_emplace("HOME", state.environment.root.string());
-    state.environment.variables.try_emplace("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
-    state.environment.variables.try_emplace("SHELL", "/bin/sh");
-    return state;
+        : (nativeHome != environment.variables.end() && !nativeHome->second.empty()
+               ? std::filesystem::path(nativeHome->second)
+               : nativeCwd);
+    environment.cwd = cwdOverride != environment.variables.end() && !cwdOverride->second.empty()
+        ? std::filesystem::path(cwdOverride->second)
+        : nativeCwd;
+
+    std::error_code error;
+    const auto canonicalRoot = std::filesystem::weakly_canonical(environment.root, error);
+    if (!error) environment.root = canonicalRoot;
+    error.clear();
+    const auto canonicalCwd = std::filesystem::weakly_canonical(environment.cwd, error);
+    if (!error) environment.cwd = canonicalCwd;
+    if (!pathContains(environment.root, environment.cwd)) environment.cwd = environment.root;
+
+    // Values visible to the virtual shell use guest paths, never the private
+    // absolute container paths used internally by the bridge.
+    environment.variables["HOME"] = "/";
+    environment.variables["PWD"] = virtualPath(environment.root, environment.cwd);
+    environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    environment.variables["SHELL"] = "/bin/sh";
+    return environment;
 }
 
 BridgeState& bridgeState() {
-    static BridgeState state = makeBridgeState();
+    static BridgeState state;
     return state;
 }
 
@@ -98,7 +129,8 @@ extern "C" int mosaic_command_system(const char* command) {
     if (command == nullptr) return 1;
     std::lock_guard<std::mutex> lock(mosaic::process::bridgeMutex());
     auto& state = mosaic::process::bridgeState();
-    return mosaic::process::encodeWaitStatus(state.runtime.run(command, state.environment).exitCode);
+    auto environment = mosaic::process::childEnvironment();
+    return mosaic::process::encodeWaitStatus(state.runtime.run(command, environment).exitCode);
 }
 
 extern "C" FILE* mosaic_command_popen(const char* command, const char* mode) {
@@ -108,7 +140,8 @@ extern "C" FILE* mosaic_command_popen(const char* command, const char* mode) {
     }
     std::lock_guard<std::mutex> lock(mosaic::process::bridgeMutex());
     auto& state = mosaic::process::bridgeState();
-    const mosaic::process::CommandResult result = state.runtime.run(command, state.environment);
+    auto environment = mosaic::process::childEnvironment();
+    const CommandResult result = state.runtime.run(command, environment);
 
     FILE* stream = std::tmpfile();
     if (stream == nullptr) return nullptr;
