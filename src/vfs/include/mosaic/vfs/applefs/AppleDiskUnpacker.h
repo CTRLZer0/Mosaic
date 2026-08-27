@@ -11,6 +11,7 @@
  *
  * Changelog:
  *   2026-08-27: Initial dependency-free unpacker API.
+ *   2026-08-27: Ignore HFS+ private metadata directories during extraction.
  */
 #pragma once
 
