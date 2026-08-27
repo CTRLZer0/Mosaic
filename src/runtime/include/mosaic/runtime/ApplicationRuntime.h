@@ -8,9 +8,11 @@
 #include <vector>
 
 #include <mosaic/appkit/AppKitCompat.h>
+#include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/core/Status.h>
 #include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/exec/ExecutionProvider.h>
+#include <mosaic/exec/ProviderRegistry.h>
 #include <mosaic/loader/ChainedFixups.h>
 #include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
@@ -19,6 +21,7 @@
 #include <mosaic/objc/RuntimeBridge.h>
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
+#include <mosaic/runtime/ExecutionPlanner.h>
 
 namespace mosaic::runtime {
 
@@ -112,6 +115,12 @@ public:
                                  const std::string& aotImagePath,
                                  const std::vector<std::string>& arguments,
                                  ExecutionResult& out) const;
+
+    /// Resolve the execution policy for an inspected application. Keeping
+    /// this bridge in the runtime ensures frontends consume the same planner
+    /// policy as the native launch path.
+    ExecutionPlan planExecution(const compatibility::CompatibilityReport& report,
+                                const exec::ProviderRegistry& providers) const;
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 

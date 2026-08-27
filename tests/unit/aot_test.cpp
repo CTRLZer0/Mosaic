@@ -44,8 +44,8 @@ int main(int argc, char** argv) {
             "AOT segment table survives serialization");
 
     auto provider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
-    require(static_cast<bool>(provider->loadImage(output.string())),
-            "AOT provider accepts the generated image");
+    require(static_cast<bool>(provider->prepareImage(argv[2], output.string())),
+            "AOT provider builds and accepts an image in one operation");
     require(provider->isAvailable() && !provider->capabilities().jitEnabled,
             "AOT provider is available without JIT");
 

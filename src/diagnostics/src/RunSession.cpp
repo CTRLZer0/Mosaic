@@ -133,6 +133,7 @@ std::vector<RunSession> RunSessionStore::list() const {
         if (error || entry.path().extension() != ".meta") continue;
         std::ifstream meta(entry.path());
         RunSession session;
+        bool malformed = false;
         std::string line;
         while (std::getline(meta, line)) {
             const auto separator = line.find('=');
@@ -140,14 +141,23 @@ std::vector<RunSession> RunSessionStore::list() const {
             const auto key = line.substr(0, separator);
             const auto value = line.substr(separator + 1);
             if (key == "id") session.id = value;
-            else if (key == "started_at_unix_ms") session.startedAtUnixMillis = std::stoull(value);
+            else if (key == "started_at_unix_ms") {
+                try {
+                    size_t parsed = 0;
+                    const auto timestamp = std::stoull(value, &parsed);
+                    if (parsed != value.size()) malformed = true;
+                    else session.startedAtUnixMillis = timestamp;
+                } catch (...) {
+                    malformed = true;
+                }
+            }
             else if (key == "application") session.applicationIdentifier = value;
             else if (key == "executable_hash") session.executableHash = value;
             else if (key == "provider") session.provider = value;
             else if (key == "compatibility_profile") session.compatibilityProfile = value;
             else if (key == "execution_plan") session.executionPlan = value;
         }
-        if (!session.id.empty()) result.push_back(std::move(session));
+        if (!malformed && safeID(session.id)) result.push_back(std::move(session));
         error.clear();
     }
     std::sort(result.begin(), result.end(), [](const auto& lhs, const auto& rhs) {

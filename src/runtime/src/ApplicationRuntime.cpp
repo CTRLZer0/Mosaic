@@ -851,6 +851,13 @@ core::Status ApplicationRuntime::executeAOTImage(const std::string& bundlePath,
     return executeMainImpl(bundlePath, arguments, &aotImagePath, out);
 }
 
+ExecutionPlan ApplicationRuntime::planExecution(
+    const compatibility::CompatibilityReport& report,
+    const exec::ProviderRegistry& providers) const {
+    ExecutionPlanner planner;
+    return planner.plan(report.state, report.executionPreference, providers.snapshots());
+}
+
 core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  const std::vector<std::string>& arguments,
                                                  const std::string* aotImagePath,
