@@ -29,6 +29,22 @@ typedef int (*MosaicNativeMunmap)(void*, size_t);
 typedef int (*MosaicNativeMprotect)(void*, size_t, int);
 typedef int (*MosaicNativeMadvise)(void*, size_t, int);
 
+// Darwin exposes the syscall wrappers below as private, non-interposable
+// symbols. Resolve them first so a compatibility mmap never calls itself via
+// RTLD_NEXT while it is building or releasing a contiguous reservation.
+extern void* __mmap(void*, size_t, int, int, int, off_t) __attribute__((weak_import));
+extern int __munmap(void*, size_t) __attribute__((weak_import));
+
+static MosaicNativeMmap MosaicResolveNativeMmap(void) {
+    if (__mmap != NULL) return __mmap;
+    return (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
+}
+
+static MosaicNativeMunmap MosaicResolveNativeMunmap(void) {
+    if (__munmap != NULL) return __munmap;
+    return (MosaicNativeMunmap)dlsym(RTLD_NEXT, "munmap");
+}
+
 static const size_t MosaicMinimumReservationLength = (size_t)1 << 30;
 static const size_t MosaicMaximumFallbackLength = (size_t)32 << 30;
 static const size_t MosaicNativeReservationChunkLength = (size_t)256 << 20;
@@ -340,8 +356,8 @@ void* mmap(void* address, size_t length, int protection, int flags,
     static MosaicNativeMmap nativeMmap = NULL;
     static MosaicNativeMunmap nativeMunmap = NULL;
     if (nativeMmap == NULL) {
-        nativeMmap = (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
-        nativeMunmap = (MosaicNativeMunmap)dlsym(RTLD_NEXT, "munmap");
+        nativeMmap = MosaicResolveNativeMmap();
+        nativeMunmap = MosaicResolveNativeMunmap();
     }
     if (nativeMmap == NULL) {
         errno = ENOSYS;
@@ -408,7 +424,7 @@ __attribute__((visibility("default")))
 int munmap(void* address, size_t length) {
     static MosaicNativeMunmap nativeMunmap = NULL;
     if (nativeMunmap == NULL) {
-        nativeMunmap = (MosaicNativeMunmap)dlsym(RTLD_NEXT, "munmap");
+        nativeMunmap = MosaicResolveNativeMunmap();
     }
     if (nativeMunmap == NULL) {
         errno = ENOSYS;
