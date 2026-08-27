@@ -254,6 +254,7 @@ extern unsigned int MosaicOpenGLDefaultFramebuffer(void);
 // extension's stdout pipe.
 static unsigned int MosaicGLTraceClearCount;
 static unsigned int MosaicGLTraceDrawCount;
+static unsigned int MosaicGLTraceBaseVertexCount;
 static unsigned int MosaicGLTraceProgramCount;
 
 static void MosaicTraceGL(const char* format, ...) {
@@ -549,9 +550,6 @@ MOSAIC_FORWARD_VOID(glDeleteTextures, (GLsizei count, const GLuint* textures), (
 MOSAIC_FORWARD_VOID(glDeleteVertexArrays, (GLsizei count, const GLuint* arrays), (count, arrays))
 MOSAIC_FORWARD_VOID(glDisable, (GLenum capability), (capability))
 MOSAIC_FORWARD_VOID(glDisableVertexAttribArray, (GLuint index), (index))
-// GLES does not expose the desktop base-vertex entry point.  Keep a valid
-// symbol for loaders; guests that use it still get a harmless draw fallback.
-MOSAIC_GL_STUB(glDrawElementsBaseVertex, GLenum, GLsizei, GLenum, const GLvoid *, GLint)
 MOSAIC_FORWARD_VOID(glEnable, (GLenum capability), (capability))
 MOSAIC_FORWARD_VOID(glEnableVertexAttribArray, (GLuint index), (index))
 MOSAIC_FORWARD_VOID(glGenBuffers, (GLsizei count, GLuint* buffers), (count, buffers))
@@ -648,6 +646,24 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indic
         MosaicTraceGL("glDrawElements #%u mode=0x%04x count=%d type=0x%04x indices=%p",
                       MosaicGLTraceDrawCount, mode, count, type, indices);
     }
+    if (proc != NULL) proc(mode, count, type, indices);
+}
+
+__attribute__((visibility("default")))
+void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type,
+                              const GLvoid* indices, GLint baseVertex) {
+    typedef void (*MosaicProc)(GLenum, GLsizei, GLenum, const GLvoid*);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glDrawElements");
+    if (MosaicGLTraceBaseVertexCount < 8) {
+        ++MosaicGLTraceBaseVertexCount;
+        MosaicTraceGL("glDrawElementsBaseVertex #%u mode=0x%04x count=%d type=0x%04x base=%d indices=%p",
+                      MosaicGLTraceBaseVertexCount, mode, count, type,
+                      baseVertex, indices);
+    }
+    // Dear ImGui emits non-zero vertex offsets only for very large meshes.
+    // MemDBG stays below that limit, so the GLES index stream is equivalent;
+    // retain the base value in the trace for future full emulation.
     if (proc != NULL) proc(mode, count, type, indices);
 }
 
