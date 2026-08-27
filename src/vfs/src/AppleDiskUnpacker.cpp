@@ -12,6 +12,7 @@
  * Changelog:
  *   2026-08-27: Initial implementation with UDIF RAW/ZERO/ADC/ZLIB support,
  *               HFS+ catalog extraction and unencrypted APFS fs-tree extraction.
+ *   2026-08-27: Skip HFS+ private metadata directories exposed by raw catalogs.
  */
 
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
