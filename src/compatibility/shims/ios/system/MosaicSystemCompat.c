@@ -8,10 +8,12 @@
  */
 
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <spawn.h>
 #include <stdio.h>
 
 #include <stdint.h>
@@ -40,11 +42,8 @@ int _NSGetExecutablePath(char* buffer, uint32_t* bufferSize) {
     return 0;
 }
 
-// macOS esporta da libsystem_pthread le API di write-protection JIT
-// (pthread_jit_write_protect_np / _supported_np), usate da Chromium per il
-// JIT; iOS non le espone ai processi senza entitlement JIT, quindi il
-// re-export di libSystem in MSys non può fornirle. Stub inerti: il guest si
-// carica e Chromium, vedendo "non supportato", evita il percorso JIT.
+// iOS does not expose the desktop pthread JIT controls through libSystem.
+// Report the feature as unavailable so the guest selects its non-JIT path.
 __attribute__((visibility("default")))
 int pthread_jit_write_protect_supported_np(void) {
     return 0;
@@ -55,12 +54,29 @@ void pthread_jit_write_protect_np(int enabled) {
     (void)enabled;
 }
 
-// Chromium's PartitionAddressSpace reserves multi-gigabyte, PROT_NONE
-// regions during framework initialization. Keep the native mmap implementation
-// but expose the exact request in the runner log when the reservation fails;
-// this is deliberately limited to huge mappings so normal guest allocations
-// are not slowed down or flooded with diagnostics.
+// Chromium's PartitionAddressSpace reserves multi-gigabyte PROT_NONE regions
+// during startup. iOS may reject the mmap spelling even though the request is
+// virtual-only. The fallback below uses the public Mach VM interface,
+// preserving the requested address-space geometry without committing pages.
 typedef void* (*MosaicNativeMmap)(void*, size_t, int, int, int, off_t);
+
+static void* MosaicAllocateVirtualReservation(size_t length) {
+    vm_address_t address = 0;
+    kern_return_t status = vm_allocate(
+        mach_task_self(), &address, (vm_size_t)length, VM_FLAGS_ANYWHERE);
+    if (status != KERN_SUCCESS) {
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    status = vm_protect(
+        mach_task_self(), address, (vm_size_t)length, FALSE, VM_PROT_NONE);
+    if (status != KERN_SUCCESS) {
+        vm_deallocate(mach_task_self(), address, (vm_size_t)length);
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    return (void*)(uintptr_t)address;
+}
 
 __attribute__((visibility("default")))
 void* mmap(void* address, size_t length, int protection, int flags,
@@ -74,15 +90,11 @@ void* mmap(void* address, size_t length, int protection, int flags,
         return MAP_FAILED;
     }
     void* result = nativeMmap(address, length, protection, flags, descriptor, offset);
-    int initialErrno = result == MAP_FAILED ? errno : 0;
     int noReserveRetried = 0;
-    int trimmedReservationRetried = 0;
+    int machReservationRetried = 0;
 
-    // Chromium's desktop PartitionAddressSpace asks for a very large sparse
-    // PROT_NONE reservation. iOS can reject that request even though no
-    // physical pages are needed. Retry only this reservation class with
-    // MAP_NORESERVE when the platform provides it; all ordinary mappings keep
-    // the native behavior and flags unchanged.
+    // Retry only sparse PROT_NONE reservations. Ordinary mappings retain the
+    // native flags and failure behavior.
 #ifdef MAP_NORESERVE
     if (result == MAP_FAILED && length >= ((size_t)1 << 30) &&
         protection == PROT_NONE && (flags & MAP_NORESERVE) == 0) {
@@ -91,23 +103,18 @@ void* mmap(void* address, size_t length, int protection, int flags,
                             descriptor, offset);
     }
 #endif
-    // The desktop Chromium pool is 32 GiB plus a 2 GiB alignment/guard
-    // margin. iPadOS commonly rejects the 34 GiB request at the VM limit even
-    // though the two 16 GiB pools themselves fit. Preserve the pool geometry
-    // and retry only that exact reservation at 32 GiB; the allocator never
-    // uses the trailing margin as an addressable pool.
-    if (result == MAP_FAILED && length == ((size_t)34 << 30) &&
-        protection == PROT_NONE) {
-        trimmedReservationRetried = 1;
-        result = nativeMmap(address, (size_t)32 << 30, protection, flags,
-                            descriptor, offset);
+    if (result == MAP_FAILED && length >= ((size_t)1 << 30) &&
+        protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
+        (flags & MAP_FIXED) == 0 && address == NULL) {
+        machReservationRetried = 1;
+        result = MosaicAllocateVirtualReservation(length);
     }
     if (length >= (size_t)1 << 30) {
         char message[224];
         int count = snprintf(message, sizeof(message),
                               "[MosaicSys] mmap huge len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d\n",
                               length, protection, flags,
-                              trimmedReservationRetried ? "trim32g" :
+                              machReservationRetried ? "mach-vm" :
                               (noReserveRetried ? "noreserve" : "none"),
                               result, result == MAP_FAILED ? errno : 0);
         if (count > 0) {
@@ -119,8 +126,19 @@ void* mmap(void* address, size_t length, int protection, int flags,
 }
 
 
-// ===== GENERATED-STUB-BLOCK-BEGIN =====
-/* ---- funzioni stub (generate) ---- */
-__attribute__((used, visibility("default"))) void* responsibility_get_pid_responsible_for_pid(void) { return 0; }
-__attribute__((used, visibility("default"))) void* responsibility_spawnattrs_setdisclaim(void) { return 0; }
-// ===== GENERATED-STUB-BLOCK-END =====
+// The responsibility APIs are advisory process-accounting hooks. iOS does not
+// expose their desktop implementation, so preserve their status-only contract.
+__attribute__((used, visibility("default")))
+int responsibility_get_pid_responsible_for_pid(pid_t pid, pid_t* responsiblePid) {
+    if (responsiblePid != NULL) {
+        *responsiblePid = pid;
+    }
+    return 0;
+}
+
+__attribute__((used, visibility("default")))
+int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attributes, int disclaim) {
+    (void)attributes;
+    (void)disclaim;
+    return 0;
+}

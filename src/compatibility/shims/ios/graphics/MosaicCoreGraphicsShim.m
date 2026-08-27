@@ -11,22 +11,11 @@
 
 #include <stdint.h>
 
-//
-// Shim CoreGraphics per iOS: il framework CoreGraphics di iOS esiste ed è
-// nativo, ma manca dell'intera famiglia display di macOS (CGDisplay*,
-// CGWindow*, CGEvent*). Chromium/Brave le linkano forte contro
-// CoreGraphics e falliscono con "Symbol not found: _CGDisplayRegister-
-// ReconfigurationCallback". Non potendo modificare il vero CoreGraphics,
-// questo shim ha un'identità dyld DISTINTA (@rpath/MT.framework/MT) e
-// RI-ESPORTA il CoreGraphics reale (-reexport_framework): tutti gli altri
-// simboli CG restano identici (pattern umbrella, come MS/CoreFoundation),
-// e qui si aggiungono le poche API desktop mancanti.
-//
-// L'host riscrive il load command CoreGraphics dei guest su
-// @rpath/MT.framework/MT.
-//
+// MT re-exports iOS CoreGraphics and supplies the small desktop display
+// contract that iOS omits. The host rewrites guest CoreGraphics load commands
+// to @rpath/MT.framework/MT.
 
-// Tipi display (CoreGraphics/… macOS)
+// macOS display types omitted by the iOS SDK.
 typedef uint32_t CGDirectDisplayID;
 typedef uint32_t CGDisplayChangeSummaryFlags;
 typedef struct CGDisplayMode* CGDisplayModeRef;
@@ -37,9 +26,8 @@ typedef void (*CGDisplayReconfigurationCallBack)(CGDirectDisplayID display,
 #define MOSAIC_CG_DISPLAY_STUB(ret, name, ...) \
     __attribute__((visibility("default"))) ret name(__VA_ARGS__) { return (ret)0; }
 
-// Elenco display (macOS-only). Chromium validates these values during static
-// initialization; zero/null values reach an intentional CHECK/BRK. Model the
-// iPad Pro 11" display instead of reporting that no display exists.
+// Chromium validates the display during static initialization. Model the
+// primary iPad display instead of returning an empty display set.
 typedef struct {
     size_t width;
     size_t height;
@@ -118,7 +106,7 @@ CGDisplayModeRef CGDisplayBestModeForParameters(CGDirectDisplayID display,
 MOSAIC_CG_DISPLAY_STUB(CGError, CGDisplaySetDisplayMode,
                        CGDirectDisplayID, CGDisplayModeRef, CFDictionaryRef)
 
-// Modalità display (macOS-only)
+// Display mode accessors.
 __attribute__((visibility("default")))
 size_t CGDisplayModeGetWidth(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->width : 0; }
 __attribute__((visibility("default")))
@@ -140,12 +128,11 @@ void CGDisplayModeRelease(CGDisplayModeRef mode) { (void)mode; }
 __attribute__((visibility("default")))
 CFTypeID CGDisplayModeGetTypeID(void) {
     // The backing struct is process-owned rather than a CF object. Return a
-    // stable non-zero type ID so Chromium's type checks do not interpret the
-    // synthetic mode as an invalid/null CoreFoundation value.
+    // stable non-zero ID so callers can distinguish it from NULL.
     return CFGetTypeID(CFSTR("MosaicDisplayMode"));
 }
 
-// Reconfiguration callback (macOS-only) — il mancante che ha innescato lo shim
+// Display reconfiguration callbacks are accepted as no-op registrations.
 __attribute__((visibility("default")))
 CGError CGDisplayRegisterReconfigurationCallback(
     CGDisplayReconfigurationCallBack callback, void* userInfo) {
@@ -159,7 +146,7 @@ CGError CGDisplayRemoveReconfigurationCallback(
     return kCGErrorSuccess;
 }
 
-// Spazio colore e UUID display
+// Display color space and UUID.
 __attribute__((visibility("default")))
 CGColorSpaceRef CGDisplayCopyColorSpace(CGDirectDisplayID display) {
     return display == 1 ? CGColorSpaceCreateDeviceRGB() : NULL;
@@ -169,7 +156,7 @@ CFUUIDRef CGDisplayCreateUUIDFromDisplayID(CGDirectDisplayID display) {
     return display == 1 ? CFUUIDCreate(kCFAllocatorDefault) : NULL;
 }
 
-// Eventi mouse/tastiera (CGEvent*, macOS-only)
+// macOS event types omitted by the iOS SDK.
 typedef struct CGEvent* CGEventRef;
 typedef struct CGEventSource* CGEventSourceRef;
 typedef struct __CFMachPort* CFMachPortRef;
@@ -199,7 +186,7 @@ typedef void (*CGEventTapCallBack)(CGEventTapProxy proxy,
 #define MOSAIC_CG_EVENT_NULL_STUB(ret, name, ...) \
     __attribute__((visibility("default"))) ret name(__VA_ARGS__) { return NULL; }
 
-// Cursore e associazione mouse
+// Cursor and mouse association operations are not available on iOS.
 MOSAIC_CG_EVENT_VOID_STUB(CGAssociateMouseAndMouseCursorPosition, Boolean)
 MOSAIC_CG_EVENT_VOID_STUB(CGWarpMouseCursorPosition, CGPoint)
 MOSAIC_CG_EVENT_VOID_STUB(CGDisplayMoveCursorToPoint, CGDirectDisplayID, CGPoint)
@@ -208,10 +195,8 @@ MOSAIC_CG_EVENT_VOID_STUB(CGDisplayShowCursor, CGDirectDisplayID)
 MOSAIC_CG_EVENT_VOID_STUB(CGSetLocalEventsSuppressionInterval, CFTimeInterval)
 MOSAIC_CG_EVENT_VOID_STUB(CGGetLastMouseDelta, int32_t*, int32_t*)
 
-// Sorgenti eventi
-// CGEventSourceCreate è un handle opaco per GLFW: all'init valuta solo
-// != NULL (glfwInit fallisce se NULL), quindi ritorna un indirizzo valido
-// che non viene mai dereferenziato.
+// GLFW only probes the event source handle during initialization, so provide a
+// stable process-owned token without exposing a fake CoreFoundation object.
 __attribute__((visibility("default")))
 CGEventSourceRef CGEventSourceCreate(CGEventSourceStateID stateID) {
     (void)stateID;
@@ -253,61 +238,3 @@ MOSAIC_CG_EVENT_NULL_STUB(CFMachPortRef, CGEventTapCreate,
                           CGEventTapOptions, CGEventType,
                           CGEventTapCallBack, void*)
 MOSAIC_CG_EVENT_VOID_STUB(CGEventTapEnable, CFMachPortRef, Boolean)
-
-
-// ===== GENERATED-STUB-BLOCK-BEGIN =====
-/* ---- funzioni stub (generate) ---- */
-__attribute__((used, visibility("default"))) void* CGAcquireDisplayFadeReservation(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDirectDisplayCopyCurrentMetalDevice(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayCreateImage(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayFade(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayGammaTableCapacity(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayIDToOpenGLDisplayMask(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayIsBuiltin(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayMirrorsDisplay(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayModeGetIOFlags(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayModelNumber(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayRotation(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayScreenSize(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayStreamCreate(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayStreamGetRunLoopSource(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayStreamStart(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayStreamStop(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayStreamUpdateGetRects(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayUnitNumber(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayUsesForceToGray(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGDisplayVendorNumber(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGEventCreateData(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGEventCreateFromData(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGFontRenderingGetFontSmoothingDisabled(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGGetDisplayTransferByTable(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGOpenGLDisplayMaskToDisplayID(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGPreflightScreenCaptureAccess(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGReleaseDisplayFadeReservation(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGRequestScreenCaptureAccess(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSMainConnectionID(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSSetDenyWindowServerConnections(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSSetWindowAlpha(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSSetWindowCaptureExcludeShape(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSSetWindowTransform(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSSetWindowWarp(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGSetDisplayTransferByTable(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGWindowListCopyWindowInfo(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGWindowListCreateDescriptionFromArray(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGWindowListCreateImage(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CGWindowListCreateImageFromArray(void) { return 0; }
-/* ---- costanti stub (generate) ---- */
-__attribute__((used, visibility("default"))) void* const _CGSDefaultConnection = 0;
-__attribute__((used, visibility("default"))) void* const kCGDisplayStreamColorSpace = 0;
-__attribute__((used, visibility("default"))) void* const kCGDisplayStreamDestinationRect = 0;
-__attribute__((used, visibility("default"))) void* const kCGDisplayStreamMinimumFrameTime = 0;
-__attribute__((used, visibility("default"))) void* const kCGDisplayStreamPreserveAspectRatio = 0;
-__attribute__((used, visibility("default"))) void* const kCGDisplayStreamShowCursor = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowBounds = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowIsOnscreen = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowLayer = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowName = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowNumber = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowOwnerName = 0;
-__attribute__((used, visibility("default"))) void* const kCGWindowOwnerPID = 0;
-// ===== GENERATED-STUB-BLOCK-END =====
