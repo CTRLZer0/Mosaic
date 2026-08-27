@@ -72,3 +72,7 @@ endif()
 add_executable(mosaic_apple_disk_unpacker_test apple_disk_unpacker_test.cpp)
 target_link_libraries(mosaic_apple_disk_unpacker_test PRIVATE mosaic::vfs)
 add_test(NAME apple_disk_unpacker_safety COMMAND mosaic_apple_disk_unpacker_test)
+
+add_executable(mosaic_store_test store_test.cpp)
+target_link_libraries(mosaic_store_test PRIVATE mosaic::store)
+add_test(NAME store_capability_contracts COMMAND mosaic_store_test)
