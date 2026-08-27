@@ -182,6 +182,11 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
                 replacement = @"@rpath/NV.framework/NV";
             } else if ([path containsString:@"/LocalAuthenticationEmbeddedUI.framework/"]) {
                 replacement = @"@rpath/NW.framework/NW";
+            } else if ([path containsString:@"/CoreLocation.framework/"]) {
+                // CoreLocation exists on iOS, but its macOS accuracy constants
+                // are absent from the iOS export table. NX re-exports the
+                // framework and supplies only those data symbols.
+                replacement = @"@rpath/NX.framework/NX";
             } else if ([path containsString:@"/CoreServices.framework/"]) {
                 // CoreServices (AE*, LS*, MDItem*) è macOS-only: alias
                 // @rpath/MJ.framework/MJ dell'implementazione MC.

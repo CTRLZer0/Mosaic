@@ -36,3 +36,9 @@ The command is read-only and returns a non-zero status for required symbols
 that are not covered. Use `--output build/compatibility/guest.json` to keep a
 machine-readable report for the compatibility review. Weak imports remain
 visible as optional gaps instead of being mistaken for launch blockers.
+
+The native side of the report is based on the SDK's text-based export stubs,
+including re-exported implementation tables. A framework being present in the
+SDK is therefore not treated as proof that every macOS symbol exists on iOS.
+Typed or stateful implementations belong in a category-specific shim file;
+the umbrella file is reserved for legacy ABI fallbacks and native re-exports.
