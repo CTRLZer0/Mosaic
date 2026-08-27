@@ -11,12 +11,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+typedef void (^MOSAICDiskImageProgressHandler)(double fraction);
+
 /// Extracts macOS application bundles from a disk image.
 /// The backend owns decoding or mounting and returns only validated bundles.
 @interface MOSAICDiskImage : NSObject
 
 + (nullable NSArray<NSURL*>*)extractApplicationBundlesAtURL:(NSURL*)imageURL
                                                toDirectory:(NSURL*)destinationDirectory
+                                                     error:(NSError* _Nullable * _Nullable)error;
+
++ (nullable NSArray<NSURL*>*)extractApplicationBundlesAtURL:(NSURL*)imageURL
+                                               toDirectory:(NSURL*)destinationDirectory
+                                                  progress:(MOSAICDiskImageProgressHandler _Nullable)progress
                                                      error:(NSError* _Nullable * _Nullable)error;
 
 @end

@@ -7,6 +7,7 @@
  * Included only by AppleDiskUnpacker.cpp; kept separate to make the parser
  * audit surface small and format-specific.
  */
+
 struct BitReader {
     std::span<const std::byte> data;
     std::size_t byte = 0;
