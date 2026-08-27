@@ -820,7 +820,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1068,7 +1068,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

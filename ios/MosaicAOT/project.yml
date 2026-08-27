@@ -186,7 +186,11 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit
+        OTHER_LDFLAGS: $(inherited)
+          -Wl,-reexport_framework,Foundation
+          -Wl,-reexport_framework,UIKit
+          -framework OpenGLES
+          -framework ImageIO
   MosaicMacOSCompat:
     type: framework
     platform: iOS

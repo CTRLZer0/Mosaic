@@ -14,8 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) UIActivityIndicatorView* activityView;
 @property(nonatomic, strong) UIView* guestSurfaceView;
 @property(nonatomic, strong) UIView* guestCanvasView;
-@property(nonatomic, strong) UILabel* guestTitleLabel;
-@property(nonatomic, strong) UILabel* guestEventLabel;
+@property(nonatomic, strong) UIImageView* guestImageView;
 @property(nonatomic, assign) BOOL launched;
 @property(nonatomic, copy, nullable) NSString* logSessionID;
 @end
@@ -62,62 +61,27 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.guestSurfaceView = [[UIView alloc] initWithFrame:CGRectZero];
     self.guestSurfaceView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guestSurfaceView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.guestSurfaceView.backgroundColor = UIColor.blackColor;
     self.guestSurfaceView.hidden = YES;
     [self.view addSubview:self.guestSurfaceView];
 
-    UIView* window = [[UIView alloc] initWithFrame:CGRectZero];
-    window.translatesAutoresizingMaskIntoConstraints = NO;
-    window.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-    window.layer.cornerRadius = 18;
-    window.layer.cornerCurve = kCACornerCurveContinuous;
-    window.layer.shadowColor = UIColor.blackColor.CGColor;
-    window.layer.shadowOpacity = 0.18;
-    window.layer.shadowRadius = 24;
-    window.layer.shadowOffset = CGSizeMake(0, 12);
-    [self.guestSurfaceView addSubview:window];
-
-    UIView* titleBar = [[UIView alloc] initWithFrame:CGRectZero];
-    titleBar.translatesAutoresizingMaskIntoConstraints = NO;
-    titleBar.backgroundColor = UIColor.tertiarySystemGroupedBackgroundColor;
-    [window addSubview:titleBar];
-
-    UIStackView* controls = [[UIStackView alloc] initWithFrame:CGRectZero];
-    controls.translatesAutoresizingMaskIntoConstraints = NO;
-    controls.axis = UILayoutConstraintAxisHorizontal;
-    controls.spacing = 8;
-    for (UIColor* color in @[UIColor.systemRedColor, UIColor.systemYellowColor,
-                             UIColor.systemGreenColor]) {
-        UIView* dot = [[UIView alloc] initWithFrame:CGRectZero];
-        dot.translatesAutoresizingMaskIntoConstraints = NO;
-        dot.backgroundColor = color;
-        dot.layer.cornerRadius = 6;
-        [controls addArrangedSubview:dot];
-        [dot.widthAnchor constraintEqualToConstant:12].active = YES;
-        [dot.heightAnchor constraintEqualToConstant:12].active = YES;
-    }
-    [titleBar addSubview:controls];
-
-    self.guestTitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.guestTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guestTitleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    self.guestTitleLabel.textAlignment = NSTextAlignmentCenter;
-    self.guestTitleLabel.textColor = UIColor.labelColor;
-    [titleBar addSubview:self.guestTitleLabel];
-
     self.guestCanvasView = [[UIView alloc] initWithFrame:CGRectZero];
     self.guestCanvasView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guestCanvasView.backgroundColor = UIColor.systemBackgroundColor;
+    self.guestCanvasView.backgroundColor = UIColor.blackColor;
     self.guestCanvasView.clipsToBounds = YES;
-    [window addSubview:self.guestCanvasView];
+    [self.guestSurfaceView addSubview:self.guestCanvasView];
 
-    self.guestEventLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.guestEventLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.guestEventLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    self.guestEventLabel.textColor = UIColor.secondaryLabelColor;
-    self.guestEventLabel.textAlignment = NSTextAlignmentCenter;
-    self.guestEventLabel.text = @"UI AppKit renderizzata dal runner AOT";
-    [self.guestSurfaceView addSubview:self.guestEventLabel];
+    // OpenGL guests publish their framebuffer through the runner's shared
+    // container.  The image view is edge-to-edge so the guest uses all the
+    // available iPad area; no faux macOS title bar or traffic lights are
+    // needed because the UINavigationBar already supplies the app title.
+    self.guestImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    self.guestImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.guestImageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.guestImageView.backgroundColor = UIColor.blackColor;
+    self.guestImageView.hidden = YES;
+    self.guestImageView.userInteractionEnabled = YES;
+    [self.guestCanvasView addSubview:self.guestImageView];
 
     self.activityView = [[UIActivityIndicatorView alloc]
         initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -134,35 +98,14 @@ NS_ASSUME_NONNULL_BEGIN
         [self.guestSurfaceView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.guestSurfaceView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.guestSurfaceView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [window.centerXAnchor constraintEqualToAnchor:self.guestSurfaceView.centerXAnchor],
-        [window.centerYAnchor constraintEqualToAnchor:self.guestSurfaceView.centerYAnchor
-                                             constant:-18],
-        [window.leadingAnchor constraintGreaterThanOrEqualToAnchor:
-            self.guestSurfaceView.safeAreaLayoutGuide.leadingAnchor constant:20],
-        [window.trailingAnchor constraintLessThanOrEqualToAnchor:
-            self.guestSurfaceView.safeAreaLayoutGuide.trailingAnchor constant:-20],
-        [window.widthAnchor constraintEqualToAnchor:self.guestSurfaceView.widthAnchor
-                                          multiplier:0.82],
-        [window.widthAnchor constraintLessThanOrEqualToConstant:720],
-        [window.heightAnchor constraintEqualToAnchor:window.widthAnchor multiplier:0.62],
-        [window.heightAnchor constraintLessThanOrEqualToAnchor:
-            self.guestSurfaceView.safeAreaLayoutGuide.heightAnchor multiplier:0.72],
-        [titleBar.topAnchor constraintEqualToAnchor:window.topAnchor],
-        [titleBar.leadingAnchor constraintEqualToAnchor:window.leadingAnchor],
-        [titleBar.trailingAnchor constraintEqualToAnchor:window.trailingAnchor],
-        [titleBar.heightAnchor constraintEqualToConstant:48],
-        [controls.leadingAnchor constraintEqualToAnchor:titleBar.leadingAnchor constant:18],
-        [controls.centerYAnchor constraintEqualToAnchor:titleBar.centerYAnchor],
-        [self.guestTitleLabel.centerXAnchor constraintEqualToAnchor:titleBar.centerXAnchor],
-        [self.guestTitleLabel.centerYAnchor constraintEqualToAnchor:titleBar.centerYAnchor],
-        [self.guestTitleLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:
-            controls.trailingAnchor constant:12],
-        [self.guestCanvasView.topAnchor constraintEqualToAnchor:titleBar.bottomAnchor],
-        [self.guestCanvasView.leadingAnchor constraintEqualToAnchor:window.leadingAnchor],
-        [self.guestCanvasView.trailingAnchor constraintEqualToAnchor:window.trailingAnchor],
-        [self.guestCanvasView.bottomAnchor constraintEqualToAnchor:window.bottomAnchor],
-        [self.guestEventLabel.topAnchor constraintEqualToAnchor:window.bottomAnchor constant:16],
-        [self.guestEventLabel.centerXAnchor constraintEqualToAnchor:self.guestSurfaceView.centerXAnchor],
+        [self.guestCanvasView.topAnchor constraintEqualToAnchor:self.guestSurfaceView.topAnchor],
+        [self.guestCanvasView.leadingAnchor constraintEqualToAnchor:self.guestSurfaceView.leadingAnchor],
+        [self.guestCanvasView.trailingAnchor constraintEqualToAnchor:self.guestSurfaceView.trailingAnchor],
+        [self.guestCanvasView.bottomAnchor constraintEqualToAnchor:self.guestSurfaceView.bottomAnchor],
+        [self.guestImageView.topAnchor constraintEqualToAnchor:self.guestCanvasView.topAnchor],
+        [self.guestImageView.leadingAnchor constraintEqualToAnchor:self.guestCanvasView.leadingAnchor],
+        [self.guestImageView.trailingAnchor constraintEqualToAnchor:self.guestCanvasView.trailingAnchor],
+        [self.guestImageView.bottomAnchor constraintEqualToAnchor:self.guestCanvasView.bottomAnchor],
         [self.activityView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [self.activityView.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
     ]];
@@ -228,6 +171,12 @@ NS_ASSUME_NONNULL_BEGIN
             continue;
         }
         static NSString* const marker = @"__MOSAIC_UI__";
+        static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+        if ([line hasPrefix:frameMarker]) {
+            NSString* framePath = [line substringFromIndex:frameMarker.length];
+            [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
         if ([line hasPrefix:marker]) {
             NSData* data = [[line substringFromIndex:marker.length]
                 dataUsingEncoding:NSUTF8StringEncoding];
@@ -254,10 +203,11 @@ NS_ASSUME_NONNULL_BEGIN
     self.consoleView.hidden = YES;
     self.guestSurfaceView.hidden = NO;
     [self.activityView stopAnimating];
-    self.guestTitleLabel.text = [state[@"title"] isKindOfClass:NSString.class]
-        ? state[@"title"] : self.appName;
 
     for (UIView* view in self.guestCanvasView.subviews) {
+        if (view == self.guestImageView) {
+            continue;
+        }
         [view removeFromSuperview];
     }
     const CGFloat guestWidth = MAX(1.0, [state[@"width"] doubleValue]);
@@ -303,13 +253,13 @@ NS_ASSUME_NONNULL_BEGIN
                                          attribute:NSLayoutAttributeLeading
                                          relatedBy:NSLayoutRelationEqual
                                             toItem:self.guestCanvasView
-                                         attribute:NSLayoutAttributeTrailing
+                                         attribute:NSLayoutAttributeWidth
                                         multiplier:x constant:0],
             [NSLayoutConstraint constraintWithItem:nativeView
                                          attribute:NSLayoutAttributeTop
                                          relatedBy:NSLayoutRelationEqual
                                             toItem:self.guestCanvasView
-                                         attribute:NSLayoutAttributeBottom
+                                         attribute:NSLayoutAttributeHeight
                                         multiplier:top constant:0],
             [nativeView.widthAnchor constraintEqualToAnchor:self.guestCanvasView.widthAnchor
                                                   multiplier:MAX(0.01, width)],
@@ -319,8 +269,25 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
+- (void)presentGuestFrameAtPath:(NSString*)path {
+    if (path.length == 0) {
+        return;
+    }
+    NSData* data = [NSData dataWithContentsOfFile:path];
+    UIImage* image = data.length > 0 ? [UIImage imageWithData:data scale:1.0] : nil;
+    if (image == nil) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.consoleView.hidden = YES;
+        self.guestSurfaceView.hidden = NO;
+        self.guestImageView.image = image;
+        self.guestImageView.hidden = NO;
+        [self.activityView stopAnimating];
+    });
+}
+
 - (void)guestButtonTapped:(UIButton*)sender {
-    self.guestEventLabel.text = @"Tocco ricevuto da UIKit • canale eventi guest in preparazione";
     UIImpactFeedbackGenerator* feedback = [[UIImpactFeedbackGenerator alloc]
         initWithStyle:UIImpactFeedbackStyleLight];
     [feedback impactOccurred];
