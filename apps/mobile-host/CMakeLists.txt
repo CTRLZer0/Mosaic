@@ -37,11 +37,20 @@ set(MOSAIC_MOBILE_HOST_RESOURCES
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
+# Compatibility profiles are data, not application-specific code. Bundle the
+# shipped pack so the mobile frontend can resolve the same profiles used by
+# the desktop tools when it performs a live analysis.
+set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
+set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/CompatibilityProfiles)
+
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicMobile-Info.plist"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
+target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
     set_target_properties(mosaic_mobile_host PROPERTIES
         XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic
