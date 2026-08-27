@@ -1,3 +1,12 @@
+/*
+ * Mosaic — application library picker integration.
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: library presentation and document-type routing.
+ * Changelog: 2026-08-27 — expose disk-image imports in the existing picker.
+ */
+
 #import "MosaicGridController.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -562,7 +571,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         (self.searchController.searchBar.text.length > 0 ||
          self.compatibilityFilter != MOSAICCompatibilityFilterAll)
             ? @"Nessun risultato con i filtri attivi."
-            : @"Importa un bundle .app o un archivio .zip con il pulsante +.";
+            : @"Importa un bundle .app, un archivio .zip o un'immagine .dmg con il pulsante +.";
     UIContentUnavailableView* view =
         [[UIContentUnavailableView alloc] initWithConfiguration:empty];
     self.collectionView.backgroundView = view;
@@ -1119,7 +1128,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (void)addApplicationTapped {
     NSMutableArray<UTType*>* types = [NSMutableArray arrayWithObjects:
-        UTTypeApplicationBundle, UTTypeArchive, UTTypeFolder, UTTypeContent, nil];
+        UTTypeApplicationBundle, UTTypeArchive, UTTypeDiskImage, UTTypeFolder, UTTypeContent, nil];
     UIDocumentPickerViewController* picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
     picker.delegate = self;
