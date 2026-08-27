@@ -211,7 +211,11 @@ NS_ASSUME_NONNULL_BEGIN
         statusText = @"Pronta (AOT)";
         statusColor = UIColor.systemGreenColor;
     } else if (!supported) {
-        statusText = @"Architettura non supportata";
+        statusText = [self.architecture isEqualToString:@"x86-64"]
+            ? @"Intel x86_64: serve la build Apple Silicon"
+            : (self.architecture.length == 0
+                   ? @"Architettura non riconosciuta"
+                   : @"Architettura non supportata");
         statusColor = UIColor.systemRedColor;
     }
     self.statusValueLabel = [self addInfoRowWithTitle:@"Stato"

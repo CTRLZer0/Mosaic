@@ -6,10 +6,12 @@
  * Module: safe import, persistence and lifecycle metadata for guest bundles.
  * Changelog:
  * - 2026-08-27: accept DMG sources through the disk-image backend and report progress.
+ * - 2026-08-28: classify unsupported executable architectures before grouping apps.
  */
 #import "MosaicLibrary.h"
 
 #import "MosaicDiskImage.h"
+#import "MosaicRuntime.h"
 #import "MosaicZip.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -270,6 +272,9 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:bundleURL.path
                                                      isDirectory:&isDirectory];
     if (!exists || !isDirectory || entry.executablePath.length == 0) {
+        return MOSAICCompatibilityStateUnsupported;
+    }
+    if (!MOSAICArchitectureIsSupported(MOSAICDetectArchitecture(bundleURL.path))) {
         return MOSAICCompatibilityStateUnsupported;
     }
     if ([self isAOTReady:entry]) {

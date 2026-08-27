@@ -23,6 +23,7 @@
 #include <mosaic/compatibility/DependencyInspector.h>
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/ProviderRegistry.h>
+#include <mosaic/loader/MachOLoader.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <TargetConditionals.h>
@@ -202,48 +203,12 @@ NSString* MOSAICDetectArchitecture(NSString* bundlePath) {
     if (executablePath == nil) {
         return nil;
     }
-    // Read the Mach-O header directly: magic + cputype are the first bytes.
-    // Supports both thin Mach-O and universal (FAT) binaries.
-    NSData* data = [NSData dataWithContentsOfFile:executablePath options:NSDataReadingMappedIfSafe
-                                            error:nil];
-    if (data.length < 8) {
-        return nil;
-    }
-    const uint8_t* bytes = (const uint8_t*)data.bytes;
-    const uint32_t magic = CFSwapInt32LittleToHost(*(uint32_t*)bytes);
-    if (magic == 0xcafebabe || magic == 0xcafebabf) {
-        // Universal binary: pick the first ARM64 slice, else x86-64.
-        const uint32_t count = CFSwapInt32BigToHost(*(uint32_t*)(bytes + 4));
-        const uint32_t entrySize = magic == 0xcafebabf ? 32 : 20;
-        if (data.length < 8 + count * entrySize) {
-            return nil;
-        }
-        NSString* fallback = nil;
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t cpuType = CFSwapInt32BigToHost(*(uint32_t*)(bytes + 8 + i * entrySize));
-            const uint32_t cpuSubtype = CFSwapInt32BigToHost(*(uint32_t*)(bytes + 8 + i * entrySize + 4)) & 0xff000000;
-            if (cpuType == 0x0100000c) {
-                return cpuSubtype == 2 ? @"arm64e" : @"arm64";
-            }
-            if (cpuType == 0x01000007 && fallback == nil) {
-                fallback = @"x86-64";
-            }
-        }
-        return fallback;
-    }
-    // Thin Mach-O: magic is little-endian 0xfeedfacf.
-    if (magic != 0xfeedfacf) {
-        return nil;
-    }
-    const uint32_t cpuType = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + 4));
-    const uint32_t cpuSubtype = CFSwapInt32LittleToHost(*(uint32_t*)(bytes + 8));
-    if (cpuType == 0x0100000c) {
-        return (cpuSubtype & ~0xff000000U) == 2 ? @"arm64e" : @"arm64";
-    }
-    if (cpuType == 0x01000007) {
-        return @"x86-64";
-    }
-    return nil;
+    // Keep mobile detection on the same FAT/thin-slice parser used by the
+    // loader so architecture selection cannot drift between UI and runtime.
+    mosaic::loader::ImageInfo image;
+    const mosaic::core::Status status = mosaic::loader::MachOLoader().inspectImage(
+        std::string(executablePath.fileSystemRepresentation), image);
+    return status ? ArchitectureName(image.architecture) : nil;
 }
 
 BOOL MOSAICArchitectureIsSupported(NSString* architecture) {
