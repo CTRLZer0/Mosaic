@@ -156,8 +156,38 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
         .firstObject;
 }
 
+static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSURL* preferred = [documentsDirectory URLByAppendingPathComponent:@"Applications"
+                                                               isDirectory:YES];
+    BOOL isDirectory = NO;
+    if (![fileManager fileExistsAtPath:preferred.path isDirectory:&isDirectory]) {
+        NSError* createError = nil;
+        [fileManager createDirectoryAtURL:preferred
+               withIntermediateDirectories:YES
+                                attributes:nil
+                                     error:&createError];
+        isDirectory = [fileManager fileExistsAtPath:preferred.path isDirectory:&isDirectory]
+            && isDirectory;
+    }
+    if (isDirectory && [fileManager isWritableFileAtPath:preferred.path]) {
+        return preferred;
+    }
+
+    // A developer file transfer can leave Documents/Applications owned by a
+    // different sandbox identity. Keep existing data untouched and use an
+    // app-owned recovery directory until the original directory is writable.
+    NSURL* recovery = [documentsDirectory URLByAppendingPathComponent:@"MosaicApplications"
+                                                              isDirectory:YES];
+    [fileManager createDirectoryAtURL:recovery
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:nil];
+    return recovery;
+}
+
 - (NSURL*)applicationsDirectory {
-    return [self.documentsDirectory URLByAppendingPathComponent:@"Applications"];
+    return MOSAICWritableApplicationsDirectory(self.documentsDirectory);
 }
 
 - (NSURL*)indexURL {

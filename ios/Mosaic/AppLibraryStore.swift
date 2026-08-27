@@ -1,3 +1,14 @@
+/*
+ * Mosaic — application library store.
+ * Copyright (C) 2025-2026 Mosaic contributors.
+ *
+ * This file is part of Mosaic and is licensed under the GNU AGPL-3.0-or-later.
+ * See LICENSE for the complete license text.
+ *
+ * Module: Imported guest application metadata and bundle persistence.
+ * Changelog: 2026-08-27 — Recover from non-writable developer-created storage.
+ */
+
 import Foundation
 
 struct GuestApp: Identifiable, Codable, Equatable {
@@ -24,7 +35,21 @@ final class AppLibraryStore: ObservableObject {
 
     static var applicationsDirectory: URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return documents.appendingPathComponent("Applications", isDirectory: true)
+        let fileManager = FileManager.default
+        let preferred = documents.appendingPathComponent("Applications", isDirectory: true)
+        var isDirectory: ObjCBool = false
+        if !fileManager.fileExists(atPath: preferred.path, isDirectory: &isDirectory) {
+            try? fileManager.createDirectory(at: preferred, withIntermediateDirectories: true)
+        }
+        isDirectory = false
+        _ = fileManager.fileExists(atPath: preferred.path, isDirectory: &isDirectory)
+        if isDirectory.boolValue && fileManager.isWritableFile(atPath: preferred.path) {
+            return preferred
+        }
+
+        let recovery = documents.appendingPathComponent("MosaicApplications", isDirectory: true)
+        try? fileManager.createDirectory(at: recovery, withIntermediateDirectories: true)
+        return recovery
     }
 
     private var indexURL: URL {
