@@ -277,7 +277,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
             [NSCollectionLayoutBoundarySupplementaryItem
                 boundarySupplementaryItemWithLayoutSize:headerSize
                                             elementKind:UICollectionElementKindSectionHeader
-                                              alignment:NSRectAlignmentNone];
+                                              alignment:NSRectAlignmentTop];
         layoutSection.boundarySupplementaryItems = @[ header ];
         return layoutSection;
     }];
@@ -832,10 +832,16 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (void)enterJiggleMode {
     self.jiggleMode = YES;
+    // Editing must always expose the complete library.  A filter selected in
+    // the normal view must never silently hide apps from the Home-like editor.
+    self.compatibilityFilter = MOSAICCompatibilityFilterAll;
     self.searchController.searchBar.text = @"";
     if (self.sortMode != MOSAICSortModeCustom) {
         [self setSortMode:MOSAICSortModeCustom];
+    } else {
+        [self applySortAndReload];
     }
+    self.navigationItem.leftBarButtonItem.menu = [self libraryMenu];
     // Editing behaves like the iPad home screen: all apps share one canvas,
     // even when the normal library view is grouped by compatibility state.
     [self.collectionView reloadData];
