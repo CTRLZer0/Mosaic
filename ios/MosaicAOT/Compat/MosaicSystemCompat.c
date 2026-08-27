@@ -26,3 +26,24 @@ int _NSGetExecutablePath(char* buffer, uint32_t* bufferSize) {
     return 0;
 }
 
+// macOS esporta da libsystem_pthread le API di write-protection JIT
+// (pthread_jit_write_protect_np / _supported_np), usate da Chromium per il
+// JIT; iOS non le espone ai processi senza entitlement JIT, quindi il
+// re-export di libSystem in MSys non può fornirle. Stub inerti: il guest si
+// carica e Chromium, vedendo "non supportato", evita il percorso JIT.
+__attribute__((visibility("default")))
+int pthread_jit_write_protect_supported_np(void) {
+    return 0;
+}
+
+__attribute__((visibility("default")))
+void pthread_jit_write_protect_np(int enabled) {
+    (void)enabled;
+}
+
+
+// ===== GENERATED-STUB-BLOCK-BEGIN =====
+/* ---- funzioni stub (generate) ---- */
+__attribute__((used, visibility("default"))) void* responsibility_get_pid_responsible_for_pid(void) { return 0; }
+__attribute__((used, visibility("default"))) void* responsibility_spawnattrs_setdisclaim(void) { return 0; }
+// ===== GENERATED-STUB-BLOCK-END =====

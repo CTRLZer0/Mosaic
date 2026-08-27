@@ -13,11 +13,11 @@
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"13";
+static NSString* const kDylibCacheVersion = @"19";
 static NSString* const kRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
-static NSString* const kGuestBundleCacheVersion = @"3";
+static NSString* const kGuestBundleCacheVersion = @"10";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
@@ -811,9 +811,59 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                     result.duration = runnerDuration != nil
                         ? runnerDuration.doubleValue
                         : [[NSDate date] timeIntervalSinceDate:startedAt];
-                    [fileManager removeItemAtURL:responseURL error:nil];
-                    [fileManager removeItemAtURL:requestDirectory error:nil];
-                    [fileManager removeItemAtURL:outputURL error:nil];
+                    // La console continua a vivere dopo il lancio: guest come
+                    // Chromium inizializzano per secondi e pubblicano la UI
+                    // (__MOSAIC_UI__) solo dopo l'avvio. Dai in pasto a un tail
+                    // in background l'output del runner finché il guest non
+                    // termina (il runner scrive la risposta finale); poi
+                    // ripulisci i file di richiesta.
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        NSUInteger offset = outputOffset;
+                        NSDate* streamDeadline =
+                            [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
+                        NSDate* lastGrowth = [NSDate date];
+                        while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                            NSData* output = [NSData dataWithContentsOfURL:outputURL];
+                            if (output.length > offset) {
+                                NSData* delta = [output subdataWithRange:
+                                    NSMakeRange(offset, output.length - offset)];
+                                offset = output.length;
+                                lastGrowth = [NSDate date];
+                                NSString* text = [[NSString alloc] initWithData:delta
+                                                                       encoding:NSUTF8StringEncoding];
+                                if (outputHandler != nil && text.length > 0) {
+                                    outputHandler([text stringByTrimmingCharactersInSet:
+                                        NSCharacterSet.newlineCharacterSet]);
+                                }
+                            }
+                            NSDictionary* state =
+                                [NSDictionary dictionaryWithContentsOfURL:responseURL];
+                            if (state != nil &&
+                                ![state[@"state"] isEqualToString:@"progress"]) {
+                                break;  // guest terminato: runner concluso
+                            }
+                            // Il runner scrive un heartbeat ogni 5 s finché il
+                            // guest è vivo. Nessuna crescita per 20 s mentre lo
+                            // stato è ancora "progress" => il processo è morto
+                            // (crash o exit brusco) senza risposta finale.
+                            if (-[lastGrowth timeIntervalSinceNow] > 20.0) {
+                                if (outputHandler != nil) {
+                                    // Le morti per SIGKILL (jetsam memoria /
+                                    // watchdog del sistema) non lasciano né
+                                    // backtrace né risposta: gli heartbeat
+                                    // nel log riportano la memoria disponibile
+                                    // residua e la vivacità del main thread,
+                                    // che permettono di distinguere i casi.
+                                    outputHandler(@"[MosaicRunner] heartbeat perso: il processo guest è terminato in modo anomalo (crash, exit brusco o terminazione da parte del sistema).");
+                                    outputHandler(@"[MosaicRunner] Log del runner conservato per analisi post-mortem.");
+                                }
+                                break;
+                            }
+                            [NSThread sleepForTimeInterval:0.25];
+                        }
+                        [fileManager removeItemAtURL:responseURL error:nil];
+                        [fileManager removeItemAtURL:requestDirectory error:nil];
+                    });
                     return result;
                 }
             }

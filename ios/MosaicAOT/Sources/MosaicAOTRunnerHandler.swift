@@ -3,6 +3,66 @@ import Foundation
 
 private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 
+// File-scope crash diagnostics: gli handler di segnale sono @convention(c) e
+// non possono catturare stato, quindi fd e vecchie disposizioni sono globali.
+// nonisolated(unsafe): accesso solo dal thread del guest.
+nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
+nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
+private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE]
+
+private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
+    let fd = mosaicCrashLogFD
+    guard fd >= 0 else { return }
+    let header = "[MosaicRunner] segnale \(signal) nel processo guest; backtrace:\n"
+    header.withCString { bytes in
+        _ = write(fd, bytes, strlen(bytes))
+    }
+    var frames = [UnsafeMutableRawPointer?](repeating: nil, count: 64)
+    let count = backtrace(&frames, 64)
+    backtrace_symbols_fd(&frames, count, fd)
+    _exit(128 + signal)
+}
+
+// Probe sul main thread del guest: se smette di rispondere mentre heartbeat
+// continua, il processo è vivo ma bloccato (deadlock/watchdog), se muore tutto
+// insieme è SIGKILL (jetsam). I timer su .main vengono serviti solo se il
+// run loop della main queue avanza, quindi il contatore distingue i due casi.
+// La protezione è interna (NSLock), quindi @unchecked Sendable.
+private final class MainThreadProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tickCount = 0
+    private var stopped = false
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return tickCount
+    }
+
+    func arm(period: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + period) { [weak self] in
+            guard let self else { return }
+            guard !self.isStopped() else { return }
+            self.lock.lock()
+            self.tickCount += 1
+            self.lock.unlock()
+            self.arm(period: period)
+        }
+    }
+
+    private func isStopped() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
+    }
+}
+
 final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     func beginRequest(with context: NSExtensionContext) {
         guard
@@ -43,6 +103,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 executableRelativePath: executableRelativePath
             )
             setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
+            // L'host riscrive i load command IOKit dei guest su
+            // @rpath/MI.framework/MI (identità distinta dal vero IOKit, che su
+            // iOS manca di IODisplayCreateInfoDictionary). Pre-caricalo con
+            // RTLD_GLOBAL così i suoi simboli coprono anche i lookup flat/
+            // dlsym(NULL, …) oltre al binding due-level del guest.
+            installIOKitShimIfNeeded()
             try writeProgress(
                 phase: "dlopen",
                 message: "Firma accettata; caricamento Mach-O con dyld…",
@@ -60,7 +126,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 startedAt: startedAt,
                 to: responseURL
             )
-            guard let symbol = dlsym(handle, "main") else {
+            guard            let symbol = dlsym(handle, "main") else {
                 throw runnerError("Il guest non esporta il simbolo main.")
             }
 
@@ -71,7 +137,33 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let entry = unsafeBitCast(symbol, to: GuestMain.self)
             let argument = strdup(executableURL.path)
             defer { free(argument) }
-            var arguments: [UnsafeMutablePointer<CChar>?] = [argument, nil]
+            // Chromium (Brave) in un'estensione iOS non può spawnare i child
+            // process (zygote/GPU/renderer): posix_spawn è vietato dal sandbox.
+            // --single-process evita ogni spawning; --no-sandbox evita la
+            // sandbox Seatbelt macOS; --enable-logging=stderr affida a stderr
+            // (canalizzato nel log) i log di init del browser.
+            // --disable-breakpad: senza, Crashpad/Breakpad installa i propri
+            // handler su SIGSEGV/SIGABRT e cancella i nostri handler di
+            // crash diagnostics. --js-flags max-old-space-size plafona l'heap
+            // di V8: single-process dentro un'appex viene ucciso da jetsam
+            // molto prima di esaurire la VRAM di un desktop.
+            let diagnosticFlags = [
+                "--single-process",
+                "--no-sandbox",
+                "--enable-logging=stderr",
+                "--disable-breakpad",
+                "--js-flags=--max-old-space-size=512",
+            ]
+            var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
+            defer {
+                for flag in arguments.dropFirst() {
+                    free(flag)
+                }
+            }
+            for flag in diagnosticFlags {
+                arguments.append(strdup(flag))
+            }
+            arguments.append(nil)
             try writeProgress(
                 phase: "running",
                 message: "Entry point avviato nel runner AOT.",
@@ -119,20 +211,67 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw runnerError("Impossibile catturare stdout/stderr del guest.")
         }
 
+        // Sia il drain del pipe sia l'heartbeat scrivono sullo stesso file:
+        // serializza con un lock (FileHandle non è thread-safe).
+        let outputLock = NSLock()
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
                 return
             }
+            outputLock.lock()
             try? output.write(contentsOf: data)
             try? output.synchronize()
+            outputLock.unlock()
         }
 
         fflush(nil)
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+
+        // Un crash silenzioso del guest (SEGV/BUS/ABORT/ILL) non produce
+        // alcun output: installa handler che scrivono segnale + backtrace nel
+        // file di log prima di uscire, così l'host non vede solo un
+        // "heartbeat perso" senza motivo.
+        installCrashLogging(to: output.fileDescriptor)
+        defer { restoreCrashLogging() }
+
+        // Marker iniziale: attesta end-to-end che lo streaming host->runner
+        // funziona (l'host lo mostra in console se il tail è attivo).
+        outputLock.lock()
+        try? output.write(contentsOf: Data("[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n".utf8))
+        try? output.synchronize()
+        outputLock.unlock()
+
+        // Heartbeat: un guest GUI (es. Chromium) può vivere in un event loop
+        // senza scrivere nulla per molto tempo. Un tick periodico sul file di
+        // output permette all'host di distinguere "guest silenzioso ma vivo"
+        // da "processo morto" (crash/exit brusco) anche senza risposta finale.
+        // Il tick include la memoria disponibile (os_proc_available_memory) e
+        // il contatore della probe del main thread: una morte con memoria
+        // esaurita punta a jetsam, un contatore fermo ma process vivo a
+        // deadlock/watchdog. SIGKILL non è intercettabile: questa telemetria
+        // nel file di log è l'unica traccia post-mortem disponibile.
+        let mainProbe = MainThreadProbe()
+        mainProbe.arm(period: 5.0)
+        defer { mainProbe.stop() }
+        let startedTick = Date()
+        let heartbeat = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        heartbeat.schedule(deadline: .now() + 5.0, repeating: 5.0)
+        heartbeat.setEventHandler {
+            let elapsed = Int(Date().timeIntervalSince(startedTick))
+            // Megabyte disponibili per il processo corrente (soglia jetsam).
+            let availableMB = os_proc_available_memory() / (1024 * 1024)
+            outputLock.lock()
+            try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s mem=\(availableMB)MB main=\(mainProbe.count)\n".utf8))
+            try? output.synchronize()
+            outputLock.unlock()
+        }
+        heartbeat.resume()
+
         let exitCode = run()
+        heartbeat.cancel()
         fflush(nil)
         dup2(savedStdout, STDOUT_FILENO)
         dup2(savedStderr, STDERR_FILENO)
@@ -143,7 +282,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         // bytes before publishing the completed response.
         usleep(20_000)
         pipe.fileHandleForReading.readabilityHandler = nil
+        outputLock.lock()
         try? output.synchronize()
+        outputLock.unlock()
         try? output.close()
         return exitCode
     }
@@ -244,6 +385,43 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             options: 0
         )
         try data.write(to: url, options: .atomic)
+    }
+
+    private func installIOKitShimIfNeeded() {
+        let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
+        let shimCandidates = [
+            bundledFrameworksURL.appendingPathComponent("MI.framework/MI").path,
+            bundledFrameworksURL.appendingPathComponent("MH.framework/MH").path,
+            bundledFrameworksURL.appendingPathComponent("MQ.framework/MQ").path,
+            bundledFrameworksURL.appendingPathComponent("MS.framework/MS").path,
+            bundledFrameworksURL.appendingPathComponent("MT.framework/MT").path,
+            bundledFrameworksURL.appendingPathComponent("MZ.framework/MZ").path,
+            bundledFrameworksURL.appendingPathComponent("MHIT.framework/MHIT").path,
+            bundledFrameworksURL.appendingPathComponent("MosaicIOKitShim.framework/MosaicIOKitShim").path,
+        ]
+        for candidate in shimCandidates {
+            if FileManager.default.fileExists(atPath: candidate) {
+                dlopen(candidate, RTLD_LAZY | RTLD_GLOBAL)
+                return
+            }
+        }
+    }
+
+    // MARK: - Crash diagnostics
+
+    private func installCrashLogging(to fd: Int32) {
+        mosaicCrashLogFD = fd
+        for signalNumber in mosaicCrashSignals {
+            mosaicCrashOld[signalNumber] = signal(signalNumber, mosaicCrashHandler)
+        }
+    }
+
+    private func restoreCrashLogging() {
+        for (signalNumber, previous) in mosaicCrashOld {
+            signal(signalNumber, previous)
+        }
+        mosaicCrashOld.removeAll()
+        mosaicCrashLogFD = -1
     }
 
     private func runnerError(_ message: String) -> NSError {
