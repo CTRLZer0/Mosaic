@@ -4,7 +4,7 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: library presentation and document-type routing.
- * Changelog: 2026-08-27 — expose disk-image imports in the existing picker.
+ * Changelog: 2026-08-27 — expose disk-image imports and external URL routing.
  */
 
 #import "MosaicGridController.h"
@@ -1138,6 +1138,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (void)documentPicker:(UIDocumentPickerViewController*)controller
     didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
+    (void)controller;
+    [self importExternalURLs:urls];
+}
+
+- (void)importExternalURLs:(NSArray<NSURL*>*)urls {
     if (urls.count == 0) {
         return;
     }
@@ -1181,6 +1186,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
+    (void)controller;
 }
 
 #pragma mark - Search
