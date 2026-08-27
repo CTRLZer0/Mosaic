@@ -238,6 +238,7 @@ static CFAbsoluteTime MosaicLastFrameTime = 0;
 static BOOL MosaicLoggedContextState = NO;
 static BOOL MosaicLoggedFlush = NO;
 static BOOL MosaicLoggedFrameSkip = NO;
+static BOOL MosaicLoggedFramePublish = NO;
 
 static void MosaicLogOpenGLState(const char* message) {
     fprintf(stderr, "[MosaicOpenGL] %s\n", message);
@@ -374,6 +375,10 @@ static NSString* MosaicFramePath(void) {
     NSURL* groupURL = [NSFileManager.defaultManager
         containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
     if (groupURL == nil) {
+        if (!MosaicLoggedFramePublish) {
+            MosaicLoggedFramePublish = YES;
+            MosaicLogOpenGLState("shared app-group unavailable; using extension temporary directory");
+        }
         return [NSTemporaryDirectory() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"mosaic-%@.png", safe]];
     }
@@ -455,11 +460,27 @@ static void MosaicPublishFramebuffer(void) {
             NSString* path = MosaicFramePath();
             NSData* pngData = [png copy];
             if ([pngData writeToFile:path atomically:YES]) {
+                if (!MosaicLoggedFramePublish) {
+                    MosaicLoggedFramePublish = YES;
+                    char message[512];
+                    snprintf(message, sizeof(message), "frame PNG published: %s",
+                             path.fileSystemRepresentation);
+                    MosaicLogOpenGLState(message);
+                }
                 fprintf(stdout, "__MOSAIC_FRAME__%s\n", path.fileSystemRepresentation);
                 fflush(stdout);
+            } else if (!MosaicLoggedFramePublish) {
+                MosaicLoggedFramePublish = YES;
+                MosaicLogOpenGLState("frame PNG write failed");
             }
+        } else if (!MosaicLoggedFramePublish) {
+            MosaicLoggedFramePublish = YES;
+            MosaicLogOpenGLState("frame PNG encoding failed");
         }
         CFRelease(destination);
+    } else if (!MosaicLoggedFramePublish) {
+        MosaicLoggedFramePublish = YES;
+        MosaicLogOpenGLState("frame PNG destination creation failed");
     }
     if (image != NULL) CFRelease(image);
     if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
