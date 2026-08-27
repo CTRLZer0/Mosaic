@@ -86,6 +86,29 @@ static bool MosaicTryAllocateVirtualReservation(mach_port_t task,
     return false;
 }
 
+static bool MosaicTryAllocateWholeVirtualReservation(mach_port_t task,
+                                                     vm_address_t requestedBase,
+                                                     size_t length,
+                                                     void** result,
+                                                     kern_return_t* failureStatus) {
+    vm_address_t address = requestedBase;
+    const int flags = requestedBase == 0 ? VM_FLAGS_ANYWHERE : VM_FLAGS_FIXED;
+    kern_return_t status = vm_allocate(task, &address, (vm_size_t)length, flags);
+    if (status == KERN_SUCCESS) {
+        status = vm_protect(task, address, (vm_size_t)length,
+                            FALSE, VM_PROT_NONE);
+    }
+    if (status == KERN_SUCCESS) {
+        *result = (void*)(uintptr_t)address;
+        return true;
+    }
+    if (address != requestedBase && requestedBase == 0) {
+        vm_deallocate(task, address, (vm_size_t)length);
+    }
+    if (failureStatus != NULL) *failureStatus = status;
+    return false;
+}
+
 static bool MosaicFindFreeVirtualGap(mach_port_t task,
                                      void* hint,
                                      size_t length,
@@ -200,10 +223,30 @@ static void* MosaicCreateSparseVirtualReservation(void* hint,
     const size_t fenceCount = (length + (size_t)fenceStride - 1) /
         (size_t)fenceStride;
     size_t mappedFenceCount = 0;
+    static MosaicNativeMmap nativeMmap = NULL;
+    if (nativeMmap == NULL) {
+        nativeMmap = (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
+    }
     for (size_t index = 0; index < fenceCount; ++index) {
         vm_address_t fenceAddress =
             base + (vm_address_t)(index * (size_t)fenceStride);
+        const vm_address_t expectedAddress = fenceAddress;
         status = vm_allocate(task, &fenceAddress, vm_page_size, VM_FLAGS_FIXED);
+        if (status == KERN_SUCCESS && fenceAddress != expectedAddress) {
+            vm_deallocate(task, fenceAddress, vm_page_size);
+            status = KERN_INVALID_ADDRESS;
+        }
+        if (status != KERN_SUCCESS && nativeMmap != NULL) {
+            void* mapping = nativeMmap((void*)(uintptr_t)expectedAddress,
+                                       vm_page_size,
+                                       PROT_NONE,
+                                       MAP_FIXED | MAP_PRIVATE | MAP_ANON,
+                                       -1,
+                                       0);
+            if (mapping == (void*)(uintptr_t)expectedAddress) {
+                status = KERN_SUCCESS;
+            }
+        }
         if (status != KERN_SUCCESS) break;
         mappedFenceCount += 1;
         status = vm_protect(task, fenceAddress, vm_page_size,
@@ -230,6 +273,10 @@ static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
     if (MosaicFindFreeVirtualGap(task, hint, length, chunkSize,
                                  &gapCandidate, &failureStatus)) {
         void* result = NULL;
+        if (MosaicTryAllocateWholeVirtualReservation(task, gapCandidate, length,
+                                                     &result, &failureStatus)) {
+            return result;
+        }
         if (MosaicTryAllocateVirtualReservation(task, gapCandidate, length,
                                                  chunkSize, &result,
                                                  &failureStatus)) {
@@ -267,6 +314,10 @@ static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
     // Last resort: retain the previous anywhere allocation strategy.
     for (int attempt = 0; attempt < 8; ++attempt) {
         void* result = NULL;
+        if (MosaicTryAllocateWholeVirtualReservation(task, 0, length,
+                                                     &result, &failureStatus)) {
+            return result;
+        }
         if (MosaicTryAllocateVirtualReservation(task, 0, length, chunkSize, &result,
                                                  &failureStatus)) {
             return result;
@@ -504,4 +555,3 @@ int madvise(void* address, size_t length, int advice) {
     }
     return result;
 }
-
