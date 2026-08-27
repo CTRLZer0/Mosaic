@@ -13,17 +13,13 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
-// Umbrella shim (MZ): reexports native frameworks + stubs macOS-only.
-// Copied at build time into per-framework identities (MU Security, MV
-// CoreVideo, MW Metal, MX CoreText, MY Foundation, NU AuthenticationServices,
-// NV SafariServices, NW LocalAuthenticationEmbeddedUI, plus Accessibility
-// group) so each macOS framework path the guest links gets a distinct dyld
-// identity. Reexports make every native symbol resolvable; the stubs below
-// cover the macOS-only symbols missing from iOS.
+// MZ is the canonical umbrella image for native iOS frameworks that need a
+// macOS-compatible identity. The packaging script creates thin re-export
+// aliases (MU…NX) so each guest load command has a unique dyld path.
 
 
 // ===== GENERATED-STUB-BLOCK-BEGIN =====
-/* ---- classi ObjC stub (generate) ---- */
+/* Generated ABI fallbacks. Functional implementations live in category files. */
 @interface NSAffineTransform : NSObject @end
 @implementation NSAffineTransform @end
 @interface ASWebAuthenticationSessionWebBrowserSessionManager : NSObject @end
@@ -46,7 +42,7 @@
 @implementation NSUserNotificationCenter @end
 @interface SFUniversalLink : NSObject @end
 @implementation SFUniversalLink @end
-/* ---- funzioni stub (generate) ---- */
+/* C entry points retained for legacy guests. Prefer typed category shims. */
 __attribute__((used, visibility("default"))) void* AuthorizationCopyRights(void) { return 0; }
 __attribute__((used, visibility("default"))) void* AuthorizationCreate(void) { return 0; }
 __attribute__((used, visibility("default"))) void* AuthorizationExecuteWithPrivileges(void) { return 0; }
@@ -54,15 +50,6 @@ __attribute__((used, visibility("default"))) void* AuthorizationFree(void) { ret
 __attribute__((used, visibility("default"))) void* AuthorizationRightGet(void) { return 0; }
 __attribute__((used, visibility("default"))) void* AuthorizationRightSet(void) { return 0; }
 __attribute__((used, visibility("default"))) void* CTFontCollectionCreateMatchingFontDescriptorsForFamily(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkCreateWithCGDisplay(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkGetCurrentCGDisplay(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkGetCurrentTime(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkGetNominalOutputVideoRefreshPeriod(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkRelease(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkRetain(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkSetOutputCallback(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkStart(void) { return 0; }
-__attribute__((used, visibility("default"))) void* CVDisplayLinkStop(void) { return 0; }
 __attribute__((used, visibility("default"))) void* MTLCopyAllDevicesWithObserver(void) { return 0; }
 __attribute__((used, visibility("default"))) void* SecACLCopyContents(void) { return 0; }
 __attribute__((used, visibility("default"))) void* SecACLSetContents(void) { return 0; }
@@ -82,20 +69,13 @@ __attribute__((used, visibility("default"))) void* SecKeychainItemFreeContent(vo
 __attribute__((used, visibility("default"))) void* SecKeychainSetUserInteractionAllowed(void) { return 0; }
 __attribute__((used, visibility("default"))) void* SecTrustSettingsCopyCertificates(void) { return 0; }
 __attribute__((used, visibility("default"))) void* SecTrustSettingsCopyTrustSettings(void) { return 0; }
-/* ---- costanti stub (generate) ---- */
+/* Data symbols retained for legacy guests. */
 NSString* const NSUserNotificationDefaultSoundName = @"NSUserNotificationDefaultSoundName";
 __attribute__((used, visibility("default"))) void* const MTLDeviceRemovalRequestedNotification = 0;
 __attribute__((used, visibility("default"))) void* const MTLDeviceWasRemovedNotification = 0;
 // ===== GENERATED-STUB-BLOCK-END =====
 
-// macOS guests commonly enumerate devices before creating their command
-// queue.  `MTLCopyAllDevices` is available on recent iOS releases, but the
-// guest's rewritten Metal dependency resolves through this compatibility
-// image, so provide the same contract on every supported deployment target.
-// iPadOS exposes one system device; returning it here lets ANGLE/Chromium and
-// other GPU clients take their native Metal path instead of treating Metal as
-// unavailable.  The real API returns retained ownership, hence the explicit
-// Core Foundation bridge below.
+// Return the host GPU through the macOS ownership contract.
 __attribute__((visibility("default")))
 NSArray<id<MTLDevice>>* MTLCopyAllDevices(void) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();

@@ -117,8 +117,8 @@ done
 
 # Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
 # CoreText, Foundation, AuthenticationServices, SafariServices,
-# LocalAuthenticationEmbeddedUI): canonical provider is MZ (MosaicUmbrellaShim).
-for alias in MU MV MW MX MY NU NV NW; do
+# LocalAuthenticationEmbeddedUI, CoreLocation): MZ is the canonical provider.
+for alias in MU MV MW MX MY NU NV NW NX; do
     make_reexport_alias "$alias" MZ
 done
 
@@ -197,7 +197,7 @@ if [ -d "$APPEX_OUT/Frameworks/MHIT.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MHIT.framework"
 fi
-for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK MU MV MW MX MY NU NV NW; do
+for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK MU MV MW MX MY NU NV NW NX; do
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/$alias.framework"
 done

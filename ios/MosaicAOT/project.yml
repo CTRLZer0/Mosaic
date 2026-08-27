@@ -141,15 +141,13 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicUmbrellaShim.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
+      - path: ../../src/compatibility/shims/ios/location/MosaicCoreLocationCompat.m
     settings:
       base:
-        # Umbrella compat: ri-esporta i framework nativi iOS che il guest
-        # linka con namespace macOS (Foundation, Security, Metal, CoreVideo,
-        # CoreText, AuthenticationServices, SafariServices,
-        # LocalAuthenticationEmbeddedUI, Accessibility) e aggiunge gli stub
-        # dei simboli macOS-only. Il binario viene copiato a build time nelle
-        # identità distinte MU/MV/MW/MX/MY/NU/NV/NW (un'identità per framework)
-        # perché dyld rifiuta load command duplicati per lo stesso path.
+        # Re-export native iOS frameworks and add compatibility symbols. The
+        # packaging step creates thin aliases MU…NX because dyld rejects
+        # duplicate load commands for one install name.
         PRODUCT_NAME: MZ
         LD_DYLIB_INSTALL_NAME: "@rpath/MZ.framework/MZ"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicUmbrellaShim
@@ -166,6 +164,7 @@ targets:
           -Wl,-reexport_framework,SafariServices
           -Wl,-reexport_framework,LocalAuthenticationEmbeddedUI
           -Wl,-reexport_framework,Accessibility
+          -Wl,-reexport_framework,CoreLocation
   MosaicAppKitCompat:
     type: framework
     platform: iOS
