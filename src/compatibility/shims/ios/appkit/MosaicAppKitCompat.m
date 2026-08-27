@@ -28,9 +28,16 @@
 - (void)applicationDidFinishLaunching:(NSNotification*)notification;
 @end
 
+@class NSCoder;
+@class NSEvent;
+@class NSMenu;
+@class NSUndoManager;
+@class NSWindow;
+
 typedef NSUInteger NSWindowStyleMask;
 typedef NSUInteger NSBackingStoreType;
 typedef NSUInteger NSEventType;
+typedef NSUInteger NSEventGestureAxis;
 enum {
     NSEventTypeLeftMouseDown = 1,
     NSEventTypeLeftMouseUp = 2,
@@ -717,30 +724,232 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 + (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
 @end
 
-/// AppKit's responder root is part of the ABI of GUI frameworks even when a
-/// guest only uses it as the superclass of an application view.
-@interface NSResponder : MOSAICAppKitStub
+/// AppKit's responder root is part of the ABI of GUI frameworks. This bridge
+/// keeps the responder chain functional and forwards unhandled input to the
+/// next responder instead of exposing an inert class-only placeholder.
+@interface NSResponder : MOSAICAppKitStub <NSCoding>
 @property(nonatomic, weak) NSResponder* nextResponder;
+- (instancetype)initWithCoder:(NSCoder*)coder;
+- (void)encodeWithCoder:(NSCoder*)coder;
 - (BOOL)tryToPerform:(SEL)action with:(id)object;
+- (BOOL)performKeyEquivalent:(NSEvent*)event;
+- (id)validRequestorForSendType:(NSPasteboardType)sendType
+                     returnType:(NSPasteboardType)returnType;
+- (void)mouseDown:(NSEvent*)event;
+- (void)rightMouseDown:(NSEvent*)event;
+- (void)otherMouseDown:(NSEvent*)event;
+- (void)mouseUp:(NSEvent*)event;
+- (void)rightMouseUp:(NSEvent*)event;
+- (void)otherMouseUp:(NSEvent*)event;
+- (void)mouseMoved:(NSEvent*)event;
+- (void)mouseDragged:(NSEvent*)event;
+- (void)mouseCancelled:(NSEvent*)event;
+- (void)scrollWheel:(NSEvent*)event;
+- (void)rightMouseDragged:(NSEvent*)event;
+- (void)otherMouseDragged:(NSEvent*)event;
+- (void)mouseEntered:(NSEvent*)event;
+- (void)mouseExited:(NSEvent*)event;
+- (void)keyDown:(NSEvent*)event;
+- (void)keyUp:(NSEvent*)event;
+- (void)flagsChanged:(NSEvent*)event;
+- (void)tabletPoint:(NSEvent*)event;
+- (void)tabletProximity:(NSEvent*)event;
+- (void)cursorUpdate:(NSEvent*)event;
+- (void)magnifyWithEvent:(NSEvent*)event;
+- (void)rotateWithEvent:(NSEvent*)event;
+- (void)swipeWithEvent:(NSEvent*)event;
+- (void)beginGestureWithEvent:(NSEvent*)event;
+- (void)endGestureWithEvent:(NSEvent*)event;
+- (void)smartMagnifyWithEvent:(NSEvent*)event;
+- (void)changeModeWithEvent:(NSEvent*)event;
+- (void)touchesBeganWithEvent:(NSEvent*)event;
+- (void)touchesMovedWithEvent:(NSEvent*)event;
+- (void)touchesEndedWithEvent:(NSEvent*)event;
+- (void)touchesCancelledWithEvent:(NSEvent*)event;
+- (void)quickLookWithEvent:(NSEvent*)event;
+- (void)pressureChangeWithEvent:(NSEvent*)event;
+- (void)contextMenuKeyDown:(NSEvent*)event;
+- (void)noResponderFor:(SEL)eventSelector;
+@property(nonatomic, readonly) BOOL acceptsFirstResponder;
+- (BOOL)becomeFirstResponder;
+- (BOOL)resignFirstResponder;
+- (void)interpretKeyEvents:(NSArray<NSEvent*>*)eventArray;
+- (void)flushBufferedKeyEvents;
+@property(nonatomic, strong) NSMenu* menu;
+- (void)showContextHelp:(id)sender;
+- (void)helpRequested:(NSEvent*)eventPtr;
+- (BOOL)shouldBeTreatedAsInkEvent:(NSEvent*)event;
+- (BOOL)wantsScrollEventsForSwipeTrackingOnAxis:(NSEventGestureAxis)axis;
+- (BOOL)wantsForwardedScrollEventsForAxis:(NSEventGestureAxis)axis;
+- (id)supplementalTargetForAction:(SEL)action sender:(id)sender;
 - (void)doCommandBySelector:(SEL)selector;
+- (BOOL)validateProposedFirstResponder:(NSResponder*)responder forEvent:(NSEvent*)event;
+- (void)presentError:(NSError*)error
+       modalForWindow:(NSWindow*)window
+             delegate:(id)delegate
+     didPresentSelector:(SEL)didPresentSelector
+          contextInfo:(void*)contextInfo;
+- (BOOL)presentError:(NSError*)error;
+- (NSError*)willPresentError:(NSError*)error;
+- (void)performTextFinderAction:(id)sender;
+- (void)newWindowForTab:(id)sender;
+- (void)showWritingTools:(id)sender;
+- (BOOL)performMnemonic:(NSString*)string;
+- (NSUndoManager*)undoManager;
 @end
 
 @implementation NSResponder
-- (BOOL)tryToPerform:(SEL)action with:(id)object {
-    (void)object;
-    if (action != NULL && [self respondsToSelector:action]) {
-        [self performSelector:action withObject:object];
-        return YES;
-    }
-    return [self.nextResponder tryToPerform:action with:object];
+- (instancetype)initWithCoder:(NSCoder*)coder {
+    (void)coder;
+    return [super init];
 }
 
+- (void)encodeWithCoder:(NSCoder*)coder {
+    (void)coder;
+}
+
+- (BOOL)tryToPerform:(SEL)action with:(id)object {
+    if (action != NULL && [self respondsToSelector:action]) {
+        typedef void (*MOSAICResponderAction)(id, SEL, id);
+        ((MOSAICResponderAction)objc_msgSend)(self, action, object);
+        return YES;
+    }
+    return self.nextResponder != nil
+        ? [self.nextResponder tryToPerform:action with:object]
+        : NO;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent*)event {
+    return self.nextResponder != nil
+        ? [self.nextResponder performKeyEquivalent:event]
+        : NO;
+}
+
+- (id)validRequestorForSendType:(NSPasteboardType)sendType
+                      returnType:(NSPasteboardType)returnType {
+    return self.nextResponder != nil
+        ? [self.nextResponder validRequestorForSendType:sendType returnType:returnType]
+        : nil;
+}
+
+#define MOSAIC_RESPONDER_FORWARD_EVENT(name) \
+- (void)name:(NSEvent*)event { \
+    if (self.nextResponder != nil) [self.nextResponder name:event]; \
+}
+
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseDown)
+MOSAIC_RESPONDER_FORWARD_EVENT(rightMouseDown)
+MOSAIC_RESPONDER_FORWARD_EVENT(otherMouseDown)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseUp)
+MOSAIC_RESPONDER_FORWARD_EVENT(rightMouseUp)
+MOSAIC_RESPONDER_FORWARD_EVENT(otherMouseUp)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseMoved)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseDragged)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseCancelled)
+MOSAIC_RESPONDER_FORWARD_EVENT(scrollWheel)
+MOSAIC_RESPONDER_FORWARD_EVENT(rightMouseDragged)
+MOSAIC_RESPONDER_FORWARD_EVENT(otherMouseDragged)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseEntered)
+MOSAIC_RESPONDER_FORWARD_EVENT(mouseExited)
+MOSAIC_RESPONDER_FORWARD_EVENT(keyDown)
+MOSAIC_RESPONDER_FORWARD_EVENT(keyUp)
+MOSAIC_RESPONDER_FORWARD_EVENT(flagsChanged)
+MOSAIC_RESPONDER_FORWARD_EVENT(tabletPoint)
+MOSAIC_RESPONDER_FORWARD_EVENT(tabletProximity)
+MOSAIC_RESPONDER_FORWARD_EVENT(cursorUpdate)
+MOSAIC_RESPONDER_FORWARD_EVENT(magnifyWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(rotateWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(swipeWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(beginGestureWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(endGestureWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(smartMagnifyWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(changeModeWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(touchesBeganWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(touchesMovedWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(touchesEndedWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(touchesCancelledWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(quickLookWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(pressureChangeWithEvent)
+MOSAIC_RESPONDER_FORWARD_EVENT(contextMenuKeyDown)
+MOSAIC_RESPONDER_FORWARD_EVENT(helpRequested)
+#undef MOSAIC_RESPONDER_FORWARD_EVENT
+
+- (void)noResponderFor:(SEL)eventSelector {
+    (void)eventSelector;
+}
+
+- (BOOL)acceptsFirstResponder { return NO; }
+- (BOOL)becomeFirstResponder { return YES; }
+- (BOOL)resignFirstResponder { return YES; }
+- (void)interpretKeyEvents:(NSArray<NSEvent*>*)eventArray {
+    (void)eventArray;
+}
+- (void)flushBufferedKeyEvents {}
+- (void)showContextHelp:(id)sender {
+    if (self.nextResponder != nil) [self.nextResponder showContextHelp:sender];
+}
+- (BOOL)shouldBeTreatedAsInkEvent:(NSEvent*)event {
+    (void)event;
+    return NO;
+}
+- (BOOL)wantsScrollEventsForSwipeTrackingOnAxis:(NSEventGestureAxis)axis {
+    (void)axis;
+    return NO;
+}
+- (BOOL)wantsForwardedScrollEventsForAxis:(NSEventGestureAxis)axis {
+    (void)axis;
+    return NO;
+}
+- (id)supplementalTargetForAction:(SEL)action sender:(id)sender {
+    (void)action;
+    (void)sender;
+    return nil;
+}
 - (void)doCommandBySelector:(SEL)selector {
     if (selector != NULL && [self respondsToSelector:selector]) {
-        [self performSelector:selector withObject:nil];
-    } else {
+        typedef void (*MOSAICResponderCommand)(id, SEL, id);
+        ((MOSAICResponderCommand)objc_msgSend)(self, selector, nil);
+    } else if (self.nextResponder != nil) {
         [self.nextResponder doCommandBySelector:selector];
     }
+}
+- (BOOL)validateProposedFirstResponder:(NSResponder*)responder forEvent:(NSEvent*)event {
+    return self.nextResponder != nil
+        ? [self.nextResponder validateProposedFirstResponder:responder forEvent:event]
+        : YES;
+}
+- (void)presentError:(NSError*)error
+       modalForWindow:(NSWindow*)window
+             delegate:(id)delegate
+     didPresentSelector:(SEL)didPresentSelector
+          contextInfo:(void*)contextInfo {
+    if (self.nextResponder != nil) {
+        [self.nextResponder presentError:error
+                           modalForWindow:window
+                                 delegate:delegate
+                         didPresentSelector:didPresentSelector
+                              contextInfo:contextInfo];
+    }
+}
+- (BOOL)presentError:(NSError*)error {
+    return self.nextResponder != nil ? [self.nextResponder presentError:error] : NO;
+}
+- (NSError*)willPresentError:(NSError*)error { return error; }
+- (void)performTextFinderAction:(id)sender {
+    if (self.nextResponder != nil) [self.nextResponder performTextFinderAction:sender];
+}
+- (void)newWindowForTab:(id)sender {
+    if (self.nextResponder != nil) [self.nextResponder newWindowForTab:sender];
+}
+- (void)showWritingTools:(id)sender {
+    if (self.nextResponder != nil) [self.nextResponder showWritingTools:sender];
+}
+- (BOOL)performMnemonic:(NSString*)string {
+    (void)string;
+    return NO;
+}
+- (NSUndoManager*)undoManager {
+    return self.nextResponder != nil ? [self.nextResponder undoManager] : nil;
 }
 @end
 
@@ -811,6 +1020,7 @@ static void MosaicPublishUI(void) {
         MosaicViews = [NSMutableArray array];
     }
     view.superview = self;
+    view.nextResponder = self;
     self.subviews = [self.subviews arrayByAddingObject:view];
     [MosaicViews addObject:[view mosaicDescription]];
     MosaicPublishUI();
@@ -947,7 +1157,7 @@ static void MosaicPublishUI(void) {
 }
 @end
 
-@interface NSWindow : MOSAICAppKitStub
+@interface NSWindow : NSResponder
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, strong) NSView* contentView;
 @property(nonatomic, assign) CGRect contentRect;
@@ -982,6 +1192,7 @@ static void MosaicPublishUI(void) {
         _contentRect = contentRect;
         _frame = contentRect;
         _contentView = [[NSView alloc] initWithFrame:contentRect];
+        _contentView.nextResponder = self;
         MosaicEventView = _contentView;
         MosaicEventWindow = self;
         MosaicViews = [NSMutableArray array];
@@ -1003,6 +1214,7 @@ static void MosaicPublishUI(void) {
 
 - (void)setContentView:(NSView*)contentView {
     _contentView = contentView;
+    _contentView.nextResponder = self;
     MosaicEventView = contentView;
     MosaicEventWindow = self;
     // GLFWContentView is initialized with `init` (like the real AppKit
@@ -1056,6 +1268,9 @@ static void MosaicPublishUI(void) {
 
 - (void)makeKeyAndOrderFront:(id)sender {
     (void)sender;
+    if (self.nextResponder == nil) {
+        self.nextResponder = NSApp;
+    }
     MosaicWindowState[@"visible"] = @YES;
     MosaicPublishUI();
 }
@@ -1076,7 +1291,7 @@ static void MosaicPublishUI(void) {
 // lets the browser reach makeKeyAndOrderFront: and therefore the UIKit guest
 // surface. The controller intentionally has no native window ownership: the
 // NSWindow bridge above remains the source of truth for snapshots.
-@interface NSWindowController : MOSAICAppKitStub
+@interface NSWindowController : NSResponder
 @property(nonatomic, strong) NSWindow* window;
 - (instancetype)initWithWindow:(NSWindow*)window;
 - (void)showWindow:(id)sender;
@@ -1088,6 +1303,10 @@ static void MosaicPublishUI(void) {
     self = [super init];
     if (self) {
         _window = window;
+        if (_window != nil) {
+            _window.nextResponder = self;
+        }
+        self.nextResponder = NSApp;
         [self windowDidLoad];
     }
     return self;
@@ -1368,7 +1587,7 @@ static void MosaicPollInputEvents(void) {
     }
 }
 
-@interface NSApplication : MOSAICAppKitStub
+@interface NSApplication : NSResponder
 @property(nonatomic, strong) id<NSApplicationDelegate> delegate;
 + (instancetype)sharedApplication;
 - (void)run;
@@ -1444,7 +1663,8 @@ MOSAIC_APPKIT_STUB(NSTitlebarAccessoryViewController)
 MOSAIC_APPKIT_STUB(NSToolbar)
 MOSAIC_APPKIT_STUB(NSTouchBar)
 MOSAIC_APPKIT_STUB(NSTrackingArea)
-MOSAIC_APPKIT_STUB(NSViewController)
+@interface NSViewController : NSResponder @end
+@implementation NSViewController @end
 MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)
 MOSAIC_APPKIT_STUB(NSWorkspace)
 MOSAIC_APPKIT_STUB(NSWorkspaceOpenConfiguration)
