@@ -28,44 +28,95 @@ typedef void (*CGDisplayReconfigurationCallBack)(CGDirectDisplayID display,
 #define MOSAIC_CG_DISPLAY_STUB(ret, name, ...) \
     __attribute__((visibility("default"))) ret name(__VA_ARGS__) { return (ret)0; }
 
-// Elenco display (macOS-only)
-MOSAIC_CG_DISPLAY_STUB(CGDirectDisplayID, CGMainDisplayID)
-MOSAIC_CG_DISPLAY_STUB(CGError, CGGetActiveDisplayList,
-                       uint32_t, CGDirectDisplayID*, uint32_t*)
-MOSAIC_CG_DISPLAY_STUB(CGError, CGGetOnlineDisplayList,
-                       uint32_t, CGDirectDisplayID*, uint32_t*)
+// Elenco display (macOS-only). Chromium validates these values during static
+// initialization; zero/null values reach an intentional CHECK/BRK. Model the
+// iPad Pro 11" display instead of reporting that no display exists.
+typedef struct {
+    size_t width;
+    size_t height;
+    size_t pixelWidth;
+    size_t pixelHeight;
+    double refreshRate;
+} MosaicDisplayMode;
+static MosaicDisplayMode MosaicMainMode = {1194, 834, 2388, 1668, 120.0};
+
+__attribute__((visibility("default")))
+CGDirectDisplayID CGMainDisplayID(void) { return 1; }
+__attribute__((visibility("default")))
+CGError CGGetActiveDisplayList(uint32_t maxDisplays, CGDirectDisplayID* displays,
+                               uint32_t* displayCount) {
+    if (displayCount != NULL) *displayCount = (maxDisplays > 0 && displays != NULL) ? 1 : 0;
+    if (maxDisplays > 0 && displays != NULL) displays[0] = 1;
+    return kCGErrorSuccess;
+}
+__attribute__((visibility("default")))
+CGError CGGetOnlineDisplayList(uint32_t maxDisplays, CGDirectDisplayID* displays,
+                               uint32_t* displayCount) {
+    return CGGetActiveDisplayList(maxDisplays, displays, displayCount);
+}
 __attribute__((visibility("default")))
 CGRect CGDisplayBounds(CGDirectDisplayID display) {
-    (void)display;
-    return CGRectZero;
+    return display == 1 ? CGRectMake(0, 0, 1194, 834) : CGRectZero;
 }
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayPixelsWide, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayPixelsHigh, CGDirectDisplayID)
+__attribute__((visibility("default")))
+size_t CGDisplayPixelsWide(CGDirectDisplayID display) { return display == 1 ? 2388 : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplayPixelsHigh(CGDirectDisplayID display) { return display == 1 ? 1668 : 0; }
 MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayBitsPerPixel, CGDirectDisplayID)
 MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayBitsPerSample, CGDirectDisplayID)
 MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplaySamplesPerPixel, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayIsActive, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayIsMain, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayIsOnline, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayIsAsleep, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayIsAlwaysInMirrorSet, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(Boolean, CGDisplayUsesOpenGLAcceleration, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(CFArrayRef, CGDisplayCopyAllDisplayModes,
-                       CGDirectDisplayID, CFDictionaryRef)
-MOSAIC_CG_DISPLAY_STUB(CFArrayRef, CGDisplayAvailableModes, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(CGDisplayModeRef, CGDisplayCopyDisplayMode, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(CGDisplayModeRef, CGDisplayCurrentMode, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(CGDisplayModeRef, CGDisplayBestModeForParameters,
-                       CGDirectDisplayID, size_t, size_t, size_t, Boolean)
+__attribute__((visibility("default")))
+Boolean CGDisplayIsActive(CGDirectDisplayID display) { return display == 1; }
+__attribute__((visibility("default")))
+Boolean CGDisplayIsMain(CGDirectDisplayID display) { return display == 1; }
+__attribute__((visibility("default")))
+Boolean CGDisplayIsOnline(CGDirectDisplayID display) { return display == 1; }
+__attribute__((visibility("default")))
+Boolean CGDisplayIsAsleep(CGDirectDisplayID display) { (void)display; return false; }
+__attribute__((visibility("default")))
+Boolean CGDisplayIsAlwaysInMirrorSet(CGDirectDisplayID display) { (void)display; return false; }
+__attribute__((visibility("default")))
+Boolean CGDisplayUsesOpenGLAcceleration(CGDirectDisplayID display) { (void)display; return true; }
+__attribute__((visibility("default")))
+CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryRef options) {
+    (void)options;
+    if (display != 1) return NULL;
+    const void* values[] = {&MosaicMainMode};
+    return CFArrayCreate(kCFAllocatorDefault, values, 1, NULL);
+}
+__attribute__((visibility("default")))
+CFArrayRef CGDisplayAvailableModes(CGDirectDisplayID display) {
+    return CGDisplayCopyAllDisplayModes(display, NULL);
+}
+__attribute__((visibility("default")))
+CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID display) {
+    return display == 1 ? (CGDisplayModeRef)&MosaicMainMode : NULL;
+}
+__attribute__((visibility("default")))
+CGDisplayModeRef CGDisplayCurrentMode(CGDirectDisplayID display) {
+    return CGDisplayCopyDisplayMode(display);
+}
+__attribute__((visibility("default")))
+CGDisplayModeRef CGDisplayBestModeForParameters(CGDirectDisplayID display,
+                                                 size_t width, size_t height,
+                                                 size_t bitsPerPixel, Boolean exact) {
+    (void)width; (void)height; (void)bitsPerPixel; (void)exact;
+    return CGDisplayCopyDisplayMode(display);
+}
 MOSAIC_CG_DISPLAY_STUB(CGError, CGDisplaySetDisplayMode,
                        CGDirectDisplayID, CGDisplayModeRef, CFDictionaryRef)
 
 // Modalità display (macOS-only)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayModeGetWidth, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayModeGetHeight, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayModeGetPixelWidth, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayModeGetPixelHeight, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(double, CGDisplayModeGetRefreshRate, CGDisplayModeRef)
+__attribute__((visibility("default")))
+size_t CGDisplayModeGetWidth(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->width : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplayModeGetHeight(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->height : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->pixelWidth : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->pixelHeight : 0; }
+__attribute__((visibility("default")))
+double CGDisplayModeGetRefreshRate(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->refreshRate : 0; }
 MOSAIC_CG_DISPLAY_STUB(CFStringRef, CGDisplayModeCopyPixelEncoding, CGDisplayModeRef)
 MOSAIC_CG_DISPLAY_STUB(CGDisplayModeRef, CGDisplayModeRetain, CGDisplayModeRef)
 MOSAIC_CG_DISPLAY_STUB(void, CGDisplayModeRelease, CGDisplayModeRef)
@@ -88,13 +139,11 @@ CGError CGDisplayRemoveReconfigurationCallback(
 // Spazio colore e UUID display
 __attribute__((visibility("default")))
 CGColorSpaceRef CGDisplayCopyColorSpace(CGDirectDisplayID display) {
-    (void)display;
-    return NULL;
+    return display == 1 ? CGColorSpaceCreateDeviceRGB() : NULL;
 }
 __attribute__((visibility("default")))
 CFUUIDRef CGDisplayCreateUUIDFromDisplayID(CGDirectDisplayID display) {
-    (void)display;
-    return NULL;
+    return display == 1 ? CFUUIDCreate(kCFAllocatorDefault) : NULL;
 }
 
 // Eventi mouse/tastiera (CGEvent*, macOS-only)

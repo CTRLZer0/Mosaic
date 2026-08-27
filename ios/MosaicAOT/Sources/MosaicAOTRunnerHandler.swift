@@ -8,7 +8,10 @@ private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 // nonisolated(unsafe): accesso solo dal thread del guest.
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
-private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE]
+// Chromium uses `brk #0` for CHECK/NOTREACHED failures in static
+// initializers. Capture SIGTRAP as well as the usual fatal signals so the
+// runner log contains the failing phase instead of only a lost heartbeat.
+private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
 
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     let fd = mosaicCrashLogFD
