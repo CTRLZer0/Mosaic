@@ -189,6 +189,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 @property(nonatomic, assign) MOSAICCompatibilityFilter compatibilityFilter;
 @property(nonatomic, assign) BOOL jiggleMode;
 @property(nonatomic, assign) BOOL executing;
+@property(nonatomic, assign) BOOL launchPreparationInFlight;
 @property(nonatomic, strong) MOSAICLibraryEntry* pendingLaunchEntry;
 @property(nonatomic, strong, nullable) MOSAICLibraryEntry* draggingEntry;
 @property(nonatomic, strong, nullable) NSIndexPath* lastDropDestination;
@@ -950,23 +951,88 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 #pragma mark - Launch
 
 - (void)launchEntry:(MOSAICLibraryEntry*)entry {
-    if (self.executing) {
+    if (self.executing || self.launchPreparationInFlight) {
         return;
     }
     NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
-    NSString* architecture = MOSAICDetectArchitecture(bundleURL.path);
-    if (!MOSAICArchitectureIsSupported(architecture)) {
-        UIAlertController* unsupported = [UIAlertController
-            alertControllerWithTitle:@"App non supportata"
-                             message:@"Questa app non contiene una slice ARM64/ARM64e eseguibile su iPad."
+    NSString* bundlePath = bundleURL.path;
+    self.launchPreparationInFlight = YES;
+
+    // Keep the potentially expensive Mach-O/dependency inspection off the
+    // main thread.  The launcher consumes the same live plan exposed by the
+    // detail sheet, so the library cannot drift into a different decision.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError* planError = nil;
+        NSDictionary* plan = MOSAICExecutionPlanForBundle(bundlePath, &planError);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.launchPreparationInFlight = NO;
+            if (plan == nil) {
+                UIAlertController* failed = [UIAlertController
+                    alertControllerWithTitle:@"Analisi di avvio non riuscita"
+                                     message:planError.localizedDescription ?:
+                                         @"Mosaic non ha potuto analizzare il bundle."
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [failed addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                            style:UIAlertActionStyleCancel
+                                                          handler:nil]];
+                [self presentViewController:failed animated:YES completion:nil];
+                return;
+            }
+
+            NSDictionary* analysis = plan[@"analysis"];
+            if (![analysis[@"architectureSupported"] boolValue]) {
+                NSString* reason = analysis[@"reason"] ?:
+                    @"Questa app non contiene una slice ARM64/ARM64e eseguibile su iPad.";
+                UIAlertController* unsupported = [UIAlertController
+                    alertControllerWithTitle:@"App non supportata"
+                                     message:reason
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [unsupported addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                                 style:UIAlertActionStyleCancel
+                                                               handler:nil]];
+                [self presentViewController:unsupported animated:YES completion:nil];
+                return;
+            }
+
+            if (![plan[@"available"] boolValue] &&
+                ![plan[@"requiresPreparation"] boolValue]) {
+                NSString* reason = plan[@"rationale"] ?:
+                    @"Nessun provider di esecuzione è disponibile su questo dispositivo.";
+                UIAlertController* unavailable = [UIAlertController
+                    alertControllerWithTitle:@"Avvio non disponibile"
+                                     message:reason
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [unavailable addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                                 style:UIAlertActionStyleCancel
+                                                               handler:nil]];
+                [self presentViewController:unavailable animated:YES completion:nil];
+                return;
+            }
+
+            [self continueLaunchEntry:entry bundleURL:bundleURL plan:plan];
+        });
+    });
+}
+
+- (void)continueLaunchEntry:(MOSAICLibraryEntry*)entry
+                  bundleURL:(NSURL*)bundleURL
+                       plan:(NSDictionary*)plan {
+    // The current iOS launcher is the signed, file-backed AOT runner.  Do not
+    // claim to execute a provider that this path cannot actually consume.
+    if (![plan[@"provider"] isEqualToString:@"AOT"]) {
+        UIAlertController* unavailable = [UIAlertController
+            alertControllerWithTitle:@"Provider non supportato"
+                             message:@"Il runner iOS corrente esegue applicazioni tramite immagini AOT firmate."
                       preferredStyle:UIAlertControllerStyleAlert];
-        [unsupported addAction:[UIAlertAction actionWithTitle:@"OK"
+        [unavailable addAction:[UIAlertAction actionWithTitle:@"OK"
                                                          style:UIAlertActionStyleCancel
                                                        handler:nil]];
-        [self presentViewController:unsupported animated:YES completion:nil];
+        [self presentViewController:unavailable animated:YES completion:nil];
         return;
     }
-    if (![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
+
+    if ([plan[@"requiresPreparation"] boolValue] ||
+        ![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
         NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
         BOOL automaticAOT = [defaults objectForKey:@"MOSAICAutomaticAOT"]
             ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;
