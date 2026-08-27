@@ -62,9 +62,12 @@ __attribute__((visibility("default")))
 size_t CGDisplayPixelsWide(CGDirectDisplayID display) { return display == 1 ? 2388 : 0; }
 __attribute__((visibility("default")))
 size_t CGDisplayPixelsHigh(CGDirectDisplayID display) { return display == 1 ? 1668 : 0; }
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayBitsPerPixel, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplayBitsPerSample, CGDirectDisplayID)
-MOSAIC_CG_DISPLAY_STUB(size_t, CGDisplaySamplesPerPixel, CGDirectDisplayID)
+__attribute__((visibility("default")))
+size_t CGDisplayBitsPerPixel(CGDirectDisplayID display) { return display == 1 ? 32 : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplayBitsPerSample(CGDirectDisplayID display) { return display == 1 ? 8 : 0; }
+__attribute__((visibility("default")))
+size_t CGDisplaySamplesPerPixel(CGDirectDisplayID display) { return display == 1 ? 4 : 0; }
 __attribute__((visibility("default")))
 Boolean CGDisplayIsActive(CGDirectDisplayID display) { return display == 1; }
 __attribute__((visibility("default")))
@@ -117,10 +120,21 @@ __attribute__((visibility("default")))
 size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->pixelHeight : 0; }
 __attribute__((visibility("default")))
 double CGDisplayModeGetRefreshRate(CGDisplayModeRef mode) { return mode ? ((MosaicDisplayMode*)mode)->refreshRate : 0; }
-MOSAIC_CG_DISPLAY_STUB(CFStringRef, CGDisplayModeCopyPixelEncoding, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(CGDisplayModeRef, CGDisplayModeRetain, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(void, CGDisplayModeRelease, CGDisplayModeRef)
-MOSAIC_CG_DISPLAY_STUB(CFTypeID, CGDisplayModeGetTypeID)
+__attribute__((visibility("default")))
+CFStringRef CGDisplayModeCopyPixelEncoding(CGDisplayModeRef mode) {
+    return mode ? CFStringCreateWithCString(kCFAllocatorDefault, "ARGB8888", kCFStringEncodingASCII) : NULL;
+}
+__attribute__((visibility("default")))
+CGDisplayModeRef CGDisplayModeRetain(CGDisplayModeRef mode) { return mode; }
+__attribute__((visibility("default")))
+void CGDisplayModeRelease(CGDisplayModeRef mode) { (void)mode; }
+__attribute__((visibility("default")))
+CFTypeID CGDisplayModeGetTypeID(void) {
+    // The backing struct is process-owned rather than a CF object. Return a
+    // stable non-zero type ID so Chromium's type checks do not interpret the
+    // synthetic mode as an invalid/null CoreFoundation value.
+    return CFGetTypeID(CFSTR("MosaicDisplayMode"));
+}
 
 // Reconfiguration callback (macOS-only) — il mancante che ha innescato lo shim
 __attribute__((visibility("default")))
