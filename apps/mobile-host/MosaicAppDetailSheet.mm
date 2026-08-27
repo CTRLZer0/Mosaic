@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) UILabel* aotBadgeLabel;
 @property(nonatomic, strong) UIButton* runButton;
 @property(nonatomic, strong, nullable) UIButton* buildAOTButton;
+@property(nonatomic, strong) UIStackView* quickActionsStack;
 @property(nonatomic, strong) UIButton* toolsButton;
 @property(nonatomic, strong) UIStackView* primaryStack;
 @property(nonatomic, strong) UIStackView* infoStack;
@@ -58,7 +59,7 @@ NS_ASSUME_NONNULL_BEGIN
         [MOSAICLibraryManager.sharedManager iconForEntry:self.entry]];
     self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
     self.iconView.contentMode = UIViewContentModeScaleAspectFill;
-    self.iconView.layer.cornerRadius = 18;
+    self.iconView.layer.cornerRadius = 16;
     self.iconView.layer.cornerCurve = kCACornerCurveContinuous;
     self.iconView.clipsToBounds = YES;
     [self.view addSubview:self.iconView];
@@ -68,7 +69,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     self.nameLabel.adjustsFontForContentSizeCategory = YES;
     self.nameLabel.text = self.entry.name;
-    self.nameLabel.textAlignment = NSTextAlignmentCenter;
+    self.nameLabel.textAlignment = NSTextAlignmentLeft;
     [self.view addSubview:self.nameLabel];
 
     NSMutableArray<NSString*>* subtitleParts = [NSMutableArray array];
@@ -83,7 +84,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     self.subtitleLabel.adjustsFontForContentSizeCategory = YES;
     self.subtitleLabel.textColor = UIColor.secondaryLabelColor;
-    self.subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    self.subtitleLabel.textAlignment = NSTextAlignmentLeft;
     self.subtitleLabel.numberOfLines = 0;
     self.subtitleLabel.text = [subtitleParts componentsJoinedByString:@" • "];
     [self.view addSubview:self.subtitleLabel];
@@ -128,12 +129,25 @@ NS_ASSUME_NONNULL_BEGIN
         [self.view addSubview:self.buildAOTButton];
     }
 
+    UIButton* analyzeButton = [self compactActionButtonWithTitle:@"Analizza"
+                                                            image:@"checkmark.seal"
+                                                           action:@selector(analyzeTapped)];
+    UIButton* planButton = [self compactActionButtonWithTitle:@"Piano"
+                                                         image:@"arrow.triangle.branch"
+                                                        action:@selector(planTapped)];
+    self.quickActionsStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        analyzeButton, planButton
+    ]];
+    self.quickActionsStack.axis = UILayoutConstraintAxisHorizontal;
+    self.quickActionsStack.distribution = UIStackViewDistributionFillEqually;
+    self.quickActionsStack.spacing = 8;
+
     self.toolsButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.toolsButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* toolsConfiguration =
         [UIButtonConfiguration borderedButtonConfiguration];
-    toolsConfiguration.title = @"Strumenti e diagnostica";
-    toolsConfiguration.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
+    toolsConfiguration.title = @"Altre azioni";
+    toolsConfiguration.image = [UIImage systemImageNamed:@"ellipsis.circle"];
     toolsConfiguration.imagePadding = 8;
     toolsConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     self.toolsButton.configuration = toolsConfiguration;
@@ -145,6 +159,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.buildAOTButton) {
         [primaryViews addObject:self.buildAOTButton];
     }
+    [primaryViews addObject:self.quickActionsStack];
     [primaryViews addObject:self.toolsButton];
 
     self.primaryStack = [[UIStackView alloc] initWithArrangedSubviews:primaryViews];
@@ -152,6 +167,20 @@ NS_ASSUME_NONNULL_BEGIN
     self.primaryStack.axis = UILayoutConstraintAxisVertical;
     self.primaryStack.spacing = 10;
     [self.view addSubview:self.primaryStack];
+}
+
+- (UIButton*)compactActionButtonWithTitle:(NSString*)title
+                                     image:(NSString*)imageName
+                                    action:(SEL)action {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* configuration = [UIButtonConfiguration tintedButtonConfiguration];
+    configuration.title = title;
+    configuration.image = [UIImage systemImageNamed:imageName];
+    configuration.imagePadding = 6;
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    button.configuration = configuration;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return button;
 }
 
 - (void)buildInfoRows {
@@ -258,20 +287,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)buildConstraints {
     UILayoutGuide* safeArea = self.view.safeAreaLayoutGuide;
 
-    [self.iconView.topAnchor constraintEqualToAnchor:safeArea.topAnchor constant:28].active = YES;
-    [self.iconView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor].active = YES;
-    [self.iconView.widthAnchor constraintEqualToConstant:84].active = YES;
-    [self.iconView.heightAnchor constraintEqualToConstant:84].active = YES;
+    [self.iconView.topAnchor constraintEqualToAnchor:safeArea.topAnchor constant:20].active = YES;
+    [self.iconView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
+    [self.iconView.widthAnchor constraintEqualToConstant:64].active = YES;
+    [self.iconView.heightAnchor constraintEqualToConstant:64].active = YES;
 
-    [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:14].active = YES;
-    [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
+    [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.iconView.trailingAnchor constant:14].active = YES;
     [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20].active = YES;
+    [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.topAnchor constant:7].active = YES;
 
     [self.subtitleLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:4].active = YES;
     [self.subtitleLabel.leadingAnchor constraintEqualToAnchor:self.nameLabel.leadingAnchor].active = YES;
     [self.subtitleLabel.trailingAnchor constraintEqualToAnchor:self.nameLabel.trailingAnchor].active = YES;
 
-    [self.primaryStack.topAnchor constraintEqualToAnchor:self.subtitleLabel.bottomAnchor constant:18].active = YES;
+    [self.primaryStack.topAnchor constraintEqualToAnchor:self.subtitleLabel.bottomAnchor constant:16].active = YES;
     [self.primaryStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:20].active = YES;
     [self.primaryStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-20].active = YES;
 
@@ -397,18 +426,6 @@ NS_ASSUME_NONNULL_BEGIN
         alertControllerWithTitle:@"Strumenti"
                          message:@"Azioni avanzate per questa applicazione"
                   preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Analizza compatibilità"
-                                             style:UIAlertActionStyleDefault
-                                           handler:^(UIAlertAction* action) {
-        (void)action;
-        [self analyzeTapped];
-    }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Piano di esecuzione"
-                                             style:UIAlertActionStyleDefault
-                                           handler:^(UIAlertAction* action) {
-        (void)action;
-        [self planTapped];
-    }]];
     [menu addAction:[UIAlertAction actionWithTitle:@"Dipendenze"
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
