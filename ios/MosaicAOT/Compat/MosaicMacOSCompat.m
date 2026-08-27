@@ -215,6 +215,230 @@ MOSAIC_STUB_FUNCTION(ippSetVersion)
 MOSAIC_STUB_FUNCTION(ippValidateAttributes)
 MOSAIC_STUB_FUNCTION(pwgMediaForSize)
 
+//
+// OpenGL legacy surface. macOS guests that link OpenGL.framework are patched
+// onto @rpath/M8.framework/M8 (the OpenGL alias of this framework). iOS has no
+// OpenGL.framework at all, so every gl* entry point is provided here as an
+// inert stub: the CGL context stubs above already make any actual rendering a
+// no-op, and this keeps dyld from failing guest construction. Immediate-mode
+// and double-precision variants are included because classic apps (e.g.
+// memdbg) bind them even when they never draw.
+//
+typedef unsigned int GLenum;
+typedef unsigned int GLuint;
+typedef unsigned int GLbitfield;
+typedef int GLint;
+typedef int GLsizei;
+typedef unsigned char GLboolean;
+typedef unsigned char GLubyte;
+typedef unsigned short GLushort;
+typedef float GLfloat;
+typedef float GLclampf;
+typedef double GLdouble;
+typedef double GLclampd;
+typedef void GLvoid;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+
+#define MOSAIC_GL_STUB(name, ...) \
+    __attribute__((visibility("default"))) void name(__VA_ARGS__) { }
+#define MOSAIC_GL_RET_STUB(ret, name, ...) \
+    __attribute__((visibility("default"))) ret name(__VA_ARGS__) { return (ret)0; }
+
+// Immediate mode and legacy raster
+MOSAIC_GL_STUB(glBegin, GLenum)
+MOSAIC_GL_STUB(glEnd)
+MOSAIC_GL_STUB(glVertex2f, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glVertex2d, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glVertex2fv, const GLfloat *)
+MOSAIC_GL_STUB(glVertex3f, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glVertex3d, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glVertex3fv, const GLfloat *)
+MOSAIC_GL_STUB(glVertex4f, GLfloat, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glVertex4d, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glVertex4fv, const GLfloat *)
+MOSAIC_GL_STUB(glColor3f, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glColor3d, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glColor3ub, GLubyte, GLubyte, GLubyte)
+MOSAIC_GL_STUB(glColor3fv, const GLfloat *)
+MOSAIC_GL_STUB(glColor4f, GLfloat, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glColor4d, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glColor4ub, GLubyte, GLubyte, GLubyte, GLubyte)
+MOSAIC_GL_STUB(glColor4fv, const GLfloat *)
+MOSAIC_GL_STUB(glTexCoord1f, GLfloat)
+MOSAIC_GL_STUB(glTexCoord1d, GLdouble)
+MOSAIC_GL_STUB(glTexCoord1fv, const GLfloat *)
+MOSAIC_GL_STUB(glTexCoord2f, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glTexCoord2d, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glTexCoord2fv, const GLfloat *)
+MOSAIC_GL_STUB(glTexCoord3f, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glTexCoord3d, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glTexCoord3fv, const GLfloat *)
+MOSAIC_GL_STUB(glTexCoord4f, GLfloat, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glTexCoord4fv, const GLfloat *)
+MOSAIC_GL_STUB(glNormal3f, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glNormal3d, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glNormal3fv, const GLfloat *)
+MOSAIC_GL_STUB(glMultiTexCoord2f, GLenum, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glMultiTexCoord2d, GLenum, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glMultiTexCoord2fv, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glEdgeFlag, GLboolean)
+MOSAIC_GL_STUB(glRectf, GLfloat, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glRectd, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glRasterPos2f, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glRasterPos2d, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glRasterPos3f, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glRasterPos3d, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glBitmap, GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte *)
+MOSAIC_GL_STUB(glDrawPixels, GLsizei, GLsizei, GLenum, GLenum, const GLvoid *)
+MOSAIC_GL_STUB(glPixelZoom, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glPolygonMode, GLenum, GLenum)
+MOSAIC_GL_STUB(glLineStipple, GLint, GLushort)
+MOSAIC_GL_STUB(glPolygonStipple, const GLubyte *)
+MOSAIC_GL_STUB(glClearDepth, GLclampd)
+MOSAIC_GL_STUB(glDepthRange, GLclampd, GLclampd)
+MOSAIC_GL_STUB(glOrtho, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glFrustum, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glClipPlane, GLenum, const GLdouble *)
+MOSAIC_GL_STUB(glGetClipPlane, GLenum, GLdouble *)
+MOSAIC_GL_STUB(glTexGeni, GLenum, GLenum, GLint)
+MOSAIC_GL_STUB(glTexGenfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glGetTexImage, GLenum, GLint, GLenum, GLenum, GLvoid *)
+
+// Fixed-function pipeline (ES 1.x names) and vertex arrays
+MOSAIC_GL_STUB(glMatrixMode, GLenum)
+MOSAIC_GL_STUB(glLoadIdentity)
+MOSAIC_GL_STUB(glLoadMatrixf, const GLfloat *)
+MOSAIC_GL_STUB(glLoadMatrixd, const GLdouble *)
+MOSAIC_GL_STUB(glMultMatrixf, const GLfloat *)
+MOSAIC_GL_STUB(glMultMatrixd, const GLdouble *)
+MOSAIC_GL_STUB(glPushMatrix)
+MOSAIC_GL_STUB(glPopMatrix)
+MOSAIC_GL_STUB(glTranslatef, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glTranslated, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glRotatef, GLfloat, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glRotated, GLdouble, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glScalef, GLfloat, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glScaled, GLdouble, GLdouble, GLdouble)
+MOSAIC_GL_STUB(glEnable, GLenum)
+MOSAIC_GL_STUB(glDisable, GLenum)
+MOSAIC_GL_STUB(glEnableClientState, GLenum)
+MOSAIC_GL_STUB(glDisableClientState, GLenum)
+MOSAIC_GL_STUB(glVertexPointer, GLint, GLenum, GLsizei, const GLvoid *)
+MOSAIC_GL_STUB(glColorPointer, GLint, GLenum, GLsizei, const GLvoid *)
+MOSAIC_GL_STUB(glTexCoordPointer, GLint, GLenum, GLsizei, const GLvoid *)
+MOSAIC_GL_STUB(glNormalPointer, GLenum, GLsizei, const GLvoid *)
+MOSAIC_GL_STUB(glInterleavedArrays, GLenum, GLsizei, const GLvoid *)
+MOSAIC_GL_STUB(glShadeModel, GLenum)
+MOSAIC_GL_STUB(glHint, GLenum, GLenum)
+MOSAIC_GL_STUB(glFrontFace, GLenum)
+MOSAIC_GL_STUB(glCullFace, GLenum)
+MOSAIC_GL_STUB(glPolygonOffset, GLfloat, GLfloat)
+MOSAIC_GL_STUB(glLineWidth, GLfloat)
+MOSAIC_GL_STUB(glPointSize, GLfloat)
+MOSAIC_GL_STUB(glPointParameterf, GLenum, GLfloat)
+MOSAIC_GL_STUB(glPointParameterfv, GLenum, const GLfloat *)
+
+// Blending, alpha, stencil, depth, lighting
+MOSAIC_GL_STUB(glBlendFunc, GLenum, GLenum)
+MOSAIC_GL_STUB(glBlendFuncSeparate, GLenum, GLenum, GLenum, GLenum)
+MOSAIC_GL_STUB(glBlendColor, GLclampf, GLclampf, GLclampf, GLclampf)
+MOSAIC_GL_STUB(glBlendEquation, GLenum)
+MOSAIC_GL_STUB(glBlendEquationSeparate, GLenum, GLenum)
+MOSAIC_GL_STUB(glAlphaFunc, GLenum, GLclampf)
+MOSAIC_GL_STUB(glDepthFunc, GLenum)
+MOSAIC_GL_STUB(glStencilFunc, GLenum, GLint, GLuint)
+MOSAIC_GL_STUB(glStencilOp, GLenum, GLenum, GLenum)
+MOSAIC_GL_STUB(glStencilFuncSeparate, GLenum, GLenum, GLint, GLuint)
+MOSAIC_GL_STUB(glStencilOpSeparate, GLenum, GLenum, GLenum, GLenum)
+MOSAIC_GL_STUB(glLogicOp, GLenum)
+MOSAIC_GL_STUB(glColorMaterial, GLenum, GLenum)
+MOSAIC_GL_STUB(glMaterialf, GLenum, GLenum, GLfloat)
+MOSAIC_GL_STUB(glMaterialfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glLightf, GLenum, GLenum, GLfloat)
+MOSAIC_GL_STUB(glLightfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glLightModelfv, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glClear, GLbitfield)
+MOSAIC_GL_STUB(glClearColor, GLclampf, GLclampf, GLclampf, GLclampf)
+MOSAIC_GL_STUB(glClearStencil, GLint)
+MOSAIC_GL_STUB(glClearDepthf, GLclampf)
+MOSAIC_GL_STUB(glColorMask, GLboolean, GLboolean, GLboolean, GLboolean)
+MOSAIC_GL_STUB(glDepthMask, GLboolean)
+MOSAIC_GL_STUB(glStencilMask, GLuint)
+MOSAIC_GL_STUB(glViewport, GLint, GLint, GLsizei, GLsizei)
+MOSAIC_GL_STUB(glScissor, GLint, GLint, GLsizei, GLsizei)
+
+// Textures
+MOSAIC_GL_STUB(glGenTextures, GLsizei, GLuint *)
+MOSAIC_GL_STUB(glDeleteTextures, GLsizei, const GLuint *)
+MOSAIC_GL_STUB(glBindTexture, GLenum, GLuint)
+MOSAIC_GL_STUB(glActiveTexture, GLenum)
+MOSAIC_GL_STUB(glClientActiveTexture, GLenum)
+MOSAIC_GL_STUB(glTexImage1D, GLenum, GLint, GLint, GLsizei, GLint, GLenum, GLenum, const GLvoid *)
+MOSAIC_GL_STUB(glTexImage2D, GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid *)
+MOSAIC_GL_STUB(glTexSubImage2D, GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid *)
+MOSAIC_GL_STUB(glCopyTexImage2D, GLenum, GLint, GLenum, GLint, GLint, GLsizei, GLsizei, GLint)
+MOSAIC_GL_STUB(glCopyTexSubImage2D, GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)
+MOSAIC_GL_STUB(glTexParameteri, GLenum, GLenum, GLint)
+MOSAIC_GL_STUB(glTexParameterf, GLenum, GLenum, GLfloat)
+MOSAIC_GL_STUB(glTexParameteriv, GLenum, GLenum, const GLint *)
+MOSAIC_GL_STUB(glTexParameterfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glTexEnvi, GLenum, GLenum, GLint)
+MOSAIC_GL_STUB(glTexEnvf, GLenum, GLenum, GLfloat)
+MOSAIC_GL_STUB(glTexEnviv, GLenum, GLenum, const GLint *)
+MOSAIC_GL_STUB(glTexEnvfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_STUB(glPixelStorei, GLenum, GLint)
+MOSAIC_GL_STUB(glPixelStoref, GLenum, GLfloat)
+MOSAIC_GL_STUB(glGenerateMipmap, GLenum)
+MOSAIC_GL_STUB(glIsTexture, GLuint)
+MOSAIC_GL_STUB(glGetTexParameteriv, GLenum, GLenum, GLint *)
+MOSAIC_GL_STUB(glGetTexParameterfv, GLenum, GLenum, GLfloat *)
+MOSAIC_GL_STUB(glGetTexLevelParameteriv, GLenum, GLint, GLenum, GLint *)
+MOSAIC_GL_STUB(glGetTexLevelParameterfv, GLenum, GLint, GLenum, GLfloat *)
+
+// Framebuffer objects and render buffers
+MOSAIC_GL_STUB(glGenFramebuffers, GLsizei, GLuint *)
+MOSAIC_GL_STUB(glBindFramebuffer, GLenum, GLuint)
+MOSAIC_GL_STUB(glDeleteFramebuffers, GLsizei, const GLuint *)
+MOSAIC_GL_STUB(glGenRenderbuffers, GLsizei, GLuint *)
+MOSAIC_GL_STUB(glBindRenderbuffer, GLenum, GLuint)
+MOSAIC_GL_STUB(glDeleteRenderbuffers, GLsizei, const GLuint *)
+MOSAIC_GL_STUB(glRenderbufferStorage, GLenum, GLenum, GLsizei, GLsizei)
+MOSAIC_GL_STUB(glFramebufferRenderbuffer, GLenum, GLenum, GLenum, GLuint)
+MOSAIC_GL_STUB(glFramebufferTexture2D, GLenum, GLenum, GLenum, GLuint, GLint)
+MOSAIC_GL_STUB(glGetRenderbufferParameteriv, GLenum, GLenum, GLint *)
+MOSAIC_GL_STUB(glGetFramebufferAttachmentParameteriv, GLenum, GLenum, GLenum, GLint *)
+MOSAIC_GL_RET_STUB(GLenum, glCheckFramebufferStatus, GLenum)
+MOSAIC_GL_RET_STUB(GLboolean, glIsFramebuffer, GLuint)
+MOSAIC_GL_RET_STUB(GLboolean, glIsRenderbuffer, GLuint)
+
+// Queries, attributes and sync
+MOSAIC_GL_STUB(glPushAttrib, GLbitfield)
+MOSAIC_GL_STUB(glPopAttrib)
+MOSAIC_GL_STUB(glPushClientAttrib, GLbitfield)
+MOSAIC_GL_STUB(glPopClientAttrib)
+MOSAIC_GL_STUB(glGetIntegerv, GLenum, GLint *)
+MOSAIC_GL_STUB(glGetFloatv, GLenum, GLfloat *)
+MOSAIC_GL_STUB(glGetBooleanv, GLenum, GLboolean *)
+MOSAIC_GL_STUB(glGetDoublev, GLenum, GLdouble *)
+MOSAIC_GL_STUB(glReadPixels, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, GLvoid *)
+MOSAIC_GL_STUB(glCopyPixels, GLint, GLint, GLsizei, GLsizei, GLenum)
+MOSAIC_GL_STUB(glFinish)
+MOSAIC_GL_STUB(glFlush)
+MOSAIC_GL_RET_STUB(GLenum, glGetError)
+MOSAIC_GL_RET_STUB(GLboolean, glIsEnabled, GLenum)
+
+const GLubyte* glGetString(GLenum name) {
+    (void)name;
+    // Safe static answer: guests often parse the vendor/version string.
+    static const GLubyte mosaicGLString[] = "Mosaic OpenGL 1.0";
+    return mosaicGLString;
+}
+
+#pragma clang diagnostic pop
+
 #define MOSAIC_STUB_CONSTANT(name) \
     __attribute__((visibility("default"))) const void* name = NULL
 
@@ -247,3 +471,53 @@ MOSAIC_STUB_CONSTANT(SCStreamFrameInfoDirtyRects);
 MOSAIC_STUB_CONSTANT(SCStreamFrameInfoPresenterOverlayContentRect);
 MOSAIC_STUB_CONSTANT(SCStreamFrameInfoScaleFactor);
 MOSAIC_STUB_CONSTANT(SCStreamFrameInfoStatus);
+
+
+// ===== GENERATED-STUB-BLOCK-BEGIN =====
+/* ---- funzioni stub (generate) ---- */
+__attribute__((used, visibility("default"))) void* AECreateAppleEvent(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AECreateDesc(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AEDisposeDesc(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AEGetParamDesc(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AEInstallEventHandler(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AEPutParamDesc(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AERemoveEventHandler(void) { return 0; }
+__attribute__((used, visibility("default"))) void* AESendMessage(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamCreate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamGetLatestEventId(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamInvalidate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamRelease(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamSetDispatchQueue(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamStart(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamStop(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventsGetCurrentEventId(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSOpenFromURLSpec(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSRegisterURL(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListCopySnapshot(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListCreate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListInsertItemURL(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListItemCopyProperty(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListItemCopyResolvedURL(void) { return 0; }
+__attribute__((used, visibility("default"))) void* LSSharedFileListItemRemove(void) { return 0; }
+__attribute__((used, visibility("default"))) void* MDItemCreate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* MDItemSetAttribute(void) { return 0; }
+__attribute__((used, visibility("default"))) void* UCKeyTranslate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* sandbox_compile_string(void) { return 0; }
+__attribute__((used, visibility("default"))) void* sandbox_create_params(void) { return 0; }
+__attribute__((used, visibility("default"))) void* sandbox_free_params(void) { return 0; }
+__attribute__((used, visibility("default"))) void* sandbox_free_profile(void) { return 0; }
+__attribute__((used, visibility("default"))) void* sandbox_set_param(void) { return 0; }
+/* ---- costanti stub (generate) ---- */
+__attribute__((used, visibility("default"))) void* const _CSCheckFixDisable = 0;
+__attribute__((used, visibility("default"))) void* const _LSSetApplicationLaunchServicesServerConnectionStatus = 0;
+__attribute__((used, visibility("default"))) void* const _kLSOpenOptionBackgroundLaunchKey = 0;
+__attribute__((used, visibility("default"))) void* const kLSQuarantineDataURLKey = 0;
+__attribute__((used, visibility("default"))) void* const kLSQuarantineOriginURLKey = 0;
+__attribute__((used, visibility("default"))) void* const kLSQuarantineTypeKey = 0;
+__attribute__((used, visibility("default"))) void* const kLSQuarantineTypeOtherDownload = 0;
+__attribute__((used, visibility("default"))) void* const kLSQuarantineTypeWebDownload = 0;
+__attribute__((used, visibility("default"))) void* const kLSSharedFileListItemLast = 0;
+__attribute__((used, visibility("default"))) void* const kLSSharedFileListLoginItemHidden = 0;
+__attribute__((used, visibility("default"))) void* const kLSSharedFileListSessionLoginItems = 0;
+__attribute__((used, visibility("default"))) void* const kMDItemWhereFroms = 0;
+// ===== GENERATED-STUB-BLOCK-END =====

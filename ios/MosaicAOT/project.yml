@@ -23,6 +23,148 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
+  MosaicIOKitShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicIOKitShim.m
+    settings:
+      base:
+        # Identità dyld DISTINTA dal vero IOKit: il guest viene riscritto su
+        # @rpath/MI.framework/MI, così il lookup non collide mai con
+        # /System/Library/Frameworks/IOKit.framework (già caricato dal sistema).
+        PRODUCT_NAME: MI
+        LD_DYLIB_INSTALL_NAME: "@rpath/MI.framework/MI"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicIOKitShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,IOKit -framework IOKit -framework CoreFoundation
+  MosaicAudioShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicAudioShim.m
+    settings:
+      base:
+        # AudioUnit su iOS non esiste come framework separato: l'API vive in
+        # AudioToolbox. Lo shim re-esporta AudioToolbox con identità dyld
+        # distinta (@rpath/MH.framework/MH) per i guest che linkano forte
+        # /System/Library/Frameworks/AudioUnit.framework/AudioUnit.
+        PRODUCT_NAME: MH
+        LD_DYLIB_INSTALL_NAME: "@rpath/MH.framework/MH"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAudioShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,AudioToolbox -framework AudioToolbox -framework Foundation
+  MosaicCoreMediaIOShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicCoreMediaIOShim.m
+    settings:
+      base:
+        # CoreMediaIO (cattura video macOS) non esiste su iOS: shim di stub
+        # CMIO inerti con identità dyld distinta (@rpath/MQ.framework/MQ),
+        # stesso pattern di MI/IOKit e MH/AudioUnit.
+        PRODUCT_NAME: MQ
+        LD_DYLIB_INSTALL_NAME: "@rpath/MQ.framework/MQ"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreMediaIOShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+  MosaicCoreFoundationShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicCoreFoundationShim.m
+    settings:
+      base:
+        # CoreFoundation è nativo su iOS, ma alcuni simboli dati macOS-only
+        # (NSURLQuarantinePropertiesKey) mancano. Questo shim ri-esporta il
+        # vero CoreFoundation (identità distinta @rpath/MS.framework/MS) e
+        # aggiunge i simboli mancanti.
+        PRODUCT_NAME: MS
+        LD_DYLIB_INSTALL_NAME: "@rpath/MS.framework/MS"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreFoundationShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreFoundation -framework CoreFoundation
+  MosaicCoreGraphicsShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicCoreGraphicsShim.m
+    settings:
+      base:
+        # CoreGraphics è nativo su iOS ma privo della famiglia display
+        # macOS (CGDisplay*, CGWindow*, CGEvent*). Questo shim ri-esporta il
+        # vero CoreGraphics (identità distinta @rpath/MT.framework/MT) e
+        # aggiunge gli stub display mancanti.
+        PRODUCT_NAME: MT
+        LD_DYLIB_INSTALL_NAME: "@rpath/MT.framework/MT"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreGraphicsShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreGraphics -framework CoreGraphics
+  MosaicHIToolboxShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicHIToolboxShim.m
+    settings:
+      base:
+        # HIToolbox non esiste su iOS, ma GLFW lo cerca a runtime con
+        # CFBundleGetBundleWithIdentifier("com.apple.HIToolbox") e risolve i
+        # simboli TIS tramite CFBundleGetFunctionPointerForName. Questo shim
+        # (identità dyld MHIT, bundle identifier com.apple.HIToolbox) viene
+        # pre-caricato dal runner: il lookup per identificatore trova il
+        # bundle e i puntatori TIS risolvono, così glfwInit non fallisce.
+        PRODUCT_NAME: MHIT
+        LD_DYLIB_INSTALL_NAME: "@rpath/MHIT.framework/MHIT"
+        PRODUCT_BUNDLE_IDENTIFIER: com.apple.HIToolbox
+        # HIToolbox viene cercato da GLFW con CFBundleGetBundleWithIdentifier:
+        # serve un Info.plist valido (CFBundleIdentifier = com.apple.HIToolbox)
+        # perché il bundle sia registrato e trovabile per identificatore.
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+  MosaicUmbrellaShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Compat/MosaicUmbrellaShim.m
+    settings:
+      base:
+        # Umbrella compat: ri-esporta i framework nativi iOS che il guest
+        # linka con namespace macOS (Foundation, Security, Metal, CoreVideo,
+        # CoreText, AuthenticationServices, SafariServices,
+        # LocalAuthenticationEmbeddedUI, Accessibility) e aggiunge gli stub
+        # dei simboli macOS-only. Il binario viene copiato a build time nelle
+        # identità distinte MU/MV/MW/MX/MY/NU/NV/NW (un'identità per framework)
+        # perché dyld rifiuta load command duplicati per lo stesso path.
+        PRODUCT_NAME: MZ
+        LD_DYLIB_INSTALL_NAME: "@rpath/MZ.framework/MZ"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicUmbrellaShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited)
+          -Wl,-reexport_framework,Foundation
+          -Wl,-reexport_framework,Security
+          -Wl,-reexport_framework,Metal
+          -Wl,-reexport_framework,CoreVideo
+          -Wl,-reexport_framework,CoreText
+          -Wl,-reexport_framework,AuthenticationServices
+          -Wl,-reexport_framework,SafariServices
+          -Wl,-reexport_framework,LocalAuthenticationEmbeddedUI
+          -Wl,-reexport_framework,Accessibility
   MosaicAppKitCompat:
     type: framework
     platform: iOS
@@ -31,6 +173,13 @@ targets:
         excludes:
           - MosaicSystemCompat.c
           - MosaicMacOSCompat.m
+          - MosaicIOKitShim.m
+          - MosaicAudioShim.m
+          - MosaicCoreMediaIOShim.m
+          - MosaicCoreFoundationShim.m
+          - MosaicCoreGraphicsShim.m
+          - MosaicUmbrellaShim.m
+          - MosaicHIToolboxShim.m
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
@@ -60,6 +209,20 @@ targets:
       - path: Sources
     dependencies:
       - target: MosaicSys
+        embed: true
+      - target: MosaicIOKitShim
+        embed: true
+      - target: MosaicAudioShim
+        embed: true
+      - target: MosaicCoreMediaIOShim
+        embed: true
+      - target: MosaicCoreFoundationShim
+        embed: true
+      - target: MosaicCoreGraphicsShim
+        embed: true
+      - target: MosaicUmbrellaShim
+        embed: true
+      - target: MosaicHIToolboxShim
         embed: true
       - target: MosaicAppKitCompat
         embed: true

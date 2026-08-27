@@ -66,15 +66,46 @@ cp -R ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex "$APPEX_OUT"
 xattr -cr "$OUT_APP" "$APPEX_OUT"
 
 # A single guest can link several macOS umbrella frameworks at once. dyld
-# rejects duplicate LC_LOAD_DYLIB entries, so give every compatibility route a
-# distinct install name while reusing the same small implementation.
-for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG; do
-    cp -R "$APPEX_OUT/Frameworks/MC.framework" \
-        "$APPEX_OUT/Frameworks/$alias.framework"
-    mv "$APPEX_OUT/Frameworks/$alias.framework/MC" \
-        "$APPEX_OUT/Frameworks/$alias.framework/$alias"
-    install_name_tool -id "@rpath/$alias.framework/$alias" \
-        "$APPEX_OUT/Frameworks/$alias.framework/$alias"
+# rejects duplicate LC_LOAD_DYLIB entries, so every compatibility route gets a
+# distinct install name. IMPORTANT: the aliases must NOT be physical copies of
+# the provider — each copy would re-register the same ObjC classes
+# (CWWiFiClient, IOBluetooth*, OD*, SC*, NSAppleEventDescriptor, …) in the
+# global runtime, producing hundreds of "implemented in both" warnings and
+# mysterious crashes. Instead each alias is a THIN RE-EXPORT dylib
+# (LC_REEXPORT_DYLIB) of the canonical provider (MC/MZ): the class is defined
+# exactly once, and every alias resolves it through the re-export chain for
+# two-level binding, exactly like Cocoa.framework re-exports Foundation.
+SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    /tmp/mosaic_alias_dummy.c -o /tmp/mosaic_alias_dummy.o
+
+make_reexport_alias() {
+    local alias="$1" provider="$2"
+    local dir="$APPEX_OUT/Frameworks/$alias.framework"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    xcrun ld -dylib -arch arm64 -platform_version ios 17.4 "$SDK_VERSION" \
+        -F "$APPEX_OUT/Frameworks" \
+        -install_name "@rpath/$alias.framework/$alias" \
+        -reexport_framework "$provider" \
+        -o "$dir/$alias" /tmp/mosaic_alias_dummy.o
+}
+
+# macOS-only SDKs with no iOS equivalent (Cocoa, Carbon, CoreWLAN,
+# IOBluetooth, OpenDirectory, ScreenCaptureKit, SecurityInterface, …):
+# canonical provider is MC (MosaicMacOSCompat).
+for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
+    make_reexport_alias "$alias" MC
+done
+
+# Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
+# CoreText, Foundation, AuthenticationServices, SafariServices,
+# LocalAuthenticationEmbeddedUI): canonical provider is MZ (MosaicUmbrellaShim).
+for alias in MU MV MW MX MY NU NV NW; do
+    make_reexport_alias "$alias" MZ
 done
 
 # Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
@@ -124,7 +155,35 @@ if [ -d "$APPEX_OUT/Frameworks/MC.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MC.framework"
 fi
-for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG; do
+if [ -d "$APPEX_OUT/Frameworks/MZ.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MZ.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MI.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MI.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MH.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MH.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MQ.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MQ.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MS.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MS.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MT.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MT.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/MHIT.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/MHIT.framework"
+fi
+for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK MU MV MW MX MY NU NV NW; do
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/$alias.framework"
 done
