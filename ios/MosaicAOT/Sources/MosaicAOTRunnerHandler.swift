@@ -167,7 +167,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     Int32,
                     UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
                 ) -> Int32
+                typealias GuestGLFWGetError = @convention(c) (
+                    UnsafeMutablePointer<UnsafePointer<CChar>?>?
+                ) -> Int32
                 let entry = unsafeBitCast(symbol, to: GuestMain.self)
+                let glfwGetError = dlsym(handle, "glfwGetError").map {
+                    unsafeBitCast($0, to: GuestGLFWGetError.self)
+                }
                 let argument = strdup(executableURL.path)
                 defer { free(argument) }
                 // Chromium (Brave) in un'estensione iOS non può spawnare i
@@ -208,9 +214,24 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
                     }
-                    return arguments.withUnsafeMutableBufferPointer { buffer in
+                    let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
                         entry(1, buffer.baseAddress)
                     }
+                    if exitCode != 0, let glfwGetError {
+                        var description: UnsafePointer<CChar>?
+                        let errorCode = glfwGetError(&description)
+                        let message = description.map { String(cString: $0) }
+                            ?? "nessuna descrizione"
+                        let diagnostic = String(
+                            format: "[MosaicRunner] GLFW error 0x%08X: %@\n",
+                            errorCode,
+                            message
+                        )
+                        diagnostic.withCString { bytes in
+                            _ = write(STDERR_FILENO, bytes, strlen(bytes))
+                        }
+                    }
+                    return exitCode
                 }
             }
             let exitCode: Int32
