@@ -50,6 +50,30 @@ int main() {
     require(input.takePendingEvents().size() == 1 && input.pendingEvents() == 0,
             "input subsystem drains events for a window server consumer");
 
+    // High-frequency motion must not grow without bound while a guest is
+    // busy.  The newest position is the only sample that matters once the
+    // event loop catches up.
+    input::InputSubsystem motion;
+    for (size_t index = 0; index < 10000; ++index) {
+        motion.postEvent({input::EventType::PointerMoved, input::PointerType::Touch,
+                          static_cast<double>(index), 42.0});
+    }
+    const auto motionEvents = motion.takePendingEvents();
+    require(motionEvents.size() == 1 && motionEvents.front().x == 9999.0,
+            "input subsystem coalesces high-frequency pointer motion");
+
+    // Discrete events remain bounded too, so a stalled guest cannot exhaust
+    // the host process while preserving the most recent input.
+    for (size_t index = 0; index < 5000; ++index) {
+        motion.postEvent({input::EventType::KeyDown, input::PointerType::Mouse,
+                          0.0, 0.0, static_cast<uint32_t>(index)});
+    }
+    require(motion.pendingEvents() == 4096,
+            "input subsystem bounds queued discrete events");
+    const auto discreteEvents = motion.takePendingEvents();
+    require(!discreteEvents.empty() && discreteEvents.back().keyCode == 4999,
+            "input subsystem keeps the newest discrete input");
+
     windowserver::WindowServer server;
     const auto back = server.createWindow("Back", {0, 0, 400, 300});
     const auto front = server.createWindow("Front", {100, 50, 400, 300});

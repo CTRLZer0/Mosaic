@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -35,12 +37,16 @@ struct InputEvent {
 class InputSubsystem {
 public:
     void postEvent(const InputEvent& event);
-    size_t pendingEvents() const { return queue_.size(); }
+    size_t pendingEvents() const;
     std::vector<InputEvent> takePendingEvents();
     void clear();
 
 private:
-    std::vector<InputEvent> queue_;
+    static bool isHighFrequency(const InputEvent& event);
+    static constexpr size_t kMaxPendingEvents = 4096;
+
+    mutable std::mutex mutex_;
+    std::deque<InputEvent> queue_;
 };
 
 }  // namespace mosaic::input
