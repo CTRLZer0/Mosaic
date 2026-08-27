@@ -6,6 +6,8 @@
 #import <mach-o/loader.h>
 #import <sys/stat.h>
 #import <TargetConditionals.h>
+#import <fcntl.h>
+#import <unistd.h>
 
 #import "MosaicCertificate.h"
 #import "MosaicMachO.h"
@@ -35,6 +37,88 @@ static NSString* const kGuestBundleCacheVersion = @"11";
 
 @implementation MOSAICGuestLaunchResult
 @end
+
+static NSString* const kRunnerInputDirectory = @"MosaicRunner/input";
+static NSObject* MosaicInputWriteLock;
+static uint64_t MosaicInputSequence = 0;
+
+static NSString* MosaicSafeInputKey(NSString* inputKey) {
+    if (inputKey.length == 0) {
+        return nil;
+    }
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safe = [NSMutableString stringWithCapacity:inputKey.length];
+    for (NSUInteger index = 0; index < inputKey.length; ++index) {
+        unichar character = [inputKey characterAtIndex:index];
+        if ([allowed characterIsMember:character]) {
+            [safe appendFormat:@"%C", character];
+        }
+    }
+    return safe.length == inputKey.length ? safe : nil;
+}
+
+BOOL MOSAICSendGuestInputEvent(NSString* inputKey, NSDictionary<NSString*, id>* event) {
+#if TARGET_OS_IOS
+    NSString* safeKey = MosaicSafeInputKey(inputKey);
+    if (safeKey.length == 0 || ![event isKindOfClass:NSDictionary.class]) {
+        return NO;
+    }
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:kRunnerAppGroup];
+    if (groupURL == nil) {
+        return NO;
+    }
+    NSURL* directoryURL = [groupURL URLByAppendingPathComponent:kRunnerInputDirectory
+                                                       isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directoryURL
+                               withIntermediateDirectories:YES
+                                                attributes:nil error:nil]) {
+        return NO;
+    }
+    // Add a monotonic sequence for diagnostics and future state deduplication.
+    NSMutableDictionary* payload = [event mutableCopy];
+    static dispatch_once_t lockOnce;
+    dispatch_once(&lockOnce, ^{
+        MosaicInputWriteLock = [[NSObject alloc] init];
+    });
+    @synchronized(MosaicInputWriteLock) {
+        payload[@"seq"] = @(++MosaicInputSequence);
+    }
+    NSError* error = nil;
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&error];
+    if (data == nil || error != nil) {
+        return NO;
+    }
+    NSMutableData* line = [data mutableCopy];
+    const uint8_t newline = '\n';
+    [line appendBytes:&newline length:1];
+    NSURL* inputURL = [directoryURL URLByAppendingPathComponent:
+        [safeKey stringByAppendingPathExtension:@"jsonl"]];
+    int fd = open(inputURL.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) {
+        return NO;
+    }
+    ssize_t written = 0;
+    @synchronized(MosaicInputWriteLock) {
+        const uint8_t* bytes = (const uint8_t*)line.bytes;
+        const ssize_t length = (ssize_t)line.length;
+        while (written < length) {
+            ssize_t count = write(fd, bytes + written, (size_t)(length - written));
+            if (count <= 0) {
+                break;
+            }
+            written += count;
+        }
+    }
+    close(fd);
+    return written == (ssize_t)line.length;
+#else
+    (void)inputKey;
+    (void)event;
+    return NO;
+#endif
+}
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
     NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:
@@ -759,6 +843,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
+    result.inputKey = requestID;
 
     // A first complex-app launch may clone hundreds of MB into the extension's
     // executable container. It is cached afterwards; allow that one-time stage
