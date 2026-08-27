@@ -31,6 +31,7 @@ typedef int (*MosaicNativeMadvise)(void*, size_t, int);
 
 static const size_t MosaicMinimumReservationLength = (size_t)1 << 30;
 static const size_t MosaicMaximumFallbackLength = (size_t)32 << 30;
+static const size_t MosaicNativeReservationChunkLength = (size_t)256 << 20;
 
 static bool MosaicTryAllocateVirtualReservation(mach_port_t task,
                                                 vm_address_t requestedBase,
@@ -105,6 +106,73 @@ static bool MosaicTryAllocateWholeVirtualReservation(mach_port_t task,
         vm_deallocate(task, address, (vm_size_t)length);
     }
     if (failureStatus != NULL) *failureStatus = status;
+    return false;
+}
+
+static bool MosaicTryNativeContiguousReservation(
+    MosaicNativeMmap nativeMmap,
+    MosaicNativeMunmap nativeMunmap,
+    void* hint,
+    size_t length,
+    size_t chunkSize,
+    void** result) {
+    if (nativeMmap == NULL || nativeMunmap == NULL || length == 0) {
+        return false;
+    }
+
+    int mappingFlags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+    mappingFlags |= MAP_NORESERVE;
+#endif
+
+    // A whole 32 GiB mmap can fail even when the kernel can still create the
+    // same genuinely contiguous range as smaller no-reserve VM regions. The
+    // first chunk may use the guest hint; retry without it if Darwin rejects
+    // that placement. Every following chunk is fixed immediately after the
+    // previous one and is released on any gap or mapping failure.
+    void* firstHints[2] = {hint, NULL};
+    const size_t attemptCount = hint == NULL ? 1 : 2;
+    for (size_t attempt = 0; attempt < attemptCount; ++attempt) {
+        vm_address_t base = 0;
+        size_t mapped = 0;
+        bool failed = false;
+
+        while (mapped < length) {
+            const size_t chunk = (length - mapped) < chunkSize
+                ? length - mapped : chunkSize;
+            void* requested = mapped == 0
+                ? firstHints[attempt]
+                : (void*)(uintptr_t)(base + (vm_address_t)mapped);
+            const int flags = mappingFlags | (mapped == 0 ? 0 : MAP_FIXED);
+            void* mapping = nativeMmap(requested, chunk, PROT_NONE,
+                                       flags, -1, 0);
+            if (mapping == MAP_FAILED ||
+                (mapped != 0 && mapping != requested)) {
+                if (mapping != MAP_FAILED && mapped != 0) {
+                    (void)nativeMunmap(mapping, chunk);
+                }
+                failed = true;
+                break;
+            }
+            if (mapped == 0) {
+                base = (vm_address_t)(uintptr_t)mapping;
+            }
+            mapped += chunk;
+        }
+
+        if (!failed && mapped == length) {
+            *result = (void*)(uintptr_t)base;
+            return true;
+        }
+
+        for (size_t offset = 0; offset < mapped; ) {
+            const size_t chunk = (mapped - offset) < chunkSize
+                ? mapped - offset : chunkSize;
+            (void)nativeMunmap(
+                (void*)(uintptr_t)(base + (vm_address_t)offset), chunk);
+            offset += chunk;
+        }
+    }
     return false;
 }
 
@@ -270,8 +338,10 @@ __attribute__((visibility("default")))
 void* mmap(void* address, size_t length, int protection, int flags,
            int descriptor, off_t offset) {
     static MosaicNativeMmap nativeMmap = NULL;
+    static MosaicNativeMunmap nativeMunmap = NULL;
     if (nativeMmap == NULL) {
         nativeMmap = (MosaicNativeMmap)dlsym(RTLD_NEXT, "mmap");
+        nativeMunmap = (MosaicNativeMunmap)dlsym(RTLD_NEXT, "munmap");
     }
     if (nativeMmap == NULL) {
         errno = ENOSYS;
@@ -280,6 +350,7 @@ void* mmap(void* address, size_t length, int protection, int flags,
     void* result = MAP_FAILED;
     result = nativeMmap(address, length, protection, flags, descriptor, offset);
     int noReserveRetried = 0;
+    int nativeChunkRetried = 0;
     int machReservationRetried = 0;
     kern_return_t machFailureStatus = KERN_SUCCESS;
 
@@ -297,6 +368,20 @@ void* mmap(void* address, size_t length, int protection, int flags,
     if (result == MAP_FAILED && length >= MosaicMinimumReservationLength &&
         length <= MosaicMaximumFallbackLength &&
         protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
+        (flags & MAP_FIXED) == 0 && nativeMunmap != NULL) {
+        nativeChunkRetried = 1;
+        (void)MosaicTryNativeContiguousReservation(
+            nativeMmap,
+            nativeMunmap,
+            address,
+            length,
+            MosaicNativeReservationChunkLength,
+            &result
+        );
+    }
+    if (result == MAP_FAILED && length >= MosaicMinimumReservationLength &&
+        length <= MosaicMaximumFallbackLength &&
+        protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
         (flags & MAP_FIXED) == 0) {
         machReservationRetried = 1;
         result = MosaicAllocateVirtualReservation(address, length, &machFailureStatus);
@@ -307,7 +392,8 @@ void* mmap(void* address, size_t length, int protection, int flags,
                               "[MosaicSys] mmap huge hint=%p len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d mach=%d\n",
                               address, length, protection, flags,
                               (machReservationRetried ? "mach-vm" :
-                              (noReserveRetried ? "noreserve" : "none")),
+                              (nativeChunkRetried ? "native-chunks" :
+                              (noReserveRetried ? "noreserve" : "none"))),
                               result, result == MAP_FAILED ? errno : 0,
                               machFailureStatus);
         if (count > 0) {
