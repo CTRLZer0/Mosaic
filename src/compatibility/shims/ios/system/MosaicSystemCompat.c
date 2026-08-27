@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
- * Changelog: 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
+ * Changelog:
+ * - 2026-08-28 — search hinted virtual-address placements before random fallback.
+ * - 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
  */
 
 #include <mach-o/dyld.h>
@@ -17,6 +19,7 @@
 #include <stdio.h>
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -62,56 +65,105 @@ void pthread_jit_write_protect_np(int enabled) {
 // adjacent chunks; later MAP_FIXED calls can replace those chunks normally.
 typedef void* (*MosaicNativeMmap)(void*, size_t, int, int, int, off_t);
 
-static void* MosaicAllocateVirtualReservation(size_t length) {
-    mach_port_t task = mach_task_self();
-    const vm_size_t chunkSize = (vm_size_t)1 << 30;
-    const int attempts = 8;
+static bool MosaicTryAllocateVirtualReservation(mach_port_t task,
+                                                vm_address_t requestedBase,
+                                                size_t length,
+                                                vm_size_t chunkSize,
+                                                void** result,
+                                                kern_return_t* failureStatus) {
+    vm_address_t base = requestedBase;
+    size_t mapped = 0;
+    kern_return_t status = KERN_SUCCESS;
 
-    for (int attempt = 0; attempt < attempts; ++attempt) {
-        vm_address_t base = 0;
-        size_t mapped = 0;
-        kern_return_t status = KERN_SUCCESS;
-
-        while (mapped < length) {
-            const vm_size_t chunk = (vm_size_t)((length - mapped) < chunkSize
-                ? length - mapped : chunkSize);
-            vm_address_t address = mapped == 0
-                ? 0 : base + (vm_address_t)mapped;
-            const vm_address_t expectedAddress = address;
-            const int flags = mapped == 0 ? VM_FLAGS_ANYWHERE : VM_FLAGS_FIXED;
-            status = vm_allocate(task, &address, chunk, flags);
-            if (status != KERN_SUCCESS) {
-                break;
-            }
-            if (mapped != 0 && address != expectedAddress) {
+    while (mapped < length) {
+        const vm_size_t chunk = (vm_size_t)((length - mapped) < chunkSize
+            ? length - mapped : chunkSize);
+        vm_address_t address = mapped == 0
+            ? base : base + (vm_address_t)mapped;
+        const vm_address_t expectedAddress = address;
+        const int flags = (requestedBase == 0 && mapped == 0)
+            ? VM_FLAGS_ANYWHERE : VM_FLAGS_FIXED;
+        status = vm_allocate(task, &address, chunk, flags);
+        if (status != KERN_SUCCESS ||
+            (flags == VM_FLAGS_FIXED && address != expectedAddress)) {
+            if (status == KERN_SUCCESS) {
                 vm_deallocate(task, address, chunk);
                 status = KERN_INVALID_ADDRESS;
-                break;
             }
-            if (mapped == 0) {
-                base = address;
+            break;
+        }
+        if (mapped == 0) {
+            base = address;
+        }
+        mapped += (size_t)chunk;
+        status = vm_protect(task, address, chunk, FALSE, VM_PROT_NONE);
+        if (status != KERN_SUCCESS) {
+            break;
+        }
+    }
+
+    if (status == KERN_SUCCESS && mapped == length) {
+        *result = (void*)(uintptr_t)base;
+        return true;
+    }
+
+    for (size_t offset = 0; offset < mapped; offset += (size_t)chunkSize) {
+        const vm_size_t chunk = (vm_size_t)((length - offset) < chunkSize
+            ? length - offset : chunkSize);
+        vm_deallocate(task, base + (vm_address_t)offset, chunk);
+    }
+    if (failureStatus != NULL) {
+        *failureStatus = status;
+    }
+    return false;
+}
+
+static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
+                                              kern_return_t* lastFailure) {
+    mach_port_t task = mach_task_self();
+    const vm_size_t chunkSize = (vm_size_t)1 << 30;
+    kern_return_t failureStatus = KERN_NO_SPACE;
+
+    // Chromium supplies a preferred base. Try aligned placements around it
+    // before asking the kernel for an arbitrary first chunk; this avoids the
+    // common case where a random first chunk has no 32 GiB continuation.
+    vm_address_t candidates[17] = {0};
+    size_t candidateCount = 0;
+    const uintptr_t alignment = (uintptr_t)chunkSize;
+    const uintptr_t hintedBase = ((uintptr_t)hint) & ~(alignment - 1);
+    if (hintedBase != 0) {
+        candidates[candidateCount++] = (vm_address_t)hintedBase;
+        for (size_t distance = 1; distance <= 8; ++distance) {
+            const uintptr_t delta = (uintptr_t)length * distance;
+            if (hintedBase > delta) {
+                candidates[candidateCount++] = (vm_address_t)(hintedBase - delta);
             }
-            mapped += (size_t)chunk;
-            status = vm_protect(task, address, chunk, FALSE, VM_PROT_NONE);
-            if (status != KERN_SUCCESS) {
-                break;
+            if (hintedBase <= UINTPTR_MAX - delta && candidateCount < 17) {
+                candidates[candidateCount++] = (vm_address_t)(hintedBase + delta);
             }
         }
-
-        if (status == KERN_SUCCESS && mapped == length) {
-            return (void*)(uintptr_t)base;
+    }
+    for (size_t index = 0; index < candidateCount; ++index) {
+        void* result = NULL;
+        if (MosaicTryAllocateVirtualReservation(task, candidates[index], length,
+                                                 chunkSize, &result, &failureStatus)) {
+            return result;
         }
+    }
 
-        // Release each exact chunk so a failed contiguous attempt leaves no
-        // partial reservation behind before the next placement attempt.
-        for (size_t offset = 0; offset < mapped; offset += (size_t)chunkSize) {
-            const vm_size_t chunk = (vm_size_t)((length - offset) < chunkSize
-                ? length - offset : chunkSize);
-            vm_deallocate(task, base + (vm_address_t)offset, chunk);
+    // Last resort: retain the previous anywhere allocation strategy.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        void* result = NULL;
+        if (MosaicTryAllocateVirtualReservation(task, 0, length, chunkSize, &result,
+                                                 &failureStatus)) {
+            return result;
         }
     }
 
     errno = ENOMEM;
+    if (lastFailure != NULL) {
+        *lastFailure = failureStatus;
+    }
     return MAP_FAILED;
 }
 
@@ -129,6 +181,7 @@ void* mmap(void* address, size_t length, int protection, int flags,
     void* result = nativeMmap(address, length, protection, flags, descriptor, offset);
     int noReserveRetried = 0;
     int machReservationRetried = 0;
+    kern_return_t machFailureStatus = KERN_SUCCESS;
 
     // Retry only sparse PROT_NONE reservations. Ordinary mappings retain the
     // native flags and failure behavior.
@@ -144,16 +197,17 @@ void* mmap(void* address, size_t length, int protection, int flags,
         protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
         (flags & MAP_FIXED) == 0) {
         machReservationRetried = 1;
-        result = MosaicAllocateVirtualReservation(length);
+        result = MosaicAllocateVirtualReservation(address, length, &machFailureStatus);
     }
     if (length >= (size_t)1 << 30) {
         char message[256];
         int count = snprintf(message, sizeof(message),
-                              "[MosaicSys] mmap huge hint=%p len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d\n",
+                              "[MosaicSys] mmap huge hint=%p len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d mach=%d\n",
                               address, length, protection, flags,
                               machReservationRetried ? "mach-vm" :
                               (noReserveRetried ? "noreserve" : "none"),
-                              result, result == MAP_FAILED ? errno : 0);
+                              result, result == MAP_FAILED ? errno : 0,
+                              machFailureStatus);
         if (count > 0) {
             (void)write(STDERR_FILENO, message,
                         (size_t)(count < (int)sizeof(message) ? count : (int)sizeof(message)));
