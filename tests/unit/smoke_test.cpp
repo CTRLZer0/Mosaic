@@ -125,6 +125,8 @@ int main() {
 
     graphics::GraphicsBridge graphics;
     graphics.setPreferredBackend(graphics::Backend::NativeMetal);
+    require(graphics.preferredBackend() == graphics::Backend::NativeMetal,
+            "native Metal is the default graphics preference");
     require(graphics.supportsBackend(graphics::Backend::NativeMetal),
             "native Metal backend is supported");
 
