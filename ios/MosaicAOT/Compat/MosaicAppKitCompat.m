@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 @protocol NSApplicationDelegate <NSObject>
@@ -240,6 +241,7 @@ static NSView* MosaicEventView;
 @class NSWindow;
 static NSWindow* MosaicEventWindow;
 static NSUInteger MosaicInputOffset = 0;
+static NSMutableData* MosaicInputRemainder;
 static BOOL MosaicLoggedInput = NO;
 static CGPoint MosaicLastEventLocation = {0.0, 0.0};
 static void MosaicPollInputEvents(void);
@@ -1215,29 +1217,65 @@ static void MosaicPollInputEvents(void) {
     if (path.length == 0 || MosaicEventView == nil) {
         return;
     }
-    NSData* data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length == 0) {
+    if (MosaicInputRemainder == nil) {
+        MosaicInputRemainder = [NSMutableData data];
+    }
+
+    // The input file is an append-only stream. Reading it from byte zero on
+    // every swap made the cost grow with the number of touch/mouse events and
+    // eventually starved MemDBG's event loop. Tail only the newly appended
+    // bytes, and retain one incomplete JSON line across polls.
+    int fd = open(path.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) {
         return;
     }
-    if (MosaicInputOffset > data.length) {
-        MosaicInputOffset = 0;
+    struct stat attributes;
+    if (fstat(fd, &attributes) != 0 || attributes.st_size < 0) {
+        close(fd);
+        return;
     }
-    NSData* newline = [NSData dataWithBytes:"\n" length:1];
-    NSUInteger cursor = MosaicInputOffset;
-    while (cursor < data.length) {
-        NSRange range = [data rangeOfData:newline options:0
-                                    range:NSMakeRange(cursor, data.length - cursor)];
-        if (range.location == NSNotFound) {
-            break; // Host may be midway through appending the final line.
+    const uint64_t fileSize = (uint64_t)attributes.st_size;
+    if ((uint64_t)MosaicInputOffset > fileSize) {
+        MosaicInputOffset = 0;
+        [MosaicInputRemainder setLength:0];
+    }
+    if ((uint64_t)MosaicInputOffset < fileSize &&
+        lseek(fd, (off_t)MosaicInputOffset, SEEK_SET) != (off_t)-1) {
+        uint8_t chunk[16 * 1024];
+        size_t budget = 256 * 1024; // Bound input work per guest iteration.
+        while (budget > 0) {
+            const size_t requested = MIN(sizeof(chunk), budget);
+            const ssize_t count = read(fd, chunk, requested);
+            if (count <= 0) break;
+            [MosaicInputRemainder appendBytes:chunk length:(NSUInteger)count];
+            MosaicInputOffset += (NSUInteger)count;
+            budget -= (size_t)count;
         }
-        NSData* line = [data subdataWithRange:NSMakeRange(cursor, range.location - cursor)];
+    }
+    close(fd);
+
+    const uint8_t* bytes = MosaicInputRemainder.bytes;
+    NSUInteger consumed = 0;
+    for (NSUInteger index = 0; index < MosaicInputRemainder.length; ++index) {
+        if (bytes[index] != '\n') continue;
+        NSData* line = [MosaicInputRemainder subdataWithRange:
+            NSMakeRange(consumed, index - consumed)];
         NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
         if ([payload isKindOfClass:NSDictionary.class]) {
             MosaicSendInputEventToView(payload);
         }
-        cursor = range.location + range.length;
+        consumed = index + 1;
     }
-    MosaicInputOffset = cursor;
+    if (consumed > 0) {
+        [MosaicInputRemainder replaceBytesInRange:NSMakeRange(0, consumed)
+                                        withBytes:NULL length:0];
+    }
+    // A malformed producer must not turn this stream into an unbounded
+    // allocation. Drop an oversized partial line and recover on the next
+    // complete event.
+    if (MosaicInputRemainder.length > 1024 * 1024) {
+        [MosaicInputRemainder setLength:0];
+    }
 }
 
 @interface NSApplication : MOSAICAppKitStub

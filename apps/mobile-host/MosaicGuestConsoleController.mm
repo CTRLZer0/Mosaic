@@ -710,8 +710,17 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     if (line.length == 0) {
         return;
     }
-    self.consoleView.text = [self.consoleView.text
+    NSString* updated = [self.consoleView.text
         stringByAppendingFormat:@"%@\n", line];
+    // Keep the on-screen console bounded. The complete stream remains in the
+    // persistent log manager; retaining every heartbeat/output line in a
+    // UITextView made long-running guests progressively consume memory and
+    // eventually stall UIKit.
+    static const NSUInteger maxConsoleCharacters = 120000;
+    if (updated.length > maxConsoleCharacters) {
+        updated = [updated substringFromIndex:updated.length - maxConsoleCharacters];
+    }
+    self.consoleView.text = updated;
     [self.consoleView scrollRangeToVisible:NSMakeRange(self.consoleView.text.length, 0)];
 }
 

@@ -24,6 +24,9 @@ struct RunSession {
     uint64_t startedAtUnixMillis = 0;
     std::string applicationIdentifier;
     std::string executableHash;
+    std::string mosaicVersion;
+    std::string hostPlatform;
+    std::string runtimeConfiguration;
     std::string provider;
     std::string compatibilityProfile;
     std::string executionPlan;
