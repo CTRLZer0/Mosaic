@@ -3,11 +3,13 @@
 #include <mosaic/exec/ProviderRegistry.h>
 
 #include <algorithm>
+#include <mutex>
 
 namespace mosaic::exec {
 
 void ProviderRegistry::registerProvider(std::shared_ptr<ExecutionProvider> provider) {
     if (!provider) return;
+    std::unique_lock lock(mutex_);
     const auto existing = std::find_if(providers_.begin(), providers_.end(), [&](const auto& item) {
         return item->kind() == provider->kind();
     });
@@ -19,6 +21,7 @@ void ProviderRegistry::registerProvider(std::shared_ptr<ExecutionProvider> provi
 }
 
 bool ProviderRegistry::prepareAll() {
+    std::unique_lock lock(mutex_);
     bool allReady = true;
     for (const auto& provider : providers_) {
         if (provider->isAvailable() && !provider->prepare()) allReady = false;
@@ -27,6 +30,7 @@ bool ProviderRegistry::prepareAll() {
 }
 
 std::vector<ProviderSnapshot> ProviderRegistry::snapshots() const {
+    std::shared_lock lock(mutex_);
     std::vector<ProviderSnapshot> result;
     result.reserve(providers_.size());
     for (const auto& provider : providers_) {
@@ -42,6 +46,7 @@ std::vector<ProviderSnapshot> ProviderRegistry::snapshots() const {
 }
 
 std::shared_ptr<ExecutionProvider> ProviderRegistry::provider(ProviderKind kind) const {
+    std::shared_lock lock(mutex_);
     const auto found = std::find_if(providers_.begin(), providers_.end(), [&](const auto& item) {
         return item->kind() == kind;
     });
