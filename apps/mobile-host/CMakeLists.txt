@@ -23,6 +23,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLaunch.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
