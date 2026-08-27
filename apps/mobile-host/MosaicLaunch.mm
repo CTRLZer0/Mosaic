@@ -840,6 +840,14 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                                 [NSDictionary dictionaryWithContentsOfURL:responseURL];
                             if (state != nil &&
                                 ![state[@"state"] isEqualToString:@"progress"]) {
+                                if (outputHandler != nil) {
+                                    NSString* title = state[@"title"] ?: @"Guest terminato";
+                                    NSString* message = state[@"message"] ?: @"";
+                                    outputHandler([NSString stringWithFormat:
+                                        @"[MosaicRunner] stato finale: %@%@",
+                                        title,
+                                        message.length > 0 ? [NSString stringWithFormat:@" — %@", message] : @""]);
+                                }
                                 break;  // guest terminato: runner concluso
                             }
                             // Il runner scrive un heartbeat ogni 5 s finché il
@@ -863,6 +871,10 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                         }
                         [fileManager removeItemAtURL:responseURL error:nil];
                         [fileManager removeItemAtURL:requestDirectory error:nil];
+                        // Keep the output log in the shared container. It is
+                        // the only post-mortem evidence when dyld or jetsam
+                        // terminates a complex guest after the host has already
+                        // reported the initial running phase.
                     });
                     return result;
                 }
@@ -896,7 +908,8 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         : [[NSDate date] timeIntervalSinceDate:startedAt];
     [fileManager removeItemAtURL:responseURL error:nil];
     [fileManager removeItemAtURL:requestDirectory error:nil];
-    [fileManager removeItemAtURL:outputURL error:nil];
+    // Do not delete the runner log here: Brave may fail after the initial
+    // response and the log is needed to diagnose missing SDK/surface support.
     return result;
 }
 #endif

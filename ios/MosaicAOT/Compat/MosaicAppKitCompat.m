@@ -207,6 +207,7 @@ id NSAccessibilityUnignoredChildrenForOnlyChild(id originalChild) {
 
 static NSMutableDictionary* MosaicWindowState;
 static NSMutableArray<NSDictionary*>* MosaicViews;
+static volatile BOOL MosaicApplicationRunning = NO;
 
 static NSMethodSignature* MosaicFallbackSignature(SEL selector) {
     NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
@@ -263,8 +264,17 @@ static void MosaicPublishUI(void) {
 
 @interface NSView : MOSAICAppKitStub
 @property(nonatomic, assign) CGRect frame;
+@property(nonatomic, assign, getter=isHidden) BOOL hidden;
+@property(nonatomic, assign) BOOL wantsLayer;
+@property(nonatomic, strong) id layer;
+@property(nonatomic, weak) NSView* superview;
+@property(nonatomic, copy) NSArray<NSView*>* subviews;
 - (instancetype)initWithFrame:(CGRect)frame;
 - (void)addSubview:(NSView*)view;
+- (void)setFrameOrigin:(CGPoint)origin;
+- (void)setFrameSize:(CGSize)size;
+- (void)setNeedsDisplay:(BOOL)needsDisplay;
+- (void)displayIfNeeded;
 - (NSDictionary*)mosaicDescription;
 @end
 
@@ -273,6 +283,7 @@ static void MosaicPublishUI(void) {
     self = [super init];
     if (self) {
         _frame = frame;
+        _subviews = @[];
     }
     return self;
 }
@@ -294,9 +305,24 @@ static void MosaicPublishUI(void) {
     if (MosaicViews == nil) {
         MosaicViews = [NSMutableArray array];
     }
+    view.superview = self;
+    self.subviews = [self.subviews arrayByAddingObject:view];
     [MosaicViews addObject:[view mosaicDescription]];
     MosaicPublishUI();
 }
+
+- (void)setFrameOrigin:(CGPoint)origin {
+    self.frame = CGRectMake(origin.x, origin.y, self.frame.size.width, self.frame.size.height);
+    MosaicPublishUI();
+}
+
+- (void)setFrameSize:(CGSize)size {
+    self.frame = CGRectMake(self.frame.origin.x, self.frame.origin.y, size.width, size.height);
+    MosaicPublishUI();
+}
+
+- (void)setNeedsDisplay:(BOOL)needsDisplay { (void)needsDisplay; }
+- (void)displayIfNeeded {}
 @end
 
 @interface NSTextField : NSView
@@ -371,6 +397,8 @@ static void MosaicPublishUI(void) {
                               defer:(BOOL)deferred;
 - (void)center;
 - (void)makeKeyAndOrderFront:(id)sender;
+- (void)orderFrontRegardless;
+- (void)setFrame:(CGRect)frame display:(BOOL)display;
 - (void)orderOut:(id)sender;
 @end
 
@@ -403,6 +431,23 @@ static void MosaicPublishUI(void) {
     MosaicPublishUI();
 }
 
+- (void)setContentView:(NSView*)contentView {
+    _contentView = contentView;
+    MosaicViews = [NSMutableArray array];
+    if (contentView != nil) {
+        [MosaicViews addObject:[contentView mosaicDescription]];
+    }
+    MosaicPublishUI();
+}
+
+- (void)setFrame:(CGRect)frame display:(BOOL)display {
+    (void)display;
+    _contentRect = frame;
+    MosaicWindowState[@"width"] = @(frame.size.width);
+    MosaicWindowState[@"height"] = @(frame.size.height);
+    MosaicPublishUI();
+}
+
 - (void)center {}
 
 - (void)makeKeyAndOrderFront:(id)sender {
@@ -411,11 +456,45 @@ static void MosaicPublishUI(void) {
     MosaicPublishUI();
 }
 
+- (void)orderFrontRegardless {
+    [self makeKeyAndOrderFront:nil];
+}
+
 - (void)orderOut:(id)sender {
     (void)sender;
     MosaicWindowState[@"visible"] = @NO;
     MosaicPublishUI();
 }
+@end
+
+// Chromium normally owns its top-level window through NSWindowController.
+// Keeping a real controller object (instead of the generic nil-returning stub)
+// lets the browser reach makeKeyAndOrderFront: and therefore the UIKit guest
+// surface. The controller intentionally has no native window ownership: the
+// NSWindow bridge above remains the source of truth for snapshots.
+@interface NSWindowController : MOSAICAppKitStub
+@property(nonatomic, strong) NSWindow* window;
+- (instancetype)initWithWindow:(NSWindow*)window;
+- (void)showWindow:(id)sender;
+- (void)windowDidLoad;
+@end
+
+@implementation NSWindowController
+- (instancetype)initWithWindow:(NSWindow*)window {
+    self = [super init];
+    if (self) {
+        _window = window;
+        [self windowDidLoad];
+    }
+    return self;
+}
+
+- (void)showWindow:(id)sender {
+    (void)sender;
+    [self.window makeKeyAndOrderFront:self];
+}
+
+- (void)windowDidLoad {}
 @end
 
 @interface NSEvent : MOSAICAppKitStub
@@ -531,7 +610,6 @@ MOSAIC_APPKIT_STUB(NSTouchBar)
 MOSAIC_APPKIT_STUB(NSTrackingArea)
 MOSAIC_APPKIT_STUB(NSViewController)
 MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)
-MOSAIC_APPKIT_STUB(NSWindowController)
 MOSAIC_APPKIT_STUB(NSWorkspace)
 MOSAIC_APPKIT_STUB(NSWorkspaceOpenConfiguration)
 
@@ -584,12 +662,24 @@ typedef unsigned int MOSAIC_GLuint;
 }
 
 - (void)run {
+    MosaicApplicationRunning = YES;
     if ([self.delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
         [self.delegate applicationDidFinishLaunching:nil];
     }
+    // AppKit's run method does not return until the application is stopped.
+    // Returning immediately made Chromium's launcher exit before its browser
+    // window and renderer could initialize. Pump the current thread's run loop
+    // so timers, dispatch-main callbacks and Cocoa notifications continue to
+    // work while the guest is attached to the runner.
+    while (MosaicApplicationRunning) {
+        @autoreleasepool {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        }
+    }
 }
 
-- (void)stop:(id)sender { (void)sender; }
+- (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; }
 - (void)postEvent:(NSEvent*)event atStart:(BOOL)atStart {
     (void)event;
     (void)atStart;
