@@ -1,10 +1,10 @@
 /*
  * Mosaic — application library picker integration.
- * Copyright (C) 2026 Mosaic contributors.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: library presentation and document-type routing.
- * Changelog: 2026-08-27 — expose disk-image imports in the existing picker.
+ * Module: library presentation, document-type routing and Store navigation.
+ * Changelog: 2026-08-27 — expose disk-image imports and Mac App Store navigation.
  */
 
 #import "MosaicGridController.h"
@@ -17,6 +17,7 @@
 #import "MosaicRuntime.h"
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsSidebarController.h"
+#import "MosaicStoreController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -332,12 +333,19 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     libraryMenuButton.menu = [self libraryMenu];
     self.navigationItem.leftBarButtonItem = libraryMenuButton;
 
+    UIBarButtonItem* storeButton = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"bag"]
+                style:UIBarButtonItemStylePlain
+               target:self
+               action:@selector(openStore)];
+    storeButton.accessibilityLabel = @"Mac App Store";
+
     UIBarButtonItem* settingsButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"gearshape"]
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(openSettings)];
-    self.navigationItem.rightBarButtonItems = @[ addButton, settingsButton ];
+    self.navigationItem.rightBarButtonItems = @[ addButton, storeButton, settingsButton ];
 }
 
 - (NSInteger)columnCountForWidth:(CGFloat)width {
@@ -1188,6 +1196,13 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 - (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
     (void)searchController;
     [self applySortAndReload];
+}
+
+#pragma mark - Store
+
+- (void)openStore {
+    MosaicStoreController* store = [[MosaicStoreController alloc] init];
+    [self.navigationController pushViewController:store animated:YES];
 }
 
 #pragma mark - Settings
