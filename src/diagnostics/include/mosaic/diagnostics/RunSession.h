@@ -1,10 +1,18 @@
-// Mosaic — persistent launch sessions and diagnostic logs.
-// SPDX-License-Identifier: AGPL-3.0-only
+/*
+ * Mosaic — persistent launch sessions and diagnostic logs.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: append-only run journal shared by frontends and execution backends.
+ * Changelog:
+ * - 2026-08-27: make concurrent session writes safe.
+ */
 #pragma once
 
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <mutex>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -51,6 +59,7 @@ private:
     std::string metadataPath(std::string_view sessionID) const;
     std::string eventsPath(std::string_view sessionID) const;
     std::string directory_;
+    mutable std::mutex mutex_;
 };
 
 const char* runOutcomeName(RunOutcome outcome);

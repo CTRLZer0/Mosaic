@@ -1,5 +1,12 @@
-// Mosaic — persistent launch sessions and diagnostic logs.
-// SPDX-License-Identifier: AGPL-3.0-only
+/*
+ * Mosaic — persistent launch sessions and diagnostic logs.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: append-only run journal shared by frontends and execution backends.
+ * Changelog:
+ * - 2026-08-27: make concurrent session writes safe.
+ */
 #include <mosaic/diagnostics/RunSession.h>
 
 #include <chrono>
@@ -8,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <atomic>
 #include <sstream>
 #include <unistd.h>
 
@@ -48,6 +56,7 @@ std::string RunSessionStore::eventsPath(std::string_view sessionID) const {
 }
 
 core::Status RunSessionStore::begin(RunSession session, std::string& sessionID) {
+    std::lock_guard lock(mutex_);
     std::error_code error;
     std::filesystem::create_directories(directory_, error);
     if (error) {
@@ -56,7 +65,7 @@ core::Status RunSessionStore::begin(RunSession session, std::string& sessionID) 
     }
     if (session.startedAtUnixMillis == 0) session.startedAtUnixMillis = nowMillis();
     if (session.id.empty()) {
-        static uint64_t sequence = 0;
+        static std::atomic<uint64_t> sequence = 0;
         session.id = "run-" + std::to_string(session.startedAtUnixMillis) + "-" +
             std::to_string(getpid()) + "-" + std::to_string(++sequence);
     }
@@ -101,6 +110,7 @@ core::Status RunSessionStore::begin(RunSession session, std::string& sessionID) 
 
 core::Status RunSessionStore::append(std::string_view sessionID, std::string_view stream,
                                      std::string_view line) {
+    std::lock_guard lock(mutex_);
     if (!safeID(sessionID) || !std::filesystem::is_regular_file(metadataPath(sessionID))) {
         return core::Status::error(core::StatusCode::NotFound, "run-session does not exist");
     }
@@ -117,6 +127,7 @@ core::Status RunSessionStore::append(std::string_view sessionID, std::string_vie
 }
 
 core::Status RunSessionStore::finish(std::string_view sessionID, RunOutcome outcome, int exitCode) {
+    std::lock_guard lock(mutex_);
     if (!safeID(sessionID) || !std::filesystem::is_regular_file(metadataPath(sessionID))) {
         return core::Status::error(core::StatusCode::NotFound, "run-session does not exist");
     }
@@ -129,6 +140,7 @@ core::Status RunSessionStore::finish(std::string_view sessionID, RunOutcome outc
 }
 
 std::vector<RunSession> RunSessionStore::list() const {
+    std::lock_guard lock(mutex_);
     std::vector<RunSession> result;
     std::error_code error;
     if (!std::filesystem::is_directory(directory_, error)) return result;
@@ -173,6 +185,7 @@ std::vector<RunSession> RunSessionStore::list() const {
 }
 
 core::Status RunSessionStore::exportMarkdown(std::string_view sessionID, std::string& output) const {
+    std::lock_guard lock(mutex_);
     if (!safeID(sessionID)) return core::Status::error(core::StatusCode::InvalidFormat, "unsafe run-session id");
     std::ifstream meta(metadataPath(sessionID));
     if (!meta) return core::Status::error(core::StatusCode::NotFound, "run-session does not exist");
