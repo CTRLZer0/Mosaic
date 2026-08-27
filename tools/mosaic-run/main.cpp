@@ -10,7 +10,15 @@
 namespace {
 
 std::string_view architectureName(mosaic::loader::Architecture architecture) {
-    return architecture == mosaic::loader::Architecture::Arm64e ? "arm64e" : "arm64";
+    switch (architecture) {
+        case mosaic::loader::Architecture::Arm64:
+            return "arm64";
+        case mosaic::loader::Architecture::Arm64e:
+            return "arm64e";
+        case mosaic::loader::Architecture::X86_64:
+            return "x86_64";
+    }
+    return "unknown";
 }
 
 std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposition) {
