@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-27 — add the missing Foundation NSAffineTransform identity.
+ * - 2026-08-27 — expose the macOS notification sound-name constant.
  */
 
 #import <Foundation/Foundation.h>
@@ -82,6 +83,7 @@ __attribute__((used, visibility("default"))) void* SecKeychainSetUserInteraction
 __attribute__((used, visibility("default"))) void* SecTrustSettingsCopyCertificates(void) { return 0; }
 __attribute__((used, visibility("default"))) void* SecTrustSettingsCopyTrustSettings(void) { return 0; }
 /* ---- costanti stub (generate) ---- */
+NSString* const NSUserNotificationDefaultSoundName = @"NSUserNotificationDefaultSoundName";
 __attribute__((used, visibility("default"))) void* const MTLDeviceRemovalRequestedNotification = 0;
 __attribute__((used, visibility("default"))) void* const MTLDeviceWasRemovedNotification = 0;
 // ===== GENERATED-STUB-BLOCK-END =====
