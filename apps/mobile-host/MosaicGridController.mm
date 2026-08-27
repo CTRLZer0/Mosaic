@@ -967,6 +967,20 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         return;
     }
     if (![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
+        NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+        BOOL automaticAOT = [defaults objectForKey:@"MOSAICAutomaticAOT"]
+            ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;
+        if (!automaticAOT) {
+            UIAlertController* disabled = [UIAlertController
+                alertControllerWithTitle:@"Preparazione automatica disattivata"
+                                 message:@"Attiva “Preparazione AOT automatica” nelle impostazioni Esecuzione oppure usa “Prepara AOT” dal dettaglio dell'app."
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [disabled addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                         style:UIAlertActionStyleCancel
+                                                       handler:nil]];
+            [self presentViewController:disabled animated:YES completion:nil];
+            return;
+        }
         UIAlertController* preparing = [UIAlertController
             alertControllerWithTitle:@"Preparazione automatica"
                              message:@"Mosaic sta preparando l'immagine AOT. Puoi continuare a usare l'app mentre lavora."
@@ -978,15 +992,22 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         [spinner.centerXAnchor constraintEqualToAnchor:preparing.view.centerXAnchor].active = YES;
         [spinner.bottomAnchor constraintEqualToAnchor:preparing.view.bottomAnchor constant:-18].active = YES;
         [spinner startAnimating];
+        __block BOOL cancelled = NO;
         [preparing addAction:[UIAlertAction actionWithTitle:@"Annulla"
                                                        style:UIAlertActionStyleCancel
-                                                     handler:nil]];
+                                                     handler:^(UIAlertAction* action) {
+            (void)action;
+            cancelled = YES;
+        }]];
         [self presentViewController:preparing animated:YES completion:nil];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSError* error = nil;
             BOOL prepared = MOSAICBuildAOTImage(bundleURL.path, &error);
             dispatch_async(dispatch_get_main_queue(), ^{
                 [preparing dismissViewControllerAnimated:YES completion:^{
+                    if (cancelled) {
+                        return;
+                    }
                     if (!prepared) {
                         UIAlertController* failed = [UIAlertController
                             alertControllerWithTitle:@"Preparazione non riuscita"
