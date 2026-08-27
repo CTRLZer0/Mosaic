@@ -304,6 +304,44 @@ NSString* ProviderKindLabel(mosaic::exec::ProviderKind kind) {
     return StringFromUTF8(mosaic::exec::providerKindName(kind));
 }
 
+NSString* ISO8601DateString(NSDate* date) {
+    NSISO8601DateFormatter* formatter = [[NSISO8601DateFormatter alloc] init];
+    formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime |
+                              NSISO8601DateFormatWithFractionalSeconds;
+    return [formatter stringFromDate:date] ?: @"";
+}
+
+/// Profile packs are shipped as resources so the mobile analyzer uses the
+/// same declarative data as the desktop tools.  Resolve the directory on each
+/// request: importing or replacing a profile pack is immediately reflected in
+/// the next analysis without restarting Mosaic.
+bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& database) {
+    NSMutableArray<NSString*>* candidates = [NSMutableArray array];
+    NSString* directory = [[NSBundle mainBundle]
+        pathForResource:@"CompatibilityProfiles" ofType:nil];
+    if (directory.length > 0) [candidates addObject:directory];
+
+    // Xcode may flatten a single resource depending on the generator.  The
+    // direct lookup keeps the runtime compatible with both layouts.
+    NSString* profile = [[NSBundle mainBundle] pathForResource:@"memdbg"
+                                                          ofType:@"profile"];
+    if (profile.length > 0) {
+        [candidates addObject:[profile stringByDeletingLastPathComponent]];
+    }
+
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    for (NSString* path in candidates) {
+        BOOL isDirectory = NO;
+        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
+            continue;
+        }
+        const mosaic::core::Status status = database.loadDirectory(
+            std::string(path.fileSystemRepresentation));
+        if (status) return true;
+    }
+    return false;
+}
+
 mosaic::compatibility::ExecutionPreference UserExecutionPreference(
     mosaic::compatibility::ExecutionPreference fallback) {
     NSString* mode = [NSUserDefaults.standardUserDefaults objectForKey:@"MOSAICExecutionMode"];
@@ -318,12 +356,17 @@ mosaic::compatibility::ExecutionPreference UserExecutionPreference(
 
 bool AnalyzeBundle(NSString* bundlePath,
                    mosaic::compatibility::CompatibilityReport& report,
-                   NSError** error) {
+                   NSError** error,
+                   bool* profilePackLoaded = nullptr) {
     if (bundlePath.length == 0) {
         SetRuntimeError(error, @"Percorso del bundle vuoto.");
         return false;
     }
-    mosaic::compatibility::CompatibilityAnalyzer analyzer;
+    mosaic::compatibility::CompatibilityDatabase database;
+    const bool loadedProfiles = LoadCompatibilityProfiles(database);
+    if (profilePackLoaded != nullptr) *profilePackLoaded = loadedProfiles;
+    mosaic::compatibility::CompatibilityAnalyzer analyzer(
+        loadedProfiles ? &database : nullptr);
     const mosaic::core::Status status = analyzer.analyze(
         std::string(bundlePath.fileSystemRepresentation), report);
     if (!status) {
@@ -387,7 +430,9 @@ mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
     return registry.release();
 }
 
-NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport& report) {
+NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport& report,
+                               NSString* bundlePath,
+                               bool profilePackLoaded) {
     NSMutableArray* dependencyRecords = [NSMutableArray arrayWithCapacity:report.dependencyRecords.size()];
     for (const auto& dependency : report.dependencyRecords) {
         [dependencyRecords addObject:@{
@@ -406,11 +451,26 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
     for (const auto& dependency : report.dependencies) {
         [dependencies addObject:StringFromUTF8(dependency)];
     }
+
+    NSMutableDictionary* dependencySummary = [NSMutableDictionary dictionary];
+    for (const auto& dependency : report.dependencyRecords) {
+        NSString* label = DependencyDispositionLabel(dependency.disposition);
+        NSInteger count = [dependencySummary[label] integerValue];
+        dependencySummary[label] = @(count + 1);
+    }
+
+    NSDictionary* aotAttributes = [NSFileManager.defaultManager
+        attributesOfItemAtPath:AOTImagePathForBundle(bundlePath) error:nil];
+    BOOL aotPresent = aotAttributes != nil;
+    NSNumber* aotSize = aotAttributes[NSFileSize] ?: @0;
+    NSDate* aotModifiedAt = aotAttributes[NSFileModificationDate];
+    NSString* architecture = ArchitectureName(report.architecture);
     return @{
         @"bundleIdentifier" : StringFromUTF8(report.identity.bundleIdentifier),
         @"executable" : StringFromUTF8(report.identity.executableName),
         @"version" : StringFromUTF8(report.identity.version),
-        @"architecture" : ArchitectureName(report.architecture),
+        @"architecture" : architecture,
+        @"architectureSupported" : @(MOSAICArchitectureIsSupported(architecture)),
         @"state" : CompatibilityStateLabel(report.state),
         @"stateCode" : @(static_cast<NSInteger>(report.state)),
         @"executionPreference" : StringFromUTF8(
@@ -422,6 +482,12 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         @"dependencyRecords" : dependencyRecords,
         @"hasEntryPoint" : @(report.hasEntryPoint),
         @"hasCodeSignature" : @(report.hasCodeSignature),
+        @"generatedAt" : ISO8601DateString([NSDate date]),
+        @"profilePackLoaded" : @(profilePackLoaded),
+        @"aotImagePresent" : @(aotPresent),
+        @"aotImageSize" : aotSize,
+        @"aotImageModifiedAt" : aotModifiedAt ? ISO8601DateString(aotModifiedAt) : @"",
+        @"dependencySummary" : dependencySummary,
     };
 }
 
@@ -429,13 +495,15 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
 
 NSDictionary* MOSAICAnalyzeCompatibility(NSString* bundlePath, NSError** error) {
     mosaic::compatibility::CompatibilityReport report;
-    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
-    return ReportDictionary(report);
+    bool profilePackLoaded = false;
+    if (!AnalyzeBundle(bundlePath, report, error, &profilePackLoaded)) return nil;
+    return ReportDictionary(report, bundlePath, profilePackLoaded);
 }
 
 NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error) {
     mosaic::compatibility::CompatibilityReport report;
-    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
+    bool profilePackLoaded = false;
+    if (!AnalyzeBundle(bundlePath, report, error, &profilePackLoaded)) return nil;
     std::unique_ptr<mosaic::exec::ProviderRegistry> providers(
         FrontendProviderRegistry(bundlePath));
     mosaic::runtime::ApplicationRuntime runtime;
@@ -460,6 +528,15 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
             break;
         }
     }
+    NSString* nextAction = @"Avvia l'app con il provider selezionato.";
+    if (plan.requiresPreparation) {
+        nextAction = @"Genera l'immagine AOT prima di avviare l'app.";
+    } else if (!plan.available || plan.provider == mosaic::exec::ProviderKind::Unknown) {
+        nextAction = @"Nessun provider pronto: verifica compatibilità e dipendenze.";
+    } else if (plan.usesJIT) {
+        nextAction = @"Avvia con cautela: il provider selezionato usa JIT.";
+    }
+    NSDictionary* analysis = ReportDictionary(report, bundlePath, profilePackLoaded);
     NSMutableArray* candidates = [NSMutableArray arrayWithCapacity:plan.candidates.size()];
     for (const auto& candidate : plan.candidates) {
         [candidates addObject:@{
@@ -483,6 +560,12 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
         @"requiresPreparation" : @(plan.requiresPreparation),
         @"usesJIT" : @(plan.usesJIT),
         @"rationale" : StringFromUTF8(plan.rationale),
+        @"nextAction" : nextAction,
+        @"generatedAt" : ISO8601DateString([NSDate date]),
+        @"analysis" : analysis,
+        @"profileID" : analysis[@"profileID"] ?: @"",
+        @"compatibilityReason" : analysis[@"reason"] ?: @"",
+        @"aotImagePresent" : analysis[@"aotImagePresent"] ?: @NO,
         @"candidates" : candidates,
         @"compatibilityState" : CompatibilityStateLabel(report.state),
     };
@@ -490,7 +573,7 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
 
 NSString* MOSAICCompatibilityMarkdownForBundle(NSString* bundlePath, NSError** error) {
     mosaic::compatibility::CompatibilityReport report;
-    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
+    if (!AnalyzeBundle(bundlePath, report, error, nullptr)) return nil;
     return StringFromUTF8(report.toMarkdown());
 }
 

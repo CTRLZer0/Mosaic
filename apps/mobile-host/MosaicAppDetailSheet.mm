@@ -25,6 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) BOOL technicalExpanded;
 @property(nonatomic, assign) BOOL technicalLoading;
 @property(nonatomic, assign) BOOL buildingAOT;
+@property(nonatomic, assign) BOOL runtimeOperationInFlight;
 @end
 
 @implementation MosaicAppDetailSheet
@@ -560,12 +561,36 @@ NS_ASSUME_NONNULL_BEGIN
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* report = (NSDictionary*)result;
-        self.statusValueLabel.text = report[@"state"] ?: @"Sconosciuto";
+        NSString* state = [self localizedCompatibilityState:report[@"state"]];
+        self.statusValueLabel.text = state;
         self.statusValueLabel.textColor = [self colorForStateCode:[report[@"stateCode"] integerValue]];
-        NSMutableString* message = [NSMutableString stringWithFormat:@"%@\n%@\n\n%@",
-            report[@"state"] ?: @"Stato sconosciuto",
+        NSMutableString* message = [NSMutableString stringWithFormat:
+            @"%@ · %@\n%@\n\n%@",
+            state,
             report[@"architecture"] ?: @"Architettura sconosciuta",
+            [self formattedGeneratedAt:report[@"generatedAt"]],
             report[@"reason"] ?: @"Nessuna motivazione disponibile"];
+        NSString* profile = report[@"profileID"];
+        if (profile.length > 0) {
+            [message appendFormat:@"\nProfilo: %@", profile];
+        } else {
+            [message appendString:@"\nProfilo: nessuna corrispondenza"];
+        }
+        [message appendFormat:@"\n\nIngresso: %@ · Firma: %@ · AOT: %@",
+            [report[@"hasEntryPoint"] boolValue] ? @"presente" : @"mancante",
+            [report[@"hasCodeSignature"] boolValue] ? @"presente" : @"mancante",
+            [report[@"aotImagePresent"] boolValue] ?
+                [NSString stringWithFormat:@"presente (%@)",
+                    [MOSAICLibraryManager formattedSize:[report[@"aotImageSize"] unsignedLongLongValue]]]
+                : @"non generata"];
+        NSDictionary* dependencySummary = report[@"dependencySummary"];
+        if (dependencySummary.count > 0) {
+            [message appendString:@"\n\nDipendenze per categoria:"];
+            for (NSString* key in [dependencySummary.allKeys sortedArrayUsingSelector:
+                                   @selector(localizedCaseInsensitiveCompare:)]) {
+                [message appendFormat:@"\n• %@: %@", key, dependencySummary[key]];
+            }
+        }
         NSArray* findings = report[@"findings"];
         if (findings.count > 0) {
             [message appendString:@"\n\nRisultati:\n"];
@@ -582,19 +607,46 @@ NS_ASSUME_NONNULL_BEGIN
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* plan = (NSDictionary*)result;
-        NSMutableString* message = [NSMutableString stringWithFormat:@"%@\n%@\n\n%@",
+        NSString* readiness = [plan[@"ready"] boolValue]
+            ? @"Pronto per l'avvio"
+            : ([plan[@"requiresPreparation"] boolValue]
+                   ? @"Preparazione richiesta"
+                   : @"Non pronto");
+        NSMutableString* message = [NSMutableString stringWithFormat:
+            @"%@\n%@\nPreferenza: %@\n\n%@\n\n%@",
             plan[@"providerName"] ?: @"Nessun provider",
-            [plan[@"ready"] boolValue] ? @"Pronto" : @"Preparazione richiesta",
+            readiness,
+            plan[@"requestedPreference"] ?: @"Auto",
+            plan[@"nextAction"] ?: @"Nessuna azione suggerita.",
             plan[@"rationale"] ?: @"Nessuna motivazione disponibile"];
+        [message appendFormat:@"\n\nGenerato %@ · JIT %@",
+            [self formattedGeneratedAt:plan[@"generatedAt"]],
+            [plan[@"usesJIT"] boolValue] ? @"attivo" : @"disattivato"];
+        NSDictionary* analysis = plan[@"analysis"];
+        if (analysis.count > 0) {
+            [message appendFormat:@"\nCompatibilità: %@ · %@",
+                [self localizedCompatibilityState:analysis[@"state"]],
+                analysis[@"architecture"] ?: @"architettura sconosciuta"];
+        }
         NSArray* candidates = plan[@"candidates"];
         if (candidates.count > 0) {
             [message appendString:@"\n\nProvider disponibili:\n"];
             for (NSDictionary* candidate in candidates) {
-                [message appendFormat:@"• %@ — %@%@\n", candidate[@"name"],
-                    [candidate[@"available"] boolValue] ? @"disponibile" : @"non disponibile",
-                    [candidate[@"prepared"] boolValue] ? @" · pronto" : @" · non pronto"];
+                NSString* availability = [candidate[@"available"] boolValue]
+                    ? ([candidate[@"prepared"] boolValue] ? @"pronto" : @"da preparare")
+                    : @"non disponibile";
+                [message appendFormat:@"• %@ — %@%@%@\n", candidate[@"name"],
+                    availability,
+                    [candidate[@"fileBackedExec"] boolValue] ? @" · file-backed" : @"",
+                    [candidate[@"jitEnabled"] boolValue] ? @" · JIT" : @""];
             }
         }
+        self.statusValueLabel.text = readiness;
+        self.statusValueLabel.textColor = [plan[@"ready"] boolValue]
+            ? UIColor.systemGreenColor
+            : ([plan[@"requiresPreparation"] boolValue]
+                   ? UIColor.systemOrangeColor
+                   : UIColor.systemRedColor);
         [self showAlertWithTitle:@"Piano di esecuzione" message:message];
     }];
 }
@@ -621,6 +673,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)runRuntimeOperationWithTitle:(NSString*)title
                               worker:(id _Nullable (^)(NSError** error))worker
                           completion:(void (^)(id result))completion {
+    if (self.runtimeOperationInFlight) {
+        return;
+    }
+    self.runtimeOperationInFlight = YES;
+    self.quickActionsStack.userInteractionEnabled = NO;
+    self.toolsButton.enabled = NO;
     UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
         initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     spinner.translatesAutoresizingMaskIntoConstraints = NO;
@@ -633,6 +691,9 @@ NS_ASSUME_NONNULL_BEGIN
         id result = worker(&error);
         dispatch_async(dispatch_get_main_queue(), ^{
             [spinner removeFromSuperview];
+            self.runtimeOperationInFlight = NO;
+            self.quickActionsStack.userInteractionEnabled = YES;
+            self.toolsButton.enabled = YES;
             if (result == nil) {
                 [self showAlertWithTitle:[NSString stringWithFormat:@"%@ non riuscita", title]
                                  message:error.localizedDescription ?: @"Errore sconosciuto."];
@@ -650,6 +711,25 @@ NS_ASSUME_NONNULL_BEGIN
         case 2: return UIColor.systemBlueColor;
         default: return UIColor.systemRedColor;
     }
+}
+
+- (NSString*)localizedCompatibilityState:(NSString*)state {
+    if ([state isEqualToString:@"Ready"]) return @"Pronta";
+    if ([state isEqualToString:@"Preparation required"]) return @"Preparazione richiesta";
+    if ([state isEqualToString:@"Experimental"]) return @"Sperimentale";
+    if ([state isEqualToString:@"Unsupported"]) return @"Non supportata";
+    return state.length > 0 ? state : @"Sconosciuto";
+}
+
+- (NSString*)formattedGeneratedAt:(NSString*)timestamp {
+    if (timestamp.length == 0) return @"aggiornato ora";
+    NSISO8601DateFormatter* isoFormatter = [[NSISO8601DateFormatter alloc] init];
+    NSDate* date = [isoFormatter dateFromString:timestamp];
+    if (!date) return [NSString stringWithFormat:@"aggiornato %@", timestamp];
+    NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+    formatter.dateStyle = NSDateFormatterShortStyle;
+    formatter.timeStyle = NSDateFormatterShortStyle;
+    return [NSString stringWithFormat:@"aggiornato %@", [formatter stringFromDate:date]];
 }
 
 - (void)logsTapped {

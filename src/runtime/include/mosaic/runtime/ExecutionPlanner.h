@@ -21,7 +21,13 @@ struct ExecutionPlan {
     std::string rationale;
     std::vector<exec::ProviderSnapshot> candidates;
 
-    bool isReady() const { return available && provider != exec::ProviderKind::Unknown; }
+    /// A selected provider is only launchable once all preparation work has
+    /// completed.  In particular, the planner deliberately returns an
+    /// available-but-unprepared AOT provider so the UI can explain the next
+    /// step instead of silently falling back to a slower backend.
+    bool isReady() const {
+        return available && provider != exec::ProviderKind::Unknown && !requiresPreparation;
+    }
 };
 
 /// Selects an execution provider from registry metadata. The mobile frontend
