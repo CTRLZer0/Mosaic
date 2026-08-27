@@ -19,3 +19,20 @@ runtime install name and implementation state. A surface is marked as a
 `CompatibilityFallback` until it has a functional Mosaic backend; this keeps
 compatibility reports honest and makes the remaining reimplementation work
 visible.
+
+## Guest closure audit
+
+Before launching a complex guest, audit its complete Mach-O import closure
+against the iOS SDK and the built shim providers:
+
+```sh
+python3 scripts/audit_guest_compatibility.py \
+  /Applications/ChatGPT.app \
+  --shim-root ios/MosaicAOT/.build/sym/Debug-iphoneos \
+  --summary --strict
+```
+
+The command is read-only and returns a non-zero status for required symbols
+that are not covered. Use `--output build/compatibility/guest.json` to keep a
+machine-readable report for the compatibility review. Weak imports remain
+visible as optional gaps instead of being mistaken for launch blockers.
