@@ -5,12 +5,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-08-28 — locate free virtual-memory gaps before Chromium reservations.
  * - 2026-08-28 — search hinted virtual-address placements before random fallback.
  * - 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
  */
 
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <mach/vm_region.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/mman.h>
@@ -118,11 +120,105 @@ static bool MosaicTryAllocateVirtualReservation(mach_port_t task,
     return false;
 }
 
+static bool MosaicFindFreeVirtualGap(mach_port_t task,
+                                     void* hint,
+                                     size_t length,
+                                     vm_size_t alignment,
+                                     vm_address_t* result,
+                                     kern_return_t* failureStatus) {
+    const vm_address_t preferred = (vm_address_t)(uintptr_t)hint;
+    const vm_address_t minimumAddress = (vm_address_t)1 << 32;
+    vm_address_t cursor = minimumAddress;
+    vm_address_t firstCandidate = 0;
+
+    for (;;) {
+        vm_address_t regionAddress = cursor;
+        vm_size_t regionSize = 0;
+        vm_region_basic_info_data_64_t regionInfo = {0};
+        mach_msg_type_number_t regionInfoCount = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t objectName = MACH_PORT_NULL;
+        kern_return_t status = vm_region_64(
+            task,
+            &regionAddress,
+            &regionSize,
+            VM_REGION_BASIC_INFO_64,
+            (vm_region_info_t)&regionInfo,
+            &regionInfoCount,
+            &objectName
+        );
+        if (objectName != MACH_PORT_NULL) {
+            mach_port_deallocate(mach_task_self(), objectName);
+        }
+        if (status != KERN_SUCCESS) {
+            if (status == KERN_INVALID_ADDRESS) {
+                const vm_address_t alignedCursor =
+                    (cursor + alignment - 1) & ~(alignment - 1);
+                if (alignedCursor >= cursor &&
+                    UINTPTR_MAX - alignedCursor >= length &&
+                    firstCandidate == 0) {
+                    firstCandidate = alignedCursor;
+                }
+            }
+            if (status != KERN_INVALID_ADDRESS && failureStatus != NULL) {
+                *failureStatus = status;
+            }
+            break;
+        }
+        if (regionAddress < cursor || regionSize == 0) {
+            if (failureStatus != NULL) *failureStatus = KERN_INVALID_ADDRESS;
+            break;
+        }
+
+        const vm_address_t gapEnd = regionAddress;
+        const vm_address_t alignedCursor =
+            (cursor + alignment - 1) & ~(alignment - 1);
+        if (gapEnd > alignedCursor && gapEnd - alignedCursor >= length) {
+            vm_address_t candidate = alignedCursor;
+            const vm_address_t preferredCandidate =
+                preferred & ~(alignment - 1);
+            if (preferredCandidate >= alignedCursor &&
+                preferredCandidate <= gapEnd - length) {
+                candidate = preferredCandidate;
+            }
+            if (firstCandidate == 0) firstCandidate = candidate;
+            if (candidate == preferredCandidate && preferred != 0) {
+                *result = (vm_address_t)candidate;
+                return true;
+            }
+        }
+
+        if (regionAddress > UINTPTR_MAX - regionSize) {
+            break;
+        }
+        cursor = regionAddress + regionSize;
+    }
+
+    if (firstCandidate != 0) {
+        *result = firstCandidate;
+        return true;
+    }
+    if (failureStatus != NULL && *failureStatus == KERN_SUCCESS) {
+        *failureStatus = KERN_NO_SPACE;
+    }
+    return false;
+}
+
 static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
                                               kern_return_t* lastFailure) {
     mach_port_t task = mach_task_self();
     const vm_size_t chunkSize = (vm_size_t)1 << 30;
     kern_return_t failureStatus = KERN_NO_SPACE;
+
+    vm_address_t gapCandidate = 0;
+    if (MosaicFindFreeVirtualGap(task, hint, length, chunkSize,
+                                 &gapCandidate, &failureStatus)) {
+        void* result = NULL;
+        if (MosaicTryAllocateVirtualReservation(task, gapCandidate, length,
+                                                 chunkSize, &result,
+                                                 &failureStatus)) {
+            return result;
+        }
+    }
 
     // Chromium supplies a preferred base. Try aligned placements around it
     // before asking the kernel for an arbitrary first chunk; this avoids the
@@ -181,8 +277,8 @@ void mosaic_prepare_guest_address_space(void* hint, size_t length, size_t count)
         return;
     }
     if (count > 2) count = 2;
+    kern_return_t failureStatus = KERN_SUCCESS;
     for (size_t index = 0; index < count; ++index) {
-        kern_return_t failureStatus = KERN_SUCCESS;
         void* reservation = MosaicAllocateVirtualReservation(
             hint, length, &failureStatus);
         if (reservation == MAP_FAILED) {
@@ -190,6 +286,21 @@ void mosaic_prepare_guest_address_space(void* hint, size_t length, size_t count)
         }
         mosaicPreparedReservationLength = length;
         mosaicPreparedReservations[mosaicPreparedReservationCount++] = reservation;
+    }
+    char message[192];
+    int messageLength = snprintf(
+        message,
+        sizeof(message),
+        "[MosaicSys] guest address space prepared=%zu requested=%zu len=%zu mach=%d\n",
+        mosaicPreparedReservationCount,
+        count,
+        length,
+        failureStatus
+    );
+    if (messageLength > 0) {
+        (void)write(STDERR_FILENO, message,
+                    (size_t)(messageLength < (int)sizeof(message)
+                        ? messageLength : (int)sizeof(message)));
     }
 }
 
