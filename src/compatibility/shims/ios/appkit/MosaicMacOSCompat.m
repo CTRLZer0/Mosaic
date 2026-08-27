@@ -8,6 +8,7 @@
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-27 — implement the LaunchServices default-handler entry point.
  * - 2026-08-27 — implement the Accessibility trust query for iOS guests.
+ * - 2026-08-27 — expose the Accessibility trust-prompt option key.
  */
 
 #import <Foundation/Foundation.h>
@@ -60,6 +61,9 @@ Boolean AXIsProcessTrustedWithOptions(CFDictionaryRef options) {
     (void)options;
     return 0;
 }
+
+__attribute__((used, visibility("default")))
+CFStringRef kAXTrustedCheckOptionPrompt = CFSTR("AXTrustedCheckOptionPrompt");
 
 MOSAIC_STUB_FUNCTION(AXObserverAddNotification)
 MOSAIC_STUB_FUNCTION(AXObserverCreateWithInfoCallback)
