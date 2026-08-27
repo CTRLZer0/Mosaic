@@ -29,63 +29,31 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Impostazioni";
-    self.navigationItem.rightBarButtonItem =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:self
-                                                      action:@selector(dismissSettings)];
     [self.collectionView registerClass:UICollectionViewListCell.class
             forCellWithReuseIdentifier:@"SidebarCell"];
     self.collectionView.backgroundColor = UIColor.clearColor;
 
     self.categories = @[
-        @{ @"title" : @"Interazione", @"icon" : @"hand.tap",
-           @"color" : UIColor.systemBlueColor,
+        @{ @"title" : @"Generale", @"icon" : @"gearshape",
            @"cat" : @(MOSAICSettingsCategoryInteraction) },
-        @{ @"title" : @"Esecuzione", @"icon" : @"cpu",
-           @"color" : UIColor.systemPurpleColor,
-           @"cat" : @(MOSAICSettingsCategoryExecution) },
-        @{ @"title" : @"Certificato di firma", @"icon" : @"signature",
-           @"color" : UIColor.systemOrangeColor,
-           @"cat" : @(MOSAICSettingsCategoryCertificate) },
-        @{ @"title" : @"Informazioni", @"icon" : @"info.circle",
-           @"color" : UIColor.systemGrayColor,
-           @"cat" : @(MOSAICSettingsCategoryInfo) },
+        @{ @"title" : @"Aspetto", @"icon" : @"paintbrush",
+           @"cat" : @(MOSAICSettingsCategoryAppearance) },
         @{ @"title" : @"Libreria", @"icon" : @"square.grid.2x2",
-           @"color" : UIColor.systemGreenColor,
            @"cat" : @(MOSAICSettingsCategoryLibrary) },
-        @{ @"title" : @"Log e crash", @"icon" : @"doc.text",
-           @"color" : UIColor.systemRedColor,
+        @{ @"title" : @"Esecuzione", @"icon" : @"cpu",
+           @"cat" : @(MOSAICSettingsCategoryExecution) },
+        @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield",
+           @"cat" : @(MOSAICSettingsCategoryCompatibility) },
+        @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive",
+           @"cat" : @(MOSAICSettingsCategoryStorage) },
+        @{ @"title" : @"Log", @"icon" : @"doc.text",
            @"cat" : @(MOSAICSettingsCategoryLogs) },
-        @{ @"title" : @"Crediti", @"icon" : @"heart",
-           @"color" : UIColor.systemPinkColor,
-           @"cat" : @(MOSAICSettingsCategoryCredits) },
+        @{ @"title" : @"Sviluppatore", @"icon" : @"hammer",
+           @"cat" : @(MOSAICSettingsCategoryInfo) },
     ];
 }
 
 #pragma mark - Icon tiles
-
-/// Renders an SF Symbol on a rounded, tinted tile — the iOS 18+ Settings look.
-- (UIImage*)iconTileForSymbol:(NSString*)symbolName color:(UIColor*)color {
-    CGFloat size = 30;
-    UIGraphicsImageRenderer* renderer =
-        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-        (void)context;
-        UIBezierPath* path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, size, size)
-                                                        cornerRadius:7];
-        [color setFill];
-        [path fill];
-        UIImage* symbol = [UIImage systemImageNamed:symbolName];
-        symbol = [symbol imageWithConfiguration:
-            [UIImageSymbolConfiguration configurationWithPointSize:16
-                                                            weight:UIImageSymbolWeightMedium]];
-        symbol = [symbol imageWithTintColor:UIColor.whiteColor
-                              renderingMode:UIImageRenderingModeAlwaysOriginal];
-        CGFloat x = (size - symbol.size.width) / 2;
-        CGFloat y = (size - symbol.size.height) / 2;
-        [symbol drawInRect:CGRectMake(x, y, symbol.size.width, symbol.size.height)];
-    }];
-}
 
 #pragma mark - Collection view
 
@@ -110,8 +78,9 @@ NS_ASSUME_NONNULL_BEGIN
         [UIListContentConfiguration sidebarCellConfiguration];
     content.text = item[@"title"];
     content.textProperties.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    content.image = [self iconTileForSymbol:item[@"icon"] color:item[@"color"]];
-    content.imageProperties.reservedLayoutSize = CGSizeMake(30, 30);
+    content.image = [UIImage systemImageNamed:item[@"icon"]];
+    content.imageProperties.tintColor = UIColor.secondaryLabelColor;
+    content.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
     cell.contentConfiguration = content;
     cell.accessories = @[];
     return cell;

@@ -953,21 +953,59 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     if (self.executing) {
         return;
     }
-    if (![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
-        UIAlertController* missing = [UIAlertController
-            alertControllerWithTitle:@"App non pronta"
-                             message:@"Questa app non contiene Contents/Resources/Mosaic/main.aot. "
-                                      "Preparala sul Mac con mosaic-aot e importala di nuovo."
+    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
+    NSString* architecture = MOSAICDetectArchitecture(bundleURL.path);
+    if (!MOSAICArchitectureIsSupported(architecture)) {
+        UIAlertController* unsupported = [UIAlertController
+            alertControllerWithTitle:@"App non supportata"
+                             message:@"Questa app non contiene una slice ARM64/ARM64e eseguibile su iPad."
                       preferredStyle:UIAlertControllerStyleAlert];
-        [missing addAction:[UIAlertAction actionWithTitle:@"OK"
-                                                    style:UIAlertActionStyleCancel
-                                                  handler:nil]];
-        [self presentViewController:missing animated:YES completion:nil];
+        [unsupported addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                         style:UIAlertActionStyleCancel
+                                                       handler:nil]];
+        [self presentViewController:unsupported animated:YES completion:nil];
+        return;
+    }
+    if (![MOSAICLibraryManager.sharedManager isAOTReady:entry]) {
+        UIAlertController* preparing = [UIAlertController
+            alertControllerWithTitle:@"Preparazione automatica"
+                             message:@"Mosaic sta preparando l'immagine AOT. Puoi continuare a usare l'app mentre lavora."
+                      preferredStyle:UIAlertControllerStyleAlert];
+        UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        spinner.translatesAutoresizingMaskIntoConstraints = NO;
+        [preparing.view addSubview:spinner];
+        [spinner.centerXAnchor constraintEqualToAnchor:preparing.view.centerXAnchor].active = YES;
+        [spinner.bottomAnchor constraintEqualToAnchor:preparing.view.bottomAnchor constant:-18].active = YES;
+        [spinner startAnimating];
+        [preparing addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                                       style:UIAlertActionStyleCancel
+                                                     handler:nil]];
+        [self presentViewController:preparing animated:YES completion:nil];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError* error = nil;
+            BOOL prepared = MOSAICBuildAOTImage(bundleURL.path, &error);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [preparing dismissViewControllerAnimated:YES completion:^{
+                    if (!prepared) {
+                        UIAlertController* failed = [UIAlertController
+                            alertControllerWithTitle:@"Preparazione non riuscita"
+                                             message:error.localizedDescription ?: @"Mosaic non ha potuto preparare l'app."
+                                      preferredStyle:UIAlertControllerStyleAlert];
+                        [failed addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                                     style:UIAlertActionStyleCancel
+                                                                   handler:nil]];
+                        [self presentViewController:failed animated:YES completion:nil];
+                        return;
+                    }
+                    [self applySortAndReload];
+                    [self launchEntry:entry];
+                }];
+            });
+        });
         return;
     }
     self.executing = YES;
-
-    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
     MosaicGuestConsoleController* console =
         [[MosaicGuestConsoleController alloc] initWithBundlePath:bundleURL.path
                                                         appName:entry.name

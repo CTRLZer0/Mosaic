@@ -1,5 +1,7 @@
 #import "MosaicAppDetailSheet.h"
 
+#import "MosaicAppLogsController.h"
+#import "MosaicLogManager.h"
 #import "MosaicRuntime.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -14,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) UIButton* runButton;
 @property(nonatomic, strong, nullable) UIButton* buildAOTButton;
 @property(nonatomic, strong) UIStackView* actionsStack;
+@property(nonatomic, strong) UIStackView* inspectorStack;
 @property(nonatomic, strong) UIStackView* primaryStack;
 @property(nonatomic, strong) UIStackView* infoStack;
 @property(nonatomic, strong, nullable) UILabel* statusValueLabel;
@@ -101,7 +104,10 @@ NS_ASSUME_NONNULL_BEGIN
     configuration.imagePadding = 8;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     self.runButton.configuration = configuration;
-    self.runButton.enabled = aotReady && supported;
+    // Launching an imported app may trigger automatic AOT preparation in the
+    // host. Keep the primary action available so users do not need to learn
+    // the internal image-generation workflow first.
+    self.runButton.enabled = supported;
     [self.runButton addTarget:self
                        action:@selector(runTapped)
              forControlEvents:UIControlEventTouchUpInside];
@@ -112,7 +118,7 @@ NS_ASSUME_NONNULL_BEGIN
         self.buildAOTButton.translatesAutoresizingMaskIntoConstraints = NO;
         UIButtonConfiguration* buildConfiguration =
             [UIButtonConfiguration borderedProminentButtonConfiguration];
-        buildConfiguration.title = @"Genera immagine AOT";
+        buildConfiguration.title = @"Prepara AOT";
         buildConfiguration.image = [UIImage systemImageNamed:@"hammer.fill"];
         buildConfiguration.imagePadding = 8;
         buildConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -142,17 +148,60 @@ NS_ASSUME_NONNULL_BEGIN
     self.actionsStack.distribution = UIStackViewDistributionFillEqually;
     self.actionsStack.spacing = 10;
 
+    UIButton* analyzeButton = [self actionButtonWithTitle:@"Analizza compatibilità"
+                                                     image:@"checkmark.seal"
+                                                    action:@selector(analyzeTapped)];
+    UIButton* planButton = [self actionButtonWithTitle:@"Piano di esecuzione"
+                                                  image:@"arrow.triangle.branch"
+                                                 action:@selector(planTapped)];
+    UIButton* dependenciesButton = [self actionButtonWithTitle:@"Dipendenze"
+                                                          image:@"shippingbox"
+                                                         action:@selector(dependenciesTapped)];
+    UIButton* logsButton = [self actionButtonWithTitle:@"Log"
+                                                image:@"doc.text"
+                                               action:@selector(logsTapped)];
+    UIButton* dataButton = [self actionButtonWithTitle:@"Dati app"
+                                                image:@"folder"
+                                               action:@selector(dataTapped)];
+    UIButton* reportButton = [self actionButtonWithTitle:@"Esporta report"
+                                                  image:@"square.and.arrow.up"
+                                                 action:@selector(reportTapped)];
+    UIButton* diagnosticButton = [self actionButtonWithTitle:@"Pacchetto diagnostico"
+                                                       image:@"stethoscope"
+                                                      action:@selector(diagnosticTapped)];
+    UIButton* profileButton = [self actionButtonWithTitle:@"Profilo compatibilità"
+                                                    image:@"person.text.rectangle"
+                                                   action:@selector(profileTapped)];
+    self.inspectorStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        [self actionRowWithButtons:@[ analyzeButton, planButton ]],
+        [self actionRowWithButtons:@[ dependenciesButton, logsButton ]],
+        [self actionRowWithButtons:@[ dataButton, reportButton ]],
+        [self actionRowWithButtons:@[ diagnosticButton, profileButton ]],
+    ]];
+    self.inspectorStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.inspectorStack.axis = UILayoutConstraintAxisVertical;
+    self.inspectorStack.spacing = 8;
+
     NSMutableArray* primaryViews = [NSMutableArray arrayWithObject:self.runButton];
     if (self.buildAOTButton) {
         [primaryViews addObject:self.buildAOTButton];
     }
     [primaryViews addObject:self.actionsStack];
+    [primaryViews addObject:self.inspectorStack];
 
     self.primaryStack = [[UIStackView alloc] initWithArrangedSubviews:primaryViews];
     self.primaryStack.translatesAutoresizingMaskIntoConstraints = NO;
     self.primaryStack.axis = UILayoutConstraintAxisVertical;
     self.primaryStack.spacing = 10;
     [self.view addSubview:self.primaryStack];
+}
+
+- (UIStackView*)actionRowWithButtons:(NSArray<UIButton*>*)buttons {
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.distribution = UIStackViewDistributionFillEqually;
+    row.spacing = 8;
+    return row;
 }
 
 - (UIButton*)actionButtonWithTitle:(NSString*)title
@@ -433,7 +482,7 @@ NS_ASSUME_NONNULL_BEGIN
             self.buildingAOT = NO;
             self.buildAOTButton.enabled = YES;
             UIButtonConfiguration* current = self.buildAOTButton.configuration;
-            current.title = @"Genera immagine AOT";
+            current.title = @"Prepara AOT";
             current.image = [UIImage systemImageNamed:@"hammer.fill"];
             self.buildAOTButton.configuration = current;
 
@@ -467,6 +516,245 @@ NS_ASSUME_NONNULL_BEGIN
             [self presentViewController:alert animated:YES completion:nil];
         });
     });
+}
+
+#pragma mark - Compatibility and diagnostics
+
+- (void)analyzeTapped {
+    [self runRuntimeOperationWithTitle:@"Analisi compatibilità"
+                                worker:^id _Nullable(NSError** error) {
+        return MOSAICAnalyzeCompatibility(
+            [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
+    } completion:^(id result) {
+        NSDictionary* report = (NSDictionary*)result;
+        self.statusValueLabel.text = report[@"state"] ?: @"Sconosciuto";
+        self.statusValueLabel.textColor = [self colorForStateCode:[report[@"stateCode"] integerValue]];
+        NSMutableString* message = [NSMutableString stringWithFormat:@"%@\n%@\n\n%@",
+            report[@"state"] ?: @"Stato sconosciuto",
+            report[@"architecture"] ?: @"Architettura sconosciuta",
+            report[@"reason"] ?: @"Nessuna motivazione disponibile"];
+        NSArray* findings = report[@"findings"];
+        if (findings.count > 0) {
+            [message appendString:@"\n\nRisultati:\n"];
+            for (NSString* finding in findings) [message appendFormat:@"• %@\n", finding];
+        }
+        [self showAlertWithTitle:@"Compatibilità" message:message];
+    }];
+}
+
+- (void)planTapped {
+    [self runRuntimeOperationWithTitle:@"Piano di esecuzione"
+                                worker:^id _Nullable(NSError** error) {
+        return MOSAICExecutionPlanForBundle(
+            [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
+    } completion:^(id result) {
+        NSDictionary* plan = (NSDictionary*)result;
+        NSMutableString* message = [NSMutableString stringWithFormat:@"%@\n%@\n\n%@",
+            plan[@"providerName"] ?: @"Nessun provider",
+            [plan[@"ready"] boolValue] ? @"Pronto" : @"Preparazione richiesta",
+            plan[@"rationale"] ?: @"Nessuna motivazione disponibile"];
+        NSArray* candidates = plan[@"candidates"];
+        if (candidates.count > 0) {
+            [message appendString:@"\n\nProvider disponibili:\n"];
+            for (NSDictionary* candidate in candidates) {
+                [message appendFormat:@"• %@ — %@%@\n", candidate[@"name"],
+                    [candidate[@"available"] boolValue] ? @"disponibile" : @"non disponibile",
+                    [candidate[@"prepared"] boolValue] ? @" · pronto" : @" · non pronto"];
+            }
+        }
+        [self showAlertWithTitle:@"Piano di esecuzione" message:message];
+    }];
+}
+
+- (void)dependenciesTapped {
+    [self runRuntimeOperationWithTitle:@"Dipendenze"
+                                worker:^id _Nullable(NSError** error) {
+        return MOSAICAnalyzeCompatibility(
+            [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
+    } completion:^(id result) {
+        NSArray* records = [(NSDictionary*)result objectForKey:@"dependencyRecords"];
+        if (records.count == 0) {
+            [self showAlertWithTitle:@"Dipendenze" message:@"Nessuna dipendenza rilevata."];
+            return;
+        }
+        NSMutableString* message = [NSMutableString string];
+        for (NSDictionary* record in records) {
+            [message appendFormat:@"%@\n%@\n\n", record[@"installName"], record[@"disposition"]];
+        }
+        [self showAlertWithTitle:@"Dipendenze" message:message];
+    }];
+}
+
+- (void)runRuntimeOperationWithTitle:(NSString*)title
+                              worker:(id _Nullable (^)(NSError** error))worker
+                          completion:(void (^)(id result))completion {
+    UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:spinner];
+    [spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor].active = YES;
+    [spinner.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor].active = YES;
+    [spinner startAnimating];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError* error = nil;
+        id result = worker(&error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [spinner removeFromSuperview];
+            if (result == nil) {
+                [self showAlertWithTitle:[NSString stringWithFormat:@"%@ non riuscita", title]
+                                 message:error.localizedDescription ?: @"Errore sconosciuto."];
+                return;
+            }
+            completion(result);
+        });
+    });
+}
+
+- (UIColor*)colorForStateCode:(NSInteger)stateCode {
+    switch (stateCode) {
+        case 0: return UIColor.systemGreenColor;
+        case 1: return UIColor.systemOrangeColor;
+        case 2: return UIColor.systemBlueColor;
+        default: return UIColor.systemRedColor;
+    }
+}
+
+- (void)logsTapped {
+    MosaicAppLogsController* logs = [[MosaicAppLogsController alloc] initWithAppName:self.entry.name];
+    [self.navigationController pushViewController:logs animated:YES];
+}
+
+- (void)dataTapped {
+    NSURL* dataURL = [MOSAICLibraryManager.sharedManager appDataDirectoryForEntry:self.entry create:YES];
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Dati app"
+        message:[NSString stringWithFormat:@"Ambiente isolato:\n%@", dataURL.path]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Chiudi" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Resetta dati" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction* action) {
+            (void)action;
+            NSError* error = nil;
+            BOOL ok = [MOSAICLibraryManager.sharedManager resetAppDataForEntry:self.entry error:&error];
+            [self showAlertWithTitle:ok ? @"Dati resettati" : @"Reset non riuscito"
+                             message:ok ? @"L'ambiente isolato è stato ricreato vuoto."
+                                       : error.localizedDescription];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)reportTapped {
+    NSString* bundlePath = [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError* error = nil;
+        NSString* markdown = MOSAICCompatibilityMarkdownForBundle(bundlePath, &error);
+        if (markdown == nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showAlertWithTitle:@"Report non disponibile"
+                                 message:error.localizedDescription ?: @"Analisi non riuscita."];
+            });
+            return;
+        }
+        NSString* fileName = [NSString stringWithFormat:@"%@-compatibility.md",
+                              self.entry.bundleIdentifier ?: self.entry.entryID];
+        NSURL* url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:fileName]];
+        [markdown writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIActivityViewController* activity = [[UIActivityViewController alloc]
+                initWithActivityItems:@[ url ] applicationActivities:nil];
+            activity.popoverPresentationController.sourceView = self.view;
+            activity.popoverPresentationController.sourceRect = self.view.bounds;
+            [self presentViewController:activity animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)diagnosticTapped {
+    NSString* bundlePath = [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path;
+    NSString* appName = self.entry.name;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError* error = nil;
+        NSString* report = MOSAICCompatibilityMarkdownForBundle(bundlePath, &error);
+        NSDictionary* plan = MOSAICExecutionPlanForBundle(bundlePath, &error);
+        if (report == nil || plan == nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showAlertWithTitle:@"Pacchetto non disponibile"
+                                 message:error.localizedDescription ?: @"Analisi non riuscita."];
+            });
+            return;
+        }
+        NSArray<MOSAICLogSession*>* sessions =
+            [MOSAICLogManager.sharedManager sessionsForApp:appName];
+        NSMutableString* diagnostic = [NSMutableString stringWithFormat:
+            @"# Mosaic Diagnostic Bundle\n\n"
+             "## Application\n\n"
+             "- Name: %@\n"
+             "- Bundle identifier: %@\n"
+             "- Version: %@\n"
+             "- Architecture: %@\n"
+             "- Imported: %@\n\n"
+             "## Execution plan\n\n"
+             "- Provider: %@\n"
+             "- Ready: %@\n"
+             "- Preparation required: %@\n"
+             "- Rationale: %@\n"
+             "- Recorded sessions: %lu\n\n"
+             "## Compatibility report\n\n%@",
+            self.entry.name ?: @"—",
+            self.entry.bundleIdentifier ?: @"—",
+            self.entry.version ?: @"—",
+            MOSAICDetectArchitecture(bundlePath) ?: @"—",
+            [MOSAICLibraryManager formattedDate:self.entry.importedAt],
+            plan[@"providerName"] ?: @"—",
+            [plan[@"ready"] boolValue] ? @"yes" : @"no",
+            [plan[@"requiresPreparation"] boolValue] ? @"yes" : @"no",
+            plan[@"rationale"] ?: @"—",
+            (unsigned long)sessions.count,
+            report];
+        if (sessions.count > 0) {
+            MOSAICLogSession* latest = sessions.firstObject;
+            NSString* contents = [MOSAICLogManager.sharedManager contentsForSession:latest];
+            if (contents.length > 65536) {
+                contents = [contents substringFromIndex:contents.length - 65536];
+            }
+            [diagnostic appendFormat:@"\n\n## Latest run log\n\n<pre>\n%@\n</pre>\n", contents];
+        }
+        NSString* fileName = [NSString stringWithFormat:@"%@-diagnostic.md",
+                              self.entry.bundleIdentifier ?: self.entry.entryID];
+        NSURL* url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:fileName]];
+        [diagnostic writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIActivityViewController* activity = [[UIActivityViewController alloc]
+                initWithActivityItems:@[ url ] applicationActivities:nil];
+            activity.popoverPresentationController.sourceView = self.view;
+            activity.popoverPresentationController.sourceRect = self.view.bounds;
+            [self presentViewController:activity animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)profileTapped {
+    [self runRuntimeOperationWithTitle:@"Profilo compatibilità"
+                                worker:^id _Nullable(NSError** error) {
+        return MOSAICAnalyzeCompatibility(
+            [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
+    } completion:^(id result) {
+        NSDictionary* report = (NSDictionary*)result;
+        NSString* profile = report[@"profileID"];
+        [self showAlertWithTitle:@"Profilo compatibilità"
+                         message:profile.length > 0
+                             ? [NSString stringWithFormat:@"Profilo applicato: %@", profile]
+                             : @"Nessun profilo dichiarativo corrisponde a questa app. Mosaic usa il percorso generico e segnala lo stato sperimentale."];
+    }];
+}
+
+- (void)showAlertWithTitle:(NSString*)title message:(NSString*)message {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                              style:UIAlertActionStyleDefault
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)hideBuildAOTButton {

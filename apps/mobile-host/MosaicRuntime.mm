@@ -9,7 +9,13 @@
 
 #include <mosaic/aot/AOTExecutionProvider.h>
 #include <mosaic/aot/AOTImage.h>
+#include <mosaic/compatibility/CompatibilityAnalyzer.h>
+#include <mosaic/compatibility/DependencyInspector.h>
+#include <mosaic/exec/ExecutionProvider.h>
+#include <mosaic/exec/ProviderRegistry.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
+
+#include <TargetConditionals.h>
 
 @implementation MOSAICExecutionOutcome
 @end
@@ -270,6 +276,222 @@ NSString* MOSAICDetectArchitecture(NSString* bundlePath) {
 BOOL MOSAICArchitectureIsSupported(NSString* architecture) {
     return [architecture isEqualToString:@"arm64"] ||
            [architecture isEqualToString:@"arm64e"];
+}
+
+namespace {
+
+void SetRuntimeError(NSError** error, NSString* message) {
+    if (error == nullptr) return;
+    *error = [NSError errorWithDomain:@"dev.mosaic.runtime" code:1 userInfo:@{
+        NSLocalizedDescriptionKey : message ?: @"Operazione runtime non riuscita."
+    }];
+}
+
+NSString* StringFromUTF8(const std::string& value) {
+    return value.empty() ? @"" : [NSString stringWithUTF8String:value.c_str()];
+}
+
+NSString* CompatibilityStateLabel(mosaic::compatibility::CompatibilityState state) {
+    return StringFromUTF8(mosaic::compatibility::compatibilityStateName(state));
+}
+
+NSString* DependencyDispositionLabel(
+    mosaic::compatibility::DependencyDisposition disposition) {
+    return StringFromUTF8(mosaic::compatibility::dependencyDispositionName(disposition));
+}
+
+NSString* ProviderKindLabel(mosaic::exec::ProviderKind kind) {
+    return StringFromUTF8(mosaic::exec::providerKindName(kind));
+}
+
+mosaic::compatibility::ExecutionPreference UserExecutionPreference(
+    mosaic::compatibility::ExecutionPreference fallback) {
+    NSString* mode = [NSUserDefaults.standardUserDefaults objectForKey:@"MOSAICExecutionMode"];
+    if (![mode isKindOfClass:NSString.class] || [mode isEqualToString:@"Auto"]) return fallback;
+    if ([mode isEqualToString:@"AOT"]) return mosaic::compatibility::ExecutionPreference::AOT;
+    if ([mode isEqualToString:@"Native"]) return mosaic::compatibility::ExecutionPreference::Native;
+    if ([mode isEqualToString:@"Interprete"]) {
+        return mosaic::compatibility::ExecutionPreference::Interpreter;
+    }
+    return fallback;
+}
+
+bool AnalyzeBundle(NSString* bundlePath,
+                   mosaic::compatibility::CompatibilityReport& report,
+                   NSError** error) {
+    if (bundlePath.length == 0) {
+        SetRuntimeError(error, @"Percorso del bundle vuoto.");
+        return false;
+    }
+    mosaic::compatibility::CompatibilityAnalyzer analyzer;
+    const mosaic::core::Status status = analyzer.analyze(
+        std::string(bundlePath.fileSystemRepresentation), report);
+    if (!status) {
+        SetRuntimeError(error, StringFromUTF8(status.message));
+        return false;
+    }
+    return true;
+}
+
+/// A read-only provider description used by the UI planner. The real launch
+/// path still owns provider lifecycles; keeping this snapshot provider local
+/// prevents opening files or enabling JIT merely by viewing a detail screen.
+class FrontendProvider final : public mosaic::exec::ExecutionProvider {
+public:
+    FrontendProvider(mosaic::exec::ProviderKind kind, const char* name,
+                     bool available, bool prepared, bool jit)
+        : kind_(kind), name_(name), available_(available), prepared_(prepared), jit_(jit) {}
+
+    mosaic::exec::ProviderKind kind() const override { return kind_; }
+    std::string_view name() const override { return name_; }
+    bool isPrepared() const override { return prepared_; }
+    bool isAvailable() override { return available_; }
+    bool prepare() override { return available_ && prepared_; }
+    bool enableForProcess(pid_t) override { return available_ && prepared_; }
+    mosaic::exec::JITCapabilities capabilities() override {
+        mosaic::exec::JITCapabilities capabilities;
+        capabilities.jitEnabled = jit_;
+        capabilities.fileBackedExec = kind_ == mosaic::exec::ProviderKind::AOT && prepared_;
+        return capabilities;
+    }
+
+private:
+    mosaic::exec::ProviderKind kind_;
+    const char* name_;
+    bool available_;
+    bool prepared_;
+    bool jit_;
+};
+
+mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
+    auto registry = std::make_unique<mosaic::exec::ProviderRegistry>();
+    const bool aotReady = [NSFileManager.defaultManager
+        fileExistsAtPath:AOTImagePathForBundle(bundlePath)];
+    // AOT is advertised as available even before its image exists: this is
+    // what lets the shared planner report "preparation required" instead of
+    // hiding the preferred path behind an interpreter fallback.
+    registry->registerProvider(std::make_shared<FrontendProvider>(
+        mosaic::exec::ProviderKind::AOT, "AOT", true, aotReady, false));
+#if TARGET_OS_OSX || TARGET_OS_SIMULATOR
+    const bool nativeAvailable = true;
+#else
+    const bool nativeAvailable = false;
+#endif
+    registry->registerProvider(std::make_shared<FrontendProvider>(
+        mosaic::exec::ProviderKind::Native, "Native", nativeAvailable,
+        nativeAvailable, nativeAvailable));
+    registry->registerProvider(std::make_shared<FrontendProvider>(
+        mosaic::exec::ProviderKind::DebugJIT, "Debug JIT", false, false, false));
+    registry->registerProvider(std::make_shared<FrontendProvider>(
+        mosaic::exec::ProviderKind::Interpreter, "Interpreter", true, true, false));
+    return registry.release();
+}
+
+NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport& report) {
+    NSMutableArray* dependencyRecords = [NSMutableArray arrayWithCapacity:report.dependencyRecords.size()];
+    for (const auto& dependency : report.dependencyRecords) {
+        [dependencyRecords addObject:@{
+            @"installName" : StringFromUTF8(dependency.installName),
+            @"resolvedPath" : StringFromUTF8(dependency.resolvedPath),
+            @"disposition" : DependencyDispositionLabel(dependency.disposition),
+            @"dispositionCode" : @(static_cast<NSInteger>(dependency.disposition)),
+            @"reason" : StringFromUTF8(dependency.reason),
+        }];
+    }
+    NSMutableArray* findings = [NSMutableArray arrayWithCapacity:report.findings.size()];
+    for (const auto& finding : report.findings) {
+        [findings addObject:StringFromUTF8(finding)];
+    }
+    NSMutableArray* dependencies = [NSMutableArray arrayWithCapacity:report.dependencies.size()];
+    for (const auto& dependency : report.dependencies) {
+        [dependencies addObject:StringFromUTF8(dependency)];
+    }
+    return @{
+        @"bundleIdentifier" : StringFromUTF8(report.identity.bundleIdentifier),
+        @"executable" : StringFromUTF8(report.identity.executableName),
+        @"version" : StringFromUTF8(report.identity.version),
+        @"architecture" : ArchitectureName(report.architecture),
+        @"state" : CompatibilityStateLabel(report.state),
+        @"stateCode" : @(static_cast<NSInteger>(report.state)),
+        @"executionPreference" : StringFromUTF8(
+            mosaic::compatibility::executionPreferenceName(report.executionPreference)),
+        @"profileID" : StringFromUTF8(report.profileID),
+        @"reason" : StringFromUTF8(report.reason),
+        @"findings" : findings,
+        @"dependencies" : dependencies,
+        @"dependencyRecords" : dependencyRecords,
+        @"hasEntryPoint" : @(report.hasEntryPoint),
+        @"hasCodeSignature" : @(report.hasCodeSignature),
+    };
+}
+
+}  // namespace
+
+NSDictionary* MOSAICAnalyzeCompatibility(NSString* bundlePath, NSError** error) {
+    mosaic::compatibility::CompatibilityReport report;
+    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
+    return ReportDictionary(report);
+}
+
+NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error) {
+    mosaic::compatibility::CompatibilityReport report;
+    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
+    std::unique_ptr<mosaic::exec::ProviderRegistry> providers(
+        FrontendProviderRegistry(bundlePath));
+    mosaic::runtime::ApplicationRuntime runtime;
+    report.executionPreference = UserExecutionPreference(report.executionPreference);
+    mosaic::runtime::ExecutionPlan plan = runtime.planExecution(report, *providers);
+    NSString* forced = [NSUserDefaults.standardUserDefaults objectForKey:@"MOSAICForcedProvider"];
+    if ([forced isKindOfClass:NSString.class] && ![forced isEqualToString:@"Auto"]) {
+        mosaic::exec::ProviderKind forcedKind = mosaic::exec::ProviderKind::Unknown;
+        if ([forced isEqualToString:@"AOT"]) forcedKind = mosaic::exec::ProviderKind::AOT;
+        else if ([forced isEqualToString:@"Native"]) forcedKind = mosaic::exec::ProviderKind::Native;
+        else if ([forced isEqualToString:@"Debug JIT"]) forcedKind = mosaic::exec::ProviderKind::DebugJIT;
+        else if ([forced isEqualToString:@"Interprete"]) forcedKind = mosaic::exec::ProviderKind::Interpreter;
+        for (const auto& candidate : plan.candidates) {
+            if (candidate.kind != forcedKind) continue;
+            plan.provider = candidate.kind;
+            plan.providerName = candidate.name;
+            plan.available = candidate.available;
+            plan.requiresPreparation = candidate.available && !candidate.prepared;
+            plan.usesJIT = candidate.capabilities.jitEnabled;
+            plan.rationale = std::string("Provider imposto dalle impostazioni sviluppatore: ") +
+                             candidate.name + ".";
+            break;
+        }
+    }
+    NSMutableArray* candidates = [NSMutableArray arrayWithCapacity:plan.candidates.size()];
+    for (const auto& candidate : plan.candidates) {
+        [candidates addObject:@{
+            @"provider" : ProviderKindLabel(candidate.kind),
+            @"providerCode" : @(static_cast<NSInteger>(candidate.kind)),
+            @"name" : StringFromUTF8(candidate.name),
+            @"available" : @(candidate.available),
+            @"prepared" : @(candidate.prepared),
+            @"jitEnabled" : @(candidate.capabilities.jitEnabled),
+            @"fileBackedExec" : @(candidate.capabilities.fileBackedExec),
+        }];
+    }
+    return @{
+        @"provider" : ProviderKindLabel(plan.provider),
+        @"providerCode" : @(static_cast<NSInteger>(plan.provider)),
+        @"providerName" : StringFromUTF8(plan.providerName),
+        @"requestedPreference" : StringFromUTF8(
+            mosaic::compatibility::executionPreferenceName(plan.requestedPreference)),
+        @"available" : @(plan.available),
+        @"ready" : @(plan.isReady()),
+        @"requiresPreparation" : @(plan.requiresPreparation),
+        @"usesJIT" : @(plan.usesJIT),
+        @"rationale" : StringFromUTF8(plan.rationale),
+        @"candidates" : candidates,
+        @"compatibilityState" : CompatibilityStateLabel(report.state),
+    };
+}
+
+NSString* MOSAICCompatibilityMarkdownForBundle(NSString* bundlePath, NSError** error) {
+    mosaic::compatibility::CompatibilityReport report;
+    if (!AnalyzeBundle(bundlePath, report, error)) return nil;
+    return StringFromUTF8(report.toMarkdown());
 }
 
 MOSAICRuntimeSummary* MOSAICRuntimeSummaryForBundle(NSString* bundlePath) {

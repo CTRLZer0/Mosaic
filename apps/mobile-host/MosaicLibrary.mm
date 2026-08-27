@@ -154,6 +154,31 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [self.applicationsDirectory URLByAppendingPathComponent:entry.relativePath];
 }
 
+- (NSURL*)appDataDirectoryForEntry:(MOSAICLibraryEntry*)entry create:(BOOL)create {
+    NSURL* root = [self.documentsDirectory URLByAppendingPathComponent:@"AppData"
+                                                               isDirectory:YES];
+    NSURL* directory = [root URLByAppendingPathComponent:entry.entryID
+                                            isDirectory:YES];
+    if (create) {
+        [NSFileManager.defaultManager createDirectoryAtURL:directory
+                               withIntermediateDirectories:YES
+                                                attributes:nil
+                                                     error:nil];
+    }
+    return directory;
+}
+
+- (BOOL)resetAppDataForEntry:(MOSAICLibraryEntry*)entry error:(NSError**)error {
+    NSURL* directory = [self appDataDirectoryForEntry:entry create:NO];
+    if (![NSFileManager.defaultManager fileExistsAtPath:directory.path]) {
+        return YES;
+    }
+    if (![NSFileManager.defaultManager removeItemAtURL:directory error:error]) {
+        return NO;
+    }
+    return [self appDataDirectoryForEntry:entry create:YES] != nil;
+}
+
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry {
     NSString* aotPath = AOTImagePathForBundle([self bundleURLForEntry:entry].path);
     return [NSFileManager.defaultManager fileExistsAtPath:aotPath];

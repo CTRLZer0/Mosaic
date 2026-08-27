@@ -55,6 +55,8 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
 
 - (NSURL*)applicationsDirectory;
 - (NSURL*)bundleURLForEntry:(MOSAICLibraryEntry*)entry;
+- (NSURL*)appDataDirectoryForEntry:(MOSAICLibraryEntry*)entry create:(BOOL)create;
+- (BOOL)resetAppDataForEntry:(MOSAICLibraryEntry*)entry error:(NSError** _Nullable)error;
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
 - (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry;
 
