@@ -11,6 +11,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <chrono>
+#include <mutex>
 #include <sstream>
 #include <string_view>
 #include <unistd.h>
@@ -68,7 +70,9 @@ bool validImage(const std::filesystem::path& path) {
 }
 
 core::Status writeAtomically(const std::filesystem::path& path, std::string_view contents) {
-    const auto temporary = path.string() + "." + std::to_string(getpid()) + ".tmp";
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto temporary = path.string() + "." + std::to_string(getpid()) + "." +
+        std::to_string(static_cast<long long>(nonce)) + ".tmp";
     {
         std::ofstream stream(temporary, std::ios::out | std::ios::trunc);
         if (!stream || !(stream << contents) || !stream.flush()) {
@@ -91,6 +95,9 @@ core::Status writeAtomically(const std::filesystem::path& path, std::string_view
 
 core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePath,
                                                     AOTPreparationResult& result) const {
+    static std::mutex preparationMutex;
+    std::lock_guard lock(preparationMutex);
+
     process::ApplicationInfo application;
     process::ApplicationBundle inspector;
     auto status = inspector.inspect(bundlePath, application);
@@ -111,7 +118,9 @@ core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePat
     std::filesystem::create_directories(imagePath.parent_path(), error);
     if (error) return failure(core::StatusCode::InternalError, "unable to create AOT directory");
 
-    const auto temporaryImage = imagePath.string() + "." + std::to_string(getpid()) + ".tmp";
+    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto temporaryImage = imagePath.string() + "." + std::to_string(getpid()) + "." +
+        std::to_string(static_cast<long long>(nonce)) + ".tmp";
     std::vector<AOTSegmentDescriptor> segments;
     AOTImageBuilder builder;
     status = builder.build(application.executablePath, temporaryImage, segments);

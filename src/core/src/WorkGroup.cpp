@@ -53,7 +53,11 @@ struct WorkGroup::State {
                 jobs.pop_front();
                 ++activeJobs;
             }
-            job();
+            try {
+                job();
+            } catch (...) {
+                // A worker must remain available even when a client task fails.
+            }
             {
                 std::lock_guard lock(mutex);
                 --activeJobs;
