@@ -19,6 +19,9 @@ public:
     bool prepare() override;
     bool enableForProcess(pid_t targetPID) override;
     JITCapabilities capabilities() override;
+    ProviderKind kind() const override { return ProviderKind::DebugJIT; }
+    std::string_view name() const override { return "Debug JIT"; }
+    bool isPrepared() const override { return prepared_; }
 
 private:
     ActivationHook activationHook_;

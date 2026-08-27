@@ -24,6 +24,11 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_architecture_test architecture_test.cpp)
+target_link_libraries(mosaic_architecture_test PRIVATE
+    mosaic::compatibility mosaic::exec mosaic::runtime)
+add_test(NAME architecture_contracts COMMAND mosaic_architecture_test)
+
 add_executable(mosaic_jit_test jit_test.cpp)
 target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
 add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
