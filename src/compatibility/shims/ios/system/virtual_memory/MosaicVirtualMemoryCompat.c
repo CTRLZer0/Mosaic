@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: oversized guest reservations and Darwin VM interposition.
  * Changelog:
+ * - 2026-08-28 — enumerate recursive Mach VM regions for valid cage placement.
  * - 2026-08-28 — added sparse Chromium cages and demand materialization.
  */
 
@@ -123,21 +124,17 @@ static bool MosaicFindFreeVirtualGap(mach_port_t task,
     for (;;) {
         vm_address_t regionAddress = cursor;
         vm_size_t regionSize = 0;
-        vm_region_basic_info_data_64_t regionInfo = {0};
-        mach_msg_type_number_t regionInfoCount = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t objectName = MACH_PORT_NULL;
-        kern_return_t status = vm_region_64(
+        vm_region_submap_info_data_64_t regionInfo = {0};
+        mach_msg_type_number_t regionInfoCount = VM_REGION_SUBMAP_INFO_COUNT_64;
+        natural_t nestingDepth = 0;
+        kern_return_t status = vm_region_recurse_64(
             task,
             &regionAddress,
             &regionSize,
-            VM_REGION_BASIC_INFO_64,
-            (vm_region_info_t)&regionInfo,
-            &regionInfoCount,
-            &objectName
+            &nestingDepth,
+            (vm_region_recurse_info_t)&regionInfo,
+            &regionInfoCount
         );
-        if (objectName != MACH_PORT_NULL) {
-            mach_port_deallocate(mach_task_self(), objectName);
-        }
         if (status != KERN_SUCCESS) {
             if (status == KERN_INVALID_ADDRESS) {
                 const vm_address_t alignedCursor =
