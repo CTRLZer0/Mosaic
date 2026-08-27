@@ -21,6 +21,8 @@ static NSError* MOSAICDiskImageError(NSInteger code, NSString* message) {
                            userInfo:@{NSLocalizedDescriptionKey : message}];
 }
 
+#if TARGET_OS_OSX
+
 static BOOL MOSAICIsApplicationBundle(NSURL* url) {
     BOOL isDirectory = NO;
     if (![NSFileManager.defaultManager fileExistsAtPath:url.path isDirectory:&isDirectory] ||
@@ -56,8 +58,6 @@ static NSArray<NSURL*>* MOSAICApplicationBundlesInDirectory(NSURL* directoryURL)
     }
     return bundles;
 }
-
-#if TARGET_OS_OSX
 
 static NSURL* _Nullable MOSAICMountDiskImage(NSURL* imageURL, NSError** error) {
     NSPipe* output = [NSPipe pipe];
@@ -115,7 +115,7 @@ static void MOSAICUnmountDiskImage(NSURL* mountURL) {
     }
 }
 
-#endif
+#endif  // TARGET_OS_OSX
 
 @implementation MOSAICDiskImage
 
