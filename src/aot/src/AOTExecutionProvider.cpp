@@ -1,3 +1,12 @@
+/*
+ * Mosaic — AOT execution provider.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: lifecycle adapter for validated file-backed AOT images.
+ * Changelog:
+ * - 2026-08-27: align provider metadata with automatic preparation.
+ */
 #include <mosaic/aot/AOTExecutionProvider.h>
 
 #include <unistd.h>

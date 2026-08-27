@@ -1,3 +1,12 @@
+/*
+ * Mosaic — mobile runtime bridge.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: presentation-neutral bridge to analysis, planning and preparation.
+ * Changelog:
+ * - 2026-08-27: route AOT generation through the shared preparation service.
+ */
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN

@@ -1,3 +1,12 @@
+/*
+ * Mosaic — normalized AOT image format.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: Mach-O normalization and validation for file-backed execution.
+ * Changelog:
+ * - 2026-08-27: parallelize independent segment materialization.
+ */
 #include <mosaic/aot/AOTImage.h>
 
 #include <algorithm>
@@ -9,6 +18,7 @@
 
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
+#include <mosaic/core/WorkGroup.h>
 
 namespace mosaic::aot {
 
@@ -99,6 +109,8 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
 
     std::vector<uint8_t> blob(static_cast<size_t>(imageSize), 0);
     const uint8_t* source = image.bytes().data();
+    segments.reserve(static_cast<size_t>(header.segmentCount));
+    core::WorkGroup copyWorkers(std::min<size_t>(4, static_cast<size_t>(header.segmentCount)));
 
     for (const auto& segment : info.segments) {
         if (segment.virtualSize == 0 || segment.name == "__PAGEZERO") {
@@ -117,11 +129,18 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
                                        "segment exceeds normalized image range: " +
                                            segment.name);
         }
-        std::memcpy(blob.data() + static_cast<size_t>(sourceOffset),
-                    source + static_cast<size_t>(sourceOffset),
-                    static_cast<size_t>(segment.virtualSize));
         segments.push_back(descriptor);
+        const auto destinationOffset = static_cast<size_t>(sourceOffset);
+        const auto copySize = static_cast<size_t>(segment.virtualSize);
+        if (!copyWorkers.submit([&blob, source, destinationOffset, copySize] {
+                std::memcpy(blob.data() + destinationOffset,
+                            source + destinationOffset, copySize);
+            })) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "unable to schedule AOT segment materialization");
+        }
     }
+    copyWorkers.wait();
 
     std::ofstream stream(outputPath, std::ios::binary | std::ios::trunc);
     if (!stream) {

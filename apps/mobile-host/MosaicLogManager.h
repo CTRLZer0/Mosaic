@@ -1,3 +1,12 @@
+/*
+ * Mosaic — mobile run journal.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: append-only run metadata and console log persistence.
+ * Changelog:
+ * - 2026-08-27: serialize journal mutations and preserve append semantics.
+ */
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
