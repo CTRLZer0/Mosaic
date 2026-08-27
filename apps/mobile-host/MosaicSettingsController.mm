@@ -13,6 +13,22 @@ NS_ASSUME_NONNULL_BEGIN
 static NSString* const kTapActionKey = @"MOSAICTapAction";
 static NSString* const kDragReorderKey = @"MOSAICDragReorder";
 static NSString* const kLongPressMenuKey = @"MOSAICLongPressMenu";
+static NSString* const kAllowJITKey = @"MOSAICAllowJIT";
+static NSString* const kInterpreterFallbackKey = @"MOSAICInterpreterFallback";
+static NSString* const kAutomaticAOTKey = @"MOSAICAutomaticAOT";
+static NSString* const kBackgroundPreparationKey = @"MOSAICBackgroundPreparation";
+static NSString* const kPreferCompatibilityKey = @"MOSAICPreferCompatibility";
+static NSString* const kAPITracingKey = @"MOSAICAPITracing";
+static NSString* const kSymbolTracingKey = @"MOSAICSymbolTracing";
+static NSString* const kObjCTracingKey = @"MOSAICObjCTracing";
+static NSString* const kRoutingDiagnosticsKey = @"MOSAICRoutingDiagnostics";
+static NSString* const kCompatibilityOverrideKey = @"MOSAICCompatibilityOverride";
+static NSString* const kPerformanceCountersKey = @"MOSAICPerformanceCounters";
+static NSString* const kAOTDebugInfoKey = @"MOSAICAOTDebugInfo";
+static NSString* const kExecutionModeKey = @"MOSAICExecutionMode";
+static NSString* const kGraphicsBackendKey = @"MOSAICGraphicsBackend";
+static NSString* const kLogVerbosityKey = @"MOSAICLogVerbosity";
+static NSString* const kForcedProviderKey = @"MOSAICForcedProvider";
 static NSString* const kEditScreenRequestNotification = @"MOSAICEditScreenRequest";
 static NSString* const kGitHubAvatarURL = @"https://avatars.githubusercontent.com/u/109359355?v=4";
 static NSString* const kGitHubProfileURL = @"https://github.com/seregonwar";
@@ -59,9 +75,18 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [self titleForCategory:self.category];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"xmark"]
+                style:UIBarButtonItemStylePlain
+               target:self
+               action:@selector(closeSettings)];
     self.bannerImage = [UIImage imageNamed:@"credits-banner"];
     [self rebuildSections];
     [self loadContributorAvatar];
+}
+
+- (void)closeSettings {
+    [self.splitViewController dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -73,14 +98,18 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 
 - (NSString*)titleForCategory:(MOSAICSettingsCategory)category {
     switch (category) {
-        case MOSAICSettingsCategoryInteraction: return @"Interazione";
+        case MOSAICSettingsCategoryInteraction: return @"Generale";
         case MOSAICSettingsCategoryExecution: return @"Esecuzione";
         case MOSAICSettingsCategoryCertificate: return @"Certificato di firma";
-        case MOSAICSettingsCategoryInfo: return @"Informazioni";
+        case MOSAICSettingsCategoryInfo: return @"Sviluppatore";
         case MOSAICSettingsCategoryLibrary: return @"Libreria";
         case MOSAICSettingsCategoryLogs: return @"Log e crash";
         case MOSAICSettingsCategoryCredits: return @"Crediti";
+        case MOSAICSettingsCategoryAppearance: return @"Aspetto";
+        case MOSAICSettingsCategoryCompatibility: return @"Compatibilità";
+        case MOSAICSettingsCategoryStorage: return @"Archiviazione";
     }
+    return @"Impostazioni";
 }
 
 - (void)rebuildSections {
@@ -187,24 +216,97 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
     }];
     (void)defaults;
 
+    NSMutableArray* generalSection = [interactionSection mutableCopy];
+    [generalSection addObjectsFromArray:certificateSection];
+
+    NSString* executionMode = [defaults stringForKey:kExecutionModeKey] ?: @"Auto";
+    NSString* graphicsBackend = [defaults stringForKey:kGraphicsBackendKey] ?: @"Metal (preferito)";
+    NSString* logVerbosity = [defaults stringForKey:kLogVerbosityKey] ?: @"Normale";
+    NSMutableArray* executionSection = [NSMutableArray arrayWithArray:@[
+        @{ @"title" : @"Modalità esecuzione", @"value" : executionMode,
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"executionMode" },
+        @{ @"title" : @"Preferenza", @"value" :
+               [defaults boolForKey:kPreferCompatibilityKey] ? @"Compatibilità" : @"Prestazioni",
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"preference" },
+        @{ @"title" : @"Consenti JIT quando disponibile", @"key" : kAllowJITKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Fallback interprete", @"key" : kInterpreterFallbackKey,
+           @"default" : @YES, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Preparazione AOT automatica", @"key" : kAutomaticAOTKey,
+           @"default" : @YES, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Preparazione in background", @"key" : kBackgroundPreparationKey,
+           @"default" : @YES, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Gestisci cache AOT", @"value" : @"Pulisci immagini preparate",
+           @"kind" : @(MOSAICSettingsRowKindAction), @"action" : @"clearCache" },
+    ]];
+    (void)graphicsBackend;
+    (void)logVerbosity;
+
+    NSMutableArray* developerSection = [NSMutableArray arrayWithArray:@[
+        @{ @"title" : @"Bundle host", @"value" : @"dev.mosaic.Mobile",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Architetture", @"value" : @"arm64 / arm64e",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Tracing API", @"key" : kAPITracingKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Tracing simboli", @"key" : kSymbolTracingKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Tracing selettori ObjC", @"key" : kObjCTracingKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Diagnostica routing framework", @"key" : kRoutingDiagnosticsKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Override compatibilità", @"key" : kCompatibilityOverrideKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Contatori prestazioni", @"key" : kPerformanceCountersKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Informazioni debug AOT", @"key" : kAOTDebugInfoKey,
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+        @{ @"title" : @"Verbosity log", @"value" : logVerbosity,
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"logVerbosity" },
+        @{ @"title" : @"Forza execution provider", @"value" :
+               [defaults stringForKey:kForcedProviderKey] ?: @"Auto",
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"forcedProvider" },
+        @{ @"title" : @"Backend grafico", @"value" : graphicsBackend,
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"graphicsBackend" },
+        @{ @"title" : @"Validazione grafica", @"value" : @"Disattivata",
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"validation" },
+    ]];
+
+    NSMutableArray* appearanceSection = [NSMutableArray arrayWithArray:@[
+        @{ @"title" : @"Tema", @"value" : @"Automatico",
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"theme" },
+        @{ @"title" : @"Sfondo", @"value" : @"Nero sobrio",
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"background" },
+        @{ @"title" : @"Riduci movimento", @"key" : @"MOSAICReduceMotion",
+           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
+    ]];
+    NSMutableArray* compatibilitySection = [NSMutableArray arrayWithArray:@[
+        @{ @"title" : @"Backend preferito", @"value" : graphicsBackend,
+           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"graphicsBackend" },
+        @{ @"title" : @"Metal", @"value" : @"Rendering e compositing nativi Apple",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"OpenGL / ANGLE", @"value" : @"Fallback per app legacy",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Vulkan / MoltenVK", @"value" : @"Provider opzionale",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+    ]];
+    NSMutableArray* storageSection = [NSMutableArray arrayWithArray:@[
+        @{ @"title" : @"App nella libreria",
+           @"value" : [NSString stringWithFormat:@"%lu", (unsigned long)manager.apps.count],
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Spazio occupato", @"value" : [MOSAICLibraryManager formattedSize:totalSize],
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Cache AOT", @"value" : @"Inclusa nei bundle applicazione",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Svuota cache preparazione", @"value" : @"",
+           @"kind" : @(MOSAICSettingsRowKindAction), @"action" : @"clearCache" },
+    ]];
+
     self.sections = @[
-        interactionSection,
-        @[
-            @{
-                @"title" : @"Runtime",
-                @"value" : @"AOT — immagini ARM64 preparate in anticipo",
-                @"kind" : @(MOSAICSettingsRowKindValue),
-            },
-        ],
+        generalSection,
+        executionSection,
         certificateSection,
-        @[
-            @{ @"title" : @"Bundle host", @"value" : @"dev.mosaic.Mobile",
-               @"kind" : @(MOSAICSettingsRowKindValue) },
-            @{ @"title" : @"Architetture", @"value" : @"arm64 / arm64e",
-               @"kind" : @(MOSAICSettingsRowKindValue) },
-            @{ @"title" : @"iOS richiesto", @"value" : @"17.0+",
-               @"kind" : @(MOSAICSettingsRowKindValue) },
-        ],
+        developerSection,
         @[
             @{
                 @"title" : @"App nella libreria",
@@ -219,6 +321,9 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         ],
         logSection,
         creditsSection,
+        appearanceSection,
+        compatibilitySection,
+        storageSection,
     ];
     [self.tableView reloadData];
 }
@@ -245,8 +350,8 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
                    @"debugger. Puoi importarlo dalle impostazioni oppure "
                    @"installare l'app con il certificato già integrato.";
         case MOSAICSettingsCategoryInfo:
-            return @"Mosaic è un runtime per eseguire applicazioni macOS non "
-                   @"modificate sul tuo iPad, partendo dal framework AppKit.";
+            return @"Impostazioni avanzate per diagnostica, provider e "
+                   @"strumenti di sviluppo. Modificale solo se sai cosa stai facendo.";
         case MOSAICSettingsCategoryLibrary:
             return @"Le app importate vivono nella cartella Applicazioni di "
                    @"Mosaic. I dati di utilizzo vengono aggiornati a ogni avvio.";
@@ -259,7 +364,17 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         case MOSAICSettingsCategoryCredits:
             return @"Grazie per usare Mosaic. Il progetto è open source: "
                    @"segnalazioni, idee e contributi sono benvenuti.";
+        case MOSAICSettingsCategoryAppearance:
+            return @"Personalizza la resa della libreria mantenendo un tema "
+                   @"sobrio e leggibile.";
+        case MOSAICSettingsCategoryCompatibility:
+            return @"Metal è il backend preferito. OpenGL/ANGLE e MoltenVK "
+                   @"restano fallback per applicazioni legacy.";
+        case MOSAICSettingsCategoryStorage:
+            return @"Ogni app usa un ambiente isolato. Puoi controllare lo "
+                   @"spazio occupato e svuotare la cache AOT.";
     }
+    return nil;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
@@ -476,7 +591,14 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
             [self promptTapAction];
             break;
         case MOSAICSettingsRowKindAction:
-            [self requestEditScreen];
+            if ([item[@"action"] isEqualToString:@"clearCache"]) {
+                [self clearAOTCache];
+            } else {
+                [self requestEditScreen];
+            }
+            break;
+        case MOSAICSettingsRowKindPush:
+            [self handlePushAction:item[@"action"]];
             break;
         case MOSAICSettingsRowKindImport:
             [self presentCertificatePicker];
@@ -501,6 +623,92 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         default:
             break;
     }
+}
+
+- (void)handlePushAction:(NSString*)action {
+    if ([action isEqualToString:@"executionMode"]) {
+        [self presentPickerWithTitle:@"Modalità esecuzione"
+                             options:@[ @"Auto", @"AOT", @"Native", @"Interprete" ]
+                                  key:kExecutionModeKey];
+    } else if ([action isEqualToString:@"preference"]) {
+        [self presentPickerWithTitle:@"Preferenza"
+                             options:@[ @"Prestazioni", @"Compatibilità" ]
+                                  key:kPreferCompatibilityKey];
+    } else if ([action isEqualToString:@"graphicsBackend"]) {
+        [self presentPickerWithTitle:@"Backend grafico"
+                             options:@[ @"Metal (preferito)", @"OpenGL / ANGLE", @"Vulkan / MoltenVK" ]
+                                  key:kGraphicsBackendKey];
+    } else if ([action isEqualToString:@"logVerbosity"]) {
+        [self presentPickerWithTitle:@"Verbosity log"
+                             options:@[ @"Minimo", @"Normale", @"Dettagliato", @"Trace" ]
+                                  key:kLogVerbosityKey];
+    } else if ([action isEqualToString:@"forcedProvider"]) {
+        [self presentPickerWithTitle:@"Execution provider"
+                             options:@[ @"Auto", @"AOT", @"Native", @"Debug JIT", @"Interprete" ]
+                                  key:kForcedProviderKey];
+    } else if ([action isEqualToString:@"theme"]) {
+        [self presentPickerWithTitle:@"Tema"
+                             options:@[ @"Automatico", @"Chiaro", @"Scuro" ]
+                                  key:@"MOSAICTheme"];
+    } else if ([action isEqualToString:@"background"]) {
+        [self showAlertWithTitle:@"Sfondo"
+                         message:@"Le opzioni immagine e sfondo sfocato saranno disponibili in una prossima versione. Il tema attuale resta nero sobrio."];
+    } else if ([action isEqualToString:@"validation"]) {
+        [self presentPickerWithTitle:@"Validazione grafica"
+                             options:@[ @"Disattivata", @"Standard", @"Completa" ]
+                                  key:@"MOSAICGraphicsValidation"];
+    }
+}
+
+- (void)presentPickerWithTitle:(NSString*)title
+                       options:(NSArray<NSString*>*)options
+                            key:(NSString*)key {
+    NSInteger selected = 0;
+    id stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    if ([stored isKindOfClass:NSNumber.class]) {
+        selected = [stored integerValue];
+    } else if ([stored isKindOfClass:NSString.class]) {
+        NSInteger index = [options indexOfObject:stored];
+        selected = index == NSNotFound ? 0 : index;
+    }
+    MosaicOptionPickerController* picker =
+        [[MosaicOptionPickerController alloc] initWithTitle:title
+                                                    options:options
+                                              selectedIndex:selected
+                                                   onSelect:^(NSInteger index) {
+        if ([key isEqualToString:kPreferCompatibilityKey]) {
+            [NSUserDefaults.standardUserDefaults setBool:index == 1 forKey:key];
+        } else {
+            [NSUserDefaults.standardUserDefaults setObject:options[index] forKey:key];
+        }
+        [self rebuildSections];
+    }];
+    [self.navigationController pushViewController:picker animated:YES];
+}
+
+- (void)clearAOTCache {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Svuotare la cache AOT?"
+                         message:@"Le immagini preparate verranno rimosse. Saranno ricreate automaticamente al prossimo avvio."
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Svuota"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction* action) {
+        (void)action;
+        NSInteger removed = 0;
+        for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
+            NSString* path = [[MOSAICLibraryManager.sharedManager
+                bundleURLForEntry:entry].path stringByAppendingPathComponent:
+                @"Contents/Resources/Mosaic/main.aot"];
+            if ([NSFileManager.defaultManager removeItemAtPath:path error:nil]) removed++;
+        }
+        [self rebuildSections];
+        [self showAlertWithTitle:@"Cache svuotata"
+                         message:[NSString stringWithFormat:@"%ld immagini rimosse.", (long)removed]];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - Interaction

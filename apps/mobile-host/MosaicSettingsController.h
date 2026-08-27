@@ -12,6 +12,9 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsCategory) {
     MOSAICSettingsCategoryLibrary,
     MOSAICSettingsCategoryLogs,
     MOSAICSettingsCategoryCredits,
+    MOSAICSettingsCategoryAppearance,
+    MOSAICSettingsCategoryCompatibility,
+    MOSAICSettingsCategoryStorage,
 };
 
 /// Settings screen: shows a single category of settings, chosen through the

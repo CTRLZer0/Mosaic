@@ -39,4 +39,18 @@ FOUNDATION_EXPORT NSString* _Nullable MOSAICDetectArchitecture(NSString* bundleP
 /// Returns whether the architecture can be executed by this host.
 FOUNDATION_EXPORT BOOL MOSAICArchitectureIsSupported(NSString* architecture);
 
+/// Returns the structured compatibility report produced by Mosaic's shared
+/// analyzer. Values are presentation-neutral so the same report can power the
+/// detail sheet, filters and exported diagnostics.
+FOUNDATION_EXPORT NSDictionary* _Nullable MOSAICAnalyzeCompatibility(
+    NSString* bundlePath, NSError** _Nullable error);
+
+/// Returns the planner decision and all provider candidates for a bundle.
+FOUNDATION_EXPORT NSDictionary* _Nullable MOSAICExecutionPlanForBundle(
+    NSString* bundlePath, NSError** _Nullable error);
+
+/// Human-readable Markdown suitable for a GitHub issue or diagnostic bundle.
+FOUNDATION_EXPORT NSString* _Nullable MOSAICCompatibilityMarkdownForBundle(
+    NSString* bundlePath, NSError** _Nullable error);
+
 NS_ASSUME_NONNULL_END
