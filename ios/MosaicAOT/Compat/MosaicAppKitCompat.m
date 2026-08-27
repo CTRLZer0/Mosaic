@@ -170,6 +170,7 @@ NSString* const NSMenuDidChangeItemNotification =
     @"NSMenuDidChangeItemNotification";
 NSString* const NSMenuWillSendActionNotification =
     @"NSMenuWillSendActionNotification";
+__attribute__((visibility("default"), used))
 NSString* const NSMenuDidBeginTrackingNotification =
     @"NSMenuDidBeginTrackingNotification";
 NSString* const NSMenuDidEndTrackingNotification =
