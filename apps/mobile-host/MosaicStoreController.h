@@ -3,11 +3,11 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: UIKit entry point for browsing the public Mac App Store catalog and
- *         exposing authenticated Store capabilities when a provider exists.
+ * Module: UIKit entry point for visual Mac App Store discovery, search and
+ *         authenticated Store capability presentation.
  *
  * Changelog:
- *   2026-08-27: Initial Store controller.
+ *   2026-08-27: Replace list browser with visual discovery shelves.
  */
 #pragma once
 
@@ -15,7 +15,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface MosaicStoreController : UITableViewController
+@interface MosaicStoreController : UIViewController
 @end
 
 NS_ASSUME_NONNULL_END
