@@ -3,11 +3,14 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: identity, platform information and shell predicate commands.
+ * Changelog: 2026-08-27 — initial uname/id/date/test compatibility set.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include "CommandRuntimeInternal.h"
 
 #include <chrono>
+#include <ctime>
 #include <grp.h>
 #include <iomanip>
 #include <pwd.h>
@@ -29,9 +32,12 @@ std::string groupName() {
     }
     return std::to_string(getgid());
 }
-std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime, const std::vector<std::string>& argv,
-                                         CommandEnvironment& environment, std::string_view standardInput,
-                                         const std::string& name) {
+
+std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
+                                              const std::vector<std::string>& argv,
+                                              CommandEnvironment& environment,
+                                              std::string_view standardInput,
+                                              const std::string& name) {
     (void)runtime;
     (void)standardInput;
     if (name == "uname") {
@@ -46,34 +52,46 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime, con
             else if (argv[1] == "-n") value = "Mosaic";
             else if (argv[1] == "-r") value = "Mosaic-compat";
             else if (argv[1] == "-s") value = "Darwin";
-            else if (argv[1] == "-a") value = "Darwin Mosaic Mosaic-compat " + std::string(architecture);
-            else return failure(kUsageError, "uname: unsupported option");
+            else if (argv[1] == "-a") {
+                value = "Darwin Mosaic Mosaic-compat " + std::string(architecture);
+            } else return failure(kUsageError, "uname: unsupported option");
         }
-        CommandResult result; result.stdoutText = value + "\n"; return result;
+        CommandResult result;
+        result.stdoutText = value + "\n";
+        return result;
     }
     if (name == "whoami") {
-        CommandResult result; result.stdoutText = userName() + "\n"; return result;
+        CommandResult result;
+        result.stdoutText = userName() + "\n";
+        return result;
     }
     if (name == "id") {
         CommandResult result;
         if (argv.size() == 1) {
             result.stdoutText = "uid=" + std::to_string(getuid()) + "(" + userName() + ") gid=" +
                 std::to_string(getgid()) + "(" + groupName() + ")\n";
-        } else if (argv.size() == 2 && argv[1] == "-u") result.stdoutText = std::to_string(getuid()) + "\n";
-        else if (argv.size() == 2 && argv[1] == "-g") result.stdoutText = std::to_string(getgid()) + "\n";
-        else if (argv.size() == 2 && argv[1] == "-un") result.stdoutText = userName() + "\n";
-        else if (argv.size() == 2 && argv[1] == "-gn") result.stdoutText = groupName() + "\n";
-        else return failure(kUsageError, "id: unsupported option");
+        } else if (argv.size() == 2 && argv[1] == "-u") {
+            result.stdoutText = std::to_string(getuid()) + "\n";
+        } else if (argv.size() == 2 && argv[1] == "-g") {
+            result.stdoutText = std::to_string(getgid()) + "\n";
+        } else if (argv.size() == 2 && argv[1] == "-un") {
+            result.stdoutText = userName() + "\n";
+        } else if (argv.size() == 2 && argv[1] == "-gn") {
+            result.stdoutText = groupName() + "\n";
+        } else return failure(kUsageError, "id: unsupported option");
         return result;
     }
     if (name == "date") {
+        if (argv.size() != 1) return failure(kUsageError, "date: formatting options are not implemented yet");
         const auto now = std::chrono::system_clock::now();
         const std::time_t value = std::chrono::system_clock::to_time_t(now);
         std::tm local{};
         localtime_r(&value, &local);
         std::ostringstream stream;
         stream << std::put_time(&local, "%a %b %d %H:%M:%S %Z %Y") << '\n';
-        CommandResult result; result.stdoutText = stream.str(); return result;
+        CommandResult result;
+        result.stdoutText = stream.str();
+        return result;
     }
 
     if (name == "test" || name == "[") {
@@ -87,7 +105,8 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime, con
         else if (args.size() == 1) truth = !args[0].empty();
         else if (args.size() == 2 && (args[0] == "-n" || args[0] == "-z")) {
             truth = args[0] == "-n" ? !args[1].empty() : args[1].empty();
-        } else if (args.size() == 2 && (args[0] == "-e" || args[0] == "-f" || args[0] == "-d" || args[0] == "-s")) {
+        } else if (args.size() == 2 &&
+                   (args[0] == "-e" || args[0] == "-f" || args[0] == "-d" || args[0] == "-s")) {
             std::string error;
             const auto path = resolvePath(environment, args[1], false, error);
             std::error_code ec;
@@ -95,14 +114,19 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime, con
                 if (args[0] == "-e") truth = std::filesystem::exists(*path, ec);
                 else if (args[0] == "-f") truth = std::filesystem::is_regular_file(*path, ec);
                 else if (args[0] == "-d") truth = std::filesystem::is_directory(*path, ec);
-                else truth = std::filesystem::is_regular_file(*path, ec) && std::filesystem::file_size(*path, ec) > 0;
+                else {
+                    truth = std::filesystem::is_regular_file(*path, ec) &&
+                        std::filesystem::file_size(*path, ec) > 0;
+                }
             }
         } else if (args.size() == 3 && (args[1] == "=" || args[1] == "!=")) {
             truth = args[1] == "=" ? args[0] == args[2] : args[0] != args[2];
         } else if (args.size() == 3) {
             const auto left = parseInteger(args[0]);
             const auto right = parseInteger(args[2]);
-            if (!left.has_value() || !right.has_value()) return failure(kUsageError, "test: integer expression expected");
+            if (!left.has_value() || !right.has_value()) {
+                return failure(kUsageError, "test: integer expression expected");
+            }
             if (args[1] == "-eq") truth = *left == *right;
             else if (args[1] == "-ne") truth = *left != *right;
             else if (args[1] == "-gt") truth = *left > *right;
@@ -111,7 +135,9 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime, con
             else if (args[1] == "-le") truth = *left <= *right;
             else return failure(kUsageError, "test: unsupported expression");
         } else return failure(kUsageError, "test: unsupported expression");
-        CommandResult result; result.exitCode = truth ? 0 : 1; return result;
+        CommandResult result;
+        result.exitCode = truth ? 0 : 1;
+        return result;
     }
 
     return std::nullopt;
