@@ -49,6 +49,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 @interface MosaicSectionHeaderView : UICollectionReusableView
 @property(nonatomic, strong) UIView* separatorView;
+@property(nonatomic, strong) UILabel* titleLabel;
 @end
 
 @implementation MosaicSectionHeaderView
@@ -62,10 +63,20 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.separatorView.translatesAutoresizingMaskIntoConstraints = NO;
     self.separatorView.backgroundColor = UIColor.separatorColor;
     [self addSubview:self.separatorView];
+    self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.titleLabel.textColor = UIColor.secondaryLabelColor;
+    self.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [self addSubview:self.titleLabel];
     [NSLayoutConstraint activateConstraints:@[
+        [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [self.titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [self.titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:3],
+        [self.titleLabel.heightAnchor constraintEqualToConstant:22],
         [self.separatorView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [self.separatorView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [self.separatorView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.separatorView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-3],
         [self.separatorView.heightAnchor constraintEqualToConstant:1.0],
     ]];
     return self;
@@ -412,10 +423,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (NSString*)titleForCompatibilityState:(MOSAICCompatibilityState)state {
     switch (state) {
-        case MOSAICCompatibilityStateReady: return @"PRONTE";
-        case MOSAICCompatibilityStatePreparationRequired: return @"PREPARAZIONE RICHIESTA";
-        case MOSAICCompatibilityStateExperimental: return @"SPERIMENTALI";
-        case MOSAICCompatibilityStateUnsupported: return @"NON SUPPORTATE";
+        case MOSAICCompatibilityStateReady: return @"APP AVVIABILI";
+        case MOSAICCompatibilityStatePreparationRequired: return @"APP DA PREPARARE";
+        case MOSAICCompatibilityStateExperimental: return @"APP SPERIMENTALI";
+        case MOSAICCompatibilityStateUnsupported: return @"APP NON SUPPORTATE";
     }
 }
 
@@ -604,8 +615,13 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                                  atIndexPath:(NSIndexPath*)indexPath {
     MosaicSectionHeaderView* header = (MosaicSectionHeaderView*)[collectionView
         dequeueReusableSupplementaryViewOfKind:kind
-                             withReuseIdentifier:@"MosaicSectionHeader"
+                                      withReuseIdentifier:@"MosaicSectionHeader"
                                       forIndexPath:indexPath];
+    if (self.jiggleMode) {
+        header.titleLabel.text = @"ORDINE PERSONALIZZATO";
+    } else {
+        header.titleLabel.text = self.librarySections[indexPath.section][@"title"];
+    }
     return header;
 }
 
@@ -713,7 +729,8 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     itemsForBeginningDragSession:(id<UIDragSession>)session
                  atIndexPath:(NSIndexPath*)indexPath {
     (void)session;
-    if ([self entryAtIndexPath:indexPath] == nil) {
+    if ([self entryAtIndexPath:indexPath] == nil ||
+        (!self.jiggleMode && self.librarySections.count != 1)) {
         return @[];
     }
     // Reordering only makes sense in the custom order, without an active
@@ -741,7 +758,12 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                                 dropSessionDidUpdate:(id<UIDropSession>)session
                             withDestinationIndexPath:(nullable NSIndexPath*)destinationIndexPath {
     (void)destinationIndexPath;
-    if (!session.localDragSession) {
+    // In the grouped library view a drop could target a different section
+    // while the model still used one flat order, which made UIKit assert when
+    // the finger was lifted. Editing mode intentionally flattens the canvas,
+    // just like the iPad home screen, so cross-group moves are safe there.
+    if (!session.localDragSession ||
+        (!self.jiggleMode && self.librarySections.count != 1)) {
         return [[UICollectionViewDropProposal alloc]
             initWithDropOperation:UIDropOperationForbidden];
     }
