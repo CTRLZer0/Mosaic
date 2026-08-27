@@ -5,12 +5,13 @@
  *
  * Module: read-only DMG decoding/mounting boundary for application-library imports.
  * Changelog:
- * - 2026-08-27: add platform-independent Apple filesystem extraction path.
+ * - 2026-08-27: add platform-independent extraction and progress reporting.
  */
 #import "MosaicDiskImage.h"
 
 #import <TargetConditionals.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
@@ -138,6 +139,16 @@ static NSError* MOSAICAppleDiskUnpackerError(
 + (nullable NSArray<NSURL*>*)extractApplicationBundlesAtURL:(NSURL*)imageURL
                                                toDirectory:(NSURL*)destinationDirectory
                                                      error:(NSError**)error {
+    return [self extractApplicationBundlesAtURL:imageURL
+                                   toDirectory:destinationDirectory
+                                      progress:nil
+                                         error:error];
+}
+
++ (nullable NSArray<NSURL*>*)extractApplicationBundlesAtURL:(NSURL*)imageURL
+                                               toDirectory:(NSURL*)destinationDirectory
+                                                  progress:(MOSAICDiskImageProgressHandler _Nullable)progress
+                                                     error:(NSError**)error {
     if (![imageURL isFileURL] ||
         ![NSFileManager.defaultManager isReadableFileAtPath:imageURL.path]) {
         if (error != NULL) *error = MOSAICDiskImageError(4, @"Il file DMG non è leggibile.");
@@ -145,6 +156,7 @@ static NSError* MOSAICAppleDiskUnpackerError(
     }
 
 #if TARGET_OS_OSX
+    if (progress) progress(0.0);
     NSError* mountError = nil;
     NSURL* mountURL = MOSAICMountDiskImage(imageURL, &mountError);
     if (mountURL == nil) {
@@ -179,6 +191,7 @@ static NSError* MOSAICAppleDiskUnpackerError(
             }
             [extracted addObject:destination];
         }
+        if (progress) progress(1.0);
         return extracted;
     } @finally {
         MOSAICUnmountDiskImage(mountURL);
@@ -187,6 +200,20 @@ static NSError* MOSAICAppleDiskUnpackerError(
     mosaic::vfs::applefs::UnpackOptions options;
     options.maxOutputBytes = 64ull * 1024ull * 1024ull * 1024ull;
     options.maxFileBytes = 16ull * 1024ull * 1024ull * 1024ull;
+    double lastProgress = -1.0;
+    options.progress = [progress, &lastProgress](std::uint64_t processedBytes,
+                                                  std::uint64_t totalBytes) {
+        if (progress == nil) return;
+        const double fraction = totalBytes == 0
+            ? 0.0
+            : std::min(1.0, static_cast<double>(processedBytes) /
+                                  static_cast<double>(totalBytes));
+        if (fraction < 1.0 && lastProgress >= 0.0 && fraction - lastProgress < 0.01) {
+            return;
+        }
+        lastProgress = fraction;
+        progress(fraction);
+    };
     mosaic::vfs::applefs::UnpackReport report;
     const auto status = mosaic::vfs::applefs::AppleDiskUnpacker::unpack(
         std::filesystem::path(imageURL.fileSystemRepresentation),
@@ -207,6 +234,7 @@ static NSError* MOSAICAppleDiskUnpackerError(
         }
         return nil;
     }
+    if (progress) progress(1.0);
     return extracted;
 #endif
 }

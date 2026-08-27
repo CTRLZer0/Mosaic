@@ -54,6 +54,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
     MOSAICCompatibilityStateUnsupported,
 };
 
+typedef void (^MOSAICLibraryImportProgressHandler)(NSUInteger completedItems,
+                                                   NSUInteger totalItems,
+                                                   double currentItemFraction);
+
 /// Owns the library of imported apps: persistence, import, removal, icons,
 /// sizes and usage statistics.
 @interface MOSAICLibraryManager : NSObject
@@ -75,6 +79,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
 /// per-URL failure descriptions.
 - (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
                                               errors:(NSArray<NSError*>* _Nullable * _Nullable)errors;
+
+- (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
+                                              errors:(NSArray<NSError*>* _Nullable * _Nullable)errors
+                                            progress:(MOSAICLibraryImportProgressHandler _Nullable)progress;
 
 - (void)removeEntry:(MOSAICLibraryEntry*)entry;
 - (void)markLaunched:(MOSAICLibraryEntry*)entry duration:(NSTimeInterval)duration;
