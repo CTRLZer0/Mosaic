@@ -29,6 +29,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicOptionPickerController.mm
     MosaicSettingsController.mm
     MosaicSettingsSidebarController.mm
+    MosaicStoreController.mm
     MosaicGridController.mm)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
@@ -75,6 +76,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
     mosaic::runtime
+    mosaic::store
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK}"
