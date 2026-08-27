@@ -105,78 +105,95 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 cacheKey: bundleCacheKey,
                 executableRelativePath: executableRelativePath
             )
-            setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
-            // L'host riscrive i load command IOKit dei guest su
-            // @rpath/MI.framework/MI (identità distinta dal vero IOKit, che su
-            // iOS manca di IODisplayCreateInfoDictionary). Pre-caricalo con
-            // RTLD_GLOBAL così i suoi simboli coprono anche i lookup flat/
-            // dlsym(NULL, …) oltre al binding due-level del guest.
-            installIOKitShimIfNeeded()
             try writeProgress(
                 phase: "dlopen",
                 message: "Firma accettata; caricamento Mach-O con dyld…",
                 startedAt: startedAt,
                 to: responseURL
             )
-            guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
-                let reason = dlerror().map { String(cString: $0) }
-                    ?? "dyld non ha fornito dettagli."
-                throw runnerError("dlopen: \(reason)")
-            }
-            try writeProgress(
-                phase: "symbols",
-                message: "Mach-O caricato; ricerca dell’entry point…",
-                startedAt: startedAt,
-                to: responseURL
-            )
-            guard            let symbol = dlsym(handle, "main") else {
-                throw runnerError("Il guest non esporta il simbolo main.")
-            }
+            // Un'app macOS viene caricata e avviata dal thread principale. In
+            // particolare Chromium registra oggetti Objective-C e crea il
+            // message loop durante i costruttori statici: farlo sulla coda
+            // globale di PlugInKit può trasformare un accesso main-thread-only
+            // in un CHECK/BRK (SIGTRAP) prima ancora di entrare in main().
+            // Esegui quindi dlopen + entry sul main thread dell'appex, che è
+            // anche il thread su cui il bridge AppKit emulato gestisce l'event
+            // loop. Il blocco resta sincrono: la risposta XPC viene pubblicata
+            // solo quando il guest termina davvero.
+            let runGuest: () throws -> Int32 = {
+                setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
+                // L'host riscrive i load command IOKit dei guest su
+                // @rpath/MI.framework/MI (identità distinta dal vero IOKit, che
+                // su iOS manca di IODisplayCreateInfoDictionary). Pre-caricalo
+                // con RTLD_GLOBAL così i suoi simboli coprono anche i lookup
+                // flat/dlsym(NULL, …) oltre al binding due-level del guest.
+                self.installIOKitShimIfNeeded()
+                guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
+                    let reason = dlerror().map { String(cString: $0) }
+                        ?? "dyld non ha fornito dettagli."
+                    throw self.runnerError("dlopen: \(reason)")
+                }
+                try self.writeProgress(
+                    phase: "symbols",
+                    message: "Mach-O caricato; ricerca dell’entry point…",
+                    startedAt: startedAt,
+                    to: responseURL
+                )
+                guard let symbol = dlsym(handle, "main") else {
+                    throw self.runnerError("Il guest non esporta il simbolo main.")
+                }
 
-            typealias GuestMain = @convention(c) (
-                Int32,
-                UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
-            ) -> Int32
-            let entry = unsafeBitCast(symbol, to: GuestMain.self)
-            let argument = strdup(executableURL.path)
-            defer { free(argument) }
-            // Chromium (Brave) in un'estensione iOS non può spawnare i child
-            // process (zygote/GPU/renderer): posix_spawn è vietato dal sandbox.
-            // --single-process evita ogni spawning; --no-sandbox evita la
-            // sandbox Seatbelt macOS; --enable-logging=stderr affida a stderr
-            // (canalizzato nel log) i log di init del browser.
-            // --disable-breakpad: senza, Crashpad/Breakpad installa i propri
-            // handler su SIGSEGV/SIGABRT e cancella i nostri handler di
-            // crash diagnostics. --js-flags max-old-space-size plafona l'heap
-            // di V8: single-process dentro un'appex viene ucciso da jetsam
-            // molto prima di esaurire la VRAM di un desktop.
-            let diagnosticFlags = [
-                "--single-process",
-                "--no-sandbox",
-                "--enable-logging=stderr",
-                "--disable-breakpad",
-                "--js-flags=--max-old-space-size=512",
-            ]
-            var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
-            defer {
-                for flag in arguments.dropFirst() {
-                    free(flag)
+                typealias GuestMain = @convention(c) (
+                    Int32,
+                    UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+                ) -> Int32
+                let entry = unsafeBitCast(symbol, to: GuestMain.self)
+                let argument = strdup(executableURL.path)
+                defer { free(argument) }
+                // Chromium (Brave) in un'estensione iOS non può spawnare i
+                // child process (zygote/GPU/renderer): posix_spawn è vietato
+                // dal sandbox. --single-process evita ogni spawning;
+                // --no-sandbox evita la sandbox Seatbelt macOS;
+                // --enable-logging=stderr affida a stderr (canalizzato nel
+                // log) i log di init del browser.
+                // --disable-breakpad: senza, Crashpad/Breakpad installa i
+                // propri handler e cancella i nostri handler diagnostici.
+                // --js-flags plafona l'heap V8: single-process dentro un'appex
+                // viene ucciso da jetsam molto prima della VRAM desktop.
+                let diagnosticFlags = [
+                    "--single-process",
+                    "--no-sandbox",
+                    "--enable-logging=stderr",
+                    "--disable-breakpad",
+                    "--js-flags=--max-old-space-size=512",
+                ]
+                var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
+                defer {
+                    for flag in arguments.dropFirst() {
+                        free(flag)
+                    }
+                }
+                for flag in diagnosticFlags {
+                    arguments.append(strdup(flag))
+                }
+                arguments.append(nil)
+                try self.writeProgress(
+                    phase: "running",
+                    message: "Entry point avviato nel runner AOT (main thread).",
+                    startedAt: startedAt,
+                    to: responseURL
+                )
+                return try self.captureOutput(to: outputURL) {
+                    arguments.withUnsafeMutableBufferPointer { buffer in
+                        entry(1, buffer.baseAddress)
+                    }
                 }
             }
-            for flag in diagnosticFlags {
-                arguments.append(strdup(flag))
-            }
-            arguments.append(nil)
-            try writeProgress(
-                phase: "running",
-                message: "Entry point avviato nel runner AOT.",
-                startedAt: startedAt,
-                to: responseURL
-            )
-            let exitCode = try captureOutput(to: outputURL) {
-                arguments.withUnsafeMutableBufferPointer { buffer in
-                    entry(1, buffer.baseAddress)
-                }
+            let exitCode: Int32
+            if Thread.isMainThread {
+                exitCode = try runGuest()
+            } else {
+                exitCode = try DispatchQueue.main.sync(execute: runGuest)
             }
             try writeResponse([
                 "state": "completed",
