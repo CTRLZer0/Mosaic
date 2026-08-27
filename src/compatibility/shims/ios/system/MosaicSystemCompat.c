@@ -140,15 +140,15 @@ void* mmap(void* address, size_t length, int protection, int flags,
 #endif
     if (result == MAP_FAILED && length >= ((size_t)1 << 30) &&
         protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
-        (flags & MAP_FIXED) == 0 && address == NULL) {
+        (flags & MAP_FIXED) == 0) {
         machReservationRetried = 1;
         result = MosaicAllocateVirtualReservation(length);
     }
     if (length >= (size_t)1 << 30) {
-        char message[224];
+        char message[256];
         int count = snprintf(message, sizeof(message),
-                              "[MosaicSys] mmap huge len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d\n",
-                              length, protection, flags,
+                              "[MosaicSys] mmap huge hint=%p len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d\n",
+                              address, length, protection, flags,
                               machReservationRetried ? "mach-vm" :
                               (noReserveRetried ? "noreserve" : "none"),
                               result, result == MAP_FAILED ? errno : 0);
