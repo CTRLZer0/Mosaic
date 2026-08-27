@@ -35,6 +35,16 @@ typedef NS_ENUM(NSInteger, MOSAICSortMode) {
     MOSAICSortModeSize,
 };
 
+/// High-level compatibility state shown in the application library.  The
+/// state is intentionally derived from the bundle on disk so it cannot become
+/// stale when a preparation job replaces the AOT image.
+typedef NS_ENUM(NSInteger, MOSAICCompatibilityState) {
+    MOSAICCompatibilityStateReady = 0,
+    MOSAICCompatibilityStatePreparationRequired,
+    MOSAICCompatibilityStateExperimental,
+    MOSAICCompatibilityStateUnsupported,
+};
+
 /// Owns the library of imported apps: persistence, import, removal, icons,
 /// sizes and usage statistics.
 @interface MOSAICLibraryManager : NSObject
@@ -46,6 +56,7 @@ typedef NS_ENUM(NSInteger, MOSAICSortMode) {
 - (NSURL*)applicationsDirectory;
 - (NSURL*)bundleURLForEntry:(MOSAICLibraryEntry*)entry;
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;
+- (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry;
 
 /// Imports any mix of .app bundles and .zip archives. Returns the entries
 /// successfully imported; `errors` collects per-URL failure descriptions.
