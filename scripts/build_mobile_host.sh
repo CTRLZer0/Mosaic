@@ -83,7 +83,7 @@ xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     /tmp/mosaic_alias_dummy.c -o /tmp/mosaic_alias_dummy.o
 
 make_reexport_alias() {
-    local alias="$1" provider="$2"
+    local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
     local dir="$APPEX_OUT/Frameworks/$alias.framework"
     rm -rf "$dir"
     mkdir -p "$dir"
@@ -92,13 +92,27 @@ make_reexport_alias() {
         -install_name "@rpath/$alias.framework/$alias" \
         -reexport_framework "$provider" \
         -o "$dir/$alias" /tmp/mosaic_alias_dummy.o
+    # CFBundle-based SDK loaders (GLFW NSGL, plugin hosts, legacy Cocoa
+    # frameworks) ignore a bare dylib even when dyld has loaded it. Give every
+    # compatibility alias a real framework identity so lookups by bundle ID
+    # can resolve the already-loaded shim.
+    plutil -create xml1 "$dir/Info.plist"
+    plutil -insert CFBundleExecutable -string "$alias" "$dir/Info.plist"
+    plutil -insert CFBundleIdentifier -string "$bundle_identifier" "$dir/Info.plist"
+    plutil -insert CFBundlePackageType -string FMWK "$dir/Info.plist"
+    plutil -insert CFBundleShortVersionString -string 1.0 "$dir/Info.plist"
+    plutil -insert CFBundleVersion -string 1 "$dir/Info.plist"
 }
 
 # macOS-only SDKs with no iOS equivalent (Cocoa, Carbon, CoreWLAN,
 # IOBluetooth, OpenDirectory, ScreenCaptureKit, SecurityInterface, …):
 # canonical provider is MC (MosaicMacOSCompat).
 for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
-    make_reexport_alias "$alias" MC
+    if [ "$alias" = M8 ]; then
+        make_reexport_alias "$alias" MC com.apple.opengl
+    else
+        make_reexport_alias "$alias" MC
+    fi
 done
 
 # Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
