@@ -4,13 +4,186 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Rich detail presentation for a public Mac App Store application.
- * Changelog: 2026-08-27 — initial detail screen with screenshots and reviews.
+ * Changelog:
+ *   2026-08-27: Initial detail screen with screenshots and reviews.
+ *   2026-08-27: Stable coordinated loading, expandable copy, tappable screenshots,
+ *               prominent acquisition, sharing and in-app Safari presentation.
  */
 #import "MosaicStoreAppDetailController.h"
+
+#import <SafariServices/SafariServices.h>
 
 #import "MosaicStoreClient.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+#pragma mark - Expandable copy
+
+@interface MosaicExpandableTextView : UIControl
+@property(nonatomic, strong) UILabel* textLabel;
+@property(nonatomic, strong) UIButton* toggleButton;
+@property(nonatomic, assign) BOOL expanded;
+@end
+
+@implementation MosaicExpandableTextView
+
+- (instancetype)initWithText:(NSString*)text collapsedLines:(NSInteger)collapsedLines {
+    self = [super initWithFrame:CGRectZero];
+    if (!self) return nil;
+
+    UIStackView* stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentFill;
+    stack.spacing = 6;
+    [self addSubview:stack];
+
+    self.textLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    self.textLabel.adjustsFontForContentSizeCategory = YES;
+    self.textLabel.numberOfLines = collapsedLines;
+    self.textLabel.text = text;
+    [stack addArrangedSubview:self.textLabel];
+
+    self.toggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.toggleButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    self.toggleButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    [self.toggleButton setTitle:@"Altro" forState:UIControlStateNormal];
+    [self.toggleButton addTarget:self action:@selector(toggleExpanded) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:self.toggleButton];
+
+    [self addTarget:self action:@selector(toggleExpanded) forControlEvents:UIControlEventTouchUpInside];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+    ]];
+    return self;
+}
+
+- (void)toggleExpanded {
+    self.expanded = !self.expanded;
+    self.textLabel.numberOfLines = self.expanded ? 0 : 5;
+    [self.toggleButton setTitle:self.expanded ? @"Meno" : @"Altro" forState:UIControlStateNormal];
+    [UIView animateWithDuration:0.2 animations:^{
+        [self.superview layoutIfNeeded];
+    }];
+}
+
+@end
+
+#pragma mark - Full-screen screenshot viewer
+
+@interface MosaicStoreScreenshotViewerController : UIViewController <UIScrollViewDelegate>
+@property(nonatomic, copy) NSArray<NSString*>* urls;
+@property(nonatomic, strong) MosaicStoreClient* client;
+@property(nonatomic, assign) NSInteger initialIndex;
+@property(nonatomic, strong) UIScrollView* scrollView;
+@property(nonatomic, strong) UIPageControl* pageControl;
+@property(nonatomic, assign) BOOL positionedInitialPage;
+@end
+
+@implementation MosaicStoreScreenshotViewerController
+
+- (instancetype)initWithURLs:(NSArray<NSString*>*)urls
+                      client:(MosaicStoreClient*)client
+                       index:(NSInteger)index {
+    self = [super initWithNibName:nil bundle:nil];
+    if (!self) return nil;
+    _urls = [urls copy];
+    _client = client;
+    _initialIndex = MAX(0, MIN(index, (NSInteger)urls.count - 1));
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    self.navigationController.navigationBar.barStyle = UIBarStyleBlack;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemClose
+                             target:self
+                             action:@selector(closeViewer)];
+
+    self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.pagingEnabled = YES;
+    self.scrollView.showsHorizontalScrollIndicator = NO;
+    self.scrollView.delegate = self;
+    self.scrollView.backgroundColor = UIColor.blackColor;
+    [self.view addSubview:self.scrollView];
+
+    UIStackView* pages = [[UIStackView alloc] initWithFrame:CGRectZero];
+    pages.translatesAutoresizingMaskIntoConstraints = NO;
+    pages.axis = UILayoutConstraintAxisHorizontal;
+    pages.spacing = 0;
+    [self.scrollView addSubview:pages];
+
+    self.pageControl = [[UIPageControl alloc] initWithFrame:CGRectZero];
+    self.pageControl.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pageControl.numberOfPages = self.urls.count;
+    self.pageControl.currentPage = self.initialIndex;
+    self.pageControl.userInteractionEnabled = NO;
+    [self.view addSubview:self.pageControl];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scrollView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:self.pageControl.topAnchor constant:-8],
+        [pages.leadingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.leadingAnchor],
+        [pages.trailingAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.trailingAnchor],
+        [pages.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor],
+        [pages.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor],
+        [pages.heightAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.heightAnchor],
+        [self.pageControl.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [self.pageControl.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10],
+    ]];
+
+    for (NSString* url in self.urls) {
+        UIImageView* imageView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"photo"]];
+        imageView.translatesAutoresizingMaskIntoConstraints = NO;
+        imageView.contentMode = UIViewContentModeScaleAspectFit;
+        imageView.backgroundColor = UIColor.blackColor;
+        [pages addArrangedSubview:imageView];
+        [NSLayoutConstraint activateConstraints:@[
+            [imageView.widthAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.widthAnchor],
+            [imageView.heightAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.heightAnchor],
+        ]];
+        __weak UIImageView* weakImageView = imageView;
+        [self.client loadImageAtURLString:url completion:^(UIImage* image) {
+            if (image != nil) weakImageView.image = image;
+        }];
+    }
+    [self updateViewerTitle];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!self.positionedInitialPage && self.scrollView.bounds.size.width > 0) {
+        self.positionedInitialPage = YES;
+        [self.scrollView setContentOffset:CGPointMake(self.initialIndex * self.scrollView.bounds.size.width, 0)
+                                animated:NO];
+    }
+}
+
+- (void)scrollViewDidScroll:(UIScrollView*)scrollView {
+    if (scrollView.bounds.size.width <= 0) return;
+    NSInteger page = (NSInteger)llround(scrollView.contentOffset.x / scrollView.bounds.size.width);
+    self.pageControl.currentPage = MAX(0, MIN(page, self.urls.count - 1));
+    [self updateViewerTitle];
+}
+
+- (void)updateViewerTitle {
+    self.title = [NSString stringWithFormat:@"%ld di %lu",
+        (long)(self.pageControl.currentPage + 1), (unsigned long)self.urls.count];
+}
+
+- (void)closeViewer { [self dismissViewControllerAnimated:YES completion:nil]; }
+@end
+
+#pragma mark - Detail controller
 
 @interface MosaicStoreAppDetailController ()
 @property(nonatomic, copy) NSDictionary<NSString*, id>* app;
@@ -19,18 +192,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) MosaicStoreClient* client;
 @property(nonatomic, strong) UIScrollView* scrollView;
 @property(nonatomic, strong) UIStackView* contentStack;
-@property(nonatomic, strong) UIActivityIndicatorView* loadingIndicator;
 @property(nonatomic, copy, nullable) NSString* loadError;
 @end
 
 @implementation MosaicStoreAppDetailController
 
-- (instancetype)initWithApp:(NSDictionary<NSString*, id>*)app
-                      client:(MosaicStoreClient*)client {
+- (instancetype)initWithApp:(NSDictionary<NSString*, id>*)app client:(MosaicStoreClient*)client {
     self = [super initWithNibName:nil bundle:nil];
-    if (!self) {
-        return nil;
-    }
+    if (!self) return nil;
     _app = [app copy];
     _client = client;
     _reviews = @[];
@@ -40,15 +209,12 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.title = [self stringForKey:@"name" inDictionary:self.app] ?: @"App";
+    self.title = @"";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-
     [self buildScrollView];
     [self renderContent];
     [self loadFullDetails];
 }
-
-#pragma mark - Setup
 
 - (void)buildScrollView {
     self.scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -68,64 +234,52 @@ NS_ASSUME_NONNULL_BEGIN
         [self.scrollView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.scrollView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.scrollView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [self.contentStack.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:24],
+        [self.contentStack.topAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.topAnchor constant:20],
         [self.contentStack.leadingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.leadingAnchor constant:24],
         [self.contentStack.trailingAnchor constraintEqualToAnchor:self.scrollView.frameLayoutGuide.trailingAnchor constant:-24],
         [self.contentStack.bottomAnchor constraintEqualToAnchor:self.scrollView.contentLayoutGuide.bottomAnchor constant:-36],
     ]];
 }
 
-#pragma mark - Data
-
 - (void)loadFullDetails {
-    NSNumber* adamID = [self.app[@"adamID"] isKindOfClass:NSNumber.class]
-        ? self.app[@"adamID"] : nil;
-    if (adamID == nil) {
-        return;
-    }
+    NSNumber* adamID = [self.app[@"adamID"] isKindOfClass:NSNumber.class] ? self.app[@"adamID"] : nil;
+    if (adamID == nil) return;
 
-    self.loadingIndicator = [[UIActivityIndicatorView alloc]
-        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    [self.loadingIndicator startAnimating];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
-        initWithCustomView:self.loadingIndicator];
-
+    dispatch_group_t group = dispatch_group_create();
+    __block NSError* detailsError = nil;
     __weak __typeof__(self) weakSelf = self;
-    [self.client lookupAppWithID:adamID completion:^(NSDictionary<NSString*,id>* app,
-                                                     NSError* error) {
-        __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
+
+    dispatch_group_enter(group);
+    [self.client lookupAppWithID:adamID completion:^(NSDictionary<NSString*,id>* app, NSError* error) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) {
+            self.details = app;
+            detailsError = error;
         }
-        [strongSelf.loadingIndicator stopAnimating];
-        strongSelf.navigationItem.rightBarButtonItem = nil;
-        strongSelf.details = app;
-        strongSelf.loadError = error.localizedDescription;
-        [strongSelf renderContent];
+        dispatch_group_leave(group);
     }];
 
-    [self.client fetchReviewsForAppID:adamID
-                           completion:^(NSArray<NSDictionary<NSString*,id>*>* reviews,
-                                        NSError* error) {
+    dispatch_group_enter(group);
+    [self.client fetchReviewsForAppID:adamID completion:^(NSArray<NSDictionary<NSString*,id>*>* reviews, NSError* error) {
         (void)error;
-        __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil) {
-            return;
-        }
-        strongSelf.reviews = reviews;
-        [strongSelf renderContent];
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) self.reviews = reviews ?: @[];
+        dispatch_group_leave(group);
     }];
+
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        self.loadError = detailsError.localizedDescription;
+        [self renderContent];
+    });
 }
 
 - (NSDictionary<NSString*, id>*)mergedApp {
-    NSMutableDictionary<NSString*, id>* merged = [self.app mutableCopy];
-    if (self.details != nil) {
-        [merged addEntriesFromDictionary:self.details];
-    }
+    NSMutableDictionary* merged = [self.app mutableCopy];
+    if (self.details != nil) [merged addEntriesFromDictionary:self.details];
     return merged;
 }
-
-#pragma mark - Rendering
 
 - (void)renderContent {
     for (UIView* view in self.contentStack.arrangedSubviews.copy) {
@@ -133,8 +287,9 @@ NS_ASSUME_NONNULL_BEGIN
         [view removeFromSuperview];
     }
 
-    NSDictionary<NSString*, id>* app = [self mergedApp];
+    NSDictionary* app = [self mergedApp];
     [self.contentStack addArrangedSubview:[self headerViewForApp:app]];
+    [self.contentStack addArrangedSubview:[self ratingSummaryForApp:app]];
 
     NSArray<NSString*>* screenshots = [self screenshotURLsForApp:app];
     if (screenshots.count > 0) {
@@ -145,33 +300,28 @@ NS_ASSUME_NONNULL_BEGIN
     NSString* descriptionText = [self stringForKey:@"description" inDictionary:app];
     if (descriptionText.length > 0) {
         [self addSectionTitle:@"Descrizione"];
-        [self.contentStack addArrangedSubview:[self bodyLabel:descriptionText]];
+        [self.contentStack addArrangedSubview:[[MosaicExpandableTextView alloc] initWithText:descriptionText collapsedLines:5]];
     }
 
     NSString* releaseNotes = [self stringForKey:@"releaseNotes" inDictionary:app];
     if (releaseNotes.length > 0) {
         [self addSectionTitle:@"Novità"];
-        [self.contentStack addArrangedSubview:[self bodyLabel:releaseNotes]];
+        [self.contentStack addArrangedSubview:[[MosaicExpandableTextView alloc] initWithText:releaseNotes collapsedLines:4]];
     }
 
     if (self.reviews.count > 0) {
         [self addSectionTitle:@"Recensioni recenti"];
-        for (NSDictionary<NSString*, id>* review in self.reviews) {
-            [self.contentStack addArrangedSubview:[self reviewView:review]];
-        }
+        for (NSDictionary* review in self.reviews) [self.contentStack addArrangedSubview:[self reviewView:review]];
     }
 
     [self addSectionTitle:@"Informazioni"];
     [self.contentStack addArrangedSubview:[self informationViewForApp:app]];
 
     if (self.loadError.length > 0) {
-        UILabel* error = [self bodyLabel:[NSString stringWithFormat:
-            @"Alcuni dettagli non sono disponibili: %@", self.loadError]];
+        UILabel* error = [self bodyLabel:[NSString stringWithFormat:@"Alcuni dettagli non sono disponibili: %@", self.loadError]];
         error.textColor = UIColor.secondaryLabelColor;
         [self.contentStack addArrangedSubview:error];
     }
-
-    [self.contentStack addArrangedSubview:[self actionsViewForApp:app]];
 }
 
 - (UIView*)headerViewForApp:(NSDictionary<NSString*, id>*)app {
@@ -184,12 +334,12 @@ NS_ASSUME_NONNULL_BEGIN
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     icon.contentMode = UIViewContentModeScaleAspectFill;
     icon.clipsToBounds = YES;
-    icon.layer.cornerRadius = 24;
+    icon.layer.cornerRadius = 25;
     icon.layer.cornerCurve = kCACornerCurveContinuous;
     icon.backgroundColor = UIColor.secondarySystemBackgroundColor;
     [NSLayoutConstraint activateConstraints:@[
-        [icon.widthAnchor constraintEqualToConstant:120],
-        [icon.heightAnchor constraintEqualToConstant:120],
+        [icon.widthAnchor constraintEqualToConstant:124],
+        [icon.heightAnchor constraintEqualToConstant:124],
     ]];
     [header addArrangedSubview:icon];
 
@@ -213,41 +363,38 @@ NS_ASSUME_NONNULL_BEGIN
     seller.text = [self stringForKey:@"seller" inDictionary:app] ?: @"";
     [text addArrangedSubview:seller];
 
-    NSMutableArray<NSString*>* facts = [NSMutableArray array];
-    NSNumber* rating = [app[@"rating"] isKindOfClass:NSNumber.class] ? app[@"rating"] : nil;
-    NSNumber* count = [app[@"ratingCount"] isKindOfClass:NSNumber.class] ? app[@"ratingCount"] : nil;
-    if (rating != nil) {
-        NSString* ratingText = [NSString stringWithFormat:@"%.1f ★", rating.doubleValue];
-        if (count != nil) {
-            ratingText = [ratingText stringByAppendingFormat:@"  %@ valutazioni",
-                [self compactNumber:count]];
-        }
-        [facts addObject:ratingText];
-    }
-    NSString* genre = [self stringForKey:@"genre" inDictionary:app];
-    if (genre.length > 0) [facts addObject:genre];
-    NSString* contentRating = [self stringForKey:@"contentRating" inDictionary:app];
-    if (contentRating.length > 0) [facts addObject:contentRating];
-
-    UILabel* metadata = [[UILabel alloc] initWithFrame:CGRectZero];
-    metadata.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    metadata.textColor = UIColor.secondaryLabelColor;
-    metadata.numberOfLines = 2;
-    metadata.text = [facts componentsJoinedByString:@"  •  "];
-    [text addArrangedSubview:metadata];
-
-    UIButton* download = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration* config = [UIButtonConfiguration filledButtonConfiguration];
+    UIButton* acquire = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* acquireConfig = [UIButtonConfiguration filledButtonConfiguration];
     NSString* price = [self stringForKey:@"price" inDictionary:app];
-    config.title = price.length > 0 ? price : @"Download";
-    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    download.configuration = config;
-    download.enabled = NO;
-    download.accessibilityHint = @"Il download richiede un provider Apple autenticato.";
-    [text addArrangedSubview:download];
+    NSString* lowercasePrice = price.lowercaseString;
+    acquireConfig.title = (price.length == 0 || [lowercasePrice isEqualToString:@"free"] || [lowercasePrice isEqualToString:@"gratis"])
+        ? @"Ottieni" : price;
+    acquireConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    acquire.configuration = acquireConfig;
+    [acquire addTarget:self action:@selector(acquisitionTapped) forControlEvents:UIControlEventTouchUpInside];
+    [text addArrangedSubview:acquire];
 
-    NSString* artworkURL = [self stringForKey:@"artworkLarge" inDictionary:app]
-        ?: [self stringForKey:@"artwork" inDictionary:app];
+    UIView* spacer = [[UIView alloc] initWithFrame:CGRectZero];
+    [text addArrangedSubview:spacer];
+
+    UIStackView* utilities = [[UIStackView alloc] initWithFrame:CGRectZero];
+    utilities.axis = UILayoutConstraintAxisHorizontal;
+    utilities.spacing = 8;
+    utilities.alignment = UIStackViewAlignmentTop;
+
+    UIButton* share = [self roundIconButton:@"square.and.arrow.up" accessibility:@"Condividi app"];
+    [share addTarget:self action:@selector(shareTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [utilities addArrangedSubview:share];
+
+    UIButton* safari = [self roundIconButton:@"safari" accessibility:@"Apri nel browser"];
+    NSString* urlString = [self stringForKey:@"url" inDictionary:app];
+    NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
+    safari.enabled = [url.scheme.lowercaseString isEqualToString:@"https"];
+    [safari addTarget:self action:@selector(openInSafariTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [utilities addArrangedSubview:safari];
+    [header addArrangedSubview:utilities];
+
+    NSString* artworkURL = [self stringForKey:@"artworkLarge" inDictionary:app] ?: [self stringForKey:@"artwork" inDictionary:app];
     __weak UIImageView* weakIcon = icon;
     [self.client loadImageAtURLString:artworkURL completion:^(UIImage* image) {
         if (image != nil) weakIcon.image = image;
@@ -255,19 +402,84 @@ NS_ASSUME_NONNULL_BEGIN
     return header;
 }
 
+- (UIButton*)roundIconButton:(NSString*)symbol accessibility:(NSString*)label {
+    UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* config = [UIButtonConfiguration tintedButtonConfiguration];
+    config.image = [UIImage systemImageNamed:symbol];
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    button.configuration = config;
+    button.accessibilityLabel = label;
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintEqualToConstant:44],
+        [button.heightAnchor constraintEqualToConstant:44],
+    ]];
+    return button;
+}
+
+- (UIView*)ratingSummaryForApp:(NSDictionary<NSString*, id>*)app {
+    UIStackView* strip = [[UIStackView alloc] initWithFrame:CGRectZero];
+    strip.axis = UILayoutConstraintAxisHorizontal;
+    strip.distribution = UIStackViewDistributionFillEqually;
+    strip.alignment = UIStackViewAlignmentFill;
+    strip.spacing = 0;
+    strip.layoutMargins = UIEdgeInsetsMake(14, 0, 14, 0);
+    strip.layoutMarginsRelativeArrangement = YES;
+
+    NSNumber* rating = [app[@"rating"] isKindOfClass:NSNumber.class] ? app[@"rating"] : nil;
+    NSNumber* count = [app[@"ratingCount"] isKindOfClass:NSNumber.class] ? app[@"ratingCount"] : nil;
+    NSString* ratingValue = rating != nil ? [NSString stringWithFormat:@"%.1f", rating.doubleValue] : @"—";
+    NSString* stars = rating != nil ? [self starsForRating:rating.doubleValue] : @"Nessuna valutazione";
+    NSString* ratingSubtitle = count.longLongValue > 0
+        ? [NSString stringWithFormat:@"%@ valutazioni", [self compactNumber:count]] : stars;
+    [strip addArrangedSubview:[self metricViewWithValue:ratingValue title:rating != nil ? stars : @"Valutazioni" subtitle:ratingSubtitle]];
+
+    NSString* contentRating = [self stringForKey:@"contentRating" inDictionary:app] ?: @"—";
+    [strip addArrangedSubview:[self metricViewWithValue:contentRating title:@"Età" subtitle:@"Classificazione"]];
+
+    NSString* genre = [self stringForKey:@"genre" inDictionary:app] ?: @"—";
+    [strip addArrangedSubview:[self metricViewWithValue:genre title:@"Categoria" subtitle:@"Mac App Store"]];
+    return strip;
+}
+
+- (UIView*)metricViewWithValue:(NSString*)value title:(NSString*)title subtitle:(NSString*)subtitle {
+    UIStackView* stack = [[UIStackView alloc] initWithFrame:CGRectZero];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 3;
+    UILabel* valueLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    valueLabel.font = [UIFont systemFontOfSize:25 weight:UIFontWeightSemibold];
+    valueLabel.textColor = UIColor.secondaryLabelColor;
+    valueLabel.textAlignment = NSTextAlignmentCenter;
+    valueLabel.numberOfLines = 1;
+    valueLabel.adjustsFontSizeToFitWidth = YES;
+    valueLabel.minimumScaleFactor = 0.7;
+    valueLabel.text = value;
+    [stack addArrangedSubview:valueLabel];
+    UILabel* titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    titleLabel.textColor = UIColor.secondaryLabelColor;
+    titleLabel.textAlignment = NSTextAlignmentCenter;
+    titleLabel.text = title;
+    [stack addArrangedSubview:titleLabel];
+    UILabel* subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2];
+    subtitleLabel.textColor = UIColor.tertiaryLabelColor;
+    subtitleLabel.textAlignment = NSTextAlignmentCenter;
+    subtitleLabel.text = subtitle;
+    [stack addArrangedSubview:subtitleLabel];
+    return stack;
+}
+
 - (NSArray<NSString*>*)screenshotURLsForApp:(NSDictionary<NSString*, id>*)app {
-    NSMutableOrderedSet<NSString*>* urls = [NSMutableOrderedSet orderedSet];
-    for (NSString* key in @[ @"screenshotUrls", @"ipadScreenshotUrls" ]) {
+    NSMutableOrderedSet* urls = [NSMutableOrderedSet orderedSet];
+    for (NSString* key in @[@"screenshotUrls", @"ipadScreenshotUrls"]) {
         id raw = app[key];
         if (![raw isKindOfClass:NSArray.class]) continue;
-        for (id candidate in (NSArray*)raw) {
-            if ([candidate isKindOfClass:NSString.class] &&
-                [(NSString*)candidate hasPrefix:@"https://"]) {
-                [urls addObject:candidate];
-            }
-            if (urls.count >= 8) break;
+        for (id candidate in raw) {
+            if ([candidate isKindOfClass:NSString.class] && [candidate hasPrefix:@"https://"]) [urls addObject:candidate];
+            if (urls.count >= 10) break;
         }
-        if (urls.count >= 8) break;
+        if (urls.count >= 10) break;
     }
     return urls.array;
 }
@@ -277,16 +489,17 @@ NS_ASSUME_NONNULL_BEGIN
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     scroll.showsHorizontalScrollIndicator = NO;
     scroll.alwaysBounceHorizontal = YES;
+    scroll.decelerationRate = UIScrollViewDecelerationRateFast;
 
     UIStackView* row = [[UIStackView alloc] initWithFrame:CGRectZero];
     row.translatesAutoresizingMaskIntoConstraints = NO;
     row.axis = UILayoutConstraintAxisHorizontal;
     row.alignment = UIStackViewAlignmentFill;
-    row.spacing = 12;
+    row.spacing = 14;
     [scroll addSubview:row];
 
     [NSLayoutConstraint activateConstraints:@[
-        [scroll.heightAnchor constraintEqualToConstant:320],
+        [scroll.heightAnchor constraintEqualToConstant:350],
         [row.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
         [row.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
         [row.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
@@ -294,25 +507,51 @@ NS_ASSUME_NONNULL_BEGIN
         [row.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor],
     ]];
 
-    for (NSString* url in urls) {
-        UIImageView* screenshot = [[UIImageView alloc] initWithFrame:CGRectZero];
-        screenshot.translatesAutoresizingMaskIntoConstraints = NO;
-        screenshot.contentMode = UIViewContentModeScaleAspectFit;
-        screenshot.clipsToBounds = YES;
-        screenshot.layer.cornerRadius = 14;
-        screenshot.layer.cornerCurve = kCACornerCurveContinuous;
-        screenshot.backgroundColor = UIColor.secondarySystemBackgroundColor;
-        screenshot.image = [UIImage systemImageNamed:@"photo"];
+    CGFloat widthMultiplier = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? 0.62 : 0.86;
+    [urls enumerateObjectsUsingBlock:^(NSString* url, NSUInteger index, BOOL* stop) {
+        (void)stop;
+        UIControl* card = [[UIControl alloc] initWithFrame:CGRectZero];
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+        card.tag = (NSInteger)index;
+        card.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        card.layer.cornerRadius = 16;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.layer.masksToBounds = YES;
+        [card addTarget:self action:@selector(screenshotTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [row addArrangedSubview:card];
         [NSLayoutConstraint activateConstraints:@[
-            [screenshot.widthAnchor constraintEqualToConstant:500],
+            [card.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor multiplier:widthMultiplier],
+            [card.heightAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.heightAnchor],
         ]];
-        [row addArrangedSubview:screenshot];
-        __weak UIImageView* weakScreenshot = screenshot;
+
+        UIImageView* imageView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"photo"]];
+        imageView.translatesAutoresizingMaskIntoConstraints = NO;
+        imageView.contentMode = UIViewContentModeScaleAspectFit;
+        imageView.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        imageView.userInteractionEnabled = NO;
+        [card addSubview:imageView];
+        [NSLayoutConstraint activateConstraints:@[
+            [imageView.topAnchor constraintEqualToAnchor:card.topAnchor],
+            [imageView.leadingAnchor constraintEqualToAnchor:card.leadingAnchor],
+            [imageView.trailingAnchor constraintEqualToAnchor:card.trailingAnchor],
+            [imageView.bottomAnchor constraintEqualToAnchor:card.bottomAnchor],
+        ]];
+        __weak UIImageView* weakImageView = imageView;
         [self.client loadImageAtURLString:url completion:^(UIImage* image) {
-            if (image != nil) weakScreenshot.image = image;
+            if (image != nil) weakImageView.image = image;
         }];
-    }
+    }];
     return scroll;
+}
+
+- (void)screenshotTapped:(UIControl*)sender {
+    NSArray* urls = [self screenshotURLsForApp:[self mergedApp]];
+    if (sender.tag < 0 || sender.tag >= (NSInteger)urls.count) return;
+    MosaicStoreScreenshotViewerController* viewer = [[MosaicStoreScreenshotViewerController alloc]
+        initWithURLs:urls client:self.client index:sender.tag];
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:viewer];
+    navigation.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:navigation animated:YES completion:nil];
 }
 
 - (void)addSectionTitle:(NSString*)text {
@@ -343,15 +582,12 @@ NS_ASSUME_NONNULL_BEGIN
     card.layer.cornerRadius = 14;
     card.layer.cornerCurve = kCACornerCurveContinuous;
 
-    NSInteger rating = [review[@"rating"] isKindOfClass:NSNumber.class]
-        ? [review[@"rating"] integerValue] : 0;
-    NSMutableString* stars = [NSMutableString string];
-    for (NSInteger i = 0; i < 5; ++i) [stars appendString:i < rating ? @"★" : @"☆"];
+    NSInteger rating = [review[@"rating"] isKindOfClass:NSNumber.class] ? [review[@"rating"] integerValue] : 0;
     NSString* titleText = [self stringForKey:@"title" inDictionary:review] ?: @"Recensione";
     UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.numberOfLines = 2;
-    title.text = [NSString stringWithFormat:@"%@  %@", stars, titleText];
+    title.text = [NSString stringWithFormat:@"%@  %@", [self starsForRating:rating], titleText];
     [card addArrangedSubview:title];
 
     NSString* author = [self stringForKey:@"author" inDictionary:review];
@@ -362,9 +598,7 @@ NS_ASSUME_NONNULL_BEGIN
         byline.text = author;
         [card addArrangedSubview:byline];
     }
-
-    UILabel* content = [self bodyLabel:[self stringForKey:@"content" inDictionary:review] ?: @""];
-    [card addArrangedSubview:content];
+    [card addArrangedSubview:[self bodyLabel:[self stringForKey:@"content" inDictionary:review] ?: @""]];
     return card;
 }
 
@@ -373,7 +607,6 @@ NS_ASSUME_NONNULL_BEGIN
     stack.axis = UILayoutConstraintAxisVertical;
     stack.alignment = UIStackViewAlignmentFill;
     stack.spacing = 0;
-
     NSMutableArray<NSArray<NSString*>*>* rows = [NSMutableArray array];
     [self appendRow:@"Sviluppatore" value:[self stringForKey:@"seller" inDictionary:app] toRows:rows];
     [self appendRow:@"Versione" value:[self stringForKey:@"version" inDictionary:app] toRows:rows];
@@ -389,22 +622,20 @@ NS_ASSUME_NONNULL_BEGIN
     NSNumber* adamID = [app[@"adamID"] isKindOfClass:NSNumber.class] ? app[@"adamID"] : nil;
     [self appendRow:@"Apple ID" value:adamID.stringValue toRows:rows];
 
-    for (NSUInteger index = 0; index < rows.count; ++index) {
-        NSArray<NSString*>* row = rows[index];
+    [rows enumerateObjectsUsingBlock:^(NSArray<NSString*>* row, NSUInteger index, BOOL* stop) {
+        (void)stop;
         UIStackView* line = [[UIStackView alloc] initWithFrame:CGRectZero];
         line.axis = UILayoutConstraintAxisHorizontal;
         line.alignment = UIStackViewAlignmentTop;
         line.spacing = 16;
         line.layoutMargins = UIEdgeInsetsMake(11, 0, 11, 0);
         line.layoutMarginsRelativeArrangement = YES;
-
         UILabel* key = [[UILabel alloc] initWithFrame:CGRectZero];
         key.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
         key.textColor = UIColor.secondaryLabelColor;
         key.text = row[0];
         [key.widthAnchor constraintEqualToConstant:140].active = YES;
         [line addArrangedSubview:key];
-
         UILabel* value = [[UILabel alloc] initWithFrame:CGRectZero];
         value.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
         value.textAlignment = NSTextAlignmentRight;
@@ -412,82 +643,67 @@ NS_ASSUME_NONNULL_BEGIN
         value.text = row[1];
         [line addArrangedSubview:value];
         [stack addArrangedSubview:line];
-
         if (index + 1 < rows.count) {
             UIView* separator = [[UIView alloc] initWithFrame:CGRectZero];
             separator.backgroundColor = UIColor.separatorColor;
             [separator.heightAnchor constraintEqualToConstant:0.5].active = YES;
             [stack addArrangedSubview:separator];
         }
-    }
+    }];
     return stack;
 }
 
-- (UIView*)actionsViewForApp:(NSDictionary<NSString*, id>*)app {
-    UIStackView* actions = [[UIStackView alloc] initWithFrame:CGRectZero];
-    actions.axis = UILayoutConstraintAxisHorizontal;
-    actions.alignment = UIStackViewAlignmentFill;
-    actions.distribution = UIStackViewDistributionFillEqually;
-    actions.spacing = 12;
-
-    UIButton* apple = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration* appleConfig = [UIButtonConfiguration tintedButtonConfiguration];
-    appleConfig.title = @"Apri su App Store";
-    appleConfig.image = [UIImage systemImageNamed:@"arrow.up.right.square"];
-    appleConfig.imagePadding = 7;
-    apple.configuration = appleConfig;
-    NSString* urlString = [self stringForKey:@"url" inDictionary:app];
-    NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
-    apple.enabled = [url.scheme.lowercaseString isEqualToString:@"https"];
-    [apple addAction:[UIAction actionWithHandler:^(UIAction* action) {
-        (void)action;
-        if (url != nil) {
-            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-        }
-    }] forControlEvents:UIControlEventTouchUpInside];
-    [actions addArrangedSubview:apple];
-
-    UIButton* download = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration* downloadConfig = [UIButtonConfiguration filledButtonConfiguration];
-    downloadConfig.title = @"Download in Mosaic";
-    downloadConfig.image = [UIImage systemImageNamed:@"arrow.down.circle"];
-    downloadConfig.imagePadding = 7;
-    download.configuration = downloadConfig;
-    download.enabled = NO;
-    [actions addArrangedSubview:download];
-    return actions;
+- (void)acquisitionTapped {
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Download in Mosaic"
+        message:@"Questo è l'unico pulsante di acquisizione. Verrà collegato direttamente al provider Apple autenticato quando il backend download/FairPlay sarà disponibile."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
-#pragma mark - Formatting
+- (void)shareTapped:(UIButton*)sender {
+    NSDictionary* app = [self mergedApp];
+    NSString* urlString = [self stringForKey:@"url" inDictionary:app];
+    NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
+    NSString* name = [self stringForKey:@"name" inDictionary:app] ?: @"App";
+    NSMutableArray* items = [NSMutableArray arrayWithObject:name];
+    if (url != nil) [items addObject:url];
+    UIActivityViewController* activity = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = sender;
+    activity.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:activity animated:YES completion:nil];
+}
+
+- (void)openInSafariTapped:(UIButton*)sender {
+    (void)sender;
+    NSString* urlString = [self stringForKey:@"url" inDictionary:[self mergedApp]];
+    NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
+    if (url == nil || ![url.scheme.lowercaseString isEqualToString:@"https"]) return;
+    SFSafariViewController* safari = [[SFSafariViewController alloc] initWithURL:url];
+    safari.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:safari animated:YES completion:nil];
+}
 
 - (nullable NSString*)stringForKey:(NSString*)key inDictionary:(NSDictionary*)dictionary {
     id value = dictionary[key];
-    return [value isKindOfClass:NSString.class] && [(NSString*)value length] > 0
-        ? (NSString*)value : nil;
+    return [value isKindOfClass:NSString.class] && [(NSString*)value length] > 0 ? value : nil;
 }
 
-- (void)appendRow:(NSString*)title
-             value:(nullable NSString*)value
-            toRows:(NSMutableArray<NSArray<NSString*>*>*)rows {
-    if (value.length > 0) [rows addObject:@[ title, value ]];
+- (void)appendRow:(NSString*)title value:(nullable NSString*)value toRows:(NSMutableArray<NSArray<NSString*>*>*)rows {
+    if (value.length > 0) [rows addObject:@[title, value]];
 }
 
 - (nullable NSString*)joinedArray:(id)raw {
     if (![raw isKindOfClass:NSArray.class]) return nil;
-    NSMutableArray<NSString*>* values = [NSMutableArray array];
-    for (id item in (NSArray*)raw) {
-        if ([item isKindOfClass:NSString.class] && [(NSString*)item length] > 0) {
-            [values addObject:item];
-        }
-    }
+    NSMutableArray* values = [NSMutableArray array];
+    for (id item in raw) if ([item isKindOfClass:NSString.class] && [item length] > 0) [values addObject:item];
     return values.count > 0 ? [values componentsJoinedByString:@", "] : nil;
 }
 
 - (nullable NSString*)formattedSize:(nullable NSString*)bytesString {
     long long bytes = bytesString.longLongValue;
     if (bytes <= 0) return nil;
-    return [NSByteCountFormatter stringFromByteCount:bytes
-                                         countStyle:NSByteCountFormatterCountStyleFile];
+    return [NSByteCountFormatter stringFromByteCount:bytes countStyle:NSByteCountFormatterCountStyleFile];
 }
 
 - (nullable NSString*)formattedDate:(nullable NSString*)isoDate {
@@ -508,6 +724,12 @@ NS_ASSUME_NONNULL_BEGIN
     return [formatter stringFromNumber:number] ?: number.stringValue;
 }
 
-@end
+- (NSString*)starsForRating:(double)rating {
+    NSInteger rounded = MAX(0, MIN(5, (NSInteger)llround(rating)));
+    NSMutableString* stars = [NSMutableString string];
+    for (NSInteger index = 0; index < 5; ++index) [stars appendString:index < rounded ? @"★" : @"☆"];
+    return stars;
+}
 
+@end
 NS_ASSUME_NONNULL_END
