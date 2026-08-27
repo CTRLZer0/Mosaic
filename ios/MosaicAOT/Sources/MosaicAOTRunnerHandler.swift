@@ -122,12 +122,32 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             // solo quando il guest termina davvero.
             let runGuest: () throws -> Int32 = {
                 setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
-                // L'host riscrive i load command IOKit dei guest su
-                // @rpath/MI.framework/MI (identità distinta dal vero IOKit, che
-                // su iOS manca di IODisplayCreateInfoDictionary). Pre-caricalo
-                // con RTLD_GLOBAL così i suoi simboli coprono anche i lookup
-                // flat/dlsym(NULL, …) oltre al binding due-level del guest.
-                self.installIOKitShimIfNeeded()
+                let guestBundleURL = executableURL
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
+
+                // Le app macOS cercano spesso asset relativi all'eseguibile.
+                // MemDBG, per esempio, distribuisce manifest e repository in
+                // Contents/MacOS. Mantieni quella directory anche durante i
+                // costruttori statici eseguiti da dlopen().
+                let previousWorkingDirectory = FileManager.default.currentDirectoryPath
+                let guestWorkingDirectory = executableURL.deletingLastPathComponent().path
+                guard FileManager.default.changeCurrentDirectoryPath(guestWorkingDirectory) else {
+                    throw self.runnerError(
+                        "Impossibile impostare la directory del guest: \(guestWorkingDirectory)"
+                    )
+                }
+                defer {
+                    _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory)
+                }
+
+                // Precarica tutti gli shim con RTLD_GLOBAL. Diversi framework
+                // desktop (in particolare GLFW/HIToolbox) risolvono funzioni
+                // anche tramite dlsym(NULL, ...), non solo col binding dyld a
+                // due livelli del guest.
+                let loadedShims = self.installCompatibilityShims()
                 guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
                     let reason = dlerror().map { String(cString: $0) }
                         ?? "dyld non ha fornito dettagli."
@@ -184,7 +204,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     to: responseURL
                 )
                 return try self.captureOutput(to: outputURL) {
-                    arguments.withUnsafeMutableBufferPointer { buffer in
+                    let prelude = "[MosaicRunner] cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
+                    prelude.withCString { bytes in
+                        _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                    }
+                    return arguments.withUnsafeMutableBufferPointer { buffer in
                         entry(1, buffer.baseAddress)
                     }
                 }
@@ -407,7 +431,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         try data.write(to: url, options: .atomic)
     }
 
-    private func installIOKitShimIfNeeded() {
+    private func installCompatibilityShims() -> [String] {
         let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
         let shimCandidates = [
             bundledFrameworksURL.appendingPathComponent("MI.framework/MI").path,
@@ -419,12 +443,16 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             bundledFrameworksURL.appendingPathComponent("MHIT.framework/MHIT").path,
             bundledFrameworksURL.appendingPathComponent("MosaicIOKitShim.framework/MosaicIOKitShim").path,
         ]
+        var loaded: [String] = []
         for candidate in shimCandidates {
-            if FileManager.default.fileExists(atPath: candidate) {
-                dlopen(candidate, RTLD_LAZY | RTLD_GLOBAL)
-                return
+            guard FileManager.default.fileExists(atPath: candidate) else {
+                continue
+            }
+            if dlopen(candidate, RTLD_LAZY | RTLD_GLOBAL) != nil {
+                loaded.append(URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent)
             }
         }
+        return loaded
     }
 
     // MARK: - Crash diagnostics
