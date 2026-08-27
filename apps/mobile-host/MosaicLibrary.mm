@@ -205,8 +205,19 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     if (copied) {
         return YES;
     }
+
+    // Some File Provider implementations expose a readable security-scoped
+    // URL but reject NSFileCoordinator. Retry the same operation directly;
+    // the staging destination is private and cannot collide with another run.
+    [NSFileManager.defaultManager removeItemAtURL:destinationURL error:nil];
+    NSError* directCopyError = nil;
+    if ([NSFileManager.defaultManager copyItemAtURL:sourceURL
+                                               toURL:destinationURL
+                                               error:&directCopyError]) {
+        return YES;
+    }
     if (error != nullptr) {
-        *error = copyError ?: coordinationError;
+        *error = directCopyError ?: copyError ?: coordinationError;
     }
     return NO;
 }
