@@ -4,8 +4,10 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS compatibility classes for optional macOS services.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
- * Changelog: 2026-08-27 — implement the LaunchServices default-handler entry point.
+ * Changelog:
+ * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * - 2026-08-27 — implement the LaunchServices default-handler entry point.
+ * - 2026-08-27 — implement the Accessibility trust query for iOS guests.
  */
 
 #import <Foundation/Foundation.h>
@@ -49,6 +51,15 @@ MOSAIC_STUB_CLASS(SFCertificatePanel)
 
 #define MOSAIC_STUB_FUNCTION(name) \
     __attribute__((visibility("default"))) uintptr_t name(void) { return 0; }
+
+// iOS guests cannot obtain macOS Accessibility trust. Returning false keeps
+// the desktop feature disabled without presenting a permission prompt while
+// preserving the exact C ABI expected by the guest framework.
+__attribute__((used, visibility("default")))
+Boolean AXIsProcessTrustedWithOptions(CFDictionaryRef options) {
+    (void)options;
+    return 0;
+}
 
 MOSAIC_STUB_FUNCTION(AXObserverAddNotification)
 MOSAIC_STUB_FUNCTION(AXObserverCreateWithInfoCallback)
