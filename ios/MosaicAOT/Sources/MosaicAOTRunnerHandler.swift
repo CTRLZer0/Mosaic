@@ -3,11 +3,6 @@ import Foundation
 
 private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 
-@_silgen_name("mosaic_prepare_guest_address_space")
-private func mosaicPrepareGuestAddressSpace(
-    _ hint: UnsafeMutableRawPointer?, _ length: Int, _ count: Int
-)
-
 // The signal handler only reads this descriptor and writes a static record.
 // Keep it outside the handler closure because @convention(c) closures cannot
 // capture Swift state.
@@ -204,17 +199,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         message: "Runner isolato; caricamento del guest…",
                         startedAt: startedAt,
                         to: responseURL
-                    )
-
-                    // Chromium asks for two 32 GiB sparse regions. Reserve
-                    // them before loading guest frameworks fragments the VM
-                    // map; mmap() consumes these prepared regions later.
-                    let chromiumAddressSpaceLength = 32 * 1024 * 1024 * 1024
-                    let chromiumAddressHint = UnsafeMutableRawPointer(
-                        bitPattern: UInt(0x10000000000)
-                    )
-                    mosaicPrepareGuestAddressSpace(
-                        chromiumAddressHint, chromiumAddressSpaceLength, 2
                     )
 
                     // Load compatibility providers globally. Some desktop
