@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdarg.h>
 
 // Compatibility surface for macOS-only SDKs used by Chromium. Features that
 // have an iOS equivalent are routed to native frameworks by the Mach-O patcher;
@@ -245,6 +247,24 @@ typedef ptrdiff_t GLsizeiptr;
 
 extern void* MosaicOpenGLESResolve(const char* name);
 extern unsigned int MosaicOpenGLDefaultFramebuffer(void);
+
+// Keep the first few calls visible in the runner log while bringing up a
+// desktop OpenGL guest.  This is intentionally bounded: a normal ImGui frame
+// can issue thousands of GL calls and an unbounded trace would starve the
+// extension's stdout pipe.
+static unsigned int MosaicGLTraceClearCount;
+static unsigned int MosaicGLTraceDrawCount;
+static unsigned int MosaicGLTraceProgramCount;
+
+static void MosaicTraceGL(const char* format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    fprintf(stderr, "[MosaicOpenGL] ");
+    vfprintf(stderr, format, arguments);
+    fprintf(stderr, "\n");
+    fflush(stderr);
+    va_end(arguments);
+}
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc23-extensions"
@@ -521,9 +541,6 @@ MOSAIC_FORWARD_VOID(glBlendFuncSeparate, (GLenum srcRGB, GLenum dstRGB, GLenum s
                     (srcRGB, dstRGB, srcAlpha, dstAlpha))
 MOSAIC_FORWARD_VOID(glBufferData, (GLenum target, GLsizei size, const GLvoid* data, GLenum usage),
                     (target, size, data, usage))
-MOSAIC_FORWARD_VOID(glClear, (GLbitfield mask), (mask))
-MOSAIC_FORWARD_VOID(glClearColor, (GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha),
-                    (red, green, blue, alpha))
 MOSAIC_FORWARD_VOID(glCompileShader, (GLuint shader), (shader))
 MOSAIC_FORWARD_VOID(glDeleteBuffers, (GLsizei count, const GLuint* buffers), (count, buffers))
 MOSAIC_FORWARD_VOID(glDeleteProgram, (GLuint program), (program))
@@ -532,8 +549,6 @@ MOSAIC_FORWARD_VOID(glDeleteTextures, (GLsizei count, const GLuint* textures), (
 MOSAIC_FORWARD_VOID(glDeleteVertexArrays, (GLsizei count, const GLuint* arrays), (count, arrays))
 MOSAIC_FORWARD_VOID(glDisable, (GLenum capability), (capability))
 MOSAIC_FORWARD_VOID(glDisableVertexAttribArray, (GLuint index), (index))
-MOSAIC_FORWARD_VOID(glDrawElements, (GLenum mode, GLsizei count, GLenum type, const GLvoid* indices),
-                    (mode, count, type, indices))
 // GLES does not expose the desktop base-vertex entry point.  Keep a valid
 // symbol for loaders; guests that use it still get a harmless draw fallback.
 MOSAIC_GL_STUB(glDrawElementsBaseVertex, GLenum, GLsizei, GLenum, const GLvoid *, GLint)
@@ -557,15 +572,12 @@ MOSAIC_FORWARD_VOID(glUniform1i, (GLint location, GLint value), (location, value
 MOSAIC_FORWARD_VOID(glUniformMatrix4fv, (GLint location, GLsizei count, GLboolean transpose,
                                           const GLfloat* value),
                     (location, count, transpose, value))
-MOSAIC_FORWARD_VOID(glUseProgram, (GLuint program), (program))
 MOSAIC_FORWARD_VOID(glLinkProgram, (GLuint program), (program))
 MOSAIC_FORWARD_VOID(glDetachShader, (GLuint program, GLuint shader), (program, shader))
 MOSAIC_FORWARD_VOID(glVertexAttribPointer, (GLuint index, GLint size, GLenum type,
                                              GLboolean normalized, GLsizei stride,
                                              const GLvoid* pointer),
                     (index, size, type, normalized, stride, pointer))
-MOSAIC_FORWARD_VOID(glViewport, (GLint x, GLint y, GLsizei width, GLsizei height),
-                    (x, y, width, height))
 MOSAIC_FORWARD_VOID(glFinish, (void), ())
 MOSAIC_FORWARD_VOID(glFlush, (void), ())
 MOSAIC_FORWARD_VOID(glReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height,
@@ -598,6 +610,69 @@ MOSAIC_FORWARD_RET(GLboolean, glIsProgram, (GLuint program), (program), 0)
 MOSAIC_FORWARD_RET(GLenum, glCheckFramebufferStatus, (GLenum target), (target), 0)
 MOSAIC_FORWARD_RET(GLboolean, glIsFramebuffer, (GLuint framebuffer), (framebuffer), 0)
 MOSAIC_FORWARD_RET(GLboolean, glIsRenderbuffer, (GLuint renderbuffer), (renderbuffer), 0)
+
+// These entry points are kept explicit instead of using the forwarding macro
+// so the first frame can be diagnosed from the device log.  Seeing a clear
+// without a draw is enough to distinguish an app/event-loop issue from a
+// renderer issue without dumping the entire GL command stream.
+__attribute__((visibility("default")))
+void glClear(GLbitfield mask) {
+    typedef void (*MosaicProc)(GLbitfield);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glClear");
+    if (MosaicGLTraceClearCount < 4) {
+        ++MosaicGLTraceClearCount;
+        MosaicTraceGL("glClear #%u mask=0x%04x", MosaicGLTraceClearCount, mask);
+    }
+    if (proc != NULL) proc(mask);
+}
+
+__attribute__((visibility("default")))
+void glClearColor(GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha) {
+    typedef void (*MosaicProc)(GLclampf, GLclampf, GLclampf, GLclampf);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glClearColor");
+    if (MosaicGLTraceClearCount < 4) {
+        MosaicTraceGL("glClearColor %.3f %.3f %.3f %.3f", red, green, blue, alpha);
+    }
+    if (proc != NULL) proc(red, green, blue, alpha);
+}
+
+__attribute__((visibility("default")))
+void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid* indices) {
+    typedef void (*MosaicProc)(GLenum, GLsizei, GLenum, const GLvoid*);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glDrawElements");
+    if (MosaicGLTraceDrawCount < 8) {
+        ++MosaicGLTraceDrawCount;
+        MosaicTraceGL("glDrawElements #%u mode=0x%04x count=%d type=0x%04x indices=%p",
+                      MosaicGLTraceDrawCount, mode, count, type, indices);
+    }
+    if (proc != NULL) proc(mode, count, type, indices);
+}
+
+__attribute__((visibility("default")))
+void glUseProgram(GLuint program) {
+    typedef void (*MosaicProc)(GLuint);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glUseProgram");
+    if (MosaicGLTraceProgramCount < 8) {
+        ++MosaicGLTraceProgramCount;
+        MosaicTraceGL("glUseProgram #%u id=%u", MosaicGLTraceProgramCount, program);
+    }
+    if (proc != NULL) proc(program);
+}
+
+__attribute__((visibility("default")))
+void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
+    typedef void (*MosaicProc)(GLint, GLint, GLsizei, GLsizei);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glViewport");
+    if (MosaicGLTraceClearCount < 4) {
+        MosaicTraceGL("glViewport %d,%d %dx%d", x, y, width, height);
+    }
+    if (proc != NULL) proc(x, y, width, height);
+}
 
 // Map the guest's default framebuffer (0) to the off-screen texture owned by
 // NSOpenGLContext. This makes ImGui's state restore and the final flush both

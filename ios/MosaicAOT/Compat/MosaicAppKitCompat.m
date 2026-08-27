@@ -577,6 +577,9 @@ static void MosaicPublishUI(void) {
 - (void)setFrameSize:(CGSize)size;
 - (void)setNeedsDisplay:(BOOL)needsDisplay;
 - (void)displayIfNeeded;
+- (CGRect)bounds;
+- (void)setBounds:(CGRect)bounds;
+- (CGRect)convertRectToBacking:(CGRect)rect;
 - (NSDictionary*)mosaicDescription;
 @end
 
@@ -621,6 +624,23 @@ static void MosaicPublishUI(void) {
 - (void)setFrameSize:(CGSize)size {
     self.frame = CGRectMake(self.frame.origin.x, self.frame.origin.y, size.width, size.height);
     MosaicPublishUI();
+}
+
+- (CGRect)bounds {
+    return CGRectMake(0, 0, self.frame.size.width, self.frame.size.height);
+}
+
+- (void)setBounds:(CGRect)bounds {
+    self.frame = CGRectMake(self.frame.origin.x, self.frame.origin.y,
+                            bounds.size.width, bounds.size.height);
+    MosaicPublishUI();
+}
+
+- (CGRect)convertRectToBacking:(CGRect)rect {
+    // The guest drawable is rendered at one point per pixel.  Returning an
+    // identity conversion keeps GLFW's framebuffer query non-zero without
+    // inventing a scale that would make the off-screen target inconsistent.
+    return rect;
 }
 
 - (void)setNeedsDisplay:(BOOL)needsDisplay { (void)needsDisplay; }
@@ -693,6 +713,7 @@ static void MosaicPublishUI(void) {
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, strong) NSView* contentView;
 @property(nonatomic, assign) CGRect contentRect;
+@property(nonatomic, assign) CGRect frame;
 - (instancetype)initWithContentRect:(CGRect)contentRect
                           styleMask:(NSWindowStyleMask)styleMask
                             backing:(NSBackingStoreType)backingStoreType
@@ -701,6 +722,12 @@ static void MosaicPublishUI(void) {
 - (void)makeKeyAndOrderFront:(id)sender;
 - (void)orderFrontRegardless;
 - (void)setFrame:(CGRect)frame display:(BOOL)display;
+- (CGFloat)backingScaleFactor;
+- (CGRect)contentRectForFrameRect:(CGRect)frameRect;
+- (CGRect)frameRectForContentRect:(CGRect)contentRect;
+- (CGRect)frameRectForContentRect:(CGRect)contentRect
+                         styleMask:(NSWindowStyleMask)styleMask;
+- (CGRect)convertRectToBacking:(CGRect)rect;
 - (void)orderOut:(id)sender;
 @end
 
@@ -715,6 +742,7 @@ static void MosaicPublishUI(void) {
     self = [super init];
     if (self) {
         _contentRect = contentRect;
+        _frame = contentRect;
         _contentView = [[NSView alloc] initWithFrame:contentRect];
         MosaicViews = [NSMutableArray array];
         MosaicWindowState = [@{
@@ -744,10 +772,34 @@ static void MosaicPublishUI(void) {
 
 - (void)setFrame:(CGRect)frame display:(BOOL)display {
     (void)display;
+    _frame = frame;
     _contentRect = frame;
+    self.contentView.frame = CGRectMake(0, 0, frame.size.width, frame.size.height);
     MosaicWindowState[@"width"] = @(frame.size.width);
     MosaicWindowState[@"height"] = @(frame.size.height);
     MosaicPublishUI();
+}
+
+- (CGFloat)backingScaleFactor {
+    return 1.0;
+}
+
+- (CGRect)contentRectForFrameRect:(CGRect)frameRect {
+    return frameRect;
+}
+
+- (CGRect)frameRectForContentRect:(CGRect)contentRect {
+    return contentRect;
+}
+
+- (CGRect)frameRectForContentRect:(CGRect)contentRect
+                         styleMask:(NSWindowStyleMask)styleMask {
+    (void)styleMask;
+    return contentRect;
+}
+
+- (CGRect)convertRectToBacking:(CGRect)rect {
+    return rect;
 }
 
 - (void)center {}
