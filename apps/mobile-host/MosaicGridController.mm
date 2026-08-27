@@ -4,7 +4,7 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: library presentation, document-type routing and Store navigation.
- * Changelog: 2026-08-27 — broaden document-provider imports for DMG compatibility.
+ * Changelog: 2026-08-27 — broaden document-provider imports and report import progress.
  */
 
 #import "MosaicGridController.h"
@@ -1153,14 +1153,43 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     if (urls.count == 0) {
         return;
     }
-    NSArray<NSError*>* errors = nil;
-    NSArray<MOSAICLibraryEntry*>* imported =
-        [MOSAICLibraryManager.sharedManager importBundlesAtURLs:urls errors:&errors];
-    if (imported.count == 0 && errors.count == 0) {
-        return;
-    }
-    [self applySortAndReload];
 
+    UIAlertController* progress = [UIAlertController
+        alertControllerWithTitle:@"Importazione in corso"
+                         message:[NSString stringWithFormat:
+                             @"Analisi ed estrazione di %lu elemento%@…",
+                             (unsigned long)urls.count,
+                             urls.count == 1 ? @"" : @"i"]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [progress.view addSubview:spinner];
+    [spinner.centerXAnchor constraintEqualToAnchor:progress.view.centerXAnchor].active = YES;
+    [spinner.bottomAnchor constraintEqualToAnchor:progress.view.bottomAnchor constant:-18].active = YES;
+    [spinner startAnimating];
+    [self presentViewController:progress animated:YES completion:nil];
+
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<NSError*>* errors = nil;
+        NSArray<MOSAICLibraryEntry*>* imported =
+            [MOSAICLibraryManager.sharedManager importBundlesAtURLs:urls errors:&errors];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            [progress dismissViewControllerAnimated:YES completion:^{
+                [strongSelf applySortAndReload];
+                [strongSelf presentImportResultForEntries:imported errors:errors];
+            }];
+        });
+    });
+}
+
+- (void)presentImportResultForEntries:(NSArray<MOSAICLibraryEntry*>*)imported
+                               errors:(NSArray<NSError*>*)errors {
     if (imported.count > 0 && errors.count == 0) {
         UIAlertController* success = [UIAlertController
             alertControllerWithTitle:@"Import completato"
@@ -1181,6 +1210,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     }
     for (NSError* error in errors) {
         [detail appendFormat:@"• %@\n", error.localizedDescription ?: @"Errore sconosciuto"];
+    }
+    if (detail.length == 0) {
+        [detail appendString:@"Mosaic non ha potuto importare gli elementi selezionati."];
     }
     UIAlertController* alert = [UIAlertController
         alertControllerWithTitle:imported.count > 0 ? @"Import parziale" : @"Import non riuscito"
