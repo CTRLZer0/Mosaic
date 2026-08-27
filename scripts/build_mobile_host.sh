@@ -209,6 +209,9 @@ cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOT.appex"
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
+# Xcode and CoreDevice can attach Finder/FileProvider metadata to generated
+# bundles. Strip it after the final copy so codesign sees only bundle content.
+xattr -cr "$OUT_APP"
 codesign --force --sign "$IDENTITY" \
     --entitlements apps/mobile-host/MosaicMobile.entitlements \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
