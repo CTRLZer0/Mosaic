@@ -213,7 +213,8 @@ struct Partition { std::uint64_t off = 0, len = 0; };
 
 [[nodiscard]] Status writeFile(const std::filesystem::path& path, Source& src,
                                const std::vector<std::pair<std::uint64_t,std::uint64_t>>& ranges,
-                               std::uint64_t logicalSize, const UnpackOptions& opt, UnpackReport& rep) {
+                               std::uint64_t logicalSize, std::uint64_t totalBytes,
+                               const UnpackOptions& opt, UnpackReport& rep) {
     auto st = ensureBudget(opt, rep, logicalSize); if (!st) return st;
     std::error_code ec; std::filesystem::create_directories(path.parent_path(), ec); if (ec) return fail(ErrorCode::Io, "cannot create output directory");
     if (!opt.overwrite && std::filesystem::exists(path, ec)) return fail(ErrorCode::Io, "output file already exists");
@@ -226,11 +227,16 @@ struct Partition { std::uint64_t off = 0, len = 0; };
             st = src.read(pos, std::span<std::byte>(buf.data(), n)); if (!st) return st;
             f.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(n)); if (!f) return fail(ErrorCode::Io, "output write failed");
             pos += n; part -= n; remaining -= n;
+            if (opt.progress) {
+                opt.progress(rep.bytesWritten + logicalSize - remaining, totalBytes);
+            }
         }
         if (!remaining) break;
     }
     if (remaining != 0) return fail(ErrorCode::Unsupported, "file uses overflow extents not represented by its primary fork");
-    rep.bytesWritten += logicalSize; ++rep.files; return Status::ok();
+    rep.bytesWritten += logicalSize; ++rep.files;
+    if (opt.progress) opt.progress(rep.bytesWritten, totalBytes);
+    return Status::ok();
 }
 
 #include "applefs/detail/Hfs.inc"

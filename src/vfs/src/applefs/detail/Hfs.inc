@@ -7,6 +7,7 @@
  * Included only by AppleDiskUnpacker.cpp; kept separate to make the parser
  * audit surface small and format-specific.
  */
+
 struct HfsFork { std::uint64_t logical = 0; std::array<std::pair<std::uint32_t,std::uint32_t>,8> ext{}; };
 [[nodiscard]] HfsFork hfsFork(std::span<const std::byte> b, std::size_t off) {
     HfsFork f; f.logical = loadBE<std::uint64_t>(b, off);
@@ -89,11 +90,20 @@ struct HfsEntry { std::uint32_t id=0,parent=0; bool dir=false, symlink=false; st
         }
         return false;
     };
+    std::uint64_t totalBytes = 0;
+    for (const auto& e : entries) {
+        if (e.dir || isPrivateMetadataEntry(e)) continue;
+        if (!checkedAdd(totalBytes, e.data.logical, totalBytes)) {
+            return fail(ErrorCode::Bounds, "HFS+ file size total overflow");
+        }
+    }
+    if (opt.progress) opt.progress(0, totalBytes);
     std::error_code ec;std::filesystem::create_directories(dest,ec);if(ec)return fail(ErrorCode::Io,"cannot create destination");
     for(const auto& e:entries){if(e.id==2||e.name.empty()||isPrivateMetadataEntry(e))continue;std::filesystem::path p;st=pathFor(e,p);if(!st)return st;if(e.dir){std::filesystem::create_directories(p,ec);if(ec)return fail(ErrorCode::Io,"cannot create HFS+ directory: "+p.string());++rep.directories;continue;}
         std::vector<std::pair<std::uint64_t,std::uint64_t>> ranges;for(auto [start,count]:e.data.ext)if(count){std::uint64_t o=0,l=0;if(!checkedMul(start,blockSize,o)||!checkedMul(count,blockSize,l)||o>src.size()||l>src.size()-o)return fail(ErrorCode::Bounds,"HFS+ file extent invalid");ranges.push_back({o,l});}
         if(e.symlink){ if(e.data.logical>4096)return fail(ErrorCode::LimitExceeded,"HFS+ symlink target too large");std::vector<std::byte>b(static_cast<std::size_t>(e.data.logical));std::size_t done=0;for(auto[o,l]:ranges){const auto n=static_cast<std::size_t>(std::min<std::uint64_t>(l,b.size()-done));if(n){st=src.read(o,std::span<std::byte>(b.data()+done,n));if(!st)return st;done+=n;}if(done==b.size())break;}if(done!=b.size())return fail(ErrorCode::Unsupported,"HFS+ symlink uses overflow extents");std::string target(reinterpret_cast<char*>(b.data()),b.size());if(target.find('\0')!=std::string::npos)return fail(ErrorCode::UnsafePath,"HFS+ symlink contains NUL");std::filesystem::create_directories(p.parent_path(),ec);std::filesystem::create_symlink(target,p,ec);if(ec)return fail(ErrorCode::Io,"cannot create HFS+ symlink");++rep.symlinks;continue;}
-        st=writeFile(p,src,ranges,e.data.logical,opt,rep);if(!st)return st;
+        st=writeFile(p,src,ranges,e.data.logical,totalBytes,opt,rep);if(!st)return st;
     }
+    if (opt.progress) opt.progress(totalBytes, totalBytes);
     return Status::ok();
 }

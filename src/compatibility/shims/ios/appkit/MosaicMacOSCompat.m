@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS compatibility classes for optional macOS services.
  * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog: 2026-08-27 — implement the LaunchServices default-handler entry point.
  */
 
 #import <Foundation/Foundation.h>
@@ -856,6 +857,11 @@ __attribute__((used, visibility("default"))) void* FSEventStreamStop(void) { ret
 __attribute__((used, visibility("default"))) void* FSEventsGetCurrentEventId(void) { return 0; }
 __attribute__((used, visibility("default"))) void* LSOpenFromURLSpec(void) { return 0; }
 __attribute__((used, visibility("default"))) void* LSRegisterURL(void) { return 0; }
+__attribute__((used, visibility("default"))) int32_t LSSetDefaultHandlerForURLScheme(CFStringRef inURLScheme, CFStringRef inHandlerBundleID) {
+    (void)inURLScheme;
+    (void)inHandlerBundleID;
+    return 0;
+}
 __attribute__((used, visibility("default"))) void* LSSharedFileListCopySnapshot(void) { return 0; }
 __attribute__((used, visibility("default"))) void* LSSharedFileListCreate(void) { return 0; }
 __attribute__((used, visibility("default"))) void* LSSharedFileListInsertItemURL(void) { return 0; }

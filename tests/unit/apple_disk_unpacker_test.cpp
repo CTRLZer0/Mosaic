@@ -5,6 +5,7 @@
  *
  * Changelog:
  *   2026-08-27: Initial parser safety and HFS+ extraction smoke suite.
+ *   2026-08-27: Verify byte-progress callbacks during extraction.
  */
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
 
@@ -118,6 +119,7 @@ int main(){
     const auto root=std::filesystem::temp_directory_path()/"mosaic-applefs-smoke";std::error_code ec;std::filesystem::remove_all(root,ec);std::filesystem::create_directories(root);
     auto good=root/"hfs.img";write(good,hfsFixture());FileSystemKind k{};bool u=true;auto st=AppleDiskUnpacker::inspect(good,k,u);assert(st);assert(k==FileSystemKind::HFSPlus&&!u);
     UnpackReport rep;st=AppleDiskUnpacker::unpack(good,root/"out",{},&rep);assert(st);assert(rep.files==1);std::ifstream f(root/"out"/"hello.txt",std::ios::binary);std::string s(5,'\0');f.read(s.data(),5);assert(s=="hello");
+    std::vector<std::uint64_t> progressBytes;std::vector<std::uint64_t> progressTotals;UnpackOptions tracked;tracked.progress=[&](std::uint64_t done,std::uint64_t total){progressBytes.push_back(done);progressTotals.push_back(total);};UnpackReport trackedReport;st=AppleDiskUnpacker::unpack(good,root/"progressout",tracked,&trackedReport);assert(st&&trackedReport.files==1&&!progressBytes.empty()&&progressBytes.front()==0&&progressBytes.back()==5&&progressTotals.back()==5);
     auto dmg=root/"zlib.dmg";write(dmg,udifZlibFixture());u=false;st=AppleDiskUnpacker::inspect(dmg,k,u);assert(st&&u&&k==FileSystemKind::HFSPlus);UnpackReport dr;st=AppleDiskUnpacker::unpack(dmg,root/"dmgout",{},&dr);assert(st&&dr.sourceWasUDIF&&dr.files==1);std::ifstream df(root/"dmgout"/"hello.txt",std::ios::binary);std::string ds(5,'\0');df.read(ds.data(),5);assert(ds=="hello");
     auto ap=root/"apfs.img";write(ap,apfsFixture());u=true;st=AppleDiskUnpacker::inspect(ap,k,u);assert(st&&!u&&k==FileSystemKind::APFS);UnpackReport ar;st=AppleDiskUnpacker::unpack(ap,root/"apfsout",{},&ar);assert(st&&ar.files==1);std::ifstream af(root/"apfsout"/"hello.txt",std::ios::binary);std::string as(5,'\0');af.read(as.data(),5);assert(as=="hello");
     // Truncation and bogus APFS/NXSB block-size cases must fail without touching memory out of bounds.
