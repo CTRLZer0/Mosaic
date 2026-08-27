@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 
 // Umbrella shim (MZ): reexports native frameworks + stubs macOS-only.
 // Copied at build time into per-framework identities (MU Security, MV
@@ -71,3 +72,20 @@ __attribute__((used, visibility("default"))) void* SecTrustSettingsCopyTrustSett
 __attribute__((used, visibility("default"))) void* const MTLDeviceRemovalRequestedNotification = 0;
 __attribute__((used, visibility("default"))) void* const MTLDeviceWasRemovedNotification = 0;
 // ===== GENERATED-STUB-BLOCK-END =====
+
+// macOS guests commonly enumerate devices before creating their command
+// queue.  `MTLCopyAllDevices` is available on recent iOS releases, but the
+// guest's rewritten Metal dependency resolves through this compatibility
+// image, so provide the same contract on every supported deployment target.
+// iPadOS exposes one system device; returning it here lets ANGLE/Chromium and
+// other GPU clients take their native Metal path instead of treating Metal as
+// unavailable.  The real API returns retained ownership, hence the explicit
+// Core Foundation bridge below.
+__attribute__((visibility("default")))
+NSArray<id<MTLDevice>>* MTLCopyAllDevices(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (device == nil) {
+        return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[]);
+    }
+    return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[device]);
+}
