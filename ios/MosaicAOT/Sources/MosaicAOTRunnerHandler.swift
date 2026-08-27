@@ -138,6 +138,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 // a stable, collision-free filename so the host can consume
                 // the latest frame while the guest event loop is alive.
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
+                // MemDBG's ImGui loader opens the desktop OpenGL.framework
+                // path directly. Point the dlopen interposer at the signed
+                // compatibility framework bundled inside this appex.
+                let openglShimPath = Bundle.main.bundleURL
+                    .appendingPathComponent("Frameworks/MC.framework/MC").path
+                setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
 
                 // Le app macOS cercano spesso asset relativi all'eseguibile.
                 // MemDBG, per esempio, distribuisce manifest e repository in
