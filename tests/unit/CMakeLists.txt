@@ -29,6 +29,11 @@ target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
 add_test(NAME architecture_contracts COMMAND mosaic_architecture_test)
 
+add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
+target_link_libraries(mosaic_diagnostics_window_test PRIVATE
+    mosaic::diagnostics mosaic::input mosaic::windowserver)
+add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
+
 add_executable(mosaic_jit_test jit_test.cpp)
 target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
 add_test(NAME jit_state_machine COMMAND mosaic_jit_test)

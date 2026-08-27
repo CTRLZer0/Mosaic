@@ -22,10 +22,13 @@ public:
 class NullJITBackend final : public JITBackend {
 public:
     BackendOutcome prepareDevice(const std::string& pairingFilePath) override {
+        (void)pairingFilePath;
         return {};
     }
 
     BackendOutcome enableForProcess(pid_t targetPID, const std::string& pairingFilePath) override {
+        (void)targetPID;
+        (void)pairingFilePath;
         return {};
     }
 };

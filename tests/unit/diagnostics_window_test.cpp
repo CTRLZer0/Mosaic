@@ -1,0 +1,66 @@
+// Mosaic — diagnostic session and window server contract tests.
+// SPDX-License-Identifier: AGPL-3.0-only
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+#include <unistd.h>
+
+#include <mosaic/diagnostics/RunSession.h>
+#include <mosaic/input/InputSubsystem.h>
+#include <mosaic/windowserver/WindowServer.h>
+
+#include "TestSupport.h"
+
+int main() {
+    using namespace mosaic;
+
+    const auto root = std::filesystem::temp_directory_path() /
+        ("mosaic-run-session-test-" + std::to_string(getpid()));
+    diagnostics::RunSessionStore store(root.string());
+    std::string sessionID;
+    require(static_cast<bool>(store.begin({
+        "", 0, "com.example.app", "sha256:test", "AOT", "generic", "AOT preparation"
+    }, sessionID)), "run session starts with a unique id");
+    require(static_cast<bool>(store.append(sessionID, "stdout", "hello")),
+            "run session appends stdout without truncating metadata");
+    require(static_cast<bool>(store.append(sessionID, "stderr", "warning")),
+            "run session appends stderr");
+    require(static_cast<bool>(store.finish(sessionID, diagnostics::RunOutcome::Succeeded, 0)),
+            "run session persists the terminal outcome");
+    require(store.list().size() == 1, "run session store lists immutable launches");
+    std::string markdown;
+    require(static_cast<bool>(store.exportMarkdown(sessionID, markdown)) &&
+                markdown.find("hello") != std::string::npos &&
+                markdown.find("Succeeded") != std::string::npos,
+            "diagnostic bundle export includes metadata and events");
+
+    input::InputSubsystem input;
+    input.postEvent({input::EventType::PointerDown, input::PointerType::Touch, 5.0, 6.0});
+    require(input.takePendingEvents().size() == 1 && input.pendingEvents() == 0,
+            "input subsystem drains events for a window server consumer");
+
+    windowserver::WindowServer server;
+    const auto back = server.createWindow("Back", {0, 0, 400, 300});
+    const auto front = server.createWindow("Front", {100, 50, 400, 300});
+    require(static_cast<bool>(server.setVisible(back, true)) &&
+                static_cast<bool>(server.setVisible(front, true)) &&
+                static_cast<bool>(server.focusWindow(front)),
+            "window server manages visibility and focus");
+    require(server.hitTest(150, 100).value_or(0) == front,
+            "window server hit-tests the topmost visible window");
+    input::InputEvent key{input::EventType::KeyDown, input::PointerType::Mouse};
+    bool routed = false;
+    require(server.routeInput(key, [&](windowserver::WindowID id, const auto&) {
+                routed = id == front;
+            }) && routed,
+            "window server routes keyboard input to the focused window");
+    require(static_cast<bool>(server.destroyWindow(back)) && !server.window(back).has_value(),
+            "window server destroys window identities cleanly");
+
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+    std::cout << "mosaic diagnostics and window server tests passed\n";
+    return 0;
+}

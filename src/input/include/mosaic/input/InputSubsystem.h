@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace mosaic::input {
@@ -35,6 +36,8 @@ class InputSubsystem {
 public:
     void postEvent(const InputEvent& event);
     size_t pendingEvents() const { return queue_.size(); }
+    std::vector<InputEvent> takePendingEvents();
+    void clear();
 
 private:
     std::vector<InputEvent> queue_;
