@@ -25,6 +25,7 @@
 		8B99E93BD26885AE594335B1 /* MosaicAudioShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5F5A7792027374AECA5E87E0 /* MosaicAudioShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		8E80C6084F3B707C073E83C4 /* MosaicUmbrellaShim.m in Sources */ = {isa = PBXBuildFile; fileRef = DD1F9B55CCC0B6DD8E4514A3 /* MosaicUmbrellaShim.m */; };
 		90B65F37B1C71A78993543A3 /* MosaicIOKitShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8374BD72658B026C5F93B0BA /* MosaicIOKitShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		997B03F5227D994BC4DAF26C /* MosaicDlopenCompat.c in Sources */ = {isa = PBXBuildFile; fileRef = 2AA51F8CAC148CE8D9733F08 /* MosaicDlopenCompat.c */; };
 		9E03052148213CC02F3A16D0 /* MosaicIOKitShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8374BD72658B026C5F93B0BA /* MosaicIOKitShim.framework */; };
 		A9131B0B492F58ED7EFAF605 /* MosaicAudioShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5F5A7792027374AECA5E87E0 /* MosaicAudioShim.framework */; };
 		B5657E49EE906A3CA0D223AD /* MosaicSys.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6C6D1829A7AA690357C332D7 /* MosaicSys.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -149,6 +150,7 @@
 		1C16ED97F5B4B9075669A399 /* MosaicCoreFoundationShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicCoreFoundationShim.m; sourceTree = "<group>"; };
 		1E2CD6C05CD351FFA9021F4F /* MosaicMacOSCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicMacOSCompat.m; sourceTree = "<group>"; };
 		2962B56A7BBD349CF3F9073C /* MosaicCoreGraphicsShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicCoreGraphicsShim.m; sourceTree = "<group>"; };
+		2AA51F8CAC148CE8D9733F08 /* MosaicDlopenCompat.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MosaicDlopenCompat.c; sourceTree = "<group>"; };
 		40C7413BA0BD68A977327B6C /* MosaicCoreGraphicsShim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCoreGraphicsShim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		42BAD2CA2FD09AF0179E9826 /* MosaicAudioShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicAudioShim.m; sourceTree = "<group>"; };
 		490DE1ACD6CF906192975C57 /* MosaicAppKitCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicAppKitCompat.m; sourceTree = "<group>"; };
@@ -243,6 +245,7 @@
 				1C16ED97F5B4B9075669A399 /* MosaicCoreFoundationShim.m */,
 				2962B56A7BBD349CF3F9073C /* MosaicCoreGraphicsShim.m */,
 				ECB47FB629DB30E0CDC490E7 /* MosaicCoreMediaIOShim.m */,
+				2AA51F8CAC148CE8D9733F08 /* MosaicDlopenCompat.c */,
 				D5C2C330D7C6AA062B301315 /* MosaicHIToolboxShim.m */,
 				C636FA7B3C1EC6D7A43E24DD /* MosaicIOKitShim.m */,
 				1E2CD6C05CD351FFA9021F4F /* MosaicMacOSCompat.m */,
@@ -601,6 +604,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				997B03F5227D994BC4DAF26C /* MosaicDlopenCompat.c in Sources */,
 				E087BB0995ACCABAE3578D5B /* MosaicSystemCompat.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

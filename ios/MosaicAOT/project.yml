@@ -15,6 +15,7 @@ targets:
     platform: iOS
     sources:
       - path: Compat/MosaicSystemCompat.c
+      - path: Compat/MosaicDlopenCompat.c
     settings:
       base:
         PRODUCT_NAME: MSys
@@ -172,6 +173,7 @@ targets:
       - path: Compat
         excludes:
           - MosaicSystemCompat.c
+          - MosaicDlopenCompat.c
           - MosaicMacOSCompat.m
           - MosaicIOKitShim.m
           - MosaicAudioShim.m
