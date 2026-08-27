@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS graphics and system SDK compatibility shim.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog:
+ * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * - 2026-08-27 — add the missing Foundation NSAffineTransform identity.
  */
 
 #import <Foundation/Foundation.h>
@@ -21,6 +23,8 @@
 
 // ===== GENERATED-STUB-BLOCK-BEGIN =====
 /* ---- classi ObjC stub (generate) ---- */
+@interface NSAffineTransform : NSObject @end
+@implementation NSAffineTransform @end
 @interface ASWebAuthenticationSessionWebBrowserSessionManager : NSObject @end
 @implementation ASWebAuthenticationSessionWebBrowserSessionManager @end
 @interface LAAuthenticationView : NSObject @end
