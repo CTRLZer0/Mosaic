@@ -439,26 +439,38 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     NSString* bundlePath = self.bundlePath;
     NSString* logSessionID = self.logSessionID;
     __weak __typeof__(self) weakSelf = self;
+    MOSAICGuestTerminationHandler terminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
+        MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
+        [logManager endSession:logSessionID outcome:terminal.title];
+        NSString* footer = terminal.message.length > 0
+            ? [NSString stringWithFormat:
+                @"\n——— %@ (%.2fs) ———\n%@\n",
+                terminal.title, terminal.duration, terminal.message]
+            : [NSString stringWithFormat:
+                @"\n——— %@ (%.2fs) ———\n", terminal.title, terminal.duration];
+        [logManager appendLine:footer toSession:logSessionID];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
+            if (strongSelf != nil) {
+                [strongSelf appendLine:footer];
+            }
+        });
+    };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         MOSAICGuestLaunchResult* result =
             MOSAICLaunchGuest(bundlePath, @[], ^(NSString* line) {
                 __strong __typeof__(self) strongSelf = weakSelf;
-                if (strongSelf == nil) {
-                    return;
+                if (strongSelf != nil) {
+                    [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
+                } else {
+                    // The console can be dismissed while the guest continues
+                    // running. Persist output even after its view controller
+                    // has gone away.
+                    [MOSAICLogManager.sharedManager appendLine:line
+                                                    toSession:logSessionID];
                 }
-                [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
-            });
+            }, terminationHandler);
         dispatch_async(dispatch_get_main_queue(), ^{
-            [MOSAICLogManager.sharedManager endSession:logSessionID
-                                               outcome:result.title];
-            __strong __typeof__(self) strongSelf = weakSelf;
-            if (strongSelf == nil) {
-                return;
-            }
-            if (result.inputKey.length > 0) {
-                strongSelf.guestInputKey = result.inputKey;
-            }
-            [strongSelf.activityView stopAnimating];
             NSString* footer;
             if (result.message.length > 0) {
                 footer = [NSString stringWithFormat:
@@ -468,8 +480,24 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                 footer = [NSString stringWithFormat:
                     @"\n——— %@ (%.2fs) ———\n", result.title, result.duration];
             }
-            [MOSAICLogManager.sharedManager appendLine:footer
-                                              toSession:logSessionID];
+            if (!result.remainsRunning) {
+                [MOSAICLogManager.sharedManager endSession:logSessionID
+                                                   outcome:result.title];
+                [MOSAICLogManager.sharedManager appendLine:footer
+                                                  toSession:logSessionID];
+            } else {
+                [MOSAICLogManager.sharedManager appendLine:
+                    @"[MosaicRunner] sessione mantenuta attiva; il risultato finale verrà registrato alla terminazione del guest."
+                                                  toSession:logSessionID];
+            }
+            __strong __typeof__(self) strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            if (result.inputKey.length > 0) {
+                strongSelf.guestInputKey = result.inputKey;
+            }
+            [strongSelf.activityView stopAnimating];
             [strongSelf appendLine:footer];
             if (strongSelf.completionHandler != nil) {
                 strongSelf.completionHandler(result);

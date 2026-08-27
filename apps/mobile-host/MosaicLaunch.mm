@@ -783,7 +783,8 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
 #if TARGET_OS_IOS
 static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     MOSAICPreparedGuestBundle* preparedBundle, NSDate* startedAt,
-    void (^outputHandler)(NSString* line)) {
+    void (^outputHandler)(NSString* line),
+    MOSAICGuestTerminationHandler terminationHandler) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSFileManager* fileManager = NSFileManager.defaultManager;
     NSURL* groupURL = [fileManager
@@ -864,6 +865,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     NSString* lastPhase = nil;
     NSDate* runningSince = nil;
     NSUInteger outputOffset = 0;
+    BOOL sawFatalSignal = NO;
     while ([deadline timeIntervalSinceNow] > 0.0) {
         NSData* output = [NSData dataWithContentsOfURL:outputURL];
         if (output.length > outputOffset) {
@@ -872,12 +874,26 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
             outputOffset = output.length;
             NSString* text = [[NSString alloc] initWithData:delta
                                                    encoding:NSUTF8StringEncoding];
+            if ([text rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
+                sawFatalSignal = YES;
+            }
             if (outputHandler != nil && text.length > 0) {
                 outputHandler([text stringByTrimmingCharactersInSet:
                     NSCharacterSet.newlineCharacterSet]);
             }
         }
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+        if (sawFatalSignal &&
+            (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
+            result.inputKey = requestID;
+            result.ran = NO;
+            result.title = @"Guest crash rilevato";
+            result.message = @"Il runner ha registrato un segnale fatale prima della risposta finale; il log persistente contiene la diagnosi.";
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            [fileManager removeItemAtURL:responseURL error:nil];
+            [fileManager removeItemAtURL:requestDirectory error:nil];
+            return result;
+        }
         if (response != nil) {
             NSString* state = response[@"state"];
             if (![state isEqualToString:@"progress"]) {
@@ -902,6 +918,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                 if (-[runningSince timeIntervalSinceNow] >=
                     preparedBundle.startupGracePeriod) {
                     result.ran = YES;
+                    result.remainsRunning = YES;
                     result.title = @"Guest avviato";
                     result.message = @"Entry point attivo nel runner AOT (event loop in esecuzione).";
                     NSNumber* runnerDuration = response[@"duration"];
@@ -943,13 +960,23 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                                 [NSDictionary dictionaryWithContentsOfURL:responseURL];
                             if (state != nil &&
                                 ![state[@"state"] isEqualToString:@"progress"]) {
+                                MOSAICGuestLaunchResult* terminal =
+                                    [[MOSAICGuestLaunchResult alloc] init];
+                                terminal.inputKey = requestID;
+                                terminal.ran = [state[@"state"] isEqualToString:@"completed"];
+                                terminal.title = state[@"title"] ?: @"Guest terminato";
+                                terminal.message = state[@"message"] ?: @"";
+                                terminal.duration = [state[@"duration"] doubleValue];
                                 if (outputHandler != nil) {
-                                    NSString* title = state[@"title"] ?: @"Guest terminato";
-                                    NSString* message = state[@"message"] ?: @"";
+                                    NSString* title = terminal.title;
+                                    NSString* message = terminal.message;
                                     outputHandler([NSString stringWithFormat:
                                         @"[MosaicRunner] stato finale: %@%@",
                                         title,
                                         message.length > 0 ? [NSString stringWithFormat:@" — %@", message] : @""]);
+                                }
+                                if (terminationHandler != nil) {
+                                    terminationHandler(terminal);
                                 }
                                 break;  // guest terminato: runner concluso
                             }
@@ -967,6 +994,17 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                                     // che permettono di distinguere i casi.
                                     outputHandler(@"[MosaicRunner] heartbeat perso: il processo guest è terminato in modo anomalo (crash, exit brusco o terminazione da parte del sistema).");
                                     outputHandler(@"[MosaicRunner] Log del runner conservato per analisi post-mortem.");
+                                }
+                                MOSAICGuestLaunchResult* terminal =
+                                    [[MOSAICGuestLaunchResult alloc] init];
+                                terminal.inputKey = requestID;
+                                terminal.ran = NO;
+                                terminal.remainsRunning = NO;
+                                terminal.title = @"Guest crash rilevato";
+                                terminal.message = @"Il runner è terminato senza una risposta finale; il log persistente contiene l'ultima telemetria disponibile.";
+                                terminal.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+                                if (terminationHandler != nil) {
+                                    terminationHandler(terminal);
                                 }
                                 break;
                             }
@@ -990,6 +1028,9 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         result.title = @"Runner AOT in attesa";
         result.message = @"L'estensione non ha iniziato la richiesta entro 180 secondi.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        if (terminationHandler != nil) {
+            terminationHandler(result);
+        }
         return result;
     }
     if ([response[@"state"] isEqualToString:@"progress"]) {
@@ -999,6 +1040,9 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         result.message = [NSString stringWithFormat:
             @"Timeout durante la fase '%@': %@", phase, detail];
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        if (terminationHandler != nil) {
+            terminationHandler(result);
+        }
         return result;
     }
 
@@ -1020,7 +1064,9 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
 
 MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
                                            NSArray<NSString*>* arguments,
-                                           void (^outputHandler)(NSString* line)) {
+                                           void (^outputHandler)(NSString* line),
+                                           MOSAICGuestTerminationHandler terminationHandler) {
+    (void)arguments;
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSDate* startedAt = [NSDate date];
 
@@ -1059,7 +1105,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
-    return LaunchWithRunnerExtension(preparedBundle, startedAt, outputHandler);
+    return LaunchWithRunnerExtension(preparedBundle, startedAt, outputHandler,
+                                     terminationHandler);
 #endif
 
     // Diagnostic logging: dump the exact file state dyld will read, so failures
