@@ -1,7 +1,28 @@
+/*
+ * Mosaic — macOS compatibility runtime.
+ * Copyright (C) 2025-2026 Mosaic contributors.
+ *
+ * This file is part of Mosaic and is licensed under the GNU AGPL-3.0-or-later.
+ * See LICENSE for the complete license text.
+ *
+ * Module: AppKit window integration example.
+ * Changelog: 2026-08-27 — Keep interactive guests alive; retain opt-in test exit.
+ */
+
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
 
 #include <cstdio>
+#include <cstdlib>
+
+namespace {
+
+bool shouldAutoCloseForTest() {
+    const char* value = std::getenv("MOSAIC_WINDOW_AUTO_CLOSE");
+    return value != nullptr && value[0] == '1';
+}
+
+}  // namespace
 
 @interface MosaicWindowDelegate : NSObject <NSApplicationDelegate>
 @property(nonatomic, strong) NSWindow* window;
@@ -53,7 +74,9 @@
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    [self performSelector:@selector(stopNativeWindow) withObject:nil afterDelay:0.15];
+    if (shouldAutoCloseForTest()) {
+        [self performSelector:@selector(stopNativeWindow) withObject:nil afterDelay:0.15];
+    }
     std::puts("AppKit guest delegate launched through Mosaic");
 }
 
