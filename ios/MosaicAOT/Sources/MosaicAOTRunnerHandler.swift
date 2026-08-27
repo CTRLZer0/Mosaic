@@ -67,6 +67,12 @@ private final class MainThreadProbe: @unchecked Sendable {
 }
 
 final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
+    // Keep CFBundle objects alive for the duration of the guest. dlopen() is
+    // enough for dyld symbol binding, but APIs such as
+    // CFBundleGetBundleWithIdentifier (used by GLFW NSGL/TIS) consult the
+    // CoreFoundation bundle registry and may not see a bare dlopen handle.
+    private var loadedCompatibilityBundles: [Bundle] = []
+
     func beginRequest(with context: NSExtensionContext) {
         guard
             let item = context.inputItems.first as? NSExtensionItem,
@@ -127,6 +133,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
                 setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
+                // The OpenGL compatibility surface publishes framebuffer PNGs
+                // in the shared app-group container. Use the request UUID as
+                // a stable, collision-free filename so the host can consume
+                // the latest frame while the guest event loop is alive.
+                setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
 
                 // Le app macOS cercano spesso asset relativi all'eseguibile.
                 // MemDBG, per esempio, distribuisce manifest e repository in
@@ -453,6 +464,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func installCompatibilityShims() -> [String] {
+        loadedCompatibilityBundles.removeAll(keepingCapacity: true)
         let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
         let shimCandidates = [
             bundledFrameworksURL.appendingPathComponent("MI.framework/MI").path,
@@ -471,7 +483,14 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 continue
             }
             if dlopen(candidate, RTLD_LAZY | RTLD_GLOBAL) != nil {
-                loaded.append(URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent)
+                let frameworkURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
+                if let bundle = Bundle(url: frameworkURL) {
+                    loadedCompatibilityBundles.append(bundle)
+                    let identifier = bundle.bundleIdentifier ?? "-"
+                    loaded.append("\(frameworkURL.deletingPathExtension().lastPathComponent)[\(identifier)]")
+                } else {
+                    loaded.append(URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent)
+                }
             }
         }
         return loaded
