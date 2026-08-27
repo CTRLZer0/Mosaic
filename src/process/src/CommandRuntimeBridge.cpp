@@ -141,7 +141,7 @@ extern "C" FILE* mosaic_command_popen(const char* command, const char* mode) {
     std::lock_guard<std::mutex> lock(mosaic::process::bridgeMutex());
     auto& state = mosaic::process::bridgeState();
     auto environment = mosaic::process::childEnvironment();
-    const CommandResult result = state.runtime.run(command, environment);
+    const mosaic::process::CommandResult result = state.runtime.run(command, environment);
 
     FILE* stream = std::tmpfile();
     if (stream == nullptr) return nullptr;
