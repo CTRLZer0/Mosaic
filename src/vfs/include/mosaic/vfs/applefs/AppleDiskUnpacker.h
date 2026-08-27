@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,7 @@ struct UnpackOptions {
     std::size_t maxRecords = 4'000'000;
     std::size_t maxCachedRunBytes = 64u * 1024u * 1024u;
     bool overwrite = false;
+    std::function<void(std::uint64_t processedBytes, std::uint64_t totalBytes)> progress;
 };
 
 struct UnpackReport {

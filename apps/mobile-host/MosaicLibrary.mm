@@ -5,7 +5,7 @@
  *
  * Module: safe import, persistence and lifecycle metadata for guest bundles.
  * Changelog:
- * - 2026-08-27: accept DMG sources through the disk-image backend.
+ * - 2026-08-27: accept DMG sources through the disk-image backend and report progress.
  */
 #import "MosaicLibrary.h"
 
@@ -121,6 +121,9 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 @property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* apps;
 @property(nonatomic, strong) NSCache<NSString*, UIImage*>* iconCache;
 - (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url error:(NSError**)error;
+- (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url
+                                    progress:(MOSAICDiskImageProgressHandler _Nullable)progress
+                                       error:(NSError**)error;
 @end
 
 @implementation MOSAICLibraryManager
@@ -307,9 +310,17 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 
 - (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
                                               errors:(NSArray<NSError*>* _Nullable * _Nullable)errors {
+    return [self importBundlesAtURLs:urls errors:errors progress:nil];
+}
+
+- (NSArray<MOSAICLibraryEntry*>*)importBundlesAtURLs:(NSArray<NSURL*>*)urls
+                                              errors:(NSArray<NSError*>* _Nullable * _Nullable)errors
+                                            progress:(MOSAICLibraryImportProgressHandler _Nullable)progress {
     NSMutableArray<MOSAICLibraryEntry*>* imported = [NSMutableArray array];
     NSMutableArray<NSError*>* failures = [NSMutableArray array];
+    NSUInteger itemIndex = 0;
     for (NSURL* url in urls) {
+        if (progress) progress(itemIndex, urls.count, 0.0);
         NSError* error = nil;
         NSString* extension = url.pathExtension.lowercaseString;
         BOOL isZip = [extension isEqualToString:@"zip"];
@@ -318,10 +329,15 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
         if (isZip) {
             entry = [self importArchiveAtURL:url error:&error];
         } else if (isDiskImage) {
-            entry = [self importDiskImageAtURL:url error:&error];
+            entry = [self importDiskImageAtURL:url
+                                      progress:^(double fraction) {
+                if (progress) progress(itemIndex, urls.count, fraction);
+            }
+                                         error:&error];
         } else {
             entry = [self importAppBundleAtURL:url error:&error];
         }
+        if (progress) progress(itemIndex + 1, urls.count, 1.0);
         if (entry) {
             [imported addObject:entry];
         } else {
@@ -331,6 +347,7 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
                 NSLocalizedDescriptionKey : @"Errore sconosciuto durante l'import."
             }]];
         }
+        itemIndex += 1;
     }
     if (imported.count > 0) {
         [self save];
@@ -453,6 +470,12 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 }
 
 - (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url error:(NSError**)error {
+    return [self importDiskImageAtURL:url progress:nil error:error];
+}
+
+- (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url
+                                    progress:(MOSAICDiskImageProgressHandler _Nullable)progress
+                                       error:(NSError**)error {
     BOOL scoped = [url startAccessingSecurityScopedResource];
     NSURL* temporaryDirectory = [NSURL fileURLWithPath:
         [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -460,7 +483,10 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
         isDirectory:YES];
     @try {
         NSArray<NSURL*>* bundles = [MOSAICDiskImage
-            extractApplicationBundlesAtURL:url toDirectory:temporaryDirectory error:error];
+            extractApplicationBundlesAtURL:url
+                             toDirectory:temporaryDirectory
+                                progress:progress
+                                   error:error];
         if (bundles.count == 0) {
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:5 userInfo:@{

@@ -203,6 +203,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 @property(nonatomic, strong) MOSAICLibraryEntry* pendingLaunchEntry;
 @property(nonatomic, strong, nullable) MOSAICLibraryEntry* draggingEntry;
 @property(nonatomic, strong, nullable) NSIndexPath* lastDropDestination;
+@property(nonatomic, strong, nullable) UIView* importProgressOverlay;
+@property(nonatomic, strong, nullable) UIProgressView* importProgressView;
+@property(nonatomic, strong, nullable) UILabel* importProgressLabel;
+@property(nonatomic, strong, nullable) UILabel* importProgressStatusLabel;
 @end
 
 @implementation MosaicGridController
@@ -1134,6 +1138,112 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 #pragma mark - Import
 
+- (void)showImportProgressForTotalItems:(NSUInteger)totalItems {
+    (void)totalItems;
+    [self.importProgressOverlay removeFromSuperview];
+
+    UIView* overlay = [[UIView alloc] initWithFrame:CGRectZero];
+    overlay.translatesAutoresizingMaskIntoConstraints = NO;
+    overlay.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:0.94];
+    overlay.accessibilityViewIsModal = YES;
+
+    UIView* panel = [[UIView alloc] initWithFrame:CGRectZero];
+    panel.translatesAutoresizingMaskIntoConstraints = NO;
+    panel.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    panel.layer.cornerRadius = 16.0;
+    [overlay addSubview:panel];
+
+    UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.text = @"Importazione in corso";
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.textAlignment = NSTextAlignmentCenter;
+    [panel addSubview:title];
+
+    UILabel* status = [[UILabel alloc] initWithFrame:CGRectZero];
+    status.translatesAutoresizingMaskIntoConstraints = NO;
+    status.text = @"Analisi ed estrazione in corso…";
+    status.textColor = UIColor.secondaryLabelColor;
+    status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    status.textAlignment = NSTextAlignmentCenter;
+    status.numberOfLines = 0;
+    [panel addSubview:status];
+
+    UIProgressView* progressView = [[UIProgressView alloc]
+        initWithProgressViewStyle:UIProgressViewStyleDefault];
+    progressView.translatesAutoresizingMaskIntoConstraints = NO;
+    progressView.progress = 0.0;
+    [panel addSubview:progressView];
+
+    UILabel* percentage = [[UILabel alloc] initWithFrame:CGRectZero];
+    percentage.translatesAutoresizingMaskIntoConstraints = NO;
+    percentage.text = @"0%";
+    percentage.font = [UIFont monospacedDigitSystemFontOfSize:17.0
+                                                         weight:UIFontWeightSemibold];
+    percentage.textAlignment = NSTextAlignmentCenter;
+    [panel addSubview:percentage];
+
+    [self.view addSubview:overlay];
+    [NSLayoutConstraint activateConstraints:@[
+        [overlay.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [overlay.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [overlay.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [overlay.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [panel.centerXAnchor constraintEqualToAnchor:overlay.centerXAnchor],
+        [panel.centerYAnchor constraintEqualToAnchor:overlay.centerYAnchor],
+        [panel.widthAnchor constraintEqualToConstant:320.0],
+        [panel.heightAnchor constraintEqualToConstant:170.0],
+        [title.topAnchor constraintEqualToAnchor:panel.topAnchor constant:20.0],
+        [title.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16.0],
+        [title.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+        [status.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:8.0],
+        [status.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16.0],
+        [status.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+        [progressView.topAnchor constraintEqualToAnchor:status.bottomAnchor constant:18.0],
+        [progressView.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:24.0],
+        [progressView.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-24.0],
+        [percentage.topAnchor constraintEqualToAnchor:progressView.bottomAnchor constant:10.0],
+        [percentage.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16.0],
+        [percentage.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
+        [percentage.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-14.0],
+    ]];
+
+    self.importProgressOverlay = overlay;
+    self.importProgressView = progressView;
+    self.importProgressLabel = percentage;
+    self.importProgressStatusLabel = status;
+}
+
+- (void)updateImportProgressCompletedItems:(NSUInteger)completedItems
+                               totalItems:(NSUInteger)totalItems
+                      currentItemFraction:(double)currentItemFraction {
+    if (totalItems == 0 || self.importProgressView == nil) {
+        return;
+    }
+    double current = MIN(1.0, MAX(0.0, currentItemFraction));
+    double fraction = ((double)completedItems + current) / (double)totalItems;
+    fraction = MIN(1.0, MAX(0.0, fraction));
+    self.importProgressView.progress = (float)fraction;
+    self.importProgressLabel.text = [NSString stringWithFormat:@"%d%%",
+                                     (int)(fraction * 100.0 + 0.5)];
+    if (completedItems < totalItems) {
+        self.importProgressStatusLabel.text = totalItems == 1
+            ? @"Analisi ed estrazione in corso…"
+            : [NSString stringWithFormat:@"Elemento %lu di %lu",
+                (unsigned long)(completedItems + 1), (unsigned long)totalItems];
+    } else {
+        self.importProgressStatusLabel.text = @"Importazione completata";
+    }
+}
+
+- (void)hideImportProgress {
+    [self.importProgressOverlay removeFromSuperview];
+    self.importProgressOverlay = nil;
+    self.importProgressView = nil;
+    self.importProgressLabel = nil;
+    self.importProgressStatusLabel = nil;
+}
+
 - (void)addApplicationTapped {
     NSArray<UTType*>* types = @[UTTypeItem];
     UIDocumentPickerViewController* picker =
@@ -1154,36 +1264,35 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         return;
     }
 
-    UIAlertController* progress = [UIAlertController
-        alertControllerWithTitle:@"Importazione in corso"
-                         message:[NSString stringWithFormat:
-                             @"Analisi ed estrazione di %lu elemento%@…",
-                             (unsigned long)urls.count,
-                             urls.count == 1 ? @"" : @"i"]
-                  preferredStyle:UIAlertControllerStyleAlert];
-    UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
-        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    spinner.translatesAutoresizingMaskIntoConstraints = NO;
-    [progress.view addSubview:spinner];
-    [spinner.centerXAnchor constraintEqualToAnchor:progress.view.centerXAnchor].active = YES;
-    [spinner.bottomAnchor constraintEqualToAnchor:progress.view.bottomAnchor constant:-18].active = YES;
-    [spinner startAnimating];
-    [self presentViewController:progress animated:YES completion:nil];
+    [self showImportProgressForTotalItems:urls.count];
 
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<NSError*>* errors = nil;
         NSArray<MOSAICLibraryEntry*>* imported =
-            [MOSAICLibraryManager.sharedManager importBundlesAtURLs:urls errors:&errors];
+            [MOSAICLibraryManager.sharedManager importBundlesAtURLs:urls
+                                                               errors:&errors
+                                                             progress:^(NSUInteger completedItems,
+                                                                        NSUInteger totalItems,
+                                                                        double currentItemFraction) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong __typeof__(weakSelf) progressSelf = weakSelf;
+                if (progressSelf == nil) {
+                    return;
+                }
+                [progressSelf updateImportProgressCompletedItems:completedItems
+                                                     totalItems:totalItems
+                                            currentItemFraction:currentItemFraction];
+            });
+        }];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) {
                 return;
             }
-            [progress dismissViewControllerAnimated:YES completion:^{
-                [strongSelf applySortAndReload];
-                [strongSelf presentImportResultForEntries:imported errors:errors];
-            }];
+            [strongSelf hideImportProgress];
+            [strongSelf applySortAndReload];
+            [strongSelf presentImportResultForEntries:imported errors:errors];
         });
     });
 }

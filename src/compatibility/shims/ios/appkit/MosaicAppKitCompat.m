@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS AppKit and macOS UI compatibility shim.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog:
+ * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * - 2026-08-27 — add the NSResponder base class for AppKit guests.
  */
 
 #import <Foundation/Foundation.h>
@@ -715,6 +717,33 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 + (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
 @end
 
+/// AppKit's responder root is part of the ABI of GUI frameworks even when a
+/// guest only uses it as the superclass of an application view.
+@interface NSResponder : MOSAICAppKitStub
+@property(nonatomic, weak) NSResponder* nextResponder;
+- (BOOL)tryToPerform:(SEL)action with:(id)object;
+- (void)doCommandBySelector:(SEL)selector;
+@end
+
+@implementation NSResponder
+- (BOOL)tryToPerform:(SEL)action with:(id)object {
+    (void)object;
+    if (action != NULL && [self respondsToSelector:action]) {
+        [self performSelector:action withObject:object];
+        return YES;
+    }
+    return [self.nextResponder tryToPerform:action with:object];
+}
+
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector != NULL && [self respondsToSelector:selector]) {
+        [self performSelector:selector withObject:nil];
+    } else {
+        [self.nextResponder doCommandBySelector:selector];
+    }
+}
+@end
+
 static void MosaicPublishUI(void) {
     if (MosaicWindowState == nil) {
         return;
@@ -731,7 +760,7 @@ static void MosaicPublishUI(void) {
     fflush(stdout);
 }
 
-@interface NSView : MOSAICAppKitStub
+@interface NSView : NSResponder
 @property(nonatomic, assign) CGRect frame;
 @property(nonatomic, assign, getter=isHidden) BOOL hidden;
 @property(nonatomic, assign) BOOL wantsLayer;
