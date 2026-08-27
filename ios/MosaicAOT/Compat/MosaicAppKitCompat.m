@@ -235,6 +235,14 @@ static int MosaicFramebufferWidth = 1400;
 static int MosaicFramebufferHeight = 900;
 static BOOL MosaicFramebufferReady = NO;
 static CFAbsoluteTime MosaicLastFrameTime = 0;
+static BOOL MosaicLoggedContextState = NO;
+static BOOL MosaicLoggedFlush = NO;
+static BOOL MosaicLoggedFrameSkip = NO;
+
+static void MosaicLogOpenGLState(const char* message) {
+    fprintf(stderr, "[MosaicOpenGL] %s\n", message);
+    fflush(stderr);
+}
 
 __attribute__((visibility("default")))
 void* MosaicOpenGLESResolve(const char* name) {
@@ -251,6 +259,10 @@ static void MosaicSetCurrentOpenGLTarget(void) {
         MosaicEAGLContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
         if (MosaicEAGLContext == nil) {
             MosaicEAGLContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
+        }
+        if (MosaicEAGLContext == nil && !MosaicLoggedContextState) {
+            MosaicLoggedContextState = YES;
+            MosaicLogOpenGLState("EAGLContext creation failed for OpenGLES 3 and 2");
         }
     }
     if (MosaicEAGLContext != nil) {
@@ -270,6 +282,7 @@ static void MosaicCreateFramebufferIfNeeded(void) {
                                  MosaicGLenum, MosaicGLenum, const MosaicGLvoid*);
     typedef void (*FramebufferTextureProc)(MosaicGLenum, MosaicGLenum,
                                            MosaicGLenum, MosaicGLuint, MosaicGLint);
+    typedef MosaicGLenum (*CheckFramebufferProc)(MosaicGLenum);
     GenProc genFramebuffers = (GenProc)MosaicOpenGLESResolve("glGenFramebuffers");
     BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
     GenProc genTextures = (GenProc)MosaicOpenGLESResolve("glGenTextures");
@@ -278,9 +291,15 @@ static void MosaicCreateFramebufferIfNeeded(void) {
     TexImageProc texImage2D = (TexImageProc)MosaicOpenGLESResolve("glTexImage2D");
     FramebufferTextureProc framebufferTexture2D =
         (FramebufferTextureProc)MosaicOpenGLESResolve("glFramebufferTexture2D");
+    CheckFramebufferProc checkFramebuffer =
+        (CheckFramebufferProc)MosaicOpenGLESResolve("glCheckFramebufferStatus");
     if (genFramebuffers == NULL || bindFramebuffer == NULL || genTextures == NULL ||
         bindTexture == NULL || texParameteri == NULL || texImage2D == NULL ||
         framebufferTexture2D == NULL) {
+        if (!MosaicLoggedFrameSkip) {
+            MosaicLoggedFrameSkip = YES;
+            MosaicLogOpenGLState("OpenGLES framebuffer entry points unavailable");
+        }
         return;
     }
 
@@ -295,7 +314,15 @@ static void MosaicCreateFramebufferIfNeeded(void) {
     texImage2D(0x0DE1, 0, 0x1908, MosaicFramebufferWidth,
                MosaicFramebufferHeight, 0, 0x1908, 0x1401, NULL);
     framebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, MosaicColorTexture, 0);
-    MosaicFramebufferReady = YES;
+    const MosaicGLenum status = checkFramebuffer != NULL ? checkFramebuffer(0x8D40) : 0x8CD5;
+    MosaicFramebufferReady = status == 0x8CD5; // GL_FRAMEBUFFER_COMPLETE
+    if (!MosaicLoggedContextState) {
+        MosaicLoggedContextState = YES;
+        char message[128];
+        snprintf(message, sizeof(message), "EAGL framebuffer %s (status=0x%04x)",
+                 MosaicFramebufferReady ? "ready" : "incomplete", status);
+        MosaicLogOpenGLState(message);
+    }
 }
 
 __attribute__((visibility("default")))
@@ -303,6 +330,10 @@ void MosaicOpenGLContextMakeCurrent(void* context) {
     (void)context;
     MosaicSetCurrentOpenGLTarget();
     MosaicCreateFramebufferIfNeeded();
+    if (!MosaicFramebufferReady && !MosaicLoggedFrameSkip) {
+        MosaicLoggedFrameSkip = YES;
+        MosaicLogOpenGLState("makeCurrentContext has no drawable framebuffer");
+    }
     if (!MosaicFramebufferReady) {
         return;
     }
@@ -356,6 +387,10 @@ static NSString* MosaicFramePath(void) {
 
 static void MosaicPublishFramebuffer(void) {
     if (!MosaicFramebufferReady || MosaicEAGLContext == nil) {
+        if (!MosaicLoggedFrameSkip) {
+            MosaicLoggedFrameSkip = YES;
+            MosaicLogOpenGLState("flush skipped: drawable framebuffer is not ready");
+        }
         return;
     }
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -371,6 +406,10 @@ static void MosaicPublishFramebuffer(void) {
     BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
     ReadPixelsProc readPixels = (ReadPixelsProc)MosaicOpenGLESResolve("glReadPixels");
     if (bindFramebuffer == NULL || readPixels == NULL) {
+        if (!MosaicLoggedFrameSkip) {
+            MosaicLoggedFrameSkip = YES;
+            MosaicLogOpenGLState("flush skipped: glBindFramebuffer/glReadPixels unavailable");
+        }
         return;
     }
     [EAGLContext setCurrentContext:MosaicEAGLContext];
@@ -379,6 +418,10 @@ static void MosaicPublishFramebuffer(void) {
     const size_t byteCount = rowBytes * (size_t)MosaicFramebufferHeight;
     uint8_t* pixels = (uint8_t*)malloc(byteCount);
     if (pixels == NULL) {
+        if (!MosaicLoggedFrameSkip) {
+            MosaicLoggedFrameSkip = YES;
+            MosaicLogOpenGLState("flush skipped: framebuffer readback allocation failed");
+        }
         return;
     }
     readPixels(0, 0, MosaicFramebufferWidth, MosaicFramebufferHeight,
@@ -427,6 +470,10 @@ static void MosaicPublishFramebuffer(void) {
 __attribute__((visibility("default")))
 void MosaicOpenGLContextFlush(void* context) {
     (void)context;
+    if (!MosaicLoggedFlush) {
+        MosaicLoggedFlush = YES;
+        MosaicLogOpenGLState("NSOpenGLContext flushBuffer received");
+    }
     MosaicPublishFramebuffer();
 }
 
