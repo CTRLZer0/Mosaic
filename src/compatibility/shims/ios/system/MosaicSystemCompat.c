@@ -55,27 +55,62 @@ void pthread_jit_write_protect_np(int enabled) {
 }
 
 // Chromium's PartitionAddressSpace reserves multi-gigabyte PROT_NONE regions
-// during startup. iOS may reject the mmap spelling even though the request is
-// virtual-only. The fallback below uses the public Mach VM interface,
-// preserving the requested address-space geometry without committing pages.
+// during startup. iOS can reject one huge vm_allocate call even though the
+// request is virtual-only. Build the same contiguous reservation from fixed
+// adjacent chunks; later MAP_FIXED calls can replace those chunks normally.
 typedef void* (*MosaicNativeMmap)(void*, size_t, int, int, int, off_t);
 
 static void* MosaicAllocateVirtualReservation(size_t length) {
-    vm_address_t address = 0;
-    kern_return_t status = vm_allocate(
-        mach_task_self(), &address, (vm_size_t)length, VM_FLAGS_ANYWHERE);
-    if (status != KERN_SUCCESS) {
-        errno = ENOMEM;
-        return MAP_FAILED;
+    mach_port_t task = mach_task_self();
+    const vm_size_t chunkSize = (vm_size_t)1 << 30;
+    const int attempts = 8;
+
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        vm_address_t base = 0;
+        size_t mapped = 0;
+        kern_return_t status = KERN_SUCCESS;
+
+        while (mapped < length) {
+            const vm_size_t chunk = (vm_size_t)((length - mapped) < chunkSize
+                ? length - mapped : chunkSize);
+            vm_address_t address = mapped == 0
+                ? 0 : base + (vm_address_t)mapped;
+            const vm_address_t expectedAddress = address;
+            const int flags = mapped == 0 ? VM_FLAGS_ANYWHERE : VM_FLAGS_FIXED;
+            status = vm_allocate(task, &address, chunk, flags);
+            if (status != KERN_SUCCESS) {
+                break;
+            }
+            if (mapped != 0 && address != expectedAddress) {
+                vm_deallocate(task, address, chunk);
+                status = KERN_INVALID_ADDRESS;
+                break;
+            }
+            if (mapped == 0) {
+                base = address;
+            }
+            mapped += (size_t)chunk;
+            status = vm_protect(task, address, chunk, FALSE, VM_PROT_NONE);
+            if (status != KERN_SUCCESS) {
+                break;
+            }
+        }
+
+        if (status == KERN_SUCCESS && mapped == length) {
+            return (void*)(uintptr_t)base;
+        }
+
+        // Release each exact chunk so a failed contiguous attempt leaves no
+        // partial reservation behind before the next placement attempt.
+        for (size_t offset = 0; offset < mapped; offset += (size_t)chunkSize) {
+            const vm_size_t chunk = (vm_size_t)((length - offset) < chunkSize
+                ? length - offset : chunkSize);
+            vm_deallocate(task, base + (vm_address_t)offset, chunk);
+        }
     }
-    status = vm_protect(
-        mach_task_self(), address, (vm_size_t)length, FALSE, VM_PROT_NONE);
-    if (status != KERN_SUCCESS) {
-        vm_deallocate(mach_task_self(), address, (vm_size_t)length);
-        errno = ENOMEM;
-        return MAP_FAILED;
-    }
-    return (void*)(uintptr_t)address;
+
+    errno = ENOMEM;
+    return MAP_FAILED;
 }
 
 __attribute__((visibility("default")))
