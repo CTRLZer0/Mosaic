@@ -21,7 +21,7 @@ int main() {
     diagnostics::RunSessionStore store(root.string());
     std::string sessionID;
     require(static_cast<bool>(store.begin({
-        "", 0, "com.example.app", "sha256:test", "AOT", "generic", "AOT preparation"
+        "", 0, "com.example.app", "sha256:test", "1.0", "iPadOS", "debug", "AOT", "generic", "AOT preparation"
     }, sessionID)), "run session starts with a unique id");
     require(static_cast<bool>(store.append(sessionID, "stdout", "hello")),
             "run session appends stdout without truncating metadata");

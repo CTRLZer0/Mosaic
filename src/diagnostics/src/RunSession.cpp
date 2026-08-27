@@ -78,6 +78,9 @@ core::Status RunSessionStore::begin(RunSession session, std::string& sessionID) 
          << "started_at_unix_ms=" << session.startedAtUnixMillis << '\n'
          << "application=" << quoteFree(session.applicationIdentifier) << '\n'
          << "executable_hash=" << quoteFree(session.executableHash) << '\n'
+         << "mosaic_version=" << quoteFree(session.mosaicVersion) << '\n'
+         << "host_platform=" << quoteFree(session.hostPlatform) << '\n'
+         << "runtime_configuration=" << quoteFree(session.runtimeConfiguration) << '\n'
          << "provider=" << quoteFree(session.provider) << '\n'
          << "compatibility_profile=" << quoteFree(session.compatibilityProfile) << '\n'
          << "execution_plan=" << quoteFree(session.executionPlan) << '\n';
@@ -153,6 +156,9 @@ std::vector<RunSession> RunSessionStore::list() const {
             }
             else if (key == "application") session.applicationIdentifier = value;
             else if (key == "executable_hash") session.executableHash = value;
+            else if (key == "mosaic_version") session.mosaicVersion = value;
+            else if (key == "host_platform") session.hostPlatform = value;
+            else if (key == "runtime_configuration") session.runtimeConfiguration = value;
             else if (key == "provider") session.provider = value;
             else if (key == "compatibility_profile") session.compatibilityProfile = value;
             else if (key == "execution_plan") session.executionPlan = value;

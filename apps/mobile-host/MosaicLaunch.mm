@@ -905,16 +905,22 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                     // termina (il runner scrive la risposta finale); poi
                     // ripulisci i file di richiesta.
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                        NSUInteger offset = outputOffset;
+                        NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:
+                            outputURL error:nil];
+                        if (tail != nil && outputOffset > 0) {
+                            @try {
+                                [tail seekToFileOffset:outputOffset];
+                            } @catch (__unused NSException* exception) {
+                                [tail closeFile];
+                                tail = nil;
+                            }
+                        }
                         NSDate* streamDeadline =
                             [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
                         NSDate* lastGrowth = [NSDate date];
                         while ([streamDeadline timeIntervalSinceNow] > 0.0) {
-                            NSData* output = [NSData dataWithContentsOfURL:outputURL];
-                            if (output.length > offset) {
-                                NSData* delta = [output subdataWithRange:
-                                    NSMakeRange(offset, output.length - offset)];
-                                offset = output.length;
+                            NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
+                            if (delta.length > 0) {
                                 lastGrowth = [NSDate date];
                                 NSString* text = [[NSString alloc] initWithData:delta
                                                                        encoding:NSUTF8StringEncoding];
@@ -956,6 +962,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
                             }
                             [NSThread sleepForTimeInterval:0.25];
                         }
+                        [tail closeFile];
                         [fileManager removeItemAtURL:responseURL error:nil];
                         [fileManager removeItemAtURL:requestDirectory error:nil];
                         // Keep the output log in the shared container. It is
