@@ -159,6 +159,22 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [NSFileManager.defaultManager fileExistsAtPath:aotPath];
 }
 
+- (MOSAICCompatibilityState)compatibilityStateForEntry:(MOSAICLibraryEntry*)entry {
+    NSURL* bundleURL = [self bundleURLForEntry:entry];
+    BOOL isDirectory = NO;
+    BOOL exists = [NSFileManager.defaultManager fileExistsAtPath:bundleURL.path
+                                                     isDirectory:&isDirectory];
+    if (!exists || !isDirectory || entry.executablePath.length == 0) {
+        return MOSAICCompatibilityStateUnsupported;
+    }
+    if ([self isAOTReady:entry]) {
+        return MOSAICCompatibilityStateReady;
+    }
+    // Until the analyzer can provide a more granular profile, an imported
+    // bundle without an AOT image is actionable rather than unsupported.
+    return MOSAICCompatibilityStatePreparationRequired;
+}
+
 #pragma mark - Persistence
 
 - (NSDateFormatter*)isoFormatter {
