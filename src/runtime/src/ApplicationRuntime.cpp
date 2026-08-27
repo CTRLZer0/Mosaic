@@ -33,6 +33,9 @@ constexpr std::array<std::string_view, 9> kForwardedFrameworks{
     "Foundation", "CoreFoundation", "CoreGraphics", "QuartzCore", "Metal",
     "Security",   "Network",        "CFNetwork",     "AVFoundation",
 };
+constexpr std::array<std::string_view, 4> kCompatibilityFrameworks{
+    "Cocoa", "IOKit", "OpenGL", "CoreServices",
+};
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kModuleInitializerPointers = 0x9;
 constexpr uint32_t kModuleTerminatorPointers = 0xa;
@@ -409,6 +412,10 @@ ApplicationRuntime::ApplicationRuntime(
     router_.addRoute("/usr/lib/libobjc.A.dylib", {"/usr/lib/libobjc.A.dylib", true});
     router_.addRoute("/System/Library/Frameworks/AppKit.framework/AppKit",
                      {"@mosaic/AppKit", false});
+    for (const auto framework : kCompatibilityFrameworks) {
+        router_.addRoute(frameworkInstallName(framework),
+                         {"@mosaic/" + std::string(framework), false});
+    }
     for (const auto framework : kForwardedFrameworks) {
         const auto installName = frameworkInstallName(framework);
         router_.addRoute(installName, {installName, true});
