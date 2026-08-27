@@ -1,3 +1,12 @@
+/*
+ * Mosaic — dlopen compatibility facade
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: iOS system SDK compatibility shim.
+ * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ */
+
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>

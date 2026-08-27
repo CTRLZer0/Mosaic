@@ -1,3 +1,12 @@
+/*
+ * Mosaic — macOS framework compatibility surface
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: iOS compatibility classes for optional macOS services.
+ * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ */
+
 #import <Foundation/Foundation.h>
 
 #include <stdint.h>
