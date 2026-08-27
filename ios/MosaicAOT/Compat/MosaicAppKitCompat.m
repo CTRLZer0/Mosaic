@@ -763,6 +763,14 @@ static void MosaicPublishUI(void) {
 
 - (void)setContentView:(NSView*)contentView {
     _contentView = contentView;
+    // GLFWContentView is initialized with `init` (like the real AppKit
+    // subclass) and therefore starts with a zero frame.  NSWindow normally
+    // resizes it to the current content area when it is attached; mirror that
+    // behaviour so glfwGetFramebufferSizeCocoa observes the requested size.
+    if (contentView != nil &&
+        (contentView.frame.size.width <= 0 || contentView.frame.size.height <= 0)) {
+        contentView.frame = CGRectMake(0, 0, _contentRect.size.width, _contentRect.size.height);
+    }
     MosaicViews = [NSMutableArray array];
     if (contentView != nil) {
         [MosaicViews addObject:[contentView mosaicDescription]];
