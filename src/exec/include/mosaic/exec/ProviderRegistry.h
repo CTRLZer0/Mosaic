@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,11 @@ public:
     std::shared_ptr<ExecutionProvider> provider(ProviderKind kind) const;
 
 private:
+    // Frontends can inspect providers while a launch worker prepares them.
+    // Keep the registry itself synchronized; provider calls are made while
+    // holding the corresponding registry lock so snapshots never observe a
+    // half-updated lifecycle state.
+    mutable std::shared_mutex mutex_;
     std::vector<std::shared_ptr<ExecutionProvider>> providers_;
 };
 
