@@ -42,16 +42,13 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 @interface MosaicGridCell : UICollectionViewCell
 @property(nonatomic, strong) UIImageView* iconView;
 @property(nonatomic, strong) UILabel* nameLabel;
-@property(nonatomic, strong) UILabel* stateLabel;
 @property(nonatomic, strong) UIButton* deleteBadge;
 @property(nonatomic, strong, nullable) MOSAICLibraryEntry* entry;
 @property(nonatomic, assign) BOOL jiggling;
-
-- (void)setCompatibilityState:(MOSAICCompatibilityState)state;
 @end
 
 @interface MosaicSectionHeaderView : UICollectionReusableView
-@property(nonatomic, strong) UILabel* titleLabel;
+@property(nonatomic, strong) UIView* separatorView;
 @end
 
 @implementation MosaicSectionHeaderView
@@ -61,16 +58,15 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     if (!self) {
         return nil;
     }
-    self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-    self.titleLabel.textColor = UIColor.secondaryLabelColor;
-    [self addSubview:self.titleLabel];
+    self.separatorView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.separatorView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.separatorView.backgroundColor = UIColor.separatorColor;
+    [self addSubview:self.separatorView];
     [NSLayoutConstraint activateConstraints:@[
-        [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-        [self.titleLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [self.titleLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:8],
-        [self.titleLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-4],
+        [self.separatorView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [self.separatorView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [self.separatorView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.separatorView.heightAnchor constraintEqualToConstant:1.0],
     ]];
     return self;
 }
@@ -104,17 +100,6 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.nameLabel.textColor = UIColor.labelColor;
     [self.contentView addSubview:self.nameLabel];
 
-    self.stateLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.stateLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.stateLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption2];
-    self.stateLabel.adjustsFontSizeToFitWidth = YES;
-    self.stateLabel.minimumScaleFactor = 0.75;
-    self.stateLabel.textAlignment = NSTextAlignmentCenter;
-    self.stateLabel.layer.cornerRadius = 6;
-    self.stateLabel.layer.cornerCurve = kCACornerCurveContinuous;
-    self.stateLabel.clipsToBounds = YES;
-    [self.contentView addSubview:self.stateLabel];
-
     self.deleteBadge = [UIButton buttonWithType:UIButtonTypeSystem];
     self.deleteBadge.translatesAutoresizingMaskIntoConstraints = NO;
     self.deleteBadge.hidden = YES;
@@ -132,46 +117,12 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.bottomAnchor constant:6],
         [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:4],
         [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-4],
-        [self.stateLabel.topAnchor constraintEqualToAnchor:self.nameLabel.bottomAnchor constant:3],
-
-        [self.stateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.contentView.leadingAnchor constant:8],
-        [self.stateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor constant:-8],
-        [self.stateLabel.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
-        [self.stateLabel.bottomAnchor constraintLessThanOrEqualToAnchor:self.contentView.bottomAnchor constant:-4],
-        [self.stateLabel.heightAnchor constraintEqualToConstant:20],
-
         [self.deleteBadge.topAnchor constraintEqualToAnchor:self.iconView.topAnchor constant:-6],
         [self.deleteBadge.leadingAnchor constraintEqualToAnchor:self.iconView.leadingAnchor constant:-6],
         [self.deleteBadge.widthAnchor constraintEqualToConstant:26],
         [self.deleteBadge.heightAnchor constraintEqualToConstant:26],
     ]];
     return self;
-}
-
-- (void)setCompatibilityState:(MOSAICCompatibilityState)state {
-    switch (state) {
-        case MOSAICCompatibilityStateReady:
-            self.stateLabel.text = @"Pronta";
-            self.stateLabel.textColor = UIColor.systemGreenColor;
-            self.stateLabel.backgroundColor = [UIColor.systemGreenColor colorWithAlphaComponent:0.16];
-            break;
-        case MOSAICCompatibilityStatePreparationRequired:
-            self.stateLabel.text = @"Preparazione";
-            self.stateLabel.textColor = UIColor.systemOrangeColor;
-            self.stateLabel.backgroundColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.16];
-            break;
-        case MOSAICCompatibilityStateExperimental:
-            self.stateLabel.text = @"Sperimentale";
-            self.stateLabel.textColor = UIColor.systemPurpleColor;
-            self.stateLabel.backgroundColor = [UIColor.systemPurpleColor colorWithAlphaComponent:0.16];
-            break;
-        case MOSAICCompatibilityStateUnsupported:
-        default:
-            self.stateLabel.text = @"Non supportata";
-            self.stateLabel.textColor = UIColor.systemRedColor;
-            self.stateLabel.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.16];
-            break;
-    }
 }
 
 - (void)setJiggling:(BOOL)jiggling {
@@ -203,7 +154,6 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     [super prepareForReuse];
     self.jiggling = NO;
     [self stopWobble];
-    self.stateLabel.text = nil;
     self.entry = nil;
 }
 
@@ -298,7 +248,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
         NSCollectionLayoutSize* groupSize = [NSCollectionLayoutSize
             sizeWithWidthDimension:[NSCollectionLayoutDimension fractionalWidthDimension:1.0]
-                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:154]];
+                   heightDimension:[NSCollectionLayoutDimension absoluteDimension:130]];
         NSCollectionLayoutGroup* group =
             [NSCollectionLayoutGroup horizontalGroupWithLayoutSize:groupSize
                                                   repeatingSubitem:item
@@ -353,21 +303,13 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                                                       action:@selector(addApplicationTapped)];
     self.navigationItem.rightBarButtonItems = @[ addButton ];
 
-    UIMenu* sortMenu = [self sortMenu];
-    UIBarButtonItem* sortButton =
+    UIBarButtonItem* libraryMenuButton =
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
                                          style:UIBarButtonItemStylePlain
                                         target:nil
                                         action:nil];
-    sortButton.menu = sortMenu;
-
-    UIBarButtonItem* filterButton = [[UIBarButtonItem alloc]
-        initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"]
-                style:UIBarButtonItemStylePlain
-               target:nil
-               action:nil];
-    filterButton.menu = [self filterMenu];
-    self.navigationItem.leftBarButtonItems = @[ sortButton, filterButton ];
+    libraryMenuButton.menu = [self libraryMenu];
+    self.navigationItem.leftBarButtonItem = libraryMenuButton;
 
     UIBarButtonItem* settingsButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"gearshape"]
@@ -465,8 +407,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     _sortMode = mode;
     [NSUserDefaults.standardUserDefaults setInteger:mode forKey:kSortModeKey];
     [self applySortAndReload];
-    UIBarButtonItem* sortButton = self.navigationItem.leftBarButtonItem;
-    sortButton.menu = [self sortMenu];
+    self.navigationItem.leftBarButtonItem.menu = [self libraryMenu];
 }
 
 - (NSString*)titleForCompatibilityState:(MOSAICCompatibilityState)state {
@@ -509,8 +450,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
             (void)selected;
             self.compatibilityFilter = filter;
             [self applySortAndReload];
-            UIBarButtonItem* filterButton = self.navigationItem.leftBarButtonItems.lastObject;
-            filterButton.menu = [self filterMenu];
+            self.navigationItem.leftBarButtonItem.menu = [self libraryMenu];
         }];
         action.state = filter == self.compatibilityFilter
             ? UIMenuElementStateOn : UIMenuElementStateOff;
@@ -519,7 +459,19 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     return [UIMenu menuWithTitle:@"Compatibilità" children:actions];
 }
 
+- (UIMenu*)libraryMenu {
+    return [UIMenu menuWithTitle:@"Libreria"
+                         children:@[ [self sortMenu], [self filterMenu] ]];
+}
+
 - (nullable MOSAICLibraryEntry*)entryAtIndexPath:(NSIndexPath*)indexPath {
+    if (self.jiggleMode) {
+        if (indexPath.section != 0 || indexPath.item < 0 ||
+            indexPath.item >= (NSInteger)self.entries.count) {
+            return nil;
+        }
+        return self.entries[indexPath.item];
+    }
     if (indexPath.section < 0 || indexPath.section >= (NSInteger)self.librarySections.count) {
         return nil;
     }
@@ -608,6 +560,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (NSInteger)collectionView:(UICollectionView*)collectionView
      numberOfItemsInSection:(NSInteger)section {
+    if (self.jiggleMode) {
+        return section == 0 ? (NSInteger)self.entries.count : 0;
+    }
     if (section < 0 || section >= (NSInteger)self.librarySections.count) {
         return 0;
     }
@@ -616,6 +571,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView*)collectionView {
     (void)collectionView;
+    if (self.jiggleMode) {
+        return self.entries.count > 0 ? 1 : 0;
+    }
     return (NSInteger)self.librarySections.count;
 }
 
@@ -631,8 +589,6 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     cell.entry = entry;
     cell.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
     cell.nameLabel.text = entry.name;
-    [cell setCompatibilityState:[MOSAICLibraryManager.sharedManager
-                                    compatibilityStateForEntry:entry]];
     [cell.deleteBadge removeTarget:nil
                            action:NULL
                  forControlEvents:UIControlEventAllEvents];
@@ -650,7 +606,6 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         dequeueReusableSupplementaryViewOfKind:kind
                              withReuseIdentifier:@"MosaicSectionHeader"
                                       forIndexPath:indexPath];
-    header.titleLabel.text = self.librarySections[indexPath.section][@"title"];
     return header;
 }
 
@@ -758,7 +713,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     itemsForBeginningDragSession:(id<UIDragSession>)session
                  atIndexPath:(NSIndexPath*)indexPath {
     (void)session;
-    if (self.librarySections.count != 1 || [self entryAtIndexPath:indexPath] == nil) {
+    if ([self entryAtIndexPath:indexPath] == nil) {
         return @[];
     }
     // Reordering only makes sense in the custom order, without an active
@@ -859,6 +814,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     if (self.sortMode != MOSAICSortModeCustom) {
         [self setSortMode:MOSAICSortModeCustom];
     }
+    // Editing behaves like the iPad home screen: all apps share one canvas,
+    // even when the normal library view is grouped by compatibility state.
+    [self.collectionView reloadData];
     for (MosaicGridCell* cell in self.collectionView.visibleCells) {
         cell.jiggling = YES;
     }
@@ -874,6 +832,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     for (MosaicGridCell* cell in self.collectionView.visibleCells) {
         cell.jiggling = NO;
     }
+    [self applySortAndReload];
     [self buildNavigationItems];
 }
 
