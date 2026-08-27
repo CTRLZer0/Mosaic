@@ -4,7 +4,7 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog: 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
  */
 
 #include <mach-o/dyld.h>
@@ -19,6 +19,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <mosaic/process/CommandRuntimeC.h>
 
 // macOS launchers such as Chromium locate their main framework relative to
 // their executable. Inside Mosaic the real process executable is MosaicAOT,
@@ -160,7 +162,6 @@ void* mmap(void* address, size_t length, int protection, int flags,
     return result;
 }
 
-
 // The responsibility APIs are advisory process-accounting hooks. iOS does not
 // expose their desktop implementation, so preserve their status-only contract.
 __attribute__((used, visibility("default")))
@@ -176,4 +177,24 @@ int responsibility_spawnattrs_setdisclaim(posix_spawnattr_t attributes, int disc
     (void)attributes;
     (void)disclaim;
     return 0;
+}
+
+// Desktop applications often use these libc entry points as their entire
+// terminal/process abstraction. Route them into Mosaic's bounded in-process
+// CLI rather than letting libSystem attempt an iOS child process. Unknown
+// commands remain unknown (status 127); the bridge never falls back to a host
+// executable outside Mosaic's command provider model.
+__attribute__((used, visibility("default")))
+int system(const char* command) {
+    return mosaic_command_system(command);
+}
+
+__attribute__((used, visibility("default")))
+FILE* popen(const char* command, const char* mode) {
+    return mosaic_command_popen(command, mode);
+}
+
+__attribute__((used, visibility("default")))
+int pclose(FILE* stream) {
+    return mosaic_command_pclose(stream);
 }
