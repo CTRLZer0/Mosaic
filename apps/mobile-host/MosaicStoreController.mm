@@ -109,7 +109,8 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
 - (void)accountTapped {
     const mosaic::store::StoreCapabilities capabilities =
         mosaic::store::catalogOnlyCapabilities();
-    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()];
+    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()] ?:
+        @"Backend Store autenticato non disponibile.";
     NSString* message = [NSString stringWithFormat:
         @"%@\n\nMosaic non richiede né conserva la password del tuo Account Apple. "
          "L'accesso agli acquisti verrà abilitato soltanto quando un provider "
@@ -199,9 +200,9 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
 
     __weak __typeof__(self) weakSelf = self;
     self.searchTask = [self.session dataTaskWithRequest:request
-                                     completionHandler:^(NSData* data,
-                                                         NSURLResponse* response,
-                                                         NSError* error) {
+                                     completionHandler:^(NSData* _Nullable data,
+                                                         NSURLResponse* _Nullable response,
+                                                         NSError* _Nullable error) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf == nil || error.code == NSURLErrorCancelled) {
             return;
@@ -217,6 +218,8 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
         } else if (http == nil || http.statusCode < 200 || http.statusCode >= 300) {
             failure = [NSString stringWithFormat:@"Il catalogo ha risposto con HTTP %ld.",
                 (long)http.statusCode];
+        } else if (data == nil) {
+            failure = @"Il catalogo ha restituito una risposta vuota.";
         } else if (data.length > kMosaicStoreMaximumResponseBytes) {
             failure = @"La risposta del catalogo supera il limite di sicurezza.";
         } else {
@@ -259,7 +262,8 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
             ? item[@"trackId"] : nil;
         NSString* kind = [item[@"kind"] isKindOfClass:NSString.class]
             ? item[@"kind"] : nil;
-        if (name.length == 0 || adamID == nil || (kind != nil && ![kind isEqualToString:@"mac-software"])) {
+        if (name.length == 0 || adamID == nil ||
+            (kind != nil && ![kind isEqualToString:@"mac-software"])) {
             continue;
         }
 
@@ -360,20 +364,23 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
     static NSString* const reuseIdentifier = @"MosaicStoreResult";
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:reuseIdentifier];
     if (cell == nil) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                       reuseIdentifier:reuseIdentifier];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.imageView.image = [UIImage systemImageNamed:@"macwindow"];
     }
 
+    UIListContentConfiguration* content = [cell defaultContentConfiguration];
+    content.image = [UIImage systemImageNamed:@"macwindow"];
+
     if (indexPath.row < 0 || indexPath.row >= (NSInteger)self.results.count) {
-        cell.textLabel.text = @"";
-        cell.detailTextLabel.text = @"";
+        content.text = @"";
+        content.secondaryText = @"";
+        cell.contentConfiguration = content;
         return cell;
     }
 
     NSDictionary<NSString*, id>* item = self.results[(NSUInteger)indexPath.row];
-    cell.textLabel.text = item[@"name"];
+    content.text = item[@"name"];
 
     NSMutableArray<NSString*>* detail = [NSMutableArray array];
     for (NSString* key in @[ @"seller", @"version", @"price" ]) {
@@ -382,7 +389,8 @@ static NSTimeInterval const kMosaicStoreSearchDelay = 0.25;
             [detail addObject:value];
         }
     }
-    cell.detailTextLabel.text = [detail componentsJoinedByString:@"  •  "];
+    content.secondaryText = [detail componentsJoinedByString:@"  •  "];
+    cell.contentConfiguration = content;
     return cell;
 }
 
