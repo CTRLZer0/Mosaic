@@ -10,8 +10,9 @@
  * partially trusted output when structural limits or arithmetic guards fail.
  *
  * Changelog:
- *   2026-08-27: Initial dependency-free unpacker API.
+ *   2026-08-27: Initial unpacker API.
  *   2026-08-27: Ignore HFS+ private metadata directories during extraction.
+ *   2026-08-28: Support bzip2-compressed UDBZ DMGs.
  */
 #pragma once
 

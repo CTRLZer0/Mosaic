@@ -9,6 +9,8 @@
  */
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
 
+#include <bzlib.h>
+
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -28,6 +30,24 @@ static void le16(std::vector<std::byte>& b,std::size_t o,std::uint16_t v){b[o]=s
 static void le32(std::vector<std::byte>& b,std::size_t o,std::uint32_t v){for(int i=0;i<4;++i)b[o+i]=std::byte(v>>(i*8));}
 static void le64(std::vector<std::byte>& b,std::size_t o,std::uint64_t v){for(int i=0;i<8;++i)b[o+i]=std::byte(v>>(i*8));}
 static void write(const std::filesystem::path&p,const std::vector<std::byte>&b){std::ofstream f(p,std::ios::binary);f.write(reinterpret_cast<const char*>(b.data()),b.size());}
+
+static std::string base64(const std::vector<std::byte>& bytes) {
+    static constexpr char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string result;
+    result.reserve((bytes.size() + 2) / 3 * 4);
+    for (std::size_t i = 0; i < bytes.size(); i += 3) {
+        const auto remaining = bytes.size() - i;
+        const auto a = std::to_integer<unsigned char>(bytes[i]);
+        const auto b = remaining > 1 ? std::to_integer<unsigned char>(bytes[i + 1]) : 0;
+        const auto c = remaining > 2 ? std::to_integer<unsigned char>(bytes[i + 2]) : 0;
+        result.push_back(alphabet[a >> 2]);
+        result.push_back(alphabet[((a & 3u) << 4) | (b >> 4)]);
+        result.push_back(remaining > 1 ? alphabet[((b & 15u) << 2) | (c >> 6)] : '=');
+        result.push_back(remaining > 2 ? alphabet[c & 63u] : '=');
+    }
+    return result;
+}
 
 // Minimal but structurally real HFS+ image: volume header, catalog header node,
 // one leaf node with one regular file, and the file's primary data extent.
@@ -115,12 +135,41 @@ static std::vector<std::byte> udifZlibFixture(){
     return out;
 }
 
+static std::vector<std::byte> udifBzip2Fixture() {
+    const auto payload = hfsFixture();
+    std::vector<char> compressed(payload.size() + payload.size() / 100 + 700);
+    unsigned int compressedLength = static_cast<unsigned int>(compressed.size());
+    std::vector<char> source(payload.size());
+    std::memcpy(source.data(), payload.data(), payload.size());
+    const int result = BZ2_bzBuffToBuffCompress(
+        compressed.data(), &compressedLength, source.data(),
+        static_cast<unsigned int>(source.size()), 9, 0, 30);
+    assert(result == BZ_OK);
+
+    std::vector<std::byte> mish(244, std::byte{0});
+    be32(mish, 0, 0x6d697368); be64(mish, 8, 0); be64(mish, 24, 0);
+    be32(mish, 200, 1); be32(mish, 204, 0x80000006u);
+    be64(mish, 212, 0); be64(mish, 220, 64);
+    be64(mish, 228, 0); be64(mish, 236, compressedLength);
+    const std::string xml = std::string("<?xml version=\"1.0\"?><plist><dict><key>blkx</key><array><dict><data>") +
+        base64(mish) + "</data></dict></array></dict></plist>";
+    std::vector<std::byte> image(compressedLength + xml.size() + 512, std::byte{0});
+    std::memcpy(image.data(), compressed.data(), compressedLength);
+    std::memcpy(image.data() + compressedLength, xml.data(), xml.size());
+    const std::size_t trailer = image.size() - 512;
+    be32(image, trailer, 0x6b6f6c79); be32(image, trailer + 4, 4); be32(image, trailer + 8, 512);
+    be64(image, trailer + 24, 0); be64(image, trailer + 216, compressedLength);
+    be64(image, trailer + 224, xml.size()); be64(image, trailer + 492, 64);
+    return image;
+}
+
 int main(){
     const auto root=std::filesystem::temp_directory_path()/"mosaic-applefs-smoke";std::error_code ec;std::filesystem::remove_all(root,ec);std::filesystem::create_directories(root);
     auto good=root/"hfs.img";write(good,hfsFixture());FileSystemKind k{};bool u=true;auto st=AppleDiskUnpacker::inspect(good,k,u);assert(st);assert(k==FileSystemKind::HFSPlus&&!u);
     UnpackReport rep;st=AppleDiskUnpacker::unpack(good,root/"out",{},&rep);assert(st);assert(rep.files==1);std::ifstream f(root/"out"/"hello.txt",std::ios::binary);std::string s(5,'\0');f.read(s.data(),5);assert(s=="hello");
     std::vector<std::uint64_t> progressBytes;std::vector<std::uint64_t> progressTotals;UnpackOptions tracked;tracked.progress=[&](std::uint64_t done,std::uint64_t total){progressBytes.push_back(done);progressTotals.push_back(total);};UnpackReport trackedReport;st=AppleDiskUnpacker::unpack(good,root/"progressout",tracked,&trackedReport);assert(st&&trackedReport.files==1&&!progressBytes.empty()&&progressBytes.front()==0&&progressBytes.back()==5&&progressTotals.back()==5);
     auto dmg=root/"zlib.dmg";write(dmg,udifZlibFixture());u=false;st=AppleDiskUnpacker::inspect(dmg,k,u);assert(st&&u&&k==FileSystemKind::HFSPlus);UnpackReport dr;st=AppleDiskUnpacker::unpack(dmg,root/"dmgout",{},&dr);assert(st&&dr.sourceWasUDIF&&dr.files==1);std::ifstream df(root/"dmgout"/"hello.txt",std::ios::binary);std::string ds(5,'\0');df.read(ds.data(),5);assert(ds=="hello");
+    auto bzip=root/"bzip2.dmg";write(bzip,udifBzip2Fixture());u=false;st=AppleDiskUnpacker::inspect(bzip,k,u);assert(st&&u&&k==FileSystemKind::HFSPlus);UnpackReport br;st=AppleDiskUnpacker::unpack(bzip,root/"bzipout",{},&br);assert(st&&br.sourceWasUDIF&&br.files==1);std::ifstream bf(root/"bzipout"/"hello.txt",std::ios::binary);std::string bs(5,'\0');bf.read(bs.data(),5);assert(bs=="hello");
     auto ap=root/"apfs.img";write(ap,apfsFixture());u=true;st=AppleDiskUnpacker::inspect(ap,k,u);assert(st&&!u&&k==FileSystemKind::APFS);UnpackReport ar;st=AppleDiskUnpacker::unpack(ap,root/"apfsout",{},&ar);assert(st&&ar.files==1);std::ifstream af(root/"apfsout"/"hello.txt",std::ios::binary);std::string as(5,'\0');af.read(as.data(),5);assert(as=="hello");
     // Truncation and bogus APFS/NXSB block-size cases must fail without touching memory out of bounds.
     write(root/"tiny.img",std::vector<std::byte>(17));st=AppleDiskUnpacker::inspect(root/"tiny.img",k,u);assert(!st);

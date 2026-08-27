@@ -13,9 +13,12 @@
  *   2026-08-27: Initial implementation with UDIF RAW/ZERO/ADC/ZLIB support,
  *               HFS+ catalog extraction and unencrypted APFS fs-tree extraction.
  *   2026-08-27: Skip HFS+ private metadata directories exposed by raw catalogs.
+ *   2026-08-28: Add bzip2-compressed UDBZ support used by current macOS DMGs.
  */
 
 #include <mosaic/vfs/applefs/AppleDiskUnpacker.h>
+
+#include <bzlib.h>
 
 #include <algorithm>
 #include <array>

@@ -2,7 +2,9 @@
  * Mosaic — Apple disk image and filesystem unpacker implementation fragment
  * Copyright (C) 2026 seregonwar and Mosaic contributors
  * SPDX-License-Identifier: AGPL-3.0-only
- * Changelog: 2026-08-27 initial implementation.
+ * Changelog:
+ *   2026-08-27: Initial implementation.
+ *   2026-08-28: Decode UDBZ/bzip2-compressed UDIF runs.
  *
  * Included only by AppleDiskUnpacker.cpp; kept separate to make the parser
  * audit surface small and format-specific.
@@ -205,6 +207,22 @@ struct UdifRun {
     std::uint64_t compressedLength = 0;
 };
 
+[[nodiscard]] bool bzip2Inflate(std::span<const std::byte> src,
+                                std::span<std::byte> dst) {
+    if (src.empty() || dst.empty()) return src.empty() && dst.empty();
+    const auto maxBuffer = static_cast<std::uint64_t>(
+        std::numeric_limits<unsigned int>::max());
+    if (src.size() > maxBuffer || dst.size() > maxBuffer) return false;
+
+    unsigned int destinationLength = static_cast<unsigned int>(dst.size());
+    const auto sourceLength = static_cast<unsigned int>(src.size());
+    auto* source = const_cast<char*>(reinterpret_cast<const char*>(src.data()));
+    auto* destination = reinterpret_cast<char*>(dst.data());
+    const int result = BZ2_bzBuffToBuffDecompress(
+        destination, &destinationLength, source, sourceLength, 0, 0);
+    return result == BZ_OK && destinationLength == dst.size();
+}
+
 class UdifSource final : public Source {
 public:
     UdifSource(Source& file, std::vector<UdifRun> runs, std::uint64_t size, std::size_t cacheCap)
@@ -237,7 +255,8 @@ private:
             std::uint64_t pos = 0; if (!checkedAdd(r.compressed, inside, pos)) return fail(ErrorCode::Bounds, "UDIF raw offset overflow");
             return file_.read(pos, out);
         }
-        if (r.type != 0x80000004u && r.type != 0x80000005u)
+        if (r.type != 0x80000004u && r.type != 0x80000005u &&
+            r.type != 0x80000006u)
             return fail(ErrorCode::Unsupported, "UDIF compression run is not supported without external codecs");
         if (r.length > cacheCap_) return fail(ErrorCode::LimitExceeded, "UDIF compressed run exceeds cache cap");
         const auto idx = static_cast<std::size_t>(&r - runs_.data());
@@ -246,7 +265,11 @@ private:
             std::vector<std::byte> in(static_cast<std::size_t>(r.compressedLength));
             auto st = file_.read(r.compressed, in); if (!st) return st;
             cache_.assign(static_cast<std::size_t>(r.length), std::byte{0});
-            const bool ok = r.type == 0x80000005u ? zlibInflate(in, cache_) : adcInflate(in, cache_);
+            const bool ok = r.type == 0x80000005u
+                ? zlibInflate(in, cache_)
+                : (r.type == 0x80000006u
+                    ? bzip2Inflate(in, cache_)
+                    : adcInflate(in, cache_));
             if (!ok) { cache_.clear(); cacheIndex_.reset(); return fail(ErrorCode::Corrupt, "UDIF compressed run failed validation"); }
             cacheIndex_ = idx;
         }
