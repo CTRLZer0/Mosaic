@@ -614,8 +614,54 @@ void glBindFramebuffer(GLenum target, GLuint framebuffer) {
 }
 
 // Desktop ImGui asks for GLSL 150 while the backing context is OpenGL ES 3.
-// Translate just the version directive; the shader body is valid GLSL 300 ES
-// and the rest of the compatibility surface remains unchanged.
+// Translate the complete version line (including a possible `core` suffix)
+// and add the precision declarations required by fragment shaders on GLES.
+// Keeping this at the shim boundary lets desktop guests continue to submit
+// their original shader sources without carrying an iOS-specific fork.
+static char* MosaicTranslateGLSLSource(const char* source) {
+    if (source == NULL) {
+        return NULL;
+    }
+
+    const char* marker = strstr(source, "#version");
+    if (marker == NULL) {
+        return NULL;
+    }
+    const char* version = marker + strlen("#version");
+    while (*version == ' ' || *version == '\t') {
+        ++version;
+    }
+    // Dear ImGui currently emits 150; accept 330 as well because several
+    // desktop backends use the same shader body with a newer core profile.
+    if ((strncmp(version, "150", 3) != 0 && strncmp(version, "330", 3) != 0) ||
+        (version[3] != '\0' && version[3] != ' ' && version[3] != '\t' &&
+         version[3] != '\r' && version[3] != '\n')) {
+        return NULL;
+    }
+
+    const char* lineEnd = strchr(marker, '\n');
+    const size_t sourceLength = strlen(source);
+    const size_t bodyOffset = lineEnd == NULL
+        ? sourceLength
+        : (size_t)(lineEnd - source) + 1;
+    const size_t prefixLength = (size_t)(marker - source);
+    const char* replacement =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "precision highp int;\n";
+    const size_t replacementLength = strlen(replacement);
+    const size_t bodyLength = sourceLength - bodyOffset;
+    char* translated = (char*)malloc(prefixLength + replacementLength + bodyLength + 1);
+    if (translated == NULL) {
+        return NULL;
+    }
+    memcpy(translated, source, prefixLength);
+    memcpy(translated + prefixLength, replacement, replacementLength);
+    memcpy(translated + prefixLength + replacementLength, source + bodyOffset, bodyLength);
+    translated[prefixLength + replacementLength + bodyLength] = '\0';
+    return translated;
+}
+
 __attribute__((visibility("default")))
 void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
                     const GLint* lengths) {
@@ -635,23 +681,11 @@ void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
     }
     for (GLsizei index = 0; index < count; ++index) {
         const char* source = strings[index] ?: "";
-        const char* marker = strstr(source, "#version 150");
-        if (marker == NULL) {
-            translated[index] = source;
-            continue;
-        }
-        const size_t prefix = (size_t)(marker - source);
-        const size_t suffix = strlen(marker + strlen("#version 150"));
-        const size_t replacementLength = strlen("#version 300 es");
-        char* copy = (char*)malloc(prefix + replacementLength + suffix + 1);
+        char* copy = MosaicTranslateGLSLSource(source);
         if (copy == NULL) {
             translated[index] = source;
             continue;
         }
-        memcpy(copy, source, prefix);
-        memcpy(copy + prefix, "#version 300 es", replacementLength);
-        memcpy(copy + prefix + replacementLength, marker + strlen("#version 150"), suffix);
-        copy[prefix + replacementLength + suffix] = '\0';
         translated[index] = copy;
         owned[index] = copy;
     }
