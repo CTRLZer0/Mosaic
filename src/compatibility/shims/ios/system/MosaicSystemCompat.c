@@ -167,6 +167,44 @@ static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
     return MAP_FAILED;
 }
 
+// Reserve the large Chromium regions before loading the guest image. Loading
+// a large framework first can fragment the process address space enough that
+// the same reservation becomes impossible a few milliseconds later.
+static void* mosaicPreparedReservations[2] = {MAP_FAILED, MAP_FAILED};
+static size_t mosaicPreparedReservationCount = 0;
+static size_t mosaicPreparedReservationLength = 0;
+
+__attribute__((visibility("default")))
+void mosaic_prepare_guest_address_space(void* hint, size_t length, size_t count) {
+    if (length < ((size_t)1 << 30) || count == 0 ||
+        mosaicPreparedReservationCount != 0) {
+        return;
+    }
+    if (count > 2) count = 2;
+    for (size_t index = 0; index < count; ++index) {
+        kern_return_t failureStatus = KERN_SUCCESS;
+        void* reservation = MosaicAllocateVirtualReservation(
+            hint, length, &failureStatus);
+        if (reservation == MAP_FAILED) {
+            break;
+        }
+        mosaicPreparedReservationLength = length;
+        mosaicPreparedReservations[mosaicPreparedReservationCount++] = reservation;
+    }
+}
+
+static void* MosaicTakePreparedReservation(size_t length) {
+    if (length < ((size_t)1 << 30) || length != mosaicPreparedReservationLength) {
+        return MAP_FAILED;
+    }
+    for (size_t index = 0; index < mosaicPreparedReservationCount; ++index) {
+        void* reservation = __sync_lock_test_and_set(
+            &mosaicPreparedReservations[index], MAP_FAILED);
+        if (reservation != MAP_FAILED) return reservation;
+    }
+    return MAP_FAILED;
+}
+
 __attribute__((visibility("default")))
 void* mmap(void* address, size_t length, int protection, int flags,
            int descriptor, off_t offset) {
@@ -178,7 +216,16 @@ void* mmap(void* address, size_t length, int protection, int flags,
         errno = ENOSYS;
         return MAP_FAILED;
     }
-    void* result = nativeMmap(address, length, protection, flags, descriptor, offset);
+    int preparedReservationUsed = 0;
+    void* result = MAP_FAILED;
+    if (length >= ((size_t)1 << 30) && protection == PROT_NONE &&
+        (flags & MAP_ANON) != 0 && (flags & MAP_FIXED) == 0) {
+        result = MosaicTakePreparedReservation(length);
+        if (result != MAP_FAILED) preparedReservationUsed = 1;
+    }
+    if (result == MAP_FAILED) {
+        result = nativeMmap(address, length, protection, flags, descriptor, offset);
+    }
     int noReserveRetried = 0;
     int machReservationRetried = 0;
     kern_return_t machFailureStatus = KERN_SUCCESS;
@@ -204,8 +251,9 @@ void* mmap(void* address, size_t length, int protection, int flags,
         int count = snprintf(message, sizeof(message),
                               "[MosaicSys] mmap huge hint=%p len=%zu prot=0x%x flags=0x%x retry=%s result=%p errno=%d mach=%d\n",
                               address, length, protection, flags,
-                              machReservationRetried ? "mach-vm" :
-                              (noReserveRetried ? "noreserve" : "none"),
+                              preparedReservationUsed ? "prepared" :
+                              (machReservationRetried ? "mach-vm" :
+                              (noReserveRetried ? "noreserve" : "none")),
                               result, result == MAP_FAILED ? errno : 0,
                               machFailureStatus);
         if (count > 0) {
