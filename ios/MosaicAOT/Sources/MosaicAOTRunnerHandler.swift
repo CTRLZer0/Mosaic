@@ -496,6 +496,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         loadedCompatibilityBundles.removeAll(keepingCapacity: true)
         let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
         let shimCandidates = [
+            // Load the AppKit provider before any guest image. Window guests
+            // bind their Objective-C classes and NSApp global during startup;
+            // resolving that surface lazily through @rpath is not reliable in
+            // an app-extension process.
+            bundledFrameworksURL.appendingPathComponent("MosaicAppKitCompat.framework/MosaicAppKitCompat").path,
+            bundledFrameworksURL.appendingPathComponent("MC.framework/MC").path,
             bundledFrameworksURL.appendingPathComponent("MI.framework/MI").path,
             bundledFrameworksURL.appendingPathComponent("MH.framework/MH").path,
             bundledFrameworksURL.appendingPathComponent("M8.framework/M8").path,
