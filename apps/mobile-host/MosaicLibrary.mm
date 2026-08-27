@@ -186,6 +186,31 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
     return recovery;
 }
 
+static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
+                                          NSURL* destinationURL,
+                                          NSError** error) {
+    NSFileCoordinator* coordinator = [[NSFileCoordinator alloc]
+        initWithFilePresenter:nil];
+    __block BOOL copied = NO;
+    __block NSError* copyError = nil;
+    NSError* coordinationError = nil;
+    [coordinator coordinateReadingItemAtURL:sourceURL
+                                    options:NSFileCoordinatorReadingWithoutChanges
+                                      error:&coordinationError
+                                 byAccessor:^(NSURL* coordinatedURL) {
+        copied = [NSFileManager.defaultManager copyItemAtURL:coordinatedURL
+                                                       toURL:destinationURL
+                                                       error:&copyError];
+    }];
+    if (copied) {
+        return YES;
+    }
+    if (error != nullptr) {
+        *error = copyError ?: coordinationError;
+    }
+    return NO;
+}
+
 - (NSURL*)applicationsDirectory {
     return MOSAICWritableApplicationsDirectory(self.documentsDirectory);
 }
@@ -390,8 +415,36 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
 
 - (MOSAICLibraryEntry*)importAppBundleAtURL:(NSURL*)url error:(NSError**)error {
     BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* temporaryRoot = nil;
     @try {
-        NSURL* infoPlistURL = [url URLByAppendingPathComponent:@"Contents/Info.plist"];
+        NSString* bundleName = url.lastPathComponent.length > 0
+            ? url.lastPathComponent : @"Guest.app";
+        temporaryRoot = [NSURL fileURLWithPath:
+            [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [@"MosaicBundle-" stringByAppendingString:NSUUID.UUID.UUIDString]]
+            isDirectory:YES];
+        if (![NSFileManager.defaultManager createDirectoryAtURL:temporaryRoot
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:error]) {
+            return nil;
+        }
+        NSURL* stagedBundle = [temporaryRoot URLByAppendingPathComponent:bundleName
+                                                                isDirectory:YES];
+        NSError* materializeError = nil;
+        if (!MOSAICMaterializeProviderItem(url, stagedBundle, &materializeError)) {
+            if (error != nullptr) {
+                *error = materializeError ?: [NSError errorWithDomain:@"dev.mosaic.library"
+                                                                    code:6
+                                                                userInfo:@{
+                    NSLocalizedDescriptionKey :
+                        @"Il provider File non ha consentito la lettura del bundle .app."
+                }];
+            }
+            return nil;
+        }
+
+        NSURL* infoPlistURL = [stagedBundle URLByAppendingPathComponent:@"Contents/Info.plist"];
         NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
         NSString* executableName = info[@"CFBundleExecutable"];
         if (!info || !executableName) {
@@ -407,7 +460,7 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
         NSString* executableRelative =
             [@"Contents/MacOS/" stringByAppendingString:executableName];
         NSString* executableAbsolute =
-            [url.path stringByAppendingPathComponent:executableRelative];
+            [stagedBundle.path stringByAppendingPathComponent:executableRelative];
         if (![NSFileManager.defaultManager fileExistsAtPath:executableAbsolute]) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:3 userInfo:@{
@@ -417,24 +470,57 @@ static NSURL* MOSAICWritableApplicationsDirectory(NSURL* documentsDirectory) {
             return nil;
         }
 
-        [NSFileManager.defaultManager createDirectoryAtURL:self.applicationsDirectory
-                               withIntermediateDirectories:YES
-                                                attributes:nil
-                                                     error:nil];
-        NSString* bundleName = url.lastPathComponent != nil
-            ? url.lastPathComponent : @"Guest.app";
-        NSURL* destination =
-            [self.applicationsDirectory URLByAppendingPathComponent:bundleName];
-        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
-            [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
-        }
-        NSError* copyError = nil;
-        if (![NSFileManager.defaultManager copyItemAtURL:url toURL:destination
-                                                   error:&copyError]) {
+        NSURL* applicationsDirectory = self.applicationsDirectory;
+        NSError* directoryError = nil;
+        if (![NSFileManager.defaultManager createDirectoryAtURL:applicationsDirectory
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:&directoryError] ||
+            ![NSFileManager.defaultManager isWritableFileAtPath:applicationsDirectory.path]) {
             if (error != nullptr) {
-                *error = copyError;
+                *error = directoryError ?: [NSError errorWithDomain:@"dev.mosaic.library"
+                                                                   code:7
+                                                               userInfo:@{
+                    NSLocalizedDescriptionKey :
+                        @"La directory di archiviazione delle applicazioni non è scrivibile."
+                }];
             }
             return nil;
+        }
+        NSURL* destination =
+            [applicationsDirectory URLByAppendingPathComponent:bundleName isDirectory:YES];
+        NSURL* backup = nil;
+        if ([NSFileManager.defaultManager fileExistsAtPath:destination.path]) {
+            backup = [applicationsDirectory URLByAppendingPathComponent:
+                [NSString stringWithFormat:@".%@.%@.backup", bundleName, NSUUID.UUID.UUIDString]
+                                                               isDirectory:YES];
+            NSError* backupError = nil;
+            if (![NSFileManager.defaultManager moveItemAtURL:destination
+                                                        toURL:backup
+                                                        error:&backupError]) {
+                if (error != nullptr) {
+                    *error = backupError;
+                }
+                return nil;
+            }
+        }
+
+        NSError* moveError = nil;
+        if (![NSFileManager.defaultManager moveItemAtURL:stagedBundle
+                                                    toURL:destination
+                                                    error:&moveError]) {
+            if (backup != nil) {
+                [NSFileManager.defaultManager moveItemAtURL:backup
+                                                     toURL:destination
+                                                     error:nil];
+            }
+            if (error != nullptr) {
+                *error = moveError;
+            }
+            return nil;
+        }
+        if (backup != nil) {
+            [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
         }
 
         MOSAICLibraryEntry* entry = [self makeEntryFromBundle:destination
