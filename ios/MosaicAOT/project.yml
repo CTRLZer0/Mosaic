@@ -216,6 +216,22 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
+  MosaicCarbonCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/carbon/MosaicCarbonCompat.m
+    dependencies:
+      - target: MosaicMacOSCompat
+    settings:
+      base:
+        PRODUCT_NAME: M2
+        LD_DYLIB_INSTALL_NAME: "@rpath/M2.framework/M2"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCarbonCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,MC -framework MC
   MosaicAOT:
     type: app-extension
     platform: iOS
@@ -241,6 +257,8 @@ targets:
       - target: MosaicAppKitCompat
         embed: true
       - target: MosaicMacOSCompat
+        embed: true
+      - target: MosaicCarbonCompat
         embed: true
     settings:
       base:

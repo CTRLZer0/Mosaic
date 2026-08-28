@@ -9,6 +9,7 @@
  * - 2026-08-27 — implement the LaunchServices default-handler entry point.
  * - 2026-08-27 — implement the Accessibility trust query for iOS guests.
  * - 2026-08-27 — expose the Accessibility trust-prompt option key.
+ * - 2026-08-28 — expose the Carbon text-input handoff used by Qt 6.
  */
 
 #import <Foundation/Foundation.h>
@@ -155,6 +156,7 @@ MOSAIC_STUB_FUNCTION(RemoveEventHandler)
 MOSAIC_STUB_FUNCTION(TISCopyCurrentASCIICapableKeyboardLayoutInputSource)
 MOSAIC_STUB_FUNCTION(TISCopyCurrentKeyboardInputSource)
 MOSAIC_STUB_FUNCTION(TISCopyCurrentKeyboardLayoutInputSource)
+MOSAIC_STUB_FUNCTION(TISCopyInputMethodKeyboardLayoutOverride)
 MOSAIC_STUB_FUNCTION(TISCreateASCIICapableInputSourceList)
 MOSAIC_STUB_FUNCTION(TISGetInputSourceProperty)
 MOSAIC_STUB_FUNCTION(TSMRemoveDocumentProperty)
