@@ -5,6 +5,7 @@
  *
  * Module: interactive three-finger paging across fullscreen guest applications.
  * Changelog:
+ * - 2026-08-28: register the three-finger conflict with Accessibility Zoom.
  * - 2026-08-28: harden direction locking, cancellation and velocity completion.
  * - 2026-08-28: initial implementation.
  */
@@ -40,6 +41,14 @@ static const CGFloat kHorizontalDominance = 1.15;
 
     _hostController = hostController;
     [hostController loadViewIfNeeded];
+
+    // Apple reserves three-finger gestures for Accessibility Zoom when that
+    // feature is enabled. Register the conflict once so iOS can present the
+    // user's choice rather than silently stealing either Mosaic or Zoom.
+    static dispatch_once_t zoomConflictToken;
+    dispatch_once(&zoomConflictToken, ^{
+        UIAccessibilityRegisterGestureConflictWithZoom();
+    });
 
     _panGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                          action:@selector(handleThreeFingerPan:)];
