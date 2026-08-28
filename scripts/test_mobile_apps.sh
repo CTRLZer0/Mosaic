@@ -1,0 +1,390 @@
+#!/bin/bash
+set -euo pipefail
+
+# Mosaic — device smoke-test runner.
+# Copyright (C) 2026 Mosaic contributors.
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Installs the current host build, launches imported guests without UI taps,
+# pulls the persistent run journal and captures the host window on-device.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEVICE="${MOSAIC_DEVICE:-REDACTED-DEVICE-ID}"
+ARTIFACT_ROOT="${MOSAIC_TEST_ARTIFACTS:-/tmp/mosaic-device-tests/$(date +%Y%m%d-%H%M%S)}"
+NEW_APP_SOURCE=""
+RUN_ALL=1
+BUILD=1
+TIMEOUT=180
+REQUESTED_APPS=()
+
+usage() {
+    cat <<'EOF'
+Usage: scripts/test_mobile_apps.sh [options]
+
+Options:
+  --device UDID       CoreDevice identifier (default: configured iPad)
+  --app-id ID         Test only this imported bundle identifier (repeatable)
+  --all               Test every imported app, FreeCAD first (default)
+  --new-app PATH      Copy a new .app/.zip/.dmg to the iPad, import and run it
+  --no-build          Reuse the installed host instead of rebuilding/installing
+  --timeout SECONDS   Per-app result timeout (default: 180)
+EOF
+}
+
+while (($# > 0)); do
+    case "$1" in
+        --device)
+            DEVICE="${2:?missing device identifier}"
+            shift 2
+            ;;
+        --app-id)
+            REQUESTED_APPS+=("${2:?missing bundle identifier}")
+            RUN_ALL=0
+            shift 2
+            ;;
+        --all)
+            RUN_ALL=1
+            shift
+            ;;
+        --new-app)
+            NEW_APP_SOURCE="${2:?missing application path}"
+            shift 2
+            ;;
+        --no-build)
+            BUILD=0
+            shift
+            ;;
+        --timeout)
+            TIMEOUT="${2:?missing timeout}" 
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "unknown option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+for command_name in xcrun python3; do
+    command -v "$command_name" >/dev/null || {
+        echo "required command not found: $command_name" >&2
+        exit 1
+    }
+done
+
+mkdir -p "$ARTIFACT_ROOT"
+echo "Artifacts: $ARTIFACT_ROOT"
+echo "Device: $DEVICE"
+
+copy_from_device() {
+    local source="$1"
+    local destination="$2"
+    mkdir -p "$(dirname "$destination")"
+    xcrun devicectl device copy from \
+        --device "$DEVICE" \
+        --domain-type appDataContainer \
+        --domain-identifier dev.mosaic.Mobile \
+        --source "$source" \
+        --destination "$destination" \
+        --timeout 60 \
+        --quiet
+}
+
+pull_snapshot() {
+    local destination="$1"
+    mkdir -p "$destination"
+    if ! copy_from_device Documents/Logs "$destination/Logs"; then
+        return 1
+    fi
+    if ! copy_from_device Documents/Logs/sessions.plist "$destination/sessions.plist"; then
+        return 1
+    fi
+    return 0
+}
+
+write_empty_sessions() {
+    python3 - "$1" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "wb") as stream:
+    plistlib.dump({"sessions": [], "active": ""}, stream)
+PY
+}
+
+copy_from_device Documents/Applications/.library.json "$ARTIFACT_ROOT/initial-library.json"
+copy_from_device Documents/Logs/sessions.plist "$ARTIFACT_ROOT/baseline-sessions.plist" \
+    || write_empty_sessions "$ARTIFACT_ROOT/baseline-sessions.plist"
+
+mapfile -t IMPORTED_APP_IDS < <(python3 - "$ARTIFACT_ROOT/initial-library.json" "$RUN_ALL" "${REQUESTED_APPS[*]:-}" <<'PY'
+import json
+import sys
+
+items = json.load(open(sys.argv[1], encoding="utf-8"))
+all_apps = sys.argv[2] == "1"
+requested = [value for value in sys.argv[3].split() if value]
+if all_apps:
+    identifiers = [item.get("bundleIdentifier") for item in items]
+    identifiers = [value for value in identifiers if value]
+    identifiers.sort(key=lambda value: (value != "org.freecad.FreeCAD", value.lower()))
+else:
+    identifiers = requested
+known = {item.get("bundleIdentifier") for item in items}
+missing = [value for value in identifiers if value not in known]
+if missing:
+    raise SystemExit("not imported on device: " + ", ".join(missing))
+for identifier in identifiers:
+    print(identifier)
+PY
+)
+
+if ((${#IMPORTED_APP_IDS[@]} == 0)) && [[ -z "$NEW_APP_SOURCE" ]]; then
+    echo "no imported applications found" >&2
+    exit 1
+fi
+
+if [[ -n "$NEW_APP_SOURCE" && ! -e "$NEW_APP_SOURCE" ]]; then
+    echo "new application does not exist: $NEW_APP_SOURCE" >&2
+    exit 1
+fi
+
+if [[ "$BUILD" == "1" ]]; then
+    echo "Building and installing the current host…"
+    if ! MOSAIC_SKIP_DEVICE_LAUNCH=1 "$ROOT/scripts/build_mobile_host.sh" "$DEVICE" \
+        >"$ARTIFACT_ROOT/build.log" 2>&1; then
+        tail -120 "$ARTIFACT_ROOT/build.log" >&2
+        exit 1
+    fi
+else
+    echo "Reusing the installed host (--no-build)."
+fi
+
+launch_host() {
+    local bundle_identifier="$1"
+    local import_path="$2"
+    local run_id="$3"
+    local launch_directory="$4"
+    local environment
+    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" <<'PY'
+import json
+import sys
+
+values = {"MOSAIC_AUTOTEST_RUN_ID": sys.argv[3]}
+if sys.argv[1]:
+    values["MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER"] = sys.argv[1]
+if sys.argv[2]:
+    values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
+print(json.dumps(values, separators=(",", ":")))
+PY
+    )
+    xcrun devicectl device process launch \
+        --device "$DEVICE" \
+        --terminate-existing \
+        --environment-variables "$environment" \
+        --json-output "$launch_directory/devicectl-launch.json" \
+        --log-output "$launch_directory/devicectl-launch.log" \
+        dev.mosaic.Mobile
+}
+
+session_state() {
+    local baseline="$1"
+    local snapshot="$2"
+    local bundle_identifier="$3"
+    python3 - "$baseline" "$snapshot/sessions.plist" "$snapshot/Logs" "$bundle_identifier" <<'PY'
+import json
+import os
+import plistlib
+import sys
+
+baseline = plistlib.load(open(sys.argv[1], "rb"))
+known_ids = {
+    item.get("logID") for item in baseline.get("sessions", [])
+    if isinstance(item, dict)
+}
+current = plistlib.load(open(sys.argv[2], "rb"))
+target = sys.argv[4]
+selected = None
+for item in current.get("sessions", []):
+    if not isinstance(item, dict):
+        continue
+    if item.get("logID") in known_ids:
+        continue
+    if target and item.get("bundleIdentifier") != target:
+        continue
+    selected = item
+    break
+
+if selected is None:
+    print(json.dumps({"state": "pending"}))
+    raise SystemExit(2)
+
+log_id = selected.get("logID", "")
+log_path = os.path.join(sys.argv[3], log_id + ".log")
+try:
+    text = open(log_path, encoding="utf-8", errors="replace").read()
+except OSError:
+    text = ""
+
+result = {
+    "state": "pending",
+    "logID": log_id,
+    "appName": selected.get("appName", ""),
+    "bundleIdentifier": selected.get("bundleIdentifier", ""),
+    "outcome": selected.get("outcome", ""),
+    "log": text,
+}
+if "Guest avviato" in text:
+    result["state"] = "passed"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(0)
+
+failure_markers = (
+    "guest fatal signal:",
+    "Guest crash rilevato",
+    "Preparazione guest fallita",
+    "Preparazione bundle guest fallita",
+    "Avvio runner fallito",
+    "Esecuzione interrotta",
+)
+if any(marker in text for marker in failure_markers) or selected.get("endedAt") is not None:
+    result["state"] = "failed"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(1)
+
+print(json.dumps(result, ensure_ascii=False))
+raise SystemExit(2)
+PY
+}
+
+wait_for_result() {
+    local run_directory="$1"
+    local baseline="$2"
+    local bundle_identifier="$3"
+    local deadline=$((SECONDS + TIMEOUT))
+    local attempt=0
+    while ((SECONDS < deadline)); do
+        local snapshot="$run_directory/snapshots/$attempt"
+        mkdir -p "$snapshot"
+        if pull_snapshot "$snapshot"; then
+            local state
+            local code
+            set +e
+            state=$(session_state "$baseline" "$snapshot" "$bundle_identifier")
+            code=$?
+            set -e
+            if [[ "$code" == "0" || "$code" == "1" ]]; then
+                printf '%s\n' "$state" >"$run_directory/result.json"
+                printf '%s\n' "$state" | python3 -c \
+                    'import json,sys; value=json.load(sys.stdin); print(value.get("state","unknown"))'
+                return "$code"
+            fi
+        fi
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+    printf '%s\n' '{"state":"timeout"}' >"$run_directory/result.json"
+    echo "timeout"
+    return 1
+}
+
+wait_for_screenshot() {
+    local run_directory="$1"
+    local run_id="$2"
+    local deadline=$((SECONDS + 25))
+    while ((SECONDS < deadline)); do
+        if copy_from_device "Documents/Automation/$run_id.png" "$run_directory/screenshot.png"; then
+            file "$run_directory/screenshot.png" >"$run_directory/screenshot.info"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "on-device screenshot was not produced" >"$run_directory/screenshot.info"
+    return 1
+}
+
+test_one_app() {
+    local bundle_identifier="$1"
+    local label="$2"
+    local index="$3"
+    local import_path="${4:-}"
+    local run_id="$(date +%Y%m%d-%H%M%S)-${index}-${bundle_identifier:-new-app}"
+    local run_directory="$ARTIFACT_ROOT/$index-${bundle_identifier:-new-app}"
+    mkdir -p "$run_directory"
+    cp "$ARTIFACT_ROOT/baseline-sessions.plist" "$run_directory/baseline-sessions.plist"
+    echo "[$index] launching $label${bundle_identifier:+ ($bundle_identifier)}"
+    launch_host "$bundle_identifier" "$import_path" "$run_id" "$run_directory"
+    local result_code=0
+    wait_for_result "$run_directory" "$run_directory/baseline-sessions.plist" \
+        "$bundle_identifier" || result_code=$?
+    wait_for_screenshot "$run_directory" "$run_id" || true
+    if [[ -f "$run_directory/result.json" ]]; then
+        cp "$run_directory/result.json" "$ARTIFACT_ROOT/$index-result.json"
+    fi
+    if [[ "$result_code" == "0" ]]; then
+        echo "[$index] PASS $label"
+    else
+        echo "[$index] FAIL $label (artifacts: $run_directory)"
+    fi
+    return "$result_code"
+}
+
+overall_status=0
+index=1
+for bundle_identifier in "${IMPORTED_APP_IDS[@]}"; do
+    label=$(python3 - "$ARTIFACT_ROOT/initial-library.json" "$bundle_identifier" <<'PY'
+import json
+import sys
+
+for item in json.load(open(sys.argv[1], encoding="utf-8")):
+    if item.get("bundleIdentifier") == sys.argv[2]:
+        print(item.get("name") or sys.argv[2])
+        break
+else:
+    print(sys.argv[2])
+PY
+    )
+    test_one_app "$bundle_identifier" "$label" "$index" || overall_status=1
+    index=$((index + 1))
+    copy_from_device Documents/Logs/sessions.plist "$ARTIFACT_ROOT/baseline-sessions.plist" \
+        || true
+done
+
+if [[ -n "$NEW_APP_SOURCE" ]]; then
+    new_name="$(basename "$NEW_APP_SOURCE")"
+    remote_name="${index}-$(date +%Y%m%d-%H%M%S)-$new_name"
+    remote_path="Documents/MosaicAutomationInbox/$remote_name"
+    echo "Copying new application to the device: $NEW_APP_SOURCE"
+    xcrun devicectl device copy to \
+        --device "$DEVICE" \
+        --domain-type appDataContainer \
+        --domain-identifier dev.mosaic.Mobile \
+        --source "$NEW_APP_SOURCE" \
+        --destination "$remote_path" \
+        --timeout 300
+    test_one_app "" "$new_name" "$index" "MosaicAutomationInbox/$remote_name" \
+        || overall_status=1
+fi
+
+python3 - "$ARTIFACT_ROOT" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+results = []
+for path in sorted(root.glob("*-result.json")):
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        continue
+    results.append({"file": path.name, **value})
+(root / "summary.json").write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n")
+print(json.dumps(results, indent=2, ensure_ascii=False))
+PY
+
+exit "$overall_status"

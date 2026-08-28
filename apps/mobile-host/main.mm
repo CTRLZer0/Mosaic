@@ -8,14 +8,90 @@
  */
 #import <UIKit/UIKit.h>
 
+#include <stdlib.h>
+
 #import "MosaicGridController.h"
 #import "MosaicLogManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
+@property(nonatomic, assign) BOOL automationScheduled;
 @end
 
 @implementation MosaicMobileSceneDelegate
+
+- (void)captureAutomationScreenshot {
+    if (self.mainWindow == nil || !self.mainWindow.windowScene) {
+        return;
+    }
+    NSURL* documents = [NSFileManager.defaultManager
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* directory = [documents URLByAppendingPathComponent:@"Automation"
+                                                    isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil]) {
+        return;
+    }
+    NSString* runID = [NSString stringWithUTF8String:getenv("MOSAIC_AUTOTEST_RUN_ID") ?: ""];
+    if (runID.length == 0) {
+        runID = NSUUID.UUID.UUIDString;
+    }
+    NSCharacterSet* allowed = [NSCharacterSet
+        characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safeRunID = [NSMutableString string];
+    for (NSUInteger index = 0; index < runID.length; ++index) {
+        unichar character = [runID characterAtIndex:index];
+        if ([allowed characterIsMember:character]) {
+            [safeRunID appendFormat:@"%C", character];
+        }
+    }
+    if (safeRunID.length == 0) {
+        safeRunID = [NSUUID.UUID.UUIDString mutableCopy];
+    }
+    CGFloat scale = MAX(1.0, self.mainWindow.screen.scale);
+    UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
+        initWithSize:self.mainWindow.bounds.size format:format];
+    UIImage* image = [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+        [self.mainWindow drawViewHierarchyInRect:self.mainWindow.bounds
+                              afterScreenUpdates:YES];
+        (void)context;
+    }];
+    NSData* png = UIImagePNGRepresentation(image);
+    if (png.length > 0) {
+        NSURL* target = [directory URLByAppendingPathComponent:
+            [safeRunID stringByAppendingPathExtension:@"png"]];
+        [png writeToURL:target options:NSDataWritingAtomic error:nil];
+    }
+}
+
+- (void)scheduleAutomationForGridController:(MosaicGridController*)gridController {
+    if (self.automationScheduled || gridController == nil) {
+        return;
+    }
+    const char* bundleIdentifierValue = getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER");
+    const char* importPathValue = getenv("MOSAIC_AUTOTEST_IMPORT_PATH");
+    NSString* bundleIdentifier = bundleIdentifierValue != NULL
+        ? [NSString stringWithUTF8String:bundleIdentifierValue] : nil;
+    NSString* importPath = importPathValue != NULL
+        ? [NSString stringWithUTF8String:importPathValue] : nil;
+    if (bundleIdentifier.length == 0 && importPath.length == 0) {
+        return;
+    }
+    self.automationScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [gridController runAutomationForBundleIdentifier:bundleIdentifier
+                                              importPath:importPath];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self captureAutomationScreenshot];
+    });
+}
 
 - (void)importURLContexts:(NSSet<UIOpenURLContext*>*)contexts
            toGridController:(MosaicGridController*)gridController {
@@ -51,6 +127,7 @@
         initWithRootViewController:gridController];
     [self.mainWindow makeKeyAndVisible];
     [self importURLContexts:options.URLContexts toGridController:gridController];
+    [self scheduleAutomationForGridController:gridController];
 }
 
 - (void)scene:(UIScene*)scene

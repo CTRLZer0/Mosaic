@@ -318,7 +318,30 @@ echo "Bundle firmato: $OUT_APP (con runner AOT NSExtension)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
-    echo "App installata. Avvio (nessun debugger/JIT: i guest vengono"
-    echo "firmati e caricati nel runner NSExtension)..."
-    xcrun devicectl device process launch --device "$DEVICE" dev.mosaic.Mobile
+    if [ "${MOSAIC_SKIP_DEVICE_LAUNCH:-0}" != "1" ]; then
+        echo "App installata. Avvio (nessun debugger/JIT: i guest vengono"
+        echo "firmati e caricati nel runner NSExtension)..."
+        launch_options=(--device "$DEVICE" --terminate-existing)
+        if [ -n "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ]; then
+            autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
+                "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" <<'PY'
+import json
+import sys
+
+values = {}
+if sys.argv[1]:
+    values["MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER"] = sys.argv[1]
+if sys.argv[2]:
+    values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
+if sys.argv[3]:
+    values["MOSAIC_AUTOTEST_RUN_ID"] = sys.argv[3]
+print(json.dumps(values, separators=(",", ":")))
+PY
+            )
+            launch_options+=(--environment-variables "$autotest_environment")
+        fi
+        xcrun devicectl device process launch "${launch_options[@]}" dev.mosaic.Mobile
+    fi
 fi

@@ -971,6 +971,80 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 #pragma mark - Launch
 
+- (nullable MOSAICLibraryEntry*)automationEntryForBundleIdentifier:(NSString*)bundleIdentifier {
+    if (bundleIdentifier.length == 0) {
+        return nil;
+    }
+    for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
+        if ([entry.bundleIdentifier isEqualToString:bundleIdentifier]) {
+            return entry;
+        }
+    }
+    return nil;
+}
+
+- (void)recordAutomationFailure:(NSString*)message bundleIdentifier:(NSString*)bundleIdentifier {
+    NSString* logID = [MOSAICLogManager.sharedManager
+        beginSessionForApp:bundleIdentifier.length > 0 ? bundleIdentifier : @"Mosaic automation"
+                 appVersion:nil
+           bundleIdentifier:bundleIdentifier];
+    [MOSAICLogManager.sharedManager appendLine:message toSession:logID];
+    [MOSAICLogManager.sharedManager endSession:logID outcome:@"Automazione non riuscita"];
+}
+
+- (void)launchAutomationEntry:(MOSAICLibraryEntry*)entry
+           bundleIdentifier:(NSString*)bundleIdentifier {
+    if (entry == nil) {
+        [self recordAutomationFailure:
+            [NSString stringWithFormat:@"[MosaicAutomation] bundle non trovato: %@",
+             bundleIdentifier ?: @"(vuoto)"]
+             bundleIdentifier:bundleIdentifier];
+        return;
+    }
+    [self applySortAndReload];
+    [self launchEntry:entry];
+}
+
+- (void)runAutomationForBundleIdentifier:(NSString*)bundleIdentifier
+                              importPath:(NSString*)importPath {
+    if (importPath.length == 0) {
+        [self launchAutomationEntry:
+            [self automationEntryForBundleIdentifier:bundleIdentifier]
+                   bundleIdentifier:bundleIdentifier];
+        return;
+    }
+
+    NSURL* documents = [NSFileManager.defaultManager
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* sourceURL = [importPath hasPrefix:@"/"]
+        ? [NSURL fileURLWithPath:importPath]
+        : [documents URLByAppendingPathComponent:importPath];
+    MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<NSError*>* errors = nil;
+        NSArray<MOSAICLibraryEntry*>* imported =
+            [manager importBundlesAtURLs:@[ sourceURL ] errors:&errors progress:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applySortAndReload];
+            MOSAICLibraryEntry* entry =
+                [self automationEntryForBundleIdentifier:bundleIdentifier];
+            if (entry == nil && bundleIdentifier.length == 0) {
+                entry = imported.firstObject;
+            }
+            if (entry == nil) {
+                NSString* details = errors.firstObject.localizedDescription ?:
+                    [NSString stringWithFormat:@"importazione completata senza un bundle avviabile: %@",
+                     sourceURL.path];
+                [self recordAutomationFailure:
+                    [NSString stringWithFormat:@"[MosaicAutomation] %@", details]
+                    bundleIdentifier:bundleIdentifier];
+                return;
+            }
+            [self launchAutomationEntry:entry bundleIdentifier:bundleIdentifier];
+        });
+    });
+}
+
 - (void)launchEntry:(MOSAICLibraryEntry*)entry {
     if (self.executing || self.launchPreparationInFlight) {
         return;
