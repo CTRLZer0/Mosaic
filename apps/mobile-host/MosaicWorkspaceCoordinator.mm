@@ -1,0 +1,425 @@
+/*
+ * Mosaic — desktop workspace coordinator.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: Mission Control, Spaces, show-desktop and persistent window layout.
+ * Changelog:
+ * - 2026-08-28: initial implementation.
+ */
+#import "MosaicWorkspaceCoordinator.h"
+
+#import "MosaicDesktopWindowView.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+static NSString* const kWorkspaceSpaceCountKey = @"MOSAICWorkspaceSpaceCount";
+static NSString* const kWorkspaceCurrentSpaceKey = @"MOSAICWorkspaceCurrentSpace";
+static NSString* const kWorkspaceWindowStateKey = @"MOSAICWorkspaceWindowState";
+static NSInteger const kWorkspaceMaximumSpaces = 8;
+
+@interface MosaicMissionControlCard : UIControl
+@property(nonatomic, weak) MosaicDesktopWindowView* representedWindow;
+@end
+@implementation MosaicMissionControlCard
+@end
+
+@interface MosaicWorkspaceCoordinator ()
+@property(nonatomic, weak) UIViewController* hostController;
+@property(nonatomic, readwrite) NSInteger currentSpaceIndex;
+@property(nonatomic, readwrite) NSInteger spaceCount;
+@property(nonatomic, strong, nullable) UIVisualEffectView* missionControlOverlay;
+@property(nonatomic, strong, nullable) UIStackView* spacesBar;
+@property(nonatomic, strong, nullable) UIView* cardsContainer;
+@end
+
+@implementation MosaicWorkspaceCoordinator
+
+- (instancetype)initWithHostController:(UIViewController*)hostController {
+    self = [super init];
+    if (!self) return nil;
+    _hostController = hostController;
+    [hostController loadViewIfNeeded];
+    NSInteger storedCount = [NSUserDefaults.standardUserDefaults integerForKey:kWorkspaceSpaceCountKey];
+    NSInteger storedCurrent = [NSUserDefaults.standardUserDefaults integerForKey:kWorkspaceCurrentSpaceKey];
+    _spaceCount = MIN(MAX(storedCount, 1), kWorkspaceMaximumSpaces);
+    _currentSpaceIndex = MIN(MAX(storedCurrent, 0), _spaceCount - 1);
+    return self;
+}
+
+- (NSString*)identifierForSpaceIndex:(NSInteger)index {
+    return [NSString stringWithFormat:@"space.%ld", (long)MAX(0, index)];
+}
+
+- (NSArray<MosaicDesktopWindowView*>*)desktopWindows {
+    NSMutableArray<MosaicDesktopWindowView*>* windows = [NSMutableArray array];
+    for (UIView* view in self.hostController.view.subviews) {
+        if ([view isKindOfClass:MosaicDesktopWindowView.class]) {
+            [windows addObject:(MosaicDesktopWindowView*)view];
+        }
+    }
+    return windows;
+}
+
+- (NSArray<MosaicDesktopWindowView*>*)windowsForCurrentSpace {
+    NSString* identifier = [self identifierForSpaceIndex:self.currentSpaceIndex];
+    NSMutableArray* windows = [NSMutableArray array];
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        if ([window.spaceIdentifier isEqualToString:identifier]) [windows addObject:window];
+    }
+    return windows;
+}
+
+- (void)persistWorkspaceMetadata {
+    [NSUserDefaults.standardUserDefaults setInteger:self.spaceCount forKey:kWorkspaceSpaceCountKey];
+    [NSUserDefaults.standardUserDefaults setInteger:self.currentSpaceIndex forKey:kWorkspaceCurrentSpaceKey];
+}
+
+- (void)addSpace {
+    if (self.spaceCount >= kWorkspaceMaximumSpaces) return;
+    self.spaceCount += 1;
+    self.currentSpaceIndex = self.spaceCount - 1;
+    [self persistWorkspaceMetadata];
+    [self applyCurrentSpaceVisibility];
+    [self rebuildMissionControlIfVisible];
+}
+
+- (void)removeCurrentSpace {
+    if (self.spaceCount <= 1) return;
+    NSInteger removed = self.currentSpaceIndex;
+    NSInteger destination = removed > 0 ? removed - 1 : 0;
+    NSString* removedID = [self identifierForSpaceIndex:removed];
+    NSString* destinationID = [self identifierForSpaceIndex:destination];
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        if ([window.spaceIdentifier isEqualToString:removedID]) window.spaceIdentifier = destinationID;
+        else {
+            NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
+            NSInteger index = components.count == 2 ? components.lastObject.integerValue : 0;
+            if (index > removed) window.spaceIdentifier = [self identifierForSpaceIndex:index - 1];
+        }
+    }
+    self.spaceCount -= 1;
+    self.currentSpaceIndex = MIN(destination, self.spaceCount - 1);
+    [self persistWorkspaceMetadata];
+    [self applyCurrentSpaceVisibility];
+    [self persistWindowState];
+    [self rebuildMissionControlIfVisible];
+}
+
+- (void)cycleSpaceByOffset:(NSInteger)offset {
+    if (offset == 0 || self.spaceCount <= 1) return;
+    NSInteger count = self.spaceCount;
+    NSInteger next = (self.currentSpaceIndex + offset) % count;
+    if (next < 0) next += count;
+    self.currentSpaceIndex = next;
+    [self persistWorkspaceMetadata];
+    [self applyCurrentSpaceVisibility];
+}
+
+- (void)moveWindow:(MosaicDesktopWindowView*)window toSpaceIndex:(NSInteger)spaceIndex {
+    if (window == nil || spaceIndex < 0 || spaceIndex >= self.spaceCount) return;
+    window.spaceIdentifier = [self identifierForSpaceIndex:spaceIndex];
+    [self applyCurrentSpaceVisibility];
+    [self persistWindowState];
+}
+
+- (void)applyCurrentSpaceVisibility {
+    NSString* current = [self identifierForSpaceIndex:self.currentSpaceIndex];
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        BOOL belongs = [window.spaceIdentifier isEqualToString:current];
+        if (!belongs) {
+            window.hidden = YES;
+            continue;
+        }
+        if (!window.isMinimized) {
+            window.hidden = NO;
+            window.alpha = 1.0;
+        }
+    }
+}
+
+#pragma mark - Mission Control
+
+- (void)presentMissionControl {
+    if (self.missionControlOverlay != nil || self.hostController.view == nil) return;
+    UIBlurEffect* blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+    UIVisualEffectView* overlay = [[UIVisualEffectView alloc] initWithEffect:blur];
+    overlay.frame = self.hostController.view.bounds;
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.alpha = 0.0;
+    overlay.accessibilityViewIsModal = YES;
+    self.missionControlOverlay = overlay;
+    [self.hostController.view addSubview:overlay];
+
+    UITapGestureRecognizer* dismiss = [[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(missionControlBackgroundTapped:)];
+    dismiss.cancelsTouchesInView = NO;
+    [overlay.contentView addGestureRecognizer:dismiss];
+
+    [self buildMissionControlContents];
+    BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:@"MOSAICReduceMotion"];
+    if (reduceMotion) overlay.alpha = 1.0;
+    else [UIView animateWithDuration:0.20 animations:^{ overlay.alpha = 1.0; }];
+}
+
+- (void)buildMissionControlContents {
+    UIVisualEffectView* overlay = self.missionControlOverlay;
+    if (overlay == nil) return;
+    for (UIView* view in overlay.contentView.subviews.copy) {
+        [view removeFromSuperview];
+    }
+
+    UIStackView* spaces = [[UIStackView alloc] initWithFrame:CGRectZero];
+    spaces.translatesAutoresizingMaskIntoConstraints = NO;
+    spaces.axis = UILayoutConstraintAxisHorizontal;
+    spaces.alignment = UIStackViewAlignmentCenter;
+    spaces.distribution = UIStackViewDistributionFillProportionally;
+    spaces.spacing = 8.0;
+    self.spacesBar = spaces;
+    [overlay.contentView addSubview:spaces];
+
+    for (NSInteger index = 0; index < self.spaceCount; ++index) {
+        UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration* configuration = index == self.currentSpaceIndex
+            ? [UIButtonConfiguration filledButtonConfiguration]
+            : [UIButtonConfiguration tintedButtonConfiguration];
+        configuration.title = [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
+        configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        button.configuration = configuration;
+        button.tag = index;
+        [button addTarget:self action:@selector(spaceButtonTapped:)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        [spaces addArrangedSubview:button];
+    }
+    UIButton* addSpace = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration* addConfiguration = [UIButtonConfiguration plainButtonConfiguration];
+    addConfiguration.image = [UIImage systemImageNamed:@"plus.circle.fill"];
+    addConfiguration.baseForegroundColor = UIColor.labelColor;
+    addSpace.configuration = addConfiguration;
+    addSpace.accessibilityLabel = @"Aggiungi desktop";
+    [addSpace addTarget:self action:@selector(addSpaceTapped)
+       forControlEvents:UIControlEventPrimaryActionTriggered];
+    [spaces addArrangedSubview:addSpace];
+
+    UIView* cards = [[UIView alloc] initWithFrame:CGRectZero];
+    cards.translatesAutoresizingMaskIntoConstraints = NO;
+    self.cardsContainer = cards;
+    [overlay.contentView addSubview:cards];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [spaces.topAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.topAnchor constant:16.0],
+        [spaces.centerXAnchor constraintEqualToAnchor:overlay.contentView.centerXAnchor],
+        [spaces.leadingAnchor constraintGreaterThanOrEqualToAnchor:overlay.contentView.leadingAnchor constant:20.0],
+        [spaces.trailingAnchor constraintLessThanOrEqualToAnchor:overlay.contentView.trailingAnchor constant:-20.0],
+        [cards.topAnchor constraintEqualToAnchor:spaces.bottomAnchor constant:22.0],
+        [cards.leadingAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.leadingAnchor constant:26.0],
+        [cards.trailingAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.trailingAnchor constant:-26.0],
+        [cards.bottomAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.bottomAnchor constant:-26.0],
+    ]];
+    [overlay layoutIfNeeded];
+    [self layoutMissionControlCards];
+}
+
+- (void)layoutMissionControlCards {
+    UIView* container = self.cardsContainer;
+    if (container == nil) return;
+    NSArray<MosaicDesktopWindowView*>* windows = [self windowsForCurrentSpace];
+    NSMutableArray<MosaicDesktopWindowView*>* visible = [NSMutableArray array];
+    for (MosaicDesktopWindowView* window in windows) {
+        if (!window.isMinimized) [visible addObject:window];
+    }
+    if (visible.count == 0) {
+        UILabel* label = [[UILabel alloc] initWithFrame:container.bounds];
+        label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        label.text = @"Nessuna finestra in questo desktop";
+        label.textAlignment = NSTextAlignmentCenter;
+        label.textColor = UIColor.secondaryLabelColor;
+        label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        [container addSubview:label];
+        return;
+    }
+
+    NSInteger columns = visible.count <= 2 ? visible.count : (visible.count <= 4 ? 2 : 3);
+    NSInteger rows = (NSInteger)ceil((double)visible.count / (double)MAX(columns, 1));
+    CGFloat gap = 18.0;
+    CGFloat cellWidth = (container.bounds.size.width - gap * MAX(columns - 1, 0)) / MAX(columns, 1);
+    CGFloat cellHeight = (container.bounds.size.height - gap * MAX(rows - 1, 0)) / MAX(rows, 1);
+
+    [visible enumerateObjectsUsingBlock:^(MosaicDesktopWindowView* window, NSUInteger index, BOOL* stop) {
+        (void)stop;
+        NSInteger row = (NSInteger)index / MAX(columns, 1);
+        NSInteger column = (NSInteger)index % MAX(columns, 1);
+        CGRect frame = CGRectMake(column * (cellWidth + gap), row * (cellHeight + gap),
+                                  cellWidth, cellHeight);
+        MosaicMissionControlCard* card = [[MosaicMissionControlCard alloc] initWithFrame:frame];
+        card.representedWindow = window;
+        card.backgroundColor = [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.72];
+        card.layer.cornerRadius = 18.0;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.clipsToBounds = YES;
+        [card addTarget:self action:@selector(missionControlCardTapped:)
+       forControlEvents:UIControlEventPrimaryActionTriggered];
+
+        UIView* snapshot = [window snapshotViewAfterScreenUpdates:NO];
+        if (snapshot != nil) {
+            CGFloat titleHeight = 36.0;
+            CGFloat availableHeight = MAX(1.0, frame.size.height - titleHeight - 12.0);
+            CGFloat sx = frame.size.width / MAX(1.0, window.bounds.size.width);
+            CGFloat sy = availableHeight / MAX(1.0, window.bounds.size.height);
+            CGFloat scale = MIN(sx, sy);
+            snapshot.transform = CGAffineTransformMakeScale(scale, scale);
+            snapshot.center = CGPointMake(frame.size.width * 0.5,
+                                          titleHeight + availableHeight * 0.5);
+            snapshot.userInteractionEnabled = NO;
+            [card addSubview:snapshot];
+        }
+        UILabel* title = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 7.0,
+            MAX(1.0, frame.size.width - 28.0), 24.0)];
+        title.text = window.titleLabel.text ?: @"Mosaic";
+        title.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        title.textColor = UIColor.labelColor;
+        title.textAlignment = NSTextAlignmentCenter;
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        title.userInteractionEnabled = NO;
+        [card addSubview:title];
+        [container addSubview:card];
+    }];
+}
+
+- (void)missionControlBackgroundTapped:(UITapGestureRecognizer*)gesture {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    UIView* target = gesture.view;
+    CGPoint point = [gesture locationInView:target];
+    for (UIView* view in self.cardsContainer.subviews) {
+        CGRect converted = [target convertRect:view.bounds fromView:view];
+        if (CGRectContainsPoint(converted, point)) return;
+    }
+    [self dismissMissionControl];
+}
+
+- (void)missionControlCardTapped:(MosaicMissionControlCard*)card {
+    MosaicDesktopWindowView* window = card.representedWindow;
+    [self dismissMissionControl];
+    if (window != nil && self.focusWindowHandler != nil) self.focusWindowHandler(window);
+}
+
+- (void)spaceButtonTapped:(UIButton*)sender {
+    NSInteger target = sender.tag;
+    if (target < 0 || target >= self.spaceCount) return;
+    self.currentSpaceIndex = target;
+    [self persistWorkspaceMetadata];
+    [self applyCurrentSpaceVisibility];
+    [self buildMissionControlContents];
+}
+
+- (void)addSpaceTapped {
+    [self addSpace];
+}
+
+- (void)dismissMissionControl {
+    UIVisualEffectView* overlay = self.missionControlOverlay;
+    if (overlay == nil) return;
+    self.missionControlOverlay = nil;
+    self.spacesBar = nil;
+    self.cardsContainer = nil;
+    BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:@"MOSAICReduceMotion"];
+    if (reduceMotion) [overlay removeFromSuperview];
+    else [UIView animateWithDuration:0.16 animations:^{ overlay.alpha = 0.0; }
+        completion:^(BOOL finished) { (void)finished; [overlay removeFromSuperview]; }];
+}
+
+- (void)rebuildMissionControlIfVisible {
+    if (self.missionControlOverlay != nil) [self buildMissionControlContents];
+}
+
+- (void)showDesktop {
+    for (MosaicDesktopWindowView* window in [self windowsForCurrentSpace]) {
+        if (!window.isMinimized) {
+            id<MosaicDesktopWindowViewDelegate> delegate = window.delegate;
+            [delegate desktopWindowDidRequestMinimize:window];
+        }
+    }
+}
+
+#pragma mark - Snapping
+
+- (CGRect)frameForSnapZone:(MosaicWindowSnapZone)zone inWorkArea:(CGRect)workArea {
+    if (CGRectIsEmpty(workArea) || zone == MosaicWindowSnapZoneNone) return CGRectNull;
+    CGFloat gap = 5.0;
+    CGRect area = CGRectInset(workArea, gap, gap);
+    CGFloat halfWidth = floor((area.size.width - gap) * 0.5);
+    CGFloat halfHeight = floor((area.size.height - gap) * 0.5);
+    switch (zone) {
+        case MosaicWindowSnapZoneLeft:
+            return CGRectMake(area.origin.x, area.origin.y, halfWidth, area.size.height);
+        case MosaicWindowSnapZoneRight:
+            return CGRectMake(CGRectGetMaxX(area) - halfWidth, area.origin.y,
+                              halfWidth, area.size.height);
+        case MosaicWindowSnapZoneTopLeft:
+            return CGRectMake(area.origin.x, area.origin.y, halfWidth, halfHeight);
+        case MosaicWindowSnapZoneTopRight:
+            return CGRectMake(CGRectGetMaxX(area) - halfWidth, area.origin.y,
+                              halfWidth, halfHeight);
+        case MosaicWindowSnapZoneBottomLeft:
+            return CGRectMake(area.origin.x, CGRectGetMaxY(area) - halfHeight,
+                              halfWidth, halfHeight);
+        case MosaicWindowSnapZoneBottomRight:
+            return CGRectMake(CGRectGetMaxX(area) - halfWidth, CGRectGetMaxY(area) - halfHeight,
+                              halfWidth, halfHeight);
+        case MosaicWindowSnapZoneMaximize:
+            return area;
+        case MosaicWindowSnapZoneNone:
+            break;
+    }
+    return CGRectNull;
+}
+
+#pragma mark - Persistence
+
+- (void)persistWindowState {
+    NSMutableDictionary* state = [NSMutableDictionary dictionary];
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        if (window.windowIdentifier.length == 0) continue;
+        state[window.windowIdentifier] = @{
+            @"frame": NSStringFromCGRect(window.frame),
+            @"space": window.spaceIdentifier ?: @"space.0",
+            @"minimized": @(window.isMinimized),
+            @"zoomed": @(window.isZoomed),
+            @"entry": window.representedEntryID ?: @"",
+        };
+    }
+    [NSUserDefaults.standardUserDefaults setObject:state forKey:kWorkspaceWindowStateKey];
+    [self persistWorkspaceMetadata];
+}
+
+- (void)restoreWindowStateForWindow:(MosaicDesktopWindowView*)window {
+    if (window.windowIdentifier.length == 0) return;
+    NSDictionary* all = [NSUserDefaults.standardUserDefaults dictionaryForKey:kWorkspaceWindowStateKey];
+    NSDictionary* state = [all[window.windowIdentifier] isKindOfClass:NSDictionary.class]
+        ? all[window.windowIdentifier] : nil;
+    // Guest window identifiers are deterministic (guest.<entry-id>), while the
+    // Library identifier is stable as well. Fall back to entry identity when a
+    // migration changed the presentation identifier.
+    if (state == nil && window.representedEntryID.length > 0) {
+        for (NSDictionary* candidate in all.allValues) {
+            if ([candidate[@"entry"] isEqualToString:window.representedEntryID]) {
+                state = candidate;
+                break;
+            }
+        }
+    }
+    if (state == nil) return;
+    NSString* frameString = [state[@"frame"] isKindOfClass:NSString.class] ? state[@"frame"] : nil;
+    CGRect frame = frameString.length > 0 ? CGRectFromString(frameString) : CGRectNull;
+    if (!CGRectIsNull(frame) && !CGRectIsEmpty(frame)) window.frame = frame;
+    NSString* space = [state[@"space"] isKindOfClass:NSString.class] ? state[@"space"] : nil;
+    if (space.length > 0) window.spaceIdentifier = space;
+    window.zoomed = [state[@"zoomed"] boolValue];
+    // Minimized state is restored by the desktop presenter after the child
+    // controller has been attached; setting the semantic flag here is safe.
+    window.minimized = [state[@"minimized"] boolValue];
+}
+
+@end
+
+NS_ASSUME_NONNULL_END
