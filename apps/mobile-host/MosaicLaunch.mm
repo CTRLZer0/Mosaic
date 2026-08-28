@@ -6,6 +6,7 @@
  * Module: preparation, staging and execution-request transport.
  * Changelog:
  * - 2026-08-27: make AOT preparation part of the launch pipeline.
+ * - 2026-08-28: forward an explicit Qt style for device smoke diagnostics.
  */
 #import "MosaicLaunch.h"
 
@@ -871,14 +872,28 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     // diagnostic variables; arbitrary host environment values must never
     // cross into an untrusted guest request.
     const char* requestedQtPlatform = getenv("MOSAIC_AUTOTEST_QT_PLATFORM");
+    const char* requestedQtStyle = getenv("MOSAIC_AUTOTEST_QT_STYLE");
+    NSMutableDictionary* guestEnvironment = [NSMutableDictionary dictionary];
     if (requestedQtPlatform != NULL && requestedQtPlatform[0] != '\0') {
         NSString* platform = [NSString stringWithUTF8String:requestedQtPlatform];
         NSCharacterSet* allowed = [NSCharacterSet
             characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
         if (platform.length > 0 &&
             [platform rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound) {
-            requestInfo[@"guestEnvironment"] = @{ @"QT_QPA_PLATFORM" : platform };
+            guestEnvironment[@"QT_QPA_PLATFORM"] = platform;
         }
+    }
+    if (requestedQtStyle != NULL && requestedQtStyle[0] != '\0') {
+        NSString* style = [NSString stringWithUTF8String:requestedQtStyle];
+        NSCharacterSet* allowed = [NSCharacterSet
+            characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+        if (style.length > 0 &&
+            [style rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound) {
+            guestEnvironment[@"QT_STYLE_OVERRIDE"] = style;
+        }
+    }
+    if (guestEnvironment.count > 0) {
+        requestInfo[@"guestEnvironment"] = guestEnvironment;
     }
     item.userInfo = requestInfo;
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[ item ]
