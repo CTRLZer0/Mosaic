@@ -12,6 +12,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Posted on the main queue with the MOSAICLibraryEntry as `object` whenever
+/// preparation fails before a guest controller is handed to its presenter.
+FOUNDATION_EXPORT NSNotificationName const MOSAICGuestPreparationDidFailNotification;
+
 @interface MosaicDesktopGuestLaunchCoordinator : NSObject
 + (instancetype)sharedCoordinator;
 
