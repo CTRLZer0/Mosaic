@@ -42,3 +42,23 @@ including re-exported implementation tables. A framework being present in the
 SDK is therefore not treated as proof that every macOS symbol exists on iOS.
 Typed or stateful implementations belong in a category-specific shim file;
 the umbrella file is reserved for legacy ABI fallbacks and native re-exports.
+
+## Automatic safe exports
+
+The audit can feed `tools/shimgen/shimgen.py` to create deterministic sources
+for missing Objective-C class identities and pointer-sized data symbols:
+
+```sh
+python3 scripts/audit_guest_compatibility.py Guest.app \
+  --shim-root ios/MosaicAOT/.build/sym/Debug-iphoneos \
+  --output /tmp/mosaic-compatibility.json
+python3 tools/shimgen/shimgen.py \
+  --diff /tmp/mosaic-compatibility.json \
+  --out-dir ios/MosaicAOT/.build/generated-shims
+```
+
+The output is split by provider shim. `UNRESOLVED.md` contains functions,
+Swift metadata, and other entries that need a typed implementation. It is
+unsafe to turn those into generic `void*` functions: the loader would pass,
+but the first call could use the wrong register or structure ABI and crash the
+guest.

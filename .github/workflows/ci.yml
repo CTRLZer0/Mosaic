@@ -50,6 +50,9 @@ jobs:
         run: |
           case ${{ matrix.tool }} in
             api-diff) python3 tools/api-diff/api_diff.py --help ;;
-            shimgen) python3 tools/shimgen/shimgen.py --help ;;
+            shimgen)
+              python3 tools/shimgen/shimgen.py --help
+              python3 -m unittest tools/shimgen/test_shimgen.py
+              ;;
             difftest) python3 tools/difftest/difftest.py --help ;;
           esac
