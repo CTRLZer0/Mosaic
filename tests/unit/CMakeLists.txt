@@ -40,6 +40,10 @@ add_executable(mosaic_runner_environment_test runner_environment_test.cpp)
 target_link_libraries(mosaic_runner_environment_test PRIVATE mosaic::process)
 add_test(NAME runner_environment_contracts COMMAND mosaic_runner_environment_test)
 
+add_executable(mosaic_application_container_test application_container_test.cpp)
+target_link_libraries(mosaic_application_container_test PRIVATE mosaic::process)
+add_test(NAME application_container_contracts COMMAND mosaic_application_container_test)
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
@@ -49,6 +53,15 @@ add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
 target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
 add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
+
+add_executable(mosaic_workspace_manager_test workspace_manager_test.cpp)
+target_link_libraries(mosaic_workspace_manager_test PRIVATE mosaic::windowserver)
+add_test(NAME workspace_manager_contracts COMMAND mosaic_workspace_manager_test)
+
+add_executable(mosaic_application_session_manager_test application_session_manager_test.cpp)
+target_link_libraries(mosaic_application_session_manager_test PRIVATE
+    mosaic::runtime mosaic::windowserver)
+add_test(NAME application_session_manager_contracts COMMAND mosaic_application_session_manager_test)
 
 add_executable(mosaic_launch_timeline_test launch_timeline_test.cpp)
 target_link_libraries(mosaic_launch_timeline_test PRIVATE mosaic::diagnostics)

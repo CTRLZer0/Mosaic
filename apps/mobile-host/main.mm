@@ -3,14 +3,21 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: scene bootstrap and external document URL routing.
- * Changelog: 2026-08-27 — route “Apri con” documents to the library importer.
+ * Module: scene bootstrap, external document routing and Mosaic deep links.
+ * Changelog:
+ * - 2026-08-28: register built-in account provider adapters at bootstrap.
+ * - 2026-08-28: install provider-neutral account access in desktop chrome.
+ * - 2026-08-28: make the desktop shell the primary mobile presentation surface.
+ * - 2026-08-28: route mosaic://launch shortcuts to installed applications.
+ * - 2026-08-27: route “Apri con” documents to the library importer.
  */
 #import <UIKit/UIKit.h>
 
 #include <stdlib.h>
 
-#import "MosaicGridController.h"
+#import "MosaicBuiltInAccountProviders.h"
+#import "MosaicDesktopController.h"
+#import "MosaicDesktopController+Account.h"
 #import "MosaicLogManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
@@ -29,9 +36,9 @@
     NSURL* directory = [documents URLByAppendingPathComponent:@"Automation"
                                                     isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory
-                                  withIntermediateDirectories:YES
-                                                   attributes:nil
-                                                        error:nil]) {
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil]) {
         return;
     }
     NSString* runID = [NSString stringWithUTF8String:getenv("MOSAIC_AUTOTEST_RUN_ID") ?: ""];
@@ -68,8 +75,8 @@
     }
 }
 
-- (void)scheduleAutomationForGridController:(MosaicGridController*)gridController {
-    if (self.automationScheduled || gridController == nil) {
+- (void)scheduleAutomationForDesktopController:(MosaicDesktopController*)desktopController {
+    if (self.automationScheduled || desktopController == nil) {
         return;
     }
     const char* bundleIdentifierValue = getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER");
@@ -84,8 +91,8 @@
     self.automationScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [gridController runAutomationForBundleIdentifier:bundleIdentifier
-                                              importPath:importPath];
+        [desktopController runAutomationForBundleIdentifier:bundleIdentifier
+                                                 importPath:importPath];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -93,22 +100,33 @@
     });
 }
 
-- (void)importURLContexts:(NSSet<UIOpenURLContext*>*)contexts
-           toGridController:(MosaicGridController*)gridController {
-    if (contexts.count == 0 || gridController == nil) {
+- (void)routeURLContexts:(NSSet<UIOpenURLContext*>*)contexts
+     toDesktopController:(MosaicDesktopController*)desktopController {
+    if (contexts.count == 0 || desktopController == nil) {
         return;
     }
-    NSMutableArray<NSURL*>* urls = [NSMutableArray arrayWithCapacity:contexts.count];
+
+    NSMutableArray<NSURL*>* importURLs = [NSMutableArray arrayWithCapacity:contexts.count];
+    NSMutableArray<NSURL*>* launchURLs = [NSMutableArray array];
     for (UIOpenURLContext* context in contexts) {
-        if (context.URL != nil) {
-            [urls addObject:context.URL];
+        NSURL* url = context.URL;
+        if (url == nil) {
+            continue;
+        }
+        if ([url.scheme.lowercaseString isEqualToString:@"mosaic"]) {
+            [launchURLs addObject:url];
+        } else {
+            [importURLs addObject:url];
         }
     }
-    if (urls.count == 0) {
-        return;
-    }
+
     dispatch_async(dispatch_get_main_queue(), ^{
-        [gridController importExternalURLs:urls];
+        for (NSURL* launchURL in launchURLs) {
+            [desktopController handleMosaicLaunchURL:launchURL];
+        }
+        if (importURLs.count > 0) {
+            [desktopController importExternalURLs:importURLs];
+        }
     });
 }
 
@@ -122,33 +140,29 @@
     UIWindowScene* windowScene = (UIWindowScene*)scene;
 
     self.mainWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
-    MosaicGridController* gridController = [[MosaicGridController alloc] init];
-    self.mainWindow.rootViewController = [[UINavigationController alloc]
-        initWithRootViewController:gridController];
+    MosaicDesktopController* desktopController = [[MosaicDesktopController alloc] init];
+    [desktopController loadViewIfNeeded];
+    [desktopController installMosaicAccountButton];
+    self.mainWindow.rootViewController = desktopController;
     [self.mainWindow makeKeyAndVisible];
-    [self importURLContexts:options.URLContexts toGridController:gridController];
-    [self scheduleAutomationForGridController:gridController];
+    [self routeURLContexts:options.URLContexts toDesktopController:desktopController];
+    [self scheduleAutomationForDesktopController:desktopController];
 }
 
 - (void)scene:(UIScene*)scene
     openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts {
     (void)scene;
-    UINavigationController* navigation =
-        (UINavigationController*)self.mainWindow.rootViewController;
-    MosaicGridController* gridController =
-        (MosaicGridController*)navigation.viewControllers.firstObject;
-    [self importURLContexts:URLContexts toGridController:gridController];
+    MosaicDesktopController* desktopController =
+        (MosaicDesktopController*)self.mainWindow.rootViewController;
+    [self routeURLContexts:URLContexts toDesktopController:desktopController];
 }
 
 @end
 
 int main(int argc, char* argv[]) {
     @autoreleasepool {
-        // Flag any guest session that was in progress when the host last ran:
-        // the guest runs in-process, so a guest crash kills the host before the
-        // session end is recorded — this is how crashes are detected.
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
-
+        MOSAICRegisterBuiltInAccountProviders();
         NSString* delegateClassName = NSStringFromClass([MosaicMobileSceneDelegate class]);
         return UIApplicationMain(argc, argv, nil, delegateClassName);
     }
