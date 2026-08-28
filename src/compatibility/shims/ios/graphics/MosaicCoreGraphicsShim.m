@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS graphics SDK compatibility shim.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog:
+ * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * - 2026-08-28 — return the display count for capacity-only display queries.
  */
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -42,7 +44,7 @@ CGDirectDisplayID CGMainDisplayID(void) { return 1; }
 __attribute__((visibility("default")))
 CGError CGGetActiveDisplayList(uint32_t maxDisplays, CGDirectDisplayID* displays,
                                uint32_t* displayCount) {
-    if (displayCount != NULL) *displayCount = (maxDisplays > 0 && displays != NULL) ? 1 : 0;
+    if (displayCount != NULL) *displayCount = 1;
     if (maxDisplays > 0 && displays != NULL) displays[0] = 1;
     return kCGErrorSuccess;
 }
