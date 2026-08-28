@@ -283,7 +283,7 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,MC -framework MC
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,MC -framework MC -framework CoreFoundation
   MosaicCFNetworkCompat:
     type: framework
     platform: iOS
