@@ -17,18 +17,24 @@ Both conform to `MosaicMobileHostController`, so imports, automation and `mosaic
 
 The iPhone shell is organized around four concepts:
 
-1. **Home** — wallpaper-backed application grid. User-selected Desktop entries are reused as Home entries; when none exist, the imported library is shown so a fresh install is never empty.
-2. **System Dock** — Library, Files and Terminal remain permanently reachable. One user-pinned guest application can occupy the fourth compact Dock slot.
-3. **Fullscreen Stage** — guest applications and Mosaic system apps are presented as one active surface, not as miniature desktop windows.
+1. **Home** — wallpaper-backed application grid with phone-specific persistent membership. New imports appear automatically until explicitly removed. iPad Desktop placement is not mutated by phone Home customization.
+2. **System Dock** — Library, Files and Terminal remain permanently reachable. One user-pinned guest application can occupy the fourth compact Dock slot; the pin preference is intentionally shared with the desktop Dock.
+3. **Fullscreen Stage** — guest applications and Mosaic system apps are presented as one active surface, not as miniature desktop windows. The stage reserves a bottom navigation region so Mosaic controls never cover application content.
 4. **Mosaic navigation pill** — Home and App Switcher remain reachable above the iPhone home-indicator area. Swipe up opens the switcher; horizontal swipes cycle surfaces.
 
 The switcher is surface-oriented. Home, Library, Files and Terminal can remain alive as host controllers without creating guest processes. The current guest is included when present. Future concurrent guests can be added to the same surface model after runner-slot isolation is complete.
 
+## Home customization
+
+`MosaicPhoneHomeStore` owns phone Home membership independently from `MOSAICDesktopLayoutStore`. It tracks both current Home entries and known library entries so explicitly removed applications do not reappear during reconciliation, while genuinely new imports are added automatically.
+
+`MosaicPhoneHomeEditorController` exposes this state through **Settings → Home iPhone**.
+
 ## Files and Settings
 
-The iPad Files application keeps its Finder-style sidebar/grid/list presentation. iPhone uses `MosaicPhoneFilesController`, a navigation-stack browser backed by the same `MosaicVirtualFileSystem`. It never gains access to arbitrary iOS filesystem roots.
+The iPad Files application keeps its Finder-style sidebar/grid/list presentation. iPhone uses `MosaicPhoneFilesController`, a navigation-stack browser backed by the same `MosaicVirtualFileSystem`. A Locations menu exposes only Mosaic's curated `/Applications`, `/Files`, `/AppData` and `/Shared` mounts. It never gains access to arbitrary iOS filesystem roots.
 
-Settings also use a navigation push stack on compact width while retaining split-view detail replacement on iPad.
+Settings use a navigation push stack on compact width while retaining split-view detail replacement on iPad.
 
 ## Isolation
 
