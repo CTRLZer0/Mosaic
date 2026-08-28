@@ -5,6 +5,7 @@
  *
  * Module: precompiled path capabilities for guest isolation.
  * Changelog:
+ * - 2026-08-28: reject dangerous overlapping/broad sandbox roots at configuration time.
  * - 2026-08-28: initial strict/disabled sandbox policy and hot-path checks.
  */
 #pragma once
@@ -69,8 +70,10 @@ public:
 
 private:
     static bool pathWithin(std::string_view path, std::string_view root) noexcept;
-    static bool containsTraversal(std::string_view path) noexcept;
+    static bool rootsOverlap(std::string_view left, std::string_view right) noexcept;
+    static bool containsUnsafeComponent(std::string_view path) noexcept;
     static core::Status normalizeRoot(std::string& root, std::string_view label);
+    static core::Status validateRootRelationships(const SandboxRoots& roots);
 
     bool allowsRead(std::string_view path) const noexcept;
     bool allowsWrite(std::string_view path) const noexcept;
