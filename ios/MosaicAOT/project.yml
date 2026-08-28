@@ -45,6 +45,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/hardware/MosaicIOKitShim.m
+      - path: .build/generated-shims/MI.generated.m
+        optional: true
     settings:
       base:
         # Identità dyld DISTINTA dal vero IOKit: il guest viene riscritto su
@@ -62,6 +64,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/audio/MosaicAudioShim.m
+      - path: .build/generated-shims/MH.generated.m
+        optional: true
     settings:
       base:
         # AudioUnit su iOS non esiste come framework separato: l'API vive in
@@ -80,6 +84,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/media/MosaicCoreMediaIOShim.m
+      - path: .build/generated-shims/MQ.generated.m
+        optional: true
     settings:
       base:
         # CoreMediaIO (cattura video macOS) non esiste su iOS: shim di stub
@@ -97,6 +103,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/foundation/MosaicCoreFoundationShim.m
+      - path: .build/generated-shims/MS.generated.m
+        optional: true
     settings:
       base:
         # CoreFoundation è nativo su iOS, ma alcuni simboli dati macOS-only
@@ -116,6 +124,8 @@ targets:
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsShim.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsLegacyCompat.m
+      - path: .build/generated-shims/MT.generated.m
+        optional: true
     settings:
       base:
         # CoreGraphics è nativo su iOS ma privo della famiglia display
@@ -134,6 +144,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
+      - path: .build/generated-shims/MV.generated.m
+        optional: true
     settings:
       base:
         PRODUCT_NAME: MV
@@ -148,6 +160,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalCompat.m
+      - path: .build/generated-shims/MW.generated.m
+        optional: true
     settings:
       base:
         PRODUCT_NAME: MW
@@ -162,6 +176,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/input/MosaicHIToolboxShim.m
+      - path: .build/generated-shims/MHIT.generated.m
+        optional: true
     settings:
       base:
         # HIToolbox non esiste su iOS, ma GLFW lo cerca a runtime con
@@ -189,6 +205,8 @@ targets:
       - path: ../../src/compatibility/shims/ios/location/MosaicCoreLocationCompat.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreTextCompat.m
       - path: ../../src/compatibility/shims/ios/security/MosaicSecurityCompat.m
+      - path: .build/generated-shims/MZ.generated.m
+        optional: true
     settings:
       base:
         # Re-export native iOS frameworks and add compatibility symbols. The
@@ -217,6 +235,8 @@ targets:
     sources:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
+      - path: .build/generated-shims/MosaicAppKitCompat.generated.m
+        optional: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
@@ -236,6 +256,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m
+      - path: .build/generated-shims/MC.generated.m
+        optional: true
     dependencies:
       - target: MosaicAppKitCompat
     settings:
@@ -267,6 +289,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/network/MosaicCFNetworkCompat.m
+      - path: .build/generated-shims/CFN.generated.m
+        optional: true
     settings:
       base:
         PRODUCT_NAME: CFN

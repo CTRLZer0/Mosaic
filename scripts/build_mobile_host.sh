@@ -23,6 +23,32 @@ else
     cmake -B build-ios > /dev/null
 fi
 
+# Generate loader-safe exports for a guest before compiling the AOT providers.
+# The guest is optional because the regular host build does not have to target
+# one particular application; XcodeGen marks these generated source files as
+# optional in that case. Set MOSAIC_GUEST_APP to make the build automatically
+# discover its missing class/data imports.
+GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
+if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
+    if [ ! -e "$MOSAIC_GUEST_APP" ]; then
+        echo "MOSAIC_GUEST_APP non esiste: $MOSAIC_GUEST_APP" >&2
+        exit 1
+    fi
+    python3 "$ROOT/scripts/audit_guest_compatibility.py" \
+        "$MOSAIC_GUEST_APP" \
+        --shim-root "$ROOT/ios/MosaicAOT/.build/sym/Debug-iphoneos" \
+        --output "$GENERATED_SHIMS_DIR/guest-compatibility.json"
+    python3 "$ROOT/tools/shimgen/shimgen.py" \
+        --diff "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
+        --out-dir "$GENERATED_SHIMS_DIR" \
+        --existing-source "$ROOT/src/compatibility/shims/ios"
+else
+    python3 "$ROOT/tools/shimgen/shimgen.py" \
+        --empty \
+        --out-dir "$GENERATED_SHIMS_DIR" \
+        --existing-source "$ROOT/src/compatibility/shims/ios"
+fi
+
 xcodebuild -project build-ios/Mosaic.xcodeproj \
     -target mosaic_mobile_host \
     -configuration Debug \
