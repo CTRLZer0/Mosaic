@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-29 — reject non-finite pointer payloads and keep coordinates strictly inside logical bounds.
  * - 2026-08-28 — compile the private menu bridge in this transport unit and select runner app groups dynamically.
  * - 2026-08-28 — route host menu snapshots/actions over the existing bounded input stream.
  * - 2026-08-28 — extract input delivery from the AppKit core facade.
@@ -17,6 +18,7 @@
 #import "MosaicAppKitMenuBridge.inc"
 
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -156,6 +158,11 @@ static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
     return NO;
 }
 
+static CGFloat MosaicInputUpperBound(CGFloat extent) {
+    if (!isfinite(extent) || extent <= 0.0) return 0.0;
+    return nextafter(extent, 0.0);
+}
+
 static void MosaicSendInputEventToView(NSDictionary* payload) {
     if (![payload isKindOfClass:NSDictionary.class] || MosaicHandleControlPayload(payload)) return;
     if (MosaicEventView == nil) return;
@@ -165,8 +172,11 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
     CGRect viewBounds = ((CGRect (*)(id, SEL))objc_msgSend)(eventView, @selector(bounds));
     CGFloat width = MAX(1.0, viewBounds.size.width);
     CGFloat height = MAX(1.0, viewBounds.size.height);
-    CGFloat x = MIN(MAX([payload[@"x"] doubleValue], 0.0), width);
-    CGFloat y = MIN(MAX([payload[@"y"] doubleValue], 0.0), height);
+    const double rawX = [payload[@"x"] doubleValue];
+    const double rawY = [payload[@"y"] doubleValue];
+    if (!isfinite(rawX) || !isfinite(rawY)) return;
+    CGFloat x = MIN(MAX((CGFloat)rawX, 0.0), MosaicInputUpperBound(width));
+    CGFloat y = MIN(MAX((CGFloat)rawY, 0.0), MosaicInputUpperBound(height));
     CGPoint location = CGPointMake(x, height - y);
     NSUInteger modifiers = (NSUInteger)[payload[@"modifiers"] unsignedIntegerValue];
     NSInteger button = [payload[@"button"] integerValue];
@@ -264,17 +274,25 @@ void MosaicPollInputEvents(void) {
     }
     close(fd);
 
-    const uint8_t* bytes = MosaicInputRemainder.bytes;
+    const uint8_t* bytes = (const uint8_t*)MosaicInputRemainder.bytes;
+    NSUInteger length = MosaicInputRemainder.length;
+    NSUInteger lineStart = 0;
     NSUInteger consumed = 0;
-    for (NSUInteger index = 0; index < MosaicInputRemainder.length; ++index) {
+    for (NSUInteger index = 0; index < length; ++index) {
         if (bytes[index] != '\n') continue;
-        NSData* line = [MosaicInputRemainder subdataWithRange:NSMakeRange(consumed, index - consumed)];
-        NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-        if ([payload isKindOfClass:NSDictionary.class]) MosaicSendInputEventToView(payload);
+        NSRange range = NSMakeRange(lineStart, index - lineStart);
+        NSData* lineData = [MosaicInputRemainder subdataWithRange:range];
+        if (lineData.length > 0) {
+            NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:nil];
+            if ([payload isKindOfClass:NSDictionary.class]) MosaicSendInputEventToView(payload);
+        }
         consumed = index + 1;
+        lineStart = index + 1;
     }
     if (consumed > 0) {
         [MosaicInputRemainder replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
     }
-    if (MosaicInputRemainder.length > 1024 * 1024) [MosaicInputRemainder setLength:0];
+    if (MosaicInputRemainder.length > 64 * 1024) {
+        [MosaicInputRemainder setLength:0];
+    }
 }
