@@ -5,14 +5,13 @@
  *
  * Module: Finder-style UIKit browser constrained to MosaicVirtualFileSystem.
  * Changelog:
+ * - 2026-08-29: make directory actions menu-driven, harden navigation and drop validation.
  * - 2026-08-29: initial sidebar, list/grid, preview, history and file operations.
  */
 #import "MosaicSystemFilesController.h"
 
 #import <QuickLook/QuickLook.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-#import "MosaicActivityCenter.h"
 #import "MosaicLibrary.h"
 #import "MosaicVirtualFileSystem.h"
 
@@ -34,6 +33,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
+
     self.contentView.backgroundColor = UIColor.secondarySystemBackgroundColor;
     self.contentView.layer.cornerRadius = 13.0;
     self.contentView.layer.cornerCurve = kCACornerCurveContinuous;
@@ -88,13 +88,15 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 @end
 
 @interface MosaicSystemFilesController ()
-    <UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource,
-     UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate,
+    <UITableViewDataSource, UITableViewDelegate,
+     UICollectionViewDataSource, UICollectionViewDelegate,
+     UICollectionViewDragDelegate, UICollectionViewDropDelegate,
      UISearchResultsUpdating, QLPreviewControllerDataSource>
 @property(nonatomic, readwrite, copy) NSString* currentVirtualPath;
 @property(nonatomic, strong) MosaicVirtualFileSystem* fileSystem;
 @property(nonatomic, strong) UITableView* sidebar;
 @property(nonatomic, strong) UICollectionView* collectionView;
+@property(nonatomic, strong) UIVisualEffectView* toolbar;
 @property(nonatomic, strong) UILabel* pathLabel;
 @property(nonatomic, strong) UIButton* backButton;
 @property(nonatomic, strong) UIButton* forwardButton;
@@ -134,6 +136,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.title = @"Files";
+
     [self buildToolbar];
     [self buildSidebar];
     [self buildCollectionView];
@@ -142,7 +145,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
                                            selector:@selector(vfsChanged:)
                                                name:MosaicVirtualFileSystemDidChangeNotification
                                              object:self.fileSystem];
-    [self openVirtualPath:self.currentVirtualPath];
+    [self navigateWithoutRecordingTo:self.currentVirtualPath];
 }
 
 - (void)dealloc {
@@ -151,76 +154,71 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 
 #pragma mark - Layout
 
-- (void)buildToolbar {
-    UIVisualEffectView* bar = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
-    bar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:bar];
-
-    self.backButton = [self toolbarButton:@"chevron.left" action:@selector(goBack) label:@"Indietro"];
-    self.forwardButton = [self toolbarButton:@"chevron.right" action:@selector(goForward) label:@"Avanti"];
-    self.upButton = [self toolbarButton:@"arrow.up" action:@selector(goUp) label:@"Cartella superiore"];
-    self.viewModeButton = [self toolbarButton:@"square.grid.2x2" action:@selector(toggleViewMode) label:@"Cambia vista"];
-    self.actionButton = [self toolbarButton:@"ellipsis.circle" action:@selector(showDirectoryActions) label:@"Azioni"];
-
-    UIStackView* navigation = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.backButton, self.forwardButton, self.upButton
-    ]];
-    navigation.translatesAutoresizingMaskIntoConstraints = NO;
-    navigation.spacing = 4.0;
-    [bar.contentView addSubview:navigation];
-
-    self.pathLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.pathLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.pathLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    self.pathLabel.textColor = UIColor.secondaryLabelColor;
-    self.pathLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
-    [bar.contentView addSubview:self.pathLabel];
-
-    UIStackView* trailing = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.viewModeButton, self.actionButton
-    ]];
-    trailing.translatesAutoresizingMaskIntoConstraints = NO;
-    trailing.spacing = 4.0;
-    [bar.contentView addSubview:trailing];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [bar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [bar.heightAnchor constraintEqualToConstant:48.0],
-        [navigation.leadingAnchor constraintEqualToAnchor:bar.contentView.leadingAnchor constant:8.0],
-        [navigation.centerYAnchor constraintEqualToAnchor:bar.contentView.centerYAnchor],
-        [trailing.trailingAnchor constraintEqualToAnchor:bar.contentView.trailingAnchor constant:-8.0],
-        [trailing.centerYAnchor constraintEqualToAnchor:bar.contentView.centerYAnchor],
-        [self.pathLabel.leadingAnchor constraintEqualToAnchor:navigation.trailingAnchor constant:10.0],
-        [self.pathLabel.trailingAnchor constraintEqualToAnchor:trailing.leadingAnchor constant:-10.0],
-        [self.pathLabel.centerYAnchor constraintEqualToAnchor:bar.contentView.centerYAnchor],
-    ]];
-
-    // Save the toolbar via tag-free hierarchy: sidebar/collection constraints
-    // locate themselves below the first visual-effect subview.
-    bar.accessibilityIdentifier = @"mosaic.files.toolbar";
-}
-
-- (UIButton*)toolbarButton:(NSString*)symbol action:(SEL)action label:(NSString*)label {
+- (UIButton*)toolbarButton:(NSString*)symbol action:(SEL _Nullable)action label:(NSString*)label {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
     configuration.image = [UIImage systemImageNamed:symbol];
     configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
     button.configuration = configuration;
     button.accessibilityLabel = label;
-    [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
-    [button.widthAnchor constraintEqualToConstant:38.0].active = YES;
-    [button.heightAnchor constraintEqualToConstant:38.0].active = YES;
+    if (action != NULL) {
+        [button addTarget:self action:action forControlEvents:UIControlEventPrimaryActionTriggered];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintEqualToConstant:38.0],
+        [button.heightAnchor constraintEqualToConstant:38.0],
+    ]];
     return button;
 }
 
-- (UIView*)toolbarView {
-    for (UIView* view in self.view.subviews) {
-        if ([view.accessibilityIdentifier isEqualToString:@"mosaic.files.toolbar"]) return view;
-    }
-    return nil;
+- (void)buildToolbar {
+    self.toolbar = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
+    self.toolbar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.toolbar];
+
+    self.backButton = [self toolbarButton:@"chevron.left" action:@selector(goBack) label:@"Indietro"];
+    self.forwardButton = [self toolbarButton:@"chevron.right" action:@selector(goForward) label:@"Avanti"];
+    self.upButton = [self toolbarButton:@"arrow.up" action:@selector(goUp) label:@"Cartella superiore"];
+    self.viewModeButton = [self toolbarButton:@"list.bullet" action:@selector(toggleViewMode) label:@"Cambia vista"];
+    self.actionButton = [self toolbarButton:@"ellipsis.circle" action:NULL label:@"Azioni"];
+    self.actionButton.showsMenuAsPrimaryAction = YES;
+
+    UIStackView* navigation = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.backButton, self.forwardButton, self.upButton
+    ]];
+    navigation.translatesAutoresizingMaskIntoConstraints = NO;
+    navigation.spacing = 4.0;
+    [self.toolbar.contentView addSubview:navigation];
+
+    self.pathLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.pathLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pathLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    self.pathLabel.textColor = UIColor.secondaryLabelColor;
+    self.pathLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    self.pathLabel.accessibilityTraits = UIAccessibilityTraitStaticText;
+    [self.toolbar.contentView addSubview:self.pathLabel];
+
+    UIStackView* trailing = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.viewModeButton, self.actionButton
+    ]];
+    trailing.translatesAutoresizingMaskIntoConstraints = NO;
+    trailing.spacing = 4.0;
+    [self.toolbar.contentView addSubview:trailing];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.toolbar.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.toolbar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.toolbar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.toolbar.heightAnchor constraintEqualToConstant:48.0],
+        [navigation.leadingAnchor constraintEqualToAnchor:self.toolbar.contentView.leadingAnchor constant:8.0],
+        [navigation.centerYAnchor constraintEqualToAnchor:self.toolbar.contentView.centerYAnchor],
+        [trailing.trailingAnchor constraintEqualToAnchor:self.toolbar.contentView.trailingAnchor constant:-8.0],
+        [trailing.centerYAnchor constraintEqualToAnchor:self.toolbar.contentView.centerYAnchor],
+        [self.pathLabel.leadingAnchor constraintEqualToAnchor:navigation.trailingAnchor constant:10.0],
+        [self.pathLabel.trailingAnchor constraintEqualToAnchor:trailing.leadingAnchor constant:-10.0],
+        [self.pathLabel.centerYAnchor constraintEqualToAnchor:self.toolbar.contentView.centerYAnchor],
+    ]];
 }
 
 - (void)buildSidebar {
@@ -232,9 +230,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     self.sidebar.separatorStyle = UITableViewCellSeparatorStyleNone;
     [self.view addSubview:self.sidebar];
 
-    UIView* toolbar = [self toolbarView];
     [NSLayoutConstraint activateConstraints:@[
-        [self.sidebar.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor],
+        [self.sidebar.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor],
         [self.sidebar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.sidebar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.sidebar.widthAnchor constraintEqualToConstant:190.0],
@@ -249,6 +246,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         configuration.backgroundColor = UIColor.systemBackgroundColor;
         return [UICollectionViewCompositionalLayout layoutWithListConfiguration:configuration];
     }
+
     UICollectionViewFlowLayout* layout = [[UICollectionViewFlowLayout alloc] init];
     layout.itemSize = CGSizeMake(124.0, 118.0);
     layout.minimumInteritemSpacing = 12.0;
@@ -279,9 +277,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     self.navigationItem.searchController = self.searchController;
     self.definesPresentationContext = YES;
 
-    UIView* toolbar = [self toolbarView];
     [NSLayoutConstraint activateConstraints:@[
-        [self.collectionView.topAnchor constraintEqualToAnchor:toolbar.bottomAnchor],
+        [self.collectionView.topAnchor constraintEqualToAnchor:self.toolbar.bottomAnchor],
         [self.collectionView.leadingAnchor constraintEqualToAnchor:self.sidebar.trailingAnchor],
         [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
@@ -304,8 +301,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         [self.backHistory addObject:self.currentVirtualPath];
         [self.forwardHistory removeAllObjects];
     }
-    self.currentVirtualPath = target;
-    [self reloadDirectory];
+    [self navigateWithoutRecordingTo:target];
 }
 
 - (void)navigateWithoutRecordingTo:(NSString*)path {
@@ -332,21 +328,25 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 - (void)goUp {
     if ([self.currentVirtualPath isEqualToString:@"/"]) return;
     NSString* parent = self.currentVirtualPath.stringByDeletingLastPathComponent;
-    if (parent.length == 0) parent = @"/";
-    [self openVirtualPath:parent];
+    [self openVirtualPath:parent.length > 0 ? parent : @"/"];
 }
 
 - (void)reloadDirectory {
     NSError* error = nil;
-    self.nodes = [self.fileSystem childrenAtVirtualPath:self.currentVirtualPath error:&error] ?: @[];
+    NSArray<MosaicVFSNode*>* contents =
+        [self.fileSystem childrenAtVirtualPath:self.currentVirtualPath error:&error];
+    self.nodes = contents ?: @[];
     self.pathLabel.text = self.currentVirtualPath;
+    self.pathLabel.accessibilityLabel = [NSString stringWithFormat:@"Percorso %@", self.currentVirtualPath];
     self.backButton.enabled = self.backHistory.count > 0;
     self.forwardButton.enabled = self.forwardHistory.count > 0;
     self.upButton.enabled = ![self.currentVirtualPath isEqualToString:@"/"];
     self.actionButton.enabled = [self.fileSystem isWritableVirtualPath:self.currentVirtualPath];
+    [self updateDirectoryActionMenu];
     [self applySearchFilter];
     [self.collectionView reloadData];
     [self selectCurrentSidebarLocation];
+    if (error != nil) [self presentError:error];
 }
 
 - (void)vfsChanged:(NSNotification*)notification {
@@ -364,15 +364,19 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     static NSString* identifier = @"MosaicFilesSidebar";
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:identifier];
-    if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    if (cell == nil) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+    }
     MosaicVFSNode* node = self.fileSystem.rootNodes[(NSUInteger)indexPath.row];
     cell.textLabel.text = node.name;
     cell.imageView.image = [UIImage systemImageNamed:[self symbolForNode:node]];
+    cell.imageView.tintColor = UIColor.systemBlueColor;
     cell.accessoryType = UITableViewCellAccessoryNone;
     return cell;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
     MosaicVFSNode* node = self.fileSystem.rootNodes[(NSUInteger)indexPath.row];
     [self openVirtualPath:node.virtualPath];
 }
@@ -384,11 +388,13 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         if ([self.currentVirtualPath isEqualToString:root] ||
             [self.currentVirtualPath hasPrefix:[root stringByAppendingString:@"/"]]) {
             [self.sidebar selectRowAtIndexPath:[NSIndexPath indexPathForRow:(NSInteger)index inSection:0]
-                                      animated:NO scrollPosition:UITableViewScrollPositionNone];
+                                      animated:NO
+                                scrollPosition:UITableViewScrollPositionNone];
             return;
         }
     }
-    [self.sidebar deselectRowAtIndexPath:self.sidebar.indexPathForSelectedRow animated:NO];
+    NSIndexPath* selected = self.sidebar.indexPathForSelectedRow;
+    if (selected != nil) [self.sidebar deselectRowAtIndexPath:selected animated:NO];
 }
 
 #pragma mark - Collection
@@ -402,7 +408,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
                  cellForItemAtIndexPath:(NSIndexPath*)indexPath {
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.item];
     if (self.viewMode == MosaicFilesViewModeList) {
-        MosaicFilesListCell* cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"list" forIndexPath:indexPath];
+        MosaicFilesListCell* cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"list"
+                                                                              forIndexPath:indexPath];
         UIListContentConfiguration* content = [UIListContentConfiguration subtitleCellConfiguration];
         content.text = node.name;
         content.secondaryText = [self detailForNode:node];
@@ -412,7 +419,9 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         cell.accessories = node.isDirectory ? @[ [UICellAccessory disclosureIndicatorAccessory] ] : @[];
         return cell;
     }
-    MosaicFilesCell* cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid" forIndexPath:indexPath];
+
+    MosaicFilesCell* cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid"
+                                                                       forIndexPath:indexPath];
     cell.iconView.image = [UIImage systemImageNamed:[self symbolForNode:node]];
     cell.iconView.tintColor = node.isDirectory ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
     cell.nameLabel.text = node.name;
@@ -421,12 +430,10 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (void)collectionView:(UICollectionView*)collectionView didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
+    (void)collectionView;
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.item];
-    if (node.isDirectory) {
-        [self openVirtualPath:node.virtualPath];
-    } else {
-        [self previewNode:node];
-    }
+    if (node.isDirectory) [self openVirtualPath:node.virtualPath];
+    else [self previewNode:node];
 }
 
 - (UIContextMenuConfiguration*)collectionView:(UICollectionView*)collectionView
@@ -440,24 +447,36 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         (void)suggested;
         NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
         if (node.isDirectory) {
-            [actions addObject:[UIAction actionWithTitle:@"Apri" image:[UIImage systemImageNamed:@"folder"]
-                                            identifier:nil handler:^(__kindof UIAction* action) {
-                (void)action; [weakSelf openVirtualPath:node.virtualPath];
+            [actions addObject:[UIAction actionWithTitle:@"Apri"
+                                                   image:[UIImage systemImageNamed:@"folder"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [weakSelf openVirtualPath:node.virtualPath];
             }]];
         } else {
-            [actions addObject:[UIAction actionWithTitle:@"Anteprima" image:[UIImage systemImageNamed:@"eye"]
-                                            identifier:nil handler:^(__kindof UIAction* action) {
-                (void)action; [weakSelf previewNode:node];
+            [actions addObject:[UIAction actionWithTitle:@"Anteprima"
+                                                   image:[UIImage systemImageNamed:@"eye"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [weakSelf previewNode:node];
             }]];
         }
         if (!node.isReadOnly && [weakSelf.fileSystem isWritableVirtualPath:node.virtualPath]) {
-            [actions addObject:[UIAction actionWithTitle:@"Rinomina" image:[UIImage systemImageNamed:@"pencil"]
-                                            identifier:nil handler:^(__kindof UIAction* action) {
-                (void)action; [weakSelf promptRenameNode:node];
+            [actions addObject:[UIAction actionWithTitle:@"Rinomina"
+                                                   image:[UIImage systemImageNamed:@"pencil"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [weakSelf promptRenameNode:node];
             }]];
-            UIAction* remove = [UIAction actionWithTitle:@"Elimina" image:[UIImage systemImageNamed:@"trash"]
-                                               identifier:nil handler:^(__kindof UIAction* action) {
-                (void)action; [weakSelf confirmRemoveNode:node];
+            UIAction* remove = [UIAction actionWithTitle:@"Elimina"
+                                                   image:[UIImage systemImageNamed:@"trash"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [weakSelf confirmRemoveNode:node];
             }];
             remove.attributes = UIMenuElementAttributesDestructive;
             [actions addObject:remove];
@@ -489,7 +508,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (void)toggleViewMode {
-    self.viewMode = self.viewMode == MosaicFilesViewModeGrid ? MosaicFilesViewModeList : MosaicFilesViewModeGrid;
+    self.viewMode = self.viewMode == MosaicFilesViewModeGrid
+        ? MosaicFilesViewModeList : MosaicFilesViewModeGrid;
     self.viewModeButton.configuration.image = [UIImage systemImageNamed:
         self.viewMode == MosaicFilesViewModeGrid ? @"list.bullet" : @"square.grid.2x2"];
     [self.collectionView setCollectionViewLayout:[self layoutForMode:self.viewMode] animated:YES];
@@ -498,16 +518,21 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 
 #pragma mark - File operations
 
-- (void)showDirectoryActions {
+- (void)updateDirectoryActionMenu {
     __weak __typeof__(self) weakSelf = self;
+    if (![self.fileSystem isWritableVirtualPath:self.currentVirtualPath]) {
+        self.actionButton.menu = [UIMenu menuWithTitle:self.currentVirtualPath children:@[]];
+        return;
+    }
+
     UIAction* folder = [UIAction actionWithTitle:@"Nuova cartella"
                                            image:[UIImage systemImageNamed:@"folder.badge.plus"]
-                                      identifier:nil handler:^(__kindof UIAction* action) {
-        (void)action; [weakSelf promptCreateFolder];
+                                      identifier:nil
+                                         handler:^(__kindof UIAction* action) {
+        (void)action;
+        [weakSelf promptCreateFolder];
     }];
     self.actionButton.menu = [UIMenu menuWithTitle:self.currentVirtualPath children:@[folder]];
-    self.actionButton.showsMenuAsPrimaryAction = YES;
-    [self.actionButton sendActionsForControlEvents:UIControlEventPrimaryActionTriggered];
 }
 
 - (void)promptCreateFolder {
@@ -515,14 +540,18 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Nuova cartella"
                                                                     message:self.currentVirtualPath
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) { textField.placeholder = @"Nome"; }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
+        textField.placeholder = @"Nome";
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
     __weak __typeof__(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"Crea" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem createDirectoryNamed:alert.textFields.firstObject.text ?: @""
-                                    inVirtualDirectory:weakSelf.currentVirtualPath error:&error]) {
+                                    inVirtualDirectory:weakSelf.currentVirtualPath
+                                                 error:&error]) {
             [weakSelf presentError:error];
         }
     }]];
@@ -536,6 +565,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
         textField.text = node.name;
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
@@ -543,7 +573,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem renameNodeAtVirtualPath:node.virtualPath
-                                                   toName:alert.textFields.firstObject.text ?: @"" error:&error]) {
+                                                   toName:alert.textFields.firstObject.text ?: @""
+                                                    error:&error]) {
             [weakSelf presentError:error];
         }
     }]];
@@ -556,16 +587,20 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
-        if (![weakSelf.fileSystem removeNodeAtVirtualPath:node.virtualPath error:&error]) [weakSelf presentError:error];
+        if (![weakSelf.fileSystem removeNodeAtVirtualPath:node.virtualPath error:&error]) {
+            [weakSelf presentError:error];
+        }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentError:(NSError*)error {
-    if (error == nil) return;
+    if (error == nil || self.presentedViewController != nil) return;
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Files"
                                                                     message:error.localizedDescription
                                                              preferredStyle:UIAlertControllerStyleAlert];
@@ -589,7 +624,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     return self.previewURL != nil ? 1 : 0;
 }
 
-- (id<QLPreviewItem>)previewController:(QLPreviewController*)controller previewItemAtIndex:(NSInteger)index {
+- (id<QLPreviewItem>)previewController:(QLPreviewController*)controller
+                     previewItemAtIndex:(NSInteger)index {
     (void)controller; (void)index;
     return self.previewURL;
 }
@@ -597,7 +633,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 #pragma mark - Drag and drop
 
 - (NSArray<UIDragItem*>*)collectionView:(UICollectionView*)collectionView
- itemsForBeginningDragSession:(id<UIDragSession>)session atIndexPath:(NSIndexPath*)indexPath {
+ itemsForBeginningDragSession:(id<UIDragSession>)session
+                   atIndexPath:(NSIndexPath*)indexPath {
     (void)collectionView; (void)session;
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.item];
     NSItemProvider* provider = [[NSItemProvider alloc] initWithObject:node.virtualPath];
@@ -607,15 +644,15 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (UICollectionViewDropProposal*)collectionView:(UICollectionView*)collectionView
-                         dropSessionDidUpdate:(id<UIDropSession>)session
-                   withDestinationIndexPath:(NSIndexPath*)destinationIndexPath {
+                           dropSessionDidUpdate:(id<UIDropSession>)session
+                     withDestinationIndexPath:(NSIndexPath*)destinationIndexPath {
     (void)collectionView;
     NSString* destination = self.currentVirtualPath;
     if (destinationIndexPath != nil && destinationIndexPath.item < self.filteredNodes.count) {
         MosaicVFSNode* node = self.filteredNodes[(NSUInteger)destinationIndexPath.item];
         if (node.isDirectory) destination = node.virtualPath;
     }
-    if (![self.fileSystem isWritableVirtualPath:destination]) {
+    if (![self.fileSystem isWritableVirtualPath:destination] || !session.localDragSession) {
         return [[UICollectionViewDropProposal alloc] initWithDropOperation:UIDropOperationForbidden];
     }
     return [[UICollectionViewDropProposal alloc] initWithDropOperation:UIDropOperationMove
@@ -636,11 +673,13 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     for (id<UICollectionViewDropItem> drop in coordinator.items) {
         MosaicVFSNode* source = [drop.dragItem.localObject isKindOfClass:MosaicVFSNode.class]
             ? (MosaicVFSNode*)drop.dragItem.localObject : nil;
-        if (source == nil) continue;
+        if (source == nil || [source.virtualPath isEqualToString:destination]) continue;
         NSError* error = nil;
         BOOL success = source.isReadOnly
-            ? [self.fileSystem copyNodeAtVirtualPath:source.virtualPath toDirectoryPath:destination error:&error]
-            : [self.fileSystem moveNodeAtVirtualPath:source.virtualPath toDirectoryPath:destination error:&error];
+            ? [self.fileSystem copyNodeAtVirtualPath:source.virtualPath
+                                    toDirectoryPath:destination error:&error]
+            : [self.fileSystem moveNodeAtVirtualPath:source.virtualPath
+                                    toDirectoryPath:destination error:&error];
         if (!success) [self presentError:error];
     }
 }
