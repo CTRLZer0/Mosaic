@@ -121,7 +121,12 @@ copy_from_device Documents/Applications/.library.json "$ARTIFACT_ROOT/initial-li
 copy_from_device Documents/Logs/sessions.plist "$ARTIFACT_ROOT/baseline-sessions.plist" \
     || write_empty_sessions "$ARTIFACT_ROOT/baseline-sessions.plist"
 
-mapfile -t IMPORTED_APP_IDS < <(python3 - "$ARTIFACT_ROOT/initial-library.json" "$RUN_ALL" "${REQUESTED_APPS[*]:-}" <<'PY'
+IMPORTED_APP_IDS=()
+while IFS= read -r identifier; do
+    if [[ -n "$identifier" ]]; then
+        IMPORTED_APP_IDS+=("$identifier")
+    fi
+done < <(python3 - "$ARTIFACT_ROOT/initial-library.json" "$RUN_ALL" "${REQUESTED_APPS[*]:-}" <<'PY'
 import json
 import sys
 
