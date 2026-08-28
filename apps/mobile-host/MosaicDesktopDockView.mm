@@ -5,6 +5,7 @@
  *
  * Module: Liquid-Glass-capable dock with pinned and live application state.
  * Changelog:
+ * - 2026-08-29: add first-class Files and Terminal system-app launchers.
  * - 2026-08-28: show user-pinned applications plus unpinned running sessions.
  * - 2026-08-28: prefer Liquid Glass when the host SDK/runtime exposes it.
  * - 2026-08-28: bound dock capacity by orientation for landscape iPads.
@@ -117,6 +118,8 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 @property(nonatomic, strong) UIVisualEffectView* materialView;
 @property(nonatomic, strong) UIStackView* stackView;
 @property(nonatomic, strong) UIButton* libraryButton;
+@property(nonatomic, strong) UIButton* filesButton;
+@property(nonatomic, strong) UIButton* terminalButton;
 @property(nonatomic, strong) UIButton* settingsButton;
 @property(nonatomic, strong) UIButton* edgeButton;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* states;
@@ -152,6 +155,12 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     self.libraryButton = [self chromeButtonWithImage:@"square.grid.2x2.fill"
                                         accessibility:@"Libreria applicazioni"
                                                action:@selector(libraryTapped)];
+    self.filesButton = [self chromeButtonWithImage:@"folder.fill"
+                                      accessibility:@"Files Mosaic"
+                                             action:@selector(filesTapped)];
+    self.terminalButton = [self chromeButtonWithImage:@"terminal.fill"
+                                         accessibility:@"Terminale Mosaic"
+                                                action:@selector(terminalTapped)];
     self.settingsButton = [self chromeButtonWithImage:@"gearshape.fill"
                                          accessibility:@"Impostazioni Mosaic"
                                                 action:@selector(settingsTapped)];
@@ -275,6 +284,8 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     }
 
     [self.stackView addArrangedSubview:self.libraryButton];
+    [self.stackView addArrangedSubview:self.filesButton];
+    [self.stackView addArrangedSubview:self.terminalButton];
     [self.stackView addArrangedSubview:[self separatorForCurrentAxis]];
 
     NSArray<MOSAICLibraryEntry*>* pinned = MOSAICDesktopLayoutStore.sharedStore.pinnedDockEntries;
@@ -331,6 +342,14 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     if (sender.entry != nil) [self.delegate desktopDock:self didActivateEntry:sender.entry];
 }
 - (void)libraryTapped { [self.delegate desktopDockDidRequestLibrary:self]; }
+- (void)filesTapped {
+    if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestFiles:)])
+        [self.delegate desktopDockDidRequestFiles:self];
+}
+- (void)terminalTapped {
+    if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestTerminal:)])
+        [self.delegate desktopDockDidRequestTerminal:self];
+}
 - (void)settingsTapped { [self.delegate desktopDockDidRequestSettings:self]; }
 - (void)edgeTapped { [self.delegate desktopDockDidRequestEdgeChange:self]; }
 
