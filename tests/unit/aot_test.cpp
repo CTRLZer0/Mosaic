@@ -1,4 +1,14 @@
+/*
+ * Mosaic — AOT image and provider contract tests.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: AOT serialization, execution and provider lifecycle regression coverage.
+ * Changelog:
+ * - 2026-08-28: verify failed replacement images invalidate prior provider state.
+ */
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -17,13 +27,17 @@ int main(int argc, char** argv) {
 
     const auto output = std::filesystem::temp_directory_path() /
         ("mosaic-aot-test-" + std::to_string(getpid()) + ".aot");
-    struct TemporaryFile {
-        std::filesystem::path path;
-        ~TemporaryFile() {
-            std::error_code error;
-            std::filesystem::remove(path, error);
+    const auto invalidOutput = std::filesystem::temp_directory_path() /
+        ("mosaic-aot-invalid-" + std::to_string(getpid()) + ".aot");
+    struct TemporaryFiles {
+        std::vector<std::filesystem::path> paths;
+        ~TemporaryFiles() {
+            for (const auto& path : paths) {
+                std::error_code error;
+                std::filesystem::remove(path, error);
+            }
         }
-    } temporary{output};
+    } temporary{{output, invalidOutput}};
 
     mosaic::aot::AOTImageBuilder builder;
     std::vector<mosaic::aot::AOTSegmentDescriptor> segments;
@@ -46,8 +60,10 @@ int main(int argc, char** argv) {
     auto provider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
     require(static_cast<bool>(provider->prepareImage(argv[2], output.string())),
             "AOT provider builds and accepts an image in one operation");
-    require(provider->isAvailable() && !provider->capabilities().jitEnabled,
-            "AOT provider is available without JIT");
+    require(provider->isAvailable() && provider->isPrepared() &&
+                provider->capabilities().fileBackedExec &&
+                !provider->capabilities().jitEnabled,
+            "AOT provider advertises only validated file-backed execution");
 
     mosaic::runtime::ApplicationRuntime runtime(provider);
     mosaic::runtime::ExecutionResult execution;
@@ -56,6 +72,20 @@ int main(int argc, char** argv) {
             "AOT runtime executes the generated image");
     require(execution.exitCode == 0, "AOT guest exits successfully");
     require(execution.fixupCount != 0, "AOT runtime applies guest fixups");
+
+    // Loading a replacement is a state transition, not a non-destructive
+    // probe. If validation fails, the provider must stop advertising the old
+    // guest artifact rather than accidentally keeping it executable.
+    {
+        std::ofstream invalid(invalidOutput, std::ios::binary);
+        invalid << "not-a-mosaic-aot-image";
+    }
+    require(!static_cast<bool>(provider->loadImage(invalidOutput.string())),
+            "AOT provider rejects a malformed replacement image");
+    require(!provider->isAvailable() && !provider->isPrepared() &&
+                !provider->capabilities().fileBackedExec &&
+                provider->segments().empty(),
+            "failed AOT replacement clears stale executable provider state");
 
     std::cout << "mosaic AOT execution test passed\n";
     return 0;
