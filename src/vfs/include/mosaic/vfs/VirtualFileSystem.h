@@ -5,6 +5,7 @@
  *
  * Module: guest-to-host mount resolution.
  * Changelog:
+ * - 2026-08-28: separate mount classification from resolved-path allocation.
  * - 2026-08-28: make mount lookup allocation-minimal and hash-backed.
  */
 #pragma once
@@ -48,6 +49,13 @@ public:
     PathClass classify(std::string_view guestPath) const;
 
 private:
+    struct MountMatch {
+        const std::string* hostPath = nullptr;
+        size_t guestPrefixLength = 0;
+    };
+
+    std::optional<MountMatch> matchMount(std::string_view guestPath) const noexcept;
+
     std::unordered_map<std::string, std::string, TransparentPathHash, std::equal_to<>> mounts_;
 };
 
