@@ -9,6 +9,7 @@
  * - 2026-08-27 — add the NSResponder base class for AppKit guests.
  * - 2026-08-27 — expose the AppKit image-compression property key.
  * - 2026-08-28 — add the symbol-image configuration surface required by Qt 6.
+ * - 2026-08-28 — add the print-layout class required by Qt 6 PrintSupport.
  */
 
 #import <Foundation/Foundation.h>
@@ -1726,6 +1727,7 @@ MOSAIC_APPKIT_STUB(NSPasteboardItem)
 MOSAIC_APPKIT_STUB(NSPopUpButtonCell)
 MOSAIC_APPKIT_STUB(NSPopover)
 MOSAIC_APPKIT_STUB(NSPreviewRepresentingActivityItem)
+MOSAIC_APPKIT_STUB(NSPageLayout)
 MOSAIC_APPKIT_STUB(NSPrintInfo)
 MOSAIC_APPKIT_STUB(NSPrintPanel)
 MOSAIC_APPKIT_STUB(NSRunningApplication)
