@@ -5,6 +5,7 @@
  *
  * Module: fixed runner/container allocation and secure reuse lifecycle.
  * Changelog:
+ * - 2026-08-28: reject stale asynchronous sanitization completions by generation.
  * - 2026-08-28: initial implementation.
  */
 #include <mosaic/process/RunnerSlotPool.h>
@@ -23,6 +24,13 @@ RunnerSlotPool::RunnerSlotPool(size_t capacity, std::string extensionPrefix,
         slot.appGroupIdentifier = appGroupPrefix + std::to_string(index);
         slots_.push_back(std::move(slot));
     }
+}
+
+bool RunnerSlotPool::leaseMatches(const Slot& slot,
+                                  const RunnerSlotLease& lease) const noexcept {
+    return slot.generation == lease.generation &&
+           slot.extensionIdentifier == lease.extensionIdentifier &&
+           slot.appGroupIdentifier == lease.appGroupIdentifier;
 }
 
 core::Status RunnerSlotPool::acquire(std::string appKey, RunnerSlotLease& out) {
@@ -75,9 +83,7 @@ core::Status RunnerSlotPool::release(const RunnerSlotLease& lease) {
                                    "runner slot index is outside the pool");
     }
     auto& slot = slots_[lease.index];
-    if (slot.state != RunnerSlotState::Leased || slot.generation != lease.generation ||
-        slot.extensionIdentifier != lease.extensionIdentifier ||
-        slot.appGroupIdentifier != lease.appGroupIdentifier) {
+    if (slot.state != RunnerSlotState::Leased || !leaseMatches(slot, lease)) {
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "stale or mismatched runner slot lease");
     }
@@ -87,17 +93,27 @@ core::Status RunnerSlotPool::release(const RunnerSlotLease& lease) {
     return core::Status::ok();
 }
 
-core::Status RunnerSlotPool::markSanitized(size_t index) {
+core::Status RunnerSlotPool::markSanitized(const RunnerSlotLease& lease) {
+    if (!lease.valid()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "invalid runner slot lease for sanitization");
+    }
+
     std::lock_guard lock(mutex_);
-    if (index >= slots_.size()) {
+    if (lease.index >= slots_.size()) {
         return core::Status::error(core::StatusCode::NotFound,
                                    "runner slot index is outside the pool");
     }
-    auto& slot = slots_[index];
-    if (slot.state == RunnerSlotState::Leased) {
+    auto& slot = slots_[lease.index];
+    if (slot.state != RunnerSlotState::NeedsSanitization) {
         return core::Status::error(core::StatusCode::IntegrityFailure,
-                                   "cannot sanitize a runner slot while a guest owns it");
+                                   "runner slot is not awaiting sanitization");
     }
+    if (!leaseMatches(slot, lease)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "stale sanitization completion for runner slot generation");
+    }
+
     slot.appKey.reset();
     slot.state = RunnerSlotState::Ready;
     return core::Status::ok();
