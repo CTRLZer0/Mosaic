@@ -120,7 +120,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     z)
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
-        "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK")
+        "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
 endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
