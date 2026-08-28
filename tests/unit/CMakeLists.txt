@@ -46,6 +46,10 @@ target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
 add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
 
+add_executable(mosaic_launch_timeline_test launch_timeline_test.cpp)
+target_link_libraries(mosaic_launch_timeline_test PRIVATE mosaic::diagnostics)
+add_test(NAME launch_timeline_contracts COMMAND mosaic_launch_timeline_test)
+
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_executable(mosaic_jit_test jit_test.cpp)
     target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
