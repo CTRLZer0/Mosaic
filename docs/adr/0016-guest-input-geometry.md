@@ -28,6 +28,8 @@ Mosaic uses one allocation-free geometry contract in `mosaic/runtime/InputGeomet
 
 The Metal renderer uses the same aspect-fit calculation for its `MTLViewport`. The pixels visible to the user and the transform used for hit testing therefore share the same geometry.
 
+The guest AppKit boundary validates that incoming coordinates are finite and clamps them to strict logical upper bounds before converting UIKit's top-down Y coordinate into AppKit's bottom-up window coordinate space. Invalid `NaN`/infinite payloads are dropped rather than propagated into guest event handling.
+
 ### Pointer lifecycle
 
 A new pointer-down must begin inside the rendered guest content. Letterbox/background pixels do not create a guest click.
