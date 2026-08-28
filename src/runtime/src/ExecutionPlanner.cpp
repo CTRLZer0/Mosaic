@@ -1,5 +1,12 @@
-// Mosaic — policy-driven execution planning.
-// SPDX-License-Identifier: AGPL-3.0-only
+/*
+ * Mosaic — policy-driven execution planning.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: selection policy for the supported execution backend.
+ * Changelog:
+ * - 2026-08-28: make prepared/file-backed AOT the only product execution path.
+ */
 #include <mosaic/runtime/ExecutionPlanner.h>
 
 #include <algorithm>
@@ -7,25 +14,6 @@
 namespace mosaic::runtime {
 
 namespace {
-
-std::vector<exec::ProviderKind> preferenceOrder(compatibility::ExecutionPreference preference) {
-    using enum exec::ProviderKind;
-    switch (preference) {
-        case compatibility::ExecutionPreference::Native:
-            return {Native, AOT, DebugJIT, Interpreter};
-        case compatibility::ExecutionPreference::AOT:
-            return {AOT, Native, DebugJIT, Interpreter};
-        case compatibility::ExecutionPreference::DebugJIT:
-            return {DebugJIT, Native, AOT, Interpreter};
-        case compatibility::ExecutionPreference::Interpreter:
-            return {Interpreter, AOT, Native, DebugJIT};
-        case compatibility::ExecutionPreference::Auto:
-            // Prepared images avoid JIT entitlements on iOS. Native execution
-            // remains the fallback whenever no prepared AOT artifact exists.
-            return {AOT, Native, DebugJIT, Interpreter};
-    }
-    return {AOT, Native, DebugJIT, Interpreter};
-}
 
 const exec::ProviderSnapshot* find(const std::vector<exec::ProviderSnapshot>& candidates,
                                    exec::ProviderKind kind) {
@@ -49,47 +37,38 @@ ExecutionPlan ExecutionPlanner::plan(
         return result;
     }
 
-    const auto order = preferenceOrder(preference);
-    const exec::ProviderSnapshot* unprepared = nullptr;
-    for (const auto kind : order) {
-        const auto* candidate = find(candidates, kind);
-        if (candidate == nullptr || !candidate->available) continue;
-        if (!candidate->prepared) {
-            if (candidate->kind == exec::ProviderKind::AOT &&
-                (preference == compatibility::ExecutionPreference::Auto ||
-                 preference == compatibility::ExecutionPreference::AOT)) {
-                // AOT preparation is part of the normal launch workflow. Do
-                // not silently downgrade to a slower interpreter merely
-                // because the cached image has not been generated yet.
-                unprepared = candidate;
-                break;
-            }
-            if (unprepared == nullptr) unprepared = candidate;
-            continue;
-        }
+    // Mosaic's supported product runtime is AOT-only. Legacy profile values
+    // (Native, DebugJIT, Interpreter) remain parseable so old profile packs do
+    // not break, but they no longer change provider selection. Host-native
+    // execution may still exist in developer tools/tests and is intentionally
+    // outside this product planner.
+    const auto* aot = find(candidates, exec::ProviderKind::AOT);
+    if (aot == nullptr || !aot->available) {
+        result.rationale =
+            "AOT is the only supported execution provider and is currently unavailable.";
+        return result;
     }
 
-    if (unprepared != nullptr && unprepared->kind == exec::ProviderKind::AOT) {
-        result.provider = unprepared->kind;
-        result.providerName = unprepared->name;
-        result.available = true;
+    result.provider = exec::ProviderKind::AOT;
+    result.providerName = aot->name;
+    result.available = true;
+    result.usesJIT = false;
+
+    if (!aot->prepared) {
         result.requiresPreparation = true;
-        result.rationale = "Selected AOT provider; preparation is required before launch.";
+        result.rationale =
+            "Selected the AOT provider; preparation is required before launch.";
         return result;
     }
 
-    for (const auto kind : order) {
-        const auto* candidate = find(candidates, kind);
-        if (candidate == nullptr || !candidate->available || !candidate->prepared) continue;
-        result.provider = candidate->kind;
-        result.providerName = candidate->name;
-        result.available = true;
-        result.usesJIT = candidate->capabilities.jitEnabled;
-        result.rationale = std::string("Selected prepared ") + candidate->name + " provider.";
+    if (!aot->capabilities.fileBackedExec) {
+        result.available = false;
+        result.rationale =
+            "The AOT provider is prepared but does not expose file-backed execution.";
         return result;
     }
 
-    result.rationale = "No registered execution provider is currently prepared.";
+    result.rationale = "Selected prepared AOT provider (JIT-free runtime policy).";
     return result;
 }
 

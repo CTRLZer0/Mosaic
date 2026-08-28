@@ -13,8 +13,6 @@ NS_ASSUME_NONNULL_BEGIN
 static NSString* const kTapActionKey = @"MOSAICTapAction";
 static NSString* const kDragReorderKey = @"MOSAICDragReorder";
 static NSString* const kLongPressMenuKey = @"MOSAICLongPressMenu";
-static NSString* const kAllowJITKey = @"MOSAICAllowJIT";
-static NSString* const kInterpreterFallbackKey = @"MOSAICInterpreterFallback";
 static NSString* const kAutomaticAOTKey = @"MOSAICAutomaticAOT";
 static NSString* const kBackgroundPreparationKey = @"MOSAICBackgroundPreparation";
 static NSString* const kPreferCompatibilityKey = @"MOSAICPreferCompatibility";
@@ -25,10 +23,8 @@ static NSString* const kRoutingDiagnosticsKey = @"MOSAICRoutingDiagnostics";
 static NSString* const kCompatibilityOverrideKey = @"MOSAICCompatibilityOverride";
 static NSString* const kPerformanceCountersKey = @"MOSAICPerformanceCounters";
 static NSString* const kAOTDebugInfoKey = @"MOSAICAOTDebugInfo";
-static NSString* const kExecutionModeKey = @"MOSAICExecutionMode";
 static NSString* const kGraphicsBackendKey = @"MOSAICGraphicsBackend";
 static NSString* const kLogVerbosityKey = @"MOSAICLogVerbosity";
-static NSString* const kForcedProviderKey = @"MOSAICForcedProvider";
 static NSString* const kEditScreenRequestNotification = @"MOSAICEditScreenRequest";
 static NSString* const kGitHubAvatarURL = @"https://avatars.githubusercontent.com/u/109359355?v=4";
 static NSString* const kGitHubProfileURL = @"https://github.com/seregonwar";
@@ -81,6 +77,19 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
                target:self
                action:@selector(closeSettings)];
     self.bannerImage = [UIImage imageNamed:@"credits-banner"];
+
+    // Product execution is AOT-only. Remove obsolete persisted selections so
+    // older installs cannot keep presenting JIT/interpreter state through
+    // unrelated code that still reads NSUserDefaults during migration.
+    for (NSString* key in @[
+             @"MOSAICAllowJIT",
+             @"MOSAICInterpreterFallback",
+             @"MOSAICExecutionMode",
+             @"MOSAICForcedProvider",
+         ]) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+    }
+
     [self rebuildSections];
     [self loadContributorAvatar];
 }
@@ -214,24 +223,18 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         @"value" : @"",
         @"kind" : @(MOSAICSettingsRowKindAction),
     }];
-    (void)defaults;
 
     NSMutableArray* generalSection = [interactionSection mutableCopy];
     [generalSection addObjectsFromArray:certificateSection];
 
-    NSString* executionMode = [defaults stringForKey:kExecutionModeKey] ?: @"Auto";
     NSString* graphicsBackend = [defaults stringForKey:kGraphicsBackendKey] ?: @"Metal (preferito)";
     NSString* logVerbosity = [defaults stringForKey:kLogVerbosityKey] ?: @"Normale";
     NSMutableArray* executionSection = [NSMutableArray arrayWithArray:@[
-        @{ @"title" : @"Modalità esecuzione", @"value" : executionMode,
-           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"executionMode" },
+        @{ @"title" : @"Runtime", @"value" : @"AOT ARM64",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
         @{ @"title" : @"Preferenza", @"value" :
                [defaults boolForKey:kPreferCompatibilityKey] ? @"Compatibilità" : @"Prestazioni",
            @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"preference" },
-        @{ @"title" : @"Consenti JIT quando disponibile", @"key" : kAllowJITKey,
-           @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
-        @{ @"title" : @"Fallback interprete", @"key" : kInterpreterFallbackKey,
-           @"default" : @YES, @"kind" : @(MOSAICSettingsRowKindSwitch) },
         @{ @"title" : @"Preparazione AOT automatica", @"key" : kAutomaticAOTKey,
            @"default" : @YES, @"kind" : @(MOSAICSettingsRowKindSwitch) },
         @{ @"title" : @"Preparazione in background", @"key" : kBackgroundPreparationKey,
@@ -239,13 +242,13 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         @{ @"title" : @"Gestisci cache AOT", @"value" : @"Pulisci immagini preparate",
            @"kind" : @(MOSAICSettingsRowKindAction), @"action" : @"clearCache" },
     ]];
-    (void)graphicsBackend;
-    (void)logVerbosity;
 
     NSMutableArray* developerSection = [NSMutableArray arrayWithArray:@[
         @{ @"title" : @"Bundle host", @"value" : @"dev.mosaic.Mobile",
            @"kind" : @(MOSAICSettingsRowKindValue) },
         @{ @"title" : @"Architetture", @"value" : @"arm64 / arm64e",
+           @"kind" : @(MOSAICSettingsRowKindValue) },
+        @{ @"title" : @"Execution provider", @"value" : @"AOT (fisso)",
            @"kind" : @(MOSAICSettingsRowKindValue) },
         @{ @"title" : @"Tracing API", @"key" : kAPITracingKey,
            @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
@@ -263,9 +266,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
            @"default" : @NO, @"kind" : @(MOSAICSettingsRowKindSwitch) },
         @{ @"title" : @"Verbosity log", @"value" : logVerbosity,
            @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"logVerbosity" },
-        @{ @"title" : @"Forza execution provider", @"value" :
-               [defaults stringForKey:kForcedProviderKey] ?: @"Auto",
-           @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"forcedProvider" },
         @{ @"title" : @"Backend grafico", @"value" : graphicsBackend,
            @"kind" : @(MOSAICSettingsRowKindPush), @"action" : @"graphicsBackend" },
         @{ @"title" : @"Validazione grafica", @"value" : @"Disattivata",
@@ -331,6 +331,7 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 #pragma mark - Table view
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    (void)tableView;
     return 1;
 }
 
@@ -342,15 +343,15 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
             return @"Scegli come vuoi interagire con le icone della schermata "
                    @"home: aprire subito l'app oppure mostrare prima i dettagli.";
         case MOSAICSettingsCategoryExecution:
-            return @"Mosaic esegue le app con immagini AOT ARM64 preparate in "
-                   @"anticipo: nessun JIT, nessun debugger richiesto.";
+            return @"Mosaic usa esclusivamente immagini AOT ARM64 preparate in "
+                   @"anticipo: nessun JIT, interprete o debugger fa parte del percorso di esecuzione.";
         case MOSAICSettingsCategoryCertificate:
             return @"I guest vengono firmati on-device con questo certificato "
                    @"(lo stesso dell'host) per poter essere eseguiti senza "
                    @"debugger. Puoi importarlo dalle impostazioni oppure "
                    @"installare l'app con il certificato già integrato.";
         case MOSAICSettingsCategoryInfo:
-            return @"Impostazioni avanzate per diagnostica, provider e "
+            return @"Impostazioni avanzate per diagnostica, runtime e "
                    @"strumenti di sviluppo. Modificale solo se sai cosa stai facendo.";
         case MOSAICSettingsCategoryLibrary:
             return @"Le app importate vivono nella cartella Applicazioni di "
@@ -434,8 +435,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        // The avatar goes through cell.imageView so the labels are pushed to
-        // the right of the round image (never on top of it).
         UIImage* avatar =
             self.contributorAvatar ?: [UIImage systemImageNamed:@"person.crop.circle.fill"];
         cell.imageView.image = avatar;
@@ -461,8 +460,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
             cell.selectionStyle = UITableViewCellSelectionStyleDefault;
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        // App icon from the library when the app is still installed, otherwise
-        // a generic placeholder.
         NSString* appName = item[@"appName"];
         MOSAICLibraryManager* libManager = MOSAICLibraryManager.sharedManager;
         UIImage* icon = nil;
@@ -562,7 +559,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 }
 
 - (void)switchChanged:(UISwitch*)sender {
-    // Find which row the switch belongs to and persist its key.
     UIView* view = sender.superview;
     UITableViewCell* cell = nil;
     while (view) {
@@ -626,11 +622,7 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 }
 
 - (void)handlePushAction:(NSString*)action {
-    if ([action isEqualToString:@"executionMode"]) {
-        [self presentPickerWithTitle:@"Modalità esecuzione"
-                             options:@[ @"Auto", @"AOT", @"Native", @"Interprete" ]
-                                  key:kExecutionModeKey];
-    } else if ([action isEqualToString:@"preference"]) {
+    if ([action isEqualToString:@"preference"]) {
         [self presentPickerWithTitle:@"Preferenza"
                              options:@[ @"Prestazioni", @"Compatibilità" ]
                                   key:kPreferCompatibilityKey];
@@ -642,10 +634,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
         [self presentPickerWithTitle:@"Verbosity log"
                              options:@[ @"Minimo", @"Normale", @"Dettagliato", @"Trace" ]
                                   key:kLogVerbosityKey];
-    } else if ([action isEqualToString:@"forcedProvider"]) {
-        [self presentPickerWithTitle:@"Execution provider"
-                             options:@[ @"Auto", @"AOT", @"Native", @"Debug JIT", @"Interprete" ]
-                                  key:kForcedProviderKey];
     } else if ([action isEqualToString:@"theme"]) {
         [self presentPickerWithTitle:@"Tema"
                              options:@[ @"Automatico", @"Chiaro", @"Scuro" ]
@@ -715,24 +703,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 
 - (void)promptTapAction {
     NSInteger current = [NSUserDefaults.standardUserDefaults integerForKey:kTapActionKey];
-    UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Tocco su un'app"
-                         message:@"Scegli cosa succede quando tocchi un'icona."
-                  preferredStyle:UIAlertControllerStyleActionSheet];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Apri subito"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction* action) {
-        (void)action;
-        [NSUserDefaults.standardUserDefaults setInteger:0 forKey:kTapActionKey];
-        [self rebuildSections];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Mostra dettagli"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction* action) {
-        (void)action;
-        [NSUserDefaults.standardUserDefaults setInteger:1 forKey:kTapActionKey];
-        [self rebuildSections];
-    }]];
     MosaicOptionPickerController* picker =
         [[MosaicOptionPickerController alloc] initWithTitle:@"Tocco su un'app"
                                                     options:@[ @"Apri subito", @"Mostra dettagli" ]
@@ -745,7 +715,6 @@ typedef NS_ENUM(NSInteger, MOSAICSettingsRowKind) {
 }
 
 - (void)requestEditScreen {
-    // Dismiss settings and ask the grid to enter the jiggle/edit mode.
     [[NSNotificationCenter defaultCenter]
         postNotificationName:kEditScreenRequestNotification object:nil];
     [self.splitViewController dismissViewControllerAnimated:YES completion:nil];

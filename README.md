@@ -92,7 +92,7 @@ as much native execution as possible while adapting the application-facing envir
 | dyld-style dependency resolution and fixups | **Implemented** for supported fixture coverage |
 | Objective-C runtime integration | **Functional subset** |
 | Foundation compatibility | **Functional subset** |
-| AppKit → UIKit translation | **Early**, with basic application, window, view, text, and button paths |
+| AppKit → UIKit translation | **Early functional subset**, with application/window/view/text/button paths plus typed common controls and menu state |
 | iOS / iPadOS mobile host | **In development** |
 | File-backed AOT execution | **Implemented**, still evolving |
 | Device JIT integration | **In development** |
@@ -100,7 +100,9 @@ as much native execution as possible while adapting the application-facing envir
 | Broad real-world application compatibility | **Not yet a project claim** |
 
 Status above describes what is implemented and exercised by the repository today; it is
-not a compatibility guarantee for arbitrary macOS software.
+not a compatibility guarantee for arbitrary macOS software. Compatibility shims distinguish
+native forwarding, native augmentation, Mosaic-owned reimplementation, and explicit fallback
+surfaces so loader coverage is not presented as behavioral compatibility.
 
 ## Build
 
@@ -171,7 +173,6 @@ parts that require them, not the default answer for the entire stack.
 
 ## Licensing
 
-The project's final top-level licensing terms are still being finalized. Third-party
-components and provenance are tracked separately in
-[`docs/LICENSING.md`](docs/LICENSING.md). Do not assume redistribution terms that are not
-explicitly documented there.
+Mosaic-owned source code is licensed under the **GNU Affero General Public License v3.0 only**
+(`AGPL-3.0-only`). Third-party components retain their original licenses and provenance; see
+[`docs/LICENSING.md`](docs/LICENSING.md) and the material under `third_party/`.

@@ -5,20 +5,24 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-08-28 — enforce strict per-guest dynamic-load boundaries before dyld.
  * - 2026-08-28 — resolve every Qt plugin eagerly to prevent lazy-binding crashes.
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  */
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "MosaicSandboxFastPath.h"
+
 // Guest Mach-O images import dlopen from libSystem. Mosaic rewrites that
 // dependency to MSys, so this small interposer is the reliable place to map
 // macOS-only framework paths before they reach iOS dyld. The mapping is
-// intentionally limited to OpenGL.framework; every other call is delegated
-// unchanged to libSystem through RTLD_NEXT.
+// intentionally limited to OpenGL.framework; every other allowed call is
+// delegated unchanged to libSystem through RTLD_NEXT.
 typedef void* (*MosaicNativeDlopen)(const char*, int);
 typedef const char* (*MosaicNativeDlerror)(void);
 
@@ -31,6 +35,14 @@ void* dlopen(const char* path, int mode) {
         nativeDlerror = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
     }
     if (nativeDlopen == NULL) {
+        return NULL;
+    }
+
+    if (!mosaicSandboxFastPathAllowsDynamicLoad(path)) {
+        errno = EPERM;
+        fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
+                path != NULL ? path : "(null)");
+        fflush(stderr);
         return NULL;
     }
 

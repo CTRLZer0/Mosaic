@@ -28,6 +28,18 @@ add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
 
+add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
+target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
+add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
+
+add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
+target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
+add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
+
+add_executable(mosaic_runner_environment_test runner_environment_test.cpp)
+target_link_libraries(mosaic_runner_environment_test PRIVATE mosaic::process)
+add_test(NAME runner_environment_contracts COMMAND mosaic_runner_environment_test)
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
@@ -38,9 +50,15 @@ target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
 add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
 
-add_executable(mosaic_jit_test jit_test.cpp)
-target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
-add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+add_executable(mosaic_launch_timeline_test launch_timeline_test.cpp)
+target_link_libraries(mosaic_launch_timeline_test PRIVATE mosaic::diagnostics)
+add_test(NAME launch_timeline_contracts COMMAND mosaic_launch_timeline_test)
+
+if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
+    add_executable(mosaic_jit_test jit_test.cpp)
+    target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
+    add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+endif()
 
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
@@ -53,6 +71,10 @@ if(TARGET mosaic_guest_math AND TARGET mosaic_guest_facade AND
 else()
     add_test(NAME unit_loader COMMAND mosaic_loader_test)
 endif()
+
+add_executable(mosaic_mapped_image_translation_test mapped_image_translation_test.cpp)
+target_link_libraries(mosaic_mapped_image_translation_test PRIVATE mosaic::loader)
+add_test(NAME mapped_image_translation_contracts COMMAND mosaic_mapped_image_translation_test)
 
 if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
    TARGET mosaic_legacy_fixups_app)
