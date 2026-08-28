@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: publish the prepared controller to the weak remote-input router.
  * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
  * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
  */
@@ -12,6 +13,7 @@
 
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
+#import "MosaicRemoteInputRouter.h"
 #import "MosaicRuntime.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -124,6 +126,11 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
                            appName:entry.name
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
+            // Current transport allows a single guest, so the freshly prepared
+            // controller is the unambiguous remote-input target. The router is
+            // weak and therefore cannot extend the guest lifecycle. When true
+            // multi-slot execution lands, focus ownership will select the target.
+            MosaicRemoteInputRouter.sharedRouter.activeGuestController = controller;
             if (completion) completion(controller, nil);
         });
     });
