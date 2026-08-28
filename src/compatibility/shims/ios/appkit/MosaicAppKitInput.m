@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-28 — route host menu snapshots/actions over the existing bounded input stream.
  * - 2026-08-28 — extract input delivery from the AppKit core facade.
  */
 
@@ -141,10 +142,30 @@ static NSString* MosaicInputPath(void) {
 - (BOOL)isDirectionInvertedFromDevice { return NO; }
 @end
 
+/// Host-control messages share the same generation-keyed stream as pointer and
+/// keyboard input. Keeping one transport prevents a second unauthenticated IPC
+/// surface and makes the future runner-slot migration atomic.
+static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
+    NSString* kind = payload[@"kind"];
+    if ([kind isEqualToString:@"menuSnapshot"]) {
+        MosaicPublishMainMenuSnapshot();
+        return YES;
+    }
+    if ([kind isEqualToString:@"menuAction"]) {
+        NSArray* path = payload[@"path"];
+        if ([path isKindOfClass:NSArray.class]) MosaicPerformMainMenuActionPath(path);
+        MosaicPublishMainMenuSnapshot();
+        return YES;
+    }
+    return NO;
+}
+
 static void MosaicSendInputEventToView(NSDictionary* payload) {
-    if (MosaicEventView == nil || ![payload isKindOfClass:NSDictionary.class]) {
+    if (![payload isKindOfClass:NSDictionary.class] || MosaicHandleControlPayload(payload)) {
         return;
     }
+    if (MosaicEventView == nil) return;
+
     NSString* kind = payload[@"kind"];
     id eventView = (id)MosaicEventView;
     CGRect viewBounds = ((CGRect (*)(id, SEL))objc_msgSend)(eventView, @selector(bounds));
@@ -166,8 +187,10 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
         eventType = button == 1 ? NSEventTypeRightMouseUp :
                    button == 2 ? NSEventTypeOtherMouseUp : NSEventTypeLeftMouseUp;
     } else if ([kind isEqualToString:@"mouseMove"]) {
-        eventType = [payload[@"buttons"] integerValue] != 0
-            ? NSEventTypeLeftMouseDragged : NSEventTypeMouseMoved;
+        NSInteger buttons = [payload[@"buttons"] integerValue];
+        if ((buttons & 2) != 0) eventType = NSEventTypeRightMouseDragged;
+        else if ((buttons & 4) != 0) eventType = NSEventTypeOtherMouseDragged;
+        else eventType = buttons != 0 ? NSEventTypeLeftMouseDragged : NSEventTypeMouseMoved;
     } else if ([kind isEqualToString:@"scroll"]) {
         eventType = NSEventTypeScrollWheel;
     } else if ([kind isEqualToString:@"keyDown"]) {
@@ -195,8 +218,10 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
         selector = button == 1 ? @selector(rightMouseUp:) :
                    button == 2 ? @selector(otherMouseUp:) : @selector(mouseUp:);
     } else if ([kind isEqualToString:@"mouseMove"]) {
-        selector = [payload[@"buttons"] integerValue] != 0
-            ? @selector(mouseDragged:) : @selector(mouseMoved:);
+        NSInteger buttons = [payload[@"buttons"] integerValue];
+        if ((buttons & 2) != 0) selector = @selector(rightMouseDragged:);
+        else if ((buttons & 4) != 0) selector = @selector(otherMouseDragged:);
+        else selector = buttons != 0 ? @selector(mouseDragged:) : @selector(mouseMoved:);
     } else if ([kind isEqualToString:@"scroll"]) {
         selector = @selector(scrollWheel:);
     } else if ([kind isEqualToString:@"keyDown"]) {
@@ -219,9 +244,9 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
 
 void MosaicPollInputEvents(void) {
     NSString* path = MosaicInputPath();
-    if (path.length == 0 || MosaicEventView == nil) {
-        return;
-    }
+    // Menu/control commands may arrive before the first AppKit content view has
+    // materialized, so polling cannot depend on MosaicEventView being non-nil.
+    if (path.length == 0) return;
     if (MosaicInputRemainder == nil) {
         MosaicInputRemainder = [NSMutableData data];
     }
@@ -231,9 +256,7 @@ void MosaicPollInputEvents(void) {
     // eventually starved MemDBG's event loop. Tail only the newly appended
     // bytes, and retain one incomplete JSON line across polls.
     int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) {
-        return;
-    }
+    if (fd < 0) return;
     struct stat attributes;
     if (fstat(fd, &attributes) != 0 || attributes.st_size < 0) {
         close(fd);
