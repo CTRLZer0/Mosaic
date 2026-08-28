@@ -5,6 +5,7 @@
  *
  * Module: validates and materializes generation-bound AOT runner environment state.
  * Changelog:
+ * - 2026-08-29: publish immutable MOSAIC_NETWORK_ACCESS capability.
  * - 2026-08-28: initial implementation.
  */
 #include <mosaic/process/RunnerEnvironment.h>
@@ -69,7 +70,7 @@ core::Status buildRunnerEnvironment(const RunnerEnvironmentConfig& config,
                                    "could not encode runner slot identity");
     }
 
-    out.reserve(12);
+    out.reserve(13);
     out.emplace("MOSAIC_RUNNER_SLOT_INDEX", slotIndex);
     out.emplace("MOSAIC_RUNNER_SLOT_GENERATION", generation);
     out.emplace("MOSAIC_RUNNER_EXTENSION_ID", config.lease.extensionIdentifier);
@@ -82,6 +83,7 @@ core::Status buildRunnerEnvironment(const RunnerEnvironmentConfig& config,
     out.emplace("MOSAIC_GUEST_FRAME_KEY", config.sessionKey);
     out.emplace("MOSAIC_SANDBOX_ENABLED",
                 config.sandboxMode == SandboxMode::Strict ? "1" : "0");
+    out.emplace("MOSAIC_NETWORK_ACCESS", networkAccessName(config.networkAccess));
     return core::Status::ok();
 }
 
