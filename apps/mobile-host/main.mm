@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: install the phone external-display scene accessory coordinator.
  * - 2026-08-29: select dedicated iPhone or iPad presentation shells at scene creation.
  * - 2026-08-28: make the workspace experience layer the root desktop presenter.
  * - 2026-08-28: install desktop-level three-finger fullscreen app switching.
@@ -19,6 +20,7 @@
 
 #import "MosaicBuiltInAccountProviders.h"
 #import "MosaicDesktopExperienceController.h"
+#import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
 #import "MosaicPhoneController.h"
@@ -122,6 +124,12 @@
         [self hostControllerForWindowScene:windowScene];
     self.mainWindow.rootViewController = hostController;
     [self.mainWindow makeKeyAndVisible];
+
+    if ([hostController isKindOfClass:MosaicPhoneController.class]) {
+        [MosaicExternalDisplayCoordinator.sharedCoordinator
+            installForPrimaryController:hostController];
+    }
+
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
 }
