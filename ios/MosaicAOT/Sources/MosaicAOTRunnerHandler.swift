@@ -1,3 +1,13 @@
+/*
+ * Mosaic — AOT guest runner extension
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: loads prepared guest images and provides their process ABI bridge.
+ * Changelog:
+ * - 2026-08-28 — pass the process environment to guest main entry points.
+ */
+
 import Darwin
 import Foundation
 
@@ -226,6 +236,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
                     typealias GuestMain = @convention(c) (
                         Int32,
+                        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
                         UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
                     ) -> Int32
                     typealias GuestGLFWGetError = @convention(c) (
@@ -264,7 +275,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         to: responseURL
                     )
                     let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                        entry(1, buffer.baseAddress)
+                        entry(1, buffer.baseAddress, environ)
                     }
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
