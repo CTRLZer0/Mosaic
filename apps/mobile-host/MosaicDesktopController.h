@@ -5,21 +5,18 @@
  *
  * Module: wallpaper, desktop chrome, application dock and library workspace host.
  * Changelog:
+ * - 2026-08-29: conform to the shared mobile host routing contract.
  * - 2026-08-28: initial desktop-oriented mobile shell.
  */
 #import <UIKit/UIKit.h>
+
+#import "MosaicMobileHostController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 /// Primary iPadOS surface. The controller is intentionally a presenter: guest
 /// lifecycle/window state remains owned by the runtime and WorkspaceManager.
-@interface MosaicDesktopController : UIViewController
-
-- (void)importExternalURLs:(NSArray<NSURL*>*)urls;
-- (void)runAutomationForBundleIdentifier:(nullable NSString*)bundleIdentifier
-                              importPath:(nullable NSString*)importPath;
-- (BOOL)handleMosaicLaunchURL:(NSURL*)url;
-
+@interface MosaicDesktopController : UIViewController <MosaicMobileHostController>
 @end
 
 NS_ASSUME_NONNULL_END
