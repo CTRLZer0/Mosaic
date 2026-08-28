@@ -5,6 +5,7 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: confine the shell root to the curated writable /Files mount.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicSystemTerminalController.h"
@@ -47,15 +48,20 @@ NS_ASSUME_NONNULL_BEGIN
     limits.maxCommands = 64;
     _runtime = std::make_unique<mosaic::process::CommandRuntime>(limits);
 
+    // Do not point CommandRuntime at the app's Documents directory. The native
+    // terminal is a Mosaic system tool, but it still follows the curated VFS
+    // boundary: its shell root is the writable /Files mount and cannot walk to
+    // hidden mobile-host storage with `cd ..` or a symlink.
     MosaicVirtualFileSystem* vfs = MosaicVirtualFileSystem.sharedFileSystem;
-    _environment.root = std::filesystem::path(vfs.backingRootURL.path.UTF8String ?: "");
-    _environment.cwd = std::filesystem::path(vfs.filesURL.path.UTF8String ?: "");
-    _environment.variables["HOME"] = "/Files";
-    _environment.variables["PWD"] = "/Files";
+    _environment.root = std::filesystem::path(vfs.filesURL.path.UTF8String ?: "");
+    _environment.cwd = _environment.root;
+    _environment.variables["HOME"] = "/";
+    _environment.variables["PWD"] = "/";
     _environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
     _environment.variables["SHELL"] = "/bin/mosaic-sh";
     _environment.variables["TERM"] = "xterm-256color";
     _environment.variables["MOSAIC_VFS"] = "1";
+    _environment.variables["MOSAIC_VFS_MOUNT"] = "/Files";
 
     self.transcriptView = [[UITextView alloc] initWithFrame:CGRectZero];
     self.transcriptView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -128,7 +134,7 @@ NS_ASSUME_NONNULL_BEGIN
         [clearButton.heightAnchor constraintEqualToConstant:34.0],
     ]];
 
-    [self appendText:@"Mosaic Native Terminal\nBounded in-process shell · Mosaic VFS only · no iOS host shell\nType 'help' to list commands.\n\n"];
+    [self appendText:@"Mosaic Native Terminal\nBounded in-process shell · /Files VFS mount · no iOS host shell\nType 'help' to list commands.\n\n"];
     [self refreshPrompt];
 }
 
@@ -181,10 +187,11 @@ NS_ASSUME_NONNULL_BEGIN
     std::filesystem::path root = std::filesystem::weakly_canonical(_environment.root, error);
     error.clear();
     std::filesystem::path cwd = std::filesystem::weakly_canonical(_environment.cwd, error);
-    if (error || root.empty() || cwd.empty()) return @"/";
+    if (error || root.empty() || cwd.empty()) return @"/Files";
     std::filesystem::path relative = cwd.lexically_relative(root);
-    std::string guest = relative.empty() || relative == "." ? "/" : "/" + relative.generic_string();
-    return [NSString stringWithUTF8String:guest.c_str()] ?: @"/";
+    std::string guest = "/Files";
+    if (!relative.empty() && relative != ".") guest += "/" + relative.generic_string();
+    return [NSString stringWithUTF8String:guest.c_str()] ?: @"/Files";
 }
 
 - (void)refreshPrompt {
@@ -204,16 +211,18 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)textField {
-    NSString* command = [textField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* command = [textField.text
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     textField.text = @"";
     if (command.length == 0) return NO;
+
     if (self.history.count == 0 || ![self.history.lastObject isEqualToString:command]) {
         [self.history addObject:command];
         if (self.history.count > 256) [self.history removeObjectAtIndex:0];
     }
     self.historyIndex = -1;
 
-    NSString* prompt = self.promptLabel.text ?: @"mosaic:%";
+    NSString* prompt = self.promptLabel.text ?: @"mosaic:/Files %";
     [self appendText:[NSString stringWithFormat:@"%@ %@\n", prompt, command]];
     textField.enabled = NO;
 
