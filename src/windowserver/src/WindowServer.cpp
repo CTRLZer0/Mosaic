@@ -129,6 +129,8 @@ core::Status WindowServer::destroyWindow(WindowID id) {
 }
 
 core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
+    // Validate the complete transaction before taking ownership of any field.
+    // A malformed guest update therefore cannot partially modify server state.
     if (mutation.frame.has_value() && !validFrame(*mutation.frame)) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "window frame must contain finite, non-negative dimensions");
@@ -142,6 +144,26 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
     std::lock_guard lock(mutex_);
     const auto found = findWindow(windows_, id);
     if (found == windows_.end()) return missing(id);
+
+    // Work out whether focus requires a z-order mutation before changing any
+    // field. This preserves all-or-nothing behavior even if counters are
+    // exhausted after an extremely long-running session.
+    bool focusRequiresRaise = false;
+    if (mutation.focused.value_or(false)) {
+        focusRequiresRaise = !found->visible || !found->focused;
+        if (!focusRequiresRaise) {
+            for (const auto& window : windows_) {
+                if (window.id != id && window.focused) {
+                    focusRequiresRaise = true;
+                    break;
+                }
+            }
+        }
+        if (focusRequiresRaise && nextZOrder_ == std::numeric_limits<uint64_t>::max()) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "window z-order counter exhausted");
+        }
+    }
 
     bool changed = false;
     bool shouldPromote = false;
@@ -171,18 +193,7 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
 
     if (mutation.focused.has_value()) {
         if (*mutation.focused) {
-            bool alreadySoleFocus = found->visible && found->focused;
-            for (const auto& window : windows_) {
-                if (window.id != id && window.focused) {
-                    alreadySoleFocus = false;
-                    break;
-                }
-            }
-            if (!alreadySoleFocus) {
-                if (nextZOrder_ == std::numeric_limits<uint64_t>::max()) {
-                    return core::Status::error(core::StatusCode::InternalError,
-                                               "window z-order counter exhausted");
-                }
+            if (focusRequiresRaise) {
                 for (auto& window : windows_) window.focused = false;
                 found->visible = true;
                 found->focused = true;
