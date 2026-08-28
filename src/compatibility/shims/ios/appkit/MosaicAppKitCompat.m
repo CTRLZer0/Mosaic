@@ -15,6 +15,7 @@
  * - 2026-08-28 — expose the Cocoa accessibility search-field subrole required by Qt.
  * - 2026-08-28 — cover the remaining Qt Cocoa accessibility constants.
  * - 2026-08-28 — expose the modal-panel run-loop mode required by Qt Cocoa.
+ * - 2026-08-28 — implement the Qt Cocoa theme color and application lifecycle subset.
  */
 
 #import <Foundation/Foundation.h>
@@ -27,11 +28,13 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <objc/runtime.h>
 
 @protocol NSApplicationDelegate <NSObject>
 @optional
@@ -94,6 +97,18 @@ NSString* const NSLabColorSpace = @"NSLabColorSpace";
 NSString* const NSAdobeRGB1998ColorSpace = @"NSAdobeRGB1998ColorSpace";
 NSString* const NSDeviceNColorSpace = @"NSDeviceNColorSpace";
 NSString* const NSIndexedColorSpace = @"NSIndexedColorSpace";
+
+typedef NSString* NSAppearanceName;
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAccessibilityHighContrastAqua =
+    @"NSAccessibilityHighContrastAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAccessibilityHighContrastDarkAqua =
+    @"NSAccessibilityHighContrastDarkAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAqua = @"NSAppearanceNameAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameDarkAqua = @"NSAppearanceNameDarkAqua";
 
 // NSBitmapImageRepPropertyKey constants used by image encoders.
 NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";
@@ -759,6 +774,20 @@ static NSMethodSignature* MosaicFallbackSignature(SEL selector) {
     return [NSMethodSignature signatureWithObjCTypes:types.UTF8String];
 }
 
+static NSUInteger MosaicAppKitTraceCount = 0;
+
+static void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector) {
+    if (MosaicAppKitTraceCount >= 256) {
+        return;
+    }
+    MosaicAppKitTraceCount += 1;
+    fprintf(stderr, "[MosaicAppKit] %s class=%s selector=%s\n",
+            phase,
+            objectClass != Nil ? class_getName(objectClass) : "<nil>",
+            selector != NULL ? sel_getName(selector) : "<none>");
+    fflush(stderr);
+}
+
 static void MosaicReturnZero(NSInvocation* invocation) {
     NSUInteger length = invocation.methodSignature.methodReturnLength;
     if (length == 0) {
@@ -776,11 +805,21 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 @interface MOSAICAppKitStub : NSObject @end
 @implementation MOSAICAppKitStub
 - (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
-    return [super methodSignatureForSelector:selector] ?: MosaicFallbackSignature(selector);
+    NSMethodSignature* signature = [super methodSignatureForSelector:selector];
+    if (signature == nil) {
+        MosaicTraceAppKit("fallback", object_getClass(self), selector);
+        signature = MosaicFallbackSignature(selector);
+    }
+    return signature;
 }
 - (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
 + (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
-    return [super methodSignatureForSelector:selector] ?: MosaicFallbackSignature(selector);
+    NSMethodSignature* signature = [super methodSignatureForSelector:selector];
+    if (signature == nil) {
+        MosaicTraceAppKit("class fallback", self, selector);
+        signature = MosaicFallbackSignature(selector);
+    }
+    return signature;
 }
 + (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
 @end
@@ -1251,14 +1290,33 @@ static void MosaicPublishUI(void) {
 @property(nonatomic, strong) NSView* contentView;
 @property(nonatomic, assign) CGRect contentRect;
 @property(nonatomic, assign) CGRect frame;
+@property(nonatomic, assign) BOOL releasedWhenClosed;
+@property(nonatomic, assign, getter=isVisible) BOOL visible;
+@property(nonatomic, assign, getter=isKeyWindow) BOOL keyWindow;
+@property(nonatomic, assign, getter=isMainWindow) BOOL mainWindow;
 - (instancetype)initWithContentRect:(CGRect)contentRect
                           styleMask:(NSWindowStyleMask)styleMask
                             backing:(NSBackingStoreType)backingStoreType
                               defer:(BOOL)deferred;
+- (instancetype)initWithContentRect:(CGRect)contentRect
+                          styleMask:(NSWindowStyleMask)styleMask
+                            backing:(NSBackingStoreType)backingStoreType
+                              defer:(BOOL)deferred
+                             screen:(id)screen;
+- (instancetype)initWithContentRect:(CGRect)contentRect
+                          styleMask:(NSWindowStyleMask)styleMask
+                            backing:(NSBackingStoreType)backingStoreType
+                              defer:(BOOL)deferred
+                             screen:(id)screen
+                      platformWindow:(id)platformWindow;
 - (void)center;
 - (void)makeKeyAndOrderFront:(id)sender;
+- (void)makeKeyWindow;
 - (void)orderFrontRegardless;
+- (void)orderFront:(id)sender;
+- (void)orderBack:(id)sender;
 - (void)setFrame:(CGRect)frame display:(BOOL)display;
+- (void)setFrame:(CGRect)frame display:(BOOL)display animate:(BOOL)animate;
 - (CGFloat)backingScaleFactor;
 - (CGRect)contentRectForFrameRect:(CGRect)frameRect;
 - (CGRect)frameRectForContentRect:(CGRect)contentRect;
@@ -1293,6 +1351,32 @@ static void MosaicPublishUI(void) {
         } mutableCopy];
     }
     return self;
+}
+
+- (instancetype)initWithContentRect:(CGRect)contentRect
+                          styleMask:(NSWindowStyleMask)styleMask
+                            backing:(NSBackingStoreType)backingStoreType
+                              defer:(BOOL)deferred
+                             screen:(id)screen {
+    (void)screen;
+    return [self initWithContentRect:contentRect
+                           styleMask:styleMask
+                             backing:backingStoreType
+                               defer:deferred];
+}
+
+- (instancetype)initWithContentRect:(CGRect)contentRect
+                          styleMask:(NSWindowStyleMask)styleMask
+                            backing:(NSBackingStoreType)backingStoreType
+                              defer:(BOOL)deferred
+                             screen:(id)screen
+                      platformWindow:(id)platformWindow {
+    (void)screen;
+    (void)platformWindow;
+    return [self initWithContentRect:contentRect
+                           styleMask:styleMask
+                             backing:backingStoreType
+                               defer:deferred];
 }
 
 - (void)setTitle:(NSString*)title {
@@ -1361,16 +1445,39 @@ static void MosaicPublishUI(void) {
         self.nextResponder = NSApp;
     }
     MosaicWindowState[@"visible"] = @YES;
+    self.visible = YES;
+    self.keyWindow = YES;
+    self.mainWindow = YES;
     MosaicPublishUI();
+}
+
+- (void)makeKeyWindow {
+    [self makeKeyAndOrderFront:nil];
 }
 
 - (void)orderFrontRegardless {
     [self makeKeyAndOrderFront:nil];
 }
 
+- (void)orderFront:(id)sender {
+    [self makeKeyAndOrderFront:sender];
+}
+
+- (void)orderBack:(id)sender {
+    (void)sender;
+}
+
+- (void)setFrame:(CGRect)frame display:(BOOL)display animate:(BOOL)animate {
+    (void)animate;
+    [self setFrame:frame display:display];
+}
+
 - (void)orderOut:(id)sender {
     (void)sender;
     MosaicWindowState[@"visible"] = @NO;
+    self.visible = NO;
+    self.keyWindow = NO;
+    self.mainWindow = NO;
     MosaicPublishUI();
 }
 @end
@@ -1677,12 +1784,33 @@ static void MosaicPollInputEvents(void) {
 }
 
 @interface NSApplication : NSResponder
+{
+    NSMenu* _menu;
+    id _appearance;
+    id _applicationIconImage;
+    BOOL _active;
+    BOOL _didFinishLaunching;
+}
 @property(nonatomic, strong) id<NSApplicationDelegate> delegate;
 + (instancetype)sharedApplication;
 - (void)run;
+- (void)finishLaunching;
 - (void)stop:(id)sender;
 - (void)postEvent:(NSEvent*)event atStart:(BOOL)atStart;
 - (void)activateIgnoringOtherApps:(BOOL)flag;
+- (BOOL)setActivationPolicy:(NSInteger)activationPolicy;
+- (BOOL)isRunning;
+- (BOOL)isActive;
+- (void)setMenu:(NSMenu*)menu;
+- (NSMenu*)menu;
+- (void)setAppearance:(id)appearance;
+- (id)effectiveAppearance;
+- (void)setApplicationIconImage:(id)image;
+- (id)applicationIconImage;
+- (NSArray*)windows;
+- (NSEvent*)currentEvent;
+- (BOOL)isFullKeyboardAccessEnabled;
+- (void)terminate:(id)sender;
 @end
 
 // Desktop classes referenced by Chromium outside the initial Mosaic window
@@ -1703,11 +1831,249 @@ MOSAIC_APPKIT_STUB(NSAccessibilityRemoteUIElement)
 MOSAIC_APPKIT_STUB(NSAlert)
 MOSAIC_APPKIT_STUB(NSAnimation)
 MOSAIC_APPKIT_STUB(NSAnimationContext)
-MOSAIC_APPKIT_STUB(NSAppearance)
+@interface NSAppearance : MOSAICAppKitStub {
+    NSString* _name;
+}
++ (instancetype)appearanceNamed:(NSAppearanceName)name;
++ (instancetype)currentAppearance;
++ (void)setCurrentAppearance:(NSAppearance*)appearance;
+- (NSString*)name;
+- (NSString*)bestMatchFromAppearancesWithNames:(NSArray<NSAppearanceName>*)names;
+- (BOOL)allowsVibrancy;
+@end
+
+@implementation NSAppearance
++ (instancetype)appearanceNamed:(NSAppearanceName)name {
+    NSAppearance* appearance = [[self alloc] init];
+    appearance->_name = [name copy] ?: NSAppearanceNameAqua;
+    return appearance;
+}
+
++ (instancetype)currentAppearance {
+    static NSAppearance* appearance;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        appearance = [self appearanceNamed:NSAppearanceNameAqua];
+    });
+    return appearance;
+}
+
++ (void)setCurrentAppearance:(NSAppearance*)appearance {
+    (void)appearance;
+}
+
+- (NSString*)name { return _name ?: NSAppearanceNameAqua; }
+
+- (NSString*)bestMatchFromAppearancesWithNames:(NSArray<NSAppearanceName>*)names {
+    if (names.count == 0) return nil;
+    for (NSString* candidate in names) {
+        if ([candidate isEqualToString:self.name]) return candidate;
+    }
+    return names.firstObject;
+}
+
+- (BOOL)allowsVibrancy { return NO; }
+@end
+
 MOSAIC_APPKIT_STUB(NSBezierPath)
 MOSAIC_APPKIT_STUB(NSBitmapImageRep)
 MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
-MOSAIC_APPKIT_STUB(NSColor)
+// Qt's Cocoa theme queries these colors while the platform plugin is being
+// constructed. Returning real color objects keeps that initialization path
+// valid on iOS and gives later CGColor queries a stable value.
+@interface NSColor : MOSAICAppKitStub {
+    CGFloat _red;
+    CGFloat _green;
+    CGFloat _blue;
+    CGFloat _alpha;
+}
++ (instancetype)colorWithCalibratedRed:(CGFloat)red
+                                  green:(CGFloat)green
+                                   blue:(CGFloat)blue
+                                  alpha:(CGFloat)alpha;
++ (instancetype)colorWithDeviceCyan:(CGFloat)cyan
+                              magenta:(CGFloat)magenta
+                               yellow:(CGFloat)yellow
+                                black:(CGFloat)black
+                                alpha:(CGFloat)alpha;
++ (instancetype)clearColor;
++ (instancetype)whiteColor;
++ (instancetype)blackColor;
++ (instancetype)redColor;
++ (instancetype)greenColor;
++ (instancetype)blueColor;
++ (instancetype)yellowColor;
++ (instancetype)orangeColor;
++ (instancetype)purpleColor;
++ (instancetype)brownColor;
++ (instancetype)cyanColor;
++ (instancetype)magentaColor;
++ (instancetype)grayColor;
++ (instancetype)lightGrayColor;
++ (instancetype)darkGrayColor;
++ (instancetype)controlTextColor;
++ (instancetype)disabledControlTextColor;
++ (instancetype)headerTextColor;
++ (instancetype)textColor;
++ (instancetype)labelColor;
++ (instancetype)secondaryLabelColor;
++ (instancetype)windowBackgroundColor;
++ (instancetype)controlColor;
++ (instancetype)controlBackgroundColor;
++ (instancetype)selectedControlColor;
++ (instancetype)selectedControlTextColor;
++ (instancetype)textBackgroundColor;
++ (instancetype)unemphasizedSelectedContentBackgroundColor;
++ (instancetype)linkColor;
++ (instancetype)placeholderTextColor;
++ (instancetype)controlAccentColor;
++ (instancetype)unemphasizedSelectedTextColor;
++ (instancetype)selectedMenuItemTextColor;
++ (NSArray*)alternatingContentBackgroundColors;
++ (instancetype)selectedContentBackgroundColor;
++ (instancetype)alternateSelectedControlTextColor;
++ (instancetype)keyboardFocusIndicatorColor;
++ (instancetype)gridColor;
++ (instancetype)separatorColor;
++ (instancetype)shadowColor;
+- (CGFloat)redComponent;
+- (CGFloat)greenComponent;
+- (CGFloat)blueComponent;
+- (CGFloat)alphaComponent;
+- (NSInteger)colorSpaceModel;
+- (id)colorSpace;
+- (CGColorRef)CGColor;
+- (instancetype)colorUsingType:(NSInteger)type;
+- (instancetype)blendedColorWithFraction:(CGFloat)fraction ofColor:(NSColor*)color;
+- (instancetype)highlightWithLevel:(CGFloat)level;
+- (instancetype)shadowWithLevel:(CGFloat)level;
+- (void)set;
+- (void)setFill;
+- (void)setStroke;
+@end
+
+@implementation NSColor
++ (instancetype)colorWithCalibratedRed:(CGFloat)red
+                                  green:(CGFloat)green
+                                   blue:(CGFloat)blue
+                                  alpha:(CGFloat)alpha {
+    NSColor* color = [[self alloc] init];
+    color->_red = fmax(0.0, fmin(1.0, red));
+    color->_green = fmax(0.0, fmin(1.0, green));
+    color->_blue = fmax(0.0, fmin(1.0, blue));
+    color->_alpha = fmax(0.0, fmin(1.0, alpha));
+    return color;
+}
+
++ (instancetype)colorWithDeviceCyan:(CGFloat)cyan
+                              magenta:(CGFloat)magenta
+                               yellow:(CGFloat)yellow
+                                black:(CGFloat)black
+                                alpha:(CGFloat)alpha {
+    return [self colorWithCalibratedRed:(1.0 - fmin(1.0, cyan)) * (1.0 - fmin(1.0, black))
+                                   green:(1.0 - fmin(1.0, magenta)) * (1.0 - fmin(1.0, black))
+                                    blue:(1.0 - fmin(1.0, yellow)) * (1.0 - fmin(1.0, black))
+                                   alpha:alpha];
+}
+
++ (instancetype)clearColor { return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:0]; }
++ (instancetype)whiteColor { return [self colorWithCalibratedRed:1 green:1 blue:1 alpha:1]; }
++ (instancetype)blackColor { return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:1]; }
++ (instancetype)redColor { return [self colorWithCalibratedRed:1 green:0 blue:0 alpha:1]; }
++ (instancetype)greenColor { return [self colorWithCalibratedRed:0 green:1 blue:0 alpha:1]; }
++ (instancetype)blueColor { return [self colorWithCalibratedRed:0 green:0 blue:1 alpha:1]; }
++ (instancetype)yellowColor { return [self colorWithCalibratedRed:1 green:1 blue:0 alpha:1]; }
++ (instancetype)orangeColor { return [self colorWithCalibratedRed:1 green:0.5 blue:0 alpha:1]; }
++ (instancetype)purpleColor { return [self colorWithCalibratedRed:0.5 green:0 blue:0.5 alpha:1]; }
++ (instancetype)brownColor { return [self colorWithCalibratedRed:0.6 green:0.4 blue:0.2 alpha:1]; }
++ (instancetype)cyanColor { return [self colorWithCalibratedRed:0 green:1 blue:1 alpha:1]; }
++ (instancetype)magentaColor { return [self colorWithCalibratedRed:1 green:0 blue:1 alpha:1]; }
++ (instancetype)grayColor { return [self colorWithCalibratedRed:0.5 green:0.5 blue:0.5 alpha:1]; }
++ (instancetype)lightGrayColor { return [self colorWithCalibratedRed:0.75 green:0.75 blue:0.75 alpha:1]; }
++ (instancetype)darkGrayColor { return [self colorWithCalibratedRed:0.25 green:0.25 blue:0.25 alpha:1]; }
++ (instancetype)controlTextColor { return [self blackColor]; }
++ (instancetype)disabledControlTextColor { return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:0.5]; }
++ (instancetype)headerTextColor { return [self blackColor]; }
++ (instancetype)textColor { return [self blackColor]; }
++ (instancetype)labelColor { return [self blackColor]; }
++ (instancetype)secondaryLabelColor { return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:0.55]; }
++ (instancetype)windowBackgroundColor { return [self whiteColor]; }
++ (instancetype)controlColor { return [self colorWithCalibratedRed:0.93 green:0.93 blue:0.93 alpha:1]; }
++ (instancetype)controlBackgroundColor { return [self controlColor]; }
++ (instancetype)selectedControlColor { return [self colorWithCalibratedRed:0.25 green:0.5 blue:0.95 alpha:1]; }
++ (instancetype)selectedControlTextColor { return [self whiteColor]; }
++ (instancetype)textBackgroundColor { return [self whiteColor]; }
++ (instancetype)unemphasizedSelectedContentBackgroundColor {
+    return [self colorWithCalibratedRed:0.82 green:0.86 blue:0.94 alpha:1];
+}
++ (instancetype)linkColor { return [self colorWithCalibratedRed:0.06 green:0.32 blue:0.82 alpha:1]; }
++ (instancetype)placeholderTextColor {
+    return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:0.35];
+}
++ (instancetype)controlAccentColor { return [self selectedControlColor]; }
++ (instancetype)unemphasizedSelectedTextColor { return [self blackColor]; }
++ (instancetype)selectedMenuItemTextColor { return [self whiteColor]; }
++ (NSArray*)alternatingContentBackgroundColors {
+    return @[[self whiteColor],
+             [self colorWithCalibratedRed:0.96 green:0.96 blue:0.96 alpha:1]];
+}
++ (instancetype)selectedContentBackgroundColor { return [self selectedControlColor]; }
++ (instancetype)alternateSelectedControlTextColor { return [self whiteColor]; }
++ (instancetype)keyboardFocusIndicatorColor { return [self selectedControlColor]; }
++ (instancetype)gridColor { return [self colorWithCalibratedRed:0.8 green:0.8 blue:0.8 alpha:1]; }
++ (instancetype)separatorColor { return [self colorWithCalibratedRed:0.8 green:0.8 blue:0.8 alpha:1]; }
++ (instancetype)shadowColor { return [self colorWithCalibratedRed:0 green:0 blue:0 alpha:0.5]; }
+
+- (CGFloat)redComponent { return _red; }
+- (CGFloat)greenComponent { return _green; }
+- (CGFloat)blueComponent { return _blue; }
+- (CGFloat)alphaComponent { return _alpha; }
+- (NSInteger)colorSpaceModel { return 1; }
+- (id)colorSpace { return self; }
+- (NSString*)colorSpaceName { return NSGenericRGBColorSpace; }
+- (void)getRed:(CGFloat*)red green:(CGFloat*)green blue:(CGFloat*)blue alpha:(CGFloat*)alpha {
+    if (red != NULL) *red = _red;
+    if (green != NULL) *green = _green;
+    if (blue != NULL) *blue = _blue;
+    if (alpha != NULL) *alpha = _alpha;
+}
+- (void)getWhite:(CGFloat*)white alpha:(CGFloat*)alpha {
+    if (white != NULL) *white = (_red + _green + _blue) / 3.0;
+    if (alpha != NULL) *alpha = _alpha;
+}
+- (CGColorRef)CGColor {
+    return CGColorCreateGenericRGB(_red, _green, _blue, _alpha);
+}
+- (instancetype)colorUsingType:(NSInteger)type {
+    (void)type;
+    return self;
+}
+- (instancetype)colorUsingColorSpaceName:(NSColorSpaceName)colorSpaceName {
+    (void)colorSpaceName;
+    return self;
+}
+- (instancetype)colorUsingColorSpace:(id)colorSpace {
+    (void)colorSpace;
+    return self;
+}
+- (instancetype)blendedColorWithFraction:(CGFloat)fraction ofColor:(NSColor*)color {
+    if (color == nil) return self;
+    CGFloat amount = fmax(0.0, fmin(1.0, fraction));
+    return [[self class] colorWithCalibratedRed:_red + (color->_red - _red) * amount
+                                           green:_green + (color->_green - _green) * amount
+                                            blue:_blue + (color->_blue - _blue) * amount
+                                           alpha:_alpha + (color->_alpha - _alpha) * amount];
+}
+- (instancetype)highlightWithLevel:(CGFloat)level {
+    return [self blendedColorWithFraction:fmax(0.0, fmin(1.0, level)) ofColor:[NSColor whiteColor]];
+}
+- (instancetype)shadowWithLevel:(CGFloat)level {
+    return [self blendedColorWithFraction:fmax(0.0, fmin(1.0, level)) ofColor:[NSColor blackColor]];
+}
+- (void)set {}
+- (void)setFill {}
+- (void)setStroke {}
+@end
 MOSAIC_APPKIT_STUB(NSColorSampler)
 MOSAIC_APPKIT_STUB(NSColorSpace)
 MOSAIC_APPKIT_VIEW_STUB(NSControl)
@@ -2039,6 +2405,7 @@ typedef unsigned int MOSAIC_GLuint;
 
 @implementation NSApplication
 + (instancetype)sharedApplication {
+    MosaicTraceAppKit("sharedApplication", self, _cmd);
     static NSApplication* application;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -2050,9 +2417,7 @@ typedef unsigned int MOSAIC_GLuint;
 
 - (void)run {
     MosaicApplicationRunning = YES;
-    if ([self.delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
-        [self.delegate applicationDidFinishLaunching:nil];
-    }
+    [self finishLaunching];
     // AppKit's run method does not return until the application is stopped.
     // Returning immediately made Chromium's launcher exit before its browser
     // window and renderer could initialize. Pump the current thread's run loop
@@ -2067,7 +2432,16 @@ typedef unsigned int MOSAIC_GLuint;
     }
 }
 
-- (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; }
+- (void)finishLaunching {
+    if (_didFinishLaunching) return;
+    _didFinishLaunching = YES;
+    _active = YES;
+    if ([self.delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
+        [self.delegate applicationDidFinishLaunching:nil];
+    }
+}
+
+- (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; _active = NO; }
 - (void)postEvent:(NSEvent*)event atStart:(BOOL)atStart {
     (void)atStart;
     [self sendEvent:event];
@@ -2109,7 +2483,25 @@ typedef unsigned int MOSAIC_GLuint;
     (void)dequeue;
     return nil;
 }
-- (void)activateIgnoringOtherApps:(BOOL)flag { (void)flag; }
+- (void)activateIgnoringOtherApps:(BOOL)flag { _active = flag; }
+- (BOOL)setActivationPolicy:(NSInteger)activationPolicy {
+    (void)activationPolicy;
+    return YES;
+}
+- (BOOL)isRunning { return MosaicApplicationRunning; }
+- (BOOL)isActive { return _active; }
+- (void)setMenu:(NSMenu*)menu { _menu = menu; }
+- (NSMenu*)menu { return _menu; }
+- (void)setAppearance:(id)appearance { _appearance = appearance; }
+- (id)effectiveAppearance { return _appearance ?: [NSAppearance currentAppearance]; }
+- (void)setApplicationIconImage:(id)image { _applicationIconImage = image; }
+- (id)applicationIconImage { return _applicationIconImage; }
+- (NSArray*)windows {
+    return MosaicEventWindow != nil ? @[MosaicEventWindow] : @[];
+}
+- (NSEvent*)currentEvent { return nil; }
+- (BOOL)isFullKeyboardAccessEnabled { return NO; }
+- (void)terminate:(id)sender { [self stop:sender]; }
 @end
 
 
@@ -2287,10 +2679,6 @@ __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowDe
 __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowMiniaturizedNotification = 0;
 __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowMovedNotification = 0;
 __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowResizedNotification = 0;
-__attribute__((used, visibility("default"))) void* const NSAppearanceNameAccessibilityHighContrastAqua = 0;
-__attribute__((used, visibility("default"))) void* const NSAppearanceNameAccessibilityHighContrastDarkAqua = 0;
-__attribute__((used, visibility("default"))) void* const NSAppearanceNameAqua = 0;
-__attribute__((used, visibility("default"))) void* const NSAppearanceNameDarkAqua = 0;
 __attribute__((used, visibility("default"))) void* const NSApplicationLaunchUserNotificationKey = 0;
 __attribute__((used, visibility("default"))) void* const NSBackgroundColorAttributeName = 0;
 __attribute__((used, visibility("default"))) void* const NSBeep = 0;
