@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-29: push details on compact phone navigation instead of requiring a split view.
  * - 2026-08-28: route logs through a dedicated lightweight overview.
  * - 2026-08-28: route heavy categories to dedicated responsive controllers.
  */
@@ -70,8 +71,6 @@ static NSString* const kRouteDeveloper = @"developer";
     ];
 }
 
-#pragma mark - Collection view
-
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView*)collectionView {
     (void)collectionView;
     return 1;
@@ -97,7 +96,7 @@ static NSString* const kRouteDeveloper = @"developer";
     content.imageProperties.tintColor = UIColor.secondaryLabelColor;
     content.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
     cell.contentConfiguration = content;
-    cell.accessories = @[];
+    cell.accessories = @[ [UICellAccessory disclosureIndicatorAccessory] ];
     return cell;
 }
 
@@ -144,6 +143,20 @@ static NSString* const kRouteDeveloper = @"developer";
         detail = [self makeControllerForRoute:route];
         self.cachedDetails[route] = detail;
     }
+
+    // iPhone/compact navigation is a normal push stack. iPad keeps the
+    // two-column replacement semantics used by the desktop settings surface.
+    if (self.splitViewController == nil ||
+        self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact) {
+        if (detail.navigationController == self.navigationController &&
+            [self.navigationController.viewControllers containsObject:detail]) {
+            [self.navigationController popToViewController:detail animated:YES];
+        } else {
+            [self.navigationController pushViewController:detail animated:YES];
+        }
+        return;
+    }
+
     UINavigationController* navigation = [[UINavigationController alloc]
         initWithRootViewController:detail];
     [self showDetailViewController:navigation sender:self];
