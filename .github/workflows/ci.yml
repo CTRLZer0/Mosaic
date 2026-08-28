@@ -37,7 +37,12 @@ jobs:
           clang --version
           swift --version
       - name: Configure
-        run: cmake -B build -G Ninja -DMOSAIC_BUILD_TESTS=ON -DMOSAIC_BUILD_DBT=ON -DMOSAIC_WARNINGS_AS_ERRORS=ON
+        run: >-
+          cmake -B build -G Ninja
+          -DMOSAIC_BUILD_TESTS=ON
+          -DMOSAIC_BUILD_DBT=ON
+          -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+          -DMOSAIC_WARNINGS_AS_ERRORS=ON
       - name: Build
         run: cmake --build build
       - name: Test
