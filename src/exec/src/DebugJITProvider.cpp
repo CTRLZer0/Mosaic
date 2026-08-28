@@ -1,3 +1,12 @@
+/*
+ * Mosaic — debug JIT execution provider.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: externally activated device JIT capability provider.
+ * Changelog:
+ * - 2026-08-28: invalidate prior executable-memory authorization on prepare.
+ */
 #include <mosaic/exec/DebugJITProvider.h>
 
 #include <mosaic/exec/ScriptedRegions.h>
@@ -64,16 +73,27 @@ bool DebugJITProvider::isAvailable() {
 }
 
 bool DebugJITProvider::prepare() {
+    // Preparation and per-process activation are separate lifecycle stages.
+    // Re-preparing must never inherit a previous process' executable-memory
+    // authorization, even when the provider itself remains available.
+    enabled_ = false;
+    setScriptedRegionsActive(false);
     prepared_ = isAvailable();
     return prepared_;
 }
 
 bool DebugJITProvider::enableForProcess(pid_t targetPID) {
+    if (!prepared_) {
+        enabled_ = false;
+        setScriptedRegionsActive(false);
+        return false;
+    }
+
     if (activationHook_) {
-        enabled_ = prepared_ && activationHook_(targetPID);
+        enabled_ = activationHook_(targetPID);
     } else {
         const pid_t currentProcess = getpid();
-        enabled_ = prepared_ && (targetPID == 0 || targetPID == currentProcess);
+        enabled_ = targetPID == 0 || targetPID == currentProcess;
     }
     setScriptedRegionsActive(enabled_);
     return enabled_;
