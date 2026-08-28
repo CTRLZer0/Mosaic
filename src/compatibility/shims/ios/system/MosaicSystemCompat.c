@@ -9,6 +9,7 @@
  */
 
 #include <mach-o/dyld.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -18,6 +19,50 @@
 #include <string.h>
 
 #include <mosaic/process/CommandRuntimeC.h>
+
+typedef void (*MosaicExitFunction)(int);
+
+static MosaicExitFunction mosaicNativeExit(const char* symbol) {
+    static MosaicExitFunction nativeExit;
+    if (nativeExit == NULL) {
+        nativeExit = (MosaicExitFunction)dlsym(RTLD_NEXT, symbol);
+    }
+    return nativeExit;
+}
+
+static void mosaicLogProcessExit(const char* symbol, int status) {
+    char message[96];
+    int length = snprintf(message, sizeof(message),
+                          "[MosaicSys] guest called %s(%d)\n", symbol, status);
+    if (length > 0) {
+        size_t count = (size_t)length < sizeof(message) ? (size_t)length : sizeof(message) - 1;
+        (void)write(STDERR_FILENO, message, count);
+    }
+}
+
+// A guest exit must remain process-local in the eventual multi-process runner,
+// but the current in-process bridge cannot let it silently kill the runner
+// extension. Keep the native termination semantics and persist the exact call
+// so post-mortem logs distinguish an explicit guest exit from a crash signal.
+__attribute__((used, visibility("default"), noreturn))
+void _exit(int status) {
+    mosaicLogProcessExit("_exit", status);
+    MosaicExitFunction nativeExit = mosaicNativeExit("_exit");
+    if (nativeExit != NULL) {
+        nativeExit(status);
+    }
+    __builtin_trap();
+}
+
+__attribute__((used, visibility("default"), noreturn))
+void exit(int status) {
+    mosaicLogProcessExit("exit", status);
+    MosaicExitFunction nativeExit = mosaicNativeExit("exit");
+    if (nativeExit != NULL) {
+        nativeExit(status);
+    }
+    __builtin_trap();
+}
 
 // macOS launchers such as Chromium locate their main framework relative to
 // their executable. Inside Mosaic the real process executable is MosaicAOT,
