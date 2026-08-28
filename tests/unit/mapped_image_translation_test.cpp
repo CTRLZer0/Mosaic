@@ -8,6 +8,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -62,9 +63,10 @@ int main(int argc, char** argv) {
                 "cached VM lookup remains stable");
     }
 
-    require(!image.offsetForFileOffset(UINT64_MAX, 1).has_value(),
+    constexpr uint64_t kMaximum = std::numeric_limits<uint64_t>::max();
+    require(!image.offsetForFileOffset(kMaximum, 1).has_value(),
             "out-of-range file offsets fail closed");
-    require(!image.offsetForVMAddress(UINT64_MAX, 1).has_value(),
+    require(!image.offsetForVMAddress(kMaximum, 1).has_value(),
             "out-of-range VM addresses fail closed");
 
     std::cout << "mosaic mapped-image translation tests passed\n";
