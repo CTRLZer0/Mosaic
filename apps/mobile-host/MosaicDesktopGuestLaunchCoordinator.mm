@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: enforce the legacy single-guest gate across every presenter.
  * - 2026-08-29: publish the prepared controller to the weak remote-input router.
  * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
  * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
@@ -68,6 +69,17 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
         if (completion) completion(nil, MOSAICDesktopLaunchError(1, @"Applicazione non valida."));
         return;
     }
+
+    // This gate lives here in addition to presentation-specific checks so a
+    // second scene (for example the external desktop) cannot bypass the legacy
+    // single-runner policy. The remote router is weak and therefore reflects a
+    // live controller without becoming its lifecycle owner.
+    if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
+        if (completion) completion(nil, MOSAICDesktopLaunchError(
+            7, @"Un guest Mosaic è già attivo. Il secondo guest verrà abilitato solo con runner slot isolati."));
+        return;
+    }
+
     NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
     NSString* bundlePath = bundleURL.path;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -121,15 +133,18 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            // Re-check after asynchronous preparation. Another scene may have
+            // acquired the single legacy runner while this bundle was building.
+            if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
+                if (completion) completion(nil, MOSAICDesktopLaunchError(
+                    7, @"Un altro guest ha acquisito il runner durante la preparazione."));
+                return;
+            }
             MosaicGuestConsoleController* controller = [[MosaicEmbeddedGuestController alloc]
                 initWithBundlePath:bundlePath
                            appName:entry.name
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
-            // Current transport allows a single guest, so the freshly prepared
-            // controller is the unambiguous remote-input target. The router is
-            // weak and therefore cannot extend the guest lifecycle. When true
-            // multi-slot execution lands, focus ownership will select the target.
             MosaicRemoteInputRouter.sharedRouter.activeGuestController = controller;
             if (completion) completion(controller, nil);
         });
