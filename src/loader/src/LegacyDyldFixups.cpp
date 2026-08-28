@@ -1,7 +1,16 @@
+/*
+ * Mosaic — legacy dyld rebase/bind fixups.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: safe LC_DYLD_INFO opcode decoding for materialized Mach-O images.
+ * Changelog:
+ * - 2026-08-28: decode opcode streams directly from mapped __LINKEDIT.
+ * - 2026-08-28: avoid duplicate VM-to-runtime lookups for each legacy fixup.
+ */
 #include <mosaic/loader/LegacyDyldFixups.h>
 
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -49,24 +58,6 @@ bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
-}
-
-core::Status readFile(const std::string& path, std::vector<uint8_t>& bytes) {
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    if (!stream) {
-        return core::Status::error(core::StatusCode::NotFound,
-                                   "unable to open legacy-fixup image: " + path);
-    }
-    const auto end = stream.tellg();
-    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
-        return invalid("unable to determine legacy-fixup image size");
-    }
-    bytes.resize(static_cast<size_t>(end));
-    stream.seekg(0);
-    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
-        return invalid("unable to read complete legacy-fixup image");
-    }
-    return core::Status::ok();
 }
 
 uint64_t readLittle64(std::span<const uint8_t> bytes, size_t offset) {
@@ -174,12 +165,12 @@ core::Status fixupLocation(const MappedImage& image, const LocationState& state,
         return invalid("legacy dyld fixup exceeds its segment");
     }
     const auto mappedOffset = image.offsetForVMAddress(preferredAddress, kPointerSize);
-    const auto mappedAddress = image.runtimeAddressForVMAddress(preferredAddress);
-    if (!mappedOffset.has_value() || !mappedAddress.has_value()) {
+    if (!mappedOffset.has_value() ||
+        *mappedOffset > std::numeric_limits<uint64_t>::max() - image.loadAddress()) {
         return invalid("legacy dyld fixup points outside materialized memory");
     }
     memoryOffset = *mappedOffset;
-    runtimeAddress = *mappedAddress;
+    runtimeAddress = image.loadAddress() + *mappedOffset;
     return core::Status::ok();
 }
 
@@ -601,13 +592,17 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                       : invalid("legacy bind opcode stream is unterminated");
 }
 
-core::Status streamFor(std::span<const uint8_t> slice, const LinkeditDataInfo& range,
+core::Status streamFor(const MappedImage& image, const LinkeditDataInfo& range,
                        std::span<const uint8_t>& out) {
-    if (!rangeFits(range.fileOffset, range.size, slice.size())) {
-        return invalid("legacy dyld opcode stream exceeds Mach-O slice bounds");
+    if (range.size == 0) {
+        out = {};
+        return core::Status::ok();
     }
-    out = slice.subspan(static_cast<size_t>(range.fileOffset),
-                        static_cast<size_t>(range.size));
+    const auto offset = image.offsetForFileOffset(range.fileOffset, range.size);
+    if (!offset.has_value() || !rangeFits(*offset, range.size, image.bytes().size())) {
+        return invalid("legacy dyld opcode stream is not present in materialized __LINKEDIT");
+    }
+    out = image.bytes().subspan(*offset, static_cast<size_t>(range.size));
     return core::Status::ok();
 }
 
@@ -616,30 +611,21 @@ core::Status streamFor(std::span<const uint8_t> slice, const LinkeditDataInfo& r
 core::Status LegacyDyldFixups::apply(const std::string& path, MappedImage& image,
                                      const SymbolResolver& resolver,
                                      ChainedFixupsInfo& out) const {
+    (void)path;  // Kept for API compatibility; opcode bytes already live in MappedImage.
     if (!image.info().dyldInfo.has_value()) {
         out = {};
         return core::Status::ok();
     }
-    std::vector<uint8_t> fileBytes;
-    auto status = readFile(path, fileBytes);
-    if (!status) {
-        return status;
-    }
-    const auto& imageInfo = image.info();
-    if (!rangeFits(imageInfo.sliceOffset, imageInfo.sliceSize, fileBytes.size())) {
-        return invalid("Mach-O slice exceeds legacy-fixup file bounds");
-    }
-    const auto slice = std::span<const uint8_t>(fileBytes).subspan(
-        static_cast<size_t>(imageInfo.sliceOffset), static_cast<size_t>(imageInfo.sliceSize));
-    const auto& dyldInfo = *imageInfo.dyldInfo;
+
+    const auto& dyldInfo = *image.info().dyldInfo;
     std::span<const uint8_t> rebaseStream;
     std::span<const uint8_t> bindStream;
     std::span<const uint8_t> weakBindStream;
     std::span<const uint8_t> lazyBindStream;
-    if (!(status = streamFor(slice, dyldInfo.rebase, rebaseStream)) ||
-        !(status = streamFor(slice, dyldInfo.bind, bindStream)) ||
-        !(status = streamFor(slice, dyldInfo.weakBind, weakBindStream)) ||
-        !(status = streamFor(slice, dyldInfo.lazyBind, lazyBindStream))) {
+    auto status = streamFor(image, dyldInfo.rebase, rebaseStream);
+    if (!status || !(status = streamFor(image, dyldInfo.bind, bindStream)) ||
+        !(status = streamFor(image, dyldInfo.weakBind, weakBindStream)) ||
+        !(status = streamFor(image, dyldInfo.lazyBind, lazyBindStream))) {
         return status;
     }
 
