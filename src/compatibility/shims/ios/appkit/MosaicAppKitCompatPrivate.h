@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
+ * - 2026-08-28 — centralize runner app-group selection for slot-aware transport migration.
  * - 2026-08-28 — add host-facing main-menu snapshot/action bridge.
  * - 2026-08-28 — introduce the private contract used by split AppKit surfaces.
  * - 2026-08-28 — centralize event types and cross-surface input state.
@@ -97,6 +98,12 @@ enum {
 extern NSView* MosaicEventView;
 extern NSWindow* MosaicEventWindow;
 void MosaicPollInputEvents(void);
+
+/// Runtime-selected application-group identifier. Slot-aware runners set
+/// MOSAIC_RUNNER_APP_GROUP; the legacy group remains only as a compatibility
+/// fallback until all four runner targets are provisioned.
+NSString* MosaicRunnerApplicationGroupIdentifier(void);
+NSURL* _Nullable MosaicRunnerContainerURL(void);
 
 /// Emits the current NSApplication main menu as a bounded JSON snapshot on the
 /// runner output stream. The host uses this to render native iPad menu chrome.
