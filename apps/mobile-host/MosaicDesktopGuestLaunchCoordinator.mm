@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
  * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
  */
 #import "MosaicDesktopGuestLaunchCoordinator.h"
@@ -21,12 +22,6 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
                            userInfo:@{NSLocalizedDescriptionKey : message ?: @"Launch error"}];
 }
 
-/// The historical guest presenter starts execution in `viewDidAppear:` because
-/// it used to be presented modally. Desktop windows embed that controller after
-/// the desktop itself is already visible, so UIKit may not synthesize an
-/// immediate appearance transition for the newly attached child. Forward one
-/// on the next main-loop turn. The guest controller's own `launched` guard makes
-/// this safe even on OS versions that already forwarded appearance automatically.
 @interface MosaicEmbeddedGuestController : MosaicGuestConsoleController
 @end
 
@@ -55,6 +50,13 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
         coordinator = [[MosaicDesktopGuestLaunchCoordinator alloc] init];
     });
     return coordinator;
+}
+
+- (BOOL)supportsConcurrentIsolatedGuests {
+    // The C++ lease allocator exists, but MosaicLaunch still consumes the
+    // legacy shared runner identity/app-group. Keep this false until the launch,
+    // input and frame paths consume the generation-bound lease end-to-end.
+    return NO;
 }
 
 - (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
