@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-28: make the workspace experience layer the root desktop presenter.
  * - 2026-08-28: install desktop-level three-finger fullscreen app switching.
  * - 2026-08-28: let desktop chrome own the integrated Liquid Glass account control.
  * - 2026-08-28: register built-in account provider adapters at bootstrap.
@@ -17,12 +18,11 @@
 
 #import "MosaicBuiltInAccountProviders.h"
 #import "MosaicDesktopController.h"
-#import "MosaicFullscreenGestureCoordinator.h"
+#import "MosaicDesktopExperienceController.h"
 #import "MosaicLogManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
-@property(nonatomic, strong) MosaicFullscreenGestureCoordinator* fullscreenGestureCoordinator;
 @property(nonatomic, assign) BOOL automationScheduled;
 @end
 
@@ -109,11 +109,10 @@
     UIWindowScene* windowScene = (UIWindowScene*)scene;
 
     self.mainWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
-    MosaicDesktopController* desktopController = [[MosaicDesktopController alloc] init];
+    MosaicDesktopExperienceController* desktopController =
+        [[MosaicDesktopExperienceController alloc] init];
     self.mainWindow.rootViewController = desktopController;
     [self.mainWindow makeKeyAndVisible];
-    self.fullscreenGestureCoordinator = [[MosaicFullscreenGestureCoordinator alloc]
-        initWithHostController:desktopController];
     [self routeURLContexts:options.URLContexts toDesktopController:desktopController];
     [self scheduleAutomationForDesktopController:desktopController];
 }
