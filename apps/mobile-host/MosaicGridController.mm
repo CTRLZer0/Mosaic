@@ -14,6 +14,7 @@
 #import "MosaicAppDetailSheet.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
+#import "MosaicLogManager.h"
 #import "MosaicRuntime.h"
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsSidebarController.h"
@@ -1005,8 +1006,8 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     [self launchEntry:entry];
 }
 
-- (void)runAutomationForBundleIdentifier:(NSString*)bundleIdentifier
-                              importPath:(NSString*)importPath {
+- (void)runAutomationForBundleIdentifier:(NSString* _Nullable)bundleIdentifier
+                              importPath:(NSString* _Nullable)importPath {
     if (importPath.length == 0) {
         [self launchAutomationEntry:
             [self automationEntryForBundleIdentifier:bundleIdentifier]
