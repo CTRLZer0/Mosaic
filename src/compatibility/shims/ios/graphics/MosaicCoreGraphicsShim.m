@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-28 — return the display count for capacity-only display queries.
+ * - 2026-08-28 — avoid returning non-CoreFoundation display-mode pointers.
  */
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -83,8 +84,10 @@ __attribute__((visibility("default")))
 CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryRef options) {
     (void)options;
     if (display != 1) return NULL;
-    const void* values[] = {&MosaicMainMode};
-    return CFArrayCreate(kCFAllocatorDefault, values, 1, NULL);
+    // CGDisplayModeRef is a CoreFoundation-managed object on macOS. A plain
+    // C struct cannot be placed in a CFArray because clients may retain or
+    // release each element. Return an empty owned array instead.
+    return CFArrayCreate(kCFAllocatorDefault, NULL, 0, NULL);
 }
 __attribute__((visibility("default")))
 CFArrayRef CGDisplayAvailableModes(CGDirectDisplayID display) {
@@ -92,7 +95,10 @@ CFArrayRef CGDisplayAvailableModes(CGDirectDisplayID display) {
 }
 __attribute__((visibility("default")))
 CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID display) {
-    return display == 1 ? (CGDisplayModeRef)&MosaicMainMode : NULL;
+    (void)display;
+    // Qt wraps this result in QCFType and calls CFRelease on it. Do not
+    // expose MosaicMainMode as if it were a real CF object.
+    return NULL;
 }
 __attribute__((visibility("default")))
 CGDisplayModeRef CGDisplayCurrentMode(CGDirectDisplayID display) {
