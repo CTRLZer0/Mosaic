@@ -5,22 +5,23 @@
  *
  * Module: snapshot-backed phone app switcher and external-display card.
  * Changelog:
+ * - 2026-08-29: use direct guest IOSurface snapshots and compact landscape cards.
  * - 2026-08-29: initial visual switcher implementation.
  */
 #import "MosaicPhoneExperienceController.h"
 
 #import <QuartzCore/QuartzCore.h>
 
+#include <math.h>
+
 #import "MosaicExternalDisplayCoordinator.h"
+#import "MosaicGuestConsoleController.h"
 #import "MosaicPhoneExternalControlController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kMosaicPhoneExternalSurface = @"external-display";
 
-/// Private presentation hooks intentionally kept above the runtime boundary.
-/// Objective-C dispatch lets the experience subclass specialize these without
-/// exposing presentation internals as public API.
 @interface MosaicPhoneController (MosaicExperiencePrivate)
 @property(nonatomic, readonly) NSMutableDictionary<NSString*, UIViewController*>* surfaceControllers;
 @property(nonatomic, readonly, copy) NSString* activeSurfaceIdentifier;
@@ -51,7 +52,6 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
     self.layer.shadowOpacity = 0.22;
     self.layer.shadowRadius = 24.0;
     self.layer.shadowOffset = CGSizeMake(0.0, 12.0);
-    self.clipsToBounds = NO;
 
     _previewView = [[UIImageView alloc] initWithFrame:CGRectZero];
     _previewView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -89,7 +89,6 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
     ]];
     return self;
 }
-
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
     [UIView animateWithDuration:0.12 animations:^{
@@ -169,8 +168,12 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
     stack.spacing = 18.0;
     [scroll addSubview:stack];
 
-    CGFloat cardWidth = MIN(360.0, MAX(270.0, UIScreen.mainScreen.bounds.size.width * 0.78));
-    CGFloat cardHeight = MIN(520.0, MAX(330.0, UIScreen.mainScreen.bounds.size.height * 0.60));
+    CGFloat viewportWidth = MAX(1.0, CGRectGetWidth(self.view.bounds));
+    CGFloat viewportHeight = MAX(1.0, CGRectGetHeight(self.view.bounds));
+    BOOL landscape = viewportWidth > viewportHeight;
+    CGFloat cardWidth = MIN(360.0, MAX(250.0, viewportWidth * (landscape ? 0.58 : 0.78)));
+    CGFloat cardHeight = MIN(500.0, MAX(landscape ? 220.0 : 320.0,
+                                      viewportHeight * (landscape ? 0.64 : 0.60)));
     for (NSDictionary* descriptor in self.surfaces) {
         NSString* identifier = descriptor[@"id"] ?: @"";
         if (identifier.length == 0) continue;
@@ -180,8 +183,7 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
         card.subtitleLabel.text = descriptor[@"subtitle"] ?: @"";
         card.previewView.image = self.snapshotProvider ? self.snapshotProvider(identifier) : nil;
         if (card.previewView.image == nil) {
-            UIImage* symbol = [UIImage systemImageNamed:descriptor[@"symbol"] ?: @"app"];
-            card.previewView.image = symbol;
+            card.previewView.image = [UIImage systemImageNamed:descriptor[@"symbol"] ?: @"app"];
             card.previewView.contentMode = UIViewContentModeCenter;
             card.previewView.tintColor = UIColor.secondaryLabelColor;
         }
@@ -208,10 +210,10 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
         [close.trailingAnchor constraintEqualToAnchor:blur.contentView.trailingAnchor constant:-20.0],
         [close.widthAnchor constraintEqualToConstant:40.0],
         [close.heightAnchor constraintEqualToConstant:40.0],
-        [scroll.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:20.0],
+        [scroll.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:14.0],
         [scroll.leadingAnchor constraintEqualToAnchor:blur.contentView.leadingAnchor],
         [scroll.trailingAnchor constraintEqualToAnchor:blur.contentView.trailingAnchor],
-        [scroll.bottomAnchor constraintEqualToAnchor:blur.contentView.safeAreaLayoutGuide.bottomAnchor constant:-18.0],
+        [scroll.bottomAnchor constraintEqualToAnchor:blur.contentView.safeAreaLayoutGuide.bottomAnchor constant:-14.0],
         [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:20.0],
         [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-20.0],
         [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
@@ -222,19 +224,14 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.6
-                                                         target:self
-                                                       selector:@selector(refreshSnapshots)
-                                                       userInfo:nil
-                                                        repeats:YES];
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.75
+        target:self selector:@selector(refreshSnapshots) userInfo:nil repeats:YES];
 }
-
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     [self.refreshTimer invalidate];
     self.refreshTimer = nil;
 }
-
 - (void)refreshSnapshots {
     if (self.snapshotProvider == nil) return;
     [self.cards enumerateKeysAndObjectsUsingBlock:^(NSString* identifier,
@@ -247,24 +244,18 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
         card.previewView.image = snapshot;
     }];
 }
-
 - (void)cardTapped:(MosaicPhoneSnapshotCard*)card {
     NSString* identifier = card.surfaceIdentifier;
     if (identifier.length == 0) return;
     void (^selection)(NSString*) = self.selection;
-    [self dismissViewControllerAnimated:YES completion:^{
-        if (selection != nil) selection(identifier);
-    }];
+    [self dismissViewControllerAnimated:YES completion:^{ if (selection) selection(identifier); }];
 }
-
 - (void)closeTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
-
 - (void)dismissPan:(UIPanGestureRecognizer*)gesture {
     if (gesture.state != UIGestureRecognizerStateEnded) return;
     CGPoint velocity = [gesture velocityInView:self.view];
     if (velocity.y > 800.0 && fabs(velocity.y) > fabs(velocity.x)) [self closeTapped];
 }
-
 @end
 
 @interface MosaicPhoneExperienceController ()
@@ -279,15 +270,13 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
     dispatch_async(dispatch_get_main_queue(), ^{ [self mosaicCaptureHomeSnapshot]; });
 }
 
-- (void)displayController:(UIViewController*)controller
-               identifier:(NSString*)identifier
-                    title:(NSString*)title {
+- (void)displayController:(UIViewController*)controller identifier:(NSString*)identifier title:(NSString*)title {
     [super displayController:controller identifier:identifier title:title];
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
-        UIImage* snapshot = [self mosaicSnapshotView:controller.view maxWidth:720.0];
+        UIImage* snapshot = [self mosaicSnapshotController:controller];
         if (snapshot != nil && identifier.length > 0) self.mosaicSurfaceSnapshots[identifier] = snapshot;
     });
 }
@@ -295,9 +284,7 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
 - (void)showHomeAnimated:(BOOL)animated {
     [super showHomeAnimated:animated];
     __weak __typeof__(self) weakSelf = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [weakSelf mosaicCaptureHomeSnapshot];
-    });
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf mosaicCaptureHomeSnapshot]; });
 }
 
 - (void)switcherTapped {
@@ -321,9 +308,7 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
             if ([identifier isEqualToString:kMosaicPhoneExternalSurface]) {
                 return [MosaicExternalDisplayCoordinator.sharedCoordinator snapshotExternalDesktop];
             }
-            if ([identifier isEqualToString:self.activeSurfaceIdentifier]) {
-                [self mosaicRefreshActiveSnapshot];
-            }
+            if ([identifier isEqualToString:self.activeSurfaceIdentifier]) [self mosaicRefreshActiveSnapshot];
             return self.mosaicSurfaceSnapshots[identifier];
         }
         selection:^(NSString* identifier) {
@@ -346,14 +331,26 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
 - (void)mosaicRefreshActiveSnapshot {
     NSString* identifier = self.activeSurfaceIdentifier;
     if (identifier.length == 0) return;
-    if ([identifier isEqualToString:@"home"]) {
-        [self mosaicCaptureHomeSnapshot];
-        return;
-    }
+    if ([identifier isEqualToString:@"home"]) { [self mosaicCaptureHomeSnapshot]; return; }
     UIViewController* controller = self.surfaceControllers[identifier];
     if (controller == nil || !controller.isViewLoaded) return;
-    UIImage* snapshot = [self mosaicSnapshotView:controller.view maxWidth:720.0];
+    UIImage* snapshot = [self mosaicSnapshotController:controller];
     if (snapshot != nil) self.mosaicSurfaceSnapshots[identifier] = snapshot;
+}
+
+- (nullable UIImage*)mosaicSnapshotController:(UIViewController*)controller {
+    if ([controller isKindOfClass:MosaicGuestConsoleController.class]) {
+        UIImage* guest = [(MosaicGuestConsoleController*)controller snapshotGuestPresentation];
+        if (guest != nil) return guest;
+    }
+    if ([controller isKindOfClass:UINavigationController.class]) {
+        UIViewController* visible = ((UINavigationController*)controller).visibleViewController;
+        if ([visible isKindOfClass:MosaicGuestConsoleController.class]) {
+            UIImage* guest = [(MosaicGuestConsoleController*)visible snapshotGuestPresentation];
+            if (guest != nil) return guest;
+        }
+    }
+    return [self mosaicSnapshotView:controller.view maxWidth:720.0];
 }
 
 - (void)mosaicCaptureHomeSnapshot {
