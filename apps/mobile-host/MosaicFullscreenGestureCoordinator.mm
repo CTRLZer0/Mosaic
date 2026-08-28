@@ -1,10 +1,12 @@
 /*
- * Mosaic — fullscreen gesture coordinator.
+ * Mosaic — fullscreen/workspace gesture coordinator.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: interactive three-finger paging across fullscreen guest applications.
+ * Module: interactive three-finger paging across fullscreen guest applications
+ *         plus vertical Mission Control/show-desktop routing.
  * Changelog:
+ * - 2026-08-28: add vertical workspace gesture routing.
  * - 2026-08-28: register the three-finger conflict with Accessibility Zoom.
  * - 2026-08-28: harden direction locking, cancellation and velocity completion.
  * - 2026-08-28: initial implementation.
@@ -23,6 +25,8 @@ static const CGFloat kDirectionLockDistance = 10.0;
 static const CGFloat kCompletionDistanceFraction = 0.18;
 static const CGFloat kCompletionVelocity = 720.0;
 static const CGFloat kHorizontalDominance = 1.15;
+static const CGFloat kVerticalDistance = 72.0;
+static const CGFloat kVerticalVelocity = 620.0;
 
 @interface MosaicFullscreenGestureCoordinator () <UIGestureRecognizerDelegate>
 @property(nonatomic, weak) UIViewController* hostController;
@@ -42,9 +46,6 @@ static const CGFloat kHorizontalDominance = 1.15;
     _hostController = hostController;
     [hostController loadViewIfNeeded];
 
-    // Apple reserves three-finger gestures for Accessibility Zoom when that
-    // feature is enabled. Register the conflict once so iOS can present the
-    // user's choice rather than silently stealing either Mosaic or Zoom.
     static dispatch_once_t zoomConflictToken;
     dispatch_once(&zoomConflictToken, ^{
         UIAccessibilityRegisterGestureConflictWithZoom();
@@ -54,9 +55,6 @@ static const CGFloat kHorizontalDominance = 1.15;
                                                          action:@selector(handleThreeFingerPan:)];
     _panGesture.minimumNumberOfTouches = 3;
     _panGesture.maximumNumberOfTouches = 3;
-    // Once the desktop gesture is recognized, cancel any provisional guest
-    // touch sequence. MosaicGuestInputView converts cancellation into mouse-up,
-    // so an app cannot be left with a synthetic button held while switching.
     _panGesture.cancelsTouchesInView = YES;
     _panGesture.delaysTouchesBegan = NO;
     _panGesture.delaysTouchesEnded = NO;
@@ -79,9 +77,6 @@ static const CGFloat kHorizontalDominance = 1.15;
     UIView* desktop = self.hostController.view;
     if (desktop == nil) return @[];
 
-    // If an application eventually owns multiple fullscreen windows, keep only
-    // its topmost one for this app-level gesture. Window-to-window navigation
-    // remains a separate concern from application switching.
     NSMutableDictionary<NSString*, MosaicDesktopWindowView*>* topWindowByEntry =
         [NSMutableDictionary dictionary];
     for (UIView* view in [desktop.subviews reverseObjectEnumerator]) {
@@ -117,9 +112,7 @@ static const CGFloat kHorizontalDominance = 1.15;
 - (nullable MosaicDesktopWindowView*)topmostFullscreenGuestWindow {
     UIView* desktop = self.hostController.view;
     for (UIView* view in [desktop.subviews reverseObjectEnumerator]) {
-        if ([self isEligibleFullscreenGuestWindow:view]) {
-            return (MosaicDesktopWindowView*)view;
-        }
+        if ([self isEligibleFullscreenGuestWindow:view]) return (MosaicDesktopWindowView*)view;
     }
     return nil;
 }
@@ -235,6 +228,20 @@ static const CGFloat kHorizontalDominance = 1.15;
     }];
 }
 
+- (BOOL)performVerticalGestureIfNeededWithTranslation:(CGPoint)translation
+                                              velocity:(CGPoint)velocity {
+    BOOL translationVertical = std::fabs(translation.y) > std::fabs(translation.x) * kHorizontalDominance;
+    BOOL velocityVertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
+    BOOL distanceReached = translationVertical && std::fabs(translation.y) >= kVerticalDistance;
+    BOOL velocityReached = velocityVertical && std::fabs(velocity.y) >= kVerticalVelocity;
+    if (self.verticalGestureHandler == nil || (!distanceReached && !velocityReached)) return NO;
+    CGFloat directionValue = velocityReached ? velocity.y : translation.y;
+    NSInteger direction = directionValue < 0.0 ? 1 : -1;
+    [self finishInteractiveTransition:NO];
+    self.verticalGestureHandler(direction);
+    return YES;
+}
+
 #pragma mark - Gesture handling
 
 - (void)handleThreeFingerPan:(UIPanGestureRecognizer*)gesture {
@@ -251,11 +258,12 @@ static const CGFloat kHorizontalDominance = 1.15;
         case UIGestureRecognizerStateEnded: {
             CGPoint translation = [gesture translationInView:desktop];
             CGPoint velocity = [gesture velocityInView:desktop];
+            if ([self performVerticalGestureIfNeededWithTranslation:translation velocity:velocity]) break;
+
             BOOL translationHorizontal =
                 std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
             BOOL velocityHorizontal =
                 std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
-
             if (self.targetWindow == nil && velocityHorizontal) {
                 [self selectTargetForHorizontalTranslation:velocity.x];
             }
@@ -283,21 +291,24 @@ static const CGFloat kHorizontalDominance = 1.15;
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)gestureRecognizer {
     if (gestureRecognizer != self.panGesture) return YES;
-
-    // Three-finger swipes are meaningful accessibility gestures under
-    // VoiceOver/Switch Control. Mosaic must not compete with those modes.
     if (UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) return NO;
-
-    NSArray<MosaicDesktopWindowView*>* windows = [self fullscreenGuestWindows];
-    if (windows.count < 2 || [self topmostFullscreenGuestWindow] == nil) return NO;
 
     CGPoint velocity = [self.panGesture velocityInView:self.hostController.view];
     CGFloat magnitude = std::hypot(velocity.x, velocity.y);
-    if (magnitude > 80.0 &&
-        std::fabs(velocity.x) <= std::fabs(velocity.y) * kHorizontalDominance) {
-        return NO;
+    if (magnitude <= 80.0) {
+        // Let the recognizer begin and direction-lock after the user's intent
+        // becomes measurable. Vertical workspace gestures must work even when
+        // no guest application is currently fullscreen.
+        return self.verticalGestureHandler != nil || [self fullscreenGuestWindows].count >= 2;
     }
-    return YES;
+
+    BOOL horizontal = std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
+    BOOL vertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
+    if (vertical) return self.verticalGestureHandler != nil;
+    if (horizontal) {
+        return [self fullscreenGuestWindows].count >= 2 && [self topmostFullscreenGuestWindow] != nil;
+    }
+    return NO;
 }
 
 @end
