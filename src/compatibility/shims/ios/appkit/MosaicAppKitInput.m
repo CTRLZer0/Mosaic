@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-28 — compile the private menu bridge in this transport unit and select runner app groups dynamically.
  * - 2026-08-28 — route host menu snapshots/actions over the existing bounded input stream.
  * - 2026-08-28 — extract input delivery from the AppKit core facade.
  */
@@ -13,6 +14,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
+#import "MosaicAppKitMenuBridge.inc"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -48,11 +50,8 @@ static NSString* MosaicSafeGuestKey(void) {
 }
 
 static NSString* MosaicInputPath(void) {
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
-    if (groupURL == nil) {
-        return nil;
-    }
+    NSURL* groupURL = MosaicRunnerContainerURL();
+    if (groupURL == nil) return nil;
     NSURL* directoryURL = [groupURL URLByAppendingPathComponent:
         @"MosaicRunner/input" isDirectory:YES];
     return [[directoryURL URLByAppendingPathComponent:MosaicSafeGuestKey()]
@@ -142,9 +141,6 @@ static NSString* MosaicInputPath(void) {
 - (BOOL)isDirectionInvertedFromDevice { return NO; }
 @end
 
-/// Host-control messages share the same generation-keyed stream as pointer and
-/// keyboard input. Keeping one transport prevents a second unauthenticated IPC
-/// surface and makes the future runner-slot migration atomic.
 static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
     NSString* kind = payload[@"kind"];
     if ([kind isEqualToString:@"menuSnapshot"]) {
@@ -161,9 +157,7 @@ static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
 }
 
 static void MosaicSendInputEventToView(NSDictionary* payload) {
-    if (![payload isKindOfClass:NSDictionary.class] || MosaicHandleControlPayload(payload)) {
-        return;
-    }
+    if (![payload isKindOfClass:NSDictionary.class] || MosaicHandleControlPayload(payload)) return;
     if (MosaicEventView == nil) return;
 
     NSString* kind = payload[@"kind"];
@@ -173,8 +167,6 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
     CGFloat height = MAX(1.0, viewBounds.size.height);
     CGFloat x = MIN(MAX([payload[@"x"] doubleValue], 0.0), width);
     CGFloat y = MIN(MAX([payload[@"y"] doubleValue], 0.0), height);
-    // UIKit and ImGui use a top-left origin, while an AppKit event location is
-    // measured from the bottom-left of the content view.
     CGPoint location = CGPointMake(x, height - y);
     NSUInteger modifiers = (NSUInteger)[payload[@"modifiers"] unsignedIntegerValue];
     NSInteger button = [payload[@"button"] integerValue];
@@ -231,9 +223,7 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
     } else if ([kind isEqualToString:@"flagsChanged"]) {
         selector = @selector(flagsChanged:);
     }
-    if (selector == NULL || ![eventView respondsToSelector:selector]) {
-        return;
-    }
+    if (selector == NULL || ![eventView respondsToSelector:selector]) return;
     typedef void (*EventMessage)(id, SEL, id);
     ((EventMessage)objc_msgSend)(MosaicEventView, selector, event);
     if (!MosaicLoggedInput) {
@@ -244,17 +234,9 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
 
 void MosaicPollInputEvents(void) {
     NSString* path = MosaicInputPath();
-    // Menu/control commands may arrive before the first AppKit content view has
-    // materialized, so polling cannot depend on MosaicEventView being non-nil.
     if (path.length == 0) return;
-    if (MosaicInputRemainder == nil) {
-        MosaicInputRemainder = [NSMutableData data];
-    }
+    if (MosaicInputRemainder == nil) MosaicInputRemainder = [NSMutableData data];
 
-    // The input file is an append-only stream. Reading it from byte zero on
-    // every swap made the cost grow with the number of touch/mouse events and
-    // eventually starved MemDBG's event loop. Tail only the newly appended
-    // bytes, and retain one incomplete JSON line across polls.
     int fd = open(path.fileSystemRepresentation, O_RDONLY);
     if (fd < 0) return;
     struct stat attributes;
@@ -270,7 +252,7 @@ void MosaicPollInputEvents(void) {
     if ((uint64_t)MosaicInputOffset < fileSize &&
         lseek(fd, (off_t)MosaicInputOffset, SEEK_SET) != (off_t)-1) {
         uint8_t chunk[16 * 1024];
-        size_t budget = 256 * 1024; // Bound input work per guest iteration.
+        size_t budget = 256 * 1024;
         while (budget > 0) {
             const size_t requested = MIN(sizeof(chunk), budget);
             const ssize_t count = read(fd, chunk, requested);
@@ -286,22 +268,13 @@ void MosaicPollInputEvents(void) {
     NSUInteger consumed = 0;
     for (NSUInteger index = 0; index < MosaicInputRemainder.length; ++index) {
         if (bytes[index] != '\n') continue;
-        NSData* line = [MosaicInputRemainder subdataWithRange:
-            NSMakeRange(consumed, index - consumed)];
+        NSData* line = [MosaicInputRemainder subdataWithRange:NSMakeRange(consumed, index - consumed)];
         NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:line options:0 error:nil];
-        if ([payload isKindOfClass:NSDictionary.class]) {
-            MosaicSendInputEventToView(payload);
-        }
+        if ([payload isKindOfClass:NSDictionary.class]) MosaicSendInputEventToView(payload);
         consumed = index + 1;
     }
     if (consumed > 0) {
-        [MosaicInputRemainder replaceBytesInRange:NSMakeRange(0, consumed)
-                                        withBytes:NULL length:0];
+        [MosaicInputRemainder replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
     }
-    // A malformed producer must not turn this stream into an unbounded
-    // allocation. Drop an oversized partial line and recover on the next
-    // complete event.
-    if (MosaicInputRemainder.length > 1024 * 1024) {
-        [MosaicInputRemainder setLength:0];
-    }
+    if (MosaicInputRemainder.length > 1024 * 1024) [MosaicInputRemainder setLength:0];
 }
