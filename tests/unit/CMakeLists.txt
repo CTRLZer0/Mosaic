@@ -36,6 +36,10 @@ add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
 target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
 add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
 
+add_executable(mosaic_runner_environment_test runner_environment_test.cpp)
+target_link_libraries(mosaic_runner_environment_test PRIVATE mosaic::process)
+add_test(NAME runner_environment_contracts COMMAND mosaic_runner_environment_test)
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
