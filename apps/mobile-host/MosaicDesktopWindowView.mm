@@ -5,6 +5,7 @@
  *
  * Module: movable/resizable desktop window shared by Library and guest applications.
  * Changelog:
+ * - 2026-08-28: expose move completion and Space membership to workspace policy.
  * - 2026-08-28: leave initial geometry to the desktop workspace.
  * - 2026-08-28: initial implementation.
  */
@@ -45,6 +46,7 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
     if (!self) return nil;
 
     _windowIdentifier = NSUUID.UUID.UUIDString;
+    _spaceIdentifier = @"space.0";
     _minimumWindowSize = CGSizeMake(360.0, 260.0);
     self.backgroundColor = UIColor.clearColor;
     self.layer.cornerRadius = 20.0;
@@ -196,8 +198,13 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
     frame.origin.y += translation.y;
     self.frame = frame;
     if (gesture.state == UIGestureRecognizerStateEnded ||
-        gesture.state == UIGestureRecognizerStateCancelled) {
+        gesture.state == UIGestureRecognizerStateCancelled ||
+        gesture.state == UIGestureRecognizerStateFailed) {
         [self clampToDesktopBounds:self.superview.bounds];
+        id<MosaicDesktopWindowViewDelegate> delegate = self.delegate;
+        if ([delegate respondsToSelector:@selector(desktopWindow:didFinishMovingWithFrame:)]) {
+            [delegate desktopWindow:self didFinishMovingWithFrame:self.frame];
+        }
     }
 }
 
