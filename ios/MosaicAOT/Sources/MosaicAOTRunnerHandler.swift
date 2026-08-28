@@ -178,6 +178,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 // a stable, collision-free filename so the host can consume
                 // the latest frame while the guest event loop is alive.
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
+                // Qt otherwise collapses all platform-plugin load failures to
+                // the generic "cocoa was found" message. Keep its loader
+                // diagnostics in the persistent per-run log.
+                setenv("QT_DEBUG_PLUGINS", "1", 1)
+                setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
                 // MemDBG's ImGui loader opens the desktop OpenGL.framework
                 // path directly. Point the dlopen interposer at the signed
                 // compatibility framework bundled inside this appex.

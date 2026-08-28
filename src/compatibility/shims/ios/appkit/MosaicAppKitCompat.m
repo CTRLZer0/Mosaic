@@ -14,8 +14,10 @@
 
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <Metal/Metal.h>
 #import <OpenGLES/EAGL.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
 
 #include <dlfcn.h>
@@ -1006,6 +1008,34 @@ static void MosaicPublishUI(void) {
         _subviews = @[];
     }
     return self;
+}
+
+- (void)setWantsLayer:(BOOL)wantsLayer {
+    _wantsLayer = wantsLayer;
+    if (!wantsLayer || self.layer != nil) {
+        return;
+    }
+    // Qt creates Cocoa views before it knows which renderer will be selected.
+    // Give layer-backed views a real Metal layer so both Qt Quick/RHI and
+    // Cocoa OpenGL paths have a native drawable contract to query.
+    CAMetalLayer* metalLayer = [CAMetalLayer layer];
+    metalLayer.device = MTLCreateSystemDefaultDevice();
+    metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    metalLayer.framebufferOnly = NO;
+    metalLayer.frame = self.bounds;
+    metalLayer.drawableSize = CGSizeMake(self.bounds.size.width,
+                                         self.bounds.size.height);
+    self.layer = metalLayer;
+}
+
+- (void)setFrame:(CGRect)frame {
+    _frame = frame;
+    if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
+        CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
+        metalLayer.frame = self.bounds;
+        metalLayer.drawableSize = CGSizeMake(frame.size.width, frame.size.height);
+    }
+    MosaicPublishUI();
 }
 
 - (NSDictionary*)mosaicDescription {
