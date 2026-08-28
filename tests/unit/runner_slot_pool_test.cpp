@@ -44,8 +44,8 @@ int main() {
     require(static_cast<bool>(pool.release(editor)), "guest release succeeds");
     require(!static_cast<bool>(pool.acquire("com.example.Terminal", third)),
             "released slot cannot be reused before sanitization");
-    require(static_cast<bool>(pool.markSanitized(editor.index)),
-            "host marks wiped slot as reusable");
+    require(static_cast<bool>(pool.markSanitized(editor)),
+            "exact released lease marks wiped slot as reusable");
     require(static_cast<bool>(pool.acquire("com.example.Terminal", third)),
             "sanitized slot can host a new guest");
     require(third.index == editor.index && third.generation > editor.generation,
@@ -53,8 +53,19 @@ int main() {
     require(!static_cast<bool>(pool.release(editor)),
             "stale lease cannot release a newer guest");
 
+    // Model asynchronous cleanup completion: after generation 2 has finished,
+    // a delayed generation-1 sanitizer must not make generation 2 reusable.
+    require(static_cast<bool>(pool.release(third)),
+            "new generation transitions to sanitization state");
+    require(!static_cast<bool>(pool.markSanitized(editor)),
+            "stale cleanup completion cannot sanitize a newer generation");
+    require(static_cast<bool>(pool.markSanitized(third)),
+            "current generation cleanup completion is accepted");
+
     const auto state = pool.snapshot();
     require(state.size() == 2, "slot snapshots expose fixed pool state");
+    require(state[third.index].state == RunnerSlotState::Ready,
+            "successfully sanitized slot returns to ready state");
 
     std::cout << "mosaic runner slot tests passed\n";
     return 0;
