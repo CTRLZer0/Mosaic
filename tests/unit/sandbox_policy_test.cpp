@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <utility>
 
 namespace {
 
@@ -31,7 +32,8 @@ int main() {
     roots.readOnlyRoots = {"/System/Library", "/usr/lib", "/runtime/Frameworks"};
     roots.executableRoots = {"/runtime/Frameworks", "/usr/lib"};
 
-    require(sandbox.configure(std::move(roots)), "strict sandbox configures");
+    require(static_cast<bool>(sandbox.configure(std::move(roots))),
+            "strict sandbox configures");
     require(sandbox.allows("/container/Apps/com.example.Editor/Guest.app/Contents/MacOS/editor",
                            SandboxAccess::Execute),
             "guest executable is allowed");
