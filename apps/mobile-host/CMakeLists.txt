@@ -40,9 +40,14 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicAccountController.mm
     MosaicRunnerSlotCoordinator.mm
     MosaicDesktopAppearance.mm
+    MosaicDefaultWallpaperView.mm
+    MosaicDesktopLayoutStore.mm
+    MosaicDesktopIconGridView.mm
+    MosaicDesktopCustomizeController.mm
+    MosaicDesktopWindowView.mm
+    MosaicDesktopGuestLaunchCoordinator.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
-    MosaicDesktopController+Account.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
@@ -52,9 +57,13 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicShortcutController.mm)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
-# Static resources bundled with the app (credits banner, …).
+
+# Static resources bundled with the app. The default desktop renders the same
+# canonical Mosaic logo used by the repository instead of maintaining a second
+# branding asset that could drift over time.
 set(MOSAIC_MOBILE_HOST_RESOURCES
-    Resources/credits-banner.png)
+    Resources/credits-banner.png
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
@@ -111,7 +120,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     z)
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
-        "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
+        "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK")
 endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
