@@ -4,6 +4,9 @@ set -euo pipefail
 # Mosaic — device smoke-test runner.
 # Copyright (C) 2026 Mosaic contributors.
 # SPDX-License-Identifier: AGPL-3.0-only
+# Module: repeatable CoreDevice smoke tests for imported guest applications.
+# Changelog:
+# - 2026-08-28 — terminate an existing host explicitly before injecting a run.
 #
 # Installs the current host build, launches imported guests without UI taps,
 # pulls the persistent run journal and captures the host window on-device.
@@ -195,9 +198,35 @@ if sys.argv[4]:
 print(json.dumps(values, separators=(",", ":")))
 PY
     )
+    local process_snapshot="$launch_directory/processes-before-launch.json"
+    xcrun devicectl device info processes \
+        --device "$DEVICE" \
+        --json-output "$process_snapshot" \
+        --quiet >/dev/null 2>&1 || true
+    while IFS= read -r process_id; do
+        [[ -n "$process_id" ]] || continue
+        xcrun devicectl device process terminate \
+            --device "$DEVICE" \
+            --pid "$process_id" \
+            --timeout 30 \
+            --quiet || true
+    done < <(python3 - "$process_snapshot" <<'PY'
+import json
+import sys
+
+try:
+    processes = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    processes = {}
+for process in processes.get("result", {}).get("runningProcesses", []):
+    executable = process.get("executable", "")
+    if executable.endswith("/MosaicMobile"):
+        print(process.get("processIdentifier", ""))
+PY
+    )
+    sleep 1
     xcrun devicectl device process launch \
         --device "$DEVICE" \
-        --terminate-existing \
         --environment-variables "$environment" \
         --json-output "$launch_directory/devicectl-launch.json" \
         --log-output "$launch_directory/devicectl-launch.log" \
