@@ -14,6 +14,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MosaicDesktopGuestLaunchCoordinator : NSObject
 + (instancetype)sharedCoordinator;
+
+/// YES only when each concurrent guest is actually bound to a distinct
+/// generation-owned runner slot/app-group. The desktop must not infer this from
+/// its ability to draw multiple windows.
+@property(nonatomic, readonly) BOOL supportsConcurrentIsolatedGuests;
+
 - (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
                        completion:(void (^)(MosaicGuestConsoleController* _Nullable controller,
                                             NSError* _Nullable error))completion;
