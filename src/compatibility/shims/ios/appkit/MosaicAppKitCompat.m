@@ -339,6 +339,7 @@ static NSMutableData* MosaicInputRemainder;
 static BOOL MosaicLoggedInput = NO;
 static CGPoint MosaicLastEventLocation = {0.0, 0.0};
 static void MosaicPollInputEvents(void);
+static char MosaicApplicationMenuKey;
 
 // GLFW exposes an NSOpenGLContext to the guest, while iOS only offers EAGL.
 // Keep a small off-screen OpenGL ES target behind that object. The
@@ -1785,7 +1786,6 @@ static void MosaicPollInputEvents(void) {
 
 @interface NSApplication : NSResponder
 {
-    NSMenu* _menu;
     id _appearance;
     id _applicationIconImage;
     BOOL _active;
@@ -2490,8 +2490,13 @@ typedef unsigned int MOSAIC_GLuint;
 }
 - (BOOL)isRunning { return MosaicApplicationRunning; }
 - (BOOL)isActive { return _active; }
-- (void)setMenu:(NSMenu*)menu { _menu = menu; }
-- (NSMenu*)menu { return _menu; }
+- (void)setMenu:(NSMenu*)menu {
+    objc_setAssociatedObject(self, &MosaicApplicationMenuKey, menu,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (NSMenu*)menu {
+    return objc_getAssociatedObject(self, &MosaicApplicationMenuKey);
+}
 - (void)setAppearance:(id)appearance { _appearance = appearance; }
 - (id)effectiveAppearance { return _appearance ?: [NSAppearance currentAppearance]; }
 - (void)setApplicationIconImage:(id)image { _applicationIconImage = image; }
