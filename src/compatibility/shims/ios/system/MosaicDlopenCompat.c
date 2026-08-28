@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
- * Changelog: 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
+ * Changelog:
+ * - 2026-08-28 — resolve every Qt plugin eagerly to prevent lazy-binding crashes.
+ * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  */
 
 #include <dlfcn.h>
@@ -45,21 +47,18 @@ void* dlopen(const char* path, int mode) {
             return handle;
         }
     }
-    // Qt loads QPA plugins with a lazy/local handle. That is unsafe for the
-    // desktop plugin on iOS: its two-level imports can retain a null lazy
-    // pointer even after Mosaic has loaded the typed compatibility provider.
-    // Resolve the plugin against the global provider namespace while loading
-    // it, so a missing symbol is reported by dlopen instead of crashing at the
-    // first screen update.
-    const int isQtPlatformPlugin = path != NULL &&
-        (strstr(path, "libqcocoa") != NULL || strstr(path, "/platforms/") != NULL);
-    const int pluginMode = isQtPlatformPlugin
+    // Qt loads plugins with lazy/local handles. That is unsafe for desktop
+    // plugins on iOS: two-level imports can retain a null lazy pointer even
+    // after Mosaic has loaded a typed compatibility provider. Resolve every
+    // Qt plugin against the global provider namespace while loading it, so a
+    // missing symbol is reported by dlopen instead of crashing on first use.
+    const int isQtPlugin = path != NULL && strstr(path, "/plugins/") != NULL;
+    const int pluginMode = isQtPlugin
         ? (mode | RTLD_NOW | RTLD_GLOBAL)
         : mode;
     void* handle = nativeDlopen(path, pluginMode);
     if (handle == NULL && path != NULL &&
-        (strstr(path, "libqcocoa") != NULL ||
-         strstr(path, "/platforms/") != NULL ||
+        (strstr(path, "/plugins/") != NULL ||
          strstr(path, "libQt6") != NULL)) {
         const char* reason = nativeDlerror != NULL ? nativeDlerror() : NULL;
         fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
