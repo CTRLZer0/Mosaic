@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-28 — pass the process environment to guest main entry points.
  * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
+ * - 2026-08-28 — append a post-signal backtrace to persistent guest logs.
  */
 
 import Darwin
@@ -39,6 +40,20 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
         }
         message.withUTF8Buffer { bytes in
             _ = write(fd, bytes.baseAddress, bytes.count)
+        }
+        let stackHeader = "[MosaicRunner] crash backtrace:\n"
+        stackHeader.withCString { bytes in
+            _ = write(fd, bytes, strlen(bytes))
+        }
+        // `backtrace_symbols_fd` writes directly to the already-open append
+        // descriptor and does not require allocating symbol strings in the
+        // signal path. This keeps the post-mortem record useful even when the
+        // guest faults inside a dynamic-loader callback.
+        withUnsafeTemporaryAllocation(of: UnsafeMutableRawPointer?.self, capacity: 64) { frames in
+            let frameCount = backtrace(frames.baseAddress, Int32(frames.count))
+            if frameCount > 0 {
+                backtrace_symbols_fd(frames.baseAddress, frameCount, fd)
+            }
         }
         _ = fsync(fd)
     }
