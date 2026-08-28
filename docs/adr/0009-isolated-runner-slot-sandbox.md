@@ -44,3 +44,5 @@ The packaging integration must then:
 5. update frame/input/OpenGL/Metal IPC to use `MOSAIC_RUNNER_APP_GROUP` rather than the global legacy group;
 6. release the lease on every termination/failure path;
 7. wipe the slot's guest-owned state and call `markSanitized(lease)` only after cleanup for that exact generation completes.
+
+The active application-compatibility branch currently adds layer-backed frame streaming through the legacy global app group. When that work is synchronized into this branch, the frame path is explicitly part of step 5 and must be converted to the lease-specific app group rather than copied unchanged.
