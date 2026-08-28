@@ -243,6 +243,8 @@ __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityApplicationRole = @"AXApplication";
 __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityGrowAreaRole = @"AXGrowArea";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityMenuButtonRole = @"AXMenuButton";
 
 // C functions di accessibility di AppKit (NSAccessibility.h). Sono l'unico
 // tipo di superficie AppKit non basato su classi/metodi. Stub inerti: il
