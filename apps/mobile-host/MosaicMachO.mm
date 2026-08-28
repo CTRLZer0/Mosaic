@@ -161,6 +161,12 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
                 // @rpath/MT.framework/MT, che RI-ESPORTA il vero
                 // CoreGraphics e aggiunge gli stub display mancanti.
                 replacement = @"@rpath/MT.framework/MT";
+            } else if ([path containsString:@"/ColorSync.framework/"]) {
+                // Qt Cocoa imports CGDisplayCreateUUIDFromDisplayID through
+                // ColorSync's macOS install name. Use a distinct re-export
+                // identity backed by MT so dyld can satisfy that two-level
+                // import without duplicating the CoreGraphics provider.
+                replacement = @"@rpath/ColorSync.framework/ColorSync";
             } else if ([path containsString:@"/Foundation.framework/"]) {
                 // Foundation esiste su iOS ma manca di alcune classi
                 // macOS-only (NSAppleEventDescriptor, NSScriptCommand,
