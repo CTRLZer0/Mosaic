@@ -1,4 +1,12 @@
 #!/bin/bash
+# Mosaic — mobile host and AOT packaging
+# Copyright (C) 2026 Mosaic contributors.
+# License: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
+# Module: builds, packages, signs, and installs the mobile host and runner.
+# Changelog:
+# - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,25 +57,33 @@ else
         --existing-source "$ROOT/src/compatibility/shims/ios"
 fi
 
-xcodebuild -project build-ios/Mosaic.xcodeproj \
-    -target mosaic_mobile_host \
-    -configuration Debug \
-    -sdk iphoneos \
-    CODE_SIGNING_ALLOWED=NO \
-    -allowProvisioningUpdates \
-    -allowProvisioningDeviceRegistration build
+if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_HOST_BUILD=1: riuso mosaic_mobile_host già compilato."
+else
+    xcodebuild -project build-ios/Mosaic.xcodeproj \
+        -target mosaic_mobile_host \
+        -configuration Debug \
+        -sdk iphoneos \
+        CODE_SIGNING_ALLOWED=NO \
+        -allowProvisioningUpdates \
+        -allowProvisioningDeviceRegistration build
+fi
 
 # Build the AOT execution runner. It is an NSExtension because iOS grants
 # extension containers the executable-mapping sandbox capability that a normal
 # application data container does not receive.
 (cd ios/MosaicAOT && xcodegen generate --spec project.yml > /dev/null)
-xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
-    -target MosaicAOT \
-    -configuration Debug \
-    -sdk iphoneos \
-    CODE_SIGNING_ALLOWED=NO \
-    SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
-    OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
+if [ "${MOSAIC_SKIP_AOT_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_AOT_BUILD=1: riuso MosaicAOT.appex già compilato."
+else
+    xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+        -target MosaicAOT \
+        -configuration Debug \
+        -sdk iphoneos \
+        CODE_SIGNING_ALLOWED=NO \
+        SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
+        OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
+fi
 
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
@@ -87,6 +103,14 @@ latest_profile() {
 OUT_APP="/tmp/MosaicMobile.app"
 APPEX_OUT="/tmp/MosaicAOT.appex"
 rm -rf "$OUT_APP" "$APPEX_OUT"
+if [ ! -d build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app ]; then
+    echo "Prodotto host assente: eseguire prima una build di mosaic_mobile_host." >&2
+    exit 1
+fi
+if [ ! -d ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex ]; then
+    echo "Prodotto AOT assente: eseguire prima una build di MosaicAOT." >&2
+    exit 1
+fi
 cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
 cp -R ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex "$APPEX_OUT"
 xattr -cr "$OUT_APP" "$APPEX_OUT"

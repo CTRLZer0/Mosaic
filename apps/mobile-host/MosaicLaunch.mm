@@ -31,7 +31,7 @@ static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
 // Bump whenever a compatibility framework gains/changes exported symbols:
 // an existing staged Brave bundle must be re-patched before the next dlopen.
-static NSString* const kGuestBundleCacheVersion = @"14";
+static NSString* const kGuestBundleCacheVersion = @"15";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
