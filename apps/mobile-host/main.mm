@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: select dedicated iPhone or iPad presentation shells at scene creation.
  * - 2026-08-28: make the workspace experience layer the root desktop presenter.
  * - 2026-08-28: install desktop-level three-finger fullscreen app switching.
  * - 2026-08-28: let desktop chrome own the integrated Liquid Glass account control.
@@ -17,9 +18,10 @@
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
-#import "MosaicDesktopController.h"
 #import "MosaicDesktopExperienceController.h"
 #import "MosaicLogManager.h"
+#import "MosaicMobileHostController.h"
+#import "MosaicPhoneController.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -64,8 +66,8 @@
     }
 }
 
-- (void)scheduleAutomationForDesktopController:(MosaicDesktopController*)desktopController {
-    if (self.automationScheduled || desktopController == nil) return;
+- (void)scheduleAutomationForHostController:(id<MosaicMobileHostController>)hostController {
+    if (self.automationScheduled || hostController == nil) return;
     const char* bundleIdentifierValue = getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER");
     const char* importPathValue = getenv("MOSAIC_AUTOTEST_IMPORT_PATH");
     NSString* bundleIdentifier = bundleIdentifierValue != NULL
@@ -76,7 +78,7 @@
     self.automationScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [desktopController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
+        [hostController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -85,8 +87,8 @@
 }
 
 - (void)routeURLContexts:(NSSet<UIOpenURLContext*>*)contexts
-     toDesktopController:(MosaicDesktopController*)desktopController {
-    if (contexts.count == 0 || desktopController == nil) return;
+        toHostController:(id<MosaicMobileHostController>)hostController {
+    if (contexts.count == 0 || hostController == nil) return;
     NSMutableArray<NSURL*>* importURLs = [NSMutableArray arrayWithCapacity:contexts.count];
     NSMutableArray<NSURL*>* launchURLs = [NSMutableArray array];
     for (UIOpenURLContext* context in contexts) {
@@ -96,9 +98,16 @@
         else [importURLs addObject:url];
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        for (NSURL* launchURL in launchURLs) [desktopController handleMosaicLaunchURL:launchURL];
-        if (importURLs.count > 0) [desktopController importExternalURLs:importURLs];
+        for (NSURL* launchURL in launchURLs) [hostController handleMosaicLaunchURL:launchURL];
+        if (importURLs.count > 0) [hostController importExternalURLs:importURLs];
     });
+}
+
+- (UIViewController<MosaicMobileHostController>*)hostControllerForWindowScene:(UIWindowScene*)windowScene {
+    if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        return [[MosaicPhoneController alloc] init];
+    }
+    return [[MosaicDesktopExperienceController alloc] init];
 }
 
 - (void)scene:(UIScene*)scene
@@ -109,19 +118,19 @@
     UIWindowScene* windowScene = (UIWindowScene*)scene;
 
     self.mainWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
-    MosaicDesktopExperienceController* desktopController =
-        [[MosaicDesktopExperienceController alloc] init];
-    self.mainWindow.rootViewController = desktopController;
+    UIViewController<MosaicMobileHostController>* hostController =
+        [self hostControllerForWindowScene:windowScene];
+    self.mainWindow.rootViewController = hostController;
     [self.mainWindow makeKeyAndVisible];
-    [self routeURLContexts:options.URLContexts toDesktopController:desktopController];
-    [self scheduleAutomationForDesktopController:desktopController];
+    [self routeURLContexts:options.URLContexts toHostController:hostController];
+    [self scheduleAutomationForHostController:hostController];
 }
 
 - (void)scene:(UIScene*)scene openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts {
     (void)scene;
-    MosaicDesktopController* desktopController =
-        (MosaicDesktopController*)self.mainWindow.rootViewController;
-    [self routeURLContexts:URLContexts toDesktopController:desktopController];
+    UIViewController* root = self.mainWindow.rootViewController;
+    if (![root conformsToProtocol:@protocol(MosaicMobileHostController)]) return;
+    [self routeURLContexts:URLContexts toHostController:(id<MosaicMobileHostController>)root];
 }
 
 @end
