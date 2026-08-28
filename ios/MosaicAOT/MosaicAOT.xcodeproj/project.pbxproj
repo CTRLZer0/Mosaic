@@ -20,6 +20,7 @@
 		3AAF872CF81394F02C4AA23C /* CommandRuntimeFilesystem.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AEB020D68BF07FD74434CC6F /* CommandRuntimeFilesystem.cpp */; };
 		41DDD41D7CCB2745C1415692 /* MosaicSys.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C6D1829A7AA690357C332D7 /* MosaicSys.framework */; };
 		42B3BAACD17E7DE090EFEDAA /* MosaicCoreFoundationShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8CFBDA4720ED9A5FB18A0603 /* MosaicCoreFoundationShim.framework */; };
+		484430EFB7C112167DD36438 /* MosaicCFNetworkCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */; };
 		4E21E15707C358FCB46E7062 /* MosaicHIToolboxShim.m in Sources */ = {isa = PBXBuildFile; fileRef = 84FF4B0755DD17AC43516C5B /* MosaicHIToolboxShim.m */; };
 		4EAEB1599FE862AC5C6C559F /* CommandBuiltinsWrite.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 7360501A602BCA38D2033514 /* CommandBuiltinsWrite.cpp */; };
 		521CAEB03EC20C246D55F0CD /* MosaicSystemCompat.c in Sources */ = {isa = PBXBuildFile; fileRef = 7D03038FF55B6CF8AE970C14 /* MosaicSystemCompat.c */; };
@@ -36,6 +37,8 @@
 		8B99E93BD26885AE594335B1 /* MosaicAudioShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5F5A7792027374AECA5E87E0 /* MosaicAudioShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		90B65F37B1C71A78993543A3 /* MosaicIOKitShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8374BD72658B026C5F93B0BA /* MosaicIOKitShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		94318B2E0572DAC4276A927D /* CommandBuiltinsText.cpp in Sources */ = {isa = PBXBuildFile; fileRef = BF8326F1B6D133D7329F1D59 /* CommandBuiltinsText.cpp */; };
+		99DFA1A73BEB3A7BF027A495 /* MosaicCFNetworkCompat.m in Sources */ = {isa = PBXBuildFile; fileRef = 9C847EBCF77B3BA214965658 /* MosaicCFNetworkCompat.m */; };
+		9A89AF85BD29FAF375B325BF /* MosaicCFNetworkCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		9B1B77B9BE4481FD2D86CE22 /* CommandRuntime.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 063183194B2DD5642DE20AD0 /* CommandRuntime.cpp */; };
 		9D70FBB52127567418B7912C /* MosaicMacOSCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C28EDFB9DEB1754DFC5173C /* MosaicMacOSCompat.framework */; };
 		9E03052148213CC02F3A16D0 /* MosaicIOKitShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8374BD72658B026C5F93B0BA /* MosaicIOKitShim.framework */; };
@@ -80,6 +83,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = D411D09E033616019D047AA5;
 			remoteInfo = MosaicAppKitCompat;
+		};
+		221A2C431D5AF790BFC6E92F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BD9E65D06AA294B3C243491C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 2355972FE2E71D390901F904;
+			remoteInfo = MosaicCFNetworkCompat;
 		};
 		23BC149FEC9A828A1AB11831 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -178,6 +188,7 @@
 				C2E4FA2F8E21DA80A98BC159 /* MosaicAppKitCompat.framework in Embed Frameworks */,
 				E625DE140AE9061AA9AA9B1D /* MosaicMacOSCompat.framework in Embed Frameworks */,
 				284B808FADA9CF9D38F496AE /* MosaicCarbonCompat.framework in Embed Frameworks */,
+				9A89AF85BD29FAF375B325BF /* MosaicCFNetworkCompat.framework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -190,6 +201,7 @@
 		063183194B2DD5642DE20AD0 /* CommandRuntime.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntime.cpp; sourceTree = "<group>"; };
 		094CC79F452AE4FBD3968F0F /* CommandRuntimeSupport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeSupport.cpp; sourceTree = "<group>"; };
 		0ACE22D35A090D2265C95D7E /* MosaicUmbrellaShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicUmbrellaShim.m; sourceTree = "<group>"; };
+		0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCFNetworkCompat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		1445C4A22BFDEFF22013A61B /* CommandRuntimeBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeBridge.cpp; sourceTree = "<group>"; };
 		156560888D398B23BA26F412 /* MosaicSecurityCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicSecurityCompat.m; sourceTree = "<group>"; };
 		194D8CC54C1845B61D912CA2 /* MosaicDlopenCompat.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MosaicDlopenCompat.c; sourceTree = "<group>"; };
@@ -215,6 +227,7 @@
 		84FF4B0755DD17AC43516C5B /* MosaicHIToolboxShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicHIToolboxShim.m; sourceTree = "<group>"; };
 		8A5116284434DF810C30987B /* CommandRuntimeParser.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeParser.cpp; sourceTree = "<group>"; };
 		8CFBDA4720ED9A5FB18A0603 /* MosaicCoreFoundationShim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCoreFoundationShim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		9C847EBCF77B3BA214965658 /* MosaicCFNetworkCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicCFNetworkCompat.m; sourceTree = "<group>"; };
 		A9C3AB965F159A31D0B45264 /* MosaicCoreTextCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicCoreTextCompat.m; sourceTree = "<group>"; };
 		ACA7962B948A5541DEEED6B2 /* MosaicCoreMediaIOShim.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCoreMediaIOShim.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AEB020D68BF07FD74434CC6F /* CommandRuntimeFilesystem.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeFilesystem.cpp; sourceTree = "<group>"; };
@@ -265,6 +278,7 @@
 				088CD0241392A4BC9B64BFAF /* MosaicAppKitCompat.framework in Frameworks */,
 				5E53662C9460DF6B36A1A043 /* MosaicMacOSCompat.framework in Frameworks */,
 				CB0184471C1A8F42C547441E /* MosaicCarbonCompat.framework in Frameworks */,
+				484430EFB7C112167DD36438 /* MosaicCFNetworkCompat.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +300,7 @@
 				C78384A45ED4FD9A5D2D12DC /* MosaicAppKitCompat.framework */,
 				5F5A7792027374AECA5E87E0 /* MosaicAudioShim.framework */,
 				FE3C5D384843D03255E29BF8 /* MosaicCarbonCompat.framework */,
+				0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */,
 				8CFBDA4720ED9A5FB18A0603 /* MosaicCoreFoundationShim.framework */,
 				40C7413BA0BD68A977327B6C /* MosaicCoreGraphicsShim.framework */,
 				ACA7962B948A5541DEEED6B2 /* MosaicCoreMediaIOShim.framework */,
@@ -420,6 +435,7 @@
 				BD5C3056F4A2FD15905F55F3 /* input */,
 				A08AB15833262908AB73695D /* location */,
 				D7A5E79C468A942495DBA2D4 /* media */,
+				E5D69231B188D2D6972980DD /* network */,
 				CD2643FF3A0F4A186CBBEB72 /* security */,
 				76B7A5D0E41CF060AB3D9B41 /* system */,
 			);
@@ -492,6 +508,14 @@
 			path = media;
 			sourceTree = "<group>";
 		};
+		E5D69231B188D2D6972980DD /* network */ = {
+			isa = PBXGroup;
+			children = (
+				9C847EBCF77B3BA214965658 /* MosaicCFNetworkCompat.m */,
+			);
+			path = network;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -510,6 +534,23 @@
 			);
 			productName = MosaicAudioShim;
 			productReference = 5F5A7792027374AECA5E87E0 /* MosaicAudioShim.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		2355972FE2E71D390901F904 /* MosaicCFNetworkCompat */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 81D86F90FDA2B352EE139B7A /* Build configuration list for PBXNativeTarget "MosaicCFNetworkCompat" */;
+			buildPhases = (
+				A1E32E2ADA091BB71DB2FC90 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MosaicCFNetworkCompat;
+			packageProductDependencies = (
+			);
+			productName = MosaicCFNetworkCompat;
+			productReference = 0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */;
 			productType = "com.apple.product-type.framework";
 		};
 		248BAA0A61140E20E30D7824 /* MosaicCoreFoundationShim */ = {
@@ -655,6 +696,7 @@
 				2CA98E0A4719A5C4B4FBCFBB /* PBXTargetDependency */,
 				C35A352BDF99F16AF4929EE4 /* PBXTargetDependency */,
 				F89E9C801096FB787DAAB16B /* PBXTargetDependency */,
+				D7FD60BF813545FC0E83F596 /* PBXTargetDependency */,
 			);
 			name = MosaicAOT;
 			packageProductDependencies = (
@@ -729,6 +771,10 @@
 						DevelopmentTeam = LR6H5GZD2U;
 						ProvisioningStyle = Automatic;
 					};
+					2355972FE2E71D390901F904 = {
+						DevelopmentTeam = LR6H5GZD2U;
+						ProvisioningStyle = Automatic;
+					};
 					248BAA0A61140E20E30D7824 = {
 						DevelopmentTeam = LR6H5GZD2U;
 						ProvisioningStyle = Automatic;
@@ -792,6 +838,7 @@
 				BA37AF31688DB793507220FF /* MosaicAOT */,
 				D411D09E033616019D047AA5 /* MosaicAppKitCompat */,
 				1C1FB3239BE34EAE148A4624 /* MosaicAudioShim */,
+				2355972FE2E71D390901F904 /* MosaicCFNetworkCompat */,
 				E3AB69CED457A5F967D41409 /* MosaicCarbonCompat */,
 				248BAA0A61140E20E30D7824 /* MosaicCoreFoundationShim */,
 				4E74D6698695435773669A50 /* MosaicCoreGraphicsShim */,
@@ -872,6 +919,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				D95EED51BD455B56922E2F39 /* MosaicCarbonCompat.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1E32E2ADA091BB71DB2FC90 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				99DFA1A73BEB3A7BF027A495 /* MosaicCFNetworkCompat.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -980,6 +1035,11 @@
 			isa = PBXTargetDependency;
 			target = 9FE899B2951F74A568BE9985 /* MosaicIOKitShim */;
 			targetProxy = 430F4DC2A491D17AA2E3622E /* PBXContainerItemProxy */;
+		};
+		D7FD60BF813545FC0E83F596 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 2355972FE2E71D390901F904 /* MosaicCFNetworkCompat */;
+			targetProxy = 221A2C431D5AF790BFC6E92F /* PBXContainerItemProxy */;
 		};
 		E368579A31117B4697D63EFA /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -1514,6 +1574,32 @@
 			};
 			name = Release;
 		};
+		CC14EDFF08484B1F498682CF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_DYLIB_INSTALL_NAME = "@rpath/CFN.framework/CFN";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicCFNetworkCompat;
+				PRODUCT_NAME = CFN;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Release;
+		};
 		CF87E236E96DBEE3A96C5D79 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1611,6 +1697,32 @@
 				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,CoreFoundation -framework CoreFoundation";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicCoreFoundationShim;
 				PRODUCT_NAME = MS;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VERSIONING_SYSTEM = "apple-generic";
+			};
+			name = Debug;
+		};
+		E18D1B756F20A2D41428A902 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGN_IDENTITY = "";
+				CURRENT_PROJECT_VERSION = 1;
+				DEFINES_MODULE = YES;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				INSTALL_PATH = "$(LOCAL_LIBRARY_DIR)/Frameworks";
+				LD_DYLIB_INSTALL_NAME = "@rpath/CFN.framework/CFN";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicCFNetworkCompat;
+				PRODUCT_NAME = CFN;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1776,6 +1888,15 @@
 			buildConfigurations = (
 				E020345A825BB0325214B593 /* Debug */,
 				EB49E892061DED2D3DFEDE7F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		81D86F90FDA2B352EE139B7A /* Build configuration list for PBXNativeTarget "MosaicCFNetworkCompat" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E18D1B756F20A2D41428A902 /* Debug */,
+				CC14EDFF08484B1F498682CF /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

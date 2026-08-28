@@ -150,6 +150,11 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
                 // aggiunge i mancanti. Deve stare PRIMA della canonicalizza-
                 // zione generica qui sotto, altrimenti CF resterebbe nativa.
                 replacement = @"@rpath/MS.framework/MS";
+            } else if ([path containsString:@"/CFNetwork.framework/"]) {
+                // CFNetwork iOS non espone le chiavi proxy macOS usate da
+                // QtNetwork. CFN ri-esporta il framework nativo e fornisce
+                // soltanto i simboli dati mancanti.
+                replacement = @"@rpath/CFN.framework/CFN";
             } else if ([path containsString:@"/CoreGraphics.framework/"]) {
                 // CoreGraphics esiste su iOS ma manca della famiglia display
                 // macOS (CGDisplay*, CGWindow*, CGEvent*). Reindirizza su

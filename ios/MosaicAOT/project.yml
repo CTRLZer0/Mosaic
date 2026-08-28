@@ -232,6 +232,20 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,MC -framework MC
+  MosaicCFNetworkCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/network/MosaicCFNetworkCompat.m
+    settings:
+      base:
+        PRODUCT_NAME: CFN
+        LD_DYLIB_INSTALL_NAME: "@rpath/CFN.framework/CFN"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCFNetworkCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork
   MosaicAOT:
     type: app-extension
     platform: iOS
@@ -259,6 +273,8 @@ targets:
       - target: MosaicMacOSCompat
         embed: true
       - target: MosaicCarbonCompat
+        embed: true
+      - target: MosaicCFNetworkCompat
         embed: true
     settings:
       base:
