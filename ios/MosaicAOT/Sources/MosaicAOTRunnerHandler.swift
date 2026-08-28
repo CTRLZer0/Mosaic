@@ -609,6 +609,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 loaded.append("\(frameworkName)[load failed: \(reason)]")
             }
         }
+        let coreGraphicsDisplayProvider = dlsym(nil, "CGDisplayMirrorsDisplay") != nil
+            ? "available" : "missing"
+        loaded.append("CGDisplayMirrorsDisplay[\(coreGraphicsDisplayProvider)]")
         return loaded
     }
 
