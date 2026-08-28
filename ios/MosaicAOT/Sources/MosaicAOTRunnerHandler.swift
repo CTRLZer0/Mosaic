@@ -590,14 +590,19 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             // of desktop SDK symbols are optional on iOS but mandatory in a
             // guest's two-level namespace; leaving them lazy can preserve a
             // null lazy pointer even when the typed provider is present.
-            if dlopen(candidate, RTLD_NOW | RTLD_GLOBAL) != nil {
+            if let providerHandle = dlopen(candidate, RTLD_NOW | RTLD_GLOBAL) {
                 let frameworkURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
+                let isCoreGraphicsProvider = candidate.hasSuffix("/MT.framework/MT")
+                let coreGraphicsSymbol = isCoreGraphicsProvider &&
+                    dlsym(providerHandle, "CGDisplayMirrorsDisplay") != nil
+                    ? "symbol" : ""
                 if let bundle = Bundle(url: frameworkURL) {
                     loadedCompatibilityBundles.append(bundle)
                     let identifier = bundle.bundleIdentifier ?? "-"
-                    loaded.append("\(frameworkURL.deletingPathExtension().lastPathComponent)[\(identifier)]")
+                    loaded.append("\(frameworkURL.deletingPathExtension().lastPathComponent)[\(identifier)\(coreGraphicsSymbol)]")
                 } else {
-                    loaded.append(URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent)
+                    let name = URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent
+                    loaded.append("\(name)[\(coreGraphicsSymbol)]")
                 }
             } else {
                 let frameworkName = URL(fileURLWithPath: candidate)
