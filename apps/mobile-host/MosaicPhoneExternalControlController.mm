@@ -5,6 +5,7 @@
  *
  * Module: trackpad, keyboard and launcher for the external Mosaic desktop.
  * Changelog:
+ * - 2026-08-29: enforce external guest ownership in the controller UI.
  * - 2026-08-29: harden compact/landscape layout and keyboard capture.
  * - 2026-08-29: initial controller-mode implementation.
  */
@@ -52,12 +53,9 @@ NS_ASSUME_NONNULL_BEGIN
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.title = @"Display";
     self.normalizedCursor = CGPointMake(0.5, 0.5);
-
-    UIBarButtonItem* done = [[UIBarButtonItem alloc]
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                             target:self
-                             action:@selector(doneTapped)];
-    self.navigationItem.rightBarButtonItem = done;
+                             target:self action:@selector(doneTapped)];
 
     self.statusLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -90,7 +88,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.launcherStack = [[UIStackView alloc] initWithFrame:CGRectZero];
     self.launcherStack.translatesAutoresizingMaskIntoConstraints = NO;
     self.launcherStack.axis = UILayoutConstraintAxisHorizontal;
-    self.launcherStack.alignment = UIStackViewAlignmentTop;
+    self.launcherStack.alignment = UIStackViewAlignmentCenter;
     self.launcherStack.spacing = 12.0;
     [launcherScroll addSubview:self.launcherStack];
 
@@ -125,32 +123,27 @@ NS_ASSUME_NONNULL_BEGIN
     scrollPan.maximumNumberOfTouches = 2;
     [self.trackpadView addGestureRecognizer:scrollPan];
 
-    UITapGestureRecognizer* click = [[UITapGestureRecognizer alloc]
+    UITapGestureRecognizer* primaryTap = [[UITapGestureRecognizer alloc]
         initWithTarget:self action:@selector(primaryTap:)];
-    click.numberOfTouchesRequired = 1;
-    [self.trackpadView addGestureRecognizer:click];
-
-    UITapGestureRecognizer* secondary = [[UITapGestureRecognizer alloc]
+    [self.trackpadView addGestureRecognizer:primaryTap];
+    UITapGestureRecognizer* secondaryTap = [[UITapGestureRecognizer alloc]
         initWithTarget:self action:@selector(secondaryTap:)];
-    secondary.numberOfTouchesRequired = 2;
-    [self.trackpadView addGestureRecognizer:secondary];
+    secondaryTap.numberOfTouchesRequired = 2;
+    [self.trackpadView addGestureRecognizer:secondaryTap];
 
-    UIButton* leftButton = [self mouseButtonWithTitle:@"Click" symbol:@"cursorarrow.click"];
-    [leftButton addTarget:self action:@selector(leftDown:) forControlEvents:UIControlEventTouchDown];
-    [leftButton addTarget:self action:@selector(leftUp:) forControlEvents:
+    UIButton* left = [self controlButton:@"Click" symbol:@"cursorarrow.click"];
+    [left addTarget:self action:@selector(leftDown:) forControlEvents:UIControlEventTouchDown];
+    [left addTarget:self action:@selector(leftUp:) forControlEvents:
         UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-
-    UIButton* rightButton = [self mouseButtonWithTitle:@"Secondario" symbol:@"cursorarrow.rays"];
-    [rightButton addTarget:self action:@selector(rightDown:) forControlEvents:UIControlEventTouchDown];
-    [rightButton addTarget:self action:@selector(rightUp:) forControlEvents:
+    UIButton* right = [self controlButton:@"Secondario" symbol:@"cursorarrow.rays"];
+    [right addTarget:self action:@selector(rightDown:) forControlEvents:UIControlEventTouchDown];
+    [right addTarget:self action:@selector(rightUp:) forControlEvents:
         UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    UIButton* keyboard = [self controlButton:@"Tastiera" symbol:@"keyboard"];
+    [keyboard addTarget:self action:@selector(showKeyboard)
+       forControlEvents:UIControlEventPrimaryActionTriggered];
 
-    UIButton* keyboardButton = [self mouseButtonWithTitle:@"Tastiera" symbol:@"keyboard"];
-    [keyboardButton addTarget:self action:@selector(showKeyboard)
-             forControlEvents:UIControlEventPrimaryActionTriggered];
-
-    UIStackView* buttons = [[UIStackView alloc]
-        initWithArrangedSubviews:@[leftButton, rightButton, keyboardButton]];
+    UIStackView* buttons = [[UIStackView alloc] initWithArrangedSubviews:@[left, right, keyboard]];
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     buttons.axis = UILayoutConstraintAxisHorizontal;
     buttons.spacing = 10.0;
@@ -170,12 +163,10 @@ NS_ASSUME_NONNULL_BEGIN
         [self.statusLabel.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-
         [self.previewView.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:8.0],
         [self.previewView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.previewView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
         self.previewHeightConstraint,
-
         [appsTitle.topAnchor constraintEqualToAnchor:self.previewView.bottomAnchor constant:10.0],
         [appsTitle.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [launcherScroll.topAnchor constraintEqualToAnchor:appsTitle.bottomAnchor constant:6.0],
@@ -187,34 +178,29 @@ NS_ASSUME_NONNULL_BEGIN
         [self.launcherStack.leadingAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.leadingAnchor constant:18.0],
         [self.launcherStack.trailingAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.trailingAnchor constant:-18.0],
         [self.launcherStack.heightAnchor constraintEqualToAnchor:launcherScroll.frameLayoutGuide.heightAnchor],
-
         [self.trackpadView.topAnchor constraintEqualToAnchor:launcherScroll.bottomAnchor constant:10.0],
         [self.trackpadView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.trackpadView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
         [self.trackpadView.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-10.0],
         [self.trackpadView.heightAnchor constraintGreaterThanOrEqualToConstant:110.0],
-
         [buttons.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [buttons.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
         [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8.0],
         [buttons.heightAnchor constraintEqualToConstant:46.0],
-
         [self.keyboardCapture.widthAnchor constraintEqualToConstant:1.0],
         [self.keyboardCapture.heightAnchor constraintEqualToConstant:1.0],
         [self.keyboardCapture.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.keyboardCapture.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
 
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(remoteTargetChanged:)
-                                               name:MOSAICRemoteInputTargetDidChangeNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(externalDisplayChanged:)
-                                               name:MOSAICExternalDisplayDidDisconnectNotification
-                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stateChanged:)
+                                               name:MOSAICRemoteInputTargetDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(stateChanged:)
+                                               name:MOSAICExternalDisplayDidConnectNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displayDisconnected:)
+                                               name:MOSAICExternalDisplayDidDisconnectNotification object:nil];
     [self rebuildLauncher];
-    [self refreshStatus];
+    [self refreshState];
 }
 
 - (void)dealloc {
@@ -225,11 +211,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self refreshPreview];
-    self.previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
-                                                         target:self
-                                                       selector:@selector(refreshPreview)
-                                                       userInfo:nil
-                                                        repeats:YES];
+    self.previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.8 target:self
+        selector:@selector(refreshPreview) userInfo:nil repeats:YES];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
@@ -242,17 +225,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
-    CGFloat desiredPreviewHeight = landscape ? 0.0 : 150.0;
-    if (fabs(self.previewHeightConstraint.constant - desiredPreviewHeight) > 0.5) {
-        self.previewHeightConstraint.constant = desiredPreviewHeight;
-    }
+    self.previewHeightConstraint.constant = landscape ? 0.0 : 150.0;
     self.previewView.hidden = landscape;
     CGSize size = self.trackpadView.bounds.size;
     self.cursorView.center = CGPointMake(size.width * self.normalizedCursor.x,
                                          size.height * self.normalizedCursor.y);
 }
 
-- (UIButton*)mouseButtonWithTitle:(NSString*)title symbol:(NSString*)symbol {
+- (UIButton*)controlButton:(NSString*)title symbol:(NSString*)symbol {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* configuration = [UIButtonConfiguration tintedButtonConfiguration];
     configuration.title = title;
@@ -288,21 +268,24 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)appTapped:(UIButton*)button {
-    NSString* entryID = button.accessibilityIdentifier;
     MOSAICLibraryEntry* target = nil;
     for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
-        if ([entry.entryID isEqualToString:entryID]) { target = entry; break; }
+        if ([entry.entryID isEqualToString:button.accessibilityIdentifier]) { target = entry; break; }
     }
     if (target == nil) return;
-    [MosaicExternalDisplayCoordinator.sharedCoordinator launchEntryOnExternalDisplay:target];
-    [self refreshStatus];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ [self refreshPreview]; });
+    if (![MosaicExternalDisplayCoordinator.sharedCoordinator launchEntryOnExternalDisplay:target]) {
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Runner occupato"
+            message:@"Un guest è già attivo su un'altra superficie Mosaic, oppure il display non è disponibile. Chiudi il guest corrente prima di avviarne uno sul monitor."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self refreshState];
 }
 
 - (void)pointerPan:(UIPanGestureRecognizer*)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan &&
-        gesture.state != UIGestureRecognizerStateChanged) return;
+    if (gesture.state != UIGestureRecognizerStateBegan && gesture.state != UIGestureRecognizerStateChanged) return;
     CGPoint translation = [gesture translationInView:self.trackpadView];
     [gesture setTranslation:CGPointZero inView:self.trackpadView];
     CGSize size = self.trackpadView.bounds.size;
@@ -314,9 +297,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.cursorView.center = CGPointMake(size.width * self.normalizedCursor.x,
                                          size.height * self.normalizedCursor.y);
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseMove"
-                                           normalizedPoint:self.normalizedCursor
-                                                  buttons:self.heldButtons
-                                                   button:0];
+        normalizedPoint:self.normalizedCursor buttons:self.heldButtons button:0];
 }
 
 - (void)scrollPan:(UIPanGestureRecognizer*)gesture {
@@ -324,57 +305,40 @@ NS_ASSUME_NONNULL_BEGIN
     CGPoint delta = [gesture translationInView:self.trackpadView];
     [gesture setTranslation:CGPointZero inView:self.trackpadView];
     [MosaicRemoteInputRouter.sharedRouter sendScrollAtNormalizedPoint:self.normalizedCursor
-                                                               deltaX:delta.x
-                                                               deltaY:-delta.y];
+                                                               deltaX:delta.x deltaY:-delta.y];
 }
 
 - (void)primaryTap:(UITapGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateEnded) [self clickButton:0 mask:1];
 }
-
 - (void)secondaryTap:(UITapGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateEnded) [self clickButton:1 mask:2];
 }
-
 - (void)clickButton:(NSInteger)button mask:(NSUInteger)mask {
     MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
-    [router sendPointerPhase:@"mouseDown" normalizedPoint:self.normalizedCursor
-                     buttons:mask button:button];
-    [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor
-                     buttons:0 button:button];
+    [router sendPointerPhase:@"mouseDown" normalizedPoint:self.normalizedCursor buttons:mask button:button];
+    [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor buttons:0 button:button];
 }
 
-- (void)leftDown:(UIButton*)button {
-    (void)button;
-    self.heldButtons |= 1;
+- (void)leftDown:(UIButton*)sender {
+    (void)sender; self.heldButtons |= 1;
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseDown"
-                                           normalizedPoint:self.normalizedCursor
-                                                  buttons:self.heldButtons
-                                                   button:0];
+        normalizedPoint:self.normalizedCursor buttons:self.heldButtons button:0];
 }
-- (void)leftUp:(UIButton*)button {
-    (void)button;
-    self.heldButtons &= ~((NSUInteger)1);
+- (void)leftUp:(UIButton*)sender {
+    (void)sender; self.heldButtons &= ~((NSUInteger)1);
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseUp"
-                                           normalizedPoint:self.normalizedCursor
-                                                  buttons:self.heldButtons
-                                                   button:0];
+        normalizedPoint:self.normalizedCursor buttons:self.heldButtons button:0];
 }
-- (void)rightDown:(UIButton*)button {
-    (void)button;
-    self.heldButtons |= 2;
+- (void)rightDown:(UIButton*)sender {
+    (void)sender; self.heldButtons |= 2;
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseDown"
-                                           normalizedPoint:self.normalizedCursor
-                                                  buttons:self.heldButtons
-                                                   button:1];
+        normalizedPoint:self.normalizedCursor buttons:self.heldButtons button:1];
 }
-- (void)rightUp:(UIButton*)button {
-    (void)button;
-    self.heldButtons &= ~((NSUInteger)2);
+- (void)rightUp:(UIButton*)sender {
+    (void)sender; self.heldButtons &= ~((NSUInteger)2);
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseUp"
-                                           normalizedPoint:self.normalizedCursor
-                                                  buttons:self.heldButtons
-                                                   button:1];
+        normalizedPoint:self.normalizedCursor buttons:self.heldButtons button:1];
 }
 
 - (void)releaseHeldButtons {
@@ -391,49 +355,45 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
-- (void)showKeyboard { [self.keyboardCapture becomeFirstResponder]; }
-
+- (void)showKeyboard {
+    if (MosaicExternalDisplayCoordinator.sharedCoordinator.hasExternalGuestInputTarget) {
+        [self.keyboardCapture becomeFirstResponder];
+    }
+}
 - (void)sendText:(NSString*)text {
+    if (!MosaicExternalDisplayCoordinator.sharedCoordinator.hasExternalGuestInputTarget) return;
     MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
     [router sendKeyPhase:@"keyDown" keyCode:0 characters:text modifiers:0 isRepeat:NO];
     [router sendKeyPhase:@"keyUp" keyCode:0 characters:text modifiers:0 isRepeat:NO];
 }
-
 - (void)sendDelete {
+    if (!MosaicExternalDisplayCoordinator.sharedCoordinator.hasExternalGuestInputTarget) return;
     MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
     [router sendKeyPhase:@"keyDown" keyCode:51 characters:@"" modifiers:0 isRepeat:NO];
     [router sendKeyPhase:@"keyUp" keyCode:51 characters:@"" modifiers:0 isRepeat:NO];
 }
 
-- (void)refreshStatus {
-    BOOL display = MosaicExternalDisplayCoordinator.sharedCoordinator.isConnected;
-    BOOL guest = MosaicRemoteInputRouter.sharedRouter.hasActiveGuest;
-    self.statusLabel.text = display
-        ? (guest ? @"Monitor connesso · controllo guest attivo"
-                 : @"Monitor connesso · scegli un'app da avviare")
-        : @"Monitor disconnesso";
-    self.trackpadView.userInteractionEnabled = display && guest;
-    self.trackpadView.alpha = display && guest ? 1.0 : 0.45;
+- (void)refreshState {
+    MosaicExternalDisplayCoordinator* display = MosaicExternalDisplayCoordinator.sharedCoordinator;
+    BOOL externalTarget = display.hasExternalGuestInputTarget;
+    BOOL anyGuest = MosaicRemoteInputRouter.sharedRouter.hasActiveGuest;
+    if (!display.isConnected) self.statusLabel.text = @"Monitor disconnesso";
+    else if (externalTarget) self.statusLabel.text = @"Monitor connesso · controllo guest attivo";
+    else if (anyGuest) self.statusLabel.text = @"Monitor connesso · guest attivo sull'iPhone";
+    else self.statusLabel.text = @"Monitor connesso · scegli un'app da avviare";
+    self.trackpadView.userInteractionEnabled = display.isConnected && externalTarget;
+    self.trackpadView.alpha = externalTarget ? 1.0 : 0.45;
 }
 
 - (void)refreshPreview {
-    if (self.previewView.hidden) return;
-    self.previewView.image = [MosaicExternalDisplayCoordinator.sharedCoordinator snapshotExternalDesktop];
-}
-
-- (void)remoteTargetChanged:(NSNotification*)notification {
-    (void)notification;
-    [self refreshStatus];
-}
-
-- (void)externalDisplayChanged:(NSNotification*)notification {
-    (void)notification;
-    [self refreshStatus];
-    if (!MosaicExternalDisplayCoordinator.sharedCoordinator.isConnected) {
-        [self dismissViewControllerAnimated:YES completion:nil];
+    if (!self.previewView.hidden) {
+        self.previewView.image = [MosaicExternalDisplayCoordinator.sharedCoordinator snapshotExternalDesktop];
     }
 }
-
+- (void)stateChanged:(NSNotification*)notification { (void)notification; [self refreshState]; }
+- (void)displayDisconnected:(NSNotification*)notification {
+    (void)notification; [self refreshState]; [self dismissViewControllerAnimated:YES completion:nil];
+}
 - (void)doneTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
 
 @end
