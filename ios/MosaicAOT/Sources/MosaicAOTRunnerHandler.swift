@@ -183,6 +183,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 // diagnostics in the persistent per-run log.
                 setenv("QT_DEBUG_PLUGINS", "1", 1)
                 setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
+                if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
+                    for (key, value) in guestEnvironment {
+                        setenv(key, value, 1)
+                    }
+                }
                 // MemDBG's ImGui loader opens the desktop OpenGL.framework
                 // path directly. Point the dlopen interposer at the signed
                 // compatibility framework bundled inside this appex.
