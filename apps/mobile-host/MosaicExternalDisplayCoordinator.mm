@@ -5,15 +5,21 @@
  *
  * Module: noninteractive external scene + phone companion controller.
  * Changelog:
+ * - 2026-08-29: track external guest input ownership separately from phone guests.
  * - 2026-08-29: support legacy external scenes and iOS 27 scene accessories.
  */
 #import "MosaicExternalDisplayCoordinator.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 
+#include <math.h>
+
 #import "MosaicDesktopExperienceController.h"
+#import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
 #import "MosaicPhoneExternalControlController.h"
+#import "MosaicRemoteInputRouter.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,6 +34,8 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 @property(nonatomic, readwrite, strong, nullable) MosaicDesktopExperienceController* desktopController;
 @property(nonatomic, strong, nullable) UIButton* controllerButton;
 @property(nonatomic, strong, nullable) id sceneAccessoryRegistration;
+@property(nonatomic, weak, nullable) MosaicGuestConsoleController* externalGuestController;
+@property(nonatomic, assign) BOOL expectingExternalGuest;
 @end
 
 @implementation MosaicExternalDisplayCoordinator
@@ -35,7 +43,13 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 + (instancetype)sharedCoordinator {
     static MosaicExternalDisplayCoordinator* coordinator;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ coordinator = [[self alloc] init]; });
+    dispatch_once(&onceToken, ^{
+        coordinator = [[self alloc] init];
+        [NSNotificationCenter.defaultCenter addObserver:coordinator
+                                               selector:@selector(remoteInputTargetChanged:)
+                                                   name:MOSAICRemoteInputTargetDidChangeNotification
+                                                 object:nil];
+    });
     return coordinator;
 }
 
@@ -43,9 +57,18 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
     return self.externalWindow != nil && self.desktopController != nil;
 }
 
+- (BOOL)hasExternalGuestInputTarget {
+    MosaicGuestConsoleController* current = MosaicRemoteInputRouter.sharedRouter.activeGuestController;
+    return current != nil && current == self.externalGuestController;
+}
+
 - (void)installForPrimaryController:(UIViewController*)controller {
-    if (controller == nil || self.primaryController == controller) return;
-    self.primaryController = controller;
+    if (controller == nil) return;
+    if (self.primaryController != controller) {
+        [self.controllerButton removeFromSuperview];
+        self.controllerButton = nil;
+        self.primaryController = controller;
+    }
     [controller loadViewIfNeeded];
     [self installControllerButtonIfNeeded];
     [self registerSceneAccessoryIfAvailableFromController:controller];
@@ -79,8 +102,8 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 
 - (void)registerSceneAccessoryIfAvailableFromController:(UIViewController*)controller {
     // iOS 27 introduces UISceneAccessory registration for noninteractive
-    // external displays. Use Objective-C runtime lookup so Mosaic continues to
-    // compile with older SDKs while adopting the API automatically when present.
+    // external displays. Runtime lookup keeps this source buildable with SDKs
+    // that predate the API while opting in automatically when it is present.
     if (self.sceneAccessoryRegistration != nil) return;
     Class accessoryClass = NSClassFromString(@"UISceneAccessory");
     SEL factorySelector = NSSelectorFromString(@"externalNonInteractiveSceneAccessoryWithConfiguration:");
@@ -110,13 +133,15 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 
     self.externalWindow.hidden = YES;
     self.externalWindow.rootViewController = nil;
+    self.externalGuestController = nil;
+    self.expectingExternalGuest = NO;
 
     MosaicDesktopExperienceController* desktop = [[MosaicDesktopExperienceController alloc] init];
     UIWindow* window = [[UIWindow alloc] initWithWindowScene:windowScene];
     window.rootViewController = desktop;
     window.backgroundColor = UIColor.blackColor;
-    // The built-in phone display remains the interactive/key scene. The
-    // external scene is intentionally noninteractive and fills the display.
+    // The phone remains the interactive/key scene. This scene intentionally
+    // spans the external display as a noninteractive desktop surface.
     window.hidden = NO;
 
     self.desktopController = desktop;
@@ -134,6 +159,8 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
     self.externalWindow.rootViewController = nil;
     self.externalWindow = nil;
     self.desktopController = nil;
+    self.externalGuestController = nil;
+    self.expectingExternalGuest = NO;
     self.controllerButton.hidden = YES;
     [NSNotificationCenter.defaultCenter
         postNotificationName:MOSAICExternalDisplayDidDisconnectNotification object:self];
@@ -141,10 +168,40 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 
 - (BOOL)launchEntryOnExternalDisplay:(MOSAICLibraryEntry*)entry {
     if (entry == nil || self.desktopController == nil) return NO;
+
+    MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
+    if (router.hasActiveGuest && !self.hasExternalGuestInputTarget) {
+        // A guest already presented by the phone owns the single legacy runner.
+        // Never redirect its input to the external controller by accident.
+        return NO;
+    }
+    if (self.hasExternalGuestInputTarget) {
+        // Until isolated slots exist, replacing the running external guest is a
+        // lifecycle operation and not an implicit second launch.
+        return NO;
+    }
+
     NSString* encoded = [entry.entryID stringByAddingPercentEncodingWithAllowedCharacters:
         NSCharacterSet.URLPathAllowedCharacterSet] ?: entry.entryID;
     NSURL* launchURL = [NSURL URLWithString:[NSString stringWithFormat:@"mosaic://launch/%@", encoded]];
-    return launchURL != nil && [self.desktopController handleMosaicLaunchURL:launchURL];
+    if (launchURL == nil) return NO;
+    self.expectingExternalGuest = YES;
+    BOOL accepted = [self.desktopController handleMosaicLaunchURL:launchURL];
+    if (!accepted) self.expectingExternalGuest = NO;
+    return accepted;
+}
+
+- (void)remoteInputTargetChanged:(NSNotification*)notification {
+    (void)notification;
+    MosaicGuestConsoleController* current = MosaicRemoteInputRouter.sharedRouter.activeGuestController;
+    if (self.expectingExternalGuest && current != nil) {
+        self.externalGuestController = current;
+        self.expectingExternalGuest = NO;
+        return;
+    }
+    if (self.externalGuestController != nil && current != self.externalGuestController) {
+        self.externalGuestController = nil;
+    }
 }
 
 - (nullable UIImage*)snapshotExternalDesktop {
@@ -157,7 +214,8 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
                                MAX(1.0, floor(source.height * factor)));
     UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = 1.0;
-    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target format:format];
+    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:target
+                                                                                format:format];
     return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
         CGContextSaveGState(context.CGContext);
         CGContextScaleCTM(context.CGContext, factor, factor);
@@ -170,7 +228,8 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
     if (!self.isConnected || self.primaryController == nil) return;
     if (self.primaryController.presentedViewController != nil) return;
     MosaicPhoneExternalControlController* control = [[MosaicPhoneExternalControlController alloc] init];
-    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:control];
+    UINavigationController* navigation = [[UINavigationController alloc]
+        initWithRootViewController:control];
     navigation.modalPresentationStyle = UIModalPresentationFullScreen;
     [self.primaryController presentViewController:navigation animated:YES completion:nil];
 }
