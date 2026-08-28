@@ -1,0 +1,146 @@
+/*
+ * Mosaic — low-latency guest input ring ABI.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
+ * and guest compatibility layer for high-frequency pointer/keyboard input.
+ * Changelog:
+ * - 2026-08-29: initial bounded binary input transport contract.
+ */
+#pragma once
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MOSAIC_INPUT_RING_MAGIC 0x4D495231u /* MIR1 */
+#define MOSAIC_INPUT_RING_VERSION 1u
+#define MOSAIC_INPUT_RING_CAPACITY 4096u
+#define MOSAIC_INPUT_RING_CRITICAL_RESERVE 128u
+#define MOSAIC_INPUT_RING_CHARACTER_BYTES 96u
+
+typedef enum MosaicInputRingKind {
+    MOSAIC_INPUT_RING_KIND_INVALID = 0,
+    MOSAIC_INPUT_RING_KIND_MOUSE_MOVE = 1,
+    MOSAIC_INPUT_RING_KIND_MOUSE_DOWN = 2,
+    MOSAIC_INPUT_RING_KIND_MOUSE_UP = 3,
+    MOSAIC_INPUT_RING_KIND_SCROLL = 4,
+    MOSAIC_INPUT_RING_KIND_KEY_DOWN = 5,
+    MOSAIC_INPUT_RING_KIND_KEY_UP = 6,
+    MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED = 7,
+} MosaicInputRingKind;
+
+typedef struct MosaicInputRingRecord {
+    uint64_t sequence;
+    uint32_t kind;
+    int32_t button;
+    uint32_t buttons;
+    uint32_t modifiers;
+    uint32_t key_code;
+    uint32_t character_length;
+    uint8_t is_repeat;
+    uint8_t reserved0[7];
+    double x;
+    double y;
+    double delta_x;
+    double delta_y;
+    char characters[MOSAIC_INPUT_RING_CHARACTER_BYTES];
+} MosaicInputRingRecord;
+
+/* Keep producer and consumer counters on separate cache lines. The ring is
+ * SPSC: exactly one logical host producer and one guest-main-thread consumer. */
+typedef struct MosaicInputRing {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t capacity;
+    uint32_t record_size;
+    uint64_t write_index;
+    uint64_t dropped_records;
+    uint8_t producer_padding[32];
+    uint64_t read_index;
+    uint8_t consumer_padding[56];
+    MosaicInputRingRecord records[MOSAIC_INPUT_RING_CAPACITY];
+} MosaicInputRing;
+
+static inline size_t mosaic_input_ring_bytes(void) {
+    return sizeof(MosaicInputRing);
+}
+
+static inline int mosaic_input_ring_is_valid(const MosaicInputRing* ring) {
+    return ring != NULL &&
+           ring->magic == MOSAIC_INPUT_RING_MAGIC &&
+           ring->version == MOSAIC_INPUT_RING_VERSION &&
+           ring->capacity == MOSAIC_INPUT_RING_CAPACITY &&
+           ring->record_size == sizeof(MosaicInputRingRecord);
+}
+
+static inline void mosaic_input_ring_initialize(MosaicInputRing* ring) {
+    if (ring == NULL) return;
+    memset(ring, 0, sizeof(*ring));
+    ring->magic = MOSAIC_INPUT_RING_MAGIC;
+    ring->version = MOSAIC_INPUT_RING_VERSION;
+    ring->capacity = MOSAIC_INPUT_RING_CAPACITY;
+    ring->record_size = (uint32_t)sizeof(MosaicInputRingRecord);
+    __atomic_store_n(&ring->write_index, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ring->read_index, 0u, __ATOMIC_RELEASE);
+}
+
+static inline int mosaic_input_ring_kind_is_coalescible(uint32_t kind) {
+    return kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE ||
+           kind == MOSAIC_INPUT_RING_KIND_SCROLL;
+}
+
+/* Returns 1 when the record was published. Coalescible events are deliberately
+ * dropped before the ring is completely full, reserving room for button/key
+ * transitions so a burst of pointer motion cannot strand a pressed button. */
+static inline int mosaic_input_ring_push(MosaicInputRing* ring,
+                                         const MosaicInputRingRecord* record) {
+    if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
+
+    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_RELAXED);
+    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
+    const uint64_t occupancy = write_index - read_index;
+    const uint64_t soft_limit =
+        (uint64_t)MOSAIC_INPUT_RING_CAPACITY - MOSAIC_INPUT_RING_CRITICAL_RESERVE;
+
+    if (occupancy >= MOSAIC_INPUT_RING_CAPACITY ||
+        (mosaic_input_ring_kind_is_coalescible(record->kind) && occupancy >= soft_limit)) {
+        __atomic_fetch_add(&ring->dropped_records, 1u, __ATOMIC_RELAXED);
+        return 0;
+    }
+
+    MosaicInputRingRecord published = *record;
+    published.sequence = write_index + 1u;
+    ring->records[write_index % MOSAIC_INPUT_RING_CAPACITY] = published;
+    __atomic_store_n(&ring->write_index, write_index + 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static inline int mosaic_input_ring_pop(MosaicInputRing* ring,
+                                        MosaicInputRingRecord* record) {
+    if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
+
+    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_RELAXED);
+    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
+    if (read_index == write_index) return 0;
+
+    *record = ring->records[read_index % MOSAIC_INPUT_RING_CAPACITY];
+    __atomic_store_n(&ring->read_index, read_index + 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static inline uint64_t mosaic_input_ring_pending(const MosaicInputRing* ring) {
+    if (!mosaic_input_ring_is_valid(ring)) return 0u;
+    const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
+    const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
+    return write_index - read_index;
+}
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
