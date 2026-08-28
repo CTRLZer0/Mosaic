@@ -58,6 +58,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicVirtualFileSystem.mm
     MosaicSystemFilesController.mm
     MosaicPhoneFilesController.mm
+    MosaicPhoneHomeStore.mm
     MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
