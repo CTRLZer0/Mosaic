@@ -234,6 +234,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
       - path: .build/generated-shims/MosaicAppKitCompat.generated.m
         optional: true
