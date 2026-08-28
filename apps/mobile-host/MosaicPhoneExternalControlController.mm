@@ -5,6 +5,7 @@
  *
  * Module: trackpad, keyboard and launcher for the external Mosaic desktop.
  * Changelog:
+ * - 2026-08-29: harden compact/landscape layout and keyboard capture.
  * - 2026-08-29: initial controller-mode implementation.
  */
 #import "MosaicPhoneExternalControlController.h"
@@ -34,6 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MosaicPhoneExternalControlController ()
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) UIImageView* previewView;
+@property(nonatomic, strong) NSLayoutConstraint* previewHeightConstraint;
 @property(nonatomic, strong) UIView* trackpadView;
 @property(nonatomic, strong) UIView* cursorView;
 @property(nonatomic, strong) UIStackView* launcherStack;
@@ -72,6 +74,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.previewView.layer.cornerCurve = kCACornerCurveContinuous;
     self.previewView.clipsToBounds = YES;
     [self.view addSubview:self.previewView];
+    self.previewHeightConstraint = [self.previewView.heightAnchor constraintEqualToConstant:150.0];
 
     UILabel* appsTitle = [[UILabel alloc] initWithFrame:CGRectZero];
     appsTitle.translatesAutoresizingMaskIntoConstraints = NO;
@@ -134,16 +137,20 @@ NS_ASSUME_NONNULL_BEGIN
 
     UIButton* leftButton = [self mouseButtonWithTitle:@"Click" symbol:@"cursorarrow.click"];
     [leftButton addTarget:self action:@selector(leftDown:) forControlEvents:UIControlEventTouchDown];
-    [leftButton addTarget:self action:@selector(leftUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [leftButton addTarget:self action:@selector(leftUp:) forControlEvents:
+        UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
 
     UIButton* rightButton = [self mouseButtonWithTitle:@"Secondario" symbol:@"cursorarrow.rays"];
     [rightButton addTarget:self action:@selector(rightDown:) forControlEvents:UIControlEventTouchDown];
-    [rightButton addTarget:self action:@selector(rightUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [rightButton addTarget:self action:@selector(rightUp:) forControlEvents:
+        UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
 
     UIButton* keyboardButton = [self mouseButtonWithTitle:@"Tastiera" symbol:@"keyboard"];
-    [keyboardButton addTarget:self action:@selector(showKeyboard) forControlEvents:UIControlEventPrimaryActionTriggered];
+    [keyboardButton addTarget:self action:@selector(showKeyboard)
+             forControlEvents:UIControlEventPrimaryActionTriggered];
 
-    UIStackView* buttons = [[UIStackView alloc] initWithArrangedSubviews:@[leftButton, rightButton, keyboardButton]];
+    UIStackView* buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[leftButton, rightButton, keyboardButton]];
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     buttons.axis = UILayoutConstraintAxisHorizontal;
     buttons.spacing = 10.0;
@@ -152,48 +159,50 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.keyboardCapture = [[MosaicExternalKeyboardCaptureView alloc] initWithFrame:CGRectZero];
     self.keyboardCapture.translatesAutoresizingMaskIntoConstraints = NO;
-    self.keyboardCapture.hidden = YES;
+    self.keyboardCapture.alpha = 0.01;
+    self.keyboardCapture.userInteractionEnabled = NO;
     __weak __typeof__(self) weakSelf = self;
-    self.keyboardCapture.textHandler = ^(NSString* text) {
-        [weakSelf sendText:text];
-    };
-    self.keyboardCapture.deleteHandler = ^{
-        [weakSelf sendDelete];
-    };
+    self.keyboardCapture.textHandler = ^(NSString* text) { [weakSelf sendText:text]; };
+    self.keyboardCapture.deleteHandler = ^{ [weakSelf sendDelete]; };
     [self.view addSubview:self.keyboardCapture];
 
     [NSLayoutConstraint activateConstraints:@[
-        [self.statusLabel.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:10.0],
+        [self.statusLabel.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
         [self.statusLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.statusLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
 
-        [self.previewView.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:10.0],
+        [self.previewView.topAnchor constraintEqualToAnchor:self.statusLabel.bottomAnchor constant:8.0],
         [self.previewView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.previewView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-        [self.previewView.heightAnchor constraintEqualToAnchor:self.previewView.widthAnchor multiplier:9.0 / 16.0],
+        self.previewHeightConstraint,
 
-        [appsTitle.topAnchor constraintEqualToAnchor:self.previewView.bottomAnchor constant:16.0],
+        [appsTitle.topAnchor constraintEqualToAnchor:self.previewView.bottomAnchor constant:10.0],
         [appsTitle.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
-        [launcherScroll.topAnchor constraintEqualToAnchor:appsTitle.bottomAnchor constant:8.0],
+        [launcherScroll.topAnchor constraintEqualToAnchor:appsTitle.bottomAnchor constant:6.0],
         [launcherScroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [launcherScroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [launcherScroll.heightAnchor constraintEqualToConstant:82.0],
+        [launcherScroll.heightAnchor constraintEqualToConstant:72.0],
         [self.launcherStack.topAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.topAnchor],
         [self.launcherStack.bottomAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.bottomAnchor],
         [self.launcherStack.leadingAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.leadingAnchor constant:18.0],
         [self.launcherStack.trailingAnchor constraintEqualToAnchor:launcherScroll.contentLayoutGuide.trailingAnchor constant:-18.0],
         [self.launcherStack.heightAnchor constraintEqualToAnchor:launcherScroll.frameLayoutGuide.heightAnchor],
 
-        [self.trackpadView.topAnchor constraintEqualToAnchor:launcherScroll.bottomAnchor constant:14.0],
+        [self.trackpadView.topAnchor constraintEqualToAnchor:launcherScroll.bottomAnchor constant:10.0],
         [self.trackpadView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [self.trackpadView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-        [self.trackpadView.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-12.0],
-        [self.trackpadView.heightAnchor constraintGreaterThanOrEqualToConstant:180.0],
+        [self.trackpadView.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-10.0],
+        [self.trackpadView.heightAnchor constraintGreaterThanOrEqualToConstant:110.0],
 
         [buttons.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18.0],
         [buttons.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18.0],
-        [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-10.0],
-        [buttons.heightAnchor constraintEqualToConstant:48.0],
+        [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8.0],
+        [buttons.heightAnchor constraintEqualToConstant:46.0],
+
+        [self.keyboardCapture.widthAnchor constraintEqualToConstant:1.0],
+        [self.keyboardCapture.heightAnchor constraintEqualToConstant:1.0],
+        [self.keyboardCapture.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.keyboardCapture.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
 
     [NSNotificationCenter.defaultCenter addObserver:self
@@ -216,7 +225,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self refreshPreview];
-    self.previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.6
+    self.previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.8
                                                          target:self
                                                        selector:@selector(refreshPreview)
                                                        userInfo:nil
@@ -232,6 +241,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
+    CGFloat desiredPreviewHeight = landscape ? 0.0 : 150.0;
+    if (fabs(self.previewHeightConstraint.constant - desiredPreviewHeight) > 0.5) {
+        self.previewHeightConstraint.constant = desiredPreviewHeight;
+    }
+    self.previewView.hidden = landscape;
     CGSize size = self.trackpadView.bounds.size;
     self.cursorView.center = CGPointMake(size.width * self.normalizedCursor.x,
                                          size.height * self.normalizedCursor.y);
@@ -256,16 +271,18 @@ NS_ASSUME_NONNULL_BEGIN
     for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
         UIButton* button = [UIButton buttonWithType:UIButtonTypeCustom];
         button.translatesAutoresizingMaskIntoConstraints = NO;
-        [button setImage:[MOSAICLibraryManager.sharedManager iconForEntry:entry] forState:UIControlStateNormal];
+        [button setImage:[MOSAICLibraryManager.sharedManager iconForEntry:entry]
+                forState:UIControlStateNormal];
         button.imageView.contentMode = UIViewContentModeScaleAspectFill;
         button.imageView.layer.cornerRadius = 13.0;
         button.imageView.layer.cornerCurve = kCACornerCurveContinuous;
         button.imageView.clipsToBounds = YES;
         button.accessibilityLabel = entry.name;
         button.accessibilityIdentifier = entry.entryID;
-        [button addTarget:self action:@selector(appTapped:) forControlEvents:UIControlEventPrimaryActionTriggered];
-        [button.widthAnchor constraintEqualToConstant:64.0].active = YES;
-        [button.heightAnchor constraintEqualToConstant:64.0].active = YES;
+        [button addTarget:self action:@selector(appTapped:)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        [button.widthAnchor constraintEqualToConstant:62.0].active = YES;
+        [button.heightAnchor constraintEqualToConstant:62.0].active = YES;
         [self.launcherStack addArrangedSubview:button];
     }
 }
@@ -312,19 +329,19 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)primaryTap:(UITapGestureRecognizer*)gesture {
-    if (gesture.state != UIGestureRecognizerStateEnded) return;
-    [self clickButton:0 mask:1];
+    if (gesture.state == UIGestureRecognizerStateEnded) [self clickButton:0 mask:1];
 }
 
 - (void)secondaryTap:(UITapGestureRecognizer*)gesture {
-    if (gesture.state != UIGestureRecognizerStateEnded) return;
-    [self clickButton:1 mask:2];
+    if (gesture.state == UIGestureRecognizerStateEnded) [self clickButton:1 mask:2];
 }
 
 - (void)clickButton:(NSInteger)button mask:(NSUInteger)mask {
     MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
-    [router sendPointerPhase:@"mouseDown" normalizedPoint:self.normalizedCursor buttons:mask button:button];
-    [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor buttons:0 button:button];
+    [router sendPointerPhase:@"mouseDown" normalizedPoint:self.normalizedCursor
+                     buttons:mask button:button];
+    [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor
+                     buttons:0 button:button];
 }
 
 - (void)leftDown:(UIButton*)button {
@@ -361,13 +378,20 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)releaseHeldButtons {
-    if ((self.heldButtons & 1) != 0) [self leftUp:nil];
-    if ((self.heldButtons & 2) != 0) [self rightUp:nil];
+    MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
+    if ((self.heldButtons & 1) != 0) {
+        self.heldButtons &= ~((NSUInteger)1);
+        [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor
+                         buttons:self.heldButtons button:0];
+    }
+    if ((self.heldButtons & 2) != 0) {
+        self.heldButtons &= ~((NSUInteger)2);
+        [router sendPointerPhase:@"mouseUp" normalizedPoint:self.normalizedCursor
+                         buttons:self.heldButtons button:1];
+    }
 }
 
-- (void)showKeyboard {
-    [self.keyboardCapture becomeFirstResponder];
-}
+- (void)showKeyboard { [self.keyboardCapture becomeFirstResponder]; }
 
 - (void)sendText:(NSString*)text {
     MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
@@ -393,6 +417,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)refreshPreview {
+    if (self.previewView.hidden) return;
     self.previewView.image = [MosaicExternalDisplayCoordinator.sharedCoordinator snapshotExternalDesktop];
 }
 
@@ -409,9 +434,7 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
-- (void)doneTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
+- (void)doneTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
 
 @end
 
