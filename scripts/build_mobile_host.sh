@@ -135,6 +135,10 @@ xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/graphics/MosaicColorSyncCompat.m" \
     -o /tmp/mosaic_colorsync_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicCoreServicesIconCompat.c" \
+    -o /tmp/mosaic_core_services_icon_compat.o
 
 make_reexport_alias() {
     local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
@@ -190,6 +194,13 @@ for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
         # ApplicationServices install name. Route that alias through M2 so
         # both Carbon and ApplicationServices see the same implementation.
         make_reexport_alias "$alias" M2
+    elif [ "$alias" = MJ ]; then
+        # CoreServices is a separate two-level namespace in Qt Cocoa. Keep
+        # the icon ABI directly visible from MJ; a transitive re-export from
+        # MC is not sufficient for dyld's expected-library lookup on iOS.
+        make_reexport_alias "$alias" MC "dev.mosaic.Mobile.Alias.$alias" \
+            "@rpath/$alias.framework/$alias" \
+            /tmp/mosaic_core_services_icon_compat.o
     else
         make_reexport_alias "$alias" MC
     fi
