@@ -6,6 +6,7 @@
  * Module: optional AppKit classes used by desktop frameworks and Qt plugins.
  * Changelog:
  * - 2026-08-28 — extract optional classes from the AppKit compatibility facade.
+ * - 2026-08-28 — add view and graphics-context identities used by Qt styles.
  */
 
 #import "MosaicAppKitCompatPrivate.h"
@@ -382,6 +383,7 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
 @end
 
 MOSAIC_APPKIT_VIEW_STUB(NSImageView)
+MOSAIC_APPKIT_VIEW_STUB(NSBox)
 MOSAIC_APPKIT_STUB(NSMenu)
 MOSAIC_APPKIT_STUB(NSMenuItem)
 MOSAIC_APPKIT_STUB(NSNextStepFrame)
