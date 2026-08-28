@@ -28,13 +28,28 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLogManager.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
+    MosaicLogOverviewController.mm
     MosaicOptionPickerController.mm
     MosaicSettingsController.mm
     MosaicSettingsSidebarController.mm
+    MosaicResponsiveSettingsController.mm
+    MosaicStorageSettingsController.mm
+    MosaicAppearanceSettingsController.mm
+    MosaicAccountService.mm
+    MosaicBuiltInAccountProviders.mm
+    MosaicAccountController.mm
+    MosaicRunnerSlotCoordinator.mm
+    MosaicDesktopAppearance.mm
+    MosaicDesktopDockView.mm
+    MosaicDesktopController.mm
+    MosaicDesktopController+Account.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
-    MosaicGridController.mm)
+    MosaicGridController.mm
+    MosaicGridController+ShortcutRouting.mm
+    MosaicHomeShortcut.mm
+    MosaicShortcutController.mm)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
 # Static resources bundled with the app (credits banner, …).
@@ -83,6 +98,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
     mosaic::compatibility
+    mosaic::process
     mosaic::runtime
     mosaic::store
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"

@@ -63,14 +63,15 @@ iOS / iPadOS
 
 Launches follow a generic planning path: the application is analyzed, a
 declarative compatibility profile is resolved, and the execution planner picks
-the best registered provider (normally prepared AOT on iOS, with native/JIT or
-interpreter fallbacks where available). Profiles live under `db/compat/` and
+the appropriate registered execution path. Profiles live under `db/compat/` and
 are not hard-coded into `src/`.
 
-Runtime services also expose a persistent run-session store and a frontend-
-independent Window Server model. This keeps diagnostics, focus, z-order and
-input routing out of UIKit presenters and leaves room for multiple guest
-windows and external displays.
+Runtime services expose a persistent run-session store and a frontend-independent
+Window Server model. Application sessions and workspaces keep lifecycle, focus,
+z-order and input ownership outside UIKit presenters. The iPadOS host builds a
+desktop shell on top of that model with persistent per-app containers, Home Screen
+launch shortcuts, a configurable edge dock, minimization semantics and custom
+wallpaper presentation.
 
 At a high level, Mosaic:
 
@@ -79,7 +80,8 @@ At a high level, Mosaic:
 - forwards compatible Apple framework behavior to the host whenever possible;
 - provides Objective-C, Foundation, and AppKit compatibility layers where APIs differ;
 - translates supported AppKit UI concepts into native UIKit objects on iOS/iPadOS;
-- supports native execution paths alongside file-backed AOT and experimental JIT/DBT work.
+- separates guest lifecycle/window state from the mobile desktop presenter;
+- supports file-backed AOT execution while optional translation research remains isolated.
 
 Mosaic does **not** attempt to package or reproduce macOS itself. The goal is to preserve
 as much native execution as possible while adapting the application-facing environment.
@@ -93,9 +95,10 @@ as much native execution as possible while adapting the application-facing envir
 | Objective-C runtime integration | **Functional subset** |
 | Foundation compatibility | **Functional subset** |
 | AppKit → UIKit translation | **Early functional subset**, with application/window/view/text/button paths plus typed common controls and menu state |
-| iOS / iPadOS mobile host | **In development** |
+| iOS / iPadOS desktop shell | **In development**, with dock/wallpaper/library-window presentation |
+| Multi-application lifecycle/workspaces | **In development**, state model and contracts implemented |
 | File-backed AOT execution | **Implemented**, still evolving |
-| Device JIT integration | **In development** |
+| Device JIT integration | **Experimental / isolated** |
 | x86_64 dynamic binary translation | **Experimental / optional** |
 | Broad real-world application compatibility | **Not yet a project claim** |
 
@@ -134,8 +137,8 @@ For a signed device build:
 scripts/build_mobile_host.sh "<device-UDID>"
 ```
 
-The mobile host combines the application library and runtime into the user-facing
-`MosaicMobile.app` container.
+The mobile host combines the application library, desktop presenter and runtime into the
+user-facing `MosaicMobile.app` container.
 
 ## Repository
 
@@ -159,6 +162,8 @@ project documentation and ADRs rather than on the front page.
 - **[Workstreams and milestones](docs/WORKSTREAMS.md)** — component ownership, dependencies,
   and development milestones.
 - **[Architecture Decision Records](docs/adr/)** — architectural choices and their rationale.
+- **[Desktop shell, dock and wallpaper](docs/adr/0011-desktop-shell-dock-and-wallpaper.md)** —
+  presentation/lifecycle boundary and desktop interaction model.
 - **[Licensing and provenance](docs/LICENSING.md)** — dependency origin, integration model,
   and licensing status.
 
@@ -170,6 +175,13 @@ and introduced without silently replacing host functionality that can already be
 
 The project is intentionally **native-first**: emulation and translation are tools for the
 parts that require them, not the default answer for the entire stack.
+
+## Acknowledgements
+
+The multi-application/window-management direction is conceptually inspired in part by
+**[Nyxian](https://github.com/emexlab/Nyxian)** by **emexlab**. This credit applies specifically
+to the window/session-management idea. Mosaic's implementation is an independent clean-room
+design built around its own runtime and Window Server; no Nyxian source code is incorporated.
 
 ## Licensing
 

@@ -1,12 +1,36 @@
+/*
+ * Mosaic — settings sidebar routing.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: cached, category-local settings navigation.
+ * Changelog:
+ * - 2026-08-28: route logs through a dedicated lightweight overview.
+ * - 2026-08-28: route heavy categories to dedicated responsive controllers.
+ */
 #import "MosaicSettingsSidebarController.h"
 
-#import "MosaicSettingsController.h"
+#import "MosaicAccountController.h"
+#import "MosaicAppearanceSettingsController.h"
+#import "MosaicLogOverviewController.h"
+#import "MosaicResponsiveSettingsController.h"
+#import "MosaicStorageSettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
+static NSString* const kRouteGeneral = @"general";
+static NSString* const kRouteAccount = @"account";
+static NSString* const kRouteAppearance = @"appearance";
+static NSString* const kRouteLibrary = @"library";
+static NSString* const kRouteExecution = @"execution";
+static NSString* const kRouteCompatibility = @"compatibility";
+static NSString* const kRouteStorage = @"storage";
+static NSString* const kRouteLogs = @"logs";
+static NSString* const kRouteDeveloper = @"developer";
+
 @interface MosaicSettingsSidebarController ()
 @property(nonatomic, strong) NSArray<NSDictionary*>* categories;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber*, MosaicSettingsController*>* cachedDetails;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, UIViewController*>* cachedDetails;
 @end
 
 @implementation MosaicSettingsSidebarController
@@ -34,26 +58,17 @@ NS_ASSUME_NONNULL_BEGIN
     self.collectionView.backgroundColor = UIColor.clearColor;
 
     self.categories = @[
-        @{ @"title" : @"Generale", @"icon" : @"gearshape",
-           @"cat" : @(MOSAICSettingsCategoryInteraction) },
-        @{ @"title" : @"Aspetto", @"icon" : @"paintbrush",
-           @"cat" : @(MOSAICSettingsCategoryAppearance) },
-        @{ @"title" : @"Libreria", @"icon" : @"square.grid.2x2",
-           @"cat" : @(MOSAICSettingsCategoryLibrary) },
-        @{ @"title" : @"Esecuzione", @"icon" : @"cpu",
-           @"cat" : @(MOSAICSettingsCategoryExecution) },
-        @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield",
-           @"cat" : @(MOSAICSettingsCategoryCompatibility) },
-        @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive",
-           @"cat" : @(MOSAICSettingsCategoryStorage) },
-        @{ @"title" : @"Log", @"icon" : @"doc.text",
-           @"cat" : @(MOSAICSettingsCategoryLogs) },
-        @{ @"title" : @"Sviluppatore", @"icon" : @"hammer",
-           @"cat" : @(MOSAICSettingsCategoryInfo) },
+        @{ @"title" : @"Generale", @"icon" : @"gearshape", @"route" : kRouteGeneral },
+        @{ @"title" : @"Account", @"icon" : @"person.crop.circle", @"route" : kRouteAccount },
+        @{ @"title" : @"Aspetto", @"icon" : @"paintbrush", @"route" : kRouteAppearance },
+        @{ @"title" : @"Libreria", @"icon" : @"square.grid.2x2", @"route" : kRouteLibrary },
+        @{ @"title" : @"Esecuzione", @"icon" : @"cpu", @"route" : kRouteExecution },
+        @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield", @"route" : kRouteCompatibility },
+        @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive", @"route" : kRouteStorage },
+        @{ @"title" : @"Log", @"icon" : @"doc.text", @"route" : kRouteLogs },
+        @{ @"title" : @"Sviluppatore", @"icon" : @"hammer", @"route" : kRouteDeveloper },
     ];
 }
-
-#pragma mark - Icon tiles
 
 #pragma mark - Collection view
 
@@ -86,25 +101,52 @@ NS_ASSUME_NONNULL_BEGIN
     return cell;
 }
 
+- (UIViewController*)makeControllerForRoute:(NSString*)route {
+    if ([route isEqualToString:kRouteAccount]) {
+        return [[MosaicAccountController alloc] init];
+    }
+    if ([route isEqualToString:kRouteAppearance]) {
+        return [[MosaicAppearanceSettingsController alloc] init];
+    }
+    if ([route isEqualToString:kRouteLibrary]) {
+        return [[MosaicStorageSettingsController alloc]
+            initWithMode:MOSAICStorageSettingsModeLibrary];
+    }
+    if ([route isEqualToString:kRouteStorage]) {
+        return [[MosaicStorageSettingsController alloc]
+            initWithMode:MOSAICStorageSettingsModeStorage];
+    }
+    if ([route isEqualToString:kRouteExecution]) {
+        return [[MosaicResponsiveSettingsController alloc]
+            initWithMode:MOSAICResponsiveSettingsModeExecution];
+    }
+    if ([route isEqualToString:kRouteCompatibility]) {
+        return [[MosaicResponsiveSettingsController alloc]
+            initWithMode:MOSAICResponsiveSettingsModeCompatibility];
+    }
+    if ([route isEqualToString:kRouteDeveloper]) {
+        return [[MosaicResponsiveSettingsController alloc]
+            initWithMode:MOSAICResponsiveSettingsModeDeveloper];
+    }
+    if ([route isEqualToString:kRouteLogs]) {
+        return [[MosaicLogOverviewController alloc] init];
+    }
+    return [[MosaicResponsiveSettingsController alloc]
+        initWithMode:MOSAICResponsiveSettingsModeGeneral];
+}
+
 - (void)collectionView:(UICollectionView*)collectionView
     didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
     (void)collectionView;
-    NSDictionary* item = self.categories[indexPath.item];
-    MOSAICSettingsCategory category = (MOSAICSettingsCategory)[item[@"cat"] integerValue];
-    NSNumber* key = @(category);
-    MosaicSettingsController* detail = self.cachedDetails[key];
-    if (!detail) {
-        detail = [[MosaicSettingsController alloc] initWithCategory:category];
-        self.cachedDetails[key] = detail;
+    NSString* route = self.categories[indexPath.item][@"route"];
+    UIViewController* detail = self.cachedDetails[route];
+    if (detail == nil) {
+        detail = [self makeControllerForRoute:route];
+        self.cachedDetails[route] = detail;
     }
-    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:detail];
-    [self showDetailViewController:nav sender:self];
-}
-
-#pragma mark - Actions
-
-- (void)dismissSettings {
-    [self.splitViewController dismissViewControllerAnimated:YES completion:nil];
+    UINavigationController* navigation = [[UINavigationController alloc]
+        initWithRootViewController:detail];
+    [self showDetailViewController:navigation sender:self];
 }
 
 @end
