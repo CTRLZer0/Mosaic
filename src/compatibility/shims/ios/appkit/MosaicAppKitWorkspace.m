@@ -5,10 +5,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: typed NSWorkspace and NSRunningApplication process/application metadata.
  * Changelog:
+ * - 2026-08-28 — tighten Objective-C runtime declarations and running-app getters.
  * - 2026-08-28 — replace identity-only workspace/process stubs with conservative typed behavior.
  */
 
 #import <Foundation/Foundation.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 #include <mach/machine.h>
@@ -99,6 +101,12 @@ static BOOL RunningIsTerminated(id self, SEL _cmd) {
 }
 
 static BOOL RunningFinishedLaunching(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return YES;
+}
+
+static BOOL RunningOwnsMenuBar(id self, SEL _cmd) {
     (void)self;
     (void)_cmd;
     return YES;
@@ -199,7 +207,8 @@ static NSURL* WorkspaceURLForBundleIdentifier(id self, SEL _cmd, NSString* bundl
 }
 
 static NSString* WorkspacePathForBundleIdentifier(id self, SEL _cmd, NSString* bundleIdentifier) {
-    return WorkspaceURLForBundleIdentifier(self, _cmd, bundleIdentifier).path;
+    NSURL* url = WorkspaceURLForBundleIdentifier(self, _cmd, bundleIdentifier);
+    return url.path;
 }
 
 static NSString* WorkspaceFullPathForApplication(id self, SEL _cmd, NSString* applicationName) {
@@ -291,7 +300,9 @@ static NSArray* WorkspaceFileLabelColors(id self, SEL _cmd) {
     MosaicWorkspaceInstall(running, "isActive", (IMP)RunningIsActive, "B@:");
     MosaicWorkspaceInstall(running, "isHidden", (IMP)RunningIsHidden, "B@:");
     MosaicWorkspaceInstall(running, "isTerminated", (IMP)RunningIsTerminated, "B@:");
+    MosaicWorkspaceInstall(running, "isFinishedLaunching", (IMP)RunningFinishedLaunching, "B@:");
     MosaicWorkspaceInstall(running, "finishedLaunching", (IMP)RunningFinishedLaunching, "B@:");
+    MosaicWorkspaceInstall(running, "ownsMenuBar", (IMP)RunningOwnsMenuBar, "B@:");
     MosaicWorkspaceInstall(running, "activationPolicy", (IMP)RunningActivationPolicy, "q@:");
     MosaicWorkspaceInstall(running, "executableArchitecture", (IMP)RunningExecutableArchitecture, "q@:");
     MosaicWorkspaceInstall(running, "activateWithOptions:", (IMP)RunningActivate, "B@:Q");
