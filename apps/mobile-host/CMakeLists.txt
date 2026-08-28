@@ -59,6 +59,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSystemFilesController.mm
     MosaicPhoneFilesController.mm
     MosaicPhoneHomeStore.mm
+    MosaicPhoneHomeEditorController.mm
     MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
