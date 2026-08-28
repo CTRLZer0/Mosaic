@@ -5,6 +5,7 @@
  *
  * Module: phone-first home, fullscreen stage, system-app dock and app switcher.
  * Changelog:
+ * - 2026-08-29: separate phone Home membership and reserve a dedicated Mosaic navigation region.
  * - 2026-08-29: use compact Files navigation and harden fullscreen guest presentation.
  * - 2026-08-29: initial implementation.
  */
@@ -23,6 +24,7 @@
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
 #import "MosaicPhoneFilesController.h"
+#import "MosaicPhoneHomeStore.h"
 #import "MosaicSettingsSidebarController.h"
 #import "MosaicSystemTerminalController.h"
 
@@ -128,7 +130,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 
     UILabel* heading = [[UILabel alloc] initWithFrame:CGRectZero];
     heading.translatesAutoresizingMaskIntoConstraints = NO;
-    heading.text = @"App aperte";
+    heading.text = @"Mosaic";
     heading.textColor = UIColor.whiteColor;
     heading.font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightBold];
     [blur.contentView addSubview:heading];
@@ -239,6 +241,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     self.surfaceControllers = [NSMutableDictionary dictionary];
     self.activeSurfaceIdentifier = kPhoneHome;
     [MOSAICDesktopLayoutStore.sharedStore pruneMissingEntries];
+    [MosaicPhoneHomeStore.sharedStore reconcileWithLibrary];
     [self buildBackdrop];
     [self buildHeader];
     [self buildHome];
@@ -251,6 +254,8 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
                                                name:UIApplicationWillEnterForegroundNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(layoutDidChange:)
                                                name:MOSAICDesktopLayoutDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(phoneHomeDidChange:)
+                                               name:MOSAICPhoneHomeDidChangeNotification object:nil];
 }
 
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
@@ -390,7 +395,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     [self.view addSubview:self.stageView];
     [NSLayoutConstraint activateConstraints:@[
         [self.stageView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.stageView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.stageView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-62.0],
         [self.stageView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.stageView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
     ]];
@@ -439,8 +444,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 }
 
 - (void)reloadHomeEntries {
-    NSArray<MOSAICLibraryEntry*>* selected = MOSAICDesktopLayoutStore.sharedStore.desktopEntries;
-    self.homeEntries = selected.count > 0 ? selected : MOSAICLibraryManager.sharedManager.apps;
+    self.homeEntries = MosaicPhoneHomeStore.sharedStore.homeEntries;
     [self.homeCollectionView reloadData];
     [self rebuildDock];
 }
@@ -493,16 +497,16 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     return [UIContextMenuConfiguration configurationWithIdentifier:entry.entryID previewProvider:nil
         actionProvider:^UIMenu* _Nullable(NSArray<UIMenuElement*>* suggested) {
         (void)suggested;
-        MOSAICDesktopLayoutStore* store = MOSAICDesktopLayoutStore.sharedStore;
-        BOOL pinned = [store isEntryPinnedToDock:entry];
-        BOOL onHome = [store isEntryOnDesktop:entry];
+        MOSAICDesktopLayoutStore* dockStore = MOSAICDesktopLayoutStore.sharedStore;
+        MosaicPhoneHomeStore* homeStore = MosaicPhoneHomeStore.sharedStore;
+        BOOL pinned = [dockStore isEntryPinnedToDock:entry];
         UIAction* pin = [UIAction actionWithTitle:pinned ? @"Rimuovi dal Dock" : @"Aggiungi al Dock"
             image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"] identifier:nil
-            handler:^(__kindof UIAction* action) { (void)action; [store setEntry:entry pinnedToDock:!pinned]; }];
-        UIAction* home = [UIAction actionWithTitle:onHome ? @"Rimuovi dalla Home" : @"Aggiungi alla Home"
-            image:[UIImage systemImageNamed:onHome ? @"minus.circle" : @"plus.circle"] identifier:nil
-            handler:^(__kindof UIAction* action) { (void)action; [store setEntry:entry onDesktop:!onHome]; }];
-        return [UIMenu menuWithChildren:@[pin, home]];
+            handler:^(__kindof UIAction* action) { (void)action; [dockStore setEntry:entry pinnedToDock:!pinned]; }];
+        UIAction* removeHome = [UIAction actionWithTitle:@"Rimuovi dalla Home"
+            image:[UIImage systemImageNamed:@"minus.circle"] identifier:nil
+            handler:^(__kindof UIAction* action) { (void)action; [homeStore setEntry:entry onHome:NO]; }];
+        return [UIMenu menuWithChildren:@[pin, removeHome]];
     }];
 }
 
@@ -532,6 +536,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
         [self.stageView addSubview:controller.view];
         [controller didMoveToParentViewController:self];
     }
+    controller.view.frame = self.stageView.bounds;
     self.surfaceControllers[identifier] = controller;
     controller.view.hidden = NO;
     self.activeSurfaceIdentifier = identifier;
@@ -753,9 +758,14 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 - (void)libraryDidChange:(NSNotification*)notification {
     (void)notification;
     [MOSAICDesktopLayoutStore.sharedStore pruneMissingEntries];
+    [MosaicPhoneHomeStore.sharedStore reconcileWithLibrary];
     [self reloadHomeEntries];
 }
 - (void)layoutDidChange:(NSNotification*)notification {
+    (void)notification;
+    [self rebuildDock];
+}
+- (void)phoneHomeDidChange:(NSNotification*)notification {
     (void)notification;
     [self reloadHomeEntries];
 }
