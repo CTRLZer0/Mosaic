@@ -243,11 +243,6 @@ result = {
     "logID": selected.stem,
     "log": selected_text,
 }
-if "Guest avviato" in selected_text:
-    result["state"] = "passed"
-    print(json.dumps(result, ensure_ascii=False))
-    raise SystemExit(0)
-
 failure_markers = (
     "guest fatal signal:",
     "Guest crash rilevato",
@@ -255,12 +250,35 @@ failure_markers = (
     "Preparazione bundle guest fallita",
     "Avvio runner fallito",
     "Esecuzione interrotta",
-    "Guest terminato",
 )
 if any(marker in selected_text for marker in failure_markers):
     result["state"] = "failed"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
+
+if "Guest terminato" in selected_text:
+    exit_code = None
+    for line in selected_text.splitlines():
+        if line.startswith("Exit code "):
+            try:
+                exit_code = int(line[len("Exit code "):].strip())
+            except ValueError:
+                pass
+    if exit_code == 0:
+        result["state"] = "passed"
+        print(json.dumps(result, ensure_ascii=False))
+        raise SystemExit(0)
+    result["state"] = "failed"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(1)
+
+# GUI guests intentionally keep the runner alive and only emit this durable
+# marker after their event loop is established. It is a successful smoke-test
+# state, while crash markers above always take precedence.
+if "Guest avviato" in selected_text or "sessione mantenuta attiva" in selected_text:
+    result["state"] = "passed"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(0)
 
 print(json.dumps(result, ensure_ascii=False))
 raise SystemExit(2)
