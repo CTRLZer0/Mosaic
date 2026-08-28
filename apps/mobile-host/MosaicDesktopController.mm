@@ -5,6 +5,8 @@
  *
  * Module: wallpaper, desktop icons, top chrome, application dock and reusable windows.
  * Changelog:
+ * - 2026-08-28: route Library launches through the desktop window presenter.
+ * - 2026-08-28: guard concurrent guest execution until isolated slot transport is active.
  * - 2026-08-28: make the empty desktop the startup surface and window guest applications.
  * - 2026-08-28: add persistent desktop icons and pinned+running dock semantics.
  * - 2026-08-28: integrate round Liquid Glass account control into responsive top chrome.
@@ -52,9 +54,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
         typedef id (*Factory)(id, SEL);
         configuration = ((Factory)objc_msgSend)(UIButtonConfiguration.class, glassSelector);
     }
-    if (configuration == nil) {
-        configuration = [UIButtonConfiguration plainButtonConfiguration];
-    }
+    if (configuration == nil) configuration = [UIButtonConfiguration plainButtonConfiguration];
     configuration.image = [UIImage systemImageNamed:symbol];
     configuration.baseForegroundColor = UIColor.labelColor;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -66,6 +66,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     MosaicDesktopDockViewDelegate,
     MosaicDesktopIconGridViewDelegate,
     MosaicDesktopWindowViewDelegate,
+    MosaicGridControllerLaunchDelegate,
     UIGestureRecognizerDelegate>
 
 @property(nonatomic, strong) MOSAICWallpaperView* wallpaperView;
@@ -264,8 +265,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)buildLibraryWindow {
     UIImage* libraryIcon = [UIImage systemImageNamed:@"square.grid.2x2.fill"];
-    self.libraryWindow = [[MosaicDesktopWindowView alloc] initWithTitle:@"Applicazioni"
-                                                                   icon:libraryIcon];
+    self.libraryWindow = [[MosaicDesktopWindowView alloc] initWithTitle:@"Applicazioni" icon:libraryIcon];
     self.libraryWindow.delegate = self;
     self.libraryWindow.windowIdentifier = @"mosaic.library";
     self.libraryWindow.minimumWindowSize = CGSizeMake(520.0, 420.0);
@@ -274,6 +274,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     [self.view addSubview:self.libraryWindow];
 
     self.gridController = [[MosaicGridController alloc] init];
+    self.gridController.launchDelegate = self;
     self.libraryNavigationController = [[UINavigationController alloc]
         initWithRootViewController:self.gridController];
     [self addChildViewController:self.libraryNavigationController];
@@ -422,17 +423,18 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)deactivateDockConstraints {
     NSMutableArray<NSLayoutConstraint*>* active = [NSMutableArray array];
-    for (NSLayoutConstraint* constraint in @[
-        self.dockLeadingConstraint ?: (id)NSNull.null,
-        self.dockTrailingConstraint ?: (id)NSNull.null,
-        self.dockTopConstraint ?: (id)NSNull.null,
-        self.dockBottomConstraint ?: (id)NSNull.null,
-        self.dockWidthConstraint ?: (id)NSNull.null,
-        self.dockHeightConstraint ?: (id)NSNull.null,
-        self.dockCenterXConstraint ?: (id)NSNull.null,
-        self.dockCenterYConstraint ?: (id)NSNull.null,
-    ]) {
-        if ([constraint isKindOfClass:NSLayoutConstraint.class]) [active addObject:constraint];
+    NSArray* candidates = @[
+        self.dockLeadingConstraint ?: NSNull.null,
+        self.dockTrailingConstraint ?: NSNull.null,
+        self.dockTopConstraint ?: NSNull.null,
+        self.dockBottomConstraint ?: NSNull.null,
+        self.dockWidthConstraint ?: NSNull.null,
+        self.dockHeightConstraint ?: NSNull.null,
+        self.dockCenterXConstraint ?: NSNull.null,
+        self.dockCenterYConstraint ?: NSNull.null,
+    ];
+    for (id candidate in candidates) {
+        if ([candidate isKindOfClass:NSLayoutConstraint.class]) [active addObject:candidate];
     }
     [NSLayoutConstraint deactivateConstraints:active];
     self.dockLeadingConstraint = nil; self.dockTrailingConstraint = nil;
@@ -553,6 +555,17 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     [self desktopWindowDidRequestFocus:self.libraryWindow];
 }
 
+- (void)showConcurrentGuestUnavailableForEntry:(MOSAICLibraryEntry*)entry {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Isolamento multi-app in preparazione"
+                         message:[NSString stringWithFormat:
+            @"%@ può essere aperta quando il guest attivo viene terminato. Mosaic non avvia due applicazioni attraverso il namespace runner legacy condiviso: il supporto concorrente verrà abilitato solo quando launch, input e frame IPC useranno runner slot isolati.",
+            entry.name]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)launchEntryOnDesktop:(MOSAICLibraryEntry*)entry {
     if (entry == nil) return;
     MosaicDesktopWindowView* existing = self.guestWindows[entry.entryID];
@@ -566,9 +579,15 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
         return;
     }
 
+    MosaicDesktopGuestLaunchCoordinator* coordinator = MosaicDesktopGuestLaunchCoordinator.sharedCoordinator;
+    if (self.guestWindows.count > 0 && !coordinator.supportsConcurrentIsolatedGuests) {
+        [self showConcurrentGuestUnavailableForEntry:entry];
+        return;
+    }
+
     self.activeContextLabel.text = [NSString stringWithFormat:@"Preparazione %@…", entry.name];
     __weak __typeof__(self) weakSelf = self;
-    [MosaicDesktopGuestLaunchCoordinator.sharedCoordinator prepareControllerForEntry:entry
+    [coordinator prepareControllerForEntry:entry
         completion:^(MosaicGuestConsoleController* controller, NSError* error) {
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
@@ -598,8 +617,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
     [self addChildViewController:controller];
     [controller loadViewIfNeeded];
-    UIView* duplicateClose = [self findViewWithAccessibilityLabel:@"Chiudi applicazione guest"
-                                                           inView:controller.view];
+    UIView* duplicateClose = [self findViewWithAccessibilityLabel:@"Chiudi applicazione guest" inView:controller.view];
     [duplicateClose removeFromSuperview];
     controller.view.frame = window.contentView.bounds;
     controller.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -618,9 +636,17 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
         [MOSAICLibraryManager.sharedManager markLaunched:entry duration:result.duration];
         if (result.remainsRunning) {
             [self.dockView setApplicationState:MOSAICDockApplicationStateRunning forEntryID:entry.entryID];
-        } else {
-            [self.dockView setApplicationState:MOSAICDockApplicationStateIdle forEntryID:entry.entryID];
+            return;
         }
+
+        [self.dockView setApplicationState:MOSAICDockApplicationStateIdle forEntryID:entry.entryID];
+        [controller willMoveToParentViewController:nil];
+        [controller.view removeFromSuperview];
+        [controller removeFromParentViewController];
+        [window removeFromSuperview];
+        [self.guestControllers removeObjectForKey:entry.entryID];
+        [self.guestWindows removeObjectForKey:entry.entryID];
+        if ([self.activeContextLabel.text isEqualToString:entry.name]) self.activeContextLabel.text = @"Desktop";
     };
     [self desktopWindowDidRequestFocus:window];
 }
@@ -694,6 +720,15 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     [self desktopWindowDidRequestMinimize:window];
 }
 
+#pragma mark - Library launch delegate
+
+- (BOOL)gridController:(MosaicGridController*)controller
+ didRequestLaunchEntry:(MOSAICLibraryEntry*)entry {
+    (void)controller;
+    [self launchEntryOnDesktop:entry];
+    return YES;
+}
+
 #pragma mark - Dock / desktop icons
 
 - (void)desktopIconGrid:(MosaicDesktopIconGridView*)grid didActivateEntry:(MOSAICLibraryEntry*)entry {
@@ -743,7 +778,8 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     MosaicSettingsController* detail = [[MosaicSettingsController alloc]
         initWithCategory:MOSAICSettingsCategoryInteraction];
     UINavigationController* detailNav = [[UINavigationController alloc] initWithRootViewController:detail];
-    UISplitViewController* split = [[UISplitViewController alloc] initWithStyle:UISplitViewControllerStyleDoubleColumn];
+    UISplitViewController* split = [[UISplitViewController alloc]
+        initWithStyle:UISplitViewControllerStyleDoubleColumn];
     split.primaryBackgroundStyle = UISplitViewControllerBackgroundStyleSidebar;
     [split setViewController:sidebarNav forColumn:UISplitViewControllerColumnPrimary];
     [split setViewController:detailNav forColumn:UISplitViewControllerColumnSecondary];
@@ -801,11 +837,19 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 #pragma mark - Gesture delegate
 
+- (BOOL)viewIsInsideControl:(UIView*)view {
+    UIView* current = view;
+    while (current != nil && current != self.desktopIconGrid) {
+        if ([current isKindOfClass:UIControl.class]) return YES;
+        current = current.superview;
+    }
+    return NO;
+}
+
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer shouldReceiveTouch:(UITouch*)touch {
     if ([gestureRecognizer isKindOfClass:UITapGestureRecognizer.class] ||
         [gestureRecognizer isKindOfClass:UILongPressGestureRecognizer.class]) {
-        return [touch.view isDescendantOfView:self.desktopIconGrid] &&
-            ![touch.view isKindOfClass:UIControl.class];
+        return [touch.view isDescendantOfView:self.desktopIconGrid] && ![self viewIsInsideControl:touch.view];
     }
     return YES;
 }
