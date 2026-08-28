@@ -10,6 +10,7 @@
  * - 2026-08-28 — add the cell hierarchy required by the macOS Qt style plugin.
  * - 2026-08-28 — add the combo-box identity required by the macOS Qt style plugin.
  * - 2026-08-28 — add the progress-indicator identity required by the macOS Qt style plugin.
+ * - 2026-08-28 — add the slider identity required by the macOS Qt style plugin.
  */
 
 #import "MosaicAppKitCompatPrivate.h"
@@ -389,6 +390,7 @@ MOSAIC_APPKIT_VIEW_STUB(NSImageView)
 MOSAIC_APPKIT_VIEW_STUB(NSBox)
 MOSAIC_APPKIT_VIEW_STUB(NSComboBox)
 MOSAIC_APPKIT_VIEW_STUB(NSProgressIndicator)
+MOSAIC_APPKIT_VIEW_STUB(NSSlider)
 MOSAIC_APPKIT_STUB(NSCell)
 @interface NSButtonCell : NSCell @end
 @implementation NSButtonCell @end
