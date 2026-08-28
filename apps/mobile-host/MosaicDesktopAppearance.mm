@@ -5,6 +5,7 @@
  *
  * Module: persistent dock preferences, normalized wallpaper storage and renderer.
  * Changelog:
+ * - 2026-08-28: make Mosaic branding and a visible Dock the initial desktop defaults.
  * - 2026-08-28: make wallpaper normalization explicit and bounded.
  * - 2026-08-28: initial implementation.
  */
@@ -81,11 +82,8 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
             postNotificationName:MOSAICDesktopAppearanceDidChangeNotification
                           object:self];
     };
-    if (NSThread.isMainThread) {
-        post();
-    } else {
-        dispatch_async(dispatch_get_main_queue(), post);
-    }
+    if (NSThread.isMainThread) post();
+    else dispatch_async(dispatch_get_main_queue(), post);
 }
 
 #pragma mark - Dock
@@ -94,19 +92,13 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     NSInteger raw = [[self defaults] objectForKey:kDockEdgeKey]
         ? [[self defaults] integerForKey:kDockEdgeKey]
         : MOSAICDockEdgeLeft;
-    if (raw < MOSAICDockEdgeLeft || raw > MOSAICDockEdgeBottom) {
-        return MOSAICDockEdgeLeft;
-    }
+    if (raw < MOSAICDockEdgeLeft || raw > MOSAICDockEdgeBottom) return MOSAICDockEdgeLeft;
     return (MOSAICDockEdge)raw;
 }
 
 - (void)setDockEdge:(MOSAICDockEdge)dockEdge {
-    if (dockEdge < MOSAICDockEdgeLeft || dockEdge > MOSAICDockEdgeBottom) {
-        return;
-    }
-    if (self.dockEdge == dockEdge) {
-        return;
-    }
+    if (dockEdge < MOSAICDockEdgeLeft || dockEdge > MOSAICDockEdgeBottom ||
+        self.dockEdge == dockEdge) return;
     [[self defaults] setInteger:dockEdge forKey:kDockEdgeKey];
     [self notifyChanged];
 }
@@ -120,22 +112,18 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 - (void)setDockLayoutMode:(MOSAICDockLayoutMode)dockLayoutMode {
     MOSAICDockLayoutMode normalized = dockLayoutMode == MOSAICDockLayoutModePinned
         ? MOSAICDockLayoutModePinned : MOSAICDockLayoutModeOverlay;
-    if (self.dockLayoutMode == normalized) {
-        return;
-    }
+    if (self.dockLayoutMode == normalized) return;
     [[self defaults] setInteger:normalized forKey:kDockLayoutModeKey];
     [self notifyChanged];
 }
 
 - (BOOL)dockAutoHide {
     id persisted = [[self defaults] objectForKey:kDockAutoHideKey];
-    return persisted == nil ? YES : [[self defaults] boolForKey:kDockAutoHideKey];
+    return persisted == nil ? NO : [[self defaults] boolForKey:kDockAutoHideKey];
 }
 
 - (void)setDockAutoHide:(BOOL)dockAutoHide {
-    if (self.dockAutoHide == dockAutoHide) {
-        return;
-    }
+    if (self.dockAutoHide == dockAutoHide) return;
     [[self defaults] setBool:dockAutoHide forKey:kDockAutoHideKey];
     [self notifyChanged];
 }
@@ -147,27 +135,20 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 }
 
 - (void)setWallpaperBlurEnabled:(BOOL)wallpaperBlurEnabled {
-    if (self.wallpaperBlurEnabled == wallpaperBlurEnabled) {
-        return;
-    }
+    if (self.wallpaperBlurEnabled == wallpaperBlurEnabled) return;
     [[self defaults] setBool:wallpaperBlurEnabled forKey:kWallpaperBlurKey];
     [self notifyChanged];
 }
 
 - (CGFloat)wallpaperDimAmount {
     id persisted = [[self defaults] objectForKey:kWallpaperDimKey];
-    if (persisted == nil) {
-        return kDefaultWallpaperDim;
-    }
-    return MOSAICClamp([[self defaults] doubleForKey:kWallpaperDimKey],
-                       0.0, kMaximumWallpaperDim);
+    if (persisted == nil) return kDefaultWallpaperDim;
+    return MOSAICClamp([[self defaults] doubleForKey:kWallpaperDimKey], 0.0, kMaximumWallpaperDim);
 }
 
 - (void)setWallpaperDimAmount:(CGFloat)wallpaperDimAmount {
     CGFloat normalized = MOSAICClamp(wallpaperDimAmount, 0.0, kMaximumWallpaperDim);
-    if (std::fabs(self.wallpaperDimAmount - normalized) < 0.001) {
-        return;
-    }
+    if (std::fabs(self.wallpaperDimAmount - normalized) < 0.001) return;
     [[self defaults] setDouble:normalized forKey:kWallpaperDimKey];
     [self notifyChanged];
 }
@@ -190,7 +171,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 }
 
 - (NSString*)wallpaperDisplayName {
-    return self.hasCustomWallpaper ? @"Immagine personalizzata" : @"Nero sobrio";
+    return self.hasCustomWallpaper ? @"Immagine personalizzata" : @"Mosaic predefinito";
 }
 
 - (nullable NSData*)normalizedJPEGForImage:(UIImage*)image error:(NSError**)error {
@@ -198,9 +179,8 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     CGFloat width = cgImage != NULL ? (CGFloat)CGImageGetWidth(cgImage) : image.size.width;
     CGFloat height = cgImage != NULL ? (CGFloat)CGImageGetHeight(cgImage) : image.size.height;
     if (width <= 0.0 || height <= 0.0 || !std::isfinite(width) || !std::isfinite(height)) {
-        if (error != NULL) {
-            *error = MOSAICAppearanceError(3, @"L'immagine selezionata non ha dimensioni valide.");
-        }
+        if (error != NULL) *error = MOSAICAppearanceError(
+            3, @"L'immagine selezionata non ha dimensioni valide.");
         return nil;
     }
 
@@ -226,9 +206,8 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 
 - (BOOL)installWallpaperFromURL:(NSURL*)sourceURL error:(NSError**)error {
     if (sourceURL == nil || !sourceURL.isFileURL) {
-        if (error != NULL) {
-            *error = MOSAICAppearanceError(1, @"Seleziona un file immagine locale valido.");
-        }
+        if (error != NULL) *error = MOSAICAppearanceError(
+            1, @"Seleziona un file immagine locale valido.");
         return NO;
     }
 
@@ -245,9 +224,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
                                              options:NSDataReadingMappedIfSafe
                                                error:&readError];
     }];
-    if (scoped) {
-        [sourceURL stopAccessingSecurityScopedResource];
-    }
+    if (scoped) [sourceURL stopAccessingSecurityScopedResource];
 
     if (importedData.length == 0) {
         if (error != NULL) {
@@ -257,28 +234,21 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
         return NO;
     }
     if (importedData.length > kMaximumImportedWallpaperBytes) {
-        if (error != NULL) {
-            *error = MOSAICAppearanceError(5, @"Lo sfondo selezionato è troppo grande.");
-        }
+        if (error != NULL) *error = MOSAICAppearanceError(5, @"Lo sfondo selezionato è troppo grande.");
         return NO;
     }
 
     UIImage* image = [UIImage imageWithData:importedData];
     if (image == nil) {
-        if (error != NULL) {
-            *error = MOSAICAppearanceError(6, @"Il file selezionato non contiene un'immagine supportata.");
-        }
+        if (error != NULL) *error = MOSAICAppearanceError(
+            6, @"Il file selezionato non contiene un'immagine supportata.");
         return NO;
     }
 
     NSData* normalized = [self normalizedJPEGForImage:image error:error];
-    if (normalized == nil) {
-        return NO;
-    }
+    if (normalized == nil) return NO;
     NSError* writeError = nil;
-    if (![normalized writeToURL:self.wallpaperURL
-                        options:NSDataWritingAtomic
-                          error:&writeError]) {
+    if (![normalized writeToURL:self.wallpaperURL options:NSDataWritingAtomic error:&writeError]) {
         if (error != NULL) {
             *error = writeError ?: MOSAICAppearanceError(7, @"Impossibile salvare lo sfondo.");
         }
@@ -291,14 +261,10 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 }
 
 - (BOOL)clearWallpaper:(NSError**)error {
-    if (!self.hasCustomWallpaper) {
-        return YES;
-    }
+    if (!self.hasCustomWallpaper) return YES;
     NSError* removeError = nil;
     if (![NSFileManager.defaultManager removeItemAtURL:self.wallpaperURL error:&removeError]) {
-        if (error != NULL) {
-            *error = removeError;
-        }
+        if (error != NULL) *error = removeError;
         return NO;
     }
     self.cachedWallpaper = nil;
@@ -318,9 +284,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (!self) {
-        return nil;
-    }
+    if (!self) return nil;
     self.userInteractionEnabled = NO;
     self.clipsToBounds = YES;
 
