@@ -7,6 +7,7 @@
  * Changelog:
  * - 2026-08-28 — extract optional classes from the AppKit compatibility facade.
  * - 2026-08-28 — add view and graphics-context identities used by Qt styles.
+ * - 2026-08-28 — add the cell hierarchy required by the macOS Qt style plugin.
  */
 
 #import "MosaicAppKitCompatPrivate.h"
@@ -384,6 +385,9 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
 
 MOSAIC_APPKIT_VIEW_STUB(NSImageView)
 MOSAIC_APPKIT_VIEW_STUB(NSBox)
+MOSAIC_APPKIT_STUB(NSCell)
+@interface NSButtonCell : NSCell @end
+@implementation NSButtonCell @end
 MOSAIC_APPKIT_STUB(NSMenu)
 MOSAIC_APPKIT_STUB(NSMenuItem)
 MOSAIC_APPKIT_STUB(NSNextStepFrame)
