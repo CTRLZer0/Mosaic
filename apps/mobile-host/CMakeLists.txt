@@ -23,6 +23,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLaunch.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+MenuBridge.mm
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
@@ -45,10 +46,15 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopIconGridView.mm
     MosaicDesktopCustomizeController.mm
     MosaicDesktopWindowView.mm
+    MosaicDesktopWindowView+WorkspaceState.mm
     MosaicDesktopGuestLaunchCoordinator.mm
     MosaicFullscreenGestureCoordinator.mm
+    MosaicWorkspaceCoordinator.mm
+    MosaicCommandPaletteController.mm
+    MosaicActivityCenter.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
+    MosaicDesktopExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
