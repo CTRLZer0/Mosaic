@@ -40,6 +40,8 @@ Scroll gestures are also clamped to the closest content edge because they are co
 
 Direct touch uses `UITouch` precise locations when available. UIKit coalesced hardware samples are consumed during movement, while predicted samples are deliberately not used because a speculative point can overshoot small guest controls.
 
+The current JSONL/file-backed input transport is a separate latency constraint. Geometry correctness must not depend on transport implementation, and a future persistent/batched input channel can reduce pointer I/O overhead without changing this mapping contract.
+
 No smoothing filter is applied to absolute mouse/hover coordinates. Filters that lag behind the physical pointer make desktop UI targeting less accurate even if they reduce visible noise.
 
 ### Remote trackpad
