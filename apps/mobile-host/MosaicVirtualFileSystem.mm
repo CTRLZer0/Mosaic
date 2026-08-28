@@ -5,6 +5,7 @@
  *
  * Module: curated Finder/Terminal namespace over Mosaic-owned storage only.
  * Changelog:
+ * - 2026-08-29: resolve symlinks at mount boundaries and protect mount roots.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicVirtualFileSystem.h"
@@ -79,13 +80,27 @@ static NSString* const kVFSSharedName = @"Shared";
     return safe.count == 0 ? @"/" : [@"/" stringByAppendingString:[safe componentsJoinedByString:@"/"]];
 }
 
+- (NSURL*)resolvedURL:(NSURL*)url {
+    return url.URLByResolvingSymlinksInPath.URLByStandardizingPath;
+}
+
 - (BOOL)url:(NSURL*)url isContainedByURL:(NSURL*)root {
     if (url == nil || root == nil) return NO;
-    NSString* rootPath = root.URLByStandardizingPath.path;
-    NSString* candidate = url.URLByStandardizingPath.path;
+    NSString* rootPath = [self resolvedURL:root].path;
+    NSString* candidate = [self resolvedURL:url].path;
+    if (rootPath.length == 0 || candidate.length == 0) return NO;
     if ([candidate isEqualToString:rootPath]) return YES;
     NSString* prefix = [rootPath stringByAppendingString:@"/"];
     return [candidate hasPrefix:prefix];
+}
+
+- (BOOL)isMountRootVirtualPath:(NSString*)path {
+    NSString* normalized = [self normalizedVirtualPath:path];
+    return [normalized isEqualToString:@"/Applications"] ||
+           [normalized isEqualToString:@"/Files"] ||
+           [normalized isEqualToString:@"/AppData"] ||
+           [normalized isEqualToString:@"/Shared"] ||
+           [normalized isEqualToString:@"/"];
 }
 
 - (nullable NSURL*)mountedRootForVirtualPath:(NSString*)path
@@ -131,13 +146,12 @@ static NSString* const kVFSSharedName = @"Shared";
         return nil;
     }
     NSURL* candidate = relative.length > 0 ? [root URLByAppendingPathComponent:relative] : root;
-    NSURL* standardized = candidate.URLByStandardizingPath;
-    NSURL* standardizedRoot = root.URLByStandardizingPath;
-    if (![self url:standardized isContainedByURL:standardizedRoot]) {
-        if (error != NULL) *error = [self errorWithCode:2 description:@"Il percorso esce dal mount VFS."];
+    NSURL* resolved = [self resolvedURL:candidate];
+    if (![self url:resolved isContainedByURL:root]) {
+        if (error != NULL) *error = [self errorWithCode:2 description:@"Il percorso esce dal mount VFS (anche tramite symlink)."];
         return nil;
     }
-    return standardized;
+    return resolved;
 }
 
 - (NSString*)virtualPathForBackingURL:(NSURL*)url {
@@ -148,11 +162,12 @@ static NSString* const kVFSSharedName = @"Shared";
         @{ @"prefix": @"/AppData", @"url": self.appDataURL },
         @{ @"prefix": @"/Shared", @"url": self.sharedURL },
     ];
+    NSURL* resolvedCandidate = [self resolvedURL:url];
     for (NSDictionary* mount in mounts) {
         NSURL* root = mount[@"url"];
-        if (![self url:url isContainedByURL:root]) continue;
-        NSString* rootPath = root.URLByStandardizingPath.path;
-        NSString* candidate = url.URLByStandardizingPath.path;
+        if (![self url:resolvedCandidate isContainedByURL:root]) continue;
+        NSString* rootPath = [self resolvedURL:root].path;
+        NSString* candidate = resolvedCandidate.path;
         NSString* suffix = candidate.length > rootPath.length
             ? [candidate substringFromIndex:rootPath.length] : @"";
         return [mount[@"prefix"] stringByAppendingString:suffix];
@@ -236,16 +251,20 @@ static NSString* const kVFSSharedName = @"Shared";
     NSArray<NSURL*>* contents = [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:url
         includingPropertiesForKeys:@[ NSURLIsDirectoryKey, NSURLFileSizeKey,
-                                      NSURLContentModificationDateKey, NSURLIsPackageKey ]
+                                      NSURLContentModificationDateKey, NSURLIsPackageKey,
+                                      NSURLIsSymbolicLinkKey ]
                            options:NSDirectoryEnumerationSkipsHiddenFiles
                              error:error];
     if (contents == nil) return @[];
     NSMutableArray<MosaicVFSNode*>* nodes = [NSMutableArray arrayWithCapacity:contents.count];
     for (NSURL* child in contents) {
+        // A symlink may lexically live inside a mount while resolving outside
+        // it. Never expose such an entry to Files or to a VFS mutation API.
+        if (![self url:child isContainedByURL:mountRoot]) continue;
         NSString* childPath = [normalized isEqualToString:@"/"]
             ? [@"/" stringByAppendingString:child.lastPathComponent]
             : [normalized stringByAppendingPathComponent:child.lastPathComponent];
-        [nodes addObject:[self nodeForURL:child virtualPath:childPath kind:kind]];
+        [nodes addObject:[self nodeForURL:[self resolvedURL:child] virtualPath:childPath kind:kind]];
     }
     [nodes sortUsingComparator:^NSComparisonResult(MosaicVFSNode* left, MosaicVFSNode* right) {
         if (left.isDirectory != right.isDirectory) return left.isDirectory ? NSOrderedAscending : NSOrderedDescending;
@@ -295,6 +314,15 @@ static NSString* const kVFSSharedName = @"Shared";
     return YES;
 }
 
+- (BOOL)validateMutableNodePath:(NSString*)path error:(NSError**)error {
+    if (![self validateWritablePath:path error:error]) return NO;
+    if ([self isMountRootVirtualPath:path]) {
+        if (error != NULL) *error = [self errorWithCode:7 description:@"La radice di un mount VFS non può essere modificata."];
+        return NO;
+    }
+    return YES;
+}
+
 - (void)notifyChange {
     [NSNotificationCenter.defaultCenter postNotificationName:MosaicVirtualFileSystemDidChangeNotification object:self];
 }
@@ -311,7 +339,7 @@ static NSString* const kVFSSharedName = @"Shared";
 }
 
 - (BOOL)renameNodeAtVirtualPath:(NSString*)path toName:(NSString*)newName error:(NSError**)error {
-    if (![self validateName:newName error:error] || ![self validateWritablePath:path error:error]) return NO;
+    if (![self validateName:newName error:error] || ![self validateMutableNodePath:path error:error]) return NO;
     NSURL* source = [self backingURLForVirtualPath:path error:error];
     if (source == nil) return NO;
     NSURL* destination = [[source URLByDeletingLastPathComponent] URLByAppendingPathComponent:newName];
@@ -321,7 +349,7 @@ static NSString* const kVFSSharedName = @"Shared";
 }
 
 - (BOOL)removeNodeAtVirtualPath:(NSString*)path error:(NSError**)error {
-    if (![self validateWritablePath:path error:error]) return NO;
+    if (![self validateMutableNodePath:path error:error]) return NO;
     NSURL* source = [self backingURLForVirtualPath:path error:error];
     if (source == nil) return NO;
     BOOL ok = [NSFileManager.defaultManager removeItemAtURL:source error:error];
@@ -330,10 +358,18 @@ static NSString* const kVFSSharedName = @"Shared";
 }
 
 - (BOOL)copyNodeAtVirtualPath:(NSString*)sourcePath toDirectoryPath:(NSString*)destinationDirectory error:(NSError**)error {
+    if ([self isMountRootVirtualPath:sourcePath]) {
+        if (error != NULL) *error = [self errorWithCode:8 description:@"La radice di un mount non può essere copiata."];
+        return NO;
+    }
     if (![self validateWritablePath:destinationDirectory error:error]) return NO;
     NSURL* source = [self backingURLForVirtualPath:sourcePath error:error];
     NSURL* destinationRoot = [self backingURLForVirtualPath:destinationDirectory error:error];
     if (source == nil || destinationRoot == nil) return NO;
+    if ([self url:destinationRoot isContainedByURL:source]) {
+        if (error != NULL) *error = [self errorWithCode:9 description:@"Una cartella non può essere copiata dentro se stessa."];
+        return NO;
+    }
     NSURL* destination = [destinationRoot URLByAppendingPathComponent:source.lastPathComponent];
     BOOL ok = [NSFileManager.defaultManager copyItemAtURL:source toURL:destination error:error];
     if (ok) [self notifyChange];
@@ -341,11 +377,15 @@ static NSString* const kVFSSharedName = @"Shared";
 }
 
 - (BOOL)moveNodeAtVirtualPath:(NSString*)sourcePath toDirectoryPath:(NSString*)destinationDirectory error:(NSError**)error {
-    if (![self validateWritablePath:sourcePath error:error] ||
+    if (![self validateMutableNodePath:sourcePath error:error] ||
         ![self validateWritablePath:destinationDirectory error:error]) return NO;
     NSURL* source = [self backingURLForVirtualPath:sourcePath error:error];
     NSURL* destinationRoot = [self backingURLForVirtualPath:destinationDirectory error:error];
     if (source == nil || destinationRoot == nil) return NO;
+    if ([self url:destinationRoot isContainedByURL:source]) {
+        if (error != NULL) *error = [self errorWithCode:10 description:@"Una cartella non può essere spostata dentro se stessa."];
+        return NO;
+    }
     NSURL* destination = [destinationRoot URLByAppendingPathComponent:source.lastPathComponent];
     BOOL ok = [NSFileManager.defaultManager moveItemAtURL:source toURL:destination error:error];
     if (ok) [self notifyChange];
