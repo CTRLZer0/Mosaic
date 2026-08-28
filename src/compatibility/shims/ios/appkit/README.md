@@ -12,6 +12,7 @@ This directory keeps the AppKit compatibility layer split by responsibility:
 | OpenGL surface | MosaicAppKitOpenGL.m | EAGL-backed context, framebuffer readback, and frame publication |
 | Fallback runtime | MosaicAppKitRuntime.m | Missing-selector diagnostics; permissive ABI-unsafe fallback is opt-in only |
 | Typed controls | MosaicAppKitControls.m | Stateful typed behavior for common Qt/Cocoa controls and cells |
+| Menus | MosaicAppKitMenus.m | Stateful menu trees, menu-item metadata, and target/action dispatch |
 | Data exports | MosaicAppKitData.m | AppKit constants, notification names, and scalar accessibility entry points |
 | Generated exports | MosaicAppKitGeneratedSymbols.m | Reproducible generated symbols; do not hand-edit the block |
 | Optional classes | MosaicAppKitOptionalSurfaces.m | Appearance, colors, images, screen, panels, text view, Touch Bar, and desktop probes |
