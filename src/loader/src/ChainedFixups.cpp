@@ -1,8 +1,17 @@
+/*
+ * Mosaic — chained dyld fixups.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: safe chained-fixup decoding and relocation for materialized Mach-O images.
+ * Changelog:
+ * - 2026-08-28: decode __LINKEDIT directly from MappedImage without rereading the Mach-O.
+ * - 2026-08-28: avoid duplicate VM-to-runtime lookups inside pointer chains.
+ */
 #include <mosaic/loader/ChainedFixups.h>
 
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <span>
 
@@ -73,24 +82,6 @@ std::optional<uint64_t> addSigned(uint64_t value, int64_t addend) {
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
-}
-
-core::Status readFile(const std::string& path, std::vector<uint8_t>& bytes) {
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    if (!stream) {
-        return core::Status::error(core::StatusCode::NotFound,
-                                   "unable to open chained-fixup image: " + path);
-    }
-    const auto end = stream.tellg();
-    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
-        return invalid("unable to determine chained-fixup image size");
-    }
-    bytes.resize(static_cast<size_t>(end));
-    stream.seekg(0);
-    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
-        return invalid("unable to read complete chained-fixup image");
-    }
-    return core::Status::ok();
 }
 
 std::string symbolName(std::span<const uint8_t> data, uint64_t offset) {
@@ -257,10 +248,11 @@ core::Status processChain(uint64_t preferredStart, uint64_t pageEnd, uint16_t fo
     const uint64_t maximumSteps = (pageEnd - preferredStart) / 4 + 1;
     for (uint64_t step = 0; step < maximumSteps; ++step) {
         const auto memoryOffset = image.offsetForVMAddress(location, 8);
-        const auto runtimeLocation = image.runtimeAddressForVMAddress(location);
-        if (!memoryOffset.has_value() || !runtimeLocation.has_value()) {
+        if (!memoryOffset.has_value() ||
+            *memoryOffset > std::numeric_limits<uint64_t>::max() - image.loadAddress()) {
             return invalid("chained fixup location is outside a materialized segment");
         }
+        const uint64_t runtimeLocation = image.loadAddress() + *memoryOffset;
         const uint64_t raw = readLittle64(image.bytes(), *memoryOffset);
         DecodedPointer pointer;
         auto status = decodePointer(raw, format, image, pointer);
@@ -271,7 +263,7 @@ core::Status processChain(uint64_t preferredStart, uint64_t pageEnd, uint16_t fo
         FixupRecord record;
         record.kind = pointer.kind;
         record.preferredLocation = location;
-        record.runtimeLocation = *runtimeLocation;
+        record.runtimeLocation = runtimeLocation;
         record.pointerFormat = format;
         record.diversity = pointer.diversity;
         record.key = pointer.key;
@@ -359,27 +351,25 @@ size_t ChainedFixupsInfo::authenticatedCount() const {
 core::Status ChainedFixups::apply(const std::string& path, MappedImage& image,
                                   const SymbolResolver& resolver, ChainedFixupsInfo& out,
                                   const AuthenticatedPointerSigner& pointerSigner) const {
+    (void)path;  // Kept for API compatibility; MappedImage already owns the required bytes.
     if (!image.info().chainedFixups.has_value()) {
         out = {};
         return core::Status::ok();
     }
-    std::vector<uint8_t> fileBytes;
-    auto status = readFile(path, fileBytes);
-    if (!status) {
-        return status;
-    }
+
     const auto& imageInfo = image.info();
-    if (!rangeFits(imageInfo.sliceOffset, imageInfo.sliceSize, fileBytes.size())) {
-        return invalid("Mach-O slice exceeds chained-fixup file bounds");
-    }
-    const auto fileSlice = std::span<const uint8_t>(fileBytes).subspan(imageInfo.sliceOffset,
-                                                                       imageInfo.sliceSize);
     const auto fixupRange = *imageInfo.chainedFixups;
-    if (!rangeFits(fixupRange.fileOffset, fixupRange.size, fileSlice.size()) ||
-        fixupRange.size < kFixupsHeaderSize) {
+    if (fixupRange.size < kFixupsHeaderSize) {
         return invalid("chained-fixup payload range is invalid");
     }
-    const auto data = fileSlice.subspan(fixupRange.fileOffset, fixupRange.size);
+    const auto mappedFixupOffset =
+        image.offsetForFileOffset(fixupRange.fileOffset, fixupRange.size);
+    if (!mappedFixupOffset.has_value() ||
+        !rangeFits(*mappedFixupOffset, fixupRange.size, image.bytes().size())) {
+        return invalid("chained-fixup payload is not present in materialized __LINKEDIT");
+    }
+    const auto data = image.bytes().subspan(
+        *mappedFixupOffset, static_cast<size_t>(fixupRange.size));
     if (readLittle32(data, 0) != 0) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "unsupported chained-fixup payload version");
@@ -401,8 +391,8 @@ core::Status ChainedFixups::apply(const std::string& path, MappedImage& image,
     ChainedFixupsInfo parsed;
     parsed.present = true;
     parsed.encoding = FixupEncoding::Chained;
-    status = parseImports(data, importsOffset, symbolsOffset, importsCount, importsFormat,
-                          parsed.imports);
+    auto status = parseImports(data, importsOffset, symbolsOffset, importsCount, importsFormat,
+                               parsed.imports);
     if (!status) {
         return status;
     }
