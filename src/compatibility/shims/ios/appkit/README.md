@@ -1,0 +1,19 @@
+# Mosaic AppKit compatibility surfaces
+
+Mosaic is distributed under the GNU Affero General Public License v3.0
+(SPDX: AGPL-3.0-only).
+
+This directory keeps the AppKit compatibility layer split by responsibility:
+
+| Surface | Source | Ownership |
+| --- | --- | --- |
+| Core runtime | MosaicAppKitCompat.m | Application lifecycle, responder chain, views, windows, input, and OpenGL presentation |
+| Fallback runtime | MosaicAppKitRuntime.m | Selector forwarding and the shared optional-class base |
+| Data exports | MosaicAppKitData.m | AppKit constants, notification names, and scalar accessibility entry points |
+| Generated exports | MosaicAppKitGeneratedSymbols.m | Reproducible generated symbols; do not hand-edit the block |
+| Optional classes | MosaicAppKitOptionalSurfaces.m | Appearance, colors, images, screen, panels, text view, Touch Bar, and desktop probes |
+| Metal presentation | ../graphics/MosaicMetalSurface.m | CAMetalLayer capture and IOSurface publication |
+
+New compatibility work should be added to the smallest matching surface. A
+guest-facing symbol must remain in exactly one source file; aliases and SDK
+routing belong in the loader/runtime layer, not in an AppKit class surface.
