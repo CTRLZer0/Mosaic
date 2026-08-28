@@ -1575,7 +1575,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,MC -framework MC";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,MC -framework MC -framework CoreFoundation";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicCarbonCompat;
 				PRODUCT_NAME = M2;
 				SDKROOT = iphoneos;
@@ -1601,7 +1601,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,MC -framework MC";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,MC -framework MC -framework CoreFoundation";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicCarbonCompat;
 				PRODUCT_NAME = M2;
 				SDKROOT = iphoneos;
