@@ -2,6 +2,10 @@
  * Mosaic — desktop guest launch coordinator.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: asynchronous AOT preflight and embedded guest-controller creation.
+ * Changelog:
+ * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
  */
 #import "MosaicDesktopGuestLaunchCoordinator.h"
 
@@ -16,6 +20,31 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey : message ?: @"Launch error"}];
 }
+
+/// The historical guest presenter starts execution in `viewDidAppear:` because
+/// it used to be presented modally. Desktop windows embed that controller after
+/// the desktop itself is already visible, so UIKit may not synthesize an
+/// immediate appearance transition for the newly attached child. Forward one
+/// on the next main-loop turn. The guest controller's own `launched` guard makes
+/// this safe even on OS versions that already forwarded appearance automatically.
+@interface MosaicEmbeddedGuestController : MosaicGuestConsoleController
+@end
+
+@implementation MosaicEmbeddedGuestController
+
+- (void)didMoveToParentViewController:(UIViewController*)parent {
+    [super didMoveToParentViewController:parent];
+    if (parent == nil) return;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || self.parentViewController != parent || self.view.window == nil) return;
+        [self beginAppearanceTransition:YES animated:NO];
+        [self endAppearanceTransition];
+    });
+}
+
+@end
 
 @implementation MosaicDesktopGuestLaunchCoordinator
 
@@ -88,7 +117,7 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            MosaicGuestConsoleController* controller = [[MosaicGuestConsoleController alloc]
+            MosaicGuestConsoleController* controller = [[MosaicEmbeddedGuestController alloc]
                 initWithBundlePath:bundlePath
                            appName:entry.name
                         appVersion:entry.version
