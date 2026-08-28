@@ -5,12 +5,14 @@
  *
  * Module: persistent diagnostics, bounded input and authoritative window-state contracts.
  * Changelog:
+ * - 2026-08-28: cover atomic window mutations and non-finite geometry rejection.
  * - 2026-08-28: cover focus promotion, snapshots, local input and reentrant handlers.
  * - 2026-08-27: initial diagnostics and window-server contracts.
  */
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 
 #include <unistd.h>
@@ -155,6 +157,55 @@ int main() {
                 boundaryServer.window(right)->title == "Renamed" &&
                 boundaryServer.snapshot().revision > beforeTitleRevision,
             "window metadata mutations are authoritative and revisioned");
+
+    // A presenter-facing logical change often updates several properties at
+    // once. It must publish one coherent revision, not a sequence of
+    // intermediate states that UIKit could render independently.
+    windowserver::WindowServer transactionServer;
+    const auto transactional = transactionServer.createWindow("Initial", {0, 0, 10, 10});
+    const auto beforeMutation = transactionServer.snapshot().revision;
+    windowserver::WindowMutation mutation;
+    mutation.title = "Ready";
+    mutation.frame = windowserver::WindowFrame{20, 30, 640, 480};
+    mutation.visible = true;
+    mutation.focused = true;
+    mutation.fullscreen = true;
+    require(static_cast<bool>(transactionServer.mutateWindow(transactional, std::move(mutation))),
+            "multi-property window mutation succeeds atomically");
+    const auto afterMutation = transactionServer.snapshot();
+    require(afterMutation.revision == beforeMutation + 1 &&
+                afterMutation.focusedWindow.value_or(0) == transactional &&
+                afterMutation.windows.size() == 1 &&
+                afterMutation.windows.front().title == "Ready" &&
+                afterMutation.windows.front().frame.width == 640 &&
+                afterMutation.windows.front().visible &&
+                afterMutation.windows.front().fullscreen,
+            "logical window mutation produces one coherent presenter revision");
+
+    const auto stableRevision = afterMutation.revision;
+    const auto stableWindow = transactionServer.window(transactional).value();
+    windowserver::WindowMutation invalidGeometry;
+    invalidGeometry.title = "Must not leak";
+    invalidGeometry.frame = windowserver::WindowFrame{
+        0, 0, std::numeric_limits<double>::quiet_NaN(), 100};
+    require(!static_cast<bool>(transactionServer.mutateWindow(
+                transactional, std::move(invalidGeometry))) &&
+                transactionServer.snapshot().revision == stableRevision &&
+                transactionServer.window(transactional)->title == stableWindow.title,
+            "invalid geometry fails before any mutation becomes visible");
+
+    windowserver::WindowMutation contradictory;
+    contradictory.visible = false;
+    contradictory.focused = true;
+    require(!static_cast<bool>(transactionServer.mutateWindow(
+                transactional, std::move(contradictory))) &&
+                transactionServer.snapshot().revision == stableRevision,
+            "contradictory focus/visibility transaction fails atomically");
+
+    require(transactionServer.createWindow(
+                "Invalid", {0, 0, std::numeric_limits<double>::infinity(), 20}) == 0 &&
+                !transactionServer.hitTest(std::numeric_limits<double>::quiet_NaN(), 0).has_value(),
+            "non-finite window geometry and input coordinates fail closed");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);
