@@ -108,12 +108,36 @@ make_reexport_alias() {
 # IOBluetooth, OpenDirectory, ScreenCaptureKit, SecurityInterface, …):
 # canonical provider is MC (MosaicMacOSCompat).
 for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
+    # M2 is the real Carbon compatibility provider built by MosaicAOT. It
+    # must not be replaced with a thin MC alias: Qt guests resolve Carbon's
+    # data symbols (for example _kTISPropertyLocalizedName) from this image.
+    if [ "$alias" = M2 ]; then
+        continue
+    fi
     if [ "$alias" = M8 ]; then
         make_reexport_alias "$alias" MC com.apple.opengl
     else
         make_reexport_alias "$alias" MC
     fi
 done
+
+# Framework targets may emit only the binary when SKIP_INSTALL is enabled.
+# Keep a minimal bundle identity for CFBundle-based guest loaders without
+# changing the provider binary or its @rpath/M2.framework/M2 install name.
+if [ -d "$APPEX_OUT/Frameworks/M2.framework" ] &&
+   [ ! -f "$APPEX_OUT/Frameworks/M2.framework/Info.plist" ]; then
+    plutil -create xml1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    plutil -insert CFBundleExecutable -string M2 \
+        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCarbonCompat \
+        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    plutil -insert CFBundlePackageType -string FMWK \
+        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    plutil -insert CFBundleShortVersionString -string 1.0 \
+        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    plutil -insert CFBundleVersion -string 1 \
+        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+fi
 
 # Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
 # CoreText, Foundation, AuthenticationServices, SafariServices,
