@@ -5,14 +5,13 @@
  *
  * Module: low-overhead guest install-name routing.
  * Changelog:
- * - 2026-08-28: return stable route references instead of copying route strings.
+ * - 2026-08-28: preserve optional-like caller API with a zero-copy route view.
  * - 2026-08-28: replace ordered lookup with heterogeneous hash routing.
  */
 #pragma once
 
 #include <cstddef>
 #include <functional>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -22,6 +21,25 @@ namespace mosaic::routing {
 struct Route {
     std::string targetInstallName;
     bool forwardsToHost = false;
+};
+
+/// Nullable non-owning view returned by FrameworkRouter::resolve().
+///
+/// It intentionally mirrors the small part of std::optional<Route> used by
+/// existing callers (`has_value`, bool conversion, `operator->`, `operator*`)
+/// while avoiding a Route/string copy on every successful lookup.
+class ResolvedRoute {
+public:
+    ResolvedRoute() noexcept = default;
+    explicit ResolvedRoute(const Route* route) noexcept : route_(route) {}
+
+    bool has_value() const noexcept { return route_ != nullptr; }
+    explicit operator bool() const noexcept { return has_value(); }
+    const Route* operator->() const noexcept { return route_; }
+    const Route& operator*() const noexcept { return *route_; }
+
+private:
+    const Route* route_ = nullptr;
 };
 
 struct TransparentStringHash {
@@ -38,15 +56,11 @@ struct TransparentStringHash {
 
 class FrameworkRouter {
 public:
-    using ResolvedRoute = std::reference_wrapper<const Route>;
-
     void addRoute(const std::string& installName, Route route);
 
-    /// Returns a stable reference into the routing table. Callers that only
-    /// inspect a route therefore do not copy/allocate `targetInstallName` on
-    /// every dependency lookup. References remain valid until the router is
-    /// mutated by `addRoute()` and potentially rehashed.
-    std::optional<ResolvedRoute> resolve(std::string_view installName) const;
+    /// Returns a stable view into the routing table. The view remains valid
+    /// until a later addRoute() potentially rehashes the table.
+    ResolvedRoute resolve(std::string_view installName) const;
 
 private:
     std::unordered_map<std::string, Route, TransparentStringHash, std::equal_to<>> routes_;
