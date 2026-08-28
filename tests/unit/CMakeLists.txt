@@ -103,7 +103,7 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
     target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
     add_test(NAME unit_fixups COMMAND mosaic_fixups_test
         "$<TARGET_FILE:mosaic_hello_app>"
-        "$<TARGET_FILE:mosaic_guest_facade>"
+        "$<TARGET_FILE:mosaic_window_app>"
         "$<TARGET_FILE:mosaic_legacy_fixups_app>"
         "$<TARGET_FILE:mosaic_legacy_guest>")
 endif()
