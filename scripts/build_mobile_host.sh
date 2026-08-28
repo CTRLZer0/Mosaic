@@ -107,17 +107,24 @@ printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
 xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     /tmp/mosaic_alias_dummy.c -o /tmp/mosaic_alias_dummy.o
+xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/graphics/MosaicColorSyncCompat.m" \
+    -o /tmp/mosaic_colorsync_compat.o
 
 make_reexport_alias() {
     local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
+    local install_name="${4:-@rpath/$alias.framework/$alias}"
+    local extra_object="${5:-}"
     local dir="$APPEX_OUT/Frameworks/$alias.framework"
     rm -rf "$dir"
     mkdir -p "$dir"
     xcrun ld -dylib -arch arm64 -platform_version ios 17.4 "$SDK_VERSION" \
+        -not_for_dyld_shared_cache \
         -F "$APPEX_OUT/Frameworks" \
-        -install_name "@rpath/$alias.framework/$alias" \
+        -install_name "$install_name" \
         -reexport_framework "$provider" \
-        -o "$dir/$alias" /tmp/mosaic_alias_dummy.o
+        -o "$dir/$alias" /tmp/mosaic_alias_dummy.o ${extra_object:+"$extra_object"}
     # CFBundle-based SDK loaders (GLFW NSGL, plugin hosts, legacy Cocoa
     # frameworks) ignore a bare dylib even when dyld has loaded it. Give every
     # compatibility alias a real framework identity so lookups by bundle ID
@@ -151,6 +158,13 @@ for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
         make_reexport_alias "$alias" MC
     fi
 done
+
+# Qt Cocoa records CGDisplayCreateUUIDFromDisplayID as a ColorSync import on
+# macOS. Keep that two-level identity distinct from CoreGraphics while
+# resolving both through the canonical MT provider.
+make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
+    /System/Library/Frameworks/ColorSync.framework/ColorSync \
+    /tmp/mosaic_colorsync_compat.o
 
 # Framework targets may emit only the binary when SKIP_INSTALL is enabled.
 # Keep a minimal bundle identity for CFBundle-based guest loaders without
@@ -295,6 +309,10 @@ fi
 if [ -d "$APPEX_OUT/Frameworks/MT.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MT.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/ColorSync.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/ColorSync.framework"
 fi
 if [ -d "$APPEX_OUT/Frameworks/MHIT.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
