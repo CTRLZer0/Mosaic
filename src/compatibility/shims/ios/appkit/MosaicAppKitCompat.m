@@ -10,6 +10,7 @@
  * - 2026-08-27 — expose the AppKit image-compression property key.
  * - 2026-08-28 — add the symbol-image configuration surface required by Qt 6.
  * - 2026-08-28 — add the print-layout class required by Qt 6 PrintSupport.
+ * - 2026-08-28 — expose the Cocoa accessibility application role required by Qt.
  */
 
 #import <Foundation/Foundation.h>
@@ -234,6 +235,12 @@ NSString* const NSWorkspaceDidTerminateApplicationNotification =
     @"NSWorkspaceDidTerminateApplicationNotification";
 NSString* const NSWorkspaceDidLaunchApplicationNotification =
     @"NSWorkspaceDidLaunchApplicationNotification";
+
+// Qt's Cocoa platform plugin binds this exported AppKit constant while the
+// plugin image is loaded. Keep the real role value so accessibility metadata
+// remains meaningful if a guest later enables that path.
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityApplicationRole = @"AXApplication";
 
 // C functions di accessibility di AppKit (NSAccessibility.h). Sono l'unico
 // tipo di superficie AppKit non basato su classi/metodi. Stub inerti: il
