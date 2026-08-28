@@ -9,10 +9,12 @@
  * - 2026-08-28 — added the M2 Carbon facade and TIS property constants.
  * - 2026-08-28 — expose the keyboard-language property used by Qt Cocoa.
  * - 2026-08-28 — add a CF-backed in-process Pasteboard implementation for Qt Cocoa.
+ * - 2026-08-28 — expose the typed icon drawing fallback used by Qt Cocoa.
  */
 
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -377,3 +379,21 @@ CFStringRef kTISPropertyInputSourceLanguages =
 
 __attribute__((used, visibility("default")))
 const char MosaicCarbonCompatAnchor = 0;
+
+typedef struct MosaicCarbonIconRefOpaque* MosaicCarbonIconRef;
+
+__attribute__((used, visibility("default")))
+OSStatus PlotIconRefInContext(CGContextRef context, const CGRect* bounds,
+                              uint32_t alignment, uint32_t transform,
+                              uint32_t labelFamily, uint32_t labelStyle,
+                              MosaicCarbonIconRef iconRef)
+{
+    (void)context;
+    (void)bounds;
+    (void)alignment;
+    (void)transform;
+    (void)labelFamily;
+    (void)labelStyle;
+    (void)iconRef;
+    return kMosaicNoErr;
+}
