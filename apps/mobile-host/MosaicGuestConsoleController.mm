@@ -538,6 +538,9 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
         if ([line hasPrefix:frameMarker]) {
             NSString* framePath = [line substringFromIndex:frameMarker.length];
+            [MOSAICLogManager.sharedManager appendLine:
+                [NSString stringWithFormat:@"[MosaicHost] guest frame ricevuto: %@", framePath]
+                toSession:logSessionID];
             [self presentGuestFrameAtPath:framePath];
             continue;
         }
@@ -549,6 +552,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                 NSUInteger width = (NSUInteger)strtoull(fields[1].UTF8String, NULL, 10);
                 NSUInteger height = (NSUInteger)strtoull(fields[2].UTF8String, NULL, 10);
                 NSString* inputKey = fields[3];
+                [MOSAICLogManager.sharedManager appendLine:
+                    [NSString stringWithFormat:@"[MosaicHost] guest Metal surface ricevuta: %u (%lux%lu)",
+                     surfaceID, (unsigned long)width, (unsigned long)height]
+                    toSession:logSessionID];
                 [self presentGuestMetalSurfaceWithID:surfaceID
                                                 width:width
                                                height:height
