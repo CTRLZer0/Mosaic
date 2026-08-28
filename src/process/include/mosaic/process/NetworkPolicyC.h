@@ -6,6 +6,7 @@
  *
  * Module: header-only IP scope classifier shared by C shims and C++ policy.
  * Changelog:
+ * - 2026-08-29: classify IPv4 broadcast and administratively scoped multicast as LAN traffic.
  * - 2026-08-29: make classification allocation-free/header-only for the socket boundary.
  * - 2026-08-29: initial implementation.
  */
@@ -66,7 +67,9 @@ static inline int mosaic_network_classify_ipv4(uint32_t networkAddress) {
         (host & 0xfff00000u) == 0xac100000u ||
         (host & 0xffff0000u) == 0xc0a80000u ||
         (host & 0xffff0000u) == 0xa9fe0000u ||
-        (host & 0xffffff00u) == 0xe0000000u) {
+        (host & 0xffffff00u) == 0xe0000000u ||
+        (host & 0xff000000u) == 0xef000000u ||
+        host == 0xffffffffu) {
         return MOSAIC_NETWORK_SCOPE_LOCAL;
     }
     return MOSAIC_NETWORK_SCOPE_INTERNET;
