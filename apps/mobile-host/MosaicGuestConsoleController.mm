@@ -2,6 +2,9 @@
 
 #import "MosaicLaunch.h"
 #import "MosaicLogManager.h"
+#import "MosaicMetalSurfaceView.h"
+
+#include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -258,12 +261,17 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 @property(nonatomic, strong) UIActivityIndicatorView* activityView;
 @property(nonatomic, strong) UIView* guestSurfaceView;
 @property(nonatomic, strong) UIView* guestCanvasView;
+@property(nonatomic, strong) MosaicMetalSurfaceView* guestMetalView;
 @property(nonatomic, strong) MosaicGuestInputView* guestImageView;
 @property(nonatomic, strong) UIButton* guestCloseButton;
 @property(nonatomic, assign) BOOL launched;
 @property(nonatomic, copy, nullable) NSString* logSessionID;
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
 @property(nonatomic, assign) CGSize guestLogicalSize;
+- (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
+                                 width:(NSUInteger)width
+                                height:(NSUInteger)height
+                              inputKey:(NSString*)inputKey;
 - (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button;
 - (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
@@ -331,6 +339,14 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestCanvasView.clipsToBounds = YES;
     [self.guestSurfaceView addSubview:self.guestCanvasView];
 
+    // Metal guests publish an IOSurface ID instead of a temporary PNG. Keep
+    // the surface renderer below the input view so touch and keyboard events
+    // use the same normalized protocol for both rendering paths.
+    self.guestMetalView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
+    self.guestMetalView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.guestMetalView.hidden = YES;
+    [self.guestCanvasView addSubview:self.guestMetalView];
+
     // OpenGL guests publish their framebuffer through the runner's shared
     // container.  The image view is edge-to-edge so the guest uses all the
     // available iPad area; no faux macOS title bar or traffic lights are
@@ -338,7 +354,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestImageView = [[MosaicGuestInputView alloc] initWithFrame:CGRectZero];
     self.guestImageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.guestImageView.contentMode = UIViewContentModeScaleAspectFit;
-    self.guestImageView.backgroundColor = guestBackground;
+    self.guestImageView.backgroundColor = UIColor.clearColor;
     self.guestImageView.layer.magnificationFilter = @"linear";
     self.guestImageView.layer.minificationFilter = @"linear";
     self.guestImageView.hidden = YES;
@@ -408,6 +424,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         [self.guestCanvasView.leadingAnchor constraintEqualToAnchor:self.guestSurfaceView.leadingAnchor],
         [self.guestCanvasView.trailingAnchor constraintEqualToAnchor:self.guestSurfaceView.trailingAnchor],
         [self.guestCanvasView.bottomAnchor constraintEqualToAnchor:self.guestSurfaceView.bottomAnchor],
+        [self.guestMetalView.topAnchor constraintEqualToAnchor:self.guestCanvasView.topAnchor],
+        [self.guestMetalView.leadingAnchor constraintEqualToAnchor:self.guestCanvasView.leadingAnchor],
+        [self.guestMetalView.trailingAnchor constraintEqualToAnchor:self.guestCanvasView.trailingAnchor],
+        [self.guestMetalView.bottomAnchor constraintEqualToAnchor:self.guestCanvasView.bottomAnchor],
         [self.guestImageView.topAnchor constraintEqualToAnchor:self.guestCanvasView.topAnchor],
         [self.guestImageView.leadingAnchor constraintEqualToAnchor:self.guestCanvasView.leadingAnchor],
         [self.guestImageView.trailingAnchor constraintEqualToAnchor:self.guestCanvasView.trailingAnchor],
@@ -515,9 +535,25 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         }
         static NSString* const marker = @"__MOSAIC_UI__";
         static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+        static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
         if ([line hasPrefix:frameMarker]) {
             NSString* framePath = [line substringFromIndex:frameMarker.length];
             [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
+        if ([line hasPrefix:metalMarker]) {
+            NSArray<NSString*>* fields = [[line substringFromIndex:metalMarker.length]
+                componentsSeparatedByString:@","];
+            if (fields.count >= 4) {
+                uint32_t surfaceID = (uint32_t)strtoul(fields[0].UTF8String, NULL, 10);
+                NSUInteger width = (NSUInteger)strtoull(fields[1].UTF8String, NULL, 10);
+                NSUInteger height = (NSUInteger)strtoull(fields[2].UTF8String, NULL, 10);
+                NSString* inputKey = fields[3];
+                [self presentGuestMetalSurfaceWithID:surfaceID
+                                                width:width
+                                               height:height
+                                             inputKey:inputKey];
+            }
             continue;
         }
         if ([line hasPrefix:marker]) {
@@ -548,9 +584,13 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     [self.navigationController setNavigationBarHidden:YES animated:NO];
     self.guestCloseButton.hidden = NO;
     [self.activityView stopAnimating];
+    self.guestMetalView.hidden = YES;
+    [self.guestMetalView clearSurface];
+    self.guestImageView.image = nil;
+    self.guestImageView.hidden = YES;
 
     for (UIView* view in self.guestCanvasView.subviews) {
-        if (view == self.guestImageView) {
+        if (view == self.guestImageView || view == self.guestMetalView) {
             continue;
         }
         [view removeFromSuperview];
@@ -614,6 +654,31 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     }
 }
 
+- (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
+                                 width:(NSUInteger)width
+                                height:(NSUInteger)height
+                              inputKey:(NSString*)inputKey {
+    if (surfaceID == 0 || width == 0 || height == 0) {
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.consoleView.hidden = YES;
+        self.guestSurfaceView.hidden = NO;
+        [self.navigationController setNavigationBarHidden:YES animated:NO];
+        self.guestCloseButton.hidden = NO;
+        self.guestLogicalSize = CGSizeMake(width, height);
+        if (inputKey.length > 0) {
+            self.guestInputKey = inputKey;
+        }
+        self.guestImageView.image = nil;
+        self.guestImageView.hidden = NO;
+        self.guestMetalView.hidden = NO;
+        [self.guestMetalView presentIOSurfaceWithID:surfaceID width:width height:height];
+        [self.guestImageView becomeFirstResponder];
+        [self.activityView stopAnimating];
+    });
+}
+
 - (void)presentGuestFrameAtPath:(NSString*)path {
     if (path.length == 0) {
         return;
@@ -628,6 +693,8 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         self.guestSurfaceView.hidden = NO;
         [self.navigationController setNavigationBarHidden:YES animated:NO];
         self.guestCloseButton.hidden = NO;
+        self.guestMetalView.hidden = YES;
+        [self.guestMetalView clearSurface];
         self.guestImageView.image = image;
         self.guestImageView.hidden = NO;
         // The frame filename is the runner request UUID. This makes the

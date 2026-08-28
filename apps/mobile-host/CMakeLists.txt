@@ -23,6 +23,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLaunch.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
     MosaicAppLogsController.mm
@@ -70,6 +71,8 @@ set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 # CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
@@ -84,6 +87,8 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_METAL_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
     z)
