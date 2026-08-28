@@ -1,9 +1,18 @@
-// Mosaic — frontend-independent guest window server model.
-// SPDX-License-Identifier: AGPL-3.0-only
+/*
+ * Mosaic — frontend-independent guest window server model.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: authoritative guest-window identity, ordering, focus and input routing.
+ * Changelog:
+ * - 2026-08-28: add thread-safe snapshots, focus invariants and presenter revision state.
+ * - 2026-08-27: initial frontend-independent window model.
+ */
 #pragma once
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,13 +41,26 @@ struct WindowDescriptor {
     bool fullscreen = false;
 };
 
+/// Atomic presenter-facing view of the current desktop state.
+///
+/// `revision` changes after every effective mutation, allowing UIKit, external
+/// display and diagnostic consumers to cheaply ignore stale snapshots without
+/// becoming owners of guest-window state themselves.
+struct WindowSnapshot {
+    uint64_t revision = 0;
+    std::vector<WindowDescriptor> windows;
+    std::optional<WindowID> focusedWindow;
+};
+
 /// Maintains identity, z-order, focus and input routing independently from
-/// UIKit/AppKit. A platform presenter can consume descriptors to render one
-/// or many guest windows without changing runtime code.
+/// UIKit/AppKit. The server is the authoritative state owner; platform
+/// presenters consume snapshots and must not invent independent focus/z-order
+/// state.
 class WindowServer {
 public:
     WindowID createWindow(std::string title, WindowFrame frame);
     core::Status destroyWindow(WindowID id);
+    core::Status setTitle(WindowID id, std::string title);
     core::Status setFrame(WindowID id, WindowFrame frame);
     core::Status setVisible(WindowID id, bool visible);
     core::Status focusWindow(WindowID id);
@@ -46,15 +68,24 @@ public:
 
     std::optional<WindowDescriptor> window(WindowID id) const;
     std::vector<WindowDescriptor> windows() const;
+    std::optional<WindowID> focusedWindow() const;
+    WindowSnapshot snapshot() const;
     std::optional<WindowID> hitTest(double x, double y) const;
 
     using InputHandler = std::function<void(WindowID, const input::InputEvent&)>;
+
+    /// Routes input using one coherent server snapshot. Pointer-like events are
+    /// translated from desktop coordinates into the target window's local
+    /// content coordinates. The callback executes after the server lock is
+    /// released, so handlers may safely mutate window state.
     bool routeInput(const input::InputEvent& event, const InputHandler& handler) const;
 
 private:
+    mutable std::mutex mutex_;
     std::vector<WindowDescriptor> windows_;
     WindowID nextID_ = 1;
     uint64_t nextZOrder_ = 1;
+    uint64_t revision_ = 0;
 };
 
 }  // namespace mosaic::windowserver
