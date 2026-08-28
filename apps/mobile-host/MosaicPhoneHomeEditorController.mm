@@ -3,6 +3,8 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: compact settings surface for phone Home membership.
+ * Changelog:
+ * - 2026-08-29: keep the editor synchronized with library changes.
  */
 #import "MosaicPhoneHomeEditorController.h"
 
@@ -21,11 +23,27 @@ NS_ASSUME_NONNULL_BEGIN
     [super viewDidLoad];
     self.title = @"Home iPhone";
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    [self reloadEntries];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(libraryChanged:)
+                                               name:UIApplicationWillEnterForegroundNotification
+                                             object:nil];
+}
+
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+
+- (void)reloadEntries {
     [MosaicPhoneHomeStore.sharedStore reconcileWithLibrary];
     self.entries = [MOSAICLibraryManager.sharedManager.apps sortedArrayUsingComparator:
         ^NSComparisonResult(MOSAICLibraryEntry* left, MOSAICLibraryEntry* right) {
             return [left.name localizedCaseInsensitiveCompare:right.name];
         }];
+    if (self.isViewLoaded) [self.tableView reloadData];
+}
+
+- (void)libraryChanged:(NSNotification*)notification {
+    (void)notification;
+    [self reloadEntries];
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
