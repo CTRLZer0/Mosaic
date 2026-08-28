@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        tool: [api-diff, shimgen, difftest]
+        tool: [api-diff, audit, shimgen, difftest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,6 +50,10 @@ jobs:
         run: |
           case ${{ matrix.tool }} in
             api-diff) python3 tools/api-diff/api_diff.py --help ;;
+            audit)
+              python3 scripts/audit_guest_compatibility.py --help
+              python3 -m unittest scripts/test_audit_guest_compatibility.py
+              ;;
             shimgen)
               python3 tools/shimgen/shimgen.py --help
               python3 -m unittest tools/shimgen/test_shimgen.py
