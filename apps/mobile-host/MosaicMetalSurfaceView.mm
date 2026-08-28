@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: presents IOSurface-backed guest frames with the host Metal layer.
  * Changelog:
+ * - 2026-08-29 — copy the attached IOSurface for low-frequency visual previews.
  * - 2026-08-28 — add the native guest surface presentation view.
  */
 
@@ -60,15 +61,11 @@ fragment float4 mosaic_fragment(
 
 @implementation MosaicMetalSurfaceView
 
-+ (Class)layerClass {
-    return CAMetalLayer.class;
-}
++ (Class)layerClass { return CAMetalLayer.class; }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
-    if (self == nil) {
-        return nil;
-    }
+    if (self == nil) return nil;
     self.opaque = YES;
     self.backgroundColor = UIColor.blackColor;
     self.device = MTLCreateSystemDefaultDevice();
@@ -82,16 +79,13 @@ fragment float4 mosaic_fragment(
     NSError* error = nil;
     id<MTLLibrary> library = [self.device
         newLibraryWithSource:[NSString stringWithUTF8String:kMosaicMetalSurfaceShader]
-                      options:nil
-                        error:&error];
+                      options:nil error:&error];
     if (library != nil) {
-        MTLRenderPipelineDescriptor* descriptor =
-            [MTLRenderPipelineDescriptor new];
+        MTLRenderPipelineDescriptor* descriptor = [MTLRenderPipelineDescriptor new];
         descriptor.vertexFunction = [library newFunctionWithName:@"mosaic_vertex"];
         descriptor.fragmentFunction = [library newFunctionWithName:@"mosaic_fragment"];
         descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-        self.pipelineState = [self.device newRenderPipelineStateWithDescriptor:descriptor
-                                                                           error:&error];
+        self.pipelineState = [self.device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         MTLSamplerDescriptor* samplerDescriptor = [MTLSamplerDescriptor new];
         samplerDescriptor.minFilter = MTLSamplerMinMagFilterLinear;
         samplerDescriptor.magFilter = MTLSamplerMinMagFilterLinear;
@@ -106,9 +100,7 @@ fragment float4 mosaic_fragment(
     return self;
 }
 
-- (void)dealloc {
-    [self clearSurface];
-}
+- (void)dealloc { [self clearSurface]; }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -120,9 +112,7 @@ fragment float4 mosaic_fragment(
 - (void)presentIOSurfaceWithID:(uint32_t)surfaceID
                          width:(NSUInteger)width
                         height:(NSUInteger)height {
-    if (surfaceID == 0 || width == 0 || height == 0 || self.device == nil) {
-        return;
-    }
+    if (surfaceID == 0 || width == 0 || height == 0 || self.device == nil) return;
     IOSurfaceRef surface = IOSurfaceLookup((IOSurfaceID)surfaceID);
     if (surface == NULL) {
         NSLog(@"[MosaicMetal] IOSurface lookup failed id=%u", surfaceID);
@@ -130,14 +120,11 @@ fragment float4 mosaic_fragment(
     }
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                     width:width
-                                    height:height
-                                 mipmapped:NO];
+                                     width:width height:height mipmapped:NO];
     descriptor.storageMode = MTLStorageModeShared;
     descriptor.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> texture = [self.device newTextureWithDescriptor:descriptor
-                                                            iosurface:surface
-                                                                plane:0];
+                                                            iosurface:surface plane:0];
     if (texture == nil) {
         CFRelease(surface);
         NSLog(@"[MosaicMetal] texture creation failed id=%u size=%lux%lu",
@@ -160,23 +147,57 @@ fragment float4 mosaic_fragment(
     self.guestSize = CGSizeZero;
 }
 
-- (void)renderCurrentTexture {
-    if (self.texture == nil || self.commandQueue == nil || self.pipelineState == nil) {
-        return;
+- (nullable UIImage*)snapshotCurrentSurface {
+    IOSurfaceRef surface = self.surface;
+    if (surface == NULL) return nil;
+    // Retain across lock/copy in case clearSurface is triggered from another
+    // presentation callback on the main queue immediately after this call.
+    CFRetain(surface);
+    IOReturn lockResult = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
+    if (lockResult != kIOReturnSuccess) {
+        CFRelease(surface);
+        return nil;
     }
+
+    const size_t width = IOSurfaceGetWidth(surface);
+    const size_t height = IOSurfaceGetHeight(surface);
+    const size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
+    const void* baseAddress = IOSurfaceGetBaseAddress(surface);
+    UIImage* image = nil;
+    if (width > 0 && height > 0 && bytesPerRow >= width * 4 && baseAddress != NULL &&
+        height <= SIZE_MAX / bytesPerRow) {
+        size_t byteCount = height * bytesPerRow;
+        NSData* data = [NSData dataWithBytes:baseAddress length:byteCount];
+        CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+        CGBitmapInfo bitmapInfo = kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst;
+        CGImageRef cgImage = CGImageCreate(width, height, 8, 32, bytesPerRow,
+                                           colorSpace, bitmapInfo, provider,
+                                           NULL, false, kCGRenderingIntentDefault);
+        if (cgImage != NULL) {
+            image = [UIImage imageWithCGImage:cgImage scale:1.0 orientation:UIImageOrientationUp];
+            CGImageRelease(cgImage);
+        }
+        CGColorSpaceRelease(colorSpace);
+        CGDataProviderRelease(provider);
+    }
+    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    CFRelease(surface);
+    return image;
+}
+
+- (void)renderCurrentTexture {
+    if (self.texture == nil || self.commandQueue == nil || self.pipelineState == nil) return;
     CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
     id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
-    if (drawable == nil) {
-        return;
-    }
+    if (drawable == nil) return;
     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = drawable.texture;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
-    id<MTLRenderCommandEncoder> encoder = [commandBuffer
-        renderCommandEncoderWithDescriptor:pass];
+    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:self.pipelineState];
     [encoder setFragmentTexture:self.texture atIndex:0];
     [encoder setFragmentSamplerState:self.samplerState atIndex:0];
