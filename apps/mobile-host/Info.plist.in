@@ -86,6 +86,8 @@
     <true/>
     <key>MinimumOSVersion</key>
     <string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Mosaic uses the local network only when a guest application you run requests LAN services.</string>
 @MOSAIC_MOBILE_DEVICE_FAMILY_PLIST@
     <key>UIApplicationSceneManifest</key>
     <dict>
