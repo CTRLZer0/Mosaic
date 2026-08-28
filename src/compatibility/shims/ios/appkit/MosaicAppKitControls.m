@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: behavioral state for common AppKit controls required by Qt/Cocoa.
  * Changelog:
+ * - 2026-08-28 — keep the control layer Objective-C-only and warning-clean.
  * - 2026-08-28 — replace loader-only control identities with typed stateful APIs.
  */
 
@@ -12,12 +13,10 @@
 #import <objc/runtime.h>
 
 // This file deliberately installs methods by Objective-C runtime name instead
-// of redeclaring AppKit classes. The compatibility classes live in the sibling
+// of redeclaring AppKit classes. The compatibility classes live in sibling
 // surfaces and are all registered before +load runs. class_addMethod preserves
 // a stronger implementation if one is introduced later: this module only fills
 // methods that are still absent.
-
-namespace {
 
 static char kEnabledKey;
 static char kEditableKey;
@@ -109,16 +108,6 @@ static void MosaicInstall(Class cls, const char* selectorName, IMP implementatio
     }
 }
 
-static void MosaicInstallClass(Class cls, const char* selectorName, IMP implementation,
-                               const char* types) {
-    if (cls == Nil) return;
-    Class meta = object_getClass(cls);
-    SEL selector = sel_registerName(selectorName);
-    if (class_getClassMethod(cls, selector) == NULL) {
-        class_addMethod(meta, selector, implementation, types);
-    }
-}
-
 // MARK: - Shared NSControl / NSCell state
 
 static void SetEnabled(id self, SEL _cmd, BOOL value) {
@@ -172,7 +161,9 @@ static NSString* Title(id self, SEL _cmd) {
     NSString* value = MosaicObject(self, &kTitleKey);
     return [value isKindOfClass:NSString.class] ? value : @"";
 }
-static void SetImage(id self, SEL _cmd, id value) { (void)_cmd; MosaicSetObject(self, &kImageKey, value); }
+static void SetImage(id self, SEL _cmd, id value) {
+    (void)_cmd; MosaicSetObject(self, &kImageKey, value);
+}
 static id Image(id self, SEL _cmd) { (void)_cmd; return MosaicObject(self, &kImageKey); }
 static void SetTarget(id self, SEL _cmd, id value) {
     (void)_cmd; objc_setAssociatedObject(self, &kTargetKey, value, OBJC_ASSOCIATION_ASSIGN);
@@ -215,15 +206,21 @@ static void InstallControlState(Class cls) {
 // MARK: - NSComboBox
 
 static void ComboAddItem(id self, SEL _cmd, id value) {
-    (void)_cmd; if (value != nil) [MosaicItems(self) addObject:value];
+    (void)_cmd;
+    if (value != nil) [MosaicItems(self) addObject:value];
 }
 static void ComboAddItems(id self, SEL _cmd, NSArray* values) {
-    (void)_cmd; if ([values isKindOfClass:NSArray.class]) [MosaicItems(self) addObjectsFromArray:values];
+    (void)_cmd;
+    if ([values isKindOfClass:NSArray.class]) [MosaicItems(self) addObjectsFromArray:values];
 }
 static void ComboRemoveAll(id self, SEL _cmd) {
-    (void)_cmd; [MosaicItems(self) removeAllObjects]; MosaicSetNumber(self, &kSelectedIndexKey, @(-1));
+    (void)_cmd;
+    [MosaicItems(self) removeAllObjects];
+    MosaicSetNumber(self, &kSelectedIndexKey, @(-1));
 }
-static NSInteger ComboCount(id self, SEL _cmd) { (void)_cmd; return (NSInteger)MosaicItems(self).count; }
+static NSInteger ComboCount(id self, SEL _cmd) {
+    (void)_cmd; return (NSInteger)MosaicItems(self).count;
+}
 static void ComboSelect(id self, SEL _cmd, NSInteger index) {
     (void)_cmd;
     NSInteger count = (NSInteger)MosaicItems(self).count;
@@ -247,7 +244,9 @@ static BOOL Completes(id self, SEL _cmd) { return MosaicBool(self, _cmd, &kCompl
 static void SetIndeterminate(id self, SEL _cmd, BOOL value) {
     (void)_cmd; MosaicSetNumber(self, &kIndeterminateKey, @(value));
 }
-static BOOL IsIndeterminate(id self, SEL _cmd) { return MosaicBool(self, _cmd, &kIndeterminateKey, YES); }
+static BOOL IsIndeterminate(id self, SEL _cmd) {
+    return MosaicBool(self, _cmd, &kIndeterminateKey, YES);
+}
 static void SetDisplayedWhenStopped(id self, SEL _cmd, BOOL value) {
     (void)_cmd; MosaicSetNumber(self, &kDisplayedWhenStoppedKey, @(value));
 }
@@ -260,7 +259,9 @@ static void StartAnimation(id self, SEL _cmd, id sender) {
 static void StopAnimation(id self, SEL _cmd, id sender) {
     (void)_cmd; (void)sender; MosaicSetNumber(self, &kAnimatingKey, @NO);
 }
-static BOOL IsAnimating(id self, SEL _cmd) { return MosaicBool(self, _cmd, &kAnimatingKey, NO); }
+static BOOL IsAnimating(id self, SEL _cmd) {
+    return MosaicBool(self, _cmd, &kAnimatingKey, NO);
+}
 
 // MARK: - Numeric/enumerated control properties
 
@@ -297,19 +298,24 @@ MOSAIC_INTEGER_ACCESSORS(BezelStyle, kBezelStyleKey, 0)
 static void SetVertical(id self, SEL _cmd, BOOL value) {
     (void)_cmd; MosaicSetNumber(self, &kVerticalKey, @(value));
 }
-static BOOL IsVertical(id self, SEL _cmd) { return MosaicBool(self, _cmd, &kVerticalKey, NO); }
+static BOOL IsVertical(id self, SEL _cmd) {
+    return MosaicBool(self, _cmd, &kVerticalKey, NO);
+}
 static void NoopVoid(id self, SEL _cmd) { (void)self; (void)_cmd; }
-static void NoopSender(id self, SEL _cmd, id sender) { (void)self; (void)_cmd; (void)sender; }
 
 static void SetContentView(id self, SEL _cmd, id value) {
     (void)_cmd; MosaicSetObject(self, &kContentViewKey, value);
 }
-static id ContentView(id self, SEL _cmd) { (void)_cmd; return MosaicObject(self, &kContentViewKey); }
+static id ContentView(id self, SEL _cmd) {
+    (void)_cmd; return MosaicObject(self, &kContentViewKey);
+}
 static void SetKeyEquivalent(id self, SEL _cmd, NSString* value) {
     (void)_cmd; MosaicSetObject(self, &kKeyEquivalentKey, [value copy] ?: @"");
 }
 static NSString* KeyEquivalent(id self, SEL _cmd) {
-    (void)_cmd; NSString* value = MosaicObject(self, &kKeyEquivalentKey); return value ?: @"";
+    (void)_cmd;
+    NSString* value = MosaicObject(self, &kKeyEquivalentKey);
+    return [value isKindOfClass:NSString.class] ? value : @"";
 }
 
 static void InstallComboBox(Class cls) {
@@ -411,8 +417,6 @@ static void InstallStepperCell(Class cls) {
     MosaicInstall(cls, "setIncrement:", (IMP)SetIncrement, "v@:d");
     MosaicInstall(cls, "increment", (IMP)Increment, "d@:");
 }
-
-}  // namespace
 
 @interface MOSAICAppKitControlInstaller : NSObject
 @end
