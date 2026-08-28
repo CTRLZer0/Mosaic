@@ -12,6 +12,7 @@
  * - 2026-08-28 — add the print-layout class required by Qt 6 PrintSupport.
  * - 2026-08-28 — expose the Cocoa accessibility application role required by Qt.
  * - 2026-08-28 — expose the Cocoa accessibility raise action required by Qt.
+ * - 2026-08-28 — expose the Cocoa accessibility search-field subrole required by Qt.
  */
 
 #import <Foundation/Foundation.h>
@@ -248,6 +249,8 @@ __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityMenuButtonRole = @"AXMenuButton";
 __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityRaiseAction = @"AXRaise";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilitySearchFieldSubrole = @"AXSearchField";
 
 // C functions di accessibility di AppKit (NSAccessibility.h). Sono l'unico
 // tipo di superficie AppKit non basato su classi/metodi. Stub inerti: il
