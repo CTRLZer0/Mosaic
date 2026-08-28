@@ -5,6 +5,7 @@
  *
  * Module: movable/resizable desktop window shared by Library and guest applications.
  * Changelog:
+ * - 2026-08-28: leave initial geometry to the desktop workspace.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicDesktopWindowView.h"
@@ -40,7 +41,7 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
 @implementation MosaicDesktopWindowView
 
 - (instancetype)initWithTitle:(NSString*)title icon:(UIImage*)icon {
-    self = [super initWithFrame:CGRectMake(0.0, 0.0, 760.0, 560.0)];
+    self = [super initWithFrame:CGRectZero];
     if (!self) return nil;
 
     _windowIdentifier = NSUUID.UUID.UUIDString;
