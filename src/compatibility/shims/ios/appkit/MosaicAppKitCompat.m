@@ -8,6 +8,7 @@
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-27 — add the NSResponder base class for AppKit guests.
  * - 2026-08-27 — expose the AppKit image-compression property key.
+ * - 2026-08-28 — add the symbol-image configuration surface required by Qt 6.
  */
 
 #import <Foundation/Foundation.h>
@@ -1635,7 +1636,84 @@ MOSAIC_APPKIT_STUB(NSFontManager)
 MOSAIC_APPKIT_VIEW_STUB(NSGlassEffectView)
 MOSAIC_APPKIT_STUB(NSGraphicsContext)
 MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
-MOSAIC_APPKIT_STUB(NSImage)
+
+// Qt's macOS image category is linked into FreeCAD's QtGui dylib. These
+// methods preserve its symbol-image path without requiring AppKit itself;
+// the UI bridge does not render SF Symbols, but returning a valid NSImage
+// keeps the optional decoration path non-fatal.
+@interface NSImage : MOSAICAppKitStub
++ (instancetype)imageWithSystemSymbolName:(NSString*)name
+                    accessibilityDescription:(NSString*)description;
++ (instancetype)imageWithSize:(CGSize)size
+                       flipped:(BOOL)flipped
+                drawingHandler:(id)handler;
+- (instancetype)imageWithSymbolConfiguration:(id)configuration;
+@end
+
+@implementation NSImage
++ (instancetype)imageWithSystemSymbolName:(NSString*)name
+                    accessibilityDescription:(NSString*)description {
+    (void)name;
+    (void)description;
+    return [[self alloc] init];
+}
+
++ (instancetype)imageWithSize:(CGSize)size
+                       flipped:(BOOL)flipped
+                drawingHandler:(id)handler {
+    (void)size;
+    (void)flipped;
+    (void)handler;
+    return [[self alloc] init];
+}
+
+- (instancetype)imageWithSymbolConfiguration:(id)configuration {
+    (void)configuration;
+    return self;
+}
+@end
+
+@interface NSImageSymbolConfiguration : MOSAICAppKitStub
++ (instancetype)configurationWithPointSize:(CGFloat)pointSize
+                                     weight:(CGFloat)weight
+                                      scale:(NSInteger)scale;
++ (instancetype)configurationWithHierarchicalColor:(id)color;
++ (instancetype)configurationWithPaletteColors:(NSArray*)colors;
++ (instancetype)configurationWithTintColor:(id)color;
+- (instancetype)configurationByApplyingConfiguration:(NSImageSymbolConfiguration*)configuration;
+@end
+
+@implementation NSImageSymbolConfiguration
++ (instancetype)configurationWithPointSize:(CGFloat)pointSize
+                                     weight:(CGFloat)weight
+                                      scale:(NSInteger)scale {
+    (void)pointSize;
+    (void)weight;
+    (void)scale;
+    return [[self alloc] init];
+}
+
++ (instancetype)configurationWithHierarchicalColor:(id)color {
+    (void)color;
+    return [[self alloc] init];
+}
+
++ (instancetype)configurationWithPaletteColors:(NSArray*)colors {
+    (void)colors;
+    return [[self alloc] init];
+}
+
++ (instancetype)configurationWithTintColor:(id)color {
+    (void)color;
+    return [[self alloc] init];
+}
+
+- (instancetype)configurationByApplyingConfiguration:(NSImageSymbolConfiguration*)configuration {
+    (void)configuration;
+    return self;
+}
+@end
+
 MOSAIC_APPKIT_VIEW_STUB(NSImageView)
 MOSAIC_APPKIT_STUB(NSMenu)
 MOSAIC_APPKIT_STUB(NSMenuItem)
