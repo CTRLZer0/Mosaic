@@ -5,6 +5,7 @@
  *
  * Module: allocation-minimal install-name canonicalization and lookup.
  * Changelog:
+ * - 2026-08-28: return references from successful lookups to avoid Route copies.
  * - 2026-08-28: make the common lookup path allocation-free and O(1) average.
  */
 #include <mosaic/routing/FrameworkRouter.h>
@@ -46,11 +47,13 @@ void FrameworkRouter::addRoute(const std::string& installName, Route route) {
     routes_[installName] = std::move(route);
 }
 
-std::optional<Route> FrameworkRouter::resolve(std::string_view installName) const {
+std::optional<FrameworkRouter::ResolvedRoute> FrameworkRouter::resolve(
+    std::string_view installName) const {
     // Most guest load commands are already canonical. Heterogeneous lookup
-    // avoids constructing a temporary std::string in that hot path.
+    // avoids constructing a temporary std::string in that hot path, and cref
+    // avoids copying the Route's target install name on a successful lookup.
     if (const auto direct = routes_.find(installName); direct != routes_.end()) {
-        return direct->second;
+        return std::cref(direct->second);
     }
 
     // Versioned macOS framework paths are less common. Pay the allocation only
@@ -59,7 +62,9 @@ std::optional<Route> FrameworkRouter::resolve(std::string_view installName) cons
     if (!canonical.has_value()) return std::nullopt;
 
     const auto found = routes_.find(*canonical);
-    return found == routes_.end() ? std::nullopt : std::optional<Route>(found->second);
+    return found == routes_.end()
+        ? std::nullopt
+        : std::optional<ResolvedRoute>(std::cref(found->second));
 }
 
 }  // namespace mosaic::routing

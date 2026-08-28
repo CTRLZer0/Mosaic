@@ -5,6 +5,7 @@
  *
  * Module: low-overhead guest install-name routing.
  * Changelog:
+ * - 2026-08-28: return stable route references instead of copying route strings.
  * - 2026-08-28: replace ordered lookup with heterogeneous hash routing.
  */
 #pragma once
@@ -37,8 +38,15 @@ struct TransparentStringHash {
 
 class FrameworkRouter {
 public:
+    using ResolvedRoute = std::reference_wrapper<const Route>;
+
     void addRoute(const std::string& installName, Route route);
-    std::optional<Route> resolve(std::string_view installName) const;
+
+    /// Returns a stable reference into the routing table. Callers that only
+    /// inspect a route therefore do not copy/allocate `targetInstallName` on
+    /// every dependency lookup. References remain valid until the router is
+    /// mutated by `addRoute()` and potentially rehashed.
+    std::optional<ResolvedRoute> resolve(std::string_view installName) const;
 
 private:
     std::unordered_map<std::string, Route, TransparentStringHash, std::equal_to<>> routes_;
