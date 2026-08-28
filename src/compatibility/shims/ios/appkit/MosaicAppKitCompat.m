@@ -241,6 +241,8 @@ NSString* const NSWorkspaceDidLaunchApplicationNotification =
 // remains meaningful if a guest later enables that path.
 __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityApplicationRole = @"AXApplication";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityGrowAreaRole = @"AXGrowArea";
 
 // C functions di accessibility di AppKit (NSAccessibility.h). Sono l'unico
 // tipo di superficie AppKit non basato su classi/metodi. Stub inerti: il
