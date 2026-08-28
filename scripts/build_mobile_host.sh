@@ -154,10 +154,33 @@ if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ] &&
         "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
 fi
 
+for framework in MV MW; do
+    framework_dir="$APPEX_OUT/Frameworks/$framework.framework"
+    if [ -d "$framework_dir" ] && [ ! -f "$framework_dir/Info.plist" ]; then
+        plutil -create xml1 "$framework_dir/Info.plist"
+        plutil -insert CFBundleExecutable -string "$framework" \
+            "$framework_dir/Info.plist"
+        plutil -insert CFBundleIdentifier -string "dev.mosaic.Mobile.$framework" \
+            "$framework_dir/Info.plist"
+        plutil -insert CFBundlePackageType -string FMWK \
+            "$framework_dir/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 1.0 \
+            "$framework_dir/Info.plist"
+        plutil -insert CFBundleVersion -string 1 \
+            "$framework_dir/Info.plist"
+    fi
+done
+
 # Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
 # CoreText, Foundation, AuthenticationServices, SafariServices,
 # LocalAuthenticationEmbeddedUI, CoreLocation): MZ is the canonical provider.
 for alias in MU MV MW MX MY NU NV NW NX; do
+    # MV and MW are real providers built by MosaicAOT. They must not be
+    # replaced with aliases to the broad MZ umbrella: Qt Cocoa needs CoreVideo
+    # and Metal independently of optional framework availability.
+    if [ "$alias" = MV ] || [ "$alias" = MW ]; then
+        continue
+    fi
     make_reexport_alias "$alias" MZ
 done
 
@@ -212,6 +235,12 @@ if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/CFN.framework"
 fi
+for framework in MV MW; do
+    if [ -d "$APPEX_OUT/Frameworks/$framework.framework" ]; then
+        codesign --force --sign "$IDENTITY" --timestamp=none \
+            "$APPEX_OUT/Frameworks/$framework.framework"
+    fi
+done
 if [ -d "$APPEX_OUT/Frameworks/MZ.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MZ.framework"

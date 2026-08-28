@@ -129,6 +129,34 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreGraphics -framework CoreGraphics
+  MosaicCoreVideoCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
+    settings:
+      base:
+        PRODUCT_NAME: MV
+        LD_DYLIB_INSTALL_NAME: "@rpath/MV.framework/MV"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreVideoCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreVideo -framework CoreVideo -Wl,-reexport_framework,CoreFoundation -framework CoreFoundation
+  MosaicMetalCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalCompat.m
+    settings:
+      base:
+        PRODUCT_NAME: MW
+        LD_DYLIB_INSTALL_NAME: "@rpath/MW.framework/MW"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicMetalCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Metal -framework Metal -Wl,-reexport_framework,Foundation -framework Foundation
   MosaicHIToolboxShim:
     type: framework
     platform: iOS
@@ -158,9 +186,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicUmbrellaShim.m
-      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
       - path: ../../src/compatibility/shims/ios/location/MosaicCoreLocationCompat.m
-      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalCompat.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreTextCompat.m
       - path: ../../src/compatibility/shims/ios/security/MosaicSecurityCompat.m
     settings:
@@ -275,6 +301,10 @@ targets:
       - target: MosaicCarbonCompat
         embed: true
       - target: MosaicCFNetworkCompat
+        embed: true
+      - target: MosaicCoreVideoCompat
+        embed: true
+      - target: MosaicMetalCompat
         embed: true
     settings:
       base:
