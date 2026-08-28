@@ -3,20 +3,39 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: material-backed dock layout, application buttons and state markers.
+ * Module: Liquid-Glass-capable dock with pinned and live application state.
  * Changelog:
+ * - 2026-08-28: show user-pinned applications plus unpinned running sessions.
+ * - 2026-08-28: prefer Liquid Glass when the host SDK/runtime exposes it.
  * - 2026-08-28: bound dock capacity by orientation for landscape iPads.
- * - 2026-08-28: make repeated edge changes constraint-safe.
- * - 2026-08-28: initial implementation.
  */
 #import "MosaicDesktopDockView.h"
+
+#import <objc/message.h>
+
+#import "MosaicDesktopLayoutStore.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kDockButtonEntryIDPrefix = @"dev.mosaic.dock.app.";
 static const CGFloat kDockIconSize = 52.0;
 static const NSInteger kMaximumVerticalDockApplications = 6;
-static const NSInteger kMaximumHorizontalDockApplications = 8;
+static const NSInteger kMaximumHorizontalDockApplications = 9;
+
+static UIVisualEffect* MOSAICDockMaterialEffect(void) {
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    SEL selector = NSSelectorFromString(@"effectWithStyle:");
+    if (glassClass != Nil && [glassClass respondsToSelector:selector]) {
+        typedef id (*Factory)(id, SEL, NSInteger);
+        id effect = ((Factory)objc_msgSend)(glassClass, selector, 0);
+        if ([effect respondsToSelector:NSSelectorFromString(@"setInteractive:")]) {
+            typedef void (*Setter)(id, SEL, BOOL);
+            ((Setter)objc_msgSend)(effect, NSSelectorFromString(@"setInteractive:"), YES);
+        }
+        if ([effect isKindOfClass:UIVisualEffect.class]) return effect;
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+}
 
 @interface MosaicDockApplicationButton : UIControl
 @property(nonatomic, strong) UIImageView* iconView;
@@ -31,7 +50,6 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
-
     self.translatesAutoresizingMaskIntoConstraints = NO;
     self.accessibilityTraits = UIAccessibilityTraitButton;
 
@@ -89,9 +107,8 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
     self.indicatorView.hidden = applicationState == MOSAICDockApplicationStateIdle;
     self.suspendedBadge.hidden = applicationState != MOSAICDockApplicationStateSuspended;
     self.iconView.alpha = applicationState == MOSAICDockApplicationStateSuspended ? 0.62 : 1.0;
-    self.indicatorView.backgroundColor =
-        applicationState == MOSAICDockApplicationStateMinimized
-            ? UIColor.secondaryLabelColor : UIColor.labelColor;
+    self.indicatorView.backgroundColor = applicationState == MOSAICDockApplicationStateMinimized
+        ? UIColor.secondaryLabelColor : UIColor.labelColor;
 }
 
 @end
@@ -99,13 +116,10 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
 @interface MosaicDesktopDockView ()
 @property(nonatomic, strong) UIVisualEffectView* materialView;
 @property(nonatomic, strong) UIStackView* stackView;
-@property(nonatomic, strong) UIView* separatorView;
 @property(nonatomic, strong) UIButton* libraryButton;
 @property(nonatomic, strong) UIButton* settingsButton;
 @property(nonatomic, strong) UIButton* edgeButton;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* states;
-@property(nonatomic, strong, nullable) NSLayoutConstraint* separatorWidthConstraint;
-@property(nonatomic, strong, nullable) NSLayoutConstraint* separatorHeightConstraint;
 @end
 
 @implementation MosaicDesktopDockView
@@ -113,20 +127,18 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
-
     self.translatesAutoresizingMaskIntoConstraints = NO;
     self.states = [NSMutableDictionary dictionary];
-    self.layer.cornerRadius = 24.0;
+    self.layer.cornerRadius = 28.0;
     self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.layer.shadowOpacity = 0.22;
-    self.layer.shadowRadius = 24.0;
+    self.layer.shadowOpacity = 0.20;
+    self.layer.shadowRadius = 22.0;
     self.layer.shadowOffset = CGSizeMake(0.0, 10.0);
 
-    UIBlurEffect* effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
-    self.materialView = [[UIVisualEffectView alloc] initWithEffect:effect];
+    self.materialView = [[UIVisualEffectView alloc] initWithEffect:MOSAICDockMaterialEffect()];
     self.materialView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.materialView.layer.cornerRadius = 24.0;
+    self.materialView.layer.cornerRadius = 28.0;
     self.materialView.layer.cornerCurve = kCACornerCurveContinuous;
     self.materialView.clipsToBounds = YES;
     [self addSubview:self.materialView];
@@ -147,10 +159,6 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
                                       accessibility:@"Sposta dock"
                                              action:@selector(edgeTapped)];
 
-    self.separatorView = [[UIView alloc] initWithFrame:CGRectZero];
-    self.separatorView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.separatorView.backgroundColor = UIColor.separatorColor;
-
     [NSLayoutConstraint activateConstraints:@[
         [self.materialView.topAnchor constraintEqualToAnchor:self.topAnchor],
         [self.materialView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
@@ -165,8 +173,21 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
     _edge = MOSAICDesktopAppearance.sharedAppearance.dockEdge;
     self.stackView.axis = _edge == MOSAICDockEdgeBottom
         ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(layoutStoreChanged:)
+                                               name:MOSAICDesktopLayoutDidChangeNotification
+                                             object:nil];
     [self reloadApplications];
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)layoutStoreChanged:(NSNotification*)notification {
+    (void)notification;
+    [self reloadApplications];
 }
 
 - (UIButton*)chromeButtonWithImage:(NSString*)imageName
@@ -196,71 +217,92 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
     [self reloadApplications];
 }
 
-- (NSArray<MOSAICLibraryEntry*>*)dockEntries {
-    NSArray<MOSAICLibraryEntry*>* apps = MOSAICLibraryManager.sharedManager.apps;
-    NSArray<MOSAICLibraryEntry*>* sorted = [apps sortedArrayUsingComparator:^NSComparisonResult(
-        MOSAICLibraryEntry* left, MOSAICLibraryEntry* right) {
+- (NSArray<MOSAICLibraryEntry*>*)runningUnpinnedEntries {
+    NSMutableArray<MOSAICLibraryEntry*>* result = [NSMutableArray array];
+    MOSAICDesktopLayoutStore* layout = MOSAICDesktopLayoutStore.sharedStore;
+    for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
+        NSNumber* state = self.states[entry.entryID];
+        if (state == nil || state.integerValue == MOSAICDockApplicationStateIdle ||
+            [layout isEntryPinnedToDock:entry]) {
+            continue;
+        }
+        [result addObject:entry];
+    }
+    [result sortUsingComparator:^NSComparisonResult(MOSAICLibraryEntry* left, MOSAICLibraryEntry* right) {
         if (left.lastLaunchAt != nil || right.lastLaunchAt != nil) {
             if (left.lastLaunchAt == nil) return NSOrderedDescending;
             if (right.lastLaunchAt == nil) return NSOrderedAscending;
-            NSComparisonResult dateOrder = [right.lastLaunchAt compare:left.lastLaunchAt];
-            if (dateOrder != NSOrderedSame) return dateOrder;
-        }
-        if (left.orderIndex != right.orderIndex) {
-            return left.orderIndex < right.orderIndex ? NSOrderedAscending : NSOrderedDescending;
+            NSComparisonResult order = [right.lastLaunchAt compare:left.lastLaunchAt];
+            if (order != NSOrderedSame) return order;
         }
         return [left.name localizedCaseInsensitiveCompare:right.name];
     }];
-    NSInteger maximum = self.edge == MOSAICDockEdgeBottom
-        ? kMaximumHorizontalDockApplications : kMaximumVerticalDockApplications;
-    if (sorted.count <= (NSUInteger)maximum) return sorted;
-    return [sorted subarrayWithRange:NSMakeRange(0, (NSUInteger)maximum)];
+    return result;
+}
+
+- (UIView*)separatorForCurrentAxis {
+    UIView* separator = [[UIView alloc] initWithFrame:CGRectZero];
+    separator.translatesAutoresizingMaskIntoConstraints = NO;
+    separator.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.65];
+    if (self.edge == MOSAICDockEdgeBottom) {
+        [separator.widthAnchor constraintEqualToConstant:1.0].active = YES;
+        [separator.heightAnchor constraintEqualToConstant:42.0].active = YES;
+    } else {
+        [separator.widthAnchor constraintEqualToConstant:42.0].active = YES;
+        [separator.heightAnchor constraintEqualToConstant:1.0].active = YES;
+    }
+    return separator;
+}
+
+- (void)addApplicationButtonForEntry:(MOSAICLibraryEntry*)entry {
+    MosaicDockApplicationButton* button = [[MosaicDockApplicationButton alloc] initWithFrame:CGRectZero];
+    button.entry = entry;
+    button.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
+    button.accessibilityLabel = entry.name;
+    button.accessibilityIdentifier = [kDockButtonEntryIDPrefix stringByAppendingString:entry.entryID];
+    NSNumber* state = self.states[entry.entryID];
+    button.applicationState = state != nil
+        ? (MOSAICDockApplicationState)state.integerValue : MOSAICDockApplicationStateIdle;
+    [button addTarget:self action:@selector(applicationTapped:)
+     forControlEvents:UIControlEventPrimaryActionTriggered];
+    [self.stackView addArrangedSubview:button];
 }
 
 - (void)reloadApplications {
-    [self.separatorWidthConstraint setActive:NO];
-    [self.separatorHeightConstraint setActive:NO];
-    self.separatorWidthConstraint = nil;
-    self.separatorHeightConstraint = nil;
-
     for (UIView* arranged in [self.stackView.arrangedSubviews copy]) {
         [self.stackView removeArrangedSubview:arranged];
         [arranged removeFromSuperview];
     }
 
     [self.stackView addArrangedSubview:self.libraryButton];
-    [self.stackView addArrangedSubview:self.separatorView];
-    if (self.edge == MOSAICDockEdgeBottom) {
-        self.separatorWidthConstraint = [self.separatorView.widthAnchor constraintEqualToConstant:1.0];
-        self.separatorHeightConstraint = [self.separatorView.heightAnchor constraintEqualToConstant:42.0];
-    } else {
-        self.separatorWidthConstraint = [self.separatorView.widthAnchor constraintEqualToConstant:42.0];
-        self.separatorHeightConstraint = [self.separatorView.heightAnchor constraintEqualToConstant:1.0];
-    }
-    self.separatorWidthConstraint.active = YES;
-    self.separatorHeightConstraint.active = YES;
+    [self.stackView addArrangedSubview:[self separatorForCurrentAxis]];
 
-    for (MOSAICLibraryEntry* entry in [self dockEntries]) {
-        MosaicDockApplicationButton* button = [[MosaicDockApplicationButton alloc] initWithFrame:CGRectZero];
-        button.entry = entry;
-        button.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
-        button.accessibilityLabel = entry.name;
-        button.accessibilityIdentifier = [kDockButtonEntryIDPrefix stringByAppendingString:entry.entryID];
-        NSNumber* state = self.states[entry.entryID];
-        button.applicationState = state != nil
-            ? (MOSAICDockApplicationState)state.integerValue : MOSAICDockApplicationStateIdle;
-        [button addTarget:self action:@selector(applicationTapped:)
-         forControlEvents:UIControlEventPrimaryActionTriggered];
-        [self.stackView addArrangedSubview:button];
+    NSArray<MOSAICLibraryEntry*>* pinned = MOSAICDesktopLayoutStore.sharedStore.pinnedDockEntries;
+    NSArray<MOSAICLibraryEntry*>* running = [self runningUnpinnedEntries];
+    NSInteger maximum = self.edge == MOSAICDockEdgeBottom
+        ? kMaximumHorizontalDockApplications : kMaximumVerticalDockApplications;
+    NSInteger used = 0;
+    for (MOSAICLibraryEntry* entry in pinned) {
+        if (used >= maximum) break;
+        [self addApplicationButtonForEntry:entry];
+        used += 1;
+    }
+    if (pinned.count > 0 && running.count > 0 && used < maximum) {
+        [self.stackView addArrangedSubview:[self separatorForCurrentAxis]];
+    }
+    for (MOSAICLibraryEntry* entry in running) {
+        if (used >= maximum) break;
+        [self addApplicationButtonForEntry:entry];
+        used += 1;
     }
 
     UIView* spacer = [[UIView alloc] initWithFrame:CGRectZero];
     spacer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.stackView addArrangedSubview:spacer];
     if (self.edge == MOSAICDockEdgeBottom) {
-        [[spacer.widthAnchor constraintGreaterThanOrEqualToConstant:4.0] setActive:YES];
+        [spacer.widthAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
     } else {
-        [[spacer.heightAnchor constraintGreaterThanOrEqualToConstant:4.0] setActive:YES];
+        [spacer.heightAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
     }
     [self.stackView addArrangedSubview:self.edgeButton];
     [self.stackView addArrangedSubview:self.settingsButton];
@@ -270,33 +312,27 @@ static const NSInteger kMaximumHorizontalDockApplications = 8;
                  forEntryID:(NSString*)entryID {
     if (entryID.length == 0) return;
     self.states[entryID] = @(state);
+    BOOL found = NO;
     for (UIView* view in self.stackView.arrangedSubviews) {
         if (![view isKindOfClass:MosaicDockApplicationButton.class]) continue;
         MosaicDockApplicationButton* button = (MosaicDockApplicationButton*)view;
         if ([button.entry.entryID isEqualToString:entryID]) {
             button.applicationState = state;
+            found = YES;
             break;
         }
+    }
+    if (!found || state == MOSAICDockApplicationStateIdle) {
+        [self reloadApplications];
     }
 }
 
 - (void)applicationTapped:(MosaicDockApplicationButton*)sender {
-    if (sender.entry != nil) {
-        [self.delegate desktopDock:self didActivateEntry:sender.entry];
-    }
+    if (sender.entry != nil) [self.delegate desktopDock:self didActivateEntry:sender.entry];
 }
-
-- (void)libraryTapped {
-    [self.delegate desktopDockDidRequestLibrary:self];
-}
-
-- (void)settingsTapped {
-    [self.delegate desktopDockDidRequestSettings:self];
-}
-
-- (void)edgeTapped {
-    [self.delegate desktopDockDidRequestEdgeChange:self];
-}
+- (void)libraryTapped { [self.delegate desktopDockDidRequestLibrary:self]; }
+- (void)settingsTapped { [self.delegate desktopDockDidRequestSettings:self]; }
+- (void)edgeTapped { [self.delegate desktopDockDidRequestEdgeChange:self]; }
 
 @end
 
