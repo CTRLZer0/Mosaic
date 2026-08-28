@@ -11,6 +11,7 @@
  * - 2026-08-27 — expose the Accessibility trust-prompt option key.
  * - 2026-08-28 — expose the Carbon text-input handoff used by Qt 6.
  * - 2026-08-28 — expose the typed icon lookup fallback used by Qt Cocoa.
+ * - 2026-08-28 — expose the matching icon release fallback.
  */
 
 #import <Foundation/Foundation.h>
@@ -77,6 +78,12 @@ int32_t GetIconRef(uint32_t creator, uint32_t iconType, MosaicIconRef* iconRef) 
         *iconRef = NULL;
     }
     return -43; // fnfErr: the optional macOS icon service is unavailable on iOS.
+}
+
+__attribute__((used, visibility("default")))
+int32_t ReleaseIconRef(MosaicIconRef iconRef) {
+    (void)iconRef;
+    return 0;
 }
 
 MOSAIC_STUB_FUNCTION(AXObserverAddNotification)
