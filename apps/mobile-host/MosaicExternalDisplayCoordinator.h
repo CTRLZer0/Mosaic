@@ -19,6 +19,7 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICExternalDisplayDidDisconnectNot
 + (instancetype)sharedCoordinator;
 
 @property(nonatomic, readonly, getter=isConnected) BOOL connected;
+@property(nonatomic, readonly) BOOL hasExternalGuestInputTarget;
 @property(nonatomic, readonly, nullable) MosaicDesktopExperienceController* desktopController;
 
 /// Installs external-display registration on the primary phone presenter and
@@ -30,6 +31,8 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICExternalDisplayDidDisconnectNot
 - (void)attachExternalWindowScene:(UIWindowScene*)windowScene;
 - (void)detachExternalWindowScene:(UIWindowScene*)windowScene;
 
+/// Returns NO when the external desktop is unavailable or the legacy runner is
+/// already owned by a guest presented on another Mosaic surface.
 - (BOOL)launchEntryOnExternalDisplay:(MOSAICLibraryEntry*)entry;
 - (nullable UIImage*)snapshotExternalDesktop;
 @end
