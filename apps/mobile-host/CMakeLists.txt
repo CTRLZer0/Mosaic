@@ -57,11 +57,13 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicPerformanceCenterController.mm
     MosaicVirtualFileSystem.mm
     MosaicSystemFilesController.mm
+    MosaicPhoneFilesController.mm
     MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
     MosaicDesktopExperienceController+SystemApps.mm
+    MosaicPhoneController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
