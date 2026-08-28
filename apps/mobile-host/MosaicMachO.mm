@@ -3,6 +3,8 @@
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
 
+#include <mosaic/compatibility/ShimRegistry.h>
+
 // AOT container layout (must match src/aot/include/mosaic/aot/AOTImage.h).
 static const uint32_t kMosaicAOTMagic = 0x4D4F5341;  // "MOSA"
 
@@ -73,28 +75,43 @@ static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement)
     return YES;
 }
 
-static NSString* MacOSFrameworkAlias(NSString* path) {
-    static NSDictionary<NSString*, NSString*>* aliases;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        aliases = @{
-            @"Cocoa" : @"M0", @"ApplicationServices" : @"M1",
-            @"Carbon" : @"M2", @"CoreWLAN" : @"M3",
-            @"DiskArbitration" : @"M4", @"ForceFeedback" : @"M5",
-            @"IOBluetooth" : @"M6", @"OpenDirectory" : @"M7",
-            @"OpenGL" : @"M8", @"Quartz" : @"M9",
-            @"ScreenCaptureKit" : @"MA", @"SecurityInterface" : @"MB",
-            @"ServiceManagement" : @"MD"
-        };
-    });
-    if (![path hasPrefix:@"/System/Library/Frameworks/"]) {
+static NSString* CompatibilityReplacement(NSString* path) {
+    if (path.length == 0) {
         return nil;
     }
-    NSString* component = [path substringFromIndex:
-        @"/System/Library/Frameworks/".length];
-    NSString* framework = component.pathComponents.firstObject;
-    return [framework.pathExtension isEqualToString:@"framework"]
-        ? aliases[framework.stringByDeletingPathExtension] : nil;
+    static const mosaic::compatibility::ShimRegistry registry =
+        mosaic::compatibility::ShimRegistry::makeDefault();
+    const char* utf8 = path.UTF8String;
+    if (utf8 == nullptr) {
+        return nil;
+    }
+    const auto replacement = registry.replacementForInstallName(utf8);
+    if (!replacement.has_value()) {
+        return nil;
+    }
+    return [NSString stringWithUTF8String:replacement->c_str()];
+}
+
+static NSString* CanonicalNativeFrameworkPath(NSString* path) {
+    if (![path hasPrefix:@"/System/Library/Frameworks/"] ||
+        ![path containsString:@".framework/Versions/"]) {
+        return nil;
+    }
+
+    // Public macOS frameworks may carry a `Versions/A` component that does not
+    // exist in the iOS dyld shared cache. This operation is mechanical rather
+    // than policy: compatibility redirects are resolved by ShimRegistry first.
+    const NSRange frameworkRange = [path rangeOfString:@".framework/"];
+    if (frameworkRange.location == NSNotFound) {
+        return nil;
+    }
+    NSString* frameworkRoot = [path substringToIndex:
+        frameworkRange.location + @".framework".length];
+    NSString* frameworkName = frameworkRoot.lastPathComponent.stringByDeletingPathExtension;
+    if (frameworkName.length == 0) {
+        return nil;
+    }
+    return [frameworkRoot stringByAppendingPathComponent:frameworkName];
 }
 
 static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
@@ -118,120 +135,13 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
                 }
                 return NO;
             }
+
             NSString* path = [NSString stringWithUTF8String:name];
-            NSString* replacement = nil;
-            if ([path containsString:@"/IOKit.framework/"]) {
-                // iOS IOKit esiste ma è privo della famiglia desktop IODisplay*
-                // (IODisplayCreateInfoDictionary: solo macOS). Il vero framework
-                // è comunque già caricato dal sistema, quindi un lookup per nome
-                // non può mai essere intercettato: si riscrive il load command su
-                // un'identità dyld distinta, @rpath/MI.framework/MI, embedded nel
-                // runner (stesso pattern di M0..MG). È corto (23+NUL byte) e
-                // entra anche negli slot @rpath/IOKit.framework/IOKit.
-                replacement = @"@rpath/MI.framework/MI";
-            } else if ([path containsString:@"/AudioUnit.framework/"]) {
-                // Su iOS AudioUnit non è un framework separato nel dyld cache
-                // (su iOS 26 è confluito in AudioToolbox): Chromium fallisce
-                // con "Library not loaded: /System/Library/Frameworks/
-                // AudioUnit.framework/AudioUnit". Reindirizza su shim
-                // @rpath/MH.framework/MH, che re-esporta AudioToolbox (tutta
-                // l'API AudioUnit). Stesso pattern di MI/IOKit.
-                replacement = @"@rpath/MH.framework/MH";
-            } else if ([path containsString:@"/CoreMediaIO.framework/"]) {
-                // CoreMediaIO (cattura video) è macOS-only: Chromium fallisce
-                // con "Symbol not found: _CMIOObjectGetPropertyData".
-                // Reindirizza su shim di stub @rpath/MQ.framework/MQ.
-                replacement = @"@rpath/MQ.framework/MQ";
-            } else if ([path containsString:@"/CoreFoundation.framework/"]) {
-                // CoreFoundation esiste su iOS ma manca di alcuni simboli
-                // dati macOS-only (es. NSURLQuarantinePropertiesKey).
-                // Reindirizza su @rpath/MS.framework/MS, che RI-ESPORTA il
-                // vero CoreFoundation (tutti gli altri simboli invariati) e
-                // aggiunge i mancanti. Deve stare PRIMA della canonicalizza-
-                // zione generica qui sotto, altrimenti CF resterebbe nativa.
-                replacement = @"@rpath/MS.framework/MS";
-            } else if ([path containsString:@"/CFNetwork.framework/"]) {
-                // CFNetwork iOS non espone le chiavi proxy macOS usate da
-                // QtNetwork. CFN ri-esporta il framework nativo e fornisce
-                // soltanto i simboli dati mancanti.
-                replacement = @"@rpath/CFN.framework/CFN";
-            } else if ([path containsString:@"/CoreGraphics.framework/"]) {
-                // CoreGraphics esiste su iOS ma manca della famiglia display
-                // macOS (CGDisplay*, CGWindow*, CGEvent*). Reindirizza su
-                // @rpath/MT.framework/MT, che RI-ESPORTA il vero
-                // CoreGraphics e aggiunge gli stub display mancanti.
-                replacement = @"@rpath/MT.framework/MT";
-            } else if ([path containsString:@"/ColorSync.framework/"]) {
-                // Qt Cocoa imports CGDisplayCreateUUIDFromDisplayID through
-                // ColorSync's macOS install name. Use a distinct re-export
-                // identity backed by MT so dyld can satisfy that two-level
-                // import without duplicating the CoreGraphics provider.
-                replacement = @"@rpath/ColorSync.framework/ColorSync";
-            } else if ([path containsString:@"/Foundation.framework/"]) {
-                // Foundation esiste su iOS ma manca di alcune classi
-                // macOS-only (NSAppleEventDescriptor, NSScriptCommand,
-                // NSUserNotification, …). Reindirizza su @rpath/MY.framework/MY
-                // (copia di MZ, che ri-esporta il vero Foundation e stuba le
-                // classi mancanti). Prima della canonicalizzazione generica.
-                replacement = @"@rpath/MY.framework/MY";
-            } else if ([path containsString:@"/Security.framework/"]) {
-                // Security su iOS manca della famiglia desktop
-                // (Authorization*, SecKeychain*): @rpath/MU.framework/MU
-                // (copia di MZ) ri-esporta Security e stuba i mancanti.
-                replacement = @"@rpath/MU.framework/MU";
-            } else if ([path containsString:@"/Metal.framework/"]) {
-                replacement = @"@rpath/MW.framework/MW";
-            } else if ([path containsString:@"/CoreVideo.framework/"]) {
-                // CVDisplayLink è macOS-only: @rpath/MV.framework/MV stuba
-                // la famiglia, ri-esportando il CoreVideo reale.
-                replacement = @"@rpath/MV.framework/MV";
-            } else if ([path containsString:@"/CoreText.framework/"]) {
-                replacement = @"@rpath/MX.framework/MX";
-            } else if ([path containsString:@"/AuthenticationServices.framework/"]) {
-                replacement = @"@rpath/NU.framework/NU";
-            } else if ([path containsString:@"/SafariServices.framework/"]) {
-                replacement = @"@rpath/NV.framework/NV";
-            } else if ([path containsString:@"/LocalAuthenticationEmbeddedUI.framework/"]) {
-                replacement = @"@rpath/NW.framework/NW";
-            } else if ([path containsString:@"/CoreLocation.framework/"]) {
-                // CoreLocation exists on iOS, but its macOS accuracy constants
-                // are absent from the iOS export table. NX re-exports the
-                // framework and supplies only those data symbols.
-                replacement = @"@rpath/NX.framework/NX";
-            } else if ([path containsString:@"/CoreServices.framework/"]) {
-                // CoreServices (AE*, LS*, MDItem*) è macOS-only: alias
-                // @rpath/MJ.framework/MJ dell'implementazione MC.
-                replacement = @"@rpath/MJ.framework/MJ";
-            } else if ([path isEqualToString:@"/usr/lib/libsandbox.1.dylib"]) {
-                replacement = @"@rpath/MK.framework/MK";
-            } else if ([path containsString:@"/AppKit.framework/"]) {
-                replacement = @"@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat";
-            } else if ([path isEqualToString:@"/usr/lib/libSystem.B.dylib"]) {
-                replacement = @"@rpath/MSys.framework/MSys";
-            } else if (MacOSFrameworkAlias(path) != nil) {
-                NSString* alias = MacOSFrameworkAlias(path);
-                replacement = [NSString stringWithFormat:@"@rpath/%@.framework/%@",
-                    alias, alias];
-            } else if ([path isEqualToString:@"/usr/lib/libcups.2.dylib"]) {
-                replacement = @"@rpath/ME.framework/ME";
-            } else if ([path isEqualToString:@"/usr/lib/libpmenergy.dylib"]) {
-                replacement = @"@rpath/MF.framework/MF";
-            } else if ([path isEqualToString:@"/usr/lib/libpmsample.dylib"]) {
-                replacement = @"@rpath/MG.framework/MG";
-            } else if ([path hasPrefix:@"/System/Library/Frameworks/"] &&
-                       [path containsString:@".framework/Versions/"]) {
-                // iOS exposes its public frameworks through the dyld shared
-                // cache without the macOS `Versions/A` component. Derive the
-                // canonical path generically so AVFoundation, Metal,
-                // IOSurface, CoreMedia, Security, etc. stay fully native.
-                NSRange frameworkRange = [path rangeOfString:@".framework/"];
-                if (frameworkRange.location != NSNotFound) {
-                    NSString* frameworkRoot = [path substringToIndex:
-                        frameworkRange.location + @".framework".length];
-                    NSString* frameworkName = frameworkRoot.lastPathComponent;
-                    frameworkName = [frameworkName stringByDeletingPathExtension];
-                    replacement = [frameworkRoot stringByAppendingPathComponent:frameworkName];
-                }
+            // Compatibility policy lives in the shared registry. MosaicMachO
+            // only applies the selected install name to the binary image.
+            NSString* replacement = CompatibilityReplacement(path);
+            if (replacement == nil) {
+                replacement = CanonicalNativeFrameworkPath(path);
             }
             if (replacement != nil && !RewriteDylibPath(dylib, replacement)) {
                 if (error != nullptr) {
@@ -486,9 +396,8 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
         versionMin->cmd = kLCVersionMinIPhoneOS;
     }
 
-    // macOS AppKit is replaced by the compatibility framework embedded in the
-    // runner. Versioned Foundation paths are canonicalised for the iOS dyld
-    // shared cache.
+    // Framework selection is data-driven by the shared compatibility registry;
+    // this file only mutates the guest image according to that decision.
     if (!RewriteGuestDependencies(header, error)) {
         return nil;
     }
