@@ -55,6 +55,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicCompatibilityDoctor.mm
     MosaicCompatibilityDoctorPickerController.mm
     MosaicPerformanceCenterController.mm
+    MosaicVirtualFileSystem.mm
+    MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
