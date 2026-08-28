@@ -18,12 +18,15 @@
 // intentionally limited to OpenGL.framework; every other call is delegated
 // unchanged to libSystem through RTLD_NEXT.
 typedef void* (*MosaicNativeDlopen)(const char*, int);
+typedef const char* (*MosaicNativeDlerror)(void);
 
 __attribute__((visibility("default")))
 void* dlopen(const char* path, int mode) {
     static MosaicNativeDlopen nativeDlopen;
+    static MosaicNativeDlerror nativeDlerror;
     if (nativeDlopen == NULL) {
         nativeDlopen = (MosaicNativeDlopen)dlsym(RTLD_NEXT, "dlopen");
+        nativeDlerror = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
     }
     if (nativeDlopen == NULL) {
         return NULL;
@@ -42,5 +45,15 @@ void* dlopen(const char* path, int mode) {
             return handle;
         }
     }
-    return nativeDlopen(path, mode);
+    void* handle = nativeDlopen(path, mode);
+    if (handle == NULL && path != NULL &&
+        (strstr(path, "libqcocoa") != NULL ||
+         strstr(path, "/platforms/") != NULL ||
+         strstr(path, "libQt6") != NULL)) {
+        const char* reason = nativeDlerror != NULL ? nativeDlerror() : NULL;
+        fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
+                path, reason != NULL ? reason : "unknown");
+        fflush(stderr);
+    }
+    return handle;
 }

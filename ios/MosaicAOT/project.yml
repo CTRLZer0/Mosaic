@@ -216,6 +216,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
@@ -227,6 +228,9 @@ targets:
           -Wl,-reexport_framework,UIKit
           -framework OpenGLES
           -framework ImageIO
+          -framework Metal
+          -framework IOSurface
+          -framework QuartzCore
   MosaicMacOSCompat:
     type: framework
     platform: iOS

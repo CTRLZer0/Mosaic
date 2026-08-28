@@ -14,6 +14,7 @@
 		05E3513455525857A2495A23 /* CommandBuiltins.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5D5150A2D62E9B2B68C32BDE /* CommandBuiltins.cpp */; };
 		088CD0241392A4BC9B64BFAF /* MosaicAppKitCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C78384A45ED4FD9A5D2D12DC /* MosaicAppKitCompat.framework */; };
 		09F9BEBF910221472E3C9B1E /* MosaicUmbrellaShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = EAD36CA632CEBC41C6C881DF /* MosaicUmbrellaShim.framework */; };
+		0B743A885FEE9C3AB07807CB /* MosaicMetalSurface.m in Sources */ = {isa = PBXBuildFile; fileRef = 133A76CEBA7A61D31762A8C6 /* MosaicMetalSurface.m */; };
 		0F7BD80B0C75312D8F00D942 /* MosaicMetalCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E92C9B318B6D070EE446E54D /* MosaicMetalCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		116C38B59259B5A76F04EE9B /* MosaicCoreMediaIOShim.m in Sources */ = {isa = PBXBuildFile; fileRef = AF9CEA878F6022EEF47AA60A /* MosaicCoreMediaIOShim.m */; };
 		1F98CA8E7EFCA6FE87FB554B /* CommandRuntimeParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8A5116284434DF810C30987B /* CommandRuntimeParser.cpp */; };
@@ -222,6 +223,7 @@
 		094CC79F452AE4FBD3968F0F /* CommandRuntimeSupport.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeSupport.cpp; sourceTree = "<group>"; };
 		0ACE22D35A090D2265C95D7E /* MosaicUmbrellaShim.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicUmbrellaShim.m; sourceTree = "<group>"; };
 		0C74320891FE2E773F764745 /* MosaicCFNetworkCompat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCFNetworkCompat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		133A76CEBA7A61D31762A8C6 /* MosaicMetalSurface.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicMetalSurface.m; sourceTree = "<group>"; };
 		1445C4A22BFDEFF22013A61B /* CommandRuntimeBridge.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = CommandRuntimeBridge.cpp; sourceTree = "<group>"; };
 		156560888D398B23BA26F412 /* MosaicSecurityCompat.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicSecurityCompat.m; sourceTree = "<group>"; };
 		194D8CC54C1845B61D912CA2 /* MosaicDlopenCompat.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = MosaicDlopenCompat.c; sourceTree = "<group>"; };
@@ -355,6 +357,7 @@
 				A9C3AB965F159A31D0B45264 /* MosaicCoreTextCompat.m */,
 				E6BF98389C6348A157B3BF37 /* MosaicCoreVideoCompat.m */,
 				C7ACB3EA1BF1A2F463AD35E2 /* MosaicMetalCompat.m */,
+				133A76CEBA7A61D31762A8C6 /* MosaicMetalSurface.m */,
 				0ACE22D35A090D2265C95D7E /* MosaicUmbrellaShim.m */,
 			);
 			path = graphics;
@@ -1061,6 +1064,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C718453419E62997E9869DA6 /* MosaicAppKitCompat.m in Sources */,
+				0B743A885FEE9C3AB07807CB /* MosaicMetalSurface.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1282,7 +1286,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO -framework Metal -framework IOSurface -framework QuartzCore";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1584,7 +1588,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO";
+				OTHER_LDFLAGS = "$(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,UIKit -framework OpenGLES -framework ImageIO -framework Metal -framework IOSurface -framework QuartzCore";
 				PRODUCT_BUNDLE_IDENTIFIER = dev.mosaic.Mobile.MosaicAppKitCompat;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
