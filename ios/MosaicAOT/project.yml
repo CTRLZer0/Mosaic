@@ -241,6 +241,7 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitGeneratedSymbols.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOptionalSurfaces.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitControls.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitMenus.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
       - path: .build/generated-shims/MosaicAppKitCompat.generated.m
         optional: true
