@@ -1732,7 +1732,79 @@ MOSAIC_APPKIT_STUB(NSPrintInfo)
 MOSAIC_APPKIT_STUB(NSPrintPanel)
 MOSAIC_APPKIT_STUB(NSRunningApplication)
 MOSAIC_APPKIT_STUB(NSSavePanel)
-MOSAIC_APPKIT_STUB(NSScreen)
+
+// Qt's Cocoa platform creates QScreen objects from NSScreen rather than from
+// CoreGraphics alone. Returning a real, internally consistent screen keeps
+// display enumeration useful on iOS while leaving rendering ownership with
+// the host surface bridge.
+@interface NSScreen : MOSAICAppKitStub
+@property(nonatomic, readonly) CGRect frame;
+@property(nonatomic, readonly) CGRect visibleFrame;
+@property(nonatomic, readonly) CGFloat backingScaleFactor;
+@property(nonatomic, readonly) NSInteger depth;
+@property(nonatomic, readonly, copy) NSDictionary* deviceDescription;
+@property(nonatomic, readonly, copy) NSString* localizedName;
+@property(nonatomic, readonly, strong) id colorSpace;
++ (NSArray<NSScreen*>*)screens;
++ (NSScreen*)mainScreen;
+@end
+
+@implementation NSScreen {
+    CGRect _frame;
+    CGRect _visibleFrame;
+    CGFloat _backingScaleFactor;
+    NSInteger _depth;
+    NSDictionary* _deviceDescription;
+    NSString* _localizedName;
+    id _colorSpace;
+}
+
++ (NSArray<NSScreen*>*)screens {
+    static NSArray<NSScreen*>* screens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        screens = @[[[self alloc] init]];
+    });
+    return screens;
+}
+
++ (NSScreen*)mainScreen {
+    return [self screens].firstObject;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        // Keep UIKit out of this shim's compile-time surface: UIKit declares
+        // several Foundation classes that AppKit guests also bind by name.
+        // Resolve only the two screen properties needed by Qt at runtime.
+        Class screenClass = NSClassFromString(@"UIScreen");
+        id mainScreen = screenClass != Nil
+            ? ((id (*)(id, SEL))objc_msgSend)(screenClass, sel_registerName("mainScreen"))
+            : nil;
+        CGRect bounds = mainScreen != nil
+            ? ((CGRect (*)(id, SEL))objc_msgSend)(mainScreen, sel_registerName("bounds"))
+            : CGRectZero;
+        if (bounds.size.width <= 0 || bounds.size.height <= 0) {
+            bounds = CGRectMake(0, 0, 1194, 834);
+        }
+        CGFloat scale = mainScreen != nil
+            ? ((CGFloat (*)(id, SEL))objc_msgSend)(mainScreen, sel_registerName("nativeScale"))
+            : 1.0;
+        _frame = bounds;
+        _visibleFrame = bounds;
+        _backingScaleFactor = scale > 0 ? scale : 1.0;
+        _depth = 32;
+        _localizedName = @"Mosaic Display";
+        _deviceDescription = @{
+            @"NSScreenNumber": @((NSUInteger)1),
+            @"NSDeviceColorSpaceName": @"NSDeviceRGBColorSpace",
+        };
+    }
+    return self;
+}
+@end
+
 MOSAIC_APPKIT_STUB(NSScroller)
 MOSAIC_APPKIT_STUB(NSShadow)
 MOSAIC_APPKIT_STUB(NSSharingService)
@@ -1752,6 +1824,89 @@ MOSAIC_APPKIT_STUB(NSTrackingArea)
 MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)
 MOSAIC_APPKIT_STUB(NSWorkspace)
 MOSAIC_APPKIT_STUB(NSWorkspaceOpenConfiguration)
+
+// Qt PrintSupport and text services reference these AppKit subclasses during
+// platform setup. They are intentionally lightweight, but retain the class
+// hierarchy and singleton contracts expected by desktop callers.
+@interface NSPanel : NSWindow
+@property(nonatomic, assign, getter=isFloatingPanel) BOOL floatingPanel;
+@property(nonatomic, assign) BOOL becomesKeyOnlyIfNeeded;
+@property(nonatomic, assign) BOOL worksWhenModal;
+@end
+
+@implementation NSPanel
+- (void)orderFrontRegardless {
+    [super orderFrontRegardless];
+}
+@end
+
+@interface NSColorPanel : NSPanel
++ (instancetype)sharedColorPanel;
+@end
+
+@implementation NSColorPanel
++ (instancetype)sharedColorPanel {
+    static NSColorPanel* panel;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        panel = [[self alloc] initWithContentRect:CGRectZero
+                                        styleMask:0
+                                          backing:0
+                                            defer:NO];
+    });
+    return panel;
+}
+@end
+
+@interface NSFontPanel : NSPanel
++ (instancetype)sharedFontPanel;
+@end
+
+@implementation NSFontPanel
++ (instancetype)sharedFontPanel {
+    static NSFontPanel* panel;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        panel = [[self alloc] initWithContentRect:CGRectZero
+                                        styleMask:0
+                                          backing:0
+                                            defer:NO];
+    });
+    return panel;
+}
+@end
+
+@interface NSTextView : NSView
+@property(nonatomic, copy) NSString* string;
+@property(nonatomic, assign, getter=isEditable) BOOL editable;
+@property(nonatomic, assign, getter=isSelectable) BOOL selectable;
+- (void)setString:(NSString*)string;
+@end
+
+@implementation NSTextView
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _editable = YES;
+        _selectable = YES;
+        _string = @"";
+    }
+    return self;
+}
+
+- (void)setString:(NSString*)string {
+    _string = [string copy] ?: @"";
+}
+
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    if (!self.editable || string == nil) {
+        return;
+    }
+    NSString* inserted = [string isKindOfClass:[NSString class]] ? string : [string description];
+    self.string = [self.string stringByAppendingString:inserted ?: @""];
+}
+@end
 
 // GLFW crea il contesto OpenGL con [[NSOpenGLPixelFormat alloc]
 // initWithAttributes:] e [[NSOpenGLContext alloc] initWithFormat:
