@@ -31,7 +31,7 @@ static NSString* const kRunnerExtensionName = @"MosaicAOT.appex";
 static NSString* const kRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
 // Bump whenever a compatibility framework gains/changes exported symbols:
 // an existing staged Brave bundle must be re-patched before the next dlopen.
-static NSString* const kGuestBundleCacheVersion = @"11";
+static NSString* const kGuestBundleCacheVersion = @"12";
 
 #if TARGET_OS_IOS
 // `NSExtension` is a private Foundation facade used by the system itself to
@@ -607,15 +607,35 @@ static MOSAICPreparedGuestBundle* PrepareSharedGuestBundle(
                 continue;
             }
             MOSAICMachOInfo* info = MOSAICParseMachO(image, nil);
-            if (info == nil || (info.filetype != MH_DYLIB && info.filetype != MH_BUNDLE)) {
-                continue;  // helper executables need process virtualization later.
+            if (info == nil || (info.filetype != MH_EXECUTE &&
+                                info.filetype != MH_DYLIB &&
+                                info.filetype != MH_BUNDLE)) {
+                continue;
             }
+            const BOOL executableHandoffImage = info.filetype == MH_EXECUTE;
             NSError* patchError = nil;
-            NSData* patched = MOSAICPatchGuestDylib(image, &patchError);
+            NSString* imageName = executableHandoffImage
+                ? [NSString stringWithFormat:@"guest-%@.dylib", relative.lastPathComponent]
+                : @"";
+            NSData* patched = executableHandoffImage
+                ? MOSAICPatchGuestMachO(image, imageName, &patchError)
+                : MOSAICPatchGuestDylib(image, &patchError);
             image = nil;  // release the mapped/original bytes before signing a large framework.
             NSData* signedImage = patched != nil ? MOSAICSignGuestMachO(
                 patched, identity, kRunnerExtensionIdentifier, &patchError) : nil;
             patched = nil;
+            if (signedImage == nil && executableHandoffImage) {
+                // Optional helper programs may use a Mach-O layout that cannot
+                // be converted safely. Leave those files untouched; an
+                // attempted execve will report a structured load failure.
+                if (outputHandler != nil) {
+                    outputHandler([NSString stringWithFormat:
+                        @"SDK/AOT: helper non preparabile %@ (%@)",
+                        relative.lastPathComponent,
+                        patchError.localizedDescription ?: @"layout non supportato"]);
+                }
+                continue;
+            }
             NSDictionary* attributes = [fileManager attributesOfItemAtPath:fileURL.path
                                                                        error:nil];
             if (signedImage == nil || !ReplaceFileAtomically(

@@ -16,6 +16,7 @@ targets:
     sources:
       - path: ../../src/compatibility/shims/ios/system/MosaicSystemCompat.c
       - path: ../../src/compatibility/shims/ios/system/MosaicDlopenCompat.c
+      - path: ../../src/compatibility/shims/ios/system/MosaicExecCompat.c
       - path: ../../src/compatibility/shims/ios/system/virtual_memory/MosaicVirtualMemoryCompat.c
       - path: ../../src/process/src/CommandRuntime.cpp
       - path: ../../src/process/src/CommandRuntimeSupport.cpp
