@@ -7,6 +7,7 @@
  * desktop Qt applications on iOS.
  * Changelog:
  * - 2026-08-28 — added the M2 Carbon facade and TIS property constants.
+ * - 2026-08-28 — expose the keyboard-language property used by Qt Cocoa.
  */
 
 #import <Foundation/Foundation.h>
@@ -16,6 +17,10 @@
 // distinct @rpath/M2.framework/M2 install name expected by patched guests.
 __attribute__((used, visibility("default")))
 CFStringRef kTISPropertyLocalizedName = CFSTR("kTISPropertyLocalizedName");
+
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceLanguages =
+    CFSTR("kTISPropertyInputSourceLanguages");
 
 __attribute__((used, visibility("default")))
 const char MosaicCarbonCompatAnchor = 0;
