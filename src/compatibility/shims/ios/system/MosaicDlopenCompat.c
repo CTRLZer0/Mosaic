@@ -45,7 +45,18 @@ void* dlopen(const char* path, int mode) {
             return handle;
         }
     }
-    void* handle = nativeDlopen(path, mode);
+    // Qt loads QPA plugins with a lazy/local handle. That is unsafe for the
+    // desktop plugin on iOS: its two-level imports can retain a null lazy
+    // pointer even after Mosaic has loaded the typed compatibility provider.
+    // Resolve the plugin against the global provider namespace while loading
+    // it, so a missing symbol is reported by dlopen instead of crashing at the
+    // first screen update.
+    const int isQtPlatformPlugin = path != NULL &&
+        (strstr(path, "libqcocoa") != NULL || strstr(path, "/platforms/") != NULL);
+    const int pluginMode = isQtPlatformPlugin
+        ? (mode | RTLD_NOW | RTLD_GLOBAL)
+        : mode;
+    void* handle = nativeDlopen(path, pluginMode);
     if (handle == NULL && path != NULL &&
         (strstr(path, "libqcocoa") != NULL ||
          strstr(path, "/platforms/") != NULL ||

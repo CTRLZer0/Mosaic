@@ -6,6 +6,7 @@
  * Module: Typed fallbacks for macOS CoreGraphics APIs absent on iOS.
  * Changelog:
  * - 2026-08-27 — replace generated zero-argument exports with ABI-typed fallbacks.
+ * - 2026-08-28 — add the typed display-image rectangle fallback used by Qt Cocoa.
  */
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -79,6 +80,13 @@ id<MTLDevice> CGDirectDisplayCopyCurrentMetalDevice(CGDirectDisplayID display) {
 __attribute__((used, visibility("default")))
 CGImageRef CGDisplayCreateImage(CGDirectDisplayID display) {
     (void)display;
+    return NULL;
+}
+
+__attribute__((used, visibility("default")))
+CGImageRef CGDisplayCreateImageForRect(CGDirectDisplayID display, CGRect rect) {
+    (void)display;
+    (void)rect;
     return NULL;
 }
 
