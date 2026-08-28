@@ -5,6 +5,7 @@
  *
  * Module: list-first phone navigation constrained to MosaicVirtualFileSystem.
  * Changelog:
+ * - 2026-08-29: add a persistent Locations menu for all curated VFS mounts.
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicPhoneFilesController.h"
@@ -50,6 +51,12 @@ NS_ASSUME_NONNULL_BEGIN
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = YES;
 
+    UIBarButtonItem* locations = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"sidebar.left"] menu:[self locationsMenu]];
+    locations.accessibilityLabel = @"Posizioni Mosaic";
+    self.navigationItem.leftItemsSupplementBackButton = YES;
+    self.navigationItem.leftBarButtonItem = locations;
+
     if ([self.fileSystem isWritableVirtualPath:self.currentVirtualPath]) {
         self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
             initWithImage:[UIImage systemImageNamed:@"folder.badge.plus"]
@@ -67,6 +74,29 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+
+- (UIMenu*)locationsMenu {
+    NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    for (MosaicVFSNode* node in self.fileSystem.rootNodes) {
+        NSString* symbol = [self symbolForNode:node];
+        UIAction* action = [UIAction actionWithTitle:node.name
+                                               image:[UIImage systemImageNamed:symbol]
+                                          identifier:nil
+                                             handler:^(__kindof UIAction* selected) {
+            (void)selected;
+            MosaicPhoneFilesController* root = [[MosaicPhoneFilesController alloc]
+                initWithVirtualPath:node.virtualPath];
+            UINavigationController* navigation = weakSelf.navigationController;
+            if (navigation != nil) [navigation setViewControllers:@[root] animated:YES];
+        }];
+        action.state = ([self.currentVirtualPath isEqualToString:node.virtualPath] ||
+                        [self.currentVirtualPath hasPrefix:[node.virtualPath stringByAppendingString:@"/"]])
+            ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }
+    return [UIMenu menuWithTitle:@"Mosaic" children:actions];
+}
 
 - (void)reloadDirectory {
     NSError* error = nil;
