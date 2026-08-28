@@ -52,6 +52,9 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicWorkspaceCoordinator.mm
     MosaicCommandPaletteController.mm
     MosaicActivityCenter.mm
+    MosaicCompatibilityDoctor.mm
+    MosaicCompatibilityDoctorPickerController.mm
+    MosaicPerformanceCenterController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
