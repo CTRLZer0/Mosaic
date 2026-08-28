@@ -1,0 +1,46 @@
+# ADR 0014 — Dedicated iPhone mobile shell
+
+Status: Accepted
+
+## Context
+
+Mosaic shares one runtime, VFS, compatibility layer, launch planner and security model across iPadOS and iOS. Reusing the iPad desktop presenter on iPhone would force desktop windows, sidebars and a large Dock into a compact touch surface and would mix device-specific conditions into runtime code.
+
+## Decision
+
+Mosaic uses separate presentation shells selected at scene creation:
+
+- iPad: `MosaicDesktopExperienceController`
+- iPhone: `MosaicPhoneController`
+
+Both conform to `MosaicMobileHostController`, so imports, automation and `mosaic://launch/<entry-id>` routing are presentation-neutral.
+
+The iPhone shell is organized around four concepts:
+
+1. **Home** — wallpaper-backed application grid. User-selected Desktop entries are reused as Home entries; when none exist, the imported library is shown so a fresh install is never empty.
+2. **System Dock** — Library, Files and Terminal remain permanently reachable. One user-pinned guest application can occupy the fourth compact Dock slot.
+3. **Fullscreen Stage** — guest applications and Mosaic system apps are presented as one active surface, not as miniature desktop windows.
+4. **Mosaic navigation pill** — Home and App Switcher remain reachable above the iPhone home-indicator area. Swipe up opens the switcher; horizontal swipes cycle surfaces.
+
+The switcher is surface-oriented. Home, Library, Files and Terminal can remain alive as host controllers without creating guest processes. The current guest is included when present. Future concurrent guests can be added to the same surface model after runner-slot isolation is complete.
+
+## Files and Settings
+
+The iPad Files application keeps its Finder-style sidebar/grid/list presentation. iPhone uses `MosaicPhoneFilesController`, a navigation-stack browser backed by the same `MosaicVirtualFileSystem`. It never gains access to arbitrary iOS filesystem roots.
+
+Settings also use a navigation push stack on compact width while retaining split-view detail replacement on iPad.
+
+## Isolation
+
+Presentation differences must never change execution policy. The phone shell does not bypass the current `supportsConcurrentIsolatedGuests` gate. Until the AOT transport is fully slot/generation aware, a second unrelated guest is rejected while Mosaic system surfaces remain available.
+
+## Orientation
+
+The iPhone host supports portrait and landscape. The iPad desktop shell remains landscape-oriented.
+
+## Consequences
+
+- Runtime and security code remain shared.
+- iPhone can evolve independently without `if (phone)` branches throughout the desktop shell.
+- System apps can use device-appropriate presentation over one VFS/runtime backend.
+- External-display and future multi-guest work can build on the same surface abstraction rather than replacing the phone navigation model.
