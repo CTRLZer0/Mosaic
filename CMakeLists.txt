@@ -24,6 +24,8 @@ option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
 option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
+    "Build the archived experimental device-JIT coordinator/provider path" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -51,7 +53,9 @@ add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
 add_subdirectory(src/aot)
-add_subdirectory(src/mosaicjit)
+if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
+    add_subdirectory(src/mosaicjit)
+endif()
 add_subdirectory(src/runtime)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")

@@ -82,6 +82,7 @@ find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
+    mosaic::compatibility
     mosaic::runtime
     mosaic::store
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"

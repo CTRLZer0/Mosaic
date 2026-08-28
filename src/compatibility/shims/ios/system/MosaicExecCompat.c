@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: translates desktop launcher handoffs into guest main-entry calls.
  * Changelog:
+ * - 2026-08-28 — deny cross-guest/out-of-boundary exec handoffs by default.
  * - 2026-08-28 — added an in-process execve handoff for bundled launchers.
  */
 
@@ -14,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "MosaicSandboxFastPath.h"
 
 typedef int (*MosaicGuestMain)(int, char**);
 
@@ -98,6 +101,13 @@ static void mosaicAdoptEnvironment(char* const envp[]) {
 static int mosaicInProcessExecve(const char* path, char* const argv[], char* const envp[]) {
     if (path == NULL || path[0] == '\0') {
         errno = ENOENT;
+        return -1;
+    }
+
+    if (!mosaicSandboxFastPathAllowsExec(path)) {
+        fprintf(stderr, "[MosaicSandbox] denied execve outside guest boundary: %s\n", path);
+        fflush(stderr);
+        errno = EPERM;
         return -1;
     }
 

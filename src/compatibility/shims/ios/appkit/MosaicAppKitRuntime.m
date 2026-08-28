@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: selector fallback, tracing, and the shared optional-surface base class.
+ * Module: selector diagnostics and the shared optional-surface base class.
  * Changelog:
+ * - 2026-08-28 — stop fabricating ABI-unsafe signatures for unknown selectors.
  * - 2026-08-28 — extract the fallback runtime from the AppKit facade.
  */
 
@@ -12,17 +13,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-
-static NSMethodSignature* MosaicFallbackSignature(SEL selector) {
-    NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
-    NSString* name = NSStringFromSelector(selector);
-    for (NSUInteger index = 0; index < name.length; ++index) {
-        if ([name characterAtIndex:index] == ':') {
-            [types appendString:@"@"];
-        }
-    }
-    return [NSMethodSignature signatureWithObjCTypes:types.UTF8String];
-}
+#include <string.h>
 
 static NSUInteger MosaicAppKitTraceCount = 0;
 
@@ -38,38 +29,87 @@ void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector) {
     fflush(stderr);
 }
 
+static BOOL MosaicLegacyPermissiveFallbackEnabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* value = getenv("MOSAIC_APPKIT_PERMISSIVE_FALLBACK");
+        enabled = value != NULL && strcmp(value, "1") == 0 ? 1 : 0;
+        if (enabled) {
+            fprintf(stderr,
+                    "[MosaicAppKit] WARNING: permissive selector fallback is enabled; "
+                    "unknown selector ABIs are not guaranteed safe\n");
+            fflush(stderr);
+        }
+    }
+    return enabled != 0;
+}
+
+// Compatibility escape hatch for diagnostics only. The old implementation
+// synthesized an object-returning signature for every selector, including
+// scalar and struct APIs. Keeping that behavior as the default can corrupt the
+// Objective-C call ABI. Unknown selectors now fail normally unless a developer
+// explicitly opts into this legacy mode while collecting traces.
+static NSMethodSignature* MosaicLegacyFallbackSignature(SEL selector) {
+    NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
+    NSString* name = NSStringFromSelector(selector);
+    for (NSUInteger index = 0; index < name.length; ++index) {
+        if ([name characterAtIndex:index] == ':') {
+            [types appendString:@"@"];
+        }
+    }
+    return [NSMethodSignature signatureWithObjCTypes:types.UTF8String];
+}
+
 static void MosaicReturnZero(NSInvocation* invocation) {
-    NSUInteger length = invocation.methodSignature.methodReturnLength;
+    const NSUInteger length = invocation.methodSignature.methodReturnLength;
     if (length == 0) {
         return;
     }
     void* zero = calloc(1, length);
-    [invocation setReturnValue:zero];
-    free(zero);
+    if (zero != NULL) {
+        [invocation setReturnValue:zero];
+        free(zero);
+    }
 }
 
 @implementation MOSAICAppKitStub
 - (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
-    if (signature == nil) {
-        MosaicTraceAppKit("fallback", object_getClass(self), selector);
-        signature = MosaicFallbackSignature(selector);
+    if (signature != nil) {
+        return signature;
     }
-    return signature;
+
+    MosaicTraceAppKit("missing selector", object_getClass(self), selector);
+    return MosaicLegacyPermissiveFallbackEnabled()
+        ? MosaicLegacyFallbackSignature(selector)
+        : nil;
 }
+
 - (void)forwardInvocation:(NSInvocation*)invocation {
+    if (!MosaicLegacyPermissiveFallbackEnabled()) {
+        [self doesNotRecognizeSelector:invocation.selector];
+        return;
+    }
     MosaicReturnZero(invocation);
 }
+
 + (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
-    if (signature == nil) {
-        MosaicTraceAppKit("class fallback", self, selector);
-        signature = MosaicFallbackSignature(selector);
+    if (signature != nil) {
+        return signature;
     }
-    return signature;
+
+    MosaicTraceAppKit("missing class selector", self, selector);
+    return MosaicLegacyPermissiveFallbackEnabled()
+        ? MosaicLegacyFallbackSignature(selector)
+        : nil;
 }
+
 + (void)forwardInvocation:(NSInvocation*)invocation {
+    if (!MosaicLegacyPermissiveFallbackEnabled()) {
+        [self doesNotRecognizeSelector:invocation.selector];
+        return;
+    }
     MosaicReturnZero(invocation);
 }
 @end
-

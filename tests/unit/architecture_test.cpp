@@ -5,6 +5,8 @@
  *
  * Module: contracts for profiles, shim resolution, providers and concurrency.
  * Changelog:
+ * - 2026-08-28: enforce AOT-only product execution planning.
+ * - 2026-08-28: cover native augmentation, shim maturity and install-name routing.
  * - 2026-08-27: cover categorized shims and bounded worker execution.
  */
 #include <filesystem>
@@ -48,6 +50,7 @@ public:
     mosaic::exec::JITCapabilities capabilities() override {
         mosaic::exec::JITCapabilities result;
         result.jitEnabled = kind_ == mosaic::exec::ProviderKind::DebugJIT && prepared_;
+        result.fileBackedExec = kind_ == mosaic::exec::ProviderKind::AOT && prepared_;
         return result;
     }
 
@@ -100,6 +103,7 @@ int main() {
     report.findings.push_back("declarative profile selected");
     require(report.toMarkdown().find("# Mosaic Compatibility Report") != std::string::npos,
             "compatibility report exports human-readable Markdown");
+
     std::filesystem::create_directories(root / "Contents" / "Frameworks" / "Widget.framework");
     std::ofstream(root / "Contents" / "Frameworks" / "Widget.framework" / "Widget") << "fixture";
     compatibility::DependencyInspector dependencyInspector;
@@ -108,27 +112,55 @@ int main() {
                                  root.string(),
                                  {"@rpath/Widget.framework/Widget",
                                   "/System/Library/Frameworks/Foundation.framework/Foundation",
+                                  "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
                                   "/System/Library/Frameworks/AppKit.framework/AppKit",
+                                  "/System/Library/Frameworks/CoreMediaIO.framework/CoreMediaIO",
                                   "@rpath/Missing.dylib"},
                                  dependencyRecords)) &&
-                dependencyRecords.size() == 4 &&
+                dependencyRecords.size() == 6 &&
                 dependencyRecords[0].disposition == compatibility::DependencyDisposition::Embedded &&
-                dependencyRecords[1].disposition == compatibility::DependencyDisposition::NativeForwarded &&
-                dependencyRecords[2].disposition == compatibility::DependencyDisposition::MosaicImplemented &&
-                dependencyRecords[3].disposition == compatibility::DependencyDisposition::Missing,
-            "dependency inspector classifies embedded, forwarded, implemented and missing inputs");
+                dependencyRecords[1].disposition == compatibility::DependencyDisposition::NativeAugmented &&
+                dependencyRecords[2].disposition == compatibility::DependencyDisposition::NativeForwarded &&
+                dependencyRecords[3].disposition == compatibility::DependencyDisposition::MosaicImplemented &&
+                dependencyRecords[4].disposition == compatibility::DependencyDisposition::CompatibilityFallback &&
+                dependencyRecords[5].disposition == compatibility::DependencyDisposition::Missing,
+            "dependency inspector separates embedded, augmented, forwarded, implemented, fallback and missing inputs");
     require(dependencyRecords[1].sdk == "apple-ios" &&
-                dependencyRecords[1].category == "system" &&
-                dependencyRecords[2].category == "appkit",
-            "dependency records retain SDK and shim category metadata");
-    const auto shim = compatibility::ShimRegistry::makeDefault().resolve("OpenGL");
+                dependencyRecords[1].category == "foundation" &&
+                dependencyRecords[1].implementation == compatibility::ShimImplementation::NativeAugmented &&
+                dependencyRecords[1].maturity == compatibility::ShimMaturity::FunctionalSubset &&
+                dependencyRecords[3].category == "appkit" &&
+                dependencyRecords[4].maturity == compatibility::ShimMaturity::StubOnly,
+            "dependency records retain routing strategy and maturity metadata");
+
+    const auto registryPolicy = compatibility::ShimRegistry::makeDefault();
+    const auto shim = registryPolicy.resolve("OpenGL");
     require(shim != nullptr && shim->category == "graphics" &&
-                shim->implementation == compatibility::ShimImplementation::MosaicReimplementation,
-            "shim registry resolves simulated SDK components by category");
-    const auto media = compatibility::ShimRegistry::makeDefault().resolve("CoreMediaIO");
+                shim->implementation == compatibility::ShimImplementation::MosaicReimplementation &&
+                shim->maturity == compatibility::ShimMaturity::FunctionalSubset,
+            "shim registry resolves simulated SDK components by category and maturity");
+    const auto media = registryPolicy.resolve("CoreMediaIO");
     require(media != nullptr &&
-                media->implementation == compatibility::ShimImplementation::CompatibilityFallback,
-            "shim registry distinguishes fallback implementations from reimplementations");
+                media->implementation == compatibility::ShimImplementation::CompatibilityFallback &&
+                media->maturity == compatibility::ShimMaturity::StubOnly,
+            "shim registry identifies loader-only typed stub surfaces");
+    const auto coreGraphics = registryPolicy.resolveInstallName(
+        "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics");
+    require(coreGraphics != nullptr &&
+                coreGraphics->implementation == compatibility::ShimImplementation::NativeAugmented,
+            "install-name resolution normalizes versioned macOS framework paths");
+    const auto coreGraphicsReplacement = registryPolicy.replacementForInstallName(
+        "/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics");
+    require(coreGraphicsReplacement.has_value() &&
+                *coreGraphicsReplacement == "@rpath/MT.framework/MT",
+            "shim registry owns augmented framework redirection policy");
+    const auto systemReplacement = registryPolicy.replacementForInstallName(
+        "/usr/lib/libSystem.B.dylib");
+    require(systemReplacement.has_value() && *systemReplacement == "@rpath/MSys.framework/MSys",
+            "shim registry owns dylib redirection policy");
+    require(!registryPolicy.replacementForInstallName(
+                "/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore").has_value(),
+            "pure native forwarding remains a generic loader canonicalization concern");
 
     std::atomic<size_t> completedJobs = 0;
     core::WorkGroup workers(3);
@@ -145,16 +177,35 @@ int main() {
         exec::ProviderKind::AOT, "AOT", true, false));
     registry.registerProvider(std::make_shared<TestProvider>(
         exec::ProviderKind::Interpreter, "Interpreter", true, true));
+    registry.registerProvider(std::make_shared<TestProvider>(
+        exec::ProviderKind::DebugJIT, "Debug JIT", true, true));
     const auto snapshots = registry.snapshots();
-    require(snapshots.size() == 2 && !snapshots.front().prepared,
+    require(snapshots.size() == 3 && !snapshots.front().prepared,
             "provider registry exposes preparation state without side effects");
 
     runtime::ExecutionPlanner planner;
     auto plan = planner.plan(compatibility::CompatibilityState::PreparationRequired,
                              compatibility::ExecutionPreference::Auto, snapshots);
     require(!plan.isReady() && plan.provider == exec::ProviderKind::AOT &&
-                plan.requiresPreparation,
-            "auto planner selects AOT and reports required preparation");
+                plan.requiresPreparation && !plan.usesJIT,
+            "product planner selects AOT and reports required preparation");
+
+    plan = planner.plan(compatibility::CompatibilityState::Compatible,
+                        compatibility::ExecutionPreference::DebugJIT, snapshots);
+    require(plan.provider == exec::ProviderKind::AOT && plan.requiresPreparation &&
+                !plan.usesJIT,
+            "legacy DebugJIT preference cannot override the AOT-only product policy");
+
+    exec::ProviderRegistry noAOTRegistry;
+    noAOTRegistry.registerProvider(std::make_shared<TestProvider>(
+        exec::ProviderKind::Interpreter, "Interpreter", true, true));
+    noAOTRegistry.registerProvider(std::make_shared<TestProvider>(
+        exec::ProviderKind::DebugJIT, "Debug JIT", true, true));
+    plan = planner.plan(compatibility::CompatibilityState::Compatible,
+                        compatibility::ExecutionPreference::Auto,
+                        noAOTRegistry.snapshots());
+    require(!plan.isReady() && plan.provider == exec::ProviderKind::Unknown,
+            "product planner refuses interpreter/JIT fallback when AOT is absent");
 
     plan = planner.plan(compatibility::CompatibilityState::Unsupported,
                         compatibility::ExecutionPreference::Auto, snapshots);
@@ -163,8 +214,8 @@ int main() {
     runtime::ApplicationRuntime runtime;
     const auto runtimePlan = runtime.planExecution(report, registry);
     require(runtimePlan.provider == exec::ProviderKind::AOT &&
-                runtimePlan.requiresPreparation,
-            "application runtime exposes the shared execution planner");
+                runtimePlan.requiresPreparation && !runtimePlan.usesJIT,
+            "application runtime exposes the AOT-only shared execution planner");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);

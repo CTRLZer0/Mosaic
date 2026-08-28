@@ -5,20 +5,20 @@
  *
  * Module: Mach-O normalization and validation for file-backed execution.
  * Changelog:
+ * - 2026-08-28: remove redundant inspect/read and full-image copy during AOT build.
  * - 2026-08-27: parallelize independent segment materialization.
  */
 #include <mosaic/aot/AOTImage.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
-#include <mosaic/core/WorkGroup.h>
 
 namespace mosaic::aot {
 
@@ -36,17 +36,36 @@ core::Status invalid(std::string message) {
     return core::Status::error(core::StatusCode::InvalidFormat, std::move(message));
 }
 
+bool writeZeroPadding(std::ofstream& stream, uint64_t count) {
+    static constexpr std::array<char, 16 * 1024> zeros{};
+    while (count > 0) {
+        const size_t chunk = static_cast<size_t>(std::min<uint64_t>(count, zeros.size()));
+        stream.write(zeros.data(), static_cast<std::streamsize>(chunk));
+        if (!stream) return false;
+        count -= chunk;
+    }
+    return true;
+}
+
 }  // namespace
 
 core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
                                     const std::string& outputPath,
                                     std::vector<AOTSegmentDescriptor>& segments) const {
     loader::MachOLoader loader;
-    loader::ImageInfo info;
-    core::Status status = loader.inspectImage(guestExecutablePath, info);
+
+    // materializeImage() already parses and validates the Mach-O. The previous
+    // implementation performed a separate inspectImage() first, causing one
+    // complete extra executable read before materialization. Passing zero uses
+    // the image's preferred base address and lets one parse feed the rest of
+    // the AOT build.
+    loader::MappedImage image;
+    core::Status status = loader.materializeImage(guestExecutablePath, 0, image);
     if (!status) {
         return status;
     }
+    const loader::ImageInfo& info = image.info();
+
     segments.clear();
     if (info.architecture != loader::Architecture::Arm64 &&
         info.architecture != loader::Architecture::Arm64e) {
@@ -80,11 +99,9 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
         imageSize > std::numeric_limits<std::streamsize>::max()) {
         return invalid("guest image is too large for this host");
     }
-
-    loader::MappedImage image;
-    status = loader.materializeImage(guestExecutablePath, lowestAddress, image);
-    if (!status) {
-        return status;
+    if (image.preferredBaseAddress() != lowestAddress ||
+        image.bytes().size() != static_cast<size_t>(unalignedImageSize)) {
+        return invalid("materialized image layout does not match its segment range");
     }
 
     AOTHeader header;
@@ -107,11 +124,11 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
     }
     header.payloadOffset = roundUpTo(metadataSize, kAOTPayloadAlignment);
 
-    std::vector<uint8_t> blob(static_cast<size_t>(imageSize), 0);
-    const uint8_t* source = image.bytes().data();
+    // MappedImage is already a contiguous, zero-filled representation from
+    // lowestAddress to highestAddress. The old builder allocated a second
+    // image-sized blob and copied every segment into identical offsets. Keep
+    // only the descriptor pass and stream the normalized bytes directly.
     segments.reserve(static_cast<size_t>(header.segmentCount));
-    core::WorkGroup copyWorkers(std::min<size_t>(4, static_cast<size_t>(header.segmentCount)));
-
     for (const auto& segment : info.segments) {
         if (segment.virtualSize == 0 || segment.name == "__PAGEZERO") {
             continue;
@@ -124,23 +141,13 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
         descriptor.protections = static_cast<uint32_t>(segment.initialProtection);
         std::snprintf(descriptor.name, sizeof(descriptor.name), "%s", segment.name.c_str());
 
-        if (sourceOffset + segment.virtualSize > imageSize) {
+        if (sourceOffset + segment.virtualSize > unalignedImageSize) {
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "segment exceeds normalized image range: " +
                                            segment.name);
         }
         segments.push_back(descriptor);
-        const auto destinationOffset = static_cast<size_t>(sourceOffset);
-        const auto copySize = static_cast<size_t>(segment.virtualSize);
-        if (!copyWorkers.submit([&blob, source, destinationOffset, copySize] {
-                std::memcpy(blob.data() + destinationOffset,
-                            source + destinationOffset, copySize);
-            })) {
-            return core::Status::error(core::StatusCode::InternalError,
-                                       "unable to schedule AOT segment materialization");
-        }
     }
-    copyWorkers.wait();
 
     std::ofstream stream(outputPath, std::ios::binary | std::ios::trunc);
     if (!stream) {
@@ -152,12 +159,24 @@ core::Status AOTImageBuilder::build(const std::string& guestExecutablePath,
     for (const auto& descriptor : segments) {
         stream.write(reinterpret_cast<const char*>(&descriptor), sizeof(AOTSegmentDescriptor));
     }
-    const auto metadataEnd = static_cast<uint64_t>(stream.tellp());
-    std::vector<char> padding(static_cast<size_t>(header.payloadOffset - metadataEnd), 0);
-    stream.write(padding.data(), static_cast<std::streamsize>(padding.size()));
-    stream.write(reinterpret_cast<const char*>(blob.data()),
-                 static_cast<std::streamsize>(blob.size()));
-    if (!stream) {
+    const auto metadataPosition = stream.tellp();
+    if (metadataPosition < 0) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "unable to determine AOT metadata size");
+    }
+    const uint64_t metadataEnd = static_cast<uint64_t>(metadataPosition);
+    if (metadataEnd > header.payloadOffset ||
+        !writeZeroPadding(stream, header.payloadOffset - metadataEnd)) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "failed to align AOT payload");
+    }
+
+    const auto normalizedBytes = image.bytes();
+    if (!normalizedBytes.empty()) {
+        stream.write(reinterpret_cast<const char*>(normalizedBytes.data()),
+                     static_cast<std::streamsize>(normalizedBytes.size()));
+    }
+    if (!writeZeroPadding(stream, imageSize - normalizedBytes.size()) || !stream) {
         return core::Status::error(core::StatusCode::InternalError,
                                    "failed to write AOT output: " + outputPath);
     }

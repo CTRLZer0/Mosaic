@@ -5,7 +5,9 @@
 
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/core/Log.h>
+#if MOSAIC_ENABLE_EXPERIMENTAL_JIT
 #include <mosaic/exec/DebugJITProvider.h>
+#endif
 #include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/InterpreterProvider.h>
@@ -140,6 +142,7 @@ int main() {
                 unauthorizedMemory.allocate(4096, provider.capabilities())),
             "executable memory rejects a provider without JIT capability");
 
+#if MOSAIC_ENABLE_EXPERIMENTAL_JIT
     exec::DebugJITProvider debugJIT;
     require(!debugJIT.isAvailable(), "debug JIT remains unavailable before integration");
 
@@ -153,13 +156,17 @@ int main() {
     require(configuredDebugJIT.enableForProcess(42), "configured debug JIT activates");
     require(debugActivationCalled && configuredDebugJIT.capabilities().jitEnabled,
             "debug JIT reports executable memory only after activation");
+#endif
 
+    // Host-native executable memory remains a developer/test facility. It is
+    // not registered by the shipping mobile runtime and is distinct from the
+    // opt-in device-JIT feature above.
     exec::NativeJITProvider nativeJIT;
     require(nativeJIT.isAvailable(), "native execution is available on macOS");
     require(nativeJIT.prepare() && nativeJIT.enableForProcess(0),
             "native execution provider enables the current process");
     require(nativeJIT.capabilities().jitEnabled,
-            "native execution provider authorizes executable memory");
+            "native execution provider authorizes host executable memory");
 
     require(exec::kMosaicJITProtocolVersion == 1, "JIT protocol version is stable");
     exec::MosaicJITRequest request;
