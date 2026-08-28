@@ -5,12 +5,15 @@
  *
  * Module: exposes only runtime/library metrics Mosaic actually measures.
  * Changelog:
+ * - 2026-08-28: make duration math dependencies explicit.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicPerformanceCenterController.h"
 
 #import "MosaicCompatibilityDoctor.h"
 #import "MosaicLibrary.h"
+
+#include <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -44,7 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView;
+    (void)tableView; (void)section;
     return self.entries.count == 0 ? 1 : 5;
 }
 
