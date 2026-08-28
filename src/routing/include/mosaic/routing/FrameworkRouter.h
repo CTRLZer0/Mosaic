@@ -1,8 +1,20 @@
+/*
+ * Mosaic — framework routing table.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: low-overhead guest install-name routing.
+ * Changelog:
+ * - 2026-08-28: replace ordered lookup with heterogeneous hash routing.
+ */
 #pragma once
 
-#include <map>
+#include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 namespace mosaic::routing {
 
@@ -11,13 +23,25 @@ struct Route {
     bool forwardsToHost = false;
 };
 
+struct TransparentStringHash {
+    using is_transparent = void;
+
+    size_t operator()(std::string_view value) const noexcept {
+        return std::hash<std::string_view>{}(value);
+    }
+
+    size_t operator()(const std::string& value) const noexcept {
+        return (*this)(std::string_view(value));
+    }
+};
+
 class FrameworkRouter {
 public:
     void addRoute(const std::string& installName, Route route);
-    std::optional<Route> resolve(const std::string& installName) const;
+    std::optional<Route> resolve(std::string_view installName) const;
 
 private:
-    std::map<std::string, Route> routes_;
+    std::unordered_map<std::string, Route, TransparentStringHash, std::equal_to<>> routes_;
 };
 
 }  // namespace mosaic::routing
