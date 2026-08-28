@@ -24,6 +24,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
     MosaicGuestConsoleController+MenuBridge.mm
+    MosaicGuestConsoleController+RemoteInput.mm
+    MosaicRemoteInputRouter.mm
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
@@ -65,6 +67,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
     MosaicDesktopExperienceController+SystemApps.mm
+    MosaicExternalDisplayCoordinator.mm
+    MosaicPhoneExternalControlController.mm
     MosaicPhoneController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
@@ -76,18 +80,12 @@ set(MOSAIC_MOBILE_HOST_SOURCES
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
 
-# Static resources bundled with the app. The default desktop renders the same
-# canonical Mosaic logo used by the repository instead of maintaining a second
-# branding asset that could drift over time.
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-# Compatibility profiles are data, not application-specific code. Bundle the
-# shipped pack so the mobile frontend can resolve the same profiles used by
-# the desktop tools when it performs a live analysis.
 set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
@@ -118,9 +116,6 @@ find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
-# CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
-# libSystem); on macOS it also ships as a framework. Link it only when
-# find_library locates it, so iOS builds don't fail.
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
