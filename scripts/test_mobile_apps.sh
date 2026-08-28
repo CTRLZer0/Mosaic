@@ -20,6 +20,7 @@ RUN_ALL=1
 BUILD=1
 TIMEOUT=180
 QT_PLATFORM=""
+QT_STYLE=""
 REQUESTED_APPS=()
 
 usage() {
@@ -34,6 +35,7 @@ Options:
   --no-build          Reuse the installed host instead of rebuilding/installing
   --timeout SECONDS   Per-app result timeout (default: 180)
   --qt-platform NAME   Override Qt QPA backend for diagnostics (e.g. offscreen)
+  --qt-style NAME      Override Qt widget style for diagnostics (e.g. Fusion)
 EOF
 }
 
@@ -66,6 +68,10 @@ while (($# > 0)); do
             ;;
         --qt-platform)
             QT_PLATFORM="${2:?missing Qt platform}"
+            shift 2
+            ;;
+        --qt-style)
+            QT_STYLE="${2:?missing Qt style}"
             shift 2
             ;;
         -h|--help)
@@ -185,7 +191,7 @@ launch_host() {
     local run_id="$3"
     local launch_directory="$4"
     local environment
-    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" "$QT_PLATFORM" <<'PY'
+    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" "$QT_PLATFORM" "$QT_STYLE" <<'PY'
 import json
 import sys
 
@@ -196,6 +202,8 @@ if sys.argv[2]:
     values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
 if sys.argv[4]:
     values["MOSAIC_AUTOTEST_QT_PLATFORM"] = sys.argv[4]
+if sys.argv[5]:
+    values["MOSAIC_AUTOTEST_QT_STYLE"] = sys.argv[5]
 print(json.dumps(values, separators=(",", ":")))
 PY
     )
