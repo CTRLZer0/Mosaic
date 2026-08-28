@@ -1,5 +1,13 @@
-// Mosaic — diagnostic session and window server contract tests.
-// SPDX-License-Identifier: AGPL-3.0-only
+/*
+ * Mosaic — diagnostic session and window server contract tests.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: persistent diagnostics, bounded input and authoritative window-state contracts.
+ * Changelog:
+ * - 2026-08-28: cover focus promotion, snapshots, local input and reentrant handlers.
+ * - 2026-08-27: initial diagnostics and window-server contracts.
+ */
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -51,7 +59,7 @@ int main() {
             "input subsystem drains events for a window server consumer");
 
     // High-frequency motion must not grow without bound while a guest is
-    // busy.  The newest position is the only sample that matters once the
+    // busy. The newest position is the only sample that matters once the
     // event loop catches up.
     input::InputSubsystem motion;
     for (size_t index = 0; index < 10000; ++index) {
@@ -77,20 +85,76 @@ int main() {
     windowserver::WindowServer server;
     const auto back = server.createWindow("Back", {0, 0, 400, 300});
     const auto front = server.createWindow("Front", {100, 50, 400, 300});
+    const auto initialRevision = server.snapshot().revision;
     require(static_cast<bool>(server.setVisible(back, true)) &&
                 static_cast<bool>(server.setVisible(front, true)) &&
                 static_cast<bool>(server.focusWindow(front)),
             "window server manages visibility and focus");
+    require(server.snapshot().revision > initialRevision &&
+                server.focusedWindow().value_or(0) == front,
+            "window server snapshots expose monotonic state revisions and focus");
     require(server.hitTest(150, 100).value_or(0) == front,
             "window server hit-tests the topmost visible window");
+
     input::InputEvent key{input::EventType::KeyDown, input::PointerType::Mouse};
     bool routed = false;
     require(server.routeInput(key, [&](windowserver::WindowID id, const auto&) {
                 routed = id == front;
             }) && routed,
             "window server routes keyboard input to the focused window");
-    require(static_cast<bool>(server.destroyWindow(back)) && !server.window(back).has_value(),
-            "window server destroys window identities cleanly");
+
+    input::InputEvent pointer{input::EventType::PointerDown,
+                              input::PointerType::Mouse, 150.0, 100.0};
+    bool localized = false;
+    require(server.routeInput(pointer, [&](windowserver::WindowID id, const auto& event) {
+                localized = id == front && event.x == 50.0 && event.y == 50.0;
+            }) && localized && pointer.x == 150.0 && pointer.y == 100.0,
+            "window server converts pointer input to local coordinates without mutating the source event");
+
+    require(static_cast<bool>(server.setVisible(front, false)) &&
+                server.focusedWindow().value_or(0) == back &&
+                server.window(back).has_value() && server.window(back)->focused,
+            "hiding the focused window promotes the topmost visible replacement");
+    routed = false;
+    require(server.routeInput(key, [&](windowserver::WindowID id, const auto&) {
+                routed = id == back;
+            }) && routed,
+            "keyboard routing follows focus promotion after a window is hidden");
+
+    require(static_cast<bool>(server.setVisible(front, true)) &&
+                static_cast<bool>(server.focusWindow(front)) &&
+                static_cast<bool>(server.destroyWindow(front)) &&
+                server.focusedWindow().value_or(0) == back,
+            "destroying the focused window transfers focus instead of leaving stale ownership");
+
+    // The callback executes outside the server mutex. A synchronous guest
+    // action may therefore hide/close its own window without deadlocking the
+    // routing path.
+    input::InputEvent reentrantPointer{input::EventType::PointerDown,
+                                       input::PointerType::Touch, 10.0, 10.0};
+    bool mutatedFromCallback = false;
+    require(server.routeInput(reentrantPointer, [&](windowserver::WindowID id, const auto&) {
+                mutatedFromCallback = id == back &&
+                    static_cast<bool>(server.setVisible(id, false));
+            }) && mutatedFromCallback && !server.window(back)->visible &&
+                !server.focusedWindow().has_value(),
+            "input handlers may safely mutate window state without lock reentrancy");
+
+    windowserver::WindowServer boundaryServer;
+    const auto left = boundaryServer.createWindow("Left", {0, 0, 100, 100});
+    const auto right = boundaryServer.createWindow("Right", {100, 0, 100, 100});
+    require(static_cast<bool>(boundaryServer.setVisible(left, true)) &&
+                static_cast<bool>(boundaryServer.setVisible(right, true)) &&
+                boundaryServer.hitTest(99.999, 50).value_or(0) == left &&
+                boundaryServer.hitTest(100, 50).value_or(0) == right &&
+                !boundaryServer.hitTest(200, 50).has_value(),
+            "window hit testing uses half-open bounds at shared edges");
+
+    const auto beforeTitleRevision = boundaryServer.snapshot().revision;
+    require(static_cast<bool>(boundaryServer.setTitle(right, "Renamed")) &&
+                boundaryServer.window(right)->title == "Renamed" &&
+                boundaryServer.snapshot().revision > beforeTitleRevision,
+            "window metadata mutations are authoritative and revisioned");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);
