@@ -12,7 +12,6 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 
-#include <dlfcn.h>
 #include <stdint.h>
 
 // The desktop display identifier is not declared by the iOS SDK headers.
@@ -23,12 +22,5 @@ typedef uint32_t CGDirectDisplayID;
 // LC_REEXPORT_DYLIB alias does not participate in that two-level lookup on
 // iOS. MT keeps the canonical implementation used by CoreGraphics imports.
 CFUUIDRef CGDisplayCreateUUIDFromDisplayID(CGDirectDisplayID display) {
-    if (display != 1) {
-        return NULL;
-    }
-
-    typedef CFUUIDRef (*MosaicCFUUIDCreate)(CFAllocatorRef allocator);
-    MosaicCFUUIDCreate createUUID = (MosaicCFUUIDCreate)dlsym(
-        RTLD_DEFAULT, "CFUUIDCreate");
-    return createUUID != NULL ? createUUID(NULL) : NULL;
+    return display == 1 ? CFUUIDCreate(kCFAllocatorDefault) : NULL;
 }
