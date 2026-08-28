@@ -14,6 +14,7 @@
  * - 2026-08-28 — expose the Cocoa accessibility raise action required by Qt.
  * - 2026-08-28 — expose the Cocoa accessibility search-field subrole required by Qt.
  * - 2026-08-28 — cover the remaining Qt Cocoa accessibility constants.
+ * - 2026-08-28 — expose the modal-panel run-loop mode required by Qt Cocoa.
  */
 
 #import <Foundation/Foundation.h>
@@ -118,6 +119,7 @@ NSString* const NSPasteboardTypeRuler = @"com.apple.cocoa.pasteboard.paragraph-f
 NSString* const NSStringPboardType = @"public.utf8-plain-text";
 NSString* const NSURLPboardType = @"public.url";
 NSString* const NSFileContentsPboardType = @"NXFileContentsPboardType";
+NSString* const NSModalPanelRunLoopMode = @"NSModalPanelRunLoopMode";
 NSString* const NSFilenamesPboardType = @"NSFilenamesPboardType";
 NSString* const NSTIFFPboardType = @"public.tiff";
 NSString* const NSRTFPboardType = @"public.rtf";
