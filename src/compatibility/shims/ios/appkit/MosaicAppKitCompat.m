@@ -3,19 +3,12 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: iOS AppKit and macOS UI compatibility shim.
+ * Module: core AppKit lifecycle, responder/view/window, input, and OpenGL bridge.
  * Changelog:
- * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
- * - 2026-08-27 — add the NSResponder base class for AppKit guests.
- * - 2026-08-27 — expose the AppKit image-compression property key.
- * - 2026-08-28 — add the symbol-image configuration surface required by Qt 6.
- * - 2026-08-28 — add the print-layout class required by Qt 6 PrintSupport.
- * - 2026-08-28 — expose the Cocoa accessibility application role required by Qt.
- * - 2026-08-28 — expose the Cocoa accessibility raise action required by Qt.
- * - 2026-08-28 — expose the Cocoa accessibility search-field subrole required by Qt.
- * - 2026-08-28 — cover the remaining Qt Cocoa accessibility constants.
- * - 2026-08-28 — expose the modal-panel run-loop mode required by Qt Cocoa.
- * - 2026-08-28 — implement the Qt Cocoa theme color and application lifecycle subset.
+ * - 2026-08-27 — move the facade into the shared compatibility layer.
+ * - 2026-08-28 — implement the guest lifecycle and streamed OpenGL surface.
+ * - 2026-08-28 — leave optional classes, data exports, and generated symbols to
+ *                dedicated AppKit surfaces.
  */
 
 #import <Foundation/Foundation.h>
