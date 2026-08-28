@@ -5,6 +5,7 @@
  *
  * Module: interactive three-finger paging across fullscreen guest applications.
  * Changelog:
+ * - 2026-08-28: harden direction locking, cancellation and velocity completion.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicFullscreenGestureCoordinator.h"
@@ -44,6 +45,9 @@ static const CGFloat kHorizontalDominance = 1.15;
                                                          action:@selector(handleThreeFingerPan:)];
     _panGesture.minimumNumberOfTouches = 3;
     _panGesture.maximumNumberOfTouches = 3;
+    // Once the desktop gesture is recognized, cancel any provisional guest
+    // touch sequence. MosaicGuestInputView converts cancellation into mouse-up,
+    // so an app cannot be left with a synthetic button held while switching.
     _panGesture.cancelsTouchesInView = YES;
     _panGesture.delaysTouchesBegan = NO;
     _panGesture.delaysTouchesEnded = NO;
@@ -174,10 +178,15 @@ static const CGFloat kHorizontalDominance = 1.15;
     target.transform = CGAffineTransformMakeTranslation(x + incomingOffset, 0.0);
 }
 
-- (void)finishInteractiveTransition:(BOOL)complete velocityX:(CGFloat)velocityX {
+- (void)finishInteractiveTransition:(BOOL)complete {
     MosaicDesktopWindowView* current = self.currentWindow;
     MosaicDesktopWindowView* target = self.targetWindow;
-    if (current == nil || target == nil) {
+    if (current == nil) {
+        [self clearGestureState];
+        return;
+    }
+    if (target == nil) {
+        current.transform = CGAffineTransformIdentity;
         [self clearGestureState];
         return;
     }
@@ -203,8 +212,7 @@ static const CGFloat kHorizontalDominance = 1.15;
         return;
     }
 
-    NSTimeInterval duration = complete ? 0.20 : 0.16;
-    [UIView animateWithDuration:duration
+    [UIView animateWithDuration:complete ? 0.20 : 0.16
                           delay:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState |
                                 UIViewAnimationOptionCurveEaseOut
@@ -216,7 +224,6 @@ static const CGFloat kHorizontalDominance = 1.15;
         (void)finished;
         finishFocus();
     }];
-    (void)velocityX;
 }
 
 #pragma mark - Gesture handling
@@ -235,22 +242,28 @@ static const CGFloat kHorizontalDominance = 1.15;
         case UIGestureRecognizerStateEnded: {
             CGPoint translation = [gesture translationInView:desktop];
             CGPoint velocity = [gesture velocityInView:desktop];
-            if (self.targetWindow == nil && std::fabs(velocity.x) > std::fabs(velocity.y)) {
+            BOOL translationHorizontal =
+                std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
+            BOOL velocityHorizontal =
+                std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
+
+            if (self.targetWindow == nil && velocityHorizontal) {
                 [self selectTargetForHorizontalTranslation:velocity.x];
             }
-            CGFloat width = MAX(1.0, CGRectGetWidth(self.currentWindow.bounds));
-            BOOL horizontal = std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
-            BOOL distanceReached = std::fabs(translation.x) >= width * kCompletionDistanceFraction;
-            BOOL velocityReached = std::fabs(velocity.x) >= kCompletionVelocity &&
-                                   std::fabs(velocity.x) > std::fabs(velocity.y);
-            BOOL complete = self.targetWindow != nil && horizontal &&
-                            (distanceReached || velocityReached);
-            [self finishInteractiveTransition:complete velocityX:velocity.x];
+
+            MosaicDesktopWindowView* current = self.currentWindow;
+            CGFloat width = current != nil ? MAX(1.0, CGRectGetWidth(current.bounds)) : 1.0;
+            BOOL distanceReached = translationHorizontal &&
+                std::fabs(translation.x) >= width * kCompletionDistanceFraction;
+            BOOL velocityReached = velocityHorizontal &&
+                std::fabs(velocity.x) >= kCompletionVelocity;
+            BOOL complete = self.targetWindow != nil && (distanceReached || velocityReached);
+            [self finishInteractiveTransition:complete];
             break;
         }
         case UIGestureRecognizerStateCancelled:
         case UIGestureRecognizerStateFailed:
-            [self finishInteractiveTransition:NO velocityX:0.0];
+            [self finishInteractiveTransition:NO];
             break;
         default:
             break;
@@ -261,6 +274,9 @@ static const CGFloat kHorizontalDominance = 1.15;
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer*)gestureRecognizer {
     if (gestureRecognizer != self.panGesture) return YES;
+
+    // Three-finger swipes are meaningful accessibility gestures under
+    // VoiceOver/Switch Control. Mosaic must not compete with those modes.
     if (UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) return NO;
 
     NSArray<MosaicDesktopWindowView*>* windows = [self fullscreenGuestWindows];
@@ -268,7 +284,8 @@ static const CGFloat kHorizontalDominance = 1.15;
 
     CGPoint velocity = [self.panGesture velocityInView:self.hostController.view];
     CGFloat magnitude = std::hypot(velocity.x, velocity.y);
-    if (magnitude > 80.0 && std::fabs(velocity.x) <= std::fabs(velocity.y) * kHorizontalDominance) {
+    if (magnitude > 80.0 &&
+        std::fabs(velocity.x) <= std::fabs(velocity.y) * kHorizontalDominance) {
         return NO;
     }
     return YES;
