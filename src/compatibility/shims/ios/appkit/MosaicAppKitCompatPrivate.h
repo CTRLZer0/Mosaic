@@ -47,6 +47,7 @@ enum {
 @class NSWindow;
 @class NSEvent;
 @class NSView;
+@class CALayer;
 
 @interface NSEvent : MOSAICAppKitStub
 @property(nonatomic, assign) NSEventType type;
@@ -95,6 +96,12 @@ enum {
 extern NSView* MosaicEventView;
 extern NSWindow* MosaicEventWindow;
 void MosaicPollInputEvents(void);
+
+// The AppKit view surface owns guest-created layers. The layer surface uses
+// this contract to capture raster backing-store contents without depending on
+// a particular Qt or Cocoa implementation detail.
+void MosaicTrackGuestLayer(CALayer* layer);
+BOOL MosaicIsGuestLayer(CALayer* layer);
 
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector);
 

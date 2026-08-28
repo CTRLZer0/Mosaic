@@ -345,6 +345,13 @@ static void MosaicPublishUI(void) {
     self.layer = metalLayer;
 }
 
+- (void)setLayer:(id)layer {
+    _layer = layer;
+    if ([layer isKindOfClass:[CALayer class]]) {
+        MosaicTrackGuestLayer((CALayer*)layer);
+    }
+}
+
 - (void)setFrame:(CGRect)frame {
     _frame = frame;
     if ([self.layer isKindOfClass:[CAMetalLayer class]]) {
