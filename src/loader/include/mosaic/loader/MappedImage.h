@@ -1,3 +1,12 @@
+/*
+ * Mosaic — materialized Mach-O image.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: normalized mapped-image storage and address translation.
+ * Changelog:
+ * - 2026-08-28: expose file-offset to mapped-offset translation for zero-I/O fixups.
+ */
 #pragma once
 
 #include <cstddef>
@@ -25,6 +34,8 @@ public:
                                              uint64_t size = 1) const;
     std::optional<size_t> offsetForRuntimeAddress(uint64_t runtimeAddress,
                                                   uint64_t size = 1) const;
+    std::optional<size_t> offsetForFileOffset(uint64_t fileOffset,
+                                              uint64_t size = 1) const;
     std::optional<uint64_t> runtimeAddressForVMAddress(uint64_t preferredAddress) const;
     std::optional<uint64_t> runtimeAddressForFileOffset(uint64_t fileOffset) const;
 
