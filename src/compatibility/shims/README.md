@@ -67,3 +67,14 @@ Swift metadata, and other entries that need a typed implementation. It is
 unsafe to turn those into generic `void*` functions: the loader would pass,
 but the first call could use the wrong register or structure ABI and crash the
 guest.
+
+For a device build, set `MOSAIC_GUEST_APP` to a local copy of the guest bundle
+before invoking `scripts/build_mobile_host.sh`. The script runs the audit and
+adds the generated sources to the appropriate AOT targets automatically:
+
+```sh
+MOSAIC_GUEST_APP="/Applications/FreeCAD.app" scripts/build_mobile_host.sh
+```
+
+Without that variable, the normal build keeps the generated source references
+optional and uses the maintained common compatibility surface.
