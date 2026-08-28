@@ -32,6 +32,11 @@ python3 scripts/audit_guest_compatibility.py \
   --summary --strict
 ```
 
+The audit also reads the macOS SDK headers automatically (or accepts
+`--macos-sdk-root`) so `NSBeep`, `NSRectFill`, and other C functions are not
+mistaken for data constants. This prevents the generator from producing a
+loader-only export with the wrong ABI.
+
 The command is read-only and returns a non-zero status for required symbols
 that are not covered. Use `--output build/compatibility/guest.json` to keep a
 machine-readable report for the compatibility review. Weak imports remain
