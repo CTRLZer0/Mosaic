@@ -142,6 +142,11 @@ for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
     fi
     if [ "$alias" = M8 ]; then
         make_reexport_alias "$alias" MC com.apple.opengl
+    elif [ "$alias" = M1 ]; then
+        # Qt's Cocoa plugin imports the Carbon Pasteboard C API through the
+        # ApplicationServices install name. Route that alias through M2 so
+        # both Carbon and ApplicationServices see the same implementation.
+        make_reexport_alias "$alias" M2
     else
         make_reexport_alias "$alias" MC
     fi
