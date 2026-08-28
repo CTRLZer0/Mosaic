@@ -116,15 +116,26 @@ make_reexport_alias() {
     local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
     local install_name="${4:-@rpath/$alias.framework/$alias}"
     local extra_object="${5:-}"
+    local extra_framework="${6:-}"
     local dir="$APPEX_OUT/Frameworks/$alias.framework"
+    local extra_link_args=()
+    local alias_objects=(/tmp/mosaic_alias_dummy.o)
+    if [ -n "$extra_framework" ]; then
+        extra_link_args+=(-framework "$extra_framework")
+    fi
+    if [ -n "$extra_object" ]; then
+        alias_objects+=("$extra_object")
+    fi
     rm -rf "$dir"
     mkdir -p "$dir"
     xcrun ld -dylib -arch arm64 -platform_version ios 17.4 "$SDK_VERSION" \
         -not_for_dyld_shared_cache \
+        -syslibroot "$SDK_PATH" \
         -F "$APPEX_OUT/Frameworks" \
         -install_name "$install_name" \
         -reexport_framework "$provider" \
-        -o "$dir/$alias" /tmp/mosaic_alias_dummy.o ${extra_object:+"$extra_object"}
+        "${extra_link_args[@]}" \
+        -o "$dir/$alias" "${alias_objects[@]}"
     # CFBundle-based SDK loaders (GLFW NSGL, plugin hosts, legacy Cocoa
     # frameworks) ignore a bare dylib even when dyld has loaded it. Give every
     # compatibility alias a real framework identity so lookups by bundle ID
@@ -164,7 +175,8 @@ done
 # resolving both through the canonical MT provider.
 make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
     /System/Library/Frameworks/ColorSync.framework/ColorSync \
-    /tmp/mosaic_colorsync_compat.o
+    /tmp/mosaic_colorsync_compat.o \
+    CoreFoundation
 
 # Framework targets may emit only the binary when SKIP_INSTALL is enabled.
 # Keep a minimal bundle identity for CFBundle-based guest loaders without
