@@ -1,3 +1,12 @@
+/*
+ * Mosaic — Mach-O loader.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: safe FAT/thin Mach-O inspection and normalized image materialization.
+ * Changelog:
+ * - 2026-08-28: reuse one file buffer for parsing and materialization.
+ */
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -138,8 +147,6 @@ core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
         }
     }
 
-    // The host can only execute ARM64/ARM64e slices. x86-64 slices are
-    // retained so inspection can report the binary's real architecture.
     const auto selected = hostArchitecture() == Architecture::Arm64e && arm64eSlice.has_value()
                               ? arm64eSlice
                               : (arm64Slice.has_value() ? arm64Slice : arm64eSlice);
@@ -159,14 +166,10 @@ core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
 
 ImageType imageType(uint32_t fileType) {
     switch (fileType) {
-        case kMachExecute:
-            return ImageType::Executable;
-        case kMachDylib:
-            return ImageType::DynamicLibrary;
-        case kMachBundle:
-            return ImageType::Bundle;
-        default:
-            return ImageType::Unknown;
+        case kMachExecute: return ImageType::Executable;
+        case kMachDylib: return ImageType::DynamicLibrary;
+        case kMachBundle: return ImageType::Bundle;
+        default: return ImageType::Unknown;
     }
 }
 
@@ -177,19 +180,13 @@ bool isDependencyCommand(uint32_t command) {
 
 core::Status parseDylibName(std::span<const uint8_t> slice, uint64_t commandOffset,
                             uint32_t commandSize, std::string& name) {
-    if (commandSize < kDylibCommandSize) {
-        return invalid("dylib load command is truncated");
-    }
+    if (commandSize < kDylibCommandSize) return invalid("dylib load command is truncated");
     const uint32_t nameOffset = readLittle32(slice, commandOffset + 8);
-    if (nameOffset >= commandSize) {
-        return invalid("dylib name offset exceeds load command bounds");
-    }
+    if (nameOffset >= commandSize) return invalid("dylib name offset exceeds load command bounds");
     const size_t capacity = commandSize - nameOffset;
     const auto* begin = reinterpret_cast<const char*>(slice.data() + commandOffset + nameOffset);
     const auto* end = static_cast<const char*>(std::memchr(begin, '\0', capacity));
-    if (end == nullptr) {
-        return invalid("dylib name is not null terminated");
-    }
+    if (end == nullptr) return invalid("dylib name is not null terminated");
     name.assign(begin, end);
     return core::Status::ok();
 }
@@ -197,23 +194,15 @@ core::Status parseDylibName(std::span<const uint8_t> slice, uint64_t commandOffs
 core::Status parseRunPath(std::span<const uint8_t> slice, uint64_t commandOffset,
                           uint32_t commandSize, std::string& path) {
     constexpr uint32_t kRPathCommandSize = 12;
-    if (commandSize < kRPathCommandSize) {
-        return invalid("LC_RPATH command is truncated");
-    }
+    if (commandSize < kRPathCommandSize) return invalid("LC_RPATH command is truncated");
     const uint32_t pathOffset = readLittle32(slice, commandOffset + 8);
-    if (pathOffset >= commandSize) {
-        return invalid("LC_RPATH string offset exceeds load command bounds");
-    }
+    if (pathOffset >= commandSize) return invalid("LC_RPATH string offset exceeds load command bounds");
     const size_t capacity = commandSize - pathOffset;
     const auto* begin = reinterpret_cast<const char*>(slice.data() + commandOffset + pathOffset);
     const auto* end = static_cast<const char*>(std::memchr(begin, '\0', capacity));
-    if (end == nullptr) {
-        return invalid("LC_RPATH string is not null terminated");
-    }
+    if (end == nullptr) return invalid("LC_RPATH string is not null terminated");
     path.assign(begin, end);
-    if (path.empty()) {
-        return invalid("LC_RPATH contains an empty path");
-    }
+    if (path.empty()) return invalid("LC_RPATH contains an empty path");
     return core::Status::ok();
 }
 
@@ -224,9 +213,7 @@ core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, size_t 
     while (cursor < limit) {
         const uint8_t byte = bytes[cursor++];
         const uint64_t payload = byte & 0x7fU;
-        if (shift >= 64 || (shift == 63 && payload > 1)) {
-            return invalid("export trie ULEB128 value overflows");
-        }
+        if (shift >= 64 || (shift == 63 && payload > 1)) return invalid("export trie ULEB128 value overflows");
         value |= payload << shift;
         if ((byte & 0x80U) == 0) {
             out = value;
@@ -240,37 +227,23 @@ core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, size_t 
 core::Status parseExportsTrie(std::span<const uint8_t> slice,
                               const LinkeditDataInfo& data,
                               std::vector<ExportedSymbol>& out) {
-    if (data.size == 0) {
-        return core::Status::ok();
-    }
-    if (!rangeFits(data.fileOffset, data.size, slice.size())) {
-        return invalid("export trie exceeds Mach-O slice bounds");
-    }
-    const auto trie = slice.subspan(static_cast<size_t>(data.fileOffset),
-                                    static_cast<size_t>(data.size));
+    if (data.size == 0) return core::Status::ok();
+    if (!rangeFits(data.fileOffset, data.size, slice.size())) return invalid("export trie exceeds Mach-O slice bounds");
+    const auto trie = slice.subspan(static_cast<size_t>(data.fileOffset), static_cast<size_t>(data.size));
     std::vector<size_t> recursionStack;
     std::function<core::Status(size_t, const std::string&)> visit;
     visit = [&](size_t nodeOffset, const std::string& prefix) -> core::Status {
-        if (nodeOffset >= trie.size()) {
-            return invalid("export trie child offset exceeds trie bounds");
-        }
+        if (nodeOffset >= trie.size()) return invalid("export trie child offset exceeds trie bounds");
         if (recursionStack.size() >= kMaximumExportDepth ||
-            std::find(recursionStack.begin(), recursionStack.end(), nodeOffset) !=
-                recursionStack.end()) {
+            std::find(recursionStack.begin(), recursionStack.end(), nodeOffset) != recursionStack.end()) {
             return invalid("export trie is cyclic or exceeds its depth limit");
         }
         recursionStack.push_back(nodeOffset);
         size_t cursor = nodeOffset;
         uint64_t terminalSize = 0;
         auto status = readULEB128(trie, cursor, trie.size(), terminalSize);
-        if (!status) {
-            recursionStack.pop_back();
-            return status;
-        }
-        if (terminalSize > trie.size() - cursor) {
-            recursionStack.pop_back();
-            return invalid("export trie terminal exceeds trie bounds");
-        }
+        if (!status) { recursionStack.pop_back(); return status; }
+        if (terminalSize > trie.size() - cursor) { recursionStack.pop_back(); return invalid("export trie terminal exceeds trie bounds"); }
         const size_t terminalEnd = cursor + static_cast<size_t>(terminalSize);
         if (terminalSize != 0) {
             if (prefix.empty() || out.size() >= kMaximumExportCount) {
@@ -280,61 +253,34 @@ core::Status parseExportsTrie(std::span<const uint8_t> slice,
             ExportedSymbol symbol;
             symbol.name = prefix;
             status = readULEB128(trie, cursor, terminalEnd, symbol.flags);
-            if (!status) {
-                recursionStack.pop_back();
-                return status;
-            }
+            if (!status) { recursionStack.pop_back(); return status; }
             if ((symbol.flags & kExportFlagReexport) != 0) {
                 status = readULEB128(trie, cursor, terminalEnd, symbol.reexportOrdinal);
-                if (!status) {
-                    recursionStack.pop_back();
-                    return status;
-                }
+                if (!status) { recursionStack.pop_back(); return status; }
                 const auto* begin = reinterpret_cast<const char*>(trie.data() + cursor);
-                const auto* terminator = static_cast<const char*>(
-                    std::memchr(begin, '\0', terminalEnd - cursor));
-                if (terminator == nullptr) {
-                    recursionStack.pop_back();
-                    return invalid("export trie re-export name is not terminated");
-                }
+                const auto* terminator = static_cast<const char*>(std::memchr(begin, '\0', terminalEnd - cursor));
+                if (terminator == nullptr) { recursionStack.pop_back(); return invalid("export trie re-export name is not terminated"); }
                 symbol.importName.assign(begin, terminator);
-                if (symbol.importName.empty()) {
-                    symbol.importName = symbol.name;
-                }
+                if (symbol.importName.empty()) symbol.importName = symbol.name;
             } else {
                 status = readULEB128(trie, cursor, terminalEnd, symbol.imageOffset);
-                if (!status) {
-                    recursionStack.pop_back();
-                    return status;
-                }
+                if (!status) { recursionStack.pop_back(); return status; }
                 if ((symbol.flags & kExportFlagStubAndResolver) != 0) {
                     status = readULEB128(trie, cursor, terminalEnd, symbol.resolverOffset);
-                    if (!status) {
-                        recursionStack.pop_back();
-                        return status;
-                    }
+                    if (!status) { recursionStack.pop_back(); return status; }
                 }
             }
             out.push_back(std::move(symbol));
         }
-
         cursor = terminalEnd;
-        if (cursor >= trie.size()) {
-            recursionStack.pop_back();
-            return invalid("export trie node has no child count");
-        }
+        if (cursor >= trie.size()) { recursionStack.pop_back(); return invalid("export trie node has no child count"); }
         const uint8_t childCount = trie[cursor++];
         for (uint8_t child = 0; child < childCount; ++child) {
             const auto* begin = reinterpret_cast<const char*>(trie.data() + cursor);
-            const auto* terminator = static_cast<const char*>(
-                std::memchr(begin, '\0', trie.size() - cursor));
-            if (terminator == nullptr) {
-                recursionStack.pop_back();
-                return invalid("export trie edge is not terminated");
-            }
+            const auto* terminator = static_cast<const char*>(std::memchr(begin, '\0', trie.size() - cursor));
+            if (terminator == nullptr) { recursionStack.pop_back(); return invalid("export trie edge is not terminated"); }
             const size_t edgeSize = static_cast<size_t>(terminator - begin);
-            if (edgeSize > kMaximumExportNameLength ||
-                prefix.size() > kMaximumExportNameLength - edgeSize) {
+            if (edgeSize > kMaximumExportNameLength || prefix.size() > kMaximumExportNameLength - edgeSize) {
                 recursionStack.pop_back();
                 return invalid("export trie symbol name exceeds its safety limit");
             }
@@ -348,10 +294,7 @@ core::Status parseExportsTrie(std::span<const uint8_t> slice,
                 return status ? invalid("export trie child offset overflows") : status;
             }
             status = visit(static_cast<size_t>(childOffset), childPrefix);
-            if (!status) {
-                recursionStack.pop_back();
-                return status;
-            }
+            if (!status) { recursionStack.pop_back(); return status; }
         }
         recursionStack.pop_back();
         return core::Status::ok();
@@ -361,9 +304,7 @@ core::Status parseExportsTrie(std::span<const uint8_t> slice,
 
 core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset,
                             uint64_t sliceSize, const std::string& path, ImageInfo& out) {
-    if (!rangeFits(sliceOffset, sliceSize, bytes.size()) || sliceSize < kMachHeader64Size) {
-        return invalid("Mach-O slice is truncated");
-    }
+    if (!rangeFits(sliceOffset, sliceSize, bytes.size()) || sliceSize < kMachHeader64Size) return invalid("Mach-O slice is truncated");
     const auto slice = bytes.subspan(sliceOffset, sliceSize);
     if (readLittle32(slice, 0) != kMachMagic64) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -375,46 +316,30 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O image is not ARM64/ARM64e or x86-64");
     }
-
     const uint32_t commandCount = readLittle32(slice, 16);
     const uint32_t commandsSize = readLittle32(slice, 20);
-    if (!rangeFits(kMachHeader64Size, commandsSize, slice.size())) {
-        return invalid("Mach-O load commands exceed slice bounds");
-    }
+    if (!rangeFits(kMachHeader64Size, commandsSize, slice.size())) return invalid("Mach-O load commands exceed slice bounds");
 
     ImageInfo parsed;
     parsed.path = path;
     parsed.sliceOffset = sliceOffset;
     parsed.sliceSize = sliceSize;
-    if (cpuType == kCpuTypeX86_64) {
-        parsed.architecture = Architecture::X86_64;
-    } else {
-        parsed.architecture = cpuSubtype == kCpuSubtypeArm64e ? Architecture::Arm64e
-                                                              : Architecture::Arm64;
-    }
+    if (cpuType == kCpuTypeX86_64) parsed.architecture = Architecture::X86_64;
+    else parsed.architecture = cpuSubtype == kCpuSubtypeArm64e ? Architecture::Arm64e : Architecture::Arm64;
     parsed.type = imageType(readLittle32(slice, 12));
 
     uint64_t commandOffset = kMachHeader64Size;
     const uint64_t commandsEnd = kMachHeader64Size + commandsSize;
     for (uint32_t index = 0; index < commandCount; ++index) {
-        if (!rangeFits(commandOffset, 8, commandsEnd)) {
-            return invalid("Mach-O load command header is truncated");
-        }
+        if (!rangeFits(commandOffset, 8, commandsEnd)) return invalid("Mach-O load command header is truncated");
         const uint32_t command = readLittle32(slice, commandOffset);
         const uint32_t commandSize = readLittle32(slice, commandOffset + 4);
-        if (commandSize < 8 || !rangeFits(commandOffset, commandSize, commandsEnd)) {
-            return invalid("Mach-O load command exceeds declared command area");
-        }
+        if (commandSize < 8 || !rangeFits(commandOffset, commandSize, commandsEnd)) return invalid("Mach-O load command exceeds declared command area");
 
         if (command == kSegment64) {
-            if (commandSize < kSegmentCommand64Size) {
-                return invalid("LC_SEGMENT_64 command is truncated");
-            }
+            if (commandSize < kSegmentCommand64Size) return invalid("LC_SEGMENT_64 command is truncated");
             const uint32_t sectionCount = readLittle32(slice, commandOffset + 64);
-            if (static_cast<uint64_t>(sectionCount) * kSection64Size >
-                commandSize - kSegmentCommand64Size) {
-                return invalid("LC_SEGMENT_64 section table is truncated");
-            }
+            if (static_cast<uint64_t>(sectionCount) * kSection64Size > commandSize - kSegmentCommand64Size) return invalid("LC_SEGMENT_64 section table is truncated");
             SegmentInfo segment;
             segment.name = fixedString(slice, commandOffset + 8, 16);
             segment.virtualAddress = readLittle64(slice, commandOffset + 24);
@@ -423,14 +348,10 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             segment.fileSize = readLittle64(slice, commandOffset + 48);
             segment.maximumProtection = static_cast<int32_t>(readLittle32(slice, commandOffset + 56));
             segment.initialProtection = static_cast<int32_t>(readLittle32(slice, commandOffset + 60));
-            if (!rangeFits(segment.fileOffset, segment.fileSize, slice.size())) {
-                return invalid("Mach-O segment file range exceeds slice bounds");
-            }
+            if (!rangeFits(segment.fileOffset, segment.fileSize, slice.size())) return invalid("Mach-O segment file range exceeds slice bounds");
             segment.sections.reserve(sectionCount);
             for (uint32_t sectionIndex = 0; sectionIndex < sectionCount; ++sectionIndex) {
-                const uint64_t sectionOffset = commandOffset + kSegmentCommand64Size +
-                                               static_cast<uint64_t>(sectionIndex) *
-                                                   kSection64Size;
+                const uint64_t sectionOffset = commandOffset + kSegmentCommand64Size + static_cast<uint64_t>(sectionIndex) * kSection64Size;
                 SectionInfo section;
                 section.name = fixedString(slice, sectionOffset, 16);
                 section.segmentName = fixedString(slice, sectionOffset + 16, 16);
@@ -440,109 +361,65 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 section.alignment = readLittle32(slice, sectionOffset + 52);
                 section.flags = readLittle32(slice, sectionOffset + 64);
                 if (section.virtualAddress < segment.virtualAddress ||
-                    !rangeFits(section.virtualAddress - segment.virtualAddress, section.size,
-                               segment.virtualSize)) {
+                    !rangeFits(section.virtualAddress - segment.virtualAddress, section.size, segment.virtualSize)) {
                     return invalid("Mach-O section virtual range exceeds its segment");
                 }
                 const uint32_t sectionType = section.flags & kSectionTypeMask;
-                const bool zeroFill = sectionType == kZeroFillSection ||
-                                      sectionType == kGbZeroFillSection ||
-                                      sectionType == kThreadLocalZeroFillSection;
-                if (!zeroFill && !rangeFits(section.fileOffset, section.size, slice.size())) {
-                    return invalid("Mach-O section file range exceeds slice bounds");
-                }
+                const bool zeroFill = sectionType == kZeroFillSection || sectionType == kGbZeroFillSection || sectionType == kThreadLocalZeroFillSection;
+                if (!zeroFill && !rangeFits(section.fileOffset, section.size, slice.size())) return invalid("Mach-O section file range exceeds slice bounds");
                 segment.sections.push_back(std::move(section));
             }
             parsed.segments.push_back(std::move(segment));
         } else if (command == kMain) {
-            if (commandSize < kEntryPointCommandSize) {
-                return invalid("LC_MAIN command is truncated");
-            }
+            if (commandSize < kEntryPointCommandSize) return invalid("LC_MAIN command is truncated");
             const uint64_t entryPoint = readLittle64(slice, commandOffset + 8);
-            if (entryPoint >= slice.size()) {
-                return invalid("Mach-O entry point exceeds slice bounds");
-            }
+            if (entryPoint >= slice.size()) return invalid("Mach-O entry point exceeds slice bounds");
             parsed.entryPointOffset = entryPoint;
-        } else if (command == kCodeSignature || command == kDyldExportsTrie ||
-                   command == kDyldChainedFixups) {
-            if (commandSize < kLinkeditDataCommandSize) {
-                return invalid("linkedit data command is truncated");
-            }
+        } else if (command == kCodeSignature || command == kDyldExportsTrie || command == kDyldChainedFixups) {
+            if (commandSize < kLinkeditDataCommandSize) return invalid("linkedit data command is truncated");
             LinkeditDataInfo data;
             data.fileOffset = readLittle32(slice, commandOffset + 8);
             data.size = readLittle32(slice, commandOffset + 12);
-            if (!rangeFits(data.fileOffset, data.size, slice.size())) {
-                return invalid("linkedit data range exceeds slice bounds");
-            }
-            if (command == kCodeSignature) {
-                parsed.codeSignature = data;
-            } else if (command == kDyldExportsTrie) {
-                parsed.exportsTrie = data;
-            } else {
-                parsed.chainedFixups = data;
-            }
+            if (!rangeFits(data.fileOffset, data.size, slice.size())) return invalid("linkedit data range exceeds slice bounds");
+            if (command == kCodeSignature) parsed.codeSignature = data;
+            else if (command == kDyldExportsTrie) parsed.exportsTrie = data;
+            else parsed.chainedFixups = data;
         } else if (command == kDyldInfo || command == kDyldInfoOnly) {
-            if (commandSize < kDyldInfoCommandSize) {
-                return invalid("LC_DYLD_INFO command is truncated");
-            }
+            if (commandSize < kDyldInfoCommandSize) return invalid("LC_DYLD_INFO command is truncated");
             DyldInfo dyldInfo;
-            LinkeditDataInfo* ranges[] = {
-                &dyldInfo.rebase, &dyldInfo.bind, &dyldInfo.weakBind,
-                &dyldInfo.lazyBind, &dyldInfo.exports,
-            };
+            LinkeditDataInfo* ranges[] = {&dyldInfo.rebase, &dyldInfo.bind, &dyldInfo.weakBind, &dyldInfo.lazyBind, &dyldInfo.exports};
             for (size_t rangeIndex = 0; rangeIndex < std::size(ranges); ++rangeIndex) {
                 auto& range = *ranges[rangeIndex];
                 const uint64_t fieldOffset = commandOffset + 8 + rangeIndex * 8;
                 range.fileOffset = readLittle32(slice, fieldOffset);
                 range.size = readLittle32(slice, fieldOffset + 4);
-                if (!rangeFits(range.fileOffset, range.size, slice.size())) {
-                    return invalid("LC_DYLD_INFO data range exceeds slice bounds");
-                }
+                if (!rangeFits(range.fileOffset, range.size, slice.size())) return invalid("LC_DYLD_INFO data range exceeds slice bounds");
             }
             parsed.dyldInfo = dyldInfo;
         } else if (command == kIdDylib || isDependencyCommand(command)) {
             std::string name;
             auto status = parseDylibName(slice, commandOffset, commandSize, name);
-            if (!status) {
-                return status;
-            }
-            if (command == kIdDylib) {
-                parsed.installName = std::move(name);
-            } else {
-                if (command == kLoadWeakDylib) {
-                    parsed.weakDependencyIndexes.push_back(
-                        parsed.dependencies.size());
-                }
-                if (command == kReexportDylib) {
-                    parsed.reexportedDependencyIndexes.push_back(
-                        parsed.dependencies.size());
-                }
+            if (!status) return status;
+            if (command == kIdDylib) parsed.installName = std::move(name);
+            else {
+                if (command == kLoadWeakDylib) parsed.weakDependencyIndexes.push_back(parsed.dependencies.size());
+                if (command == kReexportDylib) parsed.reexportedDependencyIndexes.push_back(parsed.dependencies.size());
                 parsed.dependencies.push_back(std::move(name));
             }
         } else if (command == kRPath) {
-            std::string path;
-            auto status = parseRunPath(slice, commandOffset, commandSize, path);
-            if (!status) {
-                return status;
-            }
-            parsed.runPaths.push_back(std::move(path));
+            std::string pathValue;
+            auto status = parseRunPath(slice, commandOffset, commandSize, pathValue);
+            if (!status) return status;
+            parsed.runPaths.push_back(std::move(pathValue));
         }
-
         commandOffset += commandSize;
     }
 
-    if (commandOffset != commandsEnd) {
-        return invalid("Mach-O load command count does not match declared size");
-    }
-    if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() &&
-        parsed.dyldInfo->exports.size != 0) {
-        parsed.exportsTrie = parsed.dyldInfo->exports;
-    }
+    if (commandOffset != commandsEnd) return invalid("Mach-O load command count does not match declared size");
+    if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() && parsed.dyldInfo->exports.size != 0) parsed.exportsTrie = parsed.dyldInfo->exports;
     if (parsed.exportsTrie.has_value()) {
         auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);
-        if (!status) {
-            return status;
-        }
+        if (!status) return status;
     }
     out = std::move(parsed);
     return core::Status::ok();
@@ -555,15 +432,20 @@ core::Status readImageBytes(const std::string& path, std::vector<uint8_t>& bytes
                                    "unable to open Mach-O image: " + path);
     }
     const auto end = stream.tellg();
-    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
-        return invalid("unable to determine Mach-O image size");
-    }
+    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) return invalid("unable to determine Mach-O image size");
     bytes.resize(static_cast<size_t>(end));
     stream.seekg(0);
-    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
-        return invalid("unable to read complete Mach-O image");
-    }
+    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return invalid("unable to read complete Mach-O image");
     return core::Status::ok();
+}
+
+core::Status inspectImageBytes(const std::string& path, std::span<const uint8_t> bytes,
+                               ImageInfo& out) {
+    uint64_t sliceOffset = 0;
+    uint64_t sliceSize = 0;
+    auto status = selectSlice(bytes, sliceOffset, sliceSize);
+    if (!status) return status;
+    return parseThinSlice(bytes, sliceOffset, sliceSize, path, out);
 }
 
 }  // namespace
@@ -571,40 +453,30 @@ core::Status readImageBytes(const std::string& path, std::vector<uint8_t>& bytes
 core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out) const {
     std::vector<uint8_t> bytes;
     auto status = readImageBytes(path, bytes);
-    if (!status) {
-        return status;
-    }
-
-    uint64_t sliceOffset = 0;
-    uint64_t sliceSize = 0;
-    status = selectSlice(bytes, sliceOffset, sliceSize);
-    if (!status) {
-        return status;
-    }
-    return parseThinSlice(bytes, sliceOffset, sliceSize, path, out);
+    if (!status) return status;
+    return inspectImageBytes(path, bytes, out);
 }
 
 core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loadAddress,
                                            MappedImage& out) const {
+    // Read exactly once. Parsing, FAT slice selection, export inspection and
+    // segment materialization all consume this same immutable buffer.
+    std::vector<uint8_t> fileBytes;
+    auto status = readImageBytes(path, fileBytes);
+    if (!status) return status;
+
     ImageInfo info;
-    auto status = inspectImage(path, info);
-    if (!status) {
-        return status;
-    }
+    status = inspectImageBytes(path, fileBytes, info);
+    if (!status) return status;
 
     std::vector<const SegmentInfo*> mappedSegments;
+    mappedSegments.reserve(info.segments.size());
     for (const auto& segment : info.segments) {
-        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) {
-            continue;
-        }
-        if (segment.fileSize > segment.virtualSize) {
-            return invalid("Mach-O segment file size exceeds virtual size");
-        }
+        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
+        if (segment.fileSize > segment.virtualSize) return invalid("Mach-O segment file size exceeds virtual size");
         mappedSegments.push_back(&segment);
     }
-    if (mappedSegments.empty()) {
-        return invalid("Mach-O image has no materializable segments");
-    }
+    if (mappedSegments.empty()) return invalid("Mach-O image has no materializable segments");
     std::sort(mappedSegments.begin(), mappedSegments.end(), [](const auto* left, const auto* right) {
         return left->virtualAddress < right->virtualAddress;
     });
@@ -612,31 +484,18 @@ core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loa
     const uint64_t preferredBase = mappedSegments.front()->virtualAddress;
     uint64_t imageEnd = preferredBase;
     for (const auto* segment : mappedSegments) {
-        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() - segment->virtualSize) {
-            return invalid("Mach-O segment virtual range overflows");
-        }
-        if (segment->virtualAddress < imageEnd) {
-            return invalid("Mach-O materializable segments overlap");
-        }
+        if (segment->virtualAddress > std::numeric_limits<uint64_t>::max() - segment->virtualSize) return invalid("Mach-O segment virtual range overflows");
+        if (segment->virtualAddress < imageEnd) return invalid("Mach-O materializable segments overlap");
         imageEnd = segment->virtualAddress + segment->virtualSize;
     }
     const uint64_t imageSize = imageEnd - preferredBase;
-    if (imageSize == 0 || imageSize > kMaximumMappedImageSize ||
-        imageSize > std::numeric_limits<size_t>::max()) {
+    if (imageSize == 0 || imageSize > kMaximumMappedImageSize || imageSize > std::numeric_limits<size_t>::max()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O materialized image exceeds the 1 GiB safety limit");
     }
-    if (loadAddress == 0) {
-        loadAddress = preferredBase;
-    } else if (loadAddress < preferredBase) {
-        return invalid("requested load address would require a negative slide");
-    }
+    if (loadAddress == 0) loadAddress = preferredBase;
+    else if (loadAddress < preferredBase) return invalid("requested load address would require a negative slide");
 
-    std::vector<uint8_t> fileBytes;
-    status = readImageBytes(path, fileBytes);
-    if (!status) {
-        return status;
-    }
     MappedImage mapped;
     mapped.info_ = info;
     mapped.info_.slide = loadAddress - preferredBase;
@@ -645,9 +504,7 @@ core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loa
     mapped.bytes_.resize(static_cast<size_t>(imageSize), 0);
     const auto slice = std::span<const uint8_t>(fileBytes).subspan(info.sliceOffset, info.sliceSize);
     for (const auto* segment : mappedSegments) {
-        if (segment->fileSize == 0) {
-            continue;
-        }
+        if (segment->fileSize == 0) continue;
         const uint64_t destination = segment->virtualAddress - preferredBase;
         std::copy_n(slice.begin() + static_cast<size_t>(segment->fileOffset),
                     static_cast<size_t>(segment->fileSize),
@@ -655,9 +512,7 @@ core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loa
     }
     if (info.entryPointOffset.has_value()) {
         mapped.entryPointAddress_ = mapped.runtimeAddressForFileOffset(*info.entryPointOffset);
-        if (!mapped.entryPointAddress_.has_value()) {
-            return invalid("LC_MAIN entry point is not contained in a file-backed segment");
-        }
+        if (!mapped.entryPointAddress_.has_value()) return invalid("LC_MAIN entry point is not contained in a file-backed segment");
     }
     out = std::move(mapped);
     return core::Status::ok();
@@ -667,9 +522,7 @@ core::Status MachOLoader::loadImage(const std::string& path) {
     core::logMessage(core::LogLevel::Debug, "loader", "loadImage: " + path);
     ImageInfo image;
     auto status = inspectImage(path, image);
-    if (!status) {
-        return status;
-    }
+    if (!status) return status;
     images_.push_back(std::move(image));
     return core::Status::ok();
 }
