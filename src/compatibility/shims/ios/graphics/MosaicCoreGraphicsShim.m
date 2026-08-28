@@ -8,6 +8,8 @@
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-28 — return the display count for capacity-only display queries.
  * - 2026-08-28 — avoid returning non-CoreFoundation display-mode pointers.
+ * - 2026-08-28 — expose the process-scoped event-tap entry point used by Qt Cocoa.
+ * - 2026-08-28 — implement rectangle-based display enumeration for Qt Cocoa.
  */
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -53,6 +55,17 @@ __attribute__((visibility("default")))
 CGError CGGetOnlineDisplayList(uint32_t maxDisplays, CGDirectDisplayID* displays,
                                uint32_t* displayCount) {
     return CGGetActiveDisplayList(maxDisplays, displays, displayCount);
+}
+__attribute__((visibility("default")))
+CGError CGGetDisplaysWithRect(CGRect rect, uint32_t maxDisplays,
+                              CGDirectDisplayID* displays,
+                              uint32_t* displayCount) {
+    const CGRect bounds = CGRectMake(0, 0, 1194, 834);
+    const Boolean matches = CGRectEqualToRect(rect, CGRectZero) ||
+                            CGRectIntersectsRect(rect, bounds);
+    if (displayCount != NULL) *displayCount = matches ? 1 : 0;
+    if (matches && maxDisplays > 0 && displays != NULL) displays[0] = 1;
+    return kCGErrorSuccess;
 }
 __attribute__((visibility("default")))
 CGRect CGDisplayBounds(CGDirectDisplayID display) {
@@ -245,4 +258,7 @@ MOSAIC_CG_EVENT_NULL_STUB(CFMachPortRef, CGEventTapCreate,
                           CGEventTapLocation, CGEventTapPlacement,
                           CGEventTapOptions, CGEventType,
                           CGEventTapCallBack, void*)
+MOSAIC_CG_EVENT_NULL_STUB(CFMachPortRef, CGEventTapCreateForPid,
+                          pid_t, CGEventTapPlacement, CGEventTapOptions,
+                          CGEventType, CGEventTapCallBack, void*)
 MOSAIC_CG_EVENT_VOID_STUB(CGEventTapEnable, CFMachPortRef, Boolean)
