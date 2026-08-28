@@ -13,6 +13,7 @@
  * - 2026-08-28 — expose the Cocoa accessibility application role required by Qt.
  * - 2026-08-28 — expose the Cocoa accessibility raise action required by Qt.
  * - 2026-08-28 — expose the Cocoa accessibility search-field subrole required by Qt.
+ * - 2026-08-28 — cover the remaining Qt Cocoa accessibility constants.
  */
 
 #import <Foundation/Foundation.h>
@@ -112,8 +113,11 @@ NSString* const NSPasteboardTypeFileURL = @"public.file-url";
 NSString* const NSPasteboardTypeColor = @"com.apple.cocoa.pasteboard.color";
 NSString* const NSPasteboardTypeFindPanelSearchOptions = @"com.apple.cocoa.findpanelsearchoptions";
 NSString* const NSPasteboardTypeMultipleTextSelection = @"com.apple.cocoa.pasteboard.multiple-text-selection";
+NSString* const NSPasteboardTypeFont = @"com.apple.cocoa.pasteboard.character-formatting";
+NSString* const NSPasteboardTypeRuler = @"com.apple.cocoa.pasteboard.paragraph-formatting";
 NSString* const NSStringPboardType = @"public.utf8-plain-text";
 NSString* const NSURLPboardType = @"public.url";
+NSString* const NSFileContentsPboardType = @"NXFileContentsPboardType";
 NSString* const NSFilenamesPboardType = @"NSFilenamesPboardType";
 NSString* const NSTIFFPboardType = @"public.tiff";
 NSString* const NSRTFPboardType = @"public.rtf";
@@ -134,6 +138,8 @@ NSString* const NSPasteboardURLReadingContentsConformToTypesKey =
 // string equality on [NSNotificationCenter defaultCenter]; expose the real
 // macOS values so observers match.
 typedef NSString* NSNotificationName;
+NSString* const NSColorPanelColorDidChangeNotification =
+    @"NSColorPanelColorDidChangeNotification";
 NSString* const NSTextInputContextKeyboardSelectionDidChangeNotification =
     @"NSTextInputContextKeyboardSelectionDidChangeNotification";
 NSString* const NSApplicationDidBecomeActiveNotification =
@@ -251,6 +257,34 @@ __attribute__((used, visibility("default")))
 NSString* const NSAccessibilityRaiseAction = @"AXRaise";
 __attribute__((used, visibility("default")))
 NSString* const NSAccessibilitySearchFieldSubrole = @"AXSearchField";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilitySplitGroupRole = @"AXSplitGroup";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilitySwitchSubrole = @"AXSwitch";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityTabButtonSubrole = @"AXTabButton";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityUnknownRole = @"AXUnknown";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityValueIndicatorRole = @"AXValueIndicator";
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityWindowRole = @"AXWindow";
+
+// AppKit's depth helper is a scalar C API, not a data symbol. Keep its
+// prototype-compatible ABI and return the canonical RGB bit depth values.
+__attribute__((used, visibility("default")))
+NSInteger NSBitsPerPixelFromDepth(int32_t depth) {
+    switch (depth) {
+        case 0x208:
+            return 24;
+        case 0x210:
+            return 64;
+        case 0x220:
+            return 128;
+        default:
+            return 0;
+    }
+}
 
 // C functions di accessibility di AppKit (NSAccessibility.h). Sono l'unico
 // tipo di superficie AppKit non basato su classi/metodi. Stub inerti: il
