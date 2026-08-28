@@ -36,6 +36,10 @@ add_executable(mosaic_network_policy_test network_policy_test.cpp)
 target_link_libraries(mosaic_network_policy_test PRIVATE mosaic::process)
 add_test(NAME network_policy_contracts COMMAND mosaic_network_policy_test)
 
+add_executable(mosaic_input_geometry_test input_geometry_test.cpp)
+target_link_libraries(mosaic_input_geometry_test PRIVATE mosaic::runtime)
+add_test(NAME input_geometry_contracts COMMAND mosaic_input_geometry_test)
+
 add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
 target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
 add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
@@ -99,7 +103,7 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
     target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
     add_test(NAME unit_fixups COMMAND mosaic_fixups_test
         "$<TARGET_FILE:mosaic_hello_app>"
-        "$<TARGET_FILE:mosaic_window_app>"
+        "$<TARGET_FILE:mosaic_guest_facade>"
         "$<TARGET_FILE:mosaic_legacy_fixups_app>"
         "$<TARGET_FILE:mosaic_legacy_guest>")
 endif()
