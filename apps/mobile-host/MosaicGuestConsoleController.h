@@ -5,6 +5,7 @@
  *
  * Module: launches one guest and presents its framebuffer, input and host bridges.
  * Changelog:
+ * - 2026-08-29: expose presentation snapshot for visual workspace switchers.
  * - 2026-08-29: expose normalized remote-input entry points for external-display controllers.
  * - 2026-08-28: expose bounded AppKit main-menu snapshot/action bridge.
  */
@@ -30,6 +31,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Called on the main queue when the guest finishes (exit or error), with the
 /// launch outcome so callers can record the last launch.
 @property(nonatomic, copy, nullable) void (^completionHandler)(MOSAICGuestLaunchResult*);
+
+/// Low-frequency visual snapshot used by Mosaic switchers/overview surfaces.
+/// Metal guests are copied directly from their IOSurface; non-Metal states may
+/// fall back to the controller hierarchy. This is not part of the render loop.
+- (nullable UIImage*)snapshotGuestPresentation;
 
 /// Requests the guest's current NSApplication mainMenu. Completion is invoked
 /// on the main queue with the bounded serialized item array when available.
