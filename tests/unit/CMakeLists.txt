@@ -38,9 +38,11 @@ target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
 add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
 
-add_executable(mosaic_jit_test jit_test.cpp)
-target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
-add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
+    add_executable(mosaic_jit_test jit_test.cpp)
+    target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
+    add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+endif()
 
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
