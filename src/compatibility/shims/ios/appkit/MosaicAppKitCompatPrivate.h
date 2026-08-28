@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
+ * - 2026-08-28 — add host-facing main-menu snapshot/action bridge.
  * - 2026-08-28 — introduce the private contract used by split AppKit surfaces.
  * - 2026-08-28 — centralize event types and cross-surface input state.
  */
@@ -96,6 +97,13 @@ enum {
 extern NSView* MosaicEventView;
 extern NSWindow* MosaicEventWindow;
 void MosaicPollInputEvents(void);
+
+/// Emits the current NSApplication main menu as a bounded JSON snapshot on the
+/// runner output stream. The host uses this to render native iPad menu chrome.
+void MosaicPublishMainMenuSnapshot(void);
+/// Executes one menu item selected by the host. `path` is an array of item
+/// indices from the root NSMenu to the target NSMenuItem.
+void MosaicPerformMainMenuActionPath(NSArray<NSNumber*>* path);
 
 // The AppKit view surface owns guest-created layers. The layer surface uses
 // this contract to capture raster backing-store contents without depending on
