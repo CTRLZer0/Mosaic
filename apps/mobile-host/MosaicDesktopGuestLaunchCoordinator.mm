@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: publish preparation failures for cross-scene state cleanup.
  * - 2026-08-29: enforce the legacy single-guest gate across every presenter.
  * - 2026-08-29: publish the prepared controller to the weak remote-input router.
  * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
@@ -19,17 +20,37 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+NSNotificationName const MOSAICGuestPreparationDidFailNotification =
+    @"MOSAICGuestPreparationDidFailNotification";
+
 static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.desktop.launch"
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey : message ?: @"Launch error"}];
 }
 
+static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
+                                         MosaicGuestConsoleController* _Nullable controller,
+                                         NSError* _Nullable error,
+                                         void (^ _Nullable completion)(MosaicGuestConsoleController* _Nullable,
+                                                                       NSError* _Nullable)) {
+    void (^finish)(void) = ^{
+        if (error != nil && entry != nil) {
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:MOSAICGuestPreparationDidFailNotification
+                              object:entry
+                            userInfo:@{ @"error": error }];
+        }
+        if (completion != nil) completion(controller, error);
+    };
+    if (NSThread.isMainThread) finish();
+    else dispatch_async(dispatch_get_main_queue(), finish);
+}
+
 @interface MosaicEmbeddedGuestController : MosaicGuestConsoleController
 @end
 
 @implementation MosaicEmbeddedGuestController
-
 - (void)didMoveToParentViewController:(UIViewController*)parent {
     [super didMoveToParentViewController:parent];
     if (parent == nil) return;
@@ -41,7 +62,6 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
         [self endAppearanceTransition];
     });
 }
-
 @end
 
 @implementation MosaicDesktopGuestLaunchCoordinator
@@ -49,16 +69,14 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
 + (instancetype)sharedCoordinator {
     static MosaicDesktopGuestLaunchCoordinator* coordinator;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        coordinator = [[MosaicDesktopGuestLaunchCoordinator alloc] init];
-    });
+    dispatch_once(&onceToken, ^{ coordinator = [[self alloc] init]; });
     return coordinator;
 }
 
 - (BOOL)supportsConcurrentIsolatedGuests {
-    // The C++ lease allocator exists, but MosaicLaunch still consumes the
-    // legacy shared runner identity/app-group. Keep this false until the launch,
-    // input and frame paths consume the generation-bound lease end-to-end.
+    // The lease allocator exists, but MosaicLaunch still consumes the legacy
+    // shared runner identity/app-group. Keep this false until launch, input and
+    // frame paths consume the generation-bound lease end-to-end.
     return NO;
 }
 
@@ -66,46 +84,40 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
                        completion:(void (^)(MosaicGuestConsoleController* _Nullable,
                                             NSError* _Nullable))completion {
     if (entry == nil) {
-        if (completion) completion(nil, MOSAICDesktopLaunchError(1, @"Applicazione non valida."));
+        MOSAICFinishGuestPreparation(nil, nil,
+            MOSAICDesktopLaunchError(1, @"Applicazione non valida."), completion);
         return;
     }
 
-    // This gate lives here in addition to presentation-specific checks so a
-    // second scene (for example the external desktop) cannot bypass the legacy
-    // single-runner policy. The remote router is weak and therefore reflects a
-    // live controller without becoming its lifecycle owner.
+    // Global gate: a second scene cannot bypass the single legacy runner by
+    // using a different presenter. The weak router observes, but never owns,
+    // the live guest controller.
     if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
-        if (completion) completion(nil, MOSAICDesktopLaunchError(
-            7, @"Un guest Mosaic è già attivo. Il secondo guest verrà abilitato solo con runner slot isolati."));
+        MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
+            7, @"Un guest Mosaic è già attivo. Il secondo guest verrà abilitato solo con runner slot isolati."), completion);
         return;
     }
 
-    NSURL* bundleURL = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry];
-    NSString* bundlePath = bundleURL.path;
+    NSString* bundlePath = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry].path;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError* planError = nil;
         NSDictionary* plan = MOSAICExecutionPlanForBundle(bundlePath, &planError);
         if (plan == nil) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(nil, planError ?: MOSAICDesktopLaunchError(
-                    2, @"Mosaic non ha potuto analizzare il bundle."));
-            });
+            MOSAICFinishGuestPreparation(entry, nil, planError ?: MOSAICDesktopLaunchError(
+                2, @"Mosaic non ha potuto analizzare il bundle."), completion);
             return;
         }
+
         NSDictionary* analysis = plan[@"analysis"];
         if (![analysis[@"architectureSupported"] boolValue]) {
             NSString* reason = analysis[@"reason"] ?:
                 @"Questa applicazione non contiene una slice ARM64/ARM64e supportata.";
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(nil, MOSAICDesktopLaunchError(3, reason));
-            });
+            MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(3, reason), completion);
             return;
         }
         if (![plan[@"provider"] isEqualToString:@"AOT"]) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (completion) completion(nil, MOSAICDesktopLaunchError(
-                    4, @"Il dispositivo usa il provider AOT e il piano corrente non è eseguibile."));
-            });
+            MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
+                4, @"Il dispositivo usa il provider AOT e il piano corrente non è eseguibile."), completion);
             return;
         }
 
@@ -116,28 +128,24 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
             BOOL automatic = [defaults objectForKey:@"MOSAICAutomaticAOT"]
                 ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;
             if (!automatic) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(nil, MOSAICDesktopLaunchError(
-                        5, @"La preparazione AOT automatica è disattivata."));
-                });
+                MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
+                    5, @"La preparazione AOT automatica è disattivata."), completion);
                 return;
             }
             NSError* aotError = nil;
             if (!MOSAICBuildAOTImage(bundlePath, &aotError)) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (completion) completion(nil, aotError ?: MOSAICDesktopLaunchError(
-                        6, @"Preparazione AOT non riuscita."));
-                });
+                MOSAICFinishGuestPreparation(entry, nil, aotError ?: MOSAICDesktopLaunchError(
+                    6, @"Preparazione AOT non riuscita."), completion);
                 return;
             }
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            // Re-check after asynchronous preparation. Another scene may have
-            // acquired the single legacy runner while this bundle was building.
+            // Re-check after asynchronous preparation to close the race between
+            // two scenes preparing applications concurrently.
             if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
-                if (completion) completion(nil, MOSAICDesktopLaunchError(
-                    7, @"Un altro guest ha acquisito il runner durante la preparazione."));
+                MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
+                    7, @"Un altro guest ha acquisito il runner durante la preparazione."), completion);
                 return;
             }
             MosaicGuestConsoleController* controller = [[MosaicEmbeddedGuestController alloc]
@@ -146,7 +154,7 @@ static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
             MosaicRemoteInputRouter.sharedRouter.activeGuestController = controller;
-            if (completion) completion(controller, nil);
+            MOSAICFinishGuestPreparation(entry, controller, nil, completion);
         });
     });
 }
