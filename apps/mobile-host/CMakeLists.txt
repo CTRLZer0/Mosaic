@@ -46,6 +46,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopCustomizeController.mm
     MosaicDesktopWindowView.mm
     MosaicDesktopGuestLaunchCoordinator.mm
+    MosaicFullscreenGestureCoordinator.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
     MosaicStoreClient.mm
