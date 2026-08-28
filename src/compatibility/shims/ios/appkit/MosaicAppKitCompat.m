@@ -25,6 +25,7 @@
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
+#import "MosaicAppKitCompatPrivate.h"
 
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -78,7 +79,6 @@ const CGPoint NSZeroPoint = {0.0, 0.0};
 // NSColorSpaceName constants (AppKit NSColorSpace.h). Guests bind these as
 // global NSString data symbols; expose the real macOS string values so
 // comparisons against color space names keep working on the iOS bridge.
-typedef NSString* NSColorSpaceName;
 NSString* const NSCalibratedWhiteColorSpace = @"NSCalibratedWhiteColorSpace";
 NSString* const NSCalibratedBlackColorSpace = @"NSCalibratedBlackColorSpace";
 NSString* const NSCalibratedRGBColorSpace = @"NSCalibratedRGBColorSpace";
@@ -98,7 +98,6 @@ NSString* const NSAdobeRGB1998ColorSpace = @"NSAdobeRGB1998ColorSpace";
 NSString* const NSDeviceNColorSpace = @"NSDeviceNColorSpace";
 NSString* const NSIndexedColorSpace = @"NSIndexedColorSpace";
 
-typedef NSString* NSAppearanceName;
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameAccessibilityHighContrastAqua =
     @"NSAccessibilityHighContrastAqua";
@@ -115,7 +114,6 @@ NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";
 
 // NSPasteboard type constants (AppKit NSPasteboard.h). Same rationale as the
 // color space names: guests bind these NSString globals by symbol.
-typedef NSString* NSPasteboardType;
 NSString* const NSPasteboardTypeString = @"public.utf8-plain-text";
 NSString* const NSPasteboardTypePDF = @"com.adobe.pdf";
 NSString* const NSPasteboardTypeTIFF = @"public.tiff";
@@ -764,70 +762,8 @@ void MosaicOpenGLContextSetValues(void* context, const MosaicGLint* values,
     (void)parameter;
 }
 
-static NSMethodSignature* MosaicFallbackSignature(SEL selector) {
-    NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
-    NSString* name = NSStringFromSelector(selector);
-    for (NSUInteger index = 0; index < name.length; ++index) {
-        if ([name characterAtIndex:index] == ':') {
-            [types appendString:@"@"];
-        }
-    }
-    return [NSMethodSignature signatureWithObjCTypes:types.UTF8String];
-}
-
-static NSUInteger MosaicAppKitTraceCount = 0;
-
-static void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector) {
-    if (MosaicAppKitTraceCount >= 256) {
-        return;
-    }
-    MosaicAppKitTraceCount += 1;
-    fprintf(stderr, "[MosaicAppKit] %s class=%s selector=%s\n",
-            phase,
-            objectClass != Nil ? class_getName(objectClass) : "<nil>",
-            selector != NULL ? sel_getName(selector) : "<none>");
-    fflush(stderr);
-}
-
-static void MosaicReturnZero(NSInvocation* invocation) {
-    NSUInteger length = invocation.methodSignature.methodReturnLength;
-    if (length == 0) {
-        return;
-    }
-    void* zero = calloc(1, length);
-    [invocation setReturnValue:zero];
-    free(zero);
-}
-
-/// Base object for optional AppKit surface area. Chromium probes a large
-/// number of desktop-only classes even when the corresponding feature is not
-/// used. Unknown selectors are accepted and return zero/nil, while the core
-/// window/view classes below provide real bridge behaviour.
-@interface MOSAICAppKitStub : NSObject @end
-@implementation MOSAICAppKitStub
-- (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
-    NSMethodSignature* signature = [super methodSignatureForSelector:selector];
-    if (signature == nil) {
-        MosaicTraceAppKit("fallback", object_getClass(self), selector);
-        signature = MosaicFallbackSignature(selector);
-    }
-    return signature;
-}
-- (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
-+ (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
-    NSMethodSignature* signature = [super methodSignatureForSelector:selector];
-    if (signature == nil) {
-        MosaicTraceAppKit("class fallback", self, selector);
-        signature = MosaicFallbackSignature(selector);
-    }
-    return signature;
-}
-+ (void)forwardInvocation:(NSInvocation*)invocation { MosaicReturnZero(invocation); }
-@end
-
-/// AppKit's responder root is part of the ABI of GUI frameworks. This bridge
-/// keeps the responder chain functional and forwards unhandled input to the
-/// next responder instead of exposing an inert class-only placeholder.
+// AppKit's responder root keeps the responder chain functional and forwards
+// unhandled input to the next responder instead of exposing an inert class.
 @interface NSResponder : MOSAICAppKitStub <NSCoding>
 @property(nonatomic, weak) NSResponder* nextResponder;
 - (instancetype)initWithCoder:(NSCoder*)coder;
