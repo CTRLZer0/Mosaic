@@ -1,3 +1,12 @@
+/*
+ * Mosaic — mapped Mach-O address translation.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: allocation-free VM/runtime/file address translation for mapped images.
+ * Changelog:
+ * - 2026-08-28: cache the last VM/file segment per thread for fixup hot paths.
+ */
 #include <mosaic/loader/MappedImage.h>
 
 #include <algorithm>
@@ -11,22 +20,65 @@ bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
 }
 
+bool vmRangeFits(const SegmentInfo& segment, uint64_t address, uint64_t size) {
+    if (segment.name == "__PAGEZERO" || segment.virtualSize == 0 ||
+        address < segment.virtualAddress) {
+        return false;
+    }
+    return rangeFits(address - segment.virtualAddress, size, segment.virtualSize);
+}
+
+bool fileOffsetFits(const SegmentInfo& segment, uint64_t fileOffset) {
+    return segment.fileSize > 0 && fileOffset >= segment.fileOffset &&
+           fileOffset - segment.fileOffset < segment.fileSize;
+}
+
+struct SegmentLookupCache {
+    const MappedImage* image = nullptr;
+    size_t vmIndex = std::numeric_limits<size_t>::max();
+    size_t fileIndex = std::numeric_limits<size_t>::max();
+};
+
+// Fixups and ObjC metadata walks usually touch many addresses inside the same
+// __DATA/__DATA_CONST segment. Keep the previous segment per thread so the
+// overwhelmingly common case is a pair of integer comparisons instead of a
+// linear scan. The cache never mutates MappedImage and therefore adds no locks
+// or cross-thread contention.
+thread_local SegmentLookupCache gSegmentLookupCache;
+
 }  // namespace
 
 std::optional<size_t> MappedImage::offsetForVMAddress(uint64_t preferredAddress,
                                                       uint64_t size) const {
-    const auto segment = std::find_if(info_.segments.begin(), info_.segments.end(),
-                                      [preferredAddress, size](const SegmentInfo& candidate) {
-        if (candidate.name == "__PAGEZERO" || candidate.virtualSize == 0 ||
-            preferredAddress < candidate.virtualAddress) {
-            return false;
-        }
-        return rangeFits(preferredAddress - candidate.virtualAddress, size,
-                         candidate.virtualSize);
-    });
-    if (segment == info_.segments.end() || preferredAddress < preferredBaseAddress_) {
+    if (preferredAddress < preferredBaseAddress_) {
         return std::nullopt;
     }
+
+    const SegmentInfo* segment = nullptr;
+    if (gSegmentLookupCache.image == this &&
+        gSegmentLookupCache.vmIndex < info_.segments.size()) {
+        const auto& cached = info_.segments[gSegmentLookupCache.vmIndex];
+        if (vmRangeFits(cached, preferredAddress, size)) {
+            segment = &cached;
+        }
+    }
+
+    if (segment == nullptr) {
+        const auto found = std::find_if(
+            info_.segments.begin(), info_.segments.end(),
+            [preferredAddress, size](const SegmentInfo& candidate) {
+                return vmRangeFits(candidate, preferredAddress, size);
+            });
+        if (found == info_.segments.end()) {
+            return std::nullopt;
+        }
+        const size_t index = static_cast<size_t>(found - info_.segments.begin());
+        gSegmentLookupCache.image = this;
+        gSegmentLookupCache.vmIndex = index;
+        segment = &*found;
+    }
+
+    (void)segment;
     const uint64_t offset = preferredAddress - preferredBaseAddress_;
     if (!rangeFits(offset, size, bytes_.size())) {
         return std::nullopt;
@@ -55,14 +107,30 @@ std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddre
 }
 
 std::optional<uint64_t> MappedImage::runtimeAddressForFileOffset(uint64_t fileOffset) const {
-    const auto segment = std::find_if(info_.segments.begin(), info_.segments.end(),
-                                      [fileOffset](const SegmentInfo& candidate) {
-        return candidate.fileSize > 0 && fileOffset >= candidate.fileOffset &&
-               fileOffset - candidate.fileOffset < candidate.fileSize;
-    });
-    if (segment == info_.segments.end()) {
-        return std::nullopt;
+    const SegmentInfo* segment = nullptr;
+    if (gSegmentLookupCache.image == this &&
+        gSegmentLookupCache.fileIndex < info_.segments.size()) {
+        const auto& cached = info_.segments[gSegmentLookupCache.fileIndex];
+        if (fileOffsetFits(cached, fileOffset)) {
+            segment = &cached;
+        }
     }
+
+    if (segment == nullptr) {
+        const auto found = std::find_if(
+            info_.segments.begin(), info_.segments.end(),
+            [fileOffset](const SegmentInfo& candidate) {
+                return fileOffsetFits(candidate, fileOffset);
+            });
+        if (found == info_.segments.end()) {
+            return std::nullopt;
+        }
+        const size_t index = static_cast<size_t>(found - info_.segments.begin());
+        gSegmentLookupCache.image = this;
+        gSegmentLookupCache.fileIndex = index;
+        segment = &*found;
+    }
+
     const uint64_t preferredAddress =
         segment->virtualAddress + (fileOffset - segment->fileOffset);
     return runtimeAddressForVMAddress(preferredAddress);
