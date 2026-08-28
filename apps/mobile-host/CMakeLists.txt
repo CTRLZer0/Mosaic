@@ -56,10 +56,12 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicCompatibilityDoctorPickerController.mm
     MosaicPerformanceCenterController.mm
     MosaicVirtualFileSystem.mm
+    MosaicSystemFilesController.mm
     MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
+    MosaicDesktopExperienceController+SystemApps.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
@@ -111,6 +113,7 @@ find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 # CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
 # libSystem); on macOS it also ships as a framework. Link it only when
 # find_library locates it, so iOS builds don't fail.
@@ -129,6 +132,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
