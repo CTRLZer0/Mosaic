@@ -5,12 +5,15 @@
  *
  * Module: authoritative window state, hit testing and normalized input routing.
  * Changelog:
+ * - 2026-08-28: apply multi-property mutations atomically and reject non-finite geometry.
  * - 2026-08-28: make state thread-safe, preserve focus invariants and localize pointer input.
  * - 2026-08-27: initial frontend-independent window model.
  */
 #include <mosaic/windowserver/WindowServer.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 
 namespace mosaic::windowserver {
@@ -32,6 +35,17 @@ auto findWindow(const std::vector<WindowDescriptor>& windows, WindowID id) {
 core::Status missing(WindowID id) {
     return core::Status::error(core::StatusCode::NotFound,
                                "window does not exist: " + std::to_string(id));
+}
+
+bool validFrame(const WindowFrame& frame) {
+    return std::isfinite(frame.x) && std::isfinite(frame.y) &&
+           std::isfinite(frame.width) && std::isfinite(frame.height) &&
+           frame.width >= 0.0 && frame.height >= 0.0;
+}
+
+bool sameFrame(const WindowFrame& left, const WindowFrame& right) {
+    return left.x == right.x && left.y == right.y &&
+           left.width == right.width && left.height == right.height;
 }
 
 std::vector<WindowDescriptor> orderedWindows(const std::vector<WindowDescriptor>& windows) {
@@ -64,6 +78,8 @@ void promoteTopVisibleWindow(std::vector<WindowDescriptor>& windows) {
 
 const WindowDescriptor* hitTestWindow(const std::vector<WindowDescriptor>& windows,
                                       double x, double y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) return nullptr;
+
     const WindowDescriptor* hit = nullptr;
     for (const auto& window : windows) {
         // Use half-open rectangles [origin, origin + size). Adjacent windows
@@ -86,7 +102,11 @@ bool isKeyboardEvent(input::EventType type) {
 }  // namespace
 
 WindowID WindowServer::createWindow(std::string title, WindowFrame frame) {
+    if (!validFrame(frame)) return 0;
+
     std::lock_guard lock(mutex_);
+    if (nextID_ == 0 || nextZOrder_ == std::numeric_limits<uint64_t>::max()) return 0;
+
     WindowDescriptor descriptor;
     descriptor.id = nextID_++;
     descriptor.title = std::move(title);
@@ -108,70 +128,108 @@ core::Status WindowServer::destroyWindow(WindowID id) {
     return core::Status::ok();
 }
 
-core::Status WindowServer::setTitle(WindowID id, std::string title) {
+core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
+    if (mutation.frame.has_value() && !validFrame(*mutation.frame)) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "window frame must contain finite, non-negative dimensions");
+    }
+    if (mutation.focused.value_or(false) && mutation.visible.has_value() &&
+        !*mutation.visible) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "a focused window cannot be explicitly hidden");
+    }
+
     std::lock_guard lock(mutex_);
     const auto found = findWindow(windows_, id);
     if (found == windows_.end()) return missing(id);
-    if (found->title == title) return core::Status::ok();
-    found->title = std::move(title);
-    ++revision_;
+
+    bool changed = false;
+    bool shouldPromote = false;
+
+    if (mutation.title.has_value() && found->title != *mutation.title) {
+        found->title = std::move(*mutation.title);
+        changed = true;
+    }
+    if (mutation.frame.has_value() && !sameFrame(found->frame, *mutation.frame)) {
+        found->frame = *mutation.frame;
+        changed = true;
+    }
+    if (mutation.fullscreen.has_value() && found->fullscreen != *mutation.fullscreen) {
+        found->fullscreen = *mutation.fullscreen;
+        changed = true;
+    }
+
+    if (mutation.visible.has_value() && found->visible != *mutation.visible) {
+        const bool wasFocused = found->focused;
+        found->visible = *mutation.visible;
+        changed = true;
+        if (!found->visible && wasFocused) {
+            found->focused = false;
+            shouldPromote = true;
+        }
+    }
+
+    if (mutation.focused.has_value()) {
+        if (*mutation.focused) {
+            bool alreadySoleFocus = found->visible && found->focused;
+            for (const auto& window : windows_) {
+                if (window.id != id && window.focused) {
+                    alreadySoleFocus = false;
+                    break;
+                }
+            }
+            if (!alreadySoleFocus) {
+                if (nextZOrder_ == std::numeric_limits<uint64_t>::max()) {
+                    return core::Status::error(core::StatusCode::InternalError,
+                                               "window z-order counter exhausted");
+                }
+                for (auto& window : windows_) window.focused = false;
+                found->visible = true;
+                found->focused = true;
+                found->zOrder = nextZOrder_++;
+                changed = true;
+                shouldPromote = false;
+            }
+        } else if (found->focused) {
+            found->focused = false;
+            changed = true;
+            shouldPromote = true;
+        }
+    }
+
+    if (shouldPromote) promoteTopVisibleWindow(windows_);
+    if (changed) ++revision_;
     return core::Status::ok();
+}
+
+core::Status WindowServer::setTitle(WindowID id, std::string title) {
+    WindowMutation mutation;
+    mutation.title = std::move(title);
+    return mutateWindow(id, std::move(mutation));
 }
 
 core::Status WindowServer::setFrame(WindowID id, WindowFrame frame) {
-    std::lock_guard lock(mutex_);
-    const auto found = findWindow(windows_, id);
-    if (found == windows_.end()) return missing(id);
-    if (frame.width < 0.0 || frame.height < 0.0) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "window dimensions cannot be negative");
-    }
-    if (found->frame.x == frame.x && found->frame.y == frame.y &&
-        found->frame.width == frame.width && found->frame.height == frame.height) {
-        return core::Status::ok();
-    }
-    found->frame = frame;
-    ++revision_;
-    return core::Status::ok();
+    WindowMutation mutation;
+    mutation.frame = frame;
+    return mutateWindow(id, std::move(mutation));
 }
 
 core::Status WindowServer::setVisible(WindowID id, bool visible) {
-    std::lock_guard lock(mutex_);
-    const auto found = findWindow(windows_, id);
-    if (found == windows_.end()) return missing(id);
-    if (found->visible == visible) return core::Status::ok();
-
-    const bool wasFocused = found->focused;
-    found->visible = visible;
-    if (!visible) {
-        found->focused = false;
-        if (wasFocused) promoteTopVisibleWindow(windows_);
-    }
-    ++revision_;
-    return core::Status::ok();
+    WindowMutation mutation;
+    mutation.visible = visible;
+    return mutateWindow(id, std::move(mutation));
 }
 
 core::Status WindowServer::focusWindow(WindowID id) {
-    std::lock_guard lock(mutex_);
-    const auto found = findWindow(windows_, id);
-    if (found == windows_.end()) return missing(id);
-
-    for (auto& window : windows_) window.focused = false;
-    found->focused = true;
-    found->visible = true;
-    found->zOrder = nextZOrder_++;
-    ++revision_;
-    return core::Status::ok();
+    WindowMutation mutation;
+    mutation.focused = true;
+    return mutateWindow(id, std::move(mutation));
 }
 
 core::Status WindowServer::setFullscreen(WindowID id, bool fullscreen) {
-    std::lock_guard lock(mutex_);
-    const auto found = findWindow(windows_, id);
-    if (found == windows_.end()) return missing(id);
-    if (found->fullscreen == fullscreen) return core::Status::ok();
-    found->fullscreen = fullscreen;
-    ++revision_;
-    return core::Status::ok();
+    WindowMutation mutation;
+    mutation.fullscreen = fullscreen;
+    return mutateWindow(id, std::move(mutation));
 }
 
 std::optional<WindowDescriptor> WindowServer::window(WindowID id) const {
