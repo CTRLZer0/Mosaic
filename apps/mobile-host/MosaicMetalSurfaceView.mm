@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: presents IOSurface-backed guest frames with the host Metal layer.
  * Changelog:
+ * - 2026-08-29 — downscale switcher snapshots without first duplicating the full IOSurface.
  * - 2026-08-29 — copy the attached IOSurface for low-frequency visual previews.
  * - 2026-08-28 — add the native guest surface presentation view.
  */
@@ -14,6 +15,8 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+
+#include <math.h>
 
 static const char kMosaicMetalSurfaceShader[] = R"MOSAIC_METAL(
 #include <metal_stdlib>
@@ -150,11 +153,8 @@ fragment float4 mosaic_fragment(
 - (nullable UIImage*)snapshotCurrentSurface {
     IOSurfaceRef surface = self.surface;
     if (surface == NULL) return nil;
-    // Retain across lock/copy in case clearSurface is triggered from another
-    // presentation callback on the main queue immediately after this call.
     CFRetain(surface);
-    IOReturn lockResult = IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
-    if (lockResult != kIOReturnSuccess) {
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) {
         CFRelease(surface);
         return nil;
     }
@@ -163,27 +163,39 @@ fragment float4 mosaic_fragment(
     const size_t height = IOSurfaceGetHeight(surface);
     const size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
     const void* baseAddress = IOSurfaceGetBaseAddress(surface);
-    UIImage* image = nil;
+    UIImage* result = nil;
     if (width > 0 && height > 0 && bytesPerRow >= width * 4 && baseAddress != NULL &&
-        height <= SIZE_MAX / bytesPerRow) {
-        size_t byteCount = height * bytesPerRow;
-        NSData* data = [NSData dataWithBytes:baseAddress length:byteCount];
-        CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+        bytesPerRow <= SIZE_MAX / height) {
+        size_t byteCount = bytesPerRow * height;
+        // The provider does not own or copy IOSurface memory. The CGImage is
+        // consumed synchronously while the surface stays read-locked.
+        CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, baseAddress, byteCount, NULL);
         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
         CGBitmapInfo bitmapInfo = kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst;
-        CGImageRef cgImage = CGImageCreate(width, height, 8, 32, bytesPerRow,
-                                           colorSpace, bitmapInfo, provider,
-                                           NULL, false, kCGRenderingIntentDefault);
-        if (cgImage != NULL) {
-            image = [UIImage imageWithCGImage:cgImage scale:1.0 orientation:UIImageOrientationUp];
-            CGImageRelease(cgImage);
+        CGImageRef source = CGImageCreate(width, height, 8, 32, bytesPerRow,
+                                          colorSpace, bitmapInfo, provider,
+                                          NULL, false, kCGRenderingIntentDefault);
+        if (source != NULL) {
+            CGFloat scale = MIN(1.0, 720.0 / (CGFloat)width);
+            CGSize target = CGSizeMake(MAX(1.0, floor((CGFloat)width * scale)),
+                                       MAX(1.0, floor((CGFloat)height * scale)));
+            UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
+            format.scale = 1.0;
+            UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
+                initWithSize:target format:format];
+            UIImage* sourceImage = [UIImage imageWithCGImage:source scale:1.0 orientation:UIImageOrientationUp];
+            result = [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+                context.CGContext.interpolationQuality = kCGInterpolationMedium;
+                [sourceImage drawInRect:CGRectMake(0.0, 0.0, target.width, target.height)];
+            }];
+            CGImageRelease(source);
         }
         CGColorSpaceRelease(colorSpace);
         CGDataProviderRelease(provider);
     }
     IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     CFRelease(surface);
-    return image;
+    return result;
 }
 
 - (void)renderCurrentTexture {
