@@ -586,7 +586,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             guard FileManager.default.fileExists(atPath: candidate) else {
                 continue
             }
-            if dlopen(candidate, RTLD_LAZY | RTLD_GLOBAL) != nil {
+            // Resolve provider imports before the guest is loaded. A number
+            // of desktop SDK symbols are optional on iOS but mandatory in a
+            // guest's two-level namespace; leaving them lazy can preserve a
+            // null lazy pointer even when the typed provider is present.
+            if dlopen(candidate, RTLD_NOW | RTLD_GLOBAL) != nil {
                 let frameworkURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
                 if let bundle = Bundle(url: frameworkURL) {
                     loadedCompatibilityBundles.append(bundle)
