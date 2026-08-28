@@ -6,6 +6,7 @@
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
  * - 2026-08-28 — pass the process environment to guest main entry points.
+ * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
  */
 
 import Darwin
@@ -178,6 +179,14 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 // a stable, collision-free filename so the host can consume
                 // the latest frame while the guest event loop is alive.
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
+                // Qt's Cocoa plugin calls TransformProcessType for plain
+                // macOS executables. That Process Manager operation has no
+                // iOS equivalent and the compatibility symbol is intentionally
+                // inert; skip the transition so Cocoa can continue into its
+                // screen/event initialization on the iOS host.
+                if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
+                    setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
+                }
                 // Qt otherwise collapses all platform-plugin load failures to
                 // the generic "cocoa was found" message. Keep its loader
                 // diagnostics in the persistent per-run log.
