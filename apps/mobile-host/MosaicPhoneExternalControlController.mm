@@ -5,6 +5,7 @@
  *
  * Module: trackpad, keyboard and launcher for the external Mosaic desktop.
  * Changelog:
+ * - 2026-08-29: add velocity-adaptive precision pointer acceleration.
  * - 2026-08-29: enforce external guest ownership in the controller UI.
  * - 2026-08-29: harden compact/landscape layout and keyboard capture.
  * - 2026-08-29: initial controller-mode implementation.
@@ -15,7 +16,23 @@
 #import "MosaicLibrary.h"
 #import "MosaicRemoteInputRouter.h"
 
+#include <math.h>
+
 NS_ASSUME_NONNULL_BEGIN
+
+static CGFloat MosaicTrackpadGain(CGPoint velocity) {
+    const CGFloat speed = hypot(velocity.x, velocity.y);
+    if (speed <= 90.0) return 0.48;
+    if (speed <= 420.0) {
+        const CGFloat t = (speed - 90.0) / 330.0;
+        return 0.48 + t * 0.42;
+    }
+    if (speed <= 1200.0) {
+        const CGFloat t = (speed - 420.0) / 780.0;
+        return 0.90 + t * 0.50;
+    }
+    return MIN(1.72, 1.40 + (speed - 1200.0) / 5000.0);
+}
 
 @interface MosaicExternalKeyboardCaptureView : UIView <UIKeyInput>
 @property(nonatomic, copy, nullable) void (^textHandler)(NSString* text);
@@ -290,10 +307,11 @@ NS_ASSUME_NONNULL_BEGIN
     [gesture setTranslation:CGPointZero inView:self.trackpadView];
     CGSize size = self.trackpadView.bounds.size;
     if (size.width <= 1.0 || size.height <= 1.0) return;
-    const CGFloat sensitivity = 1.35;
+
+    const CGFloat gain = MosaicTrackpadGain([gesture velocityInView:self.trackpadView]);
     self.normalizedCursor = CGPointMake(
-        MIN(1.0, MAX(0.0, self.normalizedCursor.x + translation.x / size.width * sensitivity)),
-        MIN(1.0, MAX(0.0, self.normalizedCursor.y + translation.y / size.height * sensitivity)));
+        MIN(1.0, MAX(0.0, self.normalizedCursor.x + translation.x / size.width * gain)),
+        MIN(1.0, MAX(0.0, self.normalizedCursor.y + translation.y / size.height * gain)));
     self.cursorView.center = CGPointMake(size.width * self.normalizedCursor.x,
                                          size.height * self.normalizedCursor.y);
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseMove"
