@@ -99,7 +99,7 @@ static std::vector<std::byte> apfsFixture(){
     const auto vv=vomap+bs-40-16; le32(b,vv,0); le64(b,vv+8,6);
 
     // Variable-kv root/leaf fs-tree with inode, directory record and file extent.
-    const auto tree=block(6); le16(b,tree+32,0x0003); le32(b,tree+36,3); le16(b,tree+40,0); le16(b,tree+42,24);
+    const auto tree=block(6); le16(b,tree+32,0x0003); le32(b,tree+36,4); le16(b,tree+40,0); le16(b,tree+42,32);
     const auto keyBase=tree+80; const auto valBase=tree+bs-40;
     // inode key/value for inode 10, private id 11, regular mode, logical size 5.
     le16(b,tree+56,0); le16(b,tree+58,8); le16(b,tree+60,108); le16(b,tree+62,108);
@@ -115,6 +115,12 @@ static std::vector<std::byte> apfsFixture(){
     le16(b,tree+72,extentKey); le16(b,tree+74,16); le16(b,tree+76,150); le16(b,tree+78,24);
     le64(b,keyBase+extentKey,(8ull<<60)|11ull); le64(b,keyBase+extentKey+8,0);
     auto extent=valBase-150; le64(b,extent,5); le64(b,extent+8,7);
+    // APFS also stores a private metadata namespace below parent sentinel 1.
+    // It must not make an otherwise valid directory chain appear corrupted.
+    constexpr char privateName[]="private-dir"; constexpr std::uint32_t privateNameBytes=sizeof(privateName);
+    const auto privateKeyOffset=extentKey+16; le16(b,tree+80+24,privateKeyOffset); le16(b,tree+80+26,12+privateNameBytes); le16(b,tree+80+28,168); le16(b,tree+80+30,18);
+    le64(b,keyBase+privateKeyOffset,(9ull<<60)|1ull); le32(b,keyBase+privateKeyOffset+8,privateNameBytes); std::memcpy(b.data()+keyBase+privateKeyOffset+12,privateName,privateNameBytes);
+    auto privateValue=valBase-168; le64(b,privateValue,3); le16(b,privateValue+16,4);
     std::memcpy(b.data()+block(7),"hello",5);
     return b;
 }
@@ -170,7 +176,7 @@ int main(){
     std::vector<std::uint64_t> progressBytes;std::vector<std::uint64_t> progressTotals;UnpackOptions tracked;tracked.progress=[&](std::uint64_t done,std::uint64_t total){progressBytes.push_back(done);progressTotals.push_back(total);};UnpackReport trackedReport;st=AppleDiskUnpacker::unpack(good,root/"progressout",tracked,&trackedReport);assert(st&&trackedReport.files==1&&!progressBytes.empty()&&progressBytes.front()==0&&progressBytes.back()==5&&progressTotals.back()==5);
     auto dmg=root/"zlib.dmg";write(dmg,udifZlibFixture());u=false;st=AppleDiskUnpacker::inspect(dmg,k,u);assert(st&&u&&k==FileSystemKind::HFSPlus);UnpackReport dr;st=AppleDiskUnpacker::unpack(dmg,root/"dmgout",{},&dr);assert(st&&dr.sourceWasUDIF&&dr.files==1);std::ifstream df(root/"dmgout"/"hello.txt",std::ios::binary);std::string ds(5,'\0');df.read(ds.data(),5);assert(ds=="hello");
     auto bzip=root/"bzip2.dmg";write(bzip,udifBzip2Fixture());u=false;st=AppleDiskUnpacker::inspect(bzip,k,u);assert(st&&u&&k==FileSystemKind::HFSPlus);UnpackReport br;st=AppleDiskUnpacker::unpack(bzip,root/"bzipout",{},&br);assert(st&&br.sourceWasUDIF&&br.files==1);std::ifstream bf(root/"bzipout"/"hello.txt",std::ios::binary);std::string bs(5,'\0');bf.read(bs.data(),5);assert(bs=="hello");
-    auto ap=root/"apfs.img";write(ap,apfsFixture());u=true;st=AppleDiskUnpacker::inspect(ap,k,u);assert(st&&!u&&k==FileSystemKind::APFS);UnpackReport ar;st=AppleDiskUnpacker::unpack(ap,root/"apfsout",{},&ar);assert(st&&ar.files==1);std::ifstream af(root/"apfsout"/"hello.txt",std::ios::binary);std::string as(5,'\0');af.read(as.data(),5);assert(as=="hello");
+    auto ap=root/"apfs.img";write(ap,apfsFixture());u=true;st=AppleDiskUnpacker::inspect(ap,k,u);assert(st&&!u&&k==FileSystemKind::APFS);UnpackReport ar;st=AppleDiskUnpacker::unpack(ap,root/"apfsout",{},&ar);assert(st&&ar.files==1&&ar.directories==0&&!std::filesystem::exists(root/"apfsout"/"private-dir"));std::ifstream af(root/"apfsout"/"hello.txt",std::ios::binary);std::string as(5,'\0');af.read(as.data(),5);assert(as=="hello");
     // Truncation and bogus APFS/NXSB block-size cases must fail without touching memory out of bounds.
     write(root/"tiny.img",std::vector<std::byte>(17));st=AppleDiskUnpacker::inspect(root/"tiny.img",k,u);assert(!st);
     std::vector<std::byte> apfs(4096);apfs[32]=std::byte{'N'};apfs[33]=std::byte{'X'};apfs[34]=std::byte{'S'};apfs[35]=std::byte{'B'};apfs[36]=std::byte{1};write(root/"bad-apfs.img",apfs);st=AppleDiskUnpacker::unpack(root/"bad-apfs.img",root/"badout");assert(!st);
