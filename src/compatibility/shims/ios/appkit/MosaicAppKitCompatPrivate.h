@@ -6,6 +6,7 @@
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
  * - 2026-08-28 — introduce the private contract used by split AppKit surfaces.
+ * - 2026-08-28 — centralize event types and cross-surface input state.
  */
 
 #ifndef MOSAIC_APPKIT_COMPAT_PRIVATE_H
@@ -21,10 +22,83 @@ typedef NSString* NSPasteboardType;
 @interface MOSAICAppKitStub : NSObject
 @end
 
+typedef NSUInteger NSEventType;
+typedef NSUInteger NSEventGestureAxis;
+enum {
+    NSEventTypeLeftMouseDown = 1,
+    NSEventTypeLeftMouseUp = 2,
+    NSEventTypeRightMouseDown = 3,
+    NSEventTypeRightMouseUp = 4,
+    NSEventTypeMouseMoved = 5,
+    NSEventTypeLeftMouseDragged = 6,
+    NSEventTypeRightMouseDragged = 7,
+    NSEventTypeMouseEntered = 8,
+    NSEventTypeMouseExited = 9,
+    NSEventTypeKeyDown = 10,
+    NSEventTypeKeyUp = 11,
+    NSEventTypeFlagsChanged = 12,
+    NSEventTypeScrollWheel = 22,
+    NSEventTypeApplicationDefined = 15,
+    NSEventTypeOtherMouseDown = 25,
+    NSEventTypeOtherMouseUp = 26,
+    NSEventTypeOtherMouseDragged = 27,
+};
+
+@class NSWindow;
+@class NSEvent;
+@class NSView;
+
+@interface NSEvent : MOSAICAppKitStub
+@property(nonatomic, assign) NSEventType type;
+@property(nonatomic, assign) CGPoint locationInWindow;
+@property(nonatomic, assign) NSUInteger modifierFlags;
+@property(nonatomic, assign) NSInteger buttonNumber;
+@property(nonatomic, assign) NSTimeInterval timestamp;
+@property(nonatomic, assign) NSInteger windowNumber;
+@property(nonatomic, assign) short subtype;
+@property(nonatomic, assign) NSInteger data1;
+@property(nonatomic, assign) NSInteger data2;
+@property(nonatomic, assign) double scrollingDeltaX;
+@property(nonatomic, assign) double scrollingDeltaY;
+@property(nonatomic, assign) double deltaX;
+@property(nonatomic, assign) double deltaY;
+@property(nonatomic, assign) NSUInteger keyCode;
+@property(nonatomic, copy) NSString* characters;
+@property(nonatomic, copy) NSString* charactersIgnoringModifiers;
+@property(nonatomic, assign) BOOL isARepeat;
+@property(nonatomic, strong) NSWindow* window;
++ (instancetype)otherEventWithType:(NSEventType)type
+                           location:(CGPoint)location
+                      modifierFlags:(NSUInteger)modifierFlags
+                          timestamp:(NSTimeInterval)timestamp
+                       windowNumber:(NSInteger)windowNumber
+                            context:(id)context
+                            subtype:(short)subtype
+                              data1:(NSInteger)data1
+                              data2:(NSInteger)data2;
++ (instancetype)mosaicEventWithType:(NSEventType)type
+                            location:(CGPoint)location
+                      modifierFlags:(NSUInteger)modifierFlags
+                        buttonNumber:(NSInteger)buttonNumber
+                     scrollingDeltaX:(double)scrollingDeltaX
+                     scrollingDeltaY:(double)scrollingDeltaY
+                            keyCode:(NSUInteger)keyCode
+                         characters:(NSString*)characters
+              charactersIgnoringModifiers:(NSString*)charactersIgnoringModifiers
+                            isRepeat:(BOOL)isRepeat;
++ (CGPoint)mouseLocation;
++ (CGPoint)mouseLocationOutsideOfEventStream;
+- (BOOL)hasPreciseScrollingDeltas;
+- (BOOL)isDirectionInvertedFromDevice;
+@end
+
+extern NSView* MosaicEventView;
+extern NSWindow* MosaicEventWindow;
+void MosaicPollInputEvents(void);
+
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector);
 
 extern NSString* const NSGenericRGBColorSpace;
 extern NSString* const NSAppearanceNameAqua;
 
 #endif
-

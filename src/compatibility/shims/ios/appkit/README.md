@@ -7,7 +7,9 @@ This directory keeps the AppKit compatibility layer split by responsibility:
 
 | Surface | Source | Ownership |
 | --- | --- | --- |
-| Core runtime | MosaicAppKitCompat.m | Application lifecycle, responder chain, views, windows, input, and OpenGL presentation |
+| Core runtime | MosaicAppKitCompat.m | Application lifecycle, responder chain, views, and windows |
+| Input surface | MosaicAppKitInput.m | Event objects and append-only host input delivery |
+| OpenGL surface | MosaicAppKitOpenGL.m | EAGL-backed context, framebuffer readback, and frame publication |
 | Fallback runtime | MosaicAppKitRuntime.m | Selector forwarding and the shared optional-class base |
 | Data exports | MosaicAppKitData.m | AppKit constants, notification names, and scalar accessibility entry points |
 | Generated exports | MosaicAppKitGeneratedSymbols.m | Reproducible generated symbols; do not hand-edit the block |
