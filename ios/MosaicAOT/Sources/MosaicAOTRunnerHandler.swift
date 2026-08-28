@@ -549,6 +549,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             bundledFrameworksURL.appendingPathComponent("MosaicAppKitCompat.framework/MosaicAppKitCompat").path,
             bundledFrameworksURL.appendingPathComponent("MC.framework/MC").path,
             bundledFrameworksURL.appendingPathComponent("M2.framework/M2").path,
+            bundledFrameworksURL.appendingPathComponent("CFN.framework/CFN").path,
             bundledFrameworksURL.appendingPathComponent("MI.framework/MI").path,
             bundledFrameworksURL.appendingPathComponent("MH.framework/MH").path,
             bundledFrameworksURL.appendingPathComponent("M8.framework/M8").path,

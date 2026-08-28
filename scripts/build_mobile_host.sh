@@ -139,6 +139,21 @@ if [ -d "$APPEX_OUT/Frameworks/M2.framework" ] &&
         "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
 fi
 
+if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ] &&
+   [ ! -f "$APPEX_OUT/Frameworks/CFN.framework/Info.plist" ]; then
+    plutil -create xml1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    plutil -insert CFBundleExecutable -string CFN \
+        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCFNetworkCompat \
+        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    plutil -insert CFBundlePackageType -string FMWK \
+        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    plutil -insert CFBundleShortVersionString -string 1.0 \
+        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    plutil -insert CFBundleVersion -string 1 \
+        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+fi
+
 # Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
 # CoreText, Foundation, AuthenticationServices, SafariServices,
 # LocalAuthenticationEmbeddedUI, CoreLocation): MZ is the canonical provider.
@@ -192,6 +207,10 @@ fi
 if [ -d "$APPEX_OUT/Frameworks/MC.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
         "$APPEX_OUT/Frameworks/MC.framework"
+fi
+if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none \
+        "$APPEX_OUT/Frameworks/CFN.framework"
 fi
 if [ -d "$APPEX_OUT/Frameworks/MZ.framework" ]; then
     codesign --force --sign "$IDENTITY" --timestamp=none \
