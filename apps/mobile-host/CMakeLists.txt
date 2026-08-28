@@ -70,6 +70,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicExternalDisplayCoordinator.mm
     MosaicPhoneExternalControlController.mm
     MosaicPhoneController.mm
+    MosaicPhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
