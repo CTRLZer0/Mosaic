@@ -5,6 +5,7 @@
  *
  * Module: launches one guest and presents its framebuffer, input and host bridges.
  * Changelog:
+ * - 2026-08-29: expose normalized remote-input entry points for external-display controllers.
  * - 2026-08-28: expose bounded AppKit main-menu snapshot/action bridge.
  */
 #import <UIKit/UIKit.h>
@@ -36,6 +37,22 @@ NS_ASSUME_NONNULL_BEGIN
 /// Sends one root-to-leaf menu-item index path back through the same guest input
 /// transport used by keyboard/pointer events.
 - (void)performGuestMenuCommandPath:(NSArray<NSNumber*>*)path;
+
+/// External-display controllers use normalized coordinates so the phone never
+/// needs to know the guest framebuffer's current letterboxed UIKit geometry.
+/// `normalizedPoint` is clamped to [0, 1] in each axis.
+- (void)sendRemotePointerPhase:(NSString*)phase
+                normalizedPoint:(CGPoint)normalizedPoint
+                         buttons:(NSUInteger)buttons
+                          button:(NSInteger)button;
+- (void)sendRemoteScrollAtNormalizedPoint:(CGPoint)normalizedPoint
+                                   deltaX:(CGFloat)deltaX
+                                   deltaY:(CGFloat)deltaY;
+- (void)sendRemoteKeyPhase:(NSString*)phase
+                   keyCode:(NSUInteger)keyCode
+                characters:(NSString*)characters
+                 modifiers:(NSUInteger)modifiers
+                  isRepeat:(BOOL)isRepeat;
 
 @end
 
