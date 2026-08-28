@@ -362,6 +362,7 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: MosaicAOT
+        NSLocalNetworkUsageDescription: Mosaic uses the local network only when the active guest requests LAN services.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.ar.viewer
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicAOTRunnerHandler
