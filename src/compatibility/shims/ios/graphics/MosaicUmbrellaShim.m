@@ -43,13 +43,3 @@
 @implementation SFUniversalLink @end
 /* The provider contains only ObjC class identities and native re-exports. */
 NSString* const NSUserNotificationDefaultSoundName = @"NSUserNotificationDefaultSoundName";
-
-// Return the host GPU through the macOS ownership contract.
-__attribute__((visibility("default")))
-NSArray<id<MTLDevice>>* MTLCopyAllDevices(void) {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (device == nil) {
-        return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[]);
-    }
-    return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[device]);
-}

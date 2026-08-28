@@ -6,6 +6,7 @@
  * Module: macOS Metal device enumeration compatibility on iOS.
  * Changelog:
  * - 2026-08-27 — replace the untyped observer fallback with native enumeration.
+ * - 2026-08-28 — move the provider into a standalone Metal framework.
  */
 
 #import <Foundation/Foundation.h>
@@ -13,6 +14,18 @@
 
 typedef void (^MosaicMetalDeviceNotificationHandler)(id<MTLDevice> device,
                                                      NSString* notificationName);
+
+// Keep the desktop enumeration entry point beside the provider that owns the
+// Metal re-export. This avoids routing a Metal load through the broad SDK
+// umbrella, whose optional framework dependencies are not required by Qt.
+__attribute__((used, visibility("default")))
+NSArray<id<MTLDevice>>* MTLCopyAllDevices(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    if (device == nil) {
+        return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[]);
+    }
+    return (__bridge NSArray<id<MTLDevice>>*)CFBridgingRetain(@[device]);
+}
 
 __attribute__((used, visibility("default")))
 NSArray<id<MTLDevice>>* MTLCopyAllDevicesWithObserver(

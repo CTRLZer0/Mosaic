@@ -556,6 +556,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             bundledFrameworksURL.appendingPathComponent("MQ.framework/MQ").path,
             bundledFrameworksURL.appendingPathComponent("MS.framework/MS").path,
             bundledFrameworksURL.appendingPathComponent("MT.framework/MT").path,
+            bundledFrameworksURL.appendingPathComponent("MV.framework/MV").path,
+            bundledFrameworksURL.appendingPathComponent("MW.framework/MW").path,
             bundledFrameworksURL.appendingPathComponent("MZ.framework/MZ").path,
             bundledFrameworksURL.appendingPathComponent("MHIT.framework/MHIT").path,
             bundledFrameworksURL.appendingPathComponent("MosaicIOKitShim.framework/MosaicIOKitShim").path,
@@ -574,6 +576,14 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 } else {
                     loaded.append(URL(fileURLWithPath: candidate).deletingPathExtension().lastPathComponent)
                 }
+            } else {
+                let frameworkName = URL(fileURLWithPath: candidate)
+                    .deletingLastPathComponent()
+                    .deletingPathExtension()
+                    .lastPathComponent
+                let reason = dlerror().map { String(cString: $0) }
+                    ?? "dyld non ha fornito dettagli"
+                loaded.append("\(frameworkName)[load failed: \(reason)]")
             }
         }
         return loaded
