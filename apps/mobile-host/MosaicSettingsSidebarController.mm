@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-29: expose the phone Home editor only on iPhone.
  * - 2026-08-29: push details on compact phone navigation instead of requiring a split view.
  * - 2026-08-28: route logs through a dedicated lightweight overview.
  * - 2026-08-28: route heavy categories to dedicated responsive controllers.
@@ -14,6 +15,7 @@
 #import "MosaicAccountController.h"
 #import "MosaicAppearanceSettingsController.h"
 #import "MosaicLogOverviewController.h"
+#import "MosaicPhoneHomeEditorController.h"
 #import "MosaicResponsiveSettingsController.h"
 #import "MosaicStorageSettingsController.h"
 
@@ -22,6 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 static NSString* const kRouteGeneral = @"general";
 static NSString* const kRouteAccount = @"account";
 static NSString* const kRouteAppearance = @"appearance";
+static NSString* const kRoutePhoneHome = @"phone-home";
 static NSString* const kRouteLibrary = @"library";
 static NSString* const kRouteExecution = @"execution";
 static NSString* const kRouteCompatibility = @"compatibility";
@@ -58,17 +61,23 @@ static NSString* const kRouteDeveloper = @"developer";
             forCellWithReuseIdentifier:@"SidebarCell"];
     self.collectionView.backgroundColor = UIColor.clearColor;
 
-    self.categories = @[
+    NSMutableArray<NSDictionary*>* categories = [@[
         @{ @"title" : @"Generale", @"icon" : @"gearshape", @"route" : kRouteGeneral },
         @{ @"title" : @"Account", @"icon" : @"person.crop.circle", @"route" : kRouteAccount },
         @{ @"title" : @"Aspetto", @"icon" : @"paintbrush", @"route" : kRouteAppearance },
+    ] mutableCopy];
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        [categories addObject:@{ @"title" : @"Home iPhone", @"icon" : @"apps.iphone", @"route" : kRoutePhoneHome }];
+    }
+    [categories addObjectsFromArray:@[
         @{ @"title" : @"Libreria", @"icon" : @"square.grid.2x2", @"route" : kRouteLibrary },
         @{ @"title" : @"Esecuzione", @"icon" : @"cpu", @"route" : kRouteExecution },
         @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield", @"route" : kRouteCompatibility },
         @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive", @"route" : kRouteStorage },
         @{ @"title" : @"Log", @"icon" : @"doc.text", @"route" : kRouteLogs },
         @{ @"title" : @"Sviluppatore", @"icon" : @"hammer", @"route" : kRouteDeveloper },
-    ];
+    ]];
+    self.categories = categories;
 }
 
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView*)collectionView {
@@ -96,42 +105,32 @@ static NSString* const kRouteDeveloper = @"developer";
     content.imageProperties.tintColor = UIColor.secondaryLabelColor;
     content.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
     cell.contentConfiguration = content;
-    cell.accessories = @[ [UICellAccessory disclosureIndicatorAccessory] ];
+    cell.accessories = self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact
+        ? @[ [UICellAccessory disclosureIndicatorAccessory] ] : @[];
     return cell;
 }
 
 - (UIViewController*)makeControllerForRoute:(NSString*)route {
-    if ([route isEqualToString:kRouteAccount]) {
-        return [[MosaicAccountController alloc] init];
-    }
-    if ([route isEqualToString:kRouteAppearance]) {
-        return [[MosaicAppearanceSettingsController alloc] init];
-    }
+    if ([route isEqualToString:kRouteAccount]) return [[MosaicAccountController alloc] init];
+    if ([route isEqualToString:kRouteAppearance]) return [[MosaicAppearanceSettingsController alloc] init];
+    if ([route isEqualToString:kRoutePhoneHome]) return [[MosaicPhoneHomeEditorController alloc] init];
     if ([route isEqualToString:kRouteLibrary]) {
-        return [[MosaicStorageSettingsController alloc]
-            initWithMode:MOSAICStorageSettingsModeLibrary];
+        return [[MosaicStorageSettingsController alloc] initWithMode:MOSAICStorageSettingsModeLibrary];
     }
     if ([route isEqualToString:kRouteStorage]) {
-        return [[MosaicStorageSettingsController alloc]
-            initWithMode:MOSAICStorageSettingsModeStorage];
+        return [[MosaicStorageSettingsController alloc] initWithMode:MOSAICStorageSettingsModeStorage];
     }
     if ([route isEqualToString:kRouteExecution]) {
-        return [[MosaicResponsiveSettingsController alloc]
-            initWithMode:MOSAICResponsiveSettingsModeExecution];
+        return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeExecution];
     }
     if ([route isEqualToString:kRouteCompatibility]) {
-        return [[MosaicResponsiveSettingsController alloc]
-            initWithMode:MOSAICResponsiveSettingsModeCompatibility];
+        return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeCompatibility];
     }
     if ([route isEqualToString:kRouteDeveloper]) {
-        return [[MosaicResponsiveSettingsController alloc]
-            initWithMode:MOSAICResponsiveSettingsModeDeveloper];
+        return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeDeveloper];
     }
-    if ([route isEqualToString:kRouteLogs]) {
-        return [[MosaicLogOverviewController alloc] init];
-    }
-    return [[MosaicResponsiveSettingsController alloc]
-        initWithMode:MOSAICResponsiveSettingsModeGeneral];
+    if ([route isEqualToString:kRouteLogs]) return [[MosaicLogOverviewController alloc] init];
+    return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeGeneral];
 }
 
 - (void)collectionView:(UICollectionView*)collectionView
@@ -144,8 +143,6 @@ static NSString* const kRouteDeveloper = @"developer";
         self.cachedDetails[route] = detail;
     }
 
-    // iPhone/compact navigation is a normal push stack. iPad keeps the
-    // two-column replacement semantics used by the desktop settings surface.
     if (self.splitViewController == nil ||
         self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact) {
         if (detail.navigationController == self.navigationController &&
