@@ -3,11 +3,15 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: non-modal progress and background operation history.
+ * Module: non-modal progress, operation history and desktop diagnostic tools.
  * Changelog:
+ * - 2026-08-28: expose Compatibility Doctor and Performance Center.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicActivityCenter.h"
+
+#import "MosaicCompatibilityDoctorPickerController.h"
+#import "MosaicPerformanceCenterController.h"
 
 NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicActivityCenterDidChangeNotification";
 
@@ -127,35 +131,46 @@ NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicAct
 
 @implementation MosaicActivityCenterController
 
-- (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
-}
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Attività";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+    self.title = @"Attività e strumenti";
+    UIBarButtonItem* clear = [[UIBarButtonItem alloc]
         initWithTitle:@"Pulisci" style:UIBarButtonItemStylePlain target:self action:@selector(clearFinished)];
+    UIBarButtonItem* tools = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver"]
+                style:UIBarButtonItemStylePlain target:self action:nil];
+    UIAction* doctor = [UIAction actionWithTitle:@"Compatibility Doctor"
+        image:[UIImage systemImageNamed:@"stethoscope"] identifier:nil handler:^(__kindof UIAction* action) {
+        (void)action;
+        MosaicCompatibilityDoctorPickerController* picker = [[MosaicCompatibilityDoctorPickerController alloc] init];
+        [self.navigationController pushViewController:picker animated:YES];
+    }];
+    UIAction* performance = [UIAction actionWithTitle:@"Performance Center"
+        image:[UIImage systemImageNamed:@"gauge.with.dots.needle.50percent"] identifier:nil handler:^(__kindof UIAction* action) {
+        (void)action;
+        MosaicPerformanceCenterController* center = [[MosaicPerformanceCenterController alloc] init];
+        [self.navigationController pushViewController:center animated:YES];
+    }];
+    tools.menu = [UIMenu menuWithTitle:@"Strumenti Mosaic" children:@[ doctor, performance ]];
+    self.navigationItem.rightBarButtonItems = @[ clear, tools ];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(centerDidChange:)
                                                name:MosaicActivityCenterDidChangeNotification object:nil];
 }
 
-- (void)dealloc {
-    [NSNotificationCenter.defaultCenter removeObserver:self];
-}
+- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)centerDidChange:(NSNotification*)notification {
     (void)notification;
     [self.tableView reloadData];
 }
 
-- (void)clearFinished {
-    [MosaicActivityCenter.sharedCenter clearFinishedActivities];
-}
+- (void)clearFinished { [MosaicActivityCenter.sharedCenter clearFinishedActivities]; }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView; (void)section;
-    return (NSInteger)MosaicActivityCenter.sharedCenter.items.count;
+    return MAX((NSInteger)MosaicActivityCenter.sharedCenter.items.count, 1);
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -163,7 +178,15 @@ NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicAct
     MosaicActivityCell* cell = [tableView dequeueReusableCellWithIdentifier:identifier];
     if (cell == nil) cell = [[MosaicActivityCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                                       reuseIdentifier:identifier];
-    MosaicActivityItem* item = MosaicActivityCenter.sharedCenter.items[(NSUInteger)indexPath.row];
+    NSArray<MosaicActivityItem*>* items = MosaicActivityCenter.sharedCenter.items;
+    if (items.count == 0) {
+        cell.textLabel.text = @"Nessuna attività recente";
+        cell.detailTextLabel.text = @"Avvii e preparazioni AOT compariranno qui senza interrompere il desktop.";
+        cell.imageView.image = [UIImage systemImageNamed:@"checkmark.circle"];
+        cell.progressView.hidden = YES;
+        return cell;
+    }
+    MosaicActivityItem* item = items[(NSUInteger)indexPath.row];
     cell.textLabel.text = item.title;
     cell.detailTextLabel.text = item.detail;
     NSString* symbol = item.state == MosaicActivityStateRunning ? @"clock.arrow.circlepath" :
