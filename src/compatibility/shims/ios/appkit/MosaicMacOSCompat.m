@@ -12,6 +12,7 @@
  * - 2026-08-28 — expose the Carbon text-input handoff used by Qt 6.
  * - 2026-08-28 — expose the typed icon lookup fallback used by Qt Cocoa.
  * - 2026-08-28 — expose the matching icon release fallback.
+ * - 2026-08-28 — correct the four-argument Carbon icon lookup ABI.
  */
 
 #import <Foundation/Foundation.h>
@@ -71,7 +72,9 @@ CFStringRef kAXTrustedCheckOptionPrompt = CFSTR("AXTrustedCheckOptionPrompt");
 typedef struct MosaicIconRefOpaque* MosaicIconRef;
 
 __attribute__((used, visibility("default")))
-int32_t GetIconRef(uint32_t creator, uint32_t iconType, MosaicIconRef* iconRef) {
+int32_t GetIconRef(int16_t volumeReference, uint32_t creator, uint32_t iconType,
+                   MosaicIconRef* iconRef) {
+    (void)volumeReference;
     (void)creator;
     (void)iconType;
     if (iconRef != NULL) {
