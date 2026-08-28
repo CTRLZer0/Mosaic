@@ -1,14 +1,19 @@
 /*
- * Mosaic — guest remote input bridge.
+ * Mosaic — guest remote input and presentation bridge.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: normalized external-controller input routed through the existing
- * guest input transport without synthesizing UIKit events.
+ * Module: normalized external-controller input and low-frequency visual
+ * snapshots routed through existing guest presentation/transport primitives.
  * Changelog:
+ * - 2026-08-29: capture Metal guests directly from their attached IOSurface.
  * - 2026-08-29: initial external-display remote input bridge.
  */
 #import "MosaicGuestConsoleController.h"
+
+#import <QuartzCore/QuartzCore.h>
+
+#import "MosaicMetalSurfaceView.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -17,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// path remain unchanged while reusing exactly the same serialized transport.
 @interface MosaicGuestConsoleController (MosaicRemoteInputPrivate)
 - (UIView*)guestImageView;
+- (MosaicMetalSurfaceView*)guestMetalView;
 - (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button;
 - (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
@@ -34,6 +40,27 @@ static CGPoint MOSAICPointForNormalizedGuestInput(UIView* inputView, CGPoint nor
     CGRect bounds = inputView.bounds;
     return CGPointMake(CGRectGetMinX(bounds) + CGRectGetWidth(bounds) * x,
                        CGRectGetMinY(bounds) + CGRectGetHeight(bounds) * y);
+}
+
+- (nullable UIImage*)snapshotGuestPresentation {
+    UIImage* surfaceImage = [[self guestMetalView] snapshotCurrentSurface];
+    if (surfaceImage != nil) return surfaceImage;
+    if (!self.isViewLoaded || CGRectIsEmpty(self.view.bounds)) return nil;
+
+    CGSize source = self.view.bounds.size;
+    CGFloat factor = MIN(1.0, 720.0 / MAX(source.width, 1.0));
+    CGSize target = CGSizeMake(MAX(1.0, floor(source.width * factor)),
+                               MAX(1.0, floor(source.height * factor)));
+    UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
+        initWithSize:target format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+        CGContextSaveGState(context.CGContext);
+        CGContextScaleCTM(context.CGContext, factor, factor);
+        [self.view.layer renderInContext:context.CGContext];
+        CGContextRestoreGState(context.CGContext);
+    }];
 }
 
 - (void)sendRemotePointerPhase:(NSString*)phase
