@@ -92,7 +92,7 @@
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
+        <true/>
         <key>UISceneConfigurations</key>
         <dict>
             <key>UIWindowSceneSessionRoleApplication</key>
@@ -102,6 +102,15 @@
                     <string>Mosaic Mobile</string>
                     <key>UISceneDelegateClassName</key>
                     <string>MosaicMobileSceneDelegate</string>
+                </dict>
+            </array>
+            <key>UIWindowSceneSessionRoleExternalDisplayNonInteractive</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Mosaic External Display</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>MosaicExternalDisplaySceneDelegate</string>
                 </dict>
             </array>
         </dict>
