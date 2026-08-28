@@ -5,8 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: presents IOSurface-backed guest frames with the host Metal layer.
  * Changelog:
+ * - 2026-08-29 — harden bounded IOSurface preview scaling and overflow checks.
  * - 2026-08-29 — downscale switcher snapshots without first duplicating the full IOSurface.
- * - 2026-08-29 — copy the attached IOSurface for low-frequency visual previews.
  * - 2026-08-28 — add the native guest surface presentation view.
  */
 
@@ -164,34 +164,39 @@ fragment float4 mosaic_fragment(
     const size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
     const void* baseAddress = IOSurfaceGetBaseAddress(surface);
     UIImage* result = nil;
-    if (width > 0 && height > 0 && bytesPerRow >= width * 4 && baseAddress != NULL &&
-        bytesPerRow <= SIZE_MAX / height) {
-        size_t byteCount = bytesPerRow * height;
-        // The provider does not own or copy IOSurface memory. The CGImage is
-        // consumed synchronously while the surface stays read-locked.
+    const size_t sizeMax = (size_t)-1;
+    if (width > 0 && height > 0 && width <= sizeMax / 4 &&
+        bytesPerRow >= width * 4 && bytesPerRow <= sizeMax / height && baseAddress != NULL) {
+        const size_t byteCount = bytesPerRow * height;
+        // The provider references IOSurface memory only while it is read-locked.
+        // Rendering immediately into a small UIKit bitmap avoids a full-size
+        // intermediary copy even when the guest publishes a 4K framebuffer.
         CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, baseAddress, byteCount, NULL);
         CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
         CGBitmapInfo bitmapInfo = kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst;
-        CGImageRef source = CGImageCreate(width, height, 8, 32, bytesPerRow,
-                                          colorSpace, bitmapInfo, provider,
-                                          NULL, false, kCGRenderingIntentDefault);
+        CGImageRef source = provider != NULL && colorSpace != NULL
+            ? CGImageCreate(width, height, 8, 32, bytesPerRow, colorSpace,
+                            bitmapInfo, provider, NULL, false, kCGRenderingIntentDefault)
+            : NULL;
         if (source != NULL) {
-            CGFloat scale = MIN(1.0, 720.0 / (CGFloat)width);
-            CGSize target = CGSizeMake(MAX(1.0, floor((CGFloat)width * scale)),
-                                       MAX(1.0, floor((CGFloat)height * scale)));
+            const CGFloat scale = MIN(1.0, 720.0 / (CGFloat)width);
+            const CGSize target = CGSizeMake(MAX(1.0, floor((CGFloat)width * scale)),
+                                              MAX(1.0, floor((CGFloat)height * scale)));
             UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
             format.scale = 1.0;
             UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
                 initWithSize:target format:format];
-            UIImage* sourceImage = [UIImage imageWithCGImage:source scale:1.0 orientation:UIImageOrientationUp];
+            UIImage* sourceImage = [UIImage imageWithCGImage:source
+                                                       scale:1.0
+                                                 orientation:UIImageOrientationUp];
             result = [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-                context.CGContext.interpolationQuality = kCGInterpolationMedium;
+                CGContextSetInterpolationQuality(context.CGContext, kCGInterpolationMedium);
                 [sourceImage drawInRect:CGRectMake(0.0, 0.0, target.width, target.height)];
             }];
             CGImageRelease(source);
         }
-        CGColorSpaceRelease(colorSpace);
-        CGDataProviderRelease(provider);
+        if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+        if (provider != NULL) CGDataProviderRelease(provider);
     }
     IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     CFRelease(surface);
