@@ -15,6 +15,7 @@ NEW_APP_SOURCE=""
 RUN_ALL=1
 BUILD=1
 TIMEOUT=180
+QT_PLATFORM=""
 REQUESTED_APPS=()
 
 usage() {
@@ -28,6 +29,7 @@ Options:
   --new-app PATH      Copy a new .app/.zip/.dmg to the iPad, import and run it
   --no-build          Reuse the installed host instead of rebuilding/installing
   --timeout SECONDS   Per-app result timeout (default: 180)
+  --qt-platform NAME   Override Qt QPA backend for diagnostics (e.g. offscreen)
 EOF
 }
 
@@ -55,7 +57,11 @@ while (($# > 0)); do
             shift
             ;;
         --timeout)
-            TIMEOUT="${2:?missing timeout}" 
+            TIMEOUT="${2:?missing timeout}"
+            shift 2
+            ;;
+        --qt-platform)
+            QT_PLATFORM="${2:?missing Qt platform}"
             shift 2
             ;;
         -h|--help)
@@ -175,7 +181,7 @@ launch_host() {
     local run_id="$3"
     local launch_directory="$4"
     local environment
-    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" <<'PY'
+    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" "$QT_PLATFORM" <<'PY'
 import json
 import sys
 
@@ -184,6 +190,8 @@ if sys.argv[1]:
     values["MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER"] = sys.argv[1]
 if sys.argv[2]:
     values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
+if sys.argv[4]:
+    values["MOSAIC_AUTOTEST_QT_PLATFORM"] = sys.argv[4]
 print(json.dumps(values, separators=(",", ":")))
 PY
     )

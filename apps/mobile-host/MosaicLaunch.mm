@@ -860,12 +860,27 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     }
 
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
-    item.userInfo = @{
+    NSMutableDictionary* requestInfo = [@{
         @"requestID" : requestID,
         @"guestBundlePath" : preparedBundle.bundleURL.path,
         @"bundleCacheKey" : preparedBundle.cacheKey,
         @"executableRelativePath" : preparedBundle.executableRelativePath,
-    };
+    } mutableCopy];
+    // The device smoke harness can compare Qt platform backends without
+    // changing the imported bundle. Forward only the explicitly supported
+    // diagnostic variables; arbitrary host environment values must never
+    // cross into an untrusted guest request.
+    const char* requestedQtPlatform = getenv("MOSAIC_AUTOTEST_QT_PLATFORM");
+    if (requestedQtPlatform != NULL && requestedQtPlatform[0] != '\0') {
+        NSString* platform = [NSString stringWithUTF8String:requestedQtPlatform];
+        NSCharacterSet* allowed = [NSCharacterSet
+            characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+        if (platform.length > 0 &&
+            [platform rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound) {
+            requestInfo[@"guestEnvironment"] = @{ @"QT_QPA_PLATFORM" : platform };
+        }
+    }
+    item.userInfo = requestInfo;
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[ item ]
                                                                error:&error];
     if (request == nil) {
