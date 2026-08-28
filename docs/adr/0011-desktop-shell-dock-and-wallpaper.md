@@ -90,6 +90,32 @@ mosaic://launch/<library-entry-id>
 The dock therefore does not store bundle paths or provider-specific details and cannot bypass
 normal compatibility/AOT launch policy.
 
+### 6. Fullscreen app switching is a desktop gesture
+
+`MosaicFullscreenGestureCoordinator` owns a three-finger horizontal pan recognizer attached to
+the desktop root. The gesture is deliberately independent from guest input translation and only
+considers visible guest `MosaicDesktopWindowView` instances that are already in the `zoomed`
+fullscreen presentation state.
+
+Behavior:
+
+- three fingers dragged left reveal the next fullscreen guest application;
+- three fingers dragged right reveal the previous fullscreen guest application;
+- the transition follows the fingers interactively and commits only after a distance or velocity
+  threshold; otherwise both windows return to their original position;
+- application order follows the stable Mosaic library order and wraps at either end;
+- the Library window and ordinary non-fullscreen guest windows are excluded;
+- if a future guest owns multiple fullscreen windows, only its topmost fullscreen window
+  participates in app-level switching;
+- recognized switching cancels any provisional guest touch stream so the guest receives a clean
+  cancellation/mouse-up instead of being left with a synthetic pressed button;
+- VoiceOver and Switch Control disable the custom three-finger recognizer so Mosaic does not
+  compete with accessibility gestures;
+- Reduce Motion removes the sliding animation while preserving the switch operation.
+
+This coordinator changes presentation/focus only. It does not launch, suspend, resume or
+terminate applications and therefore cannot bypass runner-slot isolation or lifecycle policy.
+
 ## Consequences
 
 - Mosaic opens as a desktop-like environment instead of an iPad-style application library.
@@ -100,5 +126,7 @@ normal compatibility/AOT launch policy.
   the AOT session backend is connected.
 - Wallpaper storage is bounded and owned by Mosaic, avoiding long-lived security-scoped file
   references and unnecessarily large decoded images.
+- Fullscreen applications can be paged without exposing a second guest-input protocol or making
+  the gesture coordinator an owner of runtime state.
 - Future Stage Manager/external-display presenters can reuse the same appearance and workspace
   state rather than duplicating settings.
