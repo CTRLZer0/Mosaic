@@ -732,7 +732,26 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                     }
                     if (dependency.disposition ==
                         DependencyDisposition::CompatibilityLayer) {
-                        return appKit_.symbolAddressFor(imported.name);
+                        if (dependency.targetInstallName == "@mosaic/AppKit") {
+                            if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                                appKitSymbol.has_value()) {
+                                return appKitSymbol;
+                            }
+                        }
+
+                        std::string_view lookupName = imported.name;
+                        if (!lookupName.empty() && lookupName.front() == '_') {
+                            lookupName.remove_prefix(1);
+                        }
+                        const std::string terminatedName(lookupName);
+                        if (void* symbol = dlsym(RTLD_DEFAULT, terminatedName.c_str())) {
+                            return reinterpret_cast<uint64_t>(symbol);
+                        }
+                        if (const auto appKitSymbol = appKit_.symbolAddressFor(imported.name);
+                            appKitSymbol.has_value()) {
+                            return appKitSymbol;
+                        }
+                        return std::nullopt;
                     }
                     if (dependency.disposition != DependencyDisposition::HostForward) {
                         return std::nullopt;
