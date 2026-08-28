@@ -5,6 +5,7 @@
  *
  * Module: serializes guest NSMenu state and dispatches host-selected actions.
  * Changelog:
+ * - 2026-08-28: make transport app-group slot-selectable and persist bounded menu snapshots.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicAppKitCompatPrivate.h"
@@ -17,6 +18,35 @@ extern id NSApp;
 
 static const NSUInteger kMosaicMenuMaximumDepth = 8;
 static const NSUInteger kMosaicMenuMaximumItems = 256;
+static const NSUInteger kMosaicMenuMaximumSnapshotBytes = 256 * 1024;
+
+NSString* MosaicRunnerApplicationGroupIdentifier(void) {
+    const char* configured = getenv("MOSAIC_RUNNER_APP_GROUP");
+    if (configured != NULL && configured[0] != '\0') {
+        NSString* identifier = [NSString stringWithUTF8String:configured];
+        if (identifier.length > 0) return identifier;
+    }
+    return @"group.dev.mosaic.shared";
+}
+
+NSURL* MosaicRunnerContainerURL(void) {
+    return [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:MosaicRunnerApplicationGroupIdentifier()];
+}
+
+static NSString* MosaicSafeGuestKey(void) {
+    const char* rawKey = getenv("MOSAIC_GUEST_FRAME_KEY");
+    NSString* key = [NSString stringWithUTF8String:rawKey ?: ""];
+    if (key.length == 0) key = [NSString stringWithFormat:@"pid-%d", getpid()];
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safe = [NSMutableString string];
+    for (NSUInteger index = 0; index < key.length; ++index) {
+        unichar character = [key characterAtIndex:index];
+        if ([allowed characterIsMember:character]) [safe appendFormat:@"%C", character];
+    }
+    return safe.length > 0 ? safe : @"guest";
+}
 
 static id MosaicObjectSend(id object, SEL selector) {
     if (object == nil || ![object respondsToSelector:selector]) return nil;
@@ -57,17 +87,11 @@ static id MosaicMainMenuObject(void) {
     return menu;
 }
 
-/// A number of macOS applications use the canonical NSApplication mainMenu API
-/// while Mosaic historically exposed the same state through the compatibility
-/// object's `menu` property. Supply the canonical selectors without forcing the
-/// large NSApplication surface to duplicate storage.
 @implementation MOSAICAppKitStub (MosaicMainMenuCompatibility)
 
 - (id)mainMenu {
     SEL selector = NSSelectorFromString(@"menu");
-    if ([self respondsToSelector:selector] && selector != _cmd) {
-        return MosaicObjectSend(self, selector);
-    }
+    if ([self respondsToSelector:selector] && selector != _cmd) return MosaicObjectSend(self, selector);
     return nil;
 }
 
@@ -141,6 +165,19 @@ static NSDictionary* MosaicSerializeMenuItem(id item,
     };
 }
 
+static void MosaicPersistMenuSnapshot(NSData* data) {
+    if (data.length == 0 || data.length > kMosaicMenuMaximumSnapshotBytes) return;
+    NSURL* container = MosaicRunnerContainerURL();
+    if (container == nil) return;
+    NSURL* directory = [container URLByAppendingPathComponent:@"MosaicRunner/menu" isDirectory:YES];
+    NSError* error = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directory
+                                withIntermediateDirectories:YES attributes:nil error:&error]) return;
+    NSURL* destination = [[directory URLByAppendingPathComponent:MosaicSafeGuestKey()]
+        URLByAppendingPathExtension:@"json"];
+    [data writeToURL:destination options:NSDataWritingAtomic error:nil];
+}
+
 void MosaicPublishMainMenuSnapshot(void) {
     @autoreleasepool {
         id menu = MosaicMainMenuObject();
@@ -150,10 +187,12 @@ void MosaicPublishMainMenuSnapshot(void) {
             @"version": @1,
             @"items": items ?: @[],
             @"truncated": @(budget == 0),
+            @"guestKey": MosaicSafeGuestKey(),
         };
         NSError* error = nil;
         NSData* data = [NSJSONSerialization dataWithJSONObject:envelope options:0 error:&error];
-        if (data.length == 0 || error != nil) return;
+        if (data.length == 0 || data.length > kMosaicMenuMaximumSnapshotBytes || error != nil) return;
+        MosaicPersistMenuSnapshot(data);
         NSString* json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (json.length == 0) return;
         fprintf(stdout, "__MOSAIC_MENU__%s\n", json.UTF8String);
