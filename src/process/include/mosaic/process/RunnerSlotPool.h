@@ -5,6 +5,7 @@
  *
  * Module: lifecycle contract for OS-isolated per-guest runner identities.
  * Changelog:
+ * - 2026-08-28: bind sanitization completion to the exact lease generation.
  * - 2026-08-28: initial fixed-slot allocator with mandatory sanitization.
  */
 #pragma once
@@ -48,9 +49,14 @@ struct RunnerSlotSnapshot {
 
 /// Allocates one pre-signed runner extension/container identity to one guest at
 /// a time. Releasing a slot never makes it immediately reusable: the host must
-/// wipe the slot's private/shared data and explicitly call `markSanitized()`.
-/// This prevents a later guest from inheriting files or persistent state from
-/// the previous guest without adding checks to filesystem hot paths.
+/// wipe the slot's private/shared data and explicitly call `markSanitized()`
+/// with the lease that entered NeedsSanitization.
+///
+/// Generation-bound sanitization is intentional. Cleanup commonly completes on
+/// an asynchronous queue; an old completion must never be able to mark a later
+/// occupant's data as clean merely because the numeric slot index was reused.
+/// This preserves the OS-container isolation boundary without adding policy
+/// checks to filesystem hot paths.
 class RunnerSlotPool {
 public:
     explicit RunnerSlotPool(size_t capacity = 4,
@@ -59,7 +65,7 @@ public:
 
     core::Status acquire(std::string appKey, RunnerSlotLease& out);
     core::Status release(const RunnerSlotLease& lease);
-    core::Status markSanitized(size_t index);
+    core::Status markSanitized(const RunnerSlotLease& lease);
 
     size_t capacity() const noexcept { return slots_.size(); }
     std::vector<RunnerSlotSnapshot> snapshot() const;
@@ -72,6 +78,8 @@ private:
         std::string extensionIdentifier;
         std::string appGroupIdentifier;
     };
+
+    bool leaseMatches(const Slot& slot, const RunnerSlotLease& lease) const noexcept;
 
     mutable std::mutex mutex_;
     std::vector<Slot> slots_;
