@@ -197,53 +197,45 @@ PY
 }
 
 session_state() {
-    local baseline="$1"
+    local baseline_logs="$1"
     local snapshot="$2"
     local bundle_identifier="$3"
-    python3 - "$baseline" "$snapshot/sessions.plist" "$snapshot/Logs" "$bundle_identifier" <<'PY'
+    python3 - "$baseline_logs" "$snapshot/Logs" "$bundle_identifier" <<'PY'
 import json
-import os
-import plistlib
+import pathlib
 import sys
 
-baseline = plistlib.load(open(sys.argv[1], "rb"))
-known_ids = {
-    item.get("logID") for item in baseline.get("sessions", [])
-    if isinstance(item, dict)
-}
-current = plistlib.load(open(sys.argv[2], "rb"))
-target = sys.argv[4]
+baseline = {path.name for path in pathlib.Path(sys.argv[1]).glob("*.log")}
+target = sys.argv[3]
 selected = None
-for item in current.get("sessions", []):
-    if not isinstance(item, dict):
+selected_text = ""
+current_paths = sorted(
+    pathlib.Path(sys.argv[2]).glob("*.log"),
+    key=lambda path: path.stat().st_mtime,
+    reverse=True,
+)
+for path in current_paths:
+    if path.name in baseline:
         continue
-    if item.get("logID") in known_ids:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if target and target not in text:
         continue
-    if target and item.get("bundleIdentifier") != target:
+    if not target and "[Mosaic] sessione avviata" not in text:
         continue
-    selected = item
+    selected = path
+    selected_text = text
     break
 
 if selected is None:
     print(json.dumps({"state": "pending"}))
     raise SystemExit(2)
 
-log_id = selected.get("logID", "")
-log_path = os.path.join(sys.argv[3], log_id + ".log")
-try:
-    text = open(log_path, encoding="utf-8", errors="replace").read()
-except OSError:
-    text = ""
-
 result = {
     "state": "pending",
-    "logID": log_id,
-    "appName": selected.get("appName", ""),
-    "bundleIdentifier": selected.get("bundleIdentifier", ""),
-    "outcome": selected.get("outcome", ""),
-    "log": text,
+    "logID": selected.stem,
+    "log": selected_text,
 }
-if "Guest avviato" in text:
+if "Guest avviato" in selected_text:
     result["state"] = "passed"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(0)
@@ -255,8 +247,9 @@ failure_markers = (
     "Preparazione bundle guest fallita",
     "Avvio runner fallito",
     "Esecuzione interrotta",
+    "Guest terminato",
 )
-if any(marker in text for marker in failure_markers) or selected.get("endedAt") is not None:
+if any(marker in selected_text for marker in failure_markers):
     result["state"] = "failed"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
@@ -320,11 +313,14 @@ test_one_app() {
     local run_id="$(date +%Y%m%d-%H%M%S)-${index}-${bundle_identifier:-new-app}"
     local run_directory="$ARTIFACT_ROOT/$index-${bundle_identifier:-new-app}"
     mkdir -p "$run_directory"
-    cp "$ARTIFACT_ROOT/baseline-sessions.plist" "$run_directory/baseline-sessions.plist"
+    if ! copy_from_device Documents/Logs "$run_directory/baseline-logs"; then
+        echo "unable to capture the pre-run log baseline" >&2
+        return 1
+    fi
     echo "[$index] launching $label${bundle_identifier:+ ($bundle_identifier)}"
     launch_host "$bundle_identifier" "$import_path" "$run_id" "$run_directory"
     local result_code=0
-    wait_for_result "$run_directory" "$run_directory/baseline-sessions.plist" \
+    wait_for_result "$run_directory" "$run_directory/baseline-logs" \
         "$bundle_identifier" || result_code=$?
     wait_for_screenshot "$run_directory" "$run_id" || true
     if [[ -f "$run_directory/result.json" ]]; then
