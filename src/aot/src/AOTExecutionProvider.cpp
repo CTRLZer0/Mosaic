@@ -12,6 +12,8 @@
 
 #include <unistd.h>
 
+#include <utility>
+
 namespace mosaic::aot {
 
 core::Status AOTExecutionProvider::prepareImage(const std::string& guestExecutablePath,
