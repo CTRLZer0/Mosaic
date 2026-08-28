@@ -7,6 +7,7 @@ set -euo pipefail
 # Module: repeatable CoreDevice smoke tests for imported guest applications.
 # Changelog:
 # - 2026-08-28 — terminate an existing host explicitly before injecting a run.
+# - 2026-08-28 — wait for host and runner extension processes to fully exit.
 #
 # Installs the current host build, launches imported guests without UI taps,
 # pulls the persistent run journal and captures the host window on-device.
@@ -199,18 +200,25 @@ print(json.dumps(values, separators=(",", ":")))
 PY
     )
     local process_snapshot="$launch_directory/processes-before-launch.json"
-    xcrun devicectl device info processes \
+    terminate_existing_mosaic_processes "$process_snapshot"
+    xcrun devicectl device process launch \
         --device "$DEVICE" \
-        --json-output "$process_snapshot" \
-        --quiet >/dev/null 2>&1 || true
-    while IFS= read -r process_id; do
-        [[ -n "$process_id" ]] || continue
-        xcrun devicectl device process terminate \
+        --environment-variables "$environment" \
+        --json-output "$launch_directory/devicectl-launch.json" \
+        --log-output "$launch_directory/devicectl-launch.log" \
+        dev.mosaic.Mobile
+}
+
+terminate_existing_mosaic_processes() {
+    local process_snapshot="$1"
+    local attempt
+    for ((attempt = 0; attempt < 30; attempt++)); do
+        xcrun devicectl device info processes \
             --device "$DEVICE" \
-            --pid "$process_id" \
-            --timeout 30 \
-            --quiet || true
-    done < <(python3 - "$process_snapshot" <<'PY'
+            --json-output "$process_snapshot" \
+            --quiet >/dev/null 2>&1 || true
+        local process_ids
+        process_ids=$(python3 - "$process_snapshot" <<'PY'
 import json
 import sys
 
@@ -220,17 +228,25 @@ except (OSError, ValueError):
     processes = {}
 for process in processes.get("result", {}).get("runningProcesses", []):
     executable = process.get("executable", "")
-    if executable.endswith("/MosaicMobile"):
+    if executable.endswith("/MosaicMobile") or executable.endswith("/MosaicAOT"):
         print(process.get("processIdentifier", ""))
 PY
-    )
-    sleep 1
-    xcrun devicectl device process launch \
-        --device "$DEVICE" \
-        --environment-variables "$environment" \
-        --json-output "$launch_directory/devicectl-launch.json" \
-        --log-output "$launch_directory/devicectl-launch.log" \
-        dev.mosaic.Mobile
+        )
+        if [[ -z "$process_ids" ]]; then
+            return 0
+        fi
+        while IFS= read -r process_id; do
+            [[ -n "$process_id" ]] || continue
+            xcrun devicectl device process terminate \
+                --device "$DEVICE" \
+                --pid "$process_id" \
+                --timeout 30 \
+                --quiet >/dev/null 2>&1 || true
+        done <<<"$process_ids"
+        sleep 0.5
+    done
+    echo "Mosaic host or runner did not exit before relaunch" >&2
+    return 1
 }
 
 session_state() {
