@@ -5,6 +5,7 @@
  *
  * Module: movable/resizable desktop window shared by Library and guest applications.
  * Changelog:
+ * - 2026-08-28: separate workspace-hidden state from minimize/explicit visibility.
  * - 2026-08-28: expose Space membership and move completion for workspace management.
  * - 2026-08-28: initial implementation.
  */
@@ -20,8 +21,6 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
 @optional
-/// Sent after a title-bar drag ends. Workspace policy such as snapping belongs
-/// to the desktop coordinator, not to reusable window chrome.
 - (void)desktopWindow:(MosaicDesktopWindowView*)window didFinishMovingWithFrame:(CGRect)frame;
 @end
 
@@ -32,9 +31,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, weak, nullable) id<MosaicDesktopWindowViewDelegate> delegate;
 @property(nonatomic, copy) NSString* windowIdentifier;
 @property(nonatomic, copy, nullable) NSString* representedEntryID;
-/// Stable presentation Space identity. The runtime/process is not duplicated
-/// when a window moves between Spaces.
+/// Stable presentation Space identity. Moving a window never duplicates or
+/// reassigns the underlying guest process.
 @property(nonatomic, copy) NSString* spaceIdentifier;
+/// YES only when the workspace coordinator hid this window while switching
+/// Spaces. It is intentionally independent from `minimized` and from explicit
+/// presenter-owned `hidden` state.
+@property(nonatomic, assign, getter=isWorkspaceHidden) BOOL workspaceHidden;
 @property(nonatomic, readonly) UIView* contentView;
 @property(nonatomic, readonly) UILabel* titleLabel;
 @property(nonatomic, assign, getter=isZoomed) BOOL zoomed;
