@@ -111,6 +111,9 @@ Behavior:
   cancellation/mouse-up instead of being left with a synthetic pressed button;
 - VoiceOver and Switch Control disable the custom three-finger recognizer so Mosaic does not
   compete with accessibility gestures;
+- Mosaic registers the three-finger conflict with Accessibility Zoom through
+  `UIAccessibilityRegisterGestureConflictWithZoom()`, allowing iOS to warn the user and preserve
+  their choice when system Zoom is enabled;
 - Reduce Motion removes the sliding animation while preserving the switch operation.
 
 This coordinator changes presentation/focus only. It does not launch, suspend, resume or
