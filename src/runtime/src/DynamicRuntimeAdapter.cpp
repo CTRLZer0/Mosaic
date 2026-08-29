@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: attach caller-runtime brokers to synchronous provider invocations.
  * - 2026-08-29: classify compiler/toolchain packages as custom runtime adapters.
  * - 2026-08-29: inject host root/cwd as non-persistent runtime capabilities.
  * - 2026-08-29: expose session-scoped external command broker to providers.
@@ -293,10 +294,40 @@ RuntimeDescriptor DynamicRuntimeAdapter::descriptor() const {
 CommandResult DynamicRuntimeAdapter::invoke(const std::vector<std::string>& arguments,
                                             CommandEnvironment& environment,
                                             std::string_view standardInput) {
+    return invokeInternal(nullptr, arguments, environment, standardInput);
+}
+
+CommandResult DynamicRuntimeAdapter::invokeWithRuntime(
+    const process::CommandRuntime* callerRuntime,
+    const std::vector<std::string>& arguments,
+    CommandEnvironment& environment,
+    std::string_view standardInput) {
+    return invokeInternal(callerRuntime, arguments, environment, standardInput);
+}
+
+CommandResult DynamicRuntimeAdapter::invokeInternal(
+    const process::CommandRuntime* callerRuntime,
+    const std::vector<std::string>& arguments,
+    CommandEnvironment& environment,
+    std::string_view standardInput) {
     CommandResult result;
     RuntimeProcessSpec spec;
     spec.arguments = arguments;
     spec.environment = environment;
+
+    // Synchronous ToolRegistry invocations previously lost the broker that was
+    // already attached to long-lived UserlandSession processes. Build the same
+    // session-scoped broker from the exact caller runtime so POSIX sh, Node
+    // child_process, Python subprocess and compiler drivers can execute child
+    // tools through Mosaic rather than host fork/exec.
+    const RuntimeDescriptor runtimeDescriptor = descriptor();
+    if (callerRuntime != nullptr &&
+        process::runtimeHasCapability(runtimeDescriptor.capabilities,
+                                      process::RuntimeCapability::ChildTools)) {
+        spec.commandBroker = std::make_shared<process::CommandBroker>(
+            *callerRuntime, environment);
+    }
+
     auto process = createProcess(std::move(spec));
     if (process == nullptr) {
         result.exitCode = 126;
