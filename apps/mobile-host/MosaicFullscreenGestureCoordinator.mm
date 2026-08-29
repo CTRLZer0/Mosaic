@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: interactive three-finger paging across fullscreen guest applications
- *         plus vertical Mission Control/show-desktop routing.
+ *         plus workspace and Mission Control/show-desktop routing.
  * Changelog:
+ * - 2026-08-29: route horizontal paging to dedicated fullscreen Spaces when available.
  * - 2026-08-28: add vertical workspace gesture routing.
  * - 2026-08-28: register the three-finger conflict with Accessibility Zoom.
  * - 2026-08-28: harden direction locking, cancellation and velocity completion.
@@ -165,6 +166,11 @@ static const CGFloat kVerticalVelocity = 620.0;
 }
 
 - (void)updateInteractiveTransitionWithTranslation:(CGPoint)translation {
+    // Dedicated fullscreen Spaces are switched by workspace policy at commit
+    // time. Keep the legacy same-Space interactive transition as a fallback for
+    // older presentation states where multiple zoomed windows overlap.
+    if (self.horizontalGestureHandler != nil) return;
+
     MosaicDesktopWindowView* current = self.currentWindow;
     if (current == nil || self.gestureWindows.count < 2) return;
     if (std::fabs(translation.x) <= std::fabs(translation.y) * kHorizontalDominance) return;
@@ -242,6 +248,30 @@ static const CGFloat kVerticalVelocity = 620.0;
     return YES;
 }
 
+- (BOOL)performHorizontalWorkspaceGestureIfNeededWithTranslation:(CGPoint)translation
+                                                         velocity:(CGPoint)velocity {
+    if (self.horizontalGestureHandler == nil) return NO;
+
+    BOOL translationHorizontal =
+        std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
+    BOOL velocityHorizontal =
+        std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
+    CGFloat width = MAX(1.0, CGRectGetWidth(self.hostController.view.bounds));
+    BOOL distanceReached = translationHorizontal &&
+        std::fabs(translation.x) >= width * kCompletionDistanceFraction;
+    BOOL velocityReached = velocityHorizontal &&
+        std::fabs(velocity.x) >= kCompletionVelocity;
+    if (!distanceReached && !velocityReached) return NO;
+
+    CGFloat directionValue = velocityReached ? velocity.x : translation.x;
+    NSInteger direction = directionValue < 0.0 ? 1 : -1;
+    [self finishInteractiveTransition:NO];
+    self.horizontalGestureHandler(direction);
+    UISelectionFeedbackGenerator* feedback = [[UISelectionFeedbackGenerator alloc] init];
+    [feedback selectionChanged];
+    return YES;
+}
+
 #pragma mark - Gesture handling
 
 - (void)handleThreeFingerPan:(UIPanGestureRecognizer*)gesture {
@@ -259,6 +289,7 @@ static const CGFloat kVerticalVelocity = 620.0;
             CGPoint translation = [gesture translationInView:desktop];
             CGPoint velocity = [gesture velocityInView:desktop];
             if ([self performVerticalGestureIfNeededWithTranslation:translation velocity:velocity]) break;
+            if ([self performHorizontalWorkspaceGestureIfNeededWithTranslation:translation velocity:velocity]) break;
 
             BOOL translationHorizontal =
                 std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
@@ -296,17 +327,19 @@ static const CGFloat kVerticalVelocity = 620.0;
     CGPoint velocity = [self.panGesture velocityInView:self.hostController.view];
     CGFloat magnitude = std::hypot(velocity.x, velocity.y);
     if (magnitude <= 80.0) {
-        // Let the recognizer begin and direction-lock after the user's intent
-        // becomes measurable. Vertical workspace gestures must work even when
-        // no guest application is currently fullscreen.
-        return self.verticalGestureHandler != nil || [self fullscreenGuestWindows].count >= 2;
+        // Begin early and direction-lock once the user's intent is measurable.
+        // Workspace paging must also work while the ordinary desktop is active.
+        return self.verticalGestureHandler != nil ||
+               self.horizontalGestureHandler != nil ||
+               [self fullscreenGuestWindows].count >= 2;
     }
 
     BOOL horizontal = std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
     BOOL vertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
     if (vertical) return self.verticalGestureHandler != nil;
     if (horizontal) {
-        return [self fullscreenGuestWindows].count >= 2 && [self topmostFullscreenGuestWindow] != nil;
+        return self.horizontalGestureHandler != nil ||
+            ([self fullscreenGuestWindows].count >= 2 && [self topmostFullscreenGuestWindow] != nil);
     }
     return NO;
 }

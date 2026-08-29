@@ -3,8 +3,13 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: scene-local guest focus and authoritative terminal presentation cleanup.
+ * Module: scene-local guest focus, dedicated fullscreen Spaces and authoritative
+ *         terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: fall back safely when the workspace has reached its Space limit.
+ * - 2026-08-29: remove dedicated fullscreen Spaces on both zoom exit and process termination.
+ * - 2026-08-29: move fullscreen guests into dedicated Spaces and page them with three fingers.
+ * - 2026-08-29: add Dock reopen/minimize/terminate lifecycle routing.
  * - 2026-08-29: bind LRU protection to an exact desktop scene owner.
  * - 2026-08-29: remove duplicate launch accounting wrapper from scene presentation.
  * - 2026-08-29: make Close request exact process termination instead of presentation-only minimize.
@@ -15,10 +20,13 @@
 #import "MosaicSceneDesktopExperienceController.h"
 
 #import "MosaicDesktopController+GuestLifecycle.h"
+#import "MosaicDesktopDockView.h"
 #import "MosaicDesktopWindowView.h"
+#import "MosaicFullscreenGestureCoordinator.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicGuestConsoleController+Lifecycle.h"
 #import "MosaicRunnerResourceManager.h"
+#import "MosaicWorkspaceCoordinator.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -29,6 +37,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MosaicDesktopExperienceController (MosaicSceneLifecycleHooks)
 @property(nonatomic, weak, nullable, readonly) MosaicGuestConsoleController* activeMenuGuestController;
+@property(nonatomic, strong, readonly) MosaicWorkspaceCoordinator* workspaceCoordinator;
+@property(nonatomic, strong, readonly) MosaicFullscreenGestureCoordinator* fullscreenGestureCoordinator;
 - (nullable MosaicDesktopWindowView*)guestWindowForEntryID:(NSString*)entryID;
 - (nullable MosaicGuestConsoleController*)guestControllerForWindow:(MosaicDesktopWindowView*)window;
 - (void)setGuestMenuItems:(NSArray<NSDictionary*>*)items
@@ -40,9 +50,28 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* sceneFocusedGuestController;
 @property(nonatomic, copy, nullable) NSString* sceneFocusedEntryID;
 @property(nonatomic, copy, nullable) NSString* runnerFocusOwnerKey;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* fullscreenReturnSpaces;
 @end
 
 @implementation MosaicSceneDesktopExperienceController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.fullscreenReturnSpaces = [NSMutableDictionary dictionary];
+
+    __weak __typeof__(self) weakSelf = self;
+    self.fullscreenGestureCoordinator.horizontalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || direction == 0) return;
+        [self.workspaceCoordinator cycleSpaceByOffset:direction];
+    };
+}
+
+- (NSInteger)mosaic_spaceIndexForWindow:(MosaicDesktopWindowView*)window {
+    NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
+    return components.count == 2 ? components.lastObject.integerValue
+                                 : self.workspaceCoordinator.currentSpaceIndex;
+}
 
 - (NSString*)mosaicRunnerFocusOwnerKey {
     if (self.runnerFocusOwnerKey.length > 0) return self.runnerFocusOwnerKey;
@@ -108,6 +137,19 @@ NS_ASSUME_NONNULL_BEGIN
 
         liveController.completionHandler = nil;
         liveController.terminationHandler = nil;
+
+        NSString* windowKey = liveWindow.windowIdentifier.length > 0
+            ? liveWindow.windowIdentifier : liveWindow.representedEntryID;
+        NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
+        if (returnNumber != nil && self.workspaceCoordinator.spaceCount > 1) {
+            NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:liveWindow];
+            NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
+                                        self.workspaceCoordinator.spaceCount - 1);
+            [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
+                                 preferredDestinationIndex:returnSpace];
+        }
+        [self.fullscreenReturnSpaces removeObjectForKey:windowKey ?: @""];
+
         if (self.sceneFocusedGuestController == liveController) {
             [self publishFocusedGuest:nil entryID:nil];
         }
@@ -136,6 +178,46 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
+- (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window {
+    BOOL guestWindow = window.representedEntryID.length > 0;
+    BOOL enteringFullscreen = guestWindow && !window.isZoomed;
+    NSInteger originSpace = self.workspaceCoordinator.currentSpaceIndex;
+
+    [super desktopWindowDidRequestToggleZoom:window];
+    if (!guestWindow) return;
+
+    NSString* windowKey = window.windowIdentifier.length > 0
+        ? window.windowIdentifier : window.representedEntryID;
+    if (enteringFullscreen) {
+        NSInteger previousCount = self.workspaceCoordinator.spaceCount;
+        self.fullscreenReturnSpaces[windowKey] = @(originSpace);
+        [self.workspaceCoordinator addSpace];
+        if (self.workspaceCoordinator.spaceCount == previousCount) {
+            // Space capacity is exhausted. Keep the normal zoomed presentation
+            // in-place, but do not record it as a dedicated Space or tear down
+            // an unrelated desktop when the user restores the window.
+            [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
+            return;
+        }
+        [self.workspaceCoordinator moveWindow:window
+                                  toSpaceIndex:self.workspaceCoordinator.currentSpaceIndex];
+        [self.workspaceCoordinator applyCurrentSpaceVisibility];
+        [super desktopWindowDidRequestFocus:window];
+        return;
+    }
+
+    NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
+    if (returnNumber == nil || self.workspaceCoordinator.spaceCount <= 1) return;
+
+    NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:window];
+    NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
+                                self.workspaceCoordinator.spaceCount - 1);
+    [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
+                         preferredDestinationIndex:returnSpace];
+    [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
+    [super desktopWindowDidRequestFocus:window];
+}
+
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window {
     MosaicGuestConsoleController* guest = [self guestControllerForWindow:window];
     if (guest == nil) {
@@ -153,6 +235,34 @@ NS_ASSUME_NONNULL_BEGIN
     if (guest == self.sceneFocusedGuestController) {
         [self publishFocusedGuest:nil entryID:nil];
     }
+}
+
+#pragma mark - Dock lifecycle routing
+
+- (void)desktopDock:(MosaicDesktopDockView*)dock didActivateEntry:(MOSAICLibraryEntry*)entry {
+    MosaicDesktopWindowView* existing = self.guestWindows[entry.entryID];
+    if (existing != nil) {
+        NSInteger targetSpace = [self mosaic_spaceIndexForWindow:existing];
+        if (targetSpace >= 0 && targetSpace < self.workspaceCoordinator.spaceCount) {
+            NSInteger offset = targetSpace - self.workspaceCoordinator.currentSpaceIndex;
+            if (offset != 0) [self.workspaceCoordinator cycleSpaceByOffset:offset];
+        }
+    }
+    [super desktopDock:dock didActivateEntry:entry];
+}
+
+- (void)desktopDock:(MosaicDesktopDockView*)dock
+ didRequestMinimizeEntry:(MOSAICLibraryEntry*)entry {
+    (void)dock;
+    MosaicDesktopWindowView* window = self.guestWindows[entry.entryID];
+    if (window != nil) [self desktopWindowDidRequestMinimize:window];
+}
+
+- (void)desktopDock:(MosaicDesktopDockView*)dock
+ didRequestTerminateEntry:(MOSAICLibraryEntry*)entry {
+    (void)dock;
+    MosaicDesktopWindowView* window = self.guestWindows[entry.entryID];
+    if (window != nil) [self desktopWindowDidRequestClose:window];
 }
 
 @end
