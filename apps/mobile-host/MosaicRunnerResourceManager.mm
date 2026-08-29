@@ -183,8 +183,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     if (reservation.token.length == 0 || controller == nil) return;
     dispatch_async(self.queue, ^{
         MOSAICRunnerResourceReservation* live = self.pending[reservation.token];
-        if (live == nil) return;
-        live.controller = controller;
+        if (live != nil) live.controller = controller;
     });
 }
 
@@ -306,8 +305,6 @@ static NSUInteger MosaicMetricAfterToken(NSString* line, NSString* token) {
         }
     }
     if (selected != nil || self.sessions.count <= 1) return selected;
-    // Defensive fallback when every session was marked focused due to a stale
-    // presenter transition: choose the oldest rather than violating the limit.
     for (MOSAICRunnerResourceSession* session in self.sessions.allValues) {
         if (session.evictionRequested) continue;
         if (selected == nil || [session.lastFocusDate compare:selected.lastFocusDate] == NSOrderedAscending)
