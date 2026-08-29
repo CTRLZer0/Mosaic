@@ -7,6 +7,7 @@
  * Module: Adapts embedded runtime instances to Mosaic's ToolRegistry while
  *         preserving adapter lifetime and atomic alias registration.
  * Changelog:
+ * - 2026-08-29: use one atomic registry batch for runtime command aliases.
  * - 2026-08-29: initial runtime adapter registration helper.
  */
 #include <mosaic/process/RuntimeAdapter.h>
@@ -31,27 +32,23 @@ bool registerRuntimeAdapter(ToolRegistry& registry,
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
 
-    std::vector<std::string> registered;
-    registered.reserve(names.size());
+    std::vector<ToolRegistry::Registration> registrations;
+    registrations.reserve(names.size());
+    const std::string description = descriptor.displayName.empty()
+        ? "embedded runtime"
+        : descriptor.displayName;
     for (const auto& name : names) {
-        const std::string description = descriptor.displayName.empty()
-            ? "embedded runtime"
-            : descriptor.displayName;
-        const bool inserted = registry.registerTool(
+        registrations.push_back(ToolRegistry::Registration{
             name,
             [adapter](const std::vector<std::string>& arguments,
                       CommandEnvironment& environment,
                       std::string_view standardInput) {
                 return adapter->invoke(arguments, environment, standardInput);
             },
-            description);
-        if (!inserted) {
-            for (const auto& rollback : registered) registry.unregisterTool(rollback);
-            return false;
-        }
-        registered.push_back(name);
+            description,
+        });
     }
-    return true;
+    return registry.registerTools(std::move(registrations));
 }
 
 }  // namespace mosaic::process
