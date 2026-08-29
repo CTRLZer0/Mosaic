@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: identity, platform information and shell predicate commands.
  * Changelog:
+ * - 2026-08-30: compare AppExtensionProcess with the existing NSExtension runner path.
  * - 2026-08-30: expose opt-in AppExtensionProcess benchmark through a weak host bridge.
  * - 2026-08-29: support POSIX installer `date +%s` epoch output.
  * - 2026-08-27: initial uname/id/date/test compatibility set.
@@ -25,6 +26,8 @@
 extern "C" bool MOSAICExperimentalExtensionProcessAvailable(void)
     __attribute__((weak_import));
 extern "C" char* MOSAICExperimentalExtensionProcessBenchmark(int32_t warmIterations)
+    __attribute__((weak_import));
+extern "C" char* MOSAICExperimentalLegacyRunnerBenchmark(int32_t iterations)
     __attribute__((weak_import));
 #endif
 
@@ -71,13 +74,30 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
                 "mosaic-procbench: ExtensionFoundation backend unavailable; "
                 "requires an experimental iOS 26 build");
         }
-        char* report = MOSAICExperimentalExtensionProcessBenchmark(iterations);
-        if (report == nullptr) {
-            return failure(kIoError, "mosaic-procbench: benchmark returned no report");
-        }
+
         CommandResult result;
-        result.stdoutText.assign(report);
-        std::free(report);
+        char* extensionReport = MOSAICExperimentalExtensionProcessBenchmark(iterations);
+        if (extensionReport == nullptr) {
+            return failure(kIoError, "mosaic-procbench: ExtensionFoundation benchmark returned no report");
+        }
+        result.stdoutText.assign(extensionReport);
+        std::free(extensionReport);
+
+        // The legacy path performs a real no-op guest launch, which is much
+        // more expensive than an XPC ping. Bound it independently so a user
+        // asking for hundreds of warm XPC samples does not launch hundreds of
+        // extension generations just for comparison.
+        if (MOSAICExperimentalLegacyRunnerBenchmark != nullptr) {
+            result.stdoutText.push_back('\n');
+            const int legacyIterations = std::min(iterations, 8);
+            char* legacyReport = MOSAICExperimentalLegacyRunnerBenchmark(legacyIterations);
+            if (legacyReport != nullptr) {
+                result.stdoutText.append(legacyReport);
+                std::free(legacyReport);
+            } else {
+                result.stdoutText += "NSExtension runner benchmark returned no report.\n";
+            }
+        }
         if (result.stdoutText.find(" benchmark failed:") != std::string::npos) {
             result.exitCode = 1;
         }
