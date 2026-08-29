@@ -6,6 +6,7 @@
  * Module: persistent host health events, main-thread stall detection and
  *         lightweight diagnostic breadcrumbs.
  * Changelog:
+ * - 2026-08-29: gate hang detection to foreground-active state and record UI-controller context.
  * - 2026-08-29: harden exception capture and watchdog state transitions.
  * - 2026-08-29: initial implementation.
  */
@@ -48,6 +49,25 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     return result == KERN_SUCCESS ? (uint64_t)info.resident_size : 0;
 }
 
+static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nullable controller) {
+    UIViewController* current = controller;
+    while (current != nil) {
+        UIViewController* next = nil;
+        if (current.presentedViewController != nil && !current.presentedViewController.isBeingDismissed) {
+            next = current.presentedViewController;
+        } else if ([current isKindOfClass:UINavigationController.class]) {
+            next = ((UINavigationController*)current).visibleViewController;
+        } else if ([current isKindOfClass:UITabBarController.class]) {
+            next = ((UITabBarController*)current).selectedViewController;
+        } else if ([current isKindOfClass:UISplitViewController.class]) {
+            next = ((UISplitViewController*)current).viewControllers.lastObject;
+        }
+        if (next == nil || next == current) break;
+        current = next;
+    }
+    return current;
+}
+
 @implementation MOSAICDiagnosticEvent
 @end
 
@@ -56,9 +76,11 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 @property(nonatomic, strong) NSMutableArray<MOSAICDiagnosticEvent*>* mutableEvents;
 @property(nonatomic, strong) NSMutableArray<NSString*>* mutableBreadcrumbs;
 @property(nonatomic, assign) BOOL monitoringStarted;
+@property(nonatomic, assign) BOOL monitoringForeground;
 @property(nonatomic, assign) BOOL hangActive;
 @property(nonatomic, assign) NSTimeInterval lastHeartbeatTimestamp;
 @property(nonatomic, assign) NSTimeInterval lastMainThreadStallDuration;
+@property(nonatomic, copy, nullable) NSString* lastVisibleControllerName;
 @property(nonatomic) dispatch_source_t heartbeatTimer;
 @property(nonatomic) dispatch_source_t watchdogTimer;
 @property(nonatomic) dispatch_queue_t watchdogQueue;
@@ -76,15 +98,15 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 
 - (instancetype)init {
     self = [super init];
-    if (self) {
-        _mutableEvents = [NSMutableArray array];
-        _mutableBreadcrumbs = [NSMutableArray array];
-        _hostRunID = [MOSAICLogManager.sharedManager.hostRunID copy];
-        _lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
-        _watchdogQueue = dispatch_queue_create("dev.mosaic.diagnostics.watchdog",
-                                               DISPATCH_QUEUE_SERIAL);
-        [self loadEvents];
-    }
+    if (!self) return nil;
+
+    _mutableEvents = [NSMutableArray array];
+    _mutableBreadcrumbs = [NSMutableArray array];
+    _hostRunID = [MOSAICLogManager.sharedManager.hostRunID copy];
+    _lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
+    _watchdogQueue = dispatch_queue_create("dev.mosaic.diagnostics.watchdog",
+                                           DISPATCH_QUEUE_SERIAL);
+    [self loadEvents];
     return self;
 }
 
@@ -169,7 +191,11 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 }
 
 - (BOOL)mainThreadResponsive {
-    return self.mainThreadHeartbeatAge < kMainThreadStallThreshold;
+    @synchronized (self) {
+        if (!self.monitoringForeground) return YES;
+        return MAX(0.0, CFAbsoluteTimeGetCurrent() - self.lastHeartbeatTimestamp) <
+            kMainThreadStallThreshold;
+    }
 }
 
 #pragma mark - Monitoring
@@ -178,6 +204,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     @synchronized (self) {
         if (self.monitoringStarted) return;
         self.monitoringStarted = YES;
+        self.monitoringForeground = NO;
         self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
     }
 
@@ -185,12 +212,14 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     NSSetUncaughtExceptionHandler(&MOSAICDiagnosticsUncaughtExceptionHandler);
 
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(applicationDidBecomeActive:)
+                   name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(applicationWillResignActive:)
+                   name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(applicationDidEnterBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification object:nil];
     [center addObserver:self selector:@selector(memoryWarning:)
                    name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
-    [center addObserver:self selector:@selector(didEnterBackground:)
-                   name:UIApplicationDidEnterBackgroundNotification object:nil];
-    [center addObserver:self selector:@selector(willEnterForeground:)
-                   name:UIApplicationWillEnterForegroundNotification object:nil];
     [center addObserver:self selector:@selector(thermalStateChanged:)
                    name:NSProcessInfoThermalStateDidChangeNotification
                  object:NSProcessInfo.processInfo];
@@ -199,28 +228,15 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     [center addObserver:self selector:@selector(logSessionEnded:)
                    name:MOSAICLogSessionDidEndNotification object:nil];
 
+    __weak __typeof__(self) weakSelf = self;
     self.heartbeatTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                  dispatch_get_main_queue());
     dispatch_source_set_timer(self.heartbeatTimer, dispatch_time(DISPATCH_TIME_NOW, 0),
                               (uint64_t)(kHeartbeatInterval * NSEC_PER_SEC),
                               (uint64_t)(0.05 * NSEC_PER_SEC));
-    __weak __typeof__(self) weakSelf = self;
     dispatch_source_set_event_handler(self.heartbeatTimer, ^{
         __strong __typeof__(weakSelf) self = weakSelf;
-        if (self == nil) return;
-        BOOL recovered = NO;
-        NSTimeInterval previousAge = 0.0;
-        @synchronized (self) {
-            previousAge = MAX(0.0, CFAbsoluteTimeGetCurrent() - self.lastHeartbeatTimestamp);
-            recovered = self.hangActive;
-            self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
-            self.hangActive = NO;
-            if (recovered) self.lastMainThreadStallDuration = previousAge;
-        }
-        if (recovered) {
-            [self recordBreadcrumb:[NSString stringWithFormat:
-                @"Main thread nuovamente responsiva dopo %.1fs", previousAge]];
-        }
+        if (self != nil) [self mainThreadHeartbeat];
     });
     dispatch_resume(self.heartbeatTimer);
 
@@ -236,14 +252,64 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     });
     dispatch_resume(self.watchdogTimer);
 
-    [self recordBreadcrumb:[NSString stringWithFormat:@"Monitor diagnostico avviato · host-run=%@",
+    [self recordBreadcrumb:[NSString stringWithFormat:@"Monitor diagnostico pronto · host-run=%@",
                             self.hostRunID]];
+}
+
+- (void)mainThreadHeartbeat {
+    BOOL recovered = NO;
+    NSTimeInterval previousAge = 0.0;
+    BOOL foreground = NO;
+    @synchronized (self) {
+        foreground = self.monitoringForeground;
+        previousAge = MAX(0.0, CFAbsoluteTimeGetCurrent() - self.lastHeartbeatTimestamp);
+        recovered = foreground && self.hangActive;
+        self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
+        self.hangActive = NO;
+        if (recovered) self.lastMainThreadStallDuration = previousAge;
+    }
+
+    if (foreground) [self captureVisibleControllerBreadcrumbIfNeeded];
+    if (!recovered) return;
+
+    [self recordBreadcrumb:[NSString stringWithFormat:
+        @"Main thread nuovamente responsiva dopo %.1fs", previousAge]];
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(self.watchdogQueue, ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) [self finalizeLatestHangDuration:previousAge];
+    });
+}
+
+- (void)captureVisibleControllerBreadcrumbIfNeeded {
+    UIWindow* selectedWindow = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (scene.activationState != UISceneActivationStateForegroundActive &&
+            scene.activationState != UISceneActivationStateForegroundInactive) continue;
+        UIWindowScene* windowScene = (UIWindowScene*)scene;
+        for (UIWindow* window in windowScene.windows) {
+            if (window.isKeyWindow) {
+                selectedWindow = window;
+                break;
+            }
+            if (selectedWindow == nil && !window.hidden && window.alpha > 0.01) selectedWindow = window;
+        }
+        if (selectedWindow.isKeyWindow) break;
+    }
+
+    UIViewController* top = MOSAICTopViewController(selectedWindow.rootViewController);
+    NSString* name = top != nil ? NSStringFromClass(top.class) : nil;
+    if (name.length == 0 || [name isEqualToString:self.lastVisibleControllerName]) return;
+    self.lastVisibleControllerName = name;
+    [self recordBreadcrumb:[NSString stringWithFormat:@"UI visibile: %@", name]];
 }
 
 - (void)watchdogTick {
     NSTimeInterval age = 0.0;
     BOOL shouldRecord = NO;
     @synchronized (self) {
+        if (!self.monitoringForeground) return;
         age = MAX(0.0, CFAbsoluteTimeGetCurrent() - self.lastHeartbeatTimestamp);
         if (age >= kMainThreadStallThreshold && !self.hangActive) {
             self.hangActive = YES;
@@ -258,12 +324,27 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     NSString* detail = [NSString stringWithFormat:
         @"Il watchdog non ha ricevuto heartbeat dalla main thread per almeno %.1f secondi. "
          "Possibili cause: attesa sincrona, deadlock, I/O bloccante o lavoro eccessivo sulla main thread. "
-         "Il processo potrebbe essere ancora vivo.", age];
+         "Il processo era ancora vivo abbastanza da permettere al watchdog separato di registrare l'evento.", age];
     [self recordEventKind:@"main-thread-stall"
                    title:@"Mosaic non rispondeva"
                   detail:detail
                 severity:MOSAICDiagnosticSeverityCritical
                 duration:age];
+}
+
+- (void)finalizeLatestHangDuration:(NSTimeInterval)duration {
+    @synchronized (self) {
+        for (MOSAICDiagnosticEvent* event in self.mutableEvents) {
+            if (![event.kind isEqualToString:@"main-thread-stall"]) continue;
+            event.duration = MAX(event.duration, duration);
+            [self saveEventsLocked];
+            break;
+        }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:MOSAICDiagnosticsDidChangeNotification
+                                                          object:self];
+    });
 }
 
 #pragma mark - Event recording
@@ -313,6 +394,33 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     });
 }
 
+- (void)applicationDidBecomeActive:(NSNotification*)notification {
+    (void)notification;
+    @synchronized (self) {
+        self.monitoringForeground = YES;
+        self.hangActive = NO;
+        self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
+    }
+    [self recordBreadcrumb:@"Mosaic è attivo in foreground"];
+    [self captureVisibleControllerBreadcrumbIfNeeded];
+}
+
+- (void)applicationWillResignActive:(NSNotification*)notification {
+    (void)notification;
+    @synchronized (self) {
+        self.monitoringForeground = NO;
+        self.hangActive = NO;
+        self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
+    }
+    [self recordBreadcrumb:@"Mosaic sta lasciando lo stato attivo"];
+}
+
+- (void)applicationDidEnterBackground:(NSNotification*)notification {
+    (void)notification;
+    [MOSAICLogManager.sharedManager flushActiveSessions];
+    [self recordBreadcrumb:@"Log attivi sincronizzati in background"];
+}
+
 - (void)memoryWarning:(NSNotification*)notification {
     (void)notification;
     uint64_t resident = MOSAICResidentMemoryBytes();
@@ -324,17 +432,6 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
                    detail:detail severity:MOSAICDiagnosticSeverityWarning duration:0.0];
 }
 
-- (void)didEnterBackground:(NSNotification*)notification {
-    (void)notification;
-    [self recordBreadcrumb:@"Mosaic è entrato in background"];
-    [MOSAICLogManager.sharedManager flushActiveSessions];
-}
-
-- (void)willEnterForeground:(NSNotification*)notification {
-    (void)notification;
-    [self recordBreadcrumb:@"Mosaic sta tornando in foreground"];
-}
-
 - (void)thermalStateChanged:(NSNotification*)notification {
     (void)notification;
     NSString* state = MOSAICThermalStateName(NSProcessInfo.processInfo.thermalState);
@@ -343,8 +440,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
         [self recordEventKind:@"thermal-pressure"
                        title:@"Pressione termica"
                       detail:[NSString stringWithFormat:@"Lo stato termico del dispositivo è %@.", state]
-                    severity:MOSAICDiagnosticSeverityWarning
-                    duration:0.0];
+                    severity:MOSAICDiagnosticSeverityWarning duration:0.0];
     }
 }
 
@@ -371,11 +467,8 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
                         exception.name ?: @"NSException",
                         exception.reason ?: @"Nessuna reason disponibile",
                         stack];
-    [self recordEventKind:@"uncaught-exception"
-                   title:@"Eccezione non gestita"
-                  detail:detail
-                severity:MOSAICDiagnosticSeverityCritical
-                duration:0.0];
+    [self recordEventKind:@"uncaught-exception" title:@"Eccezione non gestita"
+                   detail:detail severity:MOSAICDiagnosticSeverityCritical duration:0.0];
 }
 
 #pragma mark - User actions
