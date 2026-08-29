@@ -7,6 +7,7 @@
  * Module: Hosts shared in-process tools/runtimes and creates isolated persistent
  *         command sessions for terminals and agent harnesses.
  * Changelog:
+ * - 2026-08-29: add persistent HOME/PATH/environment-backed sessions.
  * - 2026-08-29: bind host, sessions and long-lived processes to one runner generation.
  * - 2026-08-29: expose long-lived runtime processes from session snapshots.
  * - 2026-08-29: initial userland host and persistent session model.
@@ -30,6 +31,7 @@
 namespace mosaic::runtime {
 
 class UserlandRuntimeLifetime;
+class UserlandEnvironmentProfile;
 
 struct UserlandRuntimeIdentity {
     size_t slotIndex = 0;
@@ -57,9 +59,6 @@ public:
     process::CommandResult runArgv(const std::vector<std::string>& arguments,
                                    std::string_view standardInput = {});
 
-    /// Creates one long-lived embedded runtime invocation from the current
-    /// session cwd/environment snapshot. The returned process is generation-
-    /// bound and cannot start after its host lease has been invalidated.
     std::unique_ptr<process::RuntimeProcess> createProcess(
         std::vector<std::string> arguments,
         bool terminal = false,
@@ -78,21 +77,17 @@ private:
                     std::shared_ptr<process::ToolRegistry> registry,
                     RuntimeAdapterMap runtimeAdapters,
                     std::shared_ptr<UserlandRuntimeLifetime> lifetime,
-                    UserlandSessionConfig config);
+                    UserlandSessionConfig config,
+                    std::shared_ptr<UserlandEnvironmentProfile> persistentProfile = {});
+    void persistEnvironment();
 
     process::CommandRuntime runtime_;
     process::CommandEnvironment environment_;
     RuntimeAdapterMap runtimeAdapters_;
     std::shared_ptr<UserlandRuntimeLifetime> lifetime_;
+    std::shared_ptr<UserlandEnvironmentProfile> persistentProfile_;
 };
 
-/// One host is shared by exactly one runner generation. Runtime/tool providers
-/// are shared and thread-safe; each UserlandSession owns independent cwd/env
-/// state and an immutable snapshot of the runtime command/alias catalog.
-///
-/// `invalidate()` is the lifecycle boundary used before runner-slot reuse. It
-/// atomically rejects future session work and requests stop on all long-lived
-/// runtime processes created by this generation.
 class UserlandRuntimeHost {
 public:
     explicit UserlandRuntimeHost(process::CommandLimits limits = {});
@@ -110,6 +105,13 @@ public:
 
     std::unique_ptr<UserlandSession> createSession(UserlandSessionConfig config) const;
 
+    /// Creates/loads a desktop-style persistent userland rooted at `root`.
+    /// HOME, PATH, XDG directories, npm prefix and Python user base are prepared
+    /// automatically and user exports persist across terminal/session restarts.
+    std::unique_ptr<UserlandSession> createPersistentSession(
+        std::filesystem::path root,
+        std::string userName = "admin") const;
+
     void invalidate();
     bool active() const;
     const UserlandRuntimeIdentity& identity() const noexcept { return identity_; }
@@ -118,6 +120,10 @@ public:
     const process::CommandLimits& limits() const { return limits_; }
 
 private:
+    std::unique_ptr<UserlandSession> createSessionWithProfile(
+        UserlandSessionConfig config,
+        std::shared_ptr<UserlandEnvironmentProfile> profile) const;
+
     UserlandRuntimeIdentity identity_;
     process::CommandLimits limits_;
     std::shared_ptr<process::ToolRegistry> registry_;
