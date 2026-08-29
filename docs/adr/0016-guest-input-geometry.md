@@ -40,9 +40,7 @@ Scroll gestures are also clamped to the closest content edge because they are co
 
 ### Touch precision
 
-Direct touch uses `UITouch` precise locations when available. UIKit coalesced hardware samples are consumed during movement, while predicted samples are deliberately not used because a speculative point can overshoot small guest controls.
-
-The current JSONL/file-backed input transport is a separate latency constraint. Geometry correctness must not depend on transport implementation, and a future persistent/batched input channel can reduce pointer I/O overhead without changing this mapping contract.
+Direct touch uses `UITouch` precise locations when available. UIKit coalesced hardware samples are consulted during movement and only the newest precise sample is forwarded; predicted samples are deliberately not used because a speculative point can overshoot small guest controls.
 
 No smoothing filter is applied to absolute mouse/hover coordinates. Filters that lag behind the physical pointer make desktop UI targeting less accurate even if they reduce visible noise.
 
@@ -71,10 +69,12 @@ There is no dead zone, so sub-pixel/slow movement is retained.
 
 The geometry helper is platform-neutral C++ and can be compiled/tested without UIKit.
 
+Transport latency is specified separately by ADR 0017. The mmap data plane changes delivery cost and wakeup cadence without changing any coordinate or gesture semantics defined here.
+
 ## Consequences
 
 - Metal and image-backed guest presentations use the same pointer geometry.
 - Touch, mouse and external trackpad no longer maintain separate transform implementations.
 - Input behavior is deterministic across iPhone, iPad and external displays.
 - The mapping layer remains allocation-free and suitable for pointer hot paths.
-- Transport latency is a separate concern from coordinate correctness and can be optimized independently without changing this contract.
+- Coordinate correctness and transport latency can be optimized independently.
