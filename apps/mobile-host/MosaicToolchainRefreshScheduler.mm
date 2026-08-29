@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Best-effort BGAppRefresh execution and rescheduling for toolchain sources.
- * Changelog: 2026-08-29 — initial scheduler.
+ * Changelog:
+ * - 2026-08-29: add minimum retry spacing and suppress deprecated-submit warnings.
+ * - 2026-08-29: initial scheduler.
  */
 #import "MosaicToolchainRefreshScheduler.h"
 
@@ -14,6 +16,7 @@
 #import "MosaicToolchainManager.h"
 
 NSString* const MOSAICToolchainRefreshTaskIdentifier = @"dev.mosaic.Mobile.toolchain-refresh";
+static const NSTimeInterval kMinimumBackgroundRetryDelay = 15.0 * 60.0;
 
 @implementation MosaicToolchainRefreshScheduler
 
@@ -59,13 +62,21 @@ NSString* const MOSAICToolchainRefreshTaskIdentifier = @"dev.mosaic.Mobile.toolc
     NSDate* due = MosaicRuntimeUpdateService.sharedService.nextPeriodicCheckDate;
     if (due == nil) return;
 
-    [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:MOSAICToolchainRefreshTaskIdentifier];
+    NSDate* minimum = [NSDate dateWithTimeIntervalSinceNow:kMinimumBackgroundRetryDelay];
+    if ([due compare:minimum] == NSOrderedAscending) due = minimum;
+
+    // Resubmitting the same BGAppRefresh identifier replaces the existing
+    // pending request, so no explicit cancel is necessary.
     BGAppRefreshTaskRequest* request = [[BGAppRefreshTaskRequest alloc]
         initWithIdentifier:MOSAICToolchainRefreshTaskIdentifier];
     request.earliestBeginDate = due;
 
     NSError* error = nil;
-    if (![BGTaskScheduler.sharedScheduler submitTaskRequest:request error:&error]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    BOOL submitted = [BGTaskScheduler.sharedScheduler submitTaskRequest:request error:&error];
+#pragma clang diagnostic pop
+    if (!submitted) {
         NSLog(@"[MosaicToolchains] failed to schedule periodic source refresh: %@",
               error.localizedDescription);
     }
