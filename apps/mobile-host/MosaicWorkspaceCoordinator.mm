@@ -18,6 +18,15 @@ static NSString* const kWorkspaceCurrentSpaceKey = @"MOSAICWorkspaceCurrentSpace
 static NSString* const kWorkspaceWindowStateKey = @"MOSAICWorkspaceWindowState";
 static NSInteger const kWorkspaceMaximumSpaces = 8;
 
+static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController) {
+    @try {
+        id candidate = [hostController valueForKey:@"menuBar"];
+        return [candidate isKindOfClass:UIView.class] ? candidate : nil;
+    } @catch (__unused NSException* exception) {
+        return nil;
+    }
+}
+
 @interface MosaicMissionControlCard : UIControl
 @property(nonatomic, weak) MosaicDesktopWindowView* representedWindow;
 @end
@@ -157,6 +166,10 @@ static NSInteger const kWorkspaceMaximumSpaces = 8;
     [overlay.contentView addGestureRecognizer:dismiss];
 
     [self buildMissionControlContents];
+    // Desktop's menu bar is kept above ordinary windows. Mission Control must
+    // be the top-most surface while it is open so its Space controls cannot be
+    // obscured by that chrome (or by the Dock).
+    [self.hostController.view bringSubviewToFront:overlay];
     BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:@"MOSAICReduceMotion"];
     if (reduceMotion) overlay.alpha = 1.0;
     else [UIView animateWithDuration:0.20 animations:^{ overlay.alpha = 1.0; }];
@@ -206,8 +219,14 @@ static NSInteger const kWorkspaceMaximumSpaces = 8;
     self.cardsContainer = cards;
     [overlay.contentView addSubview:cards];
 
+    UIView* menuBar = MOSAICWorkspaceMenuBar(self.hostController);
     [NSLayoutConstraint activateConstraints:@[
-        [spaces.topAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.topAnchor constant:16.0],
+        // Leave the native Mosaic menu bar clear. Previously the Space
+        // buttons were laid out at the safe-area top and ended up underneath
+        // the translucent bar, making them look disabled and untappable.
+        menuBar != nil
+            ? [spaces.topAnchor constraintEqualToAnchor:menuBar.bottomAnchor constant:14.0]
+            : [spaces.topAnchor constraintEqualToAnchor:overlay.contentView.safeAreaLayoutGuide.topAnchor constant:16.0],
         [spaces.centerXAnchor constraintEqualToAnchor:overlay.contentView.centerXAnchor],
         [spaces.leadingAnchor constraintGreaterThanOrEqualToAnchor:overlay.contentView.leadingAnchor constant:20.0],
         [spaces.trailingAnchor constraintLessThanOrEqualToAnchor:overlay.contentView.trailingAnchor constant:-20.0],
@@ -218,6 +237,7 @@ static NSInteger const kWorkspaceMaximumSpaces = 8;
     ]];
     [overlay layoutIfNeeded];
     [self layoutMissionControlCards];
+    [self.hostController.view bringSubviewToFront:overlay];
 }
 
 - (void)layoutMissionControlCards {
@@ -310,6 +330,7 @@ static NSInteger const kWorkspaceMaximumSpaces = 8;
     [self persistWorkspaceMetadata];
     [self applyCurrentSpaceVisibility];
     [self buildMissionControlContents];
+    [self.hostController.view bringSubviewToFront:self.missionControlOverlay];
 }
 
 - (void)addSpaceTapped {
