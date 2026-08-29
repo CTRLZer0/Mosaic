@@ -7,6 +7,7 @@
  * Module: Versioned package metadata used to install runtimes, compilers,
  *         package managers, SDKs and native tools without hard-coded versions.
  * Changelog:
+ * - 2026-08-29: advance Mosaic package ABI to v2 for provider command broker support.
  * - 2026-08-29: generalize packages with category, dependencies and install policy.
  * - 2026-08-29: persist canonical package manifests for restart-safe activation.
  * - 2026-08-29: initial package/update contract.
@@ -24,6 +25,8 @@
 #include <mosaic/process/RuntimeAdapter.h>
 
 namespace mosaic::runtime {
+
+inline constexpr uint32_t kMosaicRuntimePackageABI = 2;
 
 enum class RuntimePackageKind : uint8_t {
     NodeJS,
@@ -73,29 +76,17 @@ struct RuntimePackageManifest {
     std::vector<RuntimePackageArtifact> artifacts;
 };
 
-/// Parses Mosaic's canonical line-oriented package manifest. Optional policy
-/// fields are backwards-compatible: older runtime manifests remain valid.
 core::Status parseRuntimePackageManifest(std::string_view text,
                                          RuntimePackageManifest& out);
-
-/// Serializes a validated manifest to Mosaic's canonical stable form. Stores
-/// persist this exact metadata beside each installed version so ACTIVE package
-/// discovery survives process/app restarts without consulting the network.
 core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manifest,
                                               std::string& out);
-
-/// Strict numeric dotted-version comparison. Pre-release suffixes sort below
-/// the corresponding stable release. Returns -1, 0 or 1.
 int compareRuntimeVersions(std::string_view lhs, std::string_view rhs);
-
 std::optional<RuntimePackageArtifact> selectRuntimeArtifact(
     const RuntimePackageManifest& manifest,
     std::string_view platform,
     std::string_view architecture);
-
-/// Validates identifiers, dependency IDs, hashes, relative entry paths and ABI
-/// compatibility before an installer is allowed to stage executable content.
-core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manifest,
-                                             uint32_t mosaicABI = 1);
+core::Status validateRuntimePackageManifest(
+    const RuntimePackageManifest& manifest,
+    uint32_t mosaicABI = kMosaicRuntimePackageABI);
 
 }  // namespace mosaic::runtime
