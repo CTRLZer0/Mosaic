@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: persistent mmap producer for high-frequency guest input events.
+ * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: remove NSDictionary from typed pointer/scroll/key hot paths.
  * - 2026-08-29: preserve oversized UTF-8 text through the lossless JSON fallback.
  * - 2026-08-29: distinguish ring backpressure from transport unavailability.
  * - 2026-08-29: route the public input entry point through fast-path/fallback dispatch.
@@ -31,11 +32,17 @@ static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 
 // MosaicLaunch.mm is compiled with its legacy JSON writer symbol renamed to
-// this internal entry point. The public symbol below remains the only call
-// surface for UI code and decides between the binary hot path and JSON control
-// plane without duplicating routing policy across presenters.
+// this internal entry point. The public symbols below own data/control routing.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
+
+static_assert(MOSAICGuestInputKindMouseMove == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE);
+static_assert(MOSAICGuestInputKindMouseDown == MOSAIC_INPUT_RING_KIND_MOUSE_DOWN);
+static_assert(MOSAICGuestInputKindMouseUp == MOSAIC_INPUT_RING_KIND_MOUSE_UP);
+static_assert(MOSAICGuestInputKindScroll == MOSAIC_INPUT_RING_KIND_SCROLL);
+static_assert(MOSAICGuestInputKindKeyDown == MOSAIC_INPUT_RING_KIND_KEY_DOWN);
+static_assert(MOSAICGuestInputKindKeyUp == MOSAIC_INPUT_RING_KIND_KEY_UP);
+static_assert(MOSAICGuestInputKindFlagsChanged == MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED);
 
 @interface MOSAICInputRingMapping : NSObject
 @property(nonatomic, assign) int fd;
@@ -78,15 +85,44 @@ static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
     return inputKey;
 }
 
-static uint32_t MosaicFastInputKind(NSString* kind) {
-    if ([kind isEqualToString:@"mouseMove"]) return MOSAIC_INPUT_RING_KIND_MOUSE_MOVE;
-    if ([kind isEqualToString:@"mouseDown"]) return MOSAIC_INPUT_RING_KIND_MOUSE_DOWN;
-    if ([kind isEqualToString:@"mouseUp"]) return MOSAIC_INPUT_RING_KIND_MOUSE_UP;
-    if ([kind isEqualToString:@"scroll"]) return MOSAIC_INPUT_RING_KIND_SCROLL;
-    if ([kind isEqualToString:@"keyDown"]) return MOSAIC_INPUT_RING_KIND_KEY_DOWN;
-    if ([kind isEqualToString:@"keyUp"]) return MOSAIC_INPUT_RING_KIND_KEY_UP;
-    if ([kind isEqualToString:@"flagsChanged"]) return MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED;
-    return MOSAIC_INPUT_RING_KIND_INVALID;
+static uint32_t MosaicValidatedInputKind(uint32_t kind) {
+    switch (kind) {
+        case MOSAICGuestInputKindMouseMove:
+        case MOSAICGuestInputKindMouseDown:
+        case MOSAICGuestInputKindMouseUp:
+        case MOSAICGuestInputKindScroll:
+        case MOSAICGuestInputKindKeyDown:
+        case MOSAICGuestInputKindKeyUp:
+        case MOSAICGuestInputKindFlagsChanged:
+            return kind;
+        default:
+            return MOSAICGuestInputKindInvalid;
+    }
+}
+
+static NSString* MosaicInputKindString(uint32_t kind) {
+    switch (kind) {
+        case MOSAICGuestInputKindMouseMove: return @"mouseMove";
+        case MOSAICGuestInputKindMouseDown: return @"mouseDown";
+        case MOSAICGuestInputKindMouseUp: return @"mouseUp";
+        case MOSAICGuestInputKindScroll: return @"scroll";
+        case MOSAICGuestInputKindKeyDown: return @"keyDown";
+        case MOSAICGuestInputKindKeyUp: return @"keyUp";
+        case MOSAICGuestInputKindFlagsChanged: return @"flagsChanged";
+        default: return nil;
+    }
+}
+
+static uint32_t MosaicInputKindFromString(NSString* kind) {
+    if (![kind isKindOfClass:NSString.class]) return MOSAICGuestInputKindInvalid;
+    if ([kind isEqualToString:@"mouseMove"]) return MOSAICGuestInputKindMouseMove;
+    if ([kind isEqualToString:@"mouseDown"]) return MOSAICGuestInputKindMouseDown;
+    if ([kind isEqualToString:@"mouseUp"]) return MOSAICGuestInputKindMouseUp;
+    if ([kind isEqualToString:@"scroll"]) return MOSAICGuestInputKindScroll;
+    if ([kind isEqualToString:@"keyDown"]) return MOSAICGuestInputKindKeyDown;
+    if ([kind isEqualToString:@"keyUp"]) return MOSAICGuestInputKindKeyUp;
+    if ([kind isEqualToString:@"flagsChanged"]) return MOSAICGuestInputKindFlagsChanged;
+    return MOSAICGuestInputKindInvalid;
 }
 
 static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupIdentifier,
@@ -164,8 +200,7 @@ static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupId
 }
 
 /// Returns NO when the text cannot be represented losslessly by the fixed
-/// record. The public router then uses the JSON control path instead of
-/// truncating a paste/IME payload or splitting a UTF-8 sequence.
+/// record. The policy owner then uses JSON rather than truncating paste/IME.
 static BOOL MosaicCopyFastInputCharacters(NSString* characters,
                                           MosaicInputRingRecord* record) {
     if (record == NULL) return NO;
@@ -178,40 +213,51 @@ static BOOL MosaicCopyFastInputCharacters(NSString* characters,
     return YES;
 }
 
-MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
+static MOSAICGuestInputEvent MosaicSanitizeTypedEvent(const MOSAICGuestInputEvent* input) {
+    MOSAICGuestInputEvent event = *input;
+    event.kind = MosaicValidatedInputKind(event.kind);
+    if (!isfinite(event.x)) event.x = 0.0;
+    if (!isfinite(event.y)) event.y = 0.0;
+    if (!isfinite(event.deltaX)) event.deltaX = 0.0;
+    if (!isfinite(event.deltaY)) event.deltaY = 0.0;
+    event.isRepeat = event.isRepeat != 0 ? 1u : 0u;
+    event.reserved[0] = 0;
+    event.reserved[1] = 0;
+    event.reserved[2] = 0;
+    return event;
+}
+
+MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     NSString* appGroupIdentifier,
     NSString* inputKey,
-    NSDictionary<NSString*, id>* event) {
-    if (appGroupIdentifier.length == 0 || inputKey.length == 0 ||
-        ![event isKindOfClass:NSDictionary.class]) {
+    const MOSAICGuestInputEvent* event,
+    NSString* characters) {
+    if (appGroupIdentifier.length == 0 || inputKey.length == 0 || event == NULL) {
         return MOSAICFastInputResultUnavailable;
     }
 
-    const uint32_t kind = MosaicFastInputKind(event[@"kind"]);
-    if (kind == MOSAIC_INPUT_RING_KIND_INVALID) return MOSAICFastInputResultUnsupported;
+    MOSAICGuestInputEvent normalized = MosaicSanitizeTypedEvent(event);
+    if (normalized.kind == MOSAICGuestInputKindInvalid) {
+        return MOSAICFastInputResultUnsupported;
+    }
 
     NSString* safeKey = MosaicSafeFastInputKey(inputKey);
     if (safeKey.length == 0) return MOSAICFastInputResultUnavailable;
 
     MosaicInputRingRecord record = {};
-    record.kind = kind;
-    record.button = (int32_t)[event[@"button"] integerValue];
-    record.buttons = (uint32_t)[event[@"buttons"] unsignedIntegerValue];
-    record.modifiers = (uint32_t)[event[@"modifiers"] unsignedIntegerValue];
-    record.key_code = (uint32_t)[event[@"keyCode"] unsignedIntegerValue];
-    record.is_repeat = [event[@"repeat"] boolValue] ? 1u : 0u;
-    record.x = [event[@"x"] doubleValue];
-    record.y = [event[@"y"] doubleValue];
-    record.delta_x = [event[@"deltaX"] doubleValue];
-    record.delta_y = [event[@"deltaY"] doubleValue];
-    if (!MosaicCopyFastInputCharacters(event[@"characters"], &record)) {
+    record.kind = normalized.kind;
+    record.button = normalized.button;
+    record.buttons = normalized.buttons;
+    record.modifiers = normalized.modifiers;
+    record.key_code = normalized.keyCode;
+    record.is_repeat = normalized.isRepeat;
+    record.x = normalized.x;
+    record.y = normalized.y;
+    record.delta_x = normalized.deltaX;
+    record.delta_y = normalized.deltaY;
+    if (!MosaicCopyFastInputCharacters(characters ?: @"", &record)) {
         return MOSAICFastInputResultUnsupported;
     }
-
-    if (!isfinite(record.x)) record.x = 0.0;
-    if (!isfinite(record.y)) record.y = 0.0;
-    if (!isfinite(record.delta_x)) record.delta_x = 0.0;
-    if (!isfinite(record.delta_y)) record.delta_y = 0.0;
 
     os_unfair_lock_lock(&MosaicInputRingLock);
     MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, safeKey);
@@ -223,19 +269,121 @@ MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
     if (sent) return MOSAICFastInputResultSent;
-    if (mosaic_input_ring_kind_is_coalescible(kind)) {
+    if (mosaic_input_ring_kind_is_coalescible(normalized.kind)) {
         return MOSAICFastInputResultDroppedCoalescible;
     }
     return MOSAICFastInputResultUnavailable;
 }
 
-BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
-                               NSDictionary<NSString*, id>* event) {
-    MOSAICFastInputResult fast = MOSAICSendGuestFastInputEvent(
-        kMosaicLegacyRunnerAppGroup, inputKey, event);
+static NSDictionary<NSString*, id>* MosaicLegacyPayloadForTypedEvent(
+    const MOSAICGuestInputEvent* input,
+    NSString* characters) {
+    if (input == NULL) return nil;
+    MOSAICGuestInputEvent event = MosaicSanitizeTypedEvent(input);
+    NSString* kind = MosaicInputKindString(event.kind);
+    if (kind.length == 0) return nil;
+
+    switch (event.kind) {
+        case MOSAICGuestInputKindMouseMove:
+        case MOSAICGuestInputKindMouseDown:
+        case MOSAICGuestInputKindMouseUp:
+            return @{
+                @"kind": kind,
+                @"x": @(event.x),
+                @"y": @(event.y),
+                @"buttons": @(event.buttons),
+                @"button": @(event.button),
+                @"modifiers": @(event.modifiers),
+            };
+        case MOSAICGuestInputKindScroll:
+            return @{
+                @"kind": kind,
+                @"x": @(event.x),
+                @"y": @(event.y),
+                @"deltaX": @(event.deltaX),
+                @"deltaY": @(event.deltaY),
+                @"modifiers": @(event.modifiers),
+            };
+        case MOSAICGuestInputKindKeyDown:
+        case MOSAICGuestInputKindKeyUp:
+        case MOSAICGuestInputKindFlagsChanged: {
+            NSString* text = characters ?: @"";
+            return @{
+                @"kind": kind,
+                @"keyCode": @(event.keyCode),
+                @"characters": text,
+                @"charactersIgnoringModifiers": text,
+                @"modifiers": @(event.modifiers),
+                @"repeat": @(event.isRepeat != 0),
+            };
+        }
+        default:
+            return nil;
+    }
+}
+
+BOOL MOSAICSendGuestTypedInputEvent(NSString* inputKey,
+                                    const MOSAICGuestInputEvent* event,
+                                    NSString* characters) {
+    if (inputKey.length == 0 || event == NULL) return NO;
+    MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
+        kMosaicLegacyRunnerAppGroup, inputKey, event, characters);
     if (fast == MOSAICFastInputResultSent ||
         fast == MOSAICFastInputResultDroppedCoalescible) {
         return YES;
     }
+
+    NSDictionary<NSString*, id>* fallback = MosaicLegacyPayloadForTypedEvent(event, characters);
+    return fallback != nil && MOSAICSendGuestInputEventLegacy(inputKey, fallback);
+}
+
+static BOOL MosaicTypedEventFromDictionary(NSDictionary<NSString*, id>* payload,
+                                           MOSAICGuestInputEvent* output,
+                                           NSString** characters) {
+    if (![payload isKindOfClass:NSDictionary.class] || output == NULL) return NO;
+    uint32_t kind = MosaicInputKindFromString(payload[@"kind"]);
+    if (kind == MOSAICGuestInputKindInvalid) return NO;
+
+    NSString* text = [payload[@"characters"] isKindOfClass:NSString.class]
+        ? payload[@"characters"] : @"";
+    NSString* ignoring = [payload[@"charactersIgnoringModifiers"] isKindOfClass:NSString.class]
+        ? payload[@"charactersIgnoringModifiers"] : text;
+    // The binary ABI currently carries one text representation. Preserve an
+    // unusual caller that intentionally supplies a distinct ignoring-modifiers
+    // string by keeping that event entirely on the JSON compatibility path.
+    if (![text isEqualToString:ignoring]) return NO;
+
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.button = (int32_t)[payload[@"button"] integerValue];
+    event.buttons = (uint32_t)[payload[@"buttons"] unsignedIntegerValue];
+    event.modifiers = (uint32_t)[payload[@"modifiers"] unsignedIntegerValue];
+    event.keyCode = (uint32_t)[payload[@"keyCode"] unsignedIntegerValue];
+    event.isRepeat = [payload[@"repeat"] boolValue] ? 1u : 0u;
+    event.x = [payload[@"x"] doubleValue];
+    event.y = [payload[@"y"] doubleValue];
+    event.deltaX = [payload[@"deltaX"] doubleValue];
+    event.deltaY = [payload[@"deltaY"] doubleValue];
+    *output = event;
+    if (characters != NULL) *characters = text;
+    return YES;
+}
+
+BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
+                               NSDictionary<NSString*, id>* event) {
+    if (inputKey.length == 0 || ![event isKindOfClass:NSDictionary.class]) return NO;
+
+    MOSAICGuestInputEvent typed = {};
+    NSString* characters = nil;
+    if (MosaicTypedEventFromDictionary(event, &typed, &characters)) {
+        MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
+            kMosaicLegacyRunnerAppGroup, inputKey, &typed, characters);
+        if (fast == MOSAICFastInputResultSent ||
+            fast == MOSAICFastInputResultDroppedCoalescible) {
+            return YES;
+        }
+    }
+    // Control messages and degraded typed events retain the caller's exact
+    // dictionary so rare metadata is never lost during compatibility fallback.
     return MOSAICSendGuestInputEventLegacy(inputKey, event);
 }
