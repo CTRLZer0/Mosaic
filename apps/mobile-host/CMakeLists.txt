@@ -28,6 +28,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+LiveConsole.mm
     MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
@@ -35,6 +36,9 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
+    MosaicLogFiltering.mm
+    MosaicDiagnosticsManager.mm
+    MosaicDiagnosticsController.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
     MosaicLogOverviewController.mm
@@ -59,6 +63,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopWindowView+MacChrome.mm
     MosaicDesktopGuestLaunchCoordinator.mm
     MosaicDesktopController+GuestLifecycle.mm
+    MosaicDesktopSystemWindowLifecycle.mm
     MosaicDesktopController+DockVisibility.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
