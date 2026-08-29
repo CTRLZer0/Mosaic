@@ -29,7 +29,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.fileprovider-nonui</string>
 		<key>NSExtensionPrincipalClass</key>
-		<string>MosaicFileProviderExtension</string>
+		<string>MosaicFileProviderSafeExtension</string>
 	</dict>
 </dict>
 </plist>
