@@ -5,9 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: inject host root/cwd as non-persistent runtime capabilities.
  * - 2026-08-29: expose session-scoped external command broker to providers.
  * - 2026-08-29: publish live invocation context and use component-wise root validation.
- * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimeProviderABI.h>
@@ -59,8 +59,13 @@ bool pathWithin(const std::filesystem::path& root, const std::filesystem::path& 
 
 std::vector<std::string> makeEnvironment(const CommandEnvironment& environment) {
     std::vector<std::string> result;
-    result.reserve(environment.variables.size());
-    for (const auto& [key, value] : environment.variables) result.push_back(key + "=" + value);
+    result.reserve(environment.variables.size() + 2);
+    for (const auto& [key, value] : environment.variables) {
+        if (key == "MOSAIC_CLI_ROOT" || key == "MOSAIC_CLI_CWD") continue;
+        result.push_back(key + "=" + value);
+    }
+    result.push_back("MOSAIC_CLI_ROOT=" + environment.root.string());
+    result.push_back("MOSAIC_CLI_CWD=" + environment.cwd.string());
     return result;
 }
 
@@ -136,14 +141,8 @@ void hostSetInvocationContext(void* opaque, void* invocationContext) {
 
 MosaicRuntimeHostV1 makeHost(HostContext& context) {
     return MosaicRuntimeHostV1{
-        MOSAIC_RUNTIME_PROVIDER_ABI_V1,
-        &context,
-        hostReadStdin,
-        hostStdinClosed,
-        hostWriteOutput,
-        hostTakeSignals,
-        hostTerminalSize,
-        hostSetInvocationContext,
+        MOSAIC_RUNTIME_PROVIDER_ABI_V1, &context, hostReadStdin, hostStdinClosed,
+        hostWriteOutput, hostTakeSignals, hostTerminalSize, hostSetInvocationContext,
         context.hasBroker ? &context.brokerABI : nullptr,
     };
 }
@@ -153,15 +152,12 @@ public:
     ProviderProcess(std::shared_ptr<DynamicRuntimeAdapter::ProviderLibrary> provider,
                     RuntimeProcessSpec spec)
         : provider_(std::move(provider)), spec_(std::move(spec)) {}
-
     ~ProviderProcess() override {
         requestStop();
         if (worker_.joinable()) worker_.join();
     }
-
     Status start(const std::shared_ptr<ProcessTransport>& transport) override;
     void requestStop() override;
-
 private:
     std::shared_ptr<DynamicRuntimeAdapter::ProviderLibrary> provider_;
     RuntimeProcessSpec spec_;
