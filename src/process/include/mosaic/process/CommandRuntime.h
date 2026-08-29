@@ -7,6 +7,7 @@
  * Module: In-process POSIX-style command execution for macOS guests running
  *         where iOS cannot create ordinary child processes.
  * Changelog:
+ * - 2026-08-29: add isolated launcher hook for PATH-resolved native executables.
  * - 2026-08-29: expose environment-aware PATH command lookup.
  * - 2026-08-29: allow external in-process tools through ToolRegistry.
  * - 2026-08-27: initial bounded shell parser and virtual command set.
@@ -24,6 +25,7 @@
 namespace mosaic::process {
 
 class ToolRegistry;
+class ExecutableLauncher;
 
 struct CommandLimits {
     size_t maxCommandBytes = 64 * 1024;
@@ -49,7 +51,8 @@ struct CommandResult {
 class CommandRuntime {
 public:
     explicit CommandRuntime(CommandLimits limits = {},
-                            std::shared_ptr<ToolRegistry> toolRegistry = {});
+                            std::shared_ptr<ToolRegistry> toolRegistry = {},
+                            std::shared_ptr<ExecutableLauncher> executableLauncher = {});
 
     CommandResult run(std::string_view commandLine, CommandEnvironment& environment) const;
     CommandResult runArgv(const std::vector<std::string>& arguments,
@@ -61,10 +64,12 @@ public:
     std::vector<std::string> supportedCommands() const;
     const CommandLimits& limits() const { return limits_; }
     std::shared_ptr<ToolRegistry> toolRegistry() const { return toolRegistry_; }
+    std::shared_ptr<ExecutableLauncher> executableLauncher() const { return executableLauncher_; }
 
 private:
     CommandLimits limits_;
     std::shared_ptr<ToolRegistry> toolRegistry_;
+    std::shared_ptr<ExecutableLauncher> executableLauncher_;
 };
 
 }  // namespace mosaic::process
