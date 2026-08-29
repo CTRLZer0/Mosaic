@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: expose the shared active compatibility-pack directory before runtime bootstrap.
  * - 2026-08-29: initialize the official toolchain source before onboarding.
  * - 2026-08-29: register toolchain BG refresh from application launch lifecycle.
  * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
@@ -34,11 +35,20 @@
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
 #import "MosaicPhoneController.h"
+#import "MosaicRuntimeUpdateService.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
+
+static void MosaicConfigureCompatibilityPackEnvironment(void) {
+    NSURL* rootURL = MOSAICCompatibilityPackActivationRootURL();
+    [NSFileManager.defaultManager createDirectoryAtURL:rootURL
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    const char* path = rootURL.path.fileSystemRepresentation;
+    if (path != nullptr && path[0] != '\0') setenv("MOSAIC_SUPPORT_PACK_DIR", path, 1);
+}
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIApplicationDelegate, UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -58,6 +68,8 @@
     [MosaicToolchainRefreshScheduler registerScheduler];
     // This is metadata-only initialization: it migrates/creates the built-in
     // source before onboarding can query the catalog. No network I/O occurs.
+    // RuntimeUpdateService also rebuilds the flattened active compatibility
+    // view from the versioned package store during this initialization.
     (void)MosaicToolchainManager.sharedManager;
     return YES;
 }
@@ -228,6 +240,10 @@
 
 int main(int argc, char* argv[]) {
     @autoreleasepool {
+        // Must happen before any compatibility consumer creates its static
+        // ShimRegistry. The update service maintains this directory as the
+        // flattened view of active versioned support-pack packages.
+        MosaicConfigureCompatibilityPackEnvironment();
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         [MOSAICDiagnosticsManager.sharedManager startMonitoring];
         MOSAICRegisterBuiltInAccountProviders();
