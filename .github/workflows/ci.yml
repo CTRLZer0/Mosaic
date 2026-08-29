@@ -71,12 +71,43 @@ jobs:
         run: swift test
         working-directory: swift/MosaicKit
 
+  mobile-extension-syntax:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Validate extension plists
+        run: |
+          plutil -lint apps/mobile-host/MosaicMobile.entitlements
+          plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
+          plutil -lint ios/MosaicFileProvider/Sources/Info.plist
+      - name: File Provider iPhoneOS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicFileProvider/Sources/MosaicFileProviderExtension.m \
+            src/platform/ios/MosaicSharedVFSStorage.m
+
   tooling:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        tool: [api-diff, audit, shimgen, difftest, runner-slots]
+        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider]
     steps:
       - name: Checkout
         shell: bash
@@ -111,5 +142,8 @@ jobs:
               ;;
             runner-slots)
               python3 scripts/verify_runner_slot_contract.py
+              ;;
+            file-provider)
+              python3 scripts/verify_file_provider_contract.py
               ;;
           esac
