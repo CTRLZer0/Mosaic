@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: builtin dispatch and command-scoped environment assignments.
  * Changelog:
+ * - 2026-08-29: allow broker-backed command -v/-V lookup for multiple names.
+ * - 2026-08-29: preserve caller-runtime context for registered child-capable tools.
  * - 2026-08-29: resolve installed PATH scripts after builtins/runtime providers.
  * - 2026-08-29: dispatch unknown builtins through the registered tool layer.
  * - 2026-08-27: initial dispatcher; execute `command` instead of resolving it only.
@@ -43,22 +45,28 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
     if (name == "command") {
         if (argv.size() < 2) return failure(kUsageError, "command: missing command name");
         if (argv[1] == "-v" || argv[1] == "-V") {
-            if (argv.size() != 3) return failure(kUsageError, "command: expected one name after -v/-V");
+            if (argv.size() < 3) return failure(kUsageError, "command: missing name after -v/-V");
             CommandResult result;
-            std::string pathError;
-            const auto executable = resolveExecutable(environment, argv[2], pathError);
-            if (!runtime.supports(argv[2]) && !executable.has_value()) {
-                result.exitCode = 1;
-            } else if (argv[1] == "-V") {
-                if (executable.has_value() && !runtime.supports(argv[2])) {
-                    result.stdoutText = commandName(argv[2]) + " is " + guestPathFor(environment, *executable) + "\n";
-                } else {
-                    result.stdoutText = commandName(argv[2]) + " is a Mosaic builtin or registered tool\n";
+            for (size_t index = 2; index < argv.size(); ++index) {
+                std::string pathError;
+                const bool supported = runtime.supports(argv[index]);
+                const auto executable = resolveExecutable(environment, argv[index], pathError);
+                if (!supported && !executable.has_value()) {
+                    result.exitCode = 1;
+                    continue;
                 }
-            } else if (executable.has_value() && !runtime.supports(argv[2])) {
-                result.stdoutText = guestPathFor(environment, *executable) + "\n";
-            } else {
-                result.stdoutText = "/usr/bin/" + commandName(argv[2]) + "\n";
+                const std::string bare = commandName(argv[index]);
+                if (argv[1] == "-V") {
+                    if (executable.has_value() && !supported) {
+                        result.stdoutText += bare + " is " + guestPathFor(environment, *executable) + "\n";
+                    } else {
+                        result.stdoutText += bare + " is a Mosaic builtin or registered tool\n";
+                    }
+                } else if (executable.has_value() && !supported) {
+                    result.stdoutText += guestPathFor(environment, *executable) + "\n";
+                } else {
+                    result.stdoutText += "/usr/bin/" + bare + "\n";
+                }
             }
             return result;
         }
@@ -78,7 +86,7 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
         result.has_value()) return *result;
 
     if (const auto tools = runtime.toolRegistry(); tools != nullptr && tools->supports(name)) {
-        return tools->run(name, argv, environment, standardInput);
+        return tools->run(name, argv, environment, standardInput, &runtime);
     }
 
     if (auto result = runPathExecutable(runtime, argv, environment, standardInput);

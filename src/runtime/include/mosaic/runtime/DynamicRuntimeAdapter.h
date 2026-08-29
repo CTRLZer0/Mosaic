@@ -7,6 +7,7 @@
  * Module: Loads an independently updateable, verified/signed provider package
  *         and exposes it through RuntimeAdapter/ProcessTransport.
  * Changelog:
+ * - 2026-08-29: attach caller-runtime brokers to synchronous child-tool providers.
  * - 2026-08-29: expose opaque provider-library lifetime to process bridge.
  * - 2026-08-29: initial implementation contract.
  */
@@ -36,10 +37,21 @@ public:
     process::CommandResult invoke(const std::vector<std::string>& arguments,
                                   process::CommandEnvironment& environment,
                                   std::string_view standardInput) override;
+    process::CommandResult invokeWithRuntime(
+        const process::CommandRuntime* callerRuntime,
+        const std::vector<std::string>& arguments,
+        process::CommandEnvironment& environment,
+        std::string_view standardInput) override;
     std::unique_ptr<process::RuntimeProcess> createProcess(
         process::RuntimeProcessSpec spec) override;
 
 private:
+    process::CommandResult invokeInternal(
+        const process::CommandRuntime* callerRuntime,
+        const std::vector<std::string>& arguments,
+        process::CommandEnvironment& environment,
+        std::string_view standardInput);
+
     DynamicRuntimeAdapter(RuntimePackageManifest manifest,
                           std::shared_ptr<ProviderLibrary> provider);
 

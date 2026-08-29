@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: identity, platform information and shell predicate commands.
- * Changelog: 2026-08-27 — initial uname/id/date/test compatibility set.
+ * Changelog:
+ * - 2026-08-29: support POSIX installer `date +%s` epoch output.
+ * - 2026-08-27: initial uname/id/date/test compatibility set.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include "CommandRuntimeInternal.h"
@@ -82,14 +84,18 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
         return result;
     }
     if (name == "date") {
-        if (argv.size() != 1) return failure(kUsageError, "date: formatting options are not implemented yet");
         const auto now = std::chrono::system_clock::now();
         const std::time_t value = std::chrono::system_clock::to_time_t(now);
+        CommandResult result;
+        if (argv.size() == 2 && argv[1] == "+%s") {
+            result.stdoutText = std::to_string(static_cast<long long>(value)) + "\n";
+            return result;
+        }
+        if (argv.size() != 1) return failure(kUsageError, "date: unsupported format");
         std::tm local{};
         localtime_r(&value, &local);
         std::ostringstream stream;
         stream << std::put_time(&local, "%a %b %d %H:%M:%S %Z %Y") << '\n';
-        CommandResult result;
         result.stdoutText = stream.str();
         return result;
     }

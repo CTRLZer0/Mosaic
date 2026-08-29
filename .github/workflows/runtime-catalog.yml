@@ -13,19 +13,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  curl-bootstrap:
-    name: Publish latest curl bootstrap
+  bootstrap-runtime:
+    name: Publish bootstrap runtime packages
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - name: Build latest upstream curl package
-        id: curl
         shell: bash
         run: |
           set -euo pipefail
           scripts/build_curl_runtime_ios.sh | tee /tmp/mosaic-curl.env
           grep '^MOSAIC_CURL_' /tmp/mosaic-curl.env >> "$GITHUB_ENV"
+
+      - name: Build POSIX tools package
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build_posix_tools_runtime_mosaic.sh | tee /tmp/mosaic-posix-tools.env
+          grep '^MOSAIC_POSIX_TOOLS_' /tmp/mosaic-posix-tools.env >> "$GITHUB_ENV"
+
+      - name: Build POSIX shell package
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build_posix_shell_runtime_ios.sh | tee /tmp/mosaic-posix-shell.env
+          grep '^MOSAIC_POSIX_SHELL_' /tmp/mosaic-posix-shell.env >> "$GITHUB_ENV"
 
       - name: Download existing catalog
         env:
@@ -35,13 +48,14 @@ jobs:
           mkdir -p .build/runtime-catalog
           gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
 
-      - name: Generate signed-package metadata
+      - name: Generate bootstrap package metadata
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .build/runtime-catalog
-          asset="$(basename "$MOSAIC_CURL_PACKAGE")"
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-catalog"
+
+          curl_asset="$(basename "$MOSAIC_CURL_PACKAGE")"
           python3 scripts/runtime_publish.py \
             --artifact "$MOSAIC_CURL_PACKAGE" \
             --output .build/runtime-catalog/curl.manifest \
@@ -56,10 +70,68 @@ jobs:
             --commands curl \
             --bootstrap \
             --auto-update \
-            --url "$base/$asset" \
+            --url "$base/$curl_asset" \
             --entry lib/CurlProvider.dylib \
             --catalog .build/runtime-catalog/catalog.txt \
             --manifest-url "$base/curl.manifest"
+
+          posix_tools_asset="$(basename "$MOSAIC_POSIX_TOOLS_PACKAGE")"
+          posix_tools_commands="$(python3 - "$MOSAIC_POSIX_TOOLS_PACKAGE" <<'PY'
+          import re, sys, zipfile
+          safe = re.compile(r'^[A-Za-z0-9._+\-]+$')
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              commands = sorted({
+                  item.filename[4:]
+                  for item in archive.infolist()
+                  if item.filename.startswith('bin/')
+                  and '/' not in item.filename[4:].rstrip('/')
+                  and item.filename[4:]
+                  and safe.fullmatch(item.filename[4:])
+              })
+          print(','.join(commands))
+          PY
+          )"
+          test -n "$posix_tools_commands"
+          python3 scripts/runtime_publish.py \
+            --artifact "$MOSAIC_POSIX_TOOLS_PACKAGE" \
+            --output .build/runtime-catalog/posix-tools.manifest \
+            --package-id org.mosaic.runtime.posix-tools \
+            --name "POSIX Tools" \
+            --summary "Portable awk, find, sed, checksums and common command-line utilities for scripts and installers." \
+            --kind tool \
+            --category utility \
+            --audience all \
+            --channel stable \
+            --version "$MOSAIC_POSIX_TOOLS_VERSION" \
+            --commands "$posix_tools_commands" \
+            --bootstrap \
+            --auto-update \
+            --url "$base/$posix_tools_asset" \
+            --entry lib/GenericDarwinCLIProvider.dylib \
+            --catalog .build/runtime-catalog/catalog.txt \
+            --manifest-url "$base/posix-tools.manifest"
+
+          shell_asset="$(basename "$MOSAIC_POSIX_SHELL_PACKAGE")"
+          python3 scripts/runtime_publish.py \
+            --artifact "$MOSAIC_POSIX_SHELL_PACKAGE" \
+            --output .build/runtime-catalog/posix-shell.manifest \
+            --package-id org.mosaic.runtime.posix-shell \
+            --name "POSIX Shell" \
+            --summary "Full POSIX shell engine used by installers, scripts and command-line workflows." \
+            --kind custom \
+            --category runtime \
+            --audience all \
+            --channel stable \
+            --version "$MOSAIC_POSIX_SHELL_VERSION" \
+            --commands mosaic-posix-sh \
+            --depends org.mosaic.runtime.posix-tools \
+            --bootstrap \
+            --auto-update \
+            --url "$base/$shell_asset" \
+            --entry lib/PosixShellProvider.dylib \
+            --minimum-mosaic-abi 2 \
+            --catalog .build/runtime-catalog/catalog.txt \
+            --manifest-url "$base/posix-shell.manifest"
 
       - name: Publish stable runtime-catalog release
         env:
@@ -73,6 +145,10 @@ jobs:
           fi
           gh release upload runtime-catalog \
             "$MOSAIC_CURL_PACKAGE" \
+            "$MOSAIC_POSIX_TOOLS_PACKAGE" \
+            "$MOSAIC_POSIX_SHELL_PACKAGE" \
             .build/runtime-catalog/curl.manifest \
+            .build/runtime-catalog/posix-tools.manifest \
+            .build/runtime-catalog/posix-shell.manifest \
             .build/runtime-catalog/catalog.txt \
             --clobber

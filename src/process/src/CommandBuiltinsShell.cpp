@@ -3,8 +3,11 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Changelog:
+ * - 2026-08-29: delegate reserved `sh` to the full POSIX provider when available.
  */
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ToolRegistry.h>
 #include "CommandRuntimeInternal.h"
 
 #include <algorithm>
@@ -36,10 +39,28 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
                                          CommandEnvironment& environment, std::string_view standardInput,
                                          const std::string& name) {
     if (name == "sh" || name == "bash" || name == "zsh") {
+        // `sh` remains a reserved Mosaic builtin so third-party packages cannot
+        // shadow it directly. The official POSIX shell provider is registered
+        // under a distinct command and is explicitly delegated to here. This
+        // preserves builtin precedence while allowing real POSIX scripts
+        // (functions, case/while/if, substitutions, etc.) once that provider is
+        // ACTIVE. bash/zsh keep the bounded compatibility parser because the
+        // provider intentionally implements POSIX sh rather than pretending to
+        // implement Bash or Zsh extensions.
+        if (name == "sh") {
+            const auto registry = runtime.toolRegistry();
+            if (registry != nullptr && registry->supports("mosaic-posix-sh")) {
+                std::vector<std::string> delegated = argv;
+                delegated[0] = "mosaic-posix-sh";
+                return registry->run("mosaic-posix-sh", delegated, environment,
+                                     standardInput, &runtime);
+            }
+        }
         if (argv.size() == 3 && argv[1] == "-c") return runtime.run(argv[2], environment);
         if (argv.size() == 1 && !standardInput.empty()) {
             // Enables the conventional installer form `curl ... | sh` while
-            // keeping execution inside the bounded Mosaic shell/parser.
+            // keeping execution inside the bounded Mosaic shell/parser when a
+            // full POSIX provider has not been installed yet.
             if (standardInput.size() > runtime.limits().maxCommandBytes) {
                 return failure(kLimitError, name + ": script exceeds configured command limit");
             }

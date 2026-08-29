@@ -7,6 +7,7 @@
  * Module: Adapts embedded runtime instances to Mosaic's ToolRegistry while
  *         preserving adapter lifetime and atomic alias registration.
  * Changelog:
+ * - 2026-08-29: forward caller-runtime context through ToolRegistry.
  * - 2026-08-29: use one atomic registry batch for runtime command aliases.
  * - 2026-08-29: initial runtime adapter registration helper.
  */
@@ -40,10 +41,12 @@ bool registerRuntimeAdapter(ToolRegistry& registry,
     for (const auto& name : names) {
         registrations.push_back(ToolRegistry::Registration{
             name,
-            [adapter](const std::vector<std::string>& arguments,
+            [adapter](const CommandRuntime* callerRuntime,
+                      const std::vector<std::string>& arguments,
                       CommandEnvironment& environment,
                       std::string_view standardInput) {
-                return adapter->invoke(arguments, environment, standardInput);
+                return adapter->invokeWithRuntime(
+                    callerRuntime, arguments, environment, standardInput);
             },
             description,
         });

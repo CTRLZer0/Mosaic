@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: drain synchronous provider output while running and preserve bounded stdin.
+ * - 2026-08-29: attach caller-runtime brokers to synchronous provider invocations.
  * - 2026-08-29: classify compiler/toolchain packages as custom runtime adapters.
  * - 2026-08-29: inject host root/cwd as non-persistent runtime capabilities.
  * - 2026-08-29: expose session-scoped external command broker to providers.
@@ -16,6 +18,7 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -33,6 +36,7 @@ using mosaic::process::ProcessIOStatus;
 using mosaic::process::ProcessSignal;
 using mosaic::process::ProcessStream;
 using mosaic::process::ProcessTransport;
+using mosaic::process::ProcessTransportLimits;
 using mosaic::process::RuntimeDescriptor;
 using mosaic::process::RuntimeKind;
 using mosaic::process::RuntimeProcess;
@@ -293,18 +297,56 @@ RuntimeDescriptor DynamicRuntimeAdapter::descriptor() const {
 CommandResult DynamicRuntimeAdapter::invoke(const std::vector<std::string>& arguments,
                                             CommandEnvironment& environment,
                                             std::string_view standardInput) {
+    return invokeInternal(nullptr, arguments, environment, standardInput);
+}
+
+CommandResult DynamicRuntimeAdapter::invokeWithRuntime(
+    const process::CommandRuntime* callerRuntime,
+    const std::vector<std::string>& arguments,
+    CommandEnvironment& environment,
+    std::string_view standardInput) {
+    return invokeInternal(callerRuntime, arguments, environment, standardInput);
+}
+
+CommandResult DynamicRuntimeAdapter::invokeInternal(
+    const process::CommandRuntime* callerRuntime,
+    const std::vector<std::string>& arguments,
+    CommandEnvironment& environment,
+    std::string_view standardInput) {
     CommandResult result;
     RuntimeProcessSpec spec;
     spec.arguments = arguments;
     spec.environment = environment;
+
+    // Synchronous ToolRegistry invocations previously lost the broker that was
+    // already attached to long-lived UserlandSession processes. Build the same
+    // session-scoped broker from the exact caller runtime so POSIX sh, Node
+    // child_process, Python subprocess and compiler drivers can execute child
+    // tools through Mosaic rather than host fork/exec.
+    const RuntimeDescriptor runtimeDescriptor = descriptor();
+    if (callerRuntime != nullptr &&
+        process::runtimeHasCapability(runtimeDescriptor.capabilities,
+                                      process::RuntimeCapability::ChildTools)) {
+        spec.commandBroker = std::make_shared<process::CommandBroker>(
+            *callerRuntime, environment);
+    }
+
     auto process = createProcess(std::move(spec));
     if (process == nullptr) {
         result.exitCode = 126;
         result.stderrText = "runtime provider could not create process\n";
         return result;
     }
-    auto transport = std::make_shared<ProcessTransport>();
-    if (!standardInput.empty()) transport->writeStdin(standardInput);
+
+    ProcessTransportLimits transportLimits;
+    transportLimits.maxStdinBytes = std::max(transportLimits.maxStdinBytes, standardInput.size());
+    auto transport = std::make_shared<ProcessTransport>(transportLimits);
+    if (!standardInput.empty() &&
+        transport->writeStdin(standardInput) != ProcessIOStatus::Accepted) {
+        result.exitCode = 75;
+        result.stderrText = "runtime provider stdin exceeds transport capacity\n";
+        return result;
+    }
     transport->closeStdin();
     const auto status = process->start(transport);
     if (!status) {
@@ -312,11 +354,23 @@ CommandResult DynamicRuntimeAdapter::invoke(const std::vector<std::string>& argu
         result.stderrText = status.message + "\n";
         return result;
     }
-    while (!transport->completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    for (const auto& chunk : transport->takeOutput(static_cast<size_t>(-1))) {
-        if (chunk.stream == ProcessStream::Stderr) result.stderrText += chunk.data;
-        else result.stdoutText += chunk.data;
+
+    auto drainOutput = [&] {
+        for (const auto& chunk : transport->takeOutput(static_cast<size_t>(-1))) {
+            if (chunk.stream == ProcessStream::Stderr) result.stderrText += chunk.data;
+            else result.stdoutText += chunk.data;
+        }
+    };
+
+    // Providers must observe real backpressure: if we wait for completion before
+    // reading, a producer that fills ProcessTransport's bounded output queue can
+    // never reach complete(). Drain continuously and perform one final pass after
+    // the terminal state to preserve every queued byte.
+    while (!transport->completed()) {
+        drainOutput();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    drainOutput();
     result.exitCode = transport->exitCode().value_or(126);
     return result;
 }
