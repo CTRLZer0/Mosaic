@@ -5,6 +5,7 @@
  *
  * Module: preparation, staging and execution-request transport.
  * Changelog:
+ * - 2026-08-29: document the mmap input data plane and JSON control fallback.
  * - 2026-08-27: make AOT preparation part of the launch pipeline.
  */
 #import <Foundation/Foundation.h>
@@ -38,10 +39,11 @@ FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuest(
     void (^_Nullable outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler _Nullable terminationHandler);
 
-/// Appends one normalized input event to the active guest's shared stream.
-/// Events are JSON lines so short taps and key presses are not lost between
-/// two framebuffer polls. Returns NO when the key/path or serialization is
-/// invalid.
+/// Routes one normalized event to the active guest input session.
+/// High-frequency pointer, scroll and key events use the persistent mmap ring
+/// when available; rare control messages and degraded transport failures use
+/// the bounded JSONL compatibility channel. Returns NO only when neither path
+/// can accept the event.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEvent(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 
