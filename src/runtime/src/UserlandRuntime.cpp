@@ -6,12 +6,14 @@
  *
  * Module: Shared runtime/tool installation plus per-session cwd/environment state.
  * Changelog:
+ * - 2026-08-29: persist desktop-style HOME/PATH/XDG environment profiles.
  * - 2026-08-29: invalidate sessions/processes atomically at runner-generation teardown.
  * - 2026-08-29: serialize runtime install/catalog snapshots and refresh stale aliases.
  * - 2026-08-29: add session-scoped long-lived runtime process creation.
  * - 2026-08-29: initial userland host/session implementation.
  */
 #include <mosaic/runtime/UserlandRuntime.h>
+#include <mosaic/runtime/UserlandEnvironment.h>
 
 #include <algorithm>
 #include <atomic>
@@ -126,24 +128,36 @@ UserlandSession::UserlandSession(process::CommandLimits limits,
                                  std::shared_ptr<process::ToolRegistry> registry,
                                  RuntimeAdapterMap runtimeAdapters,
                                  std::shared_ptr<UserlandRuntimeLifetime> lifetime,
-                                 UserlandSessionConfig config)
+                                 UserlandSessionConfig config,
+                                 std::shared_ptr<UserlandEnvironmentProfile> persistentProfile)
     : runtime_(limits, std::move(registry)),
       runtimeAdapters_(std::move(runtimeAdapters)),
-      lifetime_(std::move(lifetime)) {
+      lifetime_(std::move(lifetime)),
+      persistentProfile_(std::move(persistentProfile)) {
     environment_.root = std::move(config.root);
     environment_.cwd = config.cwd.empty() ? environment_.root : std::move(config.cwd);
     environment_.variables = std::move(config.environment);
 }
 
+void UserlandSession::persistEnvironment() {
+    if (persistentProfile_ != nullptr) {
+        (void)persistentProfile_->save(environment_);
+    }
+}
+
 process::CommandResult UserlandSession::run(std::string_view commandLine) {
     if (!active()) return inactiveGenerationResult();
-    return runtime_.run(commandLine, environment_);
+    auto result = runtime_.run(commandLine, environment_);
+    persistEnvironment();
+    return result;
 }
 
 process::CommandResult UserlandSession::runArgv(const std::vector<std::string>& arguments,
                                                 std::string_view standardInput) {
     if (!active()) return inactiveGenerationResult();
-    return runtime_.runArgv(arguments, environment_, standardInput);
+    auto result = runtime_.runArgv(arguments, environment_, standardInput);
+    persistEnvironment();
+    return result;
 }
 
 std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
@@ -168,7 +182,11 @@ std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
 }
 
 bool UserlandSession::supports(std::string_view command) const {
-    return active() && runtime_.supports(command);
+    if (!active()) return false;
+    if (runtime_.supports(command)) return true;
+    auto copy = environment_;
+    std::string error;
+    return process::detail::resolveExecutable(copy, command, error).has_value();
 }
 
 std::vector<std::string> UserlandSession::supportedCommands() const {
@@ -200,8 +218,6 @@ bool UserlandRuntimeHost::installRuntime(
     if (!active() || adapter == nullptr) return false;
     const process::RuntimeDescriptor descriptor = adapter->descriptor();
 
-    // Keep catalog snapshots from observing the half-installed state where the
-    // synchronous tool aliases exist but the long-lived runtime catalog does not.
     std::lock_guard<std::mutex> lock(runtimeMutex_);
     if (!active() || !process::registerRuntimeAdapter(*registry_, adapter)) return false;
 
@@ -223,8 +239,9 @@ bool UserlandRuntimeHost::installTool(std::string name,
         std::move(name), std::move(handler), std::move(description));
 }
 
-std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(
-    UserlandSessionConfig config) const {
+std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSessionWithProfile(
+    UserlandSessionConfig config,
+    std::shared_ptr<UserlandEnvironmentProfile> profile) const {
     if (!active()) return {};
     RuntimeAdapterMap runtimeSnapshot;
     {
@@ -233,7 +250,27 @@ std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(
         runtimeSnapshot = runtimeAdapters_;
     }
     return std::unique_ptr<UserlandSession>(new UserlandSession(
-        limits_, registry_, std::move(runtimeSnapshot), lifetime_, std::move(config)));
+        limits_, registry_, std::move(runtimeSnapshot), lifetime_, std::move(config), std::move(profile)));
+}
+
+std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(
+    UserlandSessionConfig config) const {
+    return createSessionWithProfile(std::move(config), {});
+}
+
+std::unique_ptr<UserlandSession> UserlandRuntimeHost::createPersistentSession(
+    std::filesystem::path root,
+    std::string userName) const {
+    if (!active() || root.empty()) return {};
+    auto profile = std::make_shared<UserlandEnvironmentProfile>(std::move(root), std::move(userName));
+    if (!profile->prepare()) return {};
+    process::CommandEnvironment environment;
+    if (!profile->load(environment)) return {};
+    UserlandSessionConfig config;
+    config.root = environment.root;
+    config.cwd = environment.cwd;
+    config.environment = std::move(environment.variables);
+    return createSessionWithProfile(std::move(config), std::move(profile));
 }
 
 void UserlandRuntimeHost::invalidate() {
