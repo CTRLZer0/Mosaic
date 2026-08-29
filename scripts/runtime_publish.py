@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Generates deterministic package manifests/catalog entries from ZIP artifacts.
 # Changelog:
+# - 2026-08-29: publish audience metadata for profile-aware onboarding.
 # - 2026-08-29: allow '+' in command tokens such as clang++.
 # - 2026-08-29: publish categories, dependencies, bootstrap and auto-update policy.
 # - 2026-08-29: initial publishing workflow.
@@ -18,6 +19,7 @@ import sys
 
 KINDS = {"node", "python", "bun", "curl", "clang", "rustup", "tool", "custom"}
 CATEGORIES = {"runtime", "compiler", "toolchain", "package-manager", "utility", "sdk"}
+AUDIENCES = {"all", "developer", "end-user"}
 CHANNELS = {"stable", "lts", "preview"}
 
 
@@ -62,6 +64,7 @@ def runtime_manifest(args: argparse.Namespace) -> str:
         f"id={package_id}",
         f"kind={args.kind}",
         f"category={args.category}",
+        f"audience={args.audience}",
         f"channel={args.channel}",
         f"version={version}",
         "provider_abi=1",
@@ -100,11 +103,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--package-id", required=True)
     parser.add_argument("--kind", required=True, choices=sorted(KINDS))
     parser.add_argument("--category", default="runtime", choices=sorted(CATEGORIES))
+    parser.add_argument("--audience", default="all", choices=sorted(AUDIENCES),
+                        help="onboarding recommendation audience; never restricts manual install")
     parser.add_argument("--channel", default="stable", choices=sorted(CHANNELS))
     parser.add_argument("--version", required=True)
     parser.add_argument("--commands", required=True, help="comma-separated commands/aliases")
     parser.add_argument("--depends", default="", help="comma-separated Mosaic package IDs")
-    parser.add_argument("--bootstrap", action="store_true", help="required during first-run setup")
+    parser.add_argument("--bootstrap", action="store_true", help="automatic infrastructure package")
     parser.add_argument("--auto-update", action="store_true", help="update automatically at app startup")
     parser.add_argument("--url", required=True, help="HTTPS URL where the ZIP will be published")
     parser.add_argument("--entry", required=True, help="provider dylib path inside the ZIP")
