@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency resolution and automatic package updates.
  * Changelog:
+ * - 2026-08-29: define curl, POSIX tools and POSIX shell as bootstrap infrastructure.
  * - 2026-08-29: add one-pass batch installation for onboarding selections.
  * - 2026-08-29: initial manager.
  */
@@ -13,20 +14,25 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString* const MOSAICBootstrapCurlPackageID;
+FOUNDATION_EXPORT NSString* const MOSAICBootstrapPOSIXToolsPackageID;
+FOUNDATION_EXPORT NSString* const MOSAICBootstrapPOSIXShellPackageID;
 
 @interface MosaicToolchainManager : NSObject
 + (instancetype)sharedManager;
 
+/// YES only when the complete shell/network bootstrap set is ACTIVE. The app
+/// never blocks presentation on this state; missing components trigger a full
+/// official-source refresh in the background.
 @property(nonatomic, readonly, getter=isBootstrapComplete) BOOL bootstrapComplete;
 
-/// Legacy convenience for callers that explicitly want to ensure the bootstrap
-/// package exists. Normal app startup uses synchronizeAutomaticPackages... and
-/// never blocks presentation on curl/network state.
+/// Legacy convenience for callers that explicitly want to ensure all bootstrap
+/// packages exist. Normal app startup uses synchronizeAutomaticPackages... and
+/// never blocks presentation on catalog/network state.
 - (void)ensureBootstrapWithCompletion:(void (^)(NSError* _Nullable error))completion;
 
 /// Applies updates for packages whose manifests opt into auto_update=true,
-/// plus curl. ACTIVE versions are left untouched when the catalog does not
-/// advertise a newer release.
+/// including the trusted bootstrap set. ACTIVE versions are left untouched
+/// when the catalog does not advertise a newer release.
 - (void)synchronizeAutomaticPackagesWithCompletion:
     (void (^)(NSArray<NSError*>* errors))completion;
 
