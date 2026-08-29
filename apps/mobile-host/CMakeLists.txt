@@ -59,13 +59,17 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopController+GuestLifecycle.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
+    MosaicWorkspaceCoordinator+FullscreenSpaces.mm
     MosaicCommandPaletteController.mm
     MosaicActivityCenter.mm
     MosaicCompatibilityDoctor.mm
     MosaicCompatibilityDoctorPickerController.mm
     MosaicPerformanceCenterController.mm
     MosaicVirtualFileSystem.mm
+    MosaicVirtualFileSystem+Creation.mm
+    MosaicVFSDestinationPickerController.mm
     MosaicSystemFilesController.mm
+    MosaicSystemFilesController+Enhancements.mm
     MosaicPhoneFilesController.mm
     MosaicPhoneHomeStore.mm
     MosaicPhoneHomeEditorController.mm
@@ -85,6 +89,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
     MosaicGridController.mm
+    MosaicGridController+DesktopChrome.mm
     MosaicGridController+ShortcutRouting.mm
     MosaicHomeShortcut.mm
     MosaicShortcutController.mm)

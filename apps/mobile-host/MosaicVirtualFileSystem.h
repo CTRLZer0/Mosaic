@@ -5,6 +5,7 @@
  *
  * Module: curated Finder/Terminal namespace over Mosaic-owned storage only.
  * Changelog:
+ * - 2026-08-29: expose safe empty-file creation for the native file explorer.
  * - 2026-08-28: initial implementation.
  */
 #import <Foundation/Foundation.h>
@@ -62,6 +63,9 @@ typedef NS_ENUM(NSInteger, MosaicVFSLocationKind) {
 - (BOOL)createDirectoryNamed:(NSString*)name
             inVirtualDirectory:(NSString*)directoryPath
                          error:(NSError* _Nullable * _Nullable)error;
+- (BOOL)createEmptyFileNamed:(NSString*)name
+          inVirtualDirectory:(NSString*)directoryPath
+                       error:(NSError* _Nullable * _Nullable)error;
 - (BOOL)renameNodeAtVirtualPath:(NSString*)path
                          toName:(NSString*)newName
                           error:(NSError* _Nullable * _Nullable)error;
