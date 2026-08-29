@@ -6,7 +6,9 @@
  *
  * Module: Minimal runner entry that maps generation-bound terminal I/O, loads
  *         one packaged RuntimeProviderABI v1 dylib and executes it in the slot.
- * Changelog: 2026-08-29 — initial runtime guest host.
+ * Changelog:
+ * - 2026-08-29: keep cwd storage alive and reserve broker tail for host RPC.
+ * - 2026-08-29: initial runtime guest host.
  */
 #include <mosaic/core/RuntimeIORing.h>
 #include <mosaic/runtime/RuntimeProviderABI.h>
@@ -18,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +28,8 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+
+extern char** environ;
 
 namespace {
 
@@ -192,6 +197,7 @@ int main(int argc, char** argv) {
     if (provider == nullptr || provider->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1 ||
         provider->run == nullptr) {
         std::fprintf(stderr, "[MosaicRuntimeGuest] provider ABI mismatch\n");
+        dlclose(handle);
         cleanup(context);
         return 126;
     }
@@ -205,15 +211,18 @@ int main(int argc, char** argv) {
         hostTakeSignals,
         hostTerminalSize,
         hostSetInvocationContext,
+        nullptr,  // Filled by the runner command-RPC bridge once attached.
     };
+    const std::string cwd = std::filesystem::current_path().string();
     MosaicRuntimeRequestV1 request{
         argc,
         const_cast<const char* const*>(argv),
-        std::filesystem::current_path().c_str(),
+        cwd.c_str(),
         const_cast<const char* const*>(environ),
         1,
     };
     const int result = provider->run(&request, &host);
+    dlclose(handle);
     cleanup(context);
     return result;
 }
