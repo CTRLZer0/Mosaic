@@ -6,6 +6,7 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
+ * - 2026-08-29: publish ring validity with an acquire/release magic commit marker.
  * - 2026-08-29: initial bounded binary input transport contract.
  */
 #pragma once
@@ -72,8 +73,9 @@ static inline size_t mosaic_input_ring_bytes(void) {
 }
 
 static inline int mosaic_input_ring_is_valid(const MosaicInputRing* ring) {
-    return ring != NULL &&
-           ring->magic == MOSAIC_INPUT_RING_MAGIC &&
+    if (ring == NULL) return 0;
+    const uint32_t magic = __atomic_load_n(&ring->magic, __ATOMIC_ACQUIRE);
+    return magic == MOSAIC_INPUT_RING_MAGIC &&
            ring->version == MOSAIC_INPUT_RING_VERSION &&
            ring->capacity == MOSAIC_INPUT_RING_CAPACITY &&
            ring->record_size == sizeof(MosaicInputRingRecord);
@@ -82,12 +84,15 @@ static inline int mosaic_input_ring_is_valid(const MosaicInputRing* ring) {
 static inline void mosaic_input_ring_initialize(MosaicInputRing* ring) {
     if (ring == NULL) return;
     memset(ring, 0, sizeof(*ring));
-    ring->magic = MOSAIC_INPUT_RING_MAGIC;
     ring->version = MOSAIC_INPUT_RING_VERSION;
     ring->capacity = MOSAIC_INPUT_RING_CAPACITY;
     ring->record_size = (uint32_t)sizeof(MosaicInputRingRecord);
-    __atomic_store_n(&ring->write_index, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&ring->read_index, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ring->write_index, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->read_index, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->dropped_records, 0u, __ATOMIC_RELAXED);
+    // Commit metadata last. A consumer that observes the magic with acquire
+    // semantics also observes the fully initialized header and zeroed slots.
+    __atomic_store_n(&ring->magic, MOSAIC_INPUT_RING_MAGIC, __ATOMIC_RELEASE);
 }
 
 static inline int mosaic_input_ring_kind_is_coalescible(uint32_t kind) {
