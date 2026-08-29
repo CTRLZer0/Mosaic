@@ -5,6 +5,7 @@
  *
  * Module: Mission Control, Spaces, show-desktop and persistent window layout.
  * Changelog:
+ * - 2026-08-29: expose targeted Space removal for dedicated fullscreen workspaces.
  * - 2026-08-28: initial implementation.
  */
 #import <UIKit/UIKit.h>
@@ -42,6 +43,12 @@ typedef NS_ENUM(NSInteger, MosaicWindowSnapZone) {
 - (void)cycleSpaceByOffset:(NSInteger)offset;
 - (void)addSpace;
 - (void)removeCurrentSpace;
+/// Removes an arbitrary Space without first exposing it. Windows assigned to
+/// the removed Space are rehomed to the preferred destination, and all higher
+/// indices are compacted. This is used to tear down dedicated fullscreen Spaces
+/// even when their guest is terminated from another desktop.
+- (void)removeSpaceAtIndex:(NSInteger)spaceIndex
+ preferredDestinationIndex:(NSInteger)destinationIndex;
 - (void)moveWindow:(MosaicDesktopWindowView*)window toSpaceIndex:(NSInteger)spaceIndex;
 - (void)applyCurrentSpaceVisibility;
 
