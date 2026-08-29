@@ -96,6 +96,8 @@ targets:
       - path: ../../src/process/src/CommandBuiltinsRead.cpp
       - path: ../../src/process/src/CommandBuiltinsText.cpp
       - path: ../../src/process/src/CommandBuiltinsWrite.cpp
+      - path: ../../src/process/src/CommandPath.cpp
+      - path: ../../src/process/src/ToolRegistry.cpp
       - path: ../../src/process/src/CommandRuntimeBridge.cpp
     settings:
       base:

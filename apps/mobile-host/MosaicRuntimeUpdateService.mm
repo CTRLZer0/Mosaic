@@ -38,7 +38,7 @@ static const NSTimeInterval kMaximumCheckInterval = 7.0 * 24.0 * 60.0 * 60.0;
 static const NSTimeInterval kDefaultCheckInterval = 6.0 * 60.0 * 60.0;
 
 @implementation MOSAICRuntimeSource
-- (id)copyWithZone:(NSZone*)zone {
+- (id)copyWithZone:(NSZone* _Nullable)zone {
     MOSAICRuntimeSource* copy = [[[self class] allocWithZone:zone] init];
     copy.identifier = self.identifier;
     copy.displayName = self.displayName;
@@ -186,9 +186,9 @@ static BOOL MosaicValidHTTPSURL(NSURL* url) {
     }
 }
 
-- (NSURL*)catalogSourceURL { return self.sources.firstObject.catalogURL; }
+- (NSURL* _Nullable)catalogSourceURL { return self.sources.firstObject.catalogURL; }
 
-- (void)setCatalogSourceURL:(NSURL*)catalogSourceURL {
+- (void)setCatalogSourceURL:(NSURL* _Nullable)catalogSourceURL {
     if (catalogSourceURL == nil) return;
     @synchronized(self) {
         if (self.mutableSources.count > 0) {
@@ -232,7 +232,7 @@ static BOOL MosaicValidHTTPSURL(NSURL* url) {
     }
 }
 
-- (MOSAICRuntimeSource*)addSourceWithName:(NSString*)name
+- (MOSAICRuntimeSource* _Nullable)addSourceWithName:(NSString*)name
                                 catalogURL:(NSURL*)catalogURL
                              checkInterval:(NSTimeInterval)checkInterval
                                      error:(NSError**)error {
@@ -654,7 +654,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     [self checkSources:due completion:completion];
 }
 
-- (NSDate*)nextPeriodicCheckDate {
+- (NSDate* _Nullable)nextPeriodicCheckDate {
     NSDate* earliest = nil;
     NSDate* now = NSDate.date;
     for (MOSAICRuntimeSource* source in self.sources) {

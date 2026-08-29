@@ -90,6 +90,7 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
 - (void)handleRunnerOutput:(NSString*)output logSessionID:(NSString*)logSessionID;
 - (void)appendLine:(NSString*)line;
 - (void)presentGuestState:(NSDictionary*)state;
+- (void)enqueueGuestState:(NSDictionary*)state;
 - (void)presentGuestFrameAtPath:(NSString*)path;
 - (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
                                  width:(NSUInteger)width
@@ -246,7 +247,7 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
             NSDictionary* state = data != nil
                 ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             if ([state isKindOfClass:NSDictionary.class]) {
-                dispatch_async(dispatch_get_main_queue(), ^{ [self presentGuestState:state]; });
+                [self enqueueGuestState:state];
             }
             continue;
         }

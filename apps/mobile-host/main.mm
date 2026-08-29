@@ -165,6 +165,11 @@
 }
 
 - (void)presentOnboardingIfNeededFrom:(UIViewController*)hostController {
+    // Automated launch probes must reach the guest directly; presenting the
+    // first-run sheet would block the requested application and make the
+    // probe depend on manual UI interaction.
+    if (getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER") != NULL ||
+        getenv("MOSAIC_AUTOTEST_IMPORT_PATH") != NULL) return;
     if (self.onboardingScheduled || ![MosaicStartupSetupController shouldPresentOnboarding]) return;
     self.onboardingScheduled = YES;
     MosaicStartupSetupController* setup = [[MosaicStartupSetupController alloc] init];

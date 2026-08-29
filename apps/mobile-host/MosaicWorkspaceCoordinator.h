@@ -6,6 +6,7 @@
  * Module: Mission Control, Spaces, show-desktop and persistent window layout.
  * Changelog:
  * - 2026-08-29: expose targeted Space removal for dedicated fullscreen workspaces.
+ * - 2026-08-29: persist a selectable, non-removable primary Space.
  * - 2026-08-28: initial implementation.
  */
 #import <UIKit/UIKit.h>
@@ -34,15 +35,22 @@ typedef NS_ENUM(NSInteger, MosaicWindowSnapZone) {
 
 @property(nonatomic, readonly) NSInteger currentSpaceIndex;
 @property(nonatomic, readonly) NSInteger spaceCount;
+/// Stable logical Space selected as the desktop's primary/home Space. It
+/// defaults to the first Space and cannot itself be removed.
+@property(nonatomic, readonly) NSInteger primarySpaceIndex;
 
 /// Called whenever a window selected from Mission Control becomes active.
 @property(nonatomic, copy, nullable) void (^focusWindowHandler)(MosaicDesktopWindowView* window);
 
 - (void)presentMissionControl;
 - (void)showDesktop;
+- (void)selectSpaceAtIndex:(NSInteger)index;
 - (void)cycleSpaceByOffset:(NSInteger)offset;
 - (void)addSpace;
 - (void)removeCurrentSpace;
+/// Changes which Space is treated as the primary/home desktop. The selected
+/// Space remains in place; this only changes its ownership designation.
+- (void)setPrimarySpaceIndex:(NSInteger)index;
 /// Removes an arbitrary Space without first exposing it. Windows assigned to
 /// the removed Space are rehomed to the preferred destination, and all higher
 /// indices are compacted. This is used to tear down dedicated fullscreen Spaces

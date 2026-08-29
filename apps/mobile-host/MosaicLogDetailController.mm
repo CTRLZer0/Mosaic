@@ -56,17 +56,17 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
         : [NSString stringWithFormat:@"Run %@", self.session.shortRunID];
     self.title = [NSString stringWithFormat:@"%@ · %@", self.session.appName, run];
 
-    UIBarButtonItem* export = [[UIBarButtonItem alloc]
+    UIBarButtonItem* exportButton = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAction
                              target:self
                              action:@selector(exportTapped)];
-    export.accessibilityLabel = @"Esporta log completo";
+    exportButton.accessibilityLabel = @"Esporta log completo";
     self.filterButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"]
                 style:UIBarButtonItemStylePlain
                target:nil action:nil];
     self.filterButton.accessibilityLabel = @"Filtra verbosità del log";
-    self.navigationItem.rightBarButtonItems = @[ export, self.filterButton ];
+    self.navigationItem.rightBarButtonItems = @[ exportButton, self.filterButton ];
 
     [self reloadPreviewForce:YES];
 }
