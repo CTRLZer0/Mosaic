@@ -23,6 +23,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
+    MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
     MosaicToolchainRefreshScheduler.mm
