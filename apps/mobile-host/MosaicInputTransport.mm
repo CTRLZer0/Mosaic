@@ -5,9 +5,9 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: preserve FIFO ordering for large text with bounded ring-referenced sidecars.
  * - 2026-08-29: make attached-ring lookup allocation-free on pointer/scroll hot paths.
  * - 2026-08-29: remove NSDictionary from typed pointer/scroll/key hot paths.
- * - 2026-08-29: preserve oversized UTF-8 text through the lossless JSON fallback.
  * - 2026-08-29: distinguish ring backpressure from transport unavailability.
  * - 2026-08-29: route the public input entry point through fast-path/fallback dispatch.
  * - 2026-08-29: initial bounded SPSC producer with JSON fallback semantics.
@@ -26,6 +26,8 @@
 #include <unistd.h>
 
 static NSString* const kMosaicInputRingDirectory = @"MosaicRunner/input";
+static NSString* const kMosaicInputTextDirectory = @"MosaicRunner/input-text";
+static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
 // This follows the current legacy runner transport. When runner-slot leases
 // become end-to-end, the caller-visible input key will resolve its lease group
 // instead of using this shared compatibility namespace.
@@ -154,7 +156,7 @@ static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupId
 
     NSURL* ringURL = [[directoryURL URLByAppendingPathComponent:safeKey]
         URLByAppendingPathExtension:@"ring"];
-    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) return nil;
 
     const size_t length = mosaic_input_ring_bytes();
@@ -224,18 +226,78 @@ static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupId
     return mapping;
 }
 
-/// Returns NO when the text cannot be represented losslessly by the fixed
-/// record. The policy owner then uses JSON rather than truncating paste/IME.
-static BOOL MosaicCopyFastInputCharacters(NSString* characters,
-                                          MosaicInputRingRecord* record) {
+static BOOL MosaicInputKindCarriesText(uint32_t kind) {
+    return kind == MOSAICGuestInputKindKeyDown ||
+           kind == MOSAICGuestInputKindKeyUp ||
+           kind == MOSAICGuestInputKindFlagsChanged;
+}
+
+static NSData* MosaicUTF8InputData(NSString* characters) {
+    if (characters.length == 0) return nil;
+    return [characters dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+}
+
+static BOOL MosaicCopyInlineInputText(NSData* utf8, MosaicInputRingRecord* record) {
     if (record == NULL) return NO;
-    if (characters.length == 0) return YES;
-    NSData* utf8 = [characters dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
-    if (utf8 == nil || utf8.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return NO;
     if (utf8.length == 0) return YES;
+    if (utf8.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return NO;
     memcpy(record->characters, utf8.bytes, utf8.length);
     record->character_length = (uint32_t)utf8.length;
     return YES;
+}
+
+/// Creates a session-scoped sidecar and stores its opaque token in `record`.
+/// Must be called with MosaicInputRingLock held. The file is fully closed
+/// before the ring record is published, so FIFO consumption cannot observe a
+/// token whose payload is still being written.
+static NSURL* MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
+                                                NSString* safeInputKey,
+                                                NSData* utf8,
+                                                MosaicInputRingRecord* record) {
+    if (appGroupIdentifier.length == 0 || safeInputKey.length == 0 ||
+        utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES ||
+        utf8.length > kMosaicInputTextSidecarMaximumBytes || record == NULL) {
+        return nil;
+    }
+
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
+    if (groupURL == nil) return nil;
+    NSURL* directoryURL = [[groupURL URLByAppendingPathComponent:kMosaicInputTextDirectory
+                                                     isDirectory:YES]
+        URLByAppendingPathComponent:safeInputKey isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:directoryURL
+                                withIntermediateDirectories:YES
+                                                 attributes:nil error:nil]) {
+        return nil;
+    }
+
+    NSString* token = NSUUID.UUID.UUIDString.lowercaseString;
+    NSData* tokenData = [token dataUsingEncoding:NSUTF8StringEncoding];
+    if (tokenData.length == 0 || tokenData.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return nil;
+    NSURL* fileURL = [[directoryURL URLByAppendingPathComponent:token]
+        URLByAppendingPathExtension:@"utf8"];
+    int fd = open(fileURL.fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return nil;
+
+    const uint8_t* bytes = (const uint8_t*)utf8.bytes;
+    size_t offset = 0;
+    while (offset < utf8.length) {
+        ssize_t count = write(fd, bytes + offset, utf8.length - offset);
+        if (count <= 0) break;
+        offset += (size_t)count;
+    }
+    const int closeResult = close(fd);
+    if (offset != utf8.length || closeResult != 0) {
+        unlink(fileURL.fileSystemRepresentation);
+        return nil;
+    }
+
+    memcpy(record->characters, tokenData.bytes, tokenData.length);
+    record->character_length = (uint32_t)tokenData.length;
+    record->flags |= MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR;
+    return fileURL;
 }
 
 static MOSAICGuestInputEvent MosaicSanitizeTypedEvent(const MOSAICGuestInputEvent* input) {
@@ -266,6 +328,13 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
         return MOSAICFastInputResultUnsupported;
     }
 
+    NSString* text = characters ?: @"";
+    NSData* utf8 = MosaicInputKindCarriesText(normalized.kind) ? MosaicUTF8InputData(text) : nil;
+    if (text.length > 0 && utf8 == nil) return MOSAICFastInputResultUnsupported;
+    if (utf8.length > kMosaicInputTextSidecarMaximumBytes) {
+        return MOSAICFastInputResultUnsupported;
+    }
+
     MosaicInputRingRecord record = {};
     record.kind = normalized.kind;
     record.button = normalized.button;
@@ -277,9 +346,6 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     record.y = normalized.y;
     record.delta_x = normalized.deltaX;
     record.delta_y = normalized.deltaY;
-    if (!MosaicCopyFastInputCharacters(characters ?: @"", &record)) {
-        return MOSAICFastInputResultUnsupported;
-    }
 
     os_unfair_lock_lock(&MosaicInputRingLock);
     MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, inputKey);
@@ -287,7 +353,26 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
         os_unfair_lock_unlock(&MosaicInputRingLock);
         return MOSAICFastInputResultUnavailable;
     }
+
+    NSURL* sidecarURL = nil;
+    if (utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES) {
+        if (!MosaicCopyInlineInputText(utf8, &record)) {
+            os_unfair_lock_unlock(&MosaicInputRingLock);
+            return MOSAICFastInputResultUnsupported;
+        }
+    } else {
+        sidecarURL = MosaicWriteInputTextSidecarLocked(
+            mapping.appGroupIdentifier, mapping.inputKey, utf8, &record);
+        if (sidecarURL == nil) {
+            os_unfair_lock_unlock(&MosaicInputRingLock);
+            return MOSAICFastInputResultUnavailable;
+        }
+    }
+
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
+    if (!sent && sidecarURL != nil) {
+        unlink(sidecarURL.fileSystemRepresentation);
+    }
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
     if (sent) return MOSAICFastInputResultSent;
@@ -329,12 +414,12 @@ static NSDictionary<NSString*, id>* MosaicLegacyPayloadForTypedEvent(
         case MOSAICGuestInputKindKeyDown:
         case MOSAICGuestInputKindKeyUp:
         case MOSAICGuestInputKindFlagsChanged: {
-            NSString* text = characters ?: @"";
+            NSString* legacyText = characters ?: @"";
             return @{
                 @"kind": kind,
                 @"keyCode": @(event.keyCode),
-                @"characters": text,
-                @"charactersIgnoringModifiers": text,
+                @"characters": legacyText,
+                @"charactersIgnoringModifiers": legacyText,
                 @"modifiers": @(event.modifiers),
                 @"repeat": @(event.isRepeat != 0),
             };
@@ -375,18 +460,18 @@ static BOOL MosaicTypedEventFromDictionary(NSDictionary<NSString*, id>* payload,
     // string by keeping that event entirely on the JSON compatibility path.
     if (![text isEqualToString:ignoring]) return NO;
 
-    MOSAICGuestInputEvent event = {};
-    event.kind = kind;
-    event.button = (int32_t)[payload[@"button"] integerValue];
-    event.buttons = (uint32_t)[payload[@"buttons"] unsignedIntegerValue];
-    event.modifiers = (uint32_t)[payload[@"modifiers"] unsignedIntegerValue];
-    event.keyCode = (uint32_t)[payload[@"keyCode"] unsignedIntegerValue];
-    event.isRepeat = [payload[@"repeat"] boolValue] ? 1u : 0u;
-    event.x = [payload[@"x"] doubleValue];
-    event.y = [payload[@"y"] doubleValue];
-    event.deltaX = [payload[@"deltaX"] doubleValue];
-    event.deltaY = [payload[@"deltaY"] doubleValue];
-    *output = event;
+    MOSAICGuestInputEvent typed = {};
+    typed.kind = kind;
+    typed.button = (int32_t)[payload[@"button"] integerValue];
+    typed.buttons = (uint32_t)[payload[@"buttons"] unsignedIntegerValue];
+    typed.modifiers = (uint32_t)[payload[@"modifiers"] unsignedIntegerValue];
+    typed.keyCode = (uint32_t)[payload[@"keyCode"] unsignedIntegerValue];
+    typed.isRepeat = [payload[@"repeat"] boolValue] ? 1u : 0u;
+    typed.x = [payload[@"x"] doubleValue];
+    typed.y = [payload[@"y"] doubleValue];
+    typed.deltaX = [payload[@"deltaX"] doubleValue];
+    typed.deltaY = [payload[@"deltaY"] doubleValue];
+    *output = typed;
     if (characters != NULL) *characters = text;
     return YES;
 }
