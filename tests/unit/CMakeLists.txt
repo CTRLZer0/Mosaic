@@ -40,6 +40,10 @@ add_executable(mosaic_userland_runtime_test userland_runtime_test.cpp)
 target_link_libraries(mosaic_userland_runtime_test PRIVATE mosaic::runtime)
 add_test(NAME userland_runtime_contracts COMMAND mosaic_userland_runtime_test)
 
+add_executable(mosaic_runtime_process_test runtime_process_test.cpp)
+target_link_libraries(mosaic_runtime_process_test PRIVATE mosaic::runtime)
+add_test(NAME runtime_process_contracts COMMAND mosaic_runtime_process_test)
+
 add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
 target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
 add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
@@ -118,10 +122,9 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
     add_executable(mosaic_fixups_test fixups_test.cpp)
     target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
     add_test(NAME unit_fixups COMMAND mosaic_fixups_test
-        "$<TARGET_FILE:mosaic_hello_app>"
-        "$<TARGET_FILE:mosaic_window_app>"
-        "$<TARGET_FILE:mosaic_legacy_fixups_app>"
-        "$<TARGET_FILE:mosaic_legacy_guest>")
+        "$<TARGET_FILE:mosaic_guest_math>"
+        "$<TARGET_FILE:mosaic_guest_facade>"
+        "$<TARGET_FILE:mosaic_hello_app>")
 endif()
 
 if(TARGET mosaic_hello_app)
