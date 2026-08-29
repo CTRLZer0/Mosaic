@@ -6,6 +6,7 @@
  *
  * Module: Shared runtime/tool installation plus per-session cwd/environment state.
  * Changelog:
+ * - 2026-08-29: bind generation-aware native executable launcher to sessions.
  * - 2026-08-29: persist desktop-style HOME/PATH/XDG environment profiles.
  * - 2026-08-29: invalidate sessions/processes atomically at runner-generation teardown.
  * - 2026-08-29: serialize runtime install/catalog snapshots and refresh stale aliases.
@@ -22,7 +23,6 @@
 namespace mosaic::runtime {
 
 namespace {
-
 std::string runtimeCommandName(std::string_view command) {
     const size_t slash = command.find_last_of('/');
     if (slash != std::string_view::npos) command.remove_prefix(slash + 1);
@@ -40,14 +40,11 @@ struct RuntimeProcessControl {
     std::mutex mutex;
     process::RuntimeProcess* process = nullptr;
 };
-
 }  // namespace
 
 class UserlandRuntimeLifetime {
 public:
-    bool active() const noexcept {
-        return active_.load(std::memory_order_acquire);
-    }
+    bool active() const noexcept { return active_.load(std::memory_order_acquire); }
 
     void registerProcess(const std::shared_ptr<RuntimeProcessControl>& control) {
         if (control == nullptr) return;
@@ -61,7 +58,6 @@ public:
 
     void invalidate() {
         if (!active_.exchange(false, std::memory_order_acq_rel)) return;
-
         std::vector<std::shared_ptr<RuntimeProcessControl>> live;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -84,13 +80,11 @@ private:
 };
 
 namespace {
-
 class GenerationBoundRuntimeProcess final : public process::RuntimeProcess {
 public:
     GenerationBoundRuntimeProcess(std::unique_ptr<process::RuntimeProcess> process,
                                   std::shared_ptr<UserlandRuntimeLifetime> lifetime)
-        : process_(std::move(process)),
-          lifetime_(std::move(lifetime)),
+        : process_(std::move(process)), lifetime_(std::move(lifetime)),
           control_(std::make_shared<RuntimeProcessControl>()) {
         control_->process = process_.get();
         lifetime_->registerProcess(control_);
@@ -103,10 +97,8 @@ public:
 
     core::Status start(const std::shared_ptr<process::ProcessTransport>& transport) override {
         if (!lifetime_->active()) {
-            return core::Status::error(
-                core::StatusCode::IntegrityFailure,
-                "userland runner generation expired before process start"
-            );
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "userland runner generation expired before process start");
         }
         return process_->start(transport);
     }
@@ -121,16 +113,16 @@ private:
     std::shared_ptr<UserlandRuntimeLifetime> lifetime_;
     std::shared_ptr<RuntimeProcessControl> control_;
 };
-
 }  // namespace
 
 UserlandSession::UserlandSession(process::CommandLimits limits,
                                  std::shared_ptr<process::ToolRegistry> registry,
+                                 std::shared_ptr<process::ExecutableLauncher> executableLauncher,
                                  RuntimeAdapterMap runtimeAdapters,
                                  std::shared_ptr<UserlandRuntimeLifetime> lifetime,
                                  UserlandSessionConfig config,
                                  std::shared_ptr<UserlandEnvironmentProfile> persistentProfile)
-    : runtime_(limits, std::move(registry)),
+    : runtime_(limits, std::move(registry), std::move(executableLauncher)),
       runtimeAdapters_(std::move(runtimeAdapters)),
       lifetime_(std::move(lifetime)),
       persistentProfile_(std::move(persistentProfile)) {
@@ -159,23 +151,19 @@ process::CommandResult UserlandSession::runArgv(const std::vector<std::string>& 
 }
 
 std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
-    std::vector<std::string> arguments,
-    bool terminal,
-    process::TerminalSize terminalSize) {
+    std::vector<std::string> arguments, bool terminal, process::TerminalSize terminalSize) {
     if (!active() || arguments.empty()) return {};
     if (terminal && (terminalSize.columns == 0 || terminalSize.rows == 0)) return {};
-
     const auto iterator = runtimeAdapters_.find(runtimeCommandName(arguments.front()));
     if (iterator == runtimeAdapters_.end() || iterator->second == nullptr) return {};
-
     process::RuntimeProcessSpec spec;
     spec.arguments = std::move(arguments);
     spec.environment = environment_;
     spec.terminal = terminal;
     spec.terminalSize = terminalSize;
-    auto process = iterator->second->createProcess(std::move(spec));
-    if (process == nullptr) return {};
-    return std::make_unique<GenerationBoundRuntimeProcess>(std::move(process), lifetime_);
+    auto child = iterator->second->createProcess(std::move(spec));
+    if (child == nullptr) return {};
+    return std::make_unique<GenerationBoundRuntimeProcess>(std::move(child), lifetime_);
 }
 
 bool UserlandSession::supports(std::string_view command) const {
@@ -197,23 +185,19 @@ UserlandRuntimeHost::UserlandRuntimeHost(process::CommandLimits limits)
 
 UserlandRuntimeHost::UserlandRuntimeHost(UserlandRuntimeIdentity identity,
                                          process::CommandLimits limits)
-    : identity_(std::move(identity)),
-      limits_(limits),
+    : identity_(std::move(identity)), limits_(limits),
       registry_(std::make_shared<process::ToolRegistry>()),
       lifetime_(std::make_shared<UserlandRuntimeLifetime>()) {
     if (!identity_.valid()) lifetime_->invalidate();
 }
 
-UserlandRuntimeHost::~UserlandRuntimeHost() {
-    invalidate();
-}
+UserlandRuntimeHost::~UserlandRuntimeHost() { invalidate(); }
 
 bool UserlandRuntimeHost::installRuntime(const std::shared_ptr<process::RuntimeAdapter>& adapter) {
     if (!active() || adapter == nullptr) return false;
     const process::RuntimeDescriptor descriptor = adapter->descriptor();
     std::lock_guard<std::mutex> lock(runtimeMutex_);
     if (!active() || !process::registerRuntimeAdapter(*registry_, adapter)) return false;
-
     std::vector<std::string> names;
     names.reserve(1 + descriptor.aliases.size());
     names.push_back(descriptor.command);
@@ -231,18 +215,27 @@ bool UserlandRuntimeHost::installTool(std::string name,
     return registry_->registerTool(std::move(name), std::move(handler), std::move(description));
 }
 
+void UserlandRuntimeHost::setExecutableLauncher(
+    std::shared_ptr<process::ExecutableLauncher> launcher) {
+    std::lock_guard<std::mutex> lock(runtimeMutex_);
+    executableLauncher_ = std::move(launcher);
+}
+
 std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSessionWithProfile(
     UserlandSessionConfig config,
     std::shared_ptr<UserlandEnvironmentProfile> profile) const {
     if (!active()) return {};
     RuntimeAdapterMap runtimeSnapshot;
+    std::shared_ptr<process::ExecutableLauncher> launcherSnapshot;
     {
         std::lock_guard<std::mutex> lock(runtimeMutex_);
         if (!active()) return {};
         runtimeSnapshot = runtimeAdapters_;
+        launcherSnapshot = executableLauncher_;
     }
     return std::unique_ptr<UserlandSession>(new UserlandSession(
-        limits_, registry_, std::move(runtimeSnapshot), lifetime_, std::move(config), std::move(profile)));
+        limits_, registry_, std::move(launcherSnapshot), std::move(runtimeSnapshot),
+        lifetime_, std::move(config), std::move(profile)));
 }
 
 std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(UserlandSessionConfig config) const {
@@ -250,8 +243,7 @@ std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(UserlandSess
 }
 
 std::unique_ptr<UserlandSession> UserlandRuntimeHost::createPersistentSession(
-    std::filesystem::path root,
-    std::string userName) const {
+    std::filesystem::path root, std::string userName) const {
     if (!active() || root.empty()) return {};
     auto profile = std::make_shared<UserlandEnvironmentProfile>(std::move(root), std::move(userName));
     if (!profile->prepare()) return {};
