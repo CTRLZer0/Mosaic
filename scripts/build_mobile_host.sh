@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-29 — embed verified curl/POSIX bootstrap archives before final app signing.
+# - 2026-08-29 — require VFS access in every isolated runner provisioning profile.
 # - 2026-08-29 — require, sign and embed the VFS File Provider extension.
 # - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
 # - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
@@ -19,6 +21,7 @@ PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 RUNNER_SLOTS=(0 1 2 3)
 VFS_GROUP="group.dev.mosaic.vfs"
 FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
+BOOTSTRAP_RUNTIME_DIR="${MOSAIC_BOOTSTRAP_RUNTIME_OUTPUT:-$ROOT/.build/bootstrap-runtimes}"
 
 cd "$ROOT"
 
@@ -71,7 +74,8 @@ fi
 
 # Four independently signed extension identities are mandatory for safe
 # concurrency. They share source/framework targets, but each product receives
-# exactly one slot app-group entitlement.
+# exactly one slot app-group entitlement plus the shared VFS group required by
+# isolated CLI payloads.
 (cd ios/MosaicAOT && xcodegen generate --spec project.yml > /dev/null)
 if [ "${MOSAIC_SKIP_AOT_BUILD:-0}" = "1" ]; then
     echo "MOSAIC_SKIP_AOT_BUILD=1: riuso i quattro MosaicAOTSlotN.appex già compilati."
@@ -102,6 +106,25 @@ else
         SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
         OBJROOT="$(pwd)/ios/MosaicFileProvider/.build/obj" build
 fi
+
+# Bootstrap infrastructure cannot depend on the runtime catalog that it is
+# responsible for reaching. Build a signed-app baseline once during packaging;
+# first use installs it through RuntimePackageStore and future catalog releases
+# may update it normally. Iterative packaging may explicitly reuse a previously
+# built baseline, but never silently ship one with missing members.
+if [ "${MOSAIC_SKIP_BOOTSTRAP_RUNTIME_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_BOOTSTRAP_RUNTIME_BUILD=1: riuso bootstrap runtime esistente."
+else
+    MOSAIC_BOOTSTRAP_RUNTIME_OUTPUT="$BOOTSTRAP_RUNTIME_DIR" \
+        "$ROOT/scripts/build_bundled_bootstrap_runtimes.sh"
+fi
+for bootstrap in curl posix-tools posix-shell; do
+    if [ ! -s "$BOOTSTRAP_RUNTIME_DIR/$bootstrap.zip" ] ||
+       [ ! -s "$BOOTSTRAP_RUNTIME_DIR/$bootstrap.manifest" ]; then
+        echo "Bootstrap runtime incompleto: $bootstrap" >&2
+        exit 1
+    fi
+done
 
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
@@ -271,6 +294,18 @@ prepare_runner_aliases() {
 
 P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
 mkdir -p "$OUT_APP/Mosaic"
+rm -rf "$OUT_APP/Mosaic/BootstrapRuntimes"
+mkdir -p "$OUT_APP/Mosaic/BootstrapRuntimes"
+cp "$BOOTSTRAP_RUNTIME_DIR"/*.zip "$BOOTSTRAP_RUNTIME_DIR"/*.manifest \
+    "$OUT_APP/Mosaic/BootstrapRuntimes/"
+for bootstrap in curl posix-tools posix-shell; do
+    if [ ! -s "$OUT_APP/Mosaic/BootstrapRuntimes/$bootstrap.zip" ] ||
+       [ ! -s "$OUT_APP/Mosaic/BootstrapRuntimes/$bootstrap.manifest" ]; then
+        echo "Bootstrap runtime non incorporato: $bootstrap" >&2
+        exit 1
+    fi
+done
+
 TMP_KC="$(mktemp -u /tmp/mosaic-signing.XXXXXX.keychain-db)"
 ALL_P12="/tmp/mosaic-all-identities.p12"
 rm -f "$ALL_P12"
@@ -301,6 +336,7 @@ for slot in "${RUNNER_SLOTS[@]}"; do
     bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
     runner_profile=$(latest_profile "$bundle_id")
     require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
+    require_profile_group "$runner_profile" "$VFS_GROUP" "Runner Slot${slot}"
     cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
 
     if [ -d "$APPEX_OUT/Frameworks" ]; then
@@ -338,7 +374,8 @@ codesign --verify --strict --verbose=2 "$FILE_PROVIDER_TMP"
 cp -R "$FILE_PROVIDER_TMP" "$OUT_APP/PlugIns/MosaicFileProvider.appex"
 
 # Packaging is all-or-nothing: never ship a build that advertises safe
-# concurrency or Mosaic Drive but silently lacks an extension identity.
+# concurrency, Mosaic Drive or a POSIX terminal while silently lacking one of
+# the required signed components.
 for slot in "${RUNNER_SLOTS[@]}"; do
     if [ ! -d "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex" ]; then
         echo "Runner Slot${slot} non incorporato: packaging isolato incompleto." >&2
@@ -362,7 +399,7 @@ codesign --force --sign "$IDENTITY" \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP (4 runner AOT isolati + Mosaic Drive File Provider)"
+echo "Bundle firmato: $OUT_APP (4 runner AOT isolati + Mosaic Drive + bootstrap CLI locale)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
