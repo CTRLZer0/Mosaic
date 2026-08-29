@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: bind launch acceptance/termination to global resource accounting.
  * - 2026-08-29: feed runner heartbeat telemetry into adaptive resource policy.
  * - 2026-08-29: reserve adaptive runner capacity before asynchronous AOT preparation.
  * - 2026-08-29: track live/prepared guests weakly instead of abusing remote-input focus.
@@ -25,6 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 NSNotificationName const MOSAICGuestPreparationDidFailNotification =
     @"MOSAICGuestPreparationDidFailNotification";
+NSNotificationName const MOSAICGuestDidTerminateNotification =
+    @"MOSAICGuestDidTerminateNotification";
 
 static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.desktop.launch"
@@ -58,9 +61,16 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 @end
 
 @implementation MosaicEmbeddedGuestController
+
 - (void)didMoveToParentViewController:(UIViewController*)parent {
     [super didMoveToParentViewController:parent];
     if (parent == nil) return;
+
+    // Install a terminal observer even when the presenter does not need its own
+    // callback. Resource accounting and cold-slot recycling must never depend
+    // on which UI happens to own the controller.
+    if (self.terminationHandler == nil) [self setTerminationHandler:nil];
+
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         __strong __typeof__(weakSelf) self = weakSelf;
@@ -68,6 +78,37 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         [self beginAppearanceTransition:YES animated:NO];
         [self endAppearanceTransition];
     });
+}
+
+- (void)setCompletionHandler:(void (^ _Nullable)(MOSAICGuestLaunchResult*))handler {
+    __weak __typeof__(self) weakSelf = self;
+    [super setCompletionHandler:^(MOSAICGuestLaunchResult* result) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) {
+            if (result.remainsRunning && result.inputKey.length > 0) {
+                [MOSAICRunnerResourceManager.sharedManager guestController:self
+                                                     didStartWithInputKey:result.inputKey];
+            } else {
+                [MOSAICRunnerResourceManager.sharedManager guestControllerDidTerminate:self];
+            }
+        }
+        if (handler != nil) handler(result);
+    }];
+}
+
+- (void)setTerminationHandler:(void (^ _Nullable)(MOSAICGuestLaunchResult*))handler {
+    __weak __typeof__(self) weakSelf = self;
+    [super setTerminationHandler:^(MOSAICGuestLaunchResult* result) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) {
+            [MOSAICRunnerResourceManager.sharedManager guestControllerDidTerminate:self];
+            [NSNotificationCenter.defaultCenter
+                postNotificationName:MOSAICGuestDidTerminateNotification
+                              object:self
+                            userInfo:@{ @"result": result }];
+        }
+        if (handler != nil) handler(result);
+    }];
 }
 
 - (void)handleRunnerOutput:(NSString*)output logSessionID:(NSString*)logSessionID {
