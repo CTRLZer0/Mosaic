@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: sandboxed filesystem-mutating commands used by the virtual CLI runtime.
  * Changelog:
+ * - 2026-08-29 — support mv -T/-h/-f atomic symlink replacement forms.
  * - 2026-08-29 — add chmod, ln, mktemp and install for POSIX installers.
  * - 2026-08-27 — initial mkdir/rmdir/touch/cp/mv/rm compatibility set.
  */
@@ -67,6 +68,21 @@ std::string randomToken() {
     return token;
 }
 
+std::optional<std::filesystem::path> resolveMutationLeaf(CommandEnvironment& environment,
+                                                         std::string_view guestPath,
+                                                         std::string& error) {
+    std::filesystem::path requested{std::string(guestPath)};
+    if (requested.empty() || requested.filename().empty()) {
+        error = "invalid destination path";
+        return std::nullopt;
+    }
+    std::filesystem::path parent = requested.parent_path();
+    if (parent.empty()) parent = ".";
+    const auto resolvedParent = resolvePath(environment, parent.string(), false, error);
+    if (!resolvedParent.has_value()) return std::nullopt;
+    return (*resolvedParent / requested.filename()).lexically_normal();
+}
+
 }  // namespace
 
 std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
@@ -113,7 +129,7 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
         }
         if (operands.size() != 2) return failure(kUsageError, "ln: expected target and link name");
         std::string error;
-        const auto linkPath = resolvePath(environment, operands[1], true, error);
+        const auto linkPath = resolveMutationLeaf(environment, operands[1], error);
         if (!linkPath.has_value()) return failure(1, "ln: " + error);
         std::error_code ec;
         if (force) std::filesystem::remove(*linkPath, ec);
@@ -336,34 +352,86 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
     }
 
     if (name == "mv") {
-        if (argv.size() != 3) return failure(kUsageError, "mv: expected one source and one destination");
+        bool force = false;
+        bool noTargetDirectory = false;
+        std::vector<std::string> operands;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            const std::string& argument = argv[index];
+            if (argument == "--") {
+                operands.insert(operands.end(), argv.begin() + static_cast<std::ptrdiff_t>(index + 1), argv.end());
+                break;
+            }
+            if (argument.size() > 1 && argument[0] == '-') {
+                for (size_t flag = 1; flag < argument.size(); ++flag) {
+                    if (argument[flag] == 'f') force = true;
+                    else if (argument[flag] == 'T' || argument[flag] == 'h') noTargetDirectory = true;
+                    else return failure(kUsageError, "mv: unsupported option");
+                }
+                continue;
+            }
+            operands.push_back(argument);
+        }
+        if (operands.size() != 2) return failure(kUsageError, "mv: expected one source and one destination");
+
         std::string normalizationError;
         const auto normalized = normalizedEnvironment(environment, normalizationError);
         if (!normalized.has_value()) return failure(kIoError, "mv: " + normalizationError);
         std::string error;
-        const auto source = resolvePath(environment, argv[1], false, error);
+        const auto source = resolvePath(environment, operands[0], false, error);
         if (!source.has_value()) return failure(1, "mv: " + error);
         if (samePath(*source, normalized->root)) return failure(1, "mv: refusing to move Mosaic command root");
-        auto destination = resolvePath(environment, argv[2], true, error);
+
+        auto destination = noTargetDirectory
+            ? resolveMutationLeaf(environment, operands[1], error)
+            : resolvePath(environment, operands[1], true, error);
         if (!destination.has_value()) return failure(1, "mv: " + error);
+        if (samePath(*destination, normalized->root)) return failure(1, "mv: refusing to replace Mosaic command root");
+
         std::error_code ec;
         const bool sourceIsDirectory = std::filesystem::is_directory(*source, ec);
         ec.clear();
-        if (std::filesystem::is_directory(*destination, ec)) *destination /= source->filename();
+        if (!noTargetDirectory && std::filesystem::is_directory(*destination, ec)) {
+            *destination /= source->filename();
+        }
         ec.clear();
-        if (sourceIsDirectory && pathContains(*source, *destination)) return failure(1, "mv: refusing to move a directory into itself");
+        if (sourceIsDirectory && pathContains(*source, *destination)) {
+            return failure(1, "mv: refusing to move a directory into itself");
+        }
+
         std::filesystem::rename(*source, *destination, ec);
         if (!ec) return CommandResult{};
+
+        // Darwin rename normally replaces a file/symlink atomically. If the
+        // filesystem refuses that form, -f permits one bounded unlink+retry;
+        // never recursively delete an existing directory here.
+        if (force) {
+            std::error_code removeError;
+            const auto status = std::filesystem::symlink_status(*destination, removeError);
+            if (!removeError && std::filesystem::exists(status) && !std::filesystem::is_directory(status)) {
+                std::filesystem::remove(*destination, removeError);
+                if (!removeError) {
+                    ec.clear();
+                    std::filesystem::rename(*source, *destination, ec);
+                    if (!ec) return CommandResult{};
+                }
+            }
+        }
+
+        // Cross-device fallback remains sandboxed and preserves the original
+        // source until the copy has completed successfully.
         ec.clear();
         if (sourceIsDirectory) {
-            std::filesystem::copy(*source, *destination, std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::copy(*source, *destination,
+                std::filesystem::copy_options::recursive |
+                std::filesystem::copy_options::overwrite_existing, ec);
         } else {
-            std::filesystem::copy_file(*source, *destination, std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::copy_file(*source, *destination,
+                std::filesystem::copy_options::overwrite_existing, ec);
         }
-        if (ec) return mutateFailure("mv", argv[1], ec);
+        if (ec) return mutateFailure("mv", operands[0], ec);
         ec.clear();
         std::filesystem::remove_all(*source, ec);
-        if (ec) return mutateFailure("mv", argv[1], ec);
+        if (ec) return mutateFailure("mv", operands[0], ec);
         return CommandResult{};
     }
 
