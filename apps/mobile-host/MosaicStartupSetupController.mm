@@ -3,14 +3,16 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Profile-aware, data-driven optional runtime/toolchain onboarding.
+ * Module: Profile-aware, source-aware, optional runtime/toolchain onboarding.
  * Changelog:
+ * - 2026-08-29: expose source configuration as a first-class setup surface.
+ * - 2026-08-29: refine onboarding hierarchy, cards, status and primary actions.
  * - 2026-08-29: ask how Mosaic will be used before recommending packages.
- * - 2026-08-29: selectable, skippable package setup.
  */
 #import "MosaicStartupSetupController.h"
 
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicSourceManagementController.h"
 #import "MosaicToolchainManager.h"
 
 #include <mosaic/runtime/RuntimePackage.h>
@@ -23,11 +25,13 @@ NSString* const MOSAICUsageProfileEndUser = @"end-user";
 NS_ASSUME_NONNULL_BEGIN
 
 @interface MosaicStartupSetupController () <UITableViewDataSource, UITableViewDelegate>
+@property(nonatomic, strong) UILabel* stepLabel;
 @property(nonatomic, strong) UILabel* titleLabel;
 @property(nonatomic, strong) UILabel* detailLabel;
 @property(nonatomic, strong) UIView* contentHost;
 @property(nonatomic, strong) UIStackView* profileStack;
 @property(nonatomic, strong) UIView* packageView;
+@property(nonatomic, strong) UIButton* sourceButton;
 @property(nonatomic, strong) UITableView* tableView;
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) UIButton* installButton;
@@ -63,8 +67,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (UIButton*)profileButtonWithTitle:(NSString*)title
                            subtitle:(NSString*)subtitle
-                         systemImage:(NSString*)systemImage
-                              action:(SEL)action {
+                        systemImage:(NSString*)systemImage
+                             action:(SEL)action {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* configuration = [UIButtonConfiguration tintedButtonConfiguration];
     configuration.title = title;
@@ -74,16 +78,23 @@ NS_ASSUME_NONNULL_BEGIN
     configuration.imagePlacement = NSDirectionalRectEdgeLeading;
     configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
     configuration.contentInsets = NSDirectionalEdgeInsetsMake(18.0, 18.0, 18.0, 18.0);
+    configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     button.configuration = configuration;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [button.heightAnchor constraintGreaterThanOrEqualToConstant:76.0].active = YES;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:82.0].active = YES;
     return button;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+
+    self.stepLabel = [[UILabel alloc] init];
+    self.stepLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.stepLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    self.stepLabel.textColor = UIColor.systemBlueColor;
+    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  1 DI 2";
 
     self.titleLabel = [[UILabel alloc] init];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -98,24 +109,25 @@ NS_ASSUME_NONNULL_BEGIN
     self.detailLabel.adjustsFontForContentSizeCategory = YES;
     self.detailLabel.textColor = UIColor.secondaryLabelColor;
     self.detailLabel.numberOfLines = 0;
-    self.detailLabel.text = @"La scelta serve solo a consigliarti gli strumenti e le funzionalità più utili. Potrai cambiare tutto in seguito dalle Impostazioni.";
+    self.detailLabel.text = @"Scegli il profilo che descrive meglio il tuo utilizzo. Serve solo a ordinare i suggerimenti: non limita funzioni o installazioni.";
 
     self.contentHost = [[UIView alloc] init];
     self.contentHost.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIButton* developer = [self profileButtonWithTitle:@"Sviluppo e strumenti avanzati"
                                                subtitle:@"Terminale, runtime, compilatori, package manager e toolchain"
-                                             systemImage:@"hammer.fill"
-                                                  action:@selector(selectDeveloperProfile)];
+                                            systemImage:@"hammer.fill"
+                                                 action:@selector(selectDeveloperProfile)];
     UIButton* endUser = [self profileButtonWithTitle:@"Applicazioni e uso quotidiano"
                                              subtitle:@"Esegui applicazioni con una configurazione più semplice e mirata"
-                                           systemImage:@"apps.iphone"
-                                                action:@selector(selectEndUserProfile)];
+                                          systemImage:@"apps.iphone"
+                                               action:@selector(selectEndUserProfile)];
+
     UILabel* privacy = [[UILabel alloc] init];
     privacy.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     privacy.textColor = UIColor.tertiaryLabelColor;
     privacy.numberOfLines = 0;
-    privacy.text = @"Questa preferenza viene salvata localmente ed è usata solo per ordinare e suggerire componenti. Non limita ciò che puoi installare.";
+    privacy.text = @"La preferenza resta sul dispositivo e potrà essere cambiata in qualsiasi momento da Impostazioni → Runtime e Toolchain.";
 
     self.profileStack = [[UIStackView alloc] initWithArrangedSubviews:@[ developer, endUser, privacy ]];
     self.profileStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -123,23 +135,51 @@ NS_ASSUME_NONNULL_BEGIN
     self.profileStack.spacing = 14.0;
     [self.contentHost addSubview:self.profileStack];
 
+    [self buildPackageView];
+    [self buildActions];
+    [self buildLayout];
+}
+
+- (void)buildPackageView {
     self.packageView = [[UIView alloc] init];
     self.packageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.packageView.hidden = YES;
     [self.contentHost addSubview:self.packageView];
+
+    self.sourceButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.sourceButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration* sourceConfiguration = [UIButtonConfiguration tintedButtonConfiguration];
+    sourceConfiguration.title = @"Sorgenti catalogo";
+    sourceConfiguration.subtitle = @"Caricamento…";
+    sourceConfiguration.image = [UIImage systemImageNamed:@"network"];
+    sourceConfiguration.imagePadding = 12.0;
+    sourceConfiguration.imagePlacement = NSDirectionalRectEdgeLeading;
+    sourceConfiguration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+    sourceConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(14.0, 15.0, 14.0, 15.0);
+    sourceConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    self.sourceButton.configuration = sourceConfiguration;
+    self.sourceButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
+    [self.sourceButton.heightAnchor constraintGreaterThanOrEqualToConstant:64.0].active = YES;
+    [self.sourceButton addTarget:self action:@selector(openSourceManager)
+                forControlEvents:UIControlEventTouchUpInside];
 
     self.statusLabel = [[UILabel alloc] init];
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.numberOfLines = 0;
+    self.statusLabel.adjustsFontForContentSizeCategory = YES;
 
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     self.spinner.translatesAutoresizingMaskIntoConstraints = NO;
 
     self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.retryButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.retryButton setTitle:@"Riprova" forState:UIControlStateNormal];
+    UIButtonConfiguration* retryConfiguration = [UIButtonConfiguration plainButtonConfiguration];
+    retryConfiguration.title = @"Riprova";
+    retryConfiguration.image = [UIImage systemImageNamed:@"arrow.clockwise"];
+    retryConfiguration.imagePadding = 5.0;
+    self.retryButton.configuration = retryConfiguration;
     [self.retryButton addTarget:self action:@selector(loadCatalog) forControlEvents:UIControlEventTouchUpInside];
     self.retryButton.hidden = YES;
 
@@ -151,7 +191,11 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.showAllButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.showAllButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.showAllButton setTitle:@"Mostra tutti gli strumenti" forState:UIControlStateNormal];
+    UIButtonConfiguration* showAllConfiguration = [UIButtonConfiguration plainButtonConfiguration];
+    showAllConfiguration.title = @"Mostra tutti gli strumenti";
+    showAllConfiguration.image = [UIImage systemImageNamed:@"square.grid.2x2"];
+    showAllConfiguration.imagePadding = 6.0;
+    self.showAllButton.configuration = showAllConfiguration;
     [self.showAllButton addTarget:self action:@selector(toggleShowAllPackages)
                  forControlEvents:UIControlEventTouchUpInside];
 
@@ -161,39 +205,54 @@ NS_ASSUME_NONNULL_BEGIN
     self.tableView.delegate = self;
     self.tableView.backgroundColor = UIColor.clearColor;
     self.tableView.allowsMultipleSelection = YES;
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 20.0, 0, 20.0);
 
+    [self.packageView addSubview:self.sourceButton];
     [self.packageView addSubview:statusRow];
     [self.packageView addSubview:self.showAllButton];
     [self.packageView addSubview:self.tableView];
 
     [NSLayoutConstraint activateConstraints:@[
+        [self.sourceButton.leadingAnchor constraintEqualToAnchor:self.packageView.leadingAnchor],
+        [self.sourceButton.trailingAnchor constraintEqualToAnchor:self.packageView.trailingAnchor],
+        [self.sourceButton.topAnchor constraintEqualToAnchor:self.packageView.topAnchor],
         [statusRow.leadingAnchor constraintEqualToAnchor:self.packageView.leadingAnchor],
         [statusRow.trailingAnchor constraintLessThanOrEqualToAnchor:self.packageView.trailingAnchor],
-        [statusRow.topAnchor constraintEqualToAnchor:self.packageView.topAnchor],
+        [statusRow.topAnchor constraintEqualToAnchor:self.sourceButton.bottomAnchor constant:14.0],
         [self.showAllButton.leadingAnchor constraintEqualToAnchor:self.packageView.leadingAnchor],
-        [self.showAllButton.topAnchor constraintEqualToAnchor:statusRow.bottomAnchor constant:8.0],
+        [self.showAllButton.topAnchor constraintEqualToAnchor:statusRow.bottomAnchor constant:5.0],
         [self.tableView.leadingAnchor constraintEqualToAnchor:self.packageView.leadingAnchor constant:-20.0],
         [self.tableView.trailingAnchor constraintEqualToAnchor:self.packageView.trailingAnchor constant:20.0],
-        [self.tableView.topAnchor constraintEqualToAnchor:self.showAllButton.bottomAnchor constant:4.0],
+        [self.tableView.topAnchor constraintEqualToAnchor:self.showAllButton.bottomAnchor constant:2.0],
         [self.tableView.bottomAnchor constraintEqualToAnchor:self.packageView.bottomAnchor],
     ]];
+}
 
+- (void)buildActions {
     self.installButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.installButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.installButton.configuration = [UIButtonConfiguration filledButtonConfiguration];
-    [self.installButton setTitle:@"Continua" forState:UIControlStateNormal];
+    UIButtonConfiguration* installConfiguration = [UIButtonConfiguration filledButtonConfiguration];
+    installConfiguration.title = @"Continua";
+    installConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    self.installButton.configuration = installConfiguration;
     [self.installButton addTarget:self action:@selector(installSelection)
                  forControlEvents:UIControlEventTouchUpInside];
     self.installButton.hidden = YES;
 
     self.backButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.backButton setTitle:@"Indietro" forState:UIControlStateNormal];
+    UIButtonConfiguration* backConfiguration = [UIButtonConfiguration plainButtonConfiguration];
+    backConfiguration.title = @"Indietro";
+    backConfiguration.image = [UIImage systemImageNamed:@"chevron.left"];
+    backConfiguration.imagePadding = 4.0;
+    self.backButton.configuration = backConfiguration;
     [self.backButton addTarget:self action:@selector(backToProfileSelection)
               forControlEvents:UIControlEventTouchUpInside];
     self.backButton.hidden = YES;
 
     self.skipButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.skipButton setTitle:@"Salta e continua" forState:UIControlStateNormal];
+    UIButtonConfiguration* skipConfiguration = [UIButtonConfiguration plainButtonConfiguration];
+    skipConfiguration.title = @"Salta configurazione";
+    self.skipButton.configuration = skipConfiguration;
     [self.skipButton addTarget:self action:@selector(skipSetup)
               forControlEvents:UIControlEventTouchUpInside];
 
@@ -209,25 +268,33 @@ NS_ASSUME_NONNULL_BEGIN
     ]];
     actions.translatesAutoresizingMaskIntoConstraints = NO;
     actions.axis = UILayoutConstraintAxisVertical;
-    actions.spacing = 8.0;
+    actions.spacing = 7.0;
+    actions.tag = 9001;
+    [self.view addSubview:actions];
+}
 
+- (void)buildLayout {
+    UIStackView* actions = (UIStackView*)[self.view viewWithTag:9001];
+    [self.view addSubview:self.stepLabel];
     [self.view addSubview:self.titleLabel];
     [self.view addSubview:self.detailLabel];
     [self.view addSubview:self.contentHost];
-    [self.view addSubview:actions];
 
     UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [self.titleLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:28.0],
-        [self.titleLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-28.0],
-        [self.titleLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24.0],
+        [self.stepLabel.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:28.0],
+        [self.stepLabel.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-28.0],
+        [self.stepLabel.topAnchor constraintEqualToAnchor:safe.topAnchor constant:22.0],
+        [self.titleLabel.leadingAnchor constraintEqualToAnchor:self.stepLabel.leadingAnchor],
+        [self.titleLabel.trailingAnchor constraintEqualToAnchor:self.stepLabel.trailingAnchor],
+        [self.titleLabel.topAnchor constraintEqualToAnchor:self.stepLabel.bottomAnchor constant:7.0],
         [self.detailLabel.leadingAnchor constraintEqualToAnchor:self.titleLabel.leadingAnchor],
         [self.detailLabel.trailingAnchor constraintEqualToAnchor:self.titleLabel.trailingAnchor],
-        [self.detailLabel.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor constant:10.0],
+        [self.detailLabel.topAnchor constraintEqualToAnchor:self.titleLabel.bottomAnchor constant:9.0],
         [self.contentHost.leadingAnchor constraintEqualToAnchor:self.titleLabel.leadingAnchor],
         [self.contentHost.trailingAnchor constraintEqualToAnchor:self.titleLabel.trailingAnchor],
-        [self.contentHost.topAnchor constraintEqualToAnchor:self.detailLabel.bottomAnchor constant:22.0],
-        [self.contentHost.bottomAnchor constraintEqualToAnchor:actions.topAnchor constant:-12.0],
+        [self.contentHost.topAnchor constraintEqualToAnchor:self.detailLabel.bottomAnchor constant:20.0],
+        [self.contentHost.bottomAnchor constraintEqualToAnchor:actions.topAnchor constant:-10.0],
         [self.profileStack.leadingAnchor constraintEqualToAnchor:self.contentHost.leadingAnchor],
         [self.profileStack.trailingAnchor constraintEqualToAnchor:self.contentHost.trailingAnchor],
         [self.profileStack.topAnchor constraintEqualToAnchor:self.contentHost.topAnchor],
@@ -238,8 +305,8 @@ NS_ASSUME_NONNULL_BEGIN
         [self.packageView.bottomAnchor constraintEqualToAnchor:self.contentHost.bottomAnchor],
         [actions.leadingAnchor constraintEqualToAnchor:self.titleLabel.leadingAnchor],
         [actions.trailingAnchor constraintEqualToAnchor:self.titleLabel.trailingAnchor],
-        [actions.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-18.0],
-        [self.installButton.heightAnchor constraintGreaterThanOrEqualToConstant:46.0],
+        [actions.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16.0],
+        [self.installButton.heightAnchor constraintGreaterThanOrEqualToConstant:50.0],
     ]];
 }
 
@@ -260,10 +327,12 @@ NS_ASSUME_NONNULL_BEGIN
     self.packageView.hidden = NO;
     self.installButton.hidden = NO;
     self.backButton.hidden = NO;
+    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  2 DI 2";
     self.titleLabel.text = [profile isEqualToString:MOSAICUsageProfileDeveloper]
-        ? @"Strumenti consigliati per lo sviluppo"
-        : @"Componenti consigliati";
-    self.detailLabel.text = @"Seleziona solo ciò che vuoi installare adesso. Nessun componente opzionale viene installato automaticamente e potrai sempre aggiungerne altri dalle Impostazioni.";
+        ? @"Prepara il tuo ambiente di sviluppo"
+        : @"Prepara Mosaic per le tue app";
+    self.detailLabel.text = @"Controlla prima le sorgenti da cui vuoi ricevere i componenti, poi scegli cosa installare. Tutto resta modificabile dalle Impostazioni.";
+    [self refreshSourceSummary];
     [self loadCatalog];
 }
 
@@ -273,8 +342,48 @@ NS_ASSUME_NONNULL_BEGIN
     self.packageView.hidden = YES;
     self.installButton.hidden = YES;
     self.backButton.hidden = YES;
+    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  1 DI 2";
     self.titleLabel.text = @"Come vuoi usare Mosaic?";
-    self.detailLabel.text = @"La scelta serve solo a consigliarti gli strumenti e le funzionalità più utili. Potrai cambiare tutto in seguito dalle Impostazioni.";
+    self.detailLabel.text = @"Scegli il profilo che descrive meglio il tuo utilizzo. Serve solo a ordinare i suggerimenti: non limita funzioni o installazioni.";
+}
+
+- (void)refreshSourceSummary {
+    NSArray<MOSAICRuntimeSource*>* sources = MosaicRuntimeUpdateService.sharedService.sources;
+    NSUInteger enabled = 0;
+    NSUInteger errors = 0;
+    for (MOSAICRuntimeSource* source in sources) {
+        if (source.isEnabled) ++enabled;
+        if (source.lastError.length > 0) ++errors;
+    }
+    UIButtonConfiguration* configuration = self.sourceButton.configuration;
+    configuration.subtitle = errors > 0
+        ? [NSString stringWithFormat:@"%lu configurate · %lu attive · %lu con problemi",
+           (unsigned long)sources.count, (unsigned long)enabled, (unsigned long)errors]
+        : [NSString stringWithFormat:@"%lu configurate · %lu attive · Tocca per modificare",
+           (unsigned long)sources.count, (unsigned long)enabled];
+    self.sourceButton.configuration = configuration;
+}
+
+- (void)openSourceManager {
+    if (self.busy) return;
+    MosaicSourceManagementController* controller =
+        [[MosaicSourceManagementController alloc] initWithOnboardingMode:YES];
+    __weak typeof(self) weakSelf = self;
+    controller.completionHandler = ^{
+        typeof(self) self = weakSelf;
+        if (self == nil) return;
+        [self refreshSourceSummary];
+        [self loadCatalog];
+    };
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:controller];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController* sheet = navigation.sheetPresentationController;
+        sheet.detents = @[ UISheetPresentationControllerDetent.largeDetent ];
+        sheet.prefersGrabberVisible = YES;
+        sheet.preferredCornerRadius = 24.0;
+    }
+    [self presentViewController:navigation animated:YES completion:nil];
 }
 
 - (NSString*)categoryNameForManifest:(const mosaic::runtime::RuntimePackageManifest&)manifest {
@@ -342,12 +451,12 @@ NS_ASSUME_NONNULL_BEGIN
 
     if (self.showAllPackages) {
         self.statusLabel.text = filtered.count > 0
-            ? @"Tutti i componenti opzionali disponibili."
-            : @"Nessun componente opzionale disponibile nel catalogo corrente.";
+            ? @"Tutti i componenti opzionali disponibili nelle sorgenti attive."
+            : @"Nessun componente opzionale disponibile nelle sorgenti attive.";
     } else if (filtered.count == 0) {
-        self.statusLabel.text = @"Al momento non ci sono componenti aggiuntivi consigliati per questo profilo. Puoi mostrare comunque l'intero catalogo.";
+        self.statusLabel.text = @"Nessun componente aggiuntivo consigliato per questo profilo. Puoi mostrare comunque l'intero catalogo.";
     } else {
-        self.statusLabel.text = @"Questi componenti sono consigliati in base all'uso che hai scelto.";
+        self.statusLabel.text = @"Componenti consigliati in base al profilo scelto e alle sorgenti attive.";
     }
     [self updateInstallButtonTitle];
 }
@@ -355,20 +464,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setBusy:(BOOL)busy {
     self.busy = busy;
     self.tableView.userInteractionEnabled = !busy;
+    self.sourceButton.enabled = !busy;
     self.skipButton.enabled = !busy;
     self.backButton.enabled = !busy;
     self.retryButton.enabled = !busy;
     self.showAllButton.enabled = !busy;
     self.installButton.enabled = !busy;
-    if (busy) [self.spinner startAnimating];
-    else [self.spinner stopAnimating];
+    if (busy) [self.spinner startAnimating]; else [self.spinner stopAnimating];
 }
 
 - (void)loadCatalog {
     if (self.busy || self.packageView.hidden) return;
     self.retryButton.hidden = YES;
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
-    self.statusLabel.text = @"Caricamento catalogo…";
+    self.statusLabel.text = @"Caricamento dei cataloghi configurati…";
     [self setBusy:YES];
 
     __weak typeof(self) weakSelf = self;
@@ -377,17 +486,20 @@ NS_ASSUME_NONNULL_BEGIN
         typeof(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
-        if (error != nil) {
+        [self refreshSourceSummary];
+        if (error != nil && infos.count == 0) {
             self.allPackages = @[];
             self.packages = @[];
             [self.selectedPackageIDs removeAllObjects];
             [self.tableView reloadData];
-            self.statusLabel.text = @"Catalogo non disponibile. Puoi continuare senza installare nulla e riprovare più tardi dalle Impostazioni.";
+            self.statusLabel.textColor = UIColor.systemOrangeColor;
+            self.statusLabel.text = @"Catalogo non disponibile. Puoi modificare le sorgenti, continuare senza installare nulla o riprovare più tardi.";
             self.retryButton.hidden = NO;
             self.showAllButton.hidden = YES;
             [self updateInstallButtonTitle];
             return;
         }
+        self.statusLabel.textColor = UIColor.secondaryLabelColor;
         self.allPackages = infos;
         self.showAllButton.hidden = NO;
         [self refreshDisplayedPackages];
@@ -397,19 +509,22 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)toggleShowAllPackages {
     if (self.busy) return;
     self.showAllPackages = !self.showAllPackages;
-    [self.showAllButton setTitle:self.showAllPackages
-        ? @"Mostra solo i consigliati"
-        : @"Mostra tutti gli strumenti"
-        forState:UIControlStateNormal];
+    UIButtonConfiguration* configuration = self.showAllButton.configuration;
+    configuration.title = self.showAllPackages ? @"Mostra solo i consigliati" : @"Mostra tutti gli strumenti";
+    configuration.image = [UIImage systemImageNamed:self.showAllPackages ? @"sparkles" : @"square.grid.2x2"];
+    self.showAllButton.configuration = configuration;
     [self refreshDisplayedPackages];
 }
 
 - (void)updateInstallButtonTitle {
     const NSUInteger selected = self.selectedPackageIDs.count;
-    NSString* title = selected == 0
+    UIButtonConfiguration* configuration = self.installButton.configuration;
+    configuration.title = selected == 0
         ? @"Continua senza installare"
         : [NSString stringWithFormat:@"Installa %lu e continua", (unsigned long)selected];
-    [self.installButton setTitle:title forState:UIControlStateNormal];
+    configuration.image = selected == 0 ? nil : [UIImage systemImageNamed:@"arrow.down.circle.fill"];
+    configuration.imagePadding = 7.0;
+    self.installButton.configuration = configuration;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
@@ -437,8 +552,11 @@ NS_ASSUME_NONNULL_BEGIN
     NSString* state = info.installedVersion.length > 0
         ? [NSString stringWithFormat:@"installato %@", info.installedVersion]
         : @"non installato";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ • %@ • disponibile %@",
-                                 category, state, info.availableVersion];
+    NSMutableArray<NSString*>* details = [NSMutableArray arrayWithObject:
+        [NSString stringWithFormat:@"%@ · %@ · disponibile %@", category, state, info.availableVersion]];
+    if (info.sourceName.length > 0) [details addObject:[NSString stringWithFormat:@"Sorgente: %@", info.sourceName]];
+    cell.detailTextLabel.text = [details componentsJoinedByString:@"\n"];
+    cell.detailTextLabel.numberOfLines = 2;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.accessoryType = [self.selectedPackageIDs containsObject:info.packageID]
         ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
@@ -481,7 +599,9 @@ NS_ASSUME_NONNULL_BEGIN
             self.statusLabel.textColor = UIColor.systemRedColor;
             self.statusLabel.text = error.localizedDescription;
             self.retryButton.hidden = NO;
-            [self.retryButton setTitle:@"Ricarica catalogo" forState:UIControlStateNormal];
+            UIButtonConfiguration* retryConfiguration = self.retryButton.configuration;
+            retryConfiguration.title = @"Ricarica catalogo";
+            self.retryButton.configuration = retryConfiguration;
             return;
         }
         [self finishOnboarding];
