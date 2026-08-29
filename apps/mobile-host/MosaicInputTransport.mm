@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: make attached-ring lookup allocation-free on pointer/scroll hot paths.
  * - 2026-08-29: remove NSDictionary from typed pointer/scroll/key hot paths.
  * - 2026-08-29: preserve oversized UTF-8 text through the lossless JSON fallback.
  * - 2026-08-29: distinguish ring backpressure from transport unavailability.
@@ -36,15 +37,24 @@ static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 
-static_assert(MOSAICGuestInputKindMouseMove == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE);
-static_assert(MOSAICGuestInputKindMouseDown == MOSAIC_INPUT_RING_KIND_MOUSE_DOWN);
-static_assert(MOSAICGuestInputKindMouseUp == MOSAIC_INPUT_RING_KIND_MOUSE_UP);
-static_assert(MOSAICGuestInputKindScroll == MOSAIC_INPUT_RING_KIND_SCROLL);
-static_assert(MOSAICGuestInputKindKeyDown == MOSAIC_INPUT_RING_KIND_KEY_DOWN);
-static_assert(MOSAICGuestInputKindKeyUp == MOSAIC_INPUT_RING_KIND_KEY_UP);
-static_assert(MOSAICGuestInputKindFlagsChanged == MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED);
+static_assert((uint32_t)MOSAICGuestInputKindMouseMove ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_MOUSE_MOVE);
+static_assert((uint32_t)MOSAICGuestInputKindMouseDown ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_MOUSE_DOWN);
+static_assert((uint32_t)MOSAICGuestInputKindMouseUp ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_MOUSE_UP);
+static_assert((uint32_t)MOSAICGuestInputKindScroll ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_SCROLL);
+static_assert((uint32_t)MOSAICGuestInputKindKeyDown ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_KEY_DOWN);
+static_assert((uint32_t)MOSAICGuestInputKindKeyUp ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_KEY_UP);
+static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
+              (uint32_t)MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED);
 
 @interface MOSAICInputRingMapping : NSObject
+@property(nonatomic, copy) NSString* appGroupIdentifier;
+@property(nonatomic, copy) NSString* inputKey;
 @property(nonatomic, assign) int fd;
 @property(nonatomic, assign) MosaicInputRing* ring;
 @property(nonatomic, assign) size_t length;
@@ -73,7 +83,7 @@ static_assert(MOSAICGuestInputKindFlagsChanged == MOSAIC_INPUT_RING_KIND_FLAGS_C
 @end
 
 static os_unfair_lock MosaicInputRingLock = OS_UNFAIR_LOCK_INIT;
-static NSMutableDictionary<NSString*, MOSAICInputRingMapping*>* MosaicInputRingMappings;
+static NSMutableArray<MOSAICInputRingMapping*>* MosaicInputRingMappings;
 
 static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
     if (inputKey.length == 0) return nil;
@@ -171,31 +181,46 @@ static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupId
     }
 
     MOSAICInputRingMapping* mapping = [MOSAICInputRingMapping new];
+    mapping.appGroupIdentifier = appGroupIdentifier;
+    mapping.inputKey = safeKey;
     mapping.fd = fd;
     mapping.ring = ring;
     mapping.length = length;
     return mapping;
 }
 
-/// Must be called with MosaicInputRingLock held.
-static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupIdentifier,
-                                                            NSString* safeKey) {
-    if (MosaicInputRingMappings == nil) {
-        MosaicInputRingMappings = [NSMutableDictionary dictionary];
-    }
-    NSString* cacheKey = [NSString stringWithFormat:@"%@/%@", appGroupIdentifier, safeKey];
-    MOSAICInputRingMapping* mapping = MosaicInputRingMappings[cacheKey];
-    if (mapping != nil && mosaic_input_ring_is_valid(mapping.ring)) return mapping;
+static BOOL MosaicMappingMatches(MOSAICInputRingMapping* mapping,
+                                 NSString* appGroupIdentifier,
+                                 NSString* inputKey) {
+    if (mapping == nil || !mosaic_input_ring_is_valid(mapping.ring)) return NO;
+    BOOL groupMatches = mapping.appGroupIdentifier == appGroupIdentifier ||
+        [mapping.appGroupIdentifier isEqualToString:appGroupIdentifier];
+    if (!groupMatches) return NO;
+    return mapping.inputKey == inputKey || [mapping.inputKey isEqualToString:inputKey];
+}
 
-    [MosaicInputRingMappings removeObjectForKey:cacheKey];
-    mapping = MosaicCreateFastInputMapping(appGroupIdentifier, safeKey);
+/// Must be called with MosaicInputRingLock held. The common attached-ring path
+/// performs no string construction and no container growth: it scans at most
+/// eight retained session mappings and returns the existing mmap directly.
+static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupIdentifier,
+                                                            NSString* inputKey) {
+    if (MosaicInputRingMappings == nil) {
+        MosaicInputRingMappings = [NSMutableArray arrayWithCapacity:kMosaicInputRingMappingCacheLimit];
+    }
+    for (NSUInteger index = 0; index < MosaicInputRingMappings.count; ++index) {
+        MOSAICInputRingMapping* mapping = MosaicInputRingMappings[index];
+        if (MosaicMappingMatches(mapping, appGroupIdentifier, inputKey)) return mapping;
+    }
+
+    NSString* safeKey = MosaicSafeFastInputKey(inputKey);
+    if (safeKey.length == 0) return nil;
+    MOSAICInputRingMapping* mapping = MosaicCreateFastInputMapping(appGroupIdentifier, safeKey);
     if (mapping == nil) return nil;
 
     if (MosaicInputRingMappings.count >= kMosaicInputRingMappingCacheLimit) {
-        NSString* oldestKey = MosaicInputRingMappings.allKeys.firstObject;
-        if (oldestKey != nil) [MosaicInputRingMappings removeObjectForKey:oldestKey];
+        [MosaicInputRingMappings removeObjectAtIndex:0];
     }
-    MosaicInputRingMappings[cacheKey] = mapping;
+    [MosaicInputRingMappings addObject:mapping];
     return mapping;
 }
 
@@ -241,9 +266,6 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
         return MOSAICFastInputResultUnsupported;
     }
 
-    NSString* safeKey = MosaicSafeFastInputKey(inputKey);
-    if (safeKey.length == 0) return MOSAICFastInputResultUnavailable;
-
     MosaicInputRingRecord record = {};
     record.kind = normalized.kind;
     record.button = normalized.button;
@@ -260,7 +282,7 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     os_unfair_lock_lock(&MosaicInputRingLock);
-    MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, safeKey);
+    MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, inputKey);
     if (mapping == nil) {
         os_unfair_lock_unlock(&MosaicInputRingLock);
         return MOSAICFastInputResultUnavailable;
