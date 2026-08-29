@@ -6,11 +6,13 @@
  *
  * Module: Public execution API and bounded pipeline orchestration.
  * Changelog:
+ * - 2026-08-29: carry isolated native executable launcher through command dispatch.
  * - 2026-08-29: expose environment-aware PATH command lookup.
  * - 2026-08-29: expose registered userland tools through the command runtime.
  * - 2026-08-27: initial in-process command runtime.
  */
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ExecutableLauncher.h>
 #include <mosaic/process/ToolRegistry.h>
 #include "CommandRuntimeInternal.h"
 
@@ -20,8 +22,11 @@
 namespace mosaic::process {
 
 CommandRuntime::CommandRuntime(CommandLimits limits,
-                               std::shared_ptr<ToolRegistry> toolRegistry)
-    : limits_(limits), toolRegistry_(std::move(toolRegistry)) {
+                               std::shared_ptr<ToolRegistry> toolRegistry,
+                               std::shared_ptr<ExecutableLauncher> executableLauncher)
+    : limits_(limits),
+      toolRegistry_(std::move(toolRegistry)),
+      executableLauncher_(std::move(executableLauncher)) {
     limits_.maxCommandBytes = std::max<size_t>(1, limits_.maxCommandBytes);
     limits_.maxInputBytes = std::max<size_t>(1, limits_.maxInputBytes);
     limits_.maxOutputBytes = std::max<size_t>(1, limits_.maxOutputBytes);
