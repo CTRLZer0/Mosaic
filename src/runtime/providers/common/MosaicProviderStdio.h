@@ -1,11 +1,13 @@
 /*
- * Mosaic — runtime provider stdio helper.
+ * Mosaic — runtime provider stdio/process helper.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Process-local stdio bridge used inside an isolated runner provider.
- * Changelog: 2026-08-29 — initial helper.
+ * Module: Process-local stdio and child-command bridge used by isolated providers.
+ * Changelog:
+ * - 2026-08-29: publish the session CommandBroker on the provider thread.
+ * - 2026-08-29: initial helper.
  */
 #pragma once
 
@@ -15,6 +17,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <dlfcn.h>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -45,6 +48,7 @@ public:
         close(stdoutPipe_[1]); stdoutPipe_[1] = -1;
         close(stderrPipe_[1]); stderrPipe_[1] = -1;
         state_ = state;
+        installCommandBroker();
         inputThread_ = std::thread([this] { pumpInput(); });
         stdoutThread_ = std::thread([this] { pumpOutput(stdoutPipe_[0], MOSAIC_PROVIDER_STDOUT_V1); });
         stderrThread_ = std::thread([this] { pumpOutput(stderrPipe_[0], MOSAIC_PROVIDER_STDERR_V1); });
@@ -62,10 +66,27 @@ public:
         if (stdoutPipe_[0] >= 0) { close(stdoutPipe_[0]); stdoutPipe_[0] = -1; }
         if (stderrPipe_[0] >= 0) { close(stderrPipe_[0]); stderrPipe_[0] = -1; }
         join(inputThread_); join(stdoutThread_); join(stderrThread_); join(controlThread_);
+        restoreCommandBroker();
     }
 
 private:
+    using BrokerSetter = const MosaicCommandBrokerV1* (*)(const MosaicCommandBrokerV1*);
+
     static void join(std::thread& thread) { if (thread.joinable()) thread.join(); }
+
+    void installCommandBroker() {
+        if (host_->command_broker == nullptr) return;
+        setter_ = reinterpret_cast<BrokerSetter>(dlsym(RTLD_DEFAULT, "mosaic_command_broker_set_current"));
+        if (setter_ != nullptr) previousBroker_ = setter_(host_->command_broker);
+    }
+
+    void restoreCommandBroker() {
+        if (setter_ != nullptr) {
+            setter_(previousBroker_);
+            setter_ = nullptr;
+            previousBroker_ = nullptr;
+        }
+    }
 
     void pumpInput() {
         std::vector<unsigned char> buffer(16 * 1024);
@@ -132,6 +153,8 @@ private:
     std::thread stdoutThread_;
     std::thread stderrThread_;
     std::thread controlThread_;
+    BrokerSetter setter_ = nullptr;
+    const MosaicCommandBrokerV1* previousBroker_ = nullptr;
 };
 
 inline std::vector<char*> mutableArgv(const MosaicRuntimeRequestV1* request,
