@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: resolve binary and JSON input lanes from generation-bound slot keys.
  * - 2026-08-29: protect ring create/map paths with no-follow openat directory traversal.
  * - 2026-08-29: use no-follow openat directory walks for ordered text sidecars.
  * - 2026-08-29: harden stale-ring migration without recreating genuinely new mappings.
@@ -18,6 +19,7 @@
  */
 #import "MosaicInputTransport.h"
 #import "MosaicLaunch.h"
+#import "MosaicRunnerTransport.h"
 
 #include <mosaic/core/InputRing.h>
 
@@ -30,14 +32,11 @@
 #include <unistd.h>
 
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
-// This follows the current legacy runner transport. When runner-slot leases
-// become end-to-end, the caller-visible input key will resolve its lease group
-// instead of using this shared compatibility namespace.
 static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 
-// MosaicLaunch.mm is compiled with its legacy JSON writer symbol renamed to
-// this internal entry point. The public symbols below own data/control routing.
+// Keep the old writer available only for legacy/non-slot input keys while
+// existing development bundles transition to strict slot packaging.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 
@@ -87,7 +86,9 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
 @end
 
 static os_unfair_lock MosaicInputRingLock = OS_UNFAIR_LOCK_INIT;
+static os_unfair_lock MosaicJSONWriteLock = OS_UNFAIR_LOCK_INIT;
 static NSMutableArray<MOSAICInputRingMapping*>* MosaicInputRingMappings;
+static uint64_t MosaicJSONSequence = 0;
 
 static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
     if (inputKey.length == 0) return nil;
@@ -97,6 +98,11 @@ static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
         if (![allowed characterIsMember:[inputKey characterAtIndex:index]]) return nil;
     }
     return inputKey;
+}
+
+static NSString* MosaicInputAppGroup(NSString* inputKey) {
+    NSString* slotGroup = MOSAICRunnerAppGroupForInputKey(inputKey);
+    return slotGroup.length > 0 ? slotGroup : kMosaicLegacyRunnerAppGroup;
 }
 
 static uint32_t MosaicValidatedInputKind(uint32_t kind) {
@@ -141,8 +147,6 @@ static uint32_t MosaicInputKindFromString(NSString* kind) {
 
 static int MosaicOpenOrCreateDirectoryAt(int parentFD, const char* name) {
     if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
-    // Ignore mkdirat's result deliberately: an existing real directory is the
-    // common case. openat below is authoritative and rejects symlinks/non-dirs.
     (void)mkdirat(parentFD, name, 0700);
     return openat(parentFD, name,
                   O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -195,8 +199,6 @@ static BOOL MosaicPrepareRingFileDescriptorAt(int directoryFD, const char* filen
     if (directoryFD < 0 || filename == NULL || filename[0] == '\0' ||
         outputFD == NULL || outputRing == NULL) return NO;
 
-    // New session is the expected path and avoids opening an attacker-created
-    // object at all when O_EXCL succeeds.
     if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) {
         return YES;
     }
@@ -220,8 +222,6 @@ static BOOL MosaicPrepareRingFileDescriptorAt(int directoryFD, const char* filen
     }
     MosaicInputRing* ring = (MosaicInputRing*)address;
     if (!mosaic_input_ring_is_valid(ring)) {
-        // Same-sized stale ABI: replace the inode so a guest that already
-        // rejected it gets a directory event and old counters disappear.
         munmap(address, length);
         close(fd);
         if (unlinkat(directoryFD, filename, 0) != 0) return NO;
@@ -264,9 +264,6 @@ static BOOL MosaicMappingMatches(MOSAICInputRingMapping* mapping,
     return mapping.inputKey == inputKey || [mapping.inputKey isEqualToString:inputKey];
 }
 
-/// Must be called with MosaicInputRingLock held. The common attached-ring path
-/// performs no string construction and no container growth: it scans at most
-/// eight retained session mappings and returns the existing mmap directly.
 static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupIdentifier,
                                                             NSString* inputKey) {
     if (MosaicInputRingMappings == nil) {
@@ -319,11 +316,6 @@ static int MosaicOpenInputTextSessionDirectory(NSString* appGroupIdentifier,
     return sessionFD;
 }
 
-/// Creates a session-scoped sidecar and stores its opaque token in `record`.
-/// Must be called with MosaicInputRingLock held. Every directory component is
-/// traversed through a no-follow directory FD, preventing a guest-controlled
-/// symlink from redirecting the host write outside the transport namespace.
-/// The file is fully closed before the ring record is published.
 static BOOL MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
                                               NSString* safeInputKey,
                                               NSData* utf8,
@@ -507,19 +499,63 @@ static NSDictionary<NSString*, id>* MosaicLegacyPayloadForTypedEvent(
     }
 }
 
+static BOOL MosaicAppendJSONEvent(NSString* appGroupIdentifier,
+                                  NSString* inputKey,
+                                  NSDictionary<NSString*, id>* event) {
+    NSString* safeKey = MosaicSafeFastInputKey(inputKey);
+    if (appGroupIdentifier.length == 0 || safeKey.length == 0 ||
+        ![event isKindOfClass:NSDictionary.class]) return NO;
+
+    NSMutableDictionary* payload = [event mutableCopy];
+    os_unfair_lock_lock(&MosaicJSONWriteLock);
+    payload[@"seq"] = @(++MosaicJSONSequence);
+    os_unfair_lock_unlock(&MosaicJSONWriteLock);
+
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (data.length == 0) return NO;
+    NSMutableData* line = [data mutableCopy];
+    const uint8_t newline = '\n';
+    [line appendBytes:&newline length:1];
+
+    int inputFD = MosaicOpenTransportDirectory(appGroupIdentifier, "input");
+    if (inputFD < 0) return NO;
+    NSString* filename = [safeKey stringByAppendingString:@".jsonl"];
+    int fd = openat(inputFD, filename.UTF8String,
+                    O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+    close(inputFD);
+    if (fd < 0) return NO;
+
+    const uint8_t* bytes = (const uint8_t*)line.bytes;
+    size_t offset = 0;
+    os_unfair_lock_lock(&MosaicJSONWriteLock);
+    while (offset < line.length) {
+        ssize_t count = write(fd, bytes + offset, line.length - offset);
+        if (count <= 0) break;
+        offset += (size_t)count;
+    }
+    os_unfair_lock_unlock(&MosaicJSONWriteLock);
+    close(fd);
+    return offset == line.length;
+}
+
 BOOL MOSAICSendGuestTypedInputEvent(NSString* inputKey,
                                     const MOSAICGuestInputEvent* event,
                                     NSString* characters) {
     if (inputKey.length == 0 || event == NULL) return NO;
+    NSString* appGroup = MosaicInputAppGroup(inputKey);
     MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
-        kMosaicLegacyRunnerAppGroup, inputKey, event, characters);
+        appGroup, inputKey, event, characters);
     if (fast == MOSAICFastInputResultSent ||
         fast == MOSAICFastInputResultDroppedCoalescible) {
         return YES;
     }
 
     NSDictionary<NSString*, id>* fallback = MosaicLegacyPayloadForTypedEvent(event, characters);
-    return fallback != nil && MOSAICSendGuestInputEventLegacy(inputKey, fallback);
+    if (fallback == nil) return NO;
+    if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {
+        return MosaicAppendJSONEvent(appGroup, inputKey, fallback);
+    }
+    return MOSAICSendGuestInputEventLegacy(inputKey, fallback);
 }
 
 static BOOL MosaicTypedEventFromDictionary(NSDictionary<NSString*, id>* payload,
@@ -533,9 +569,6 @@ static BOOL MosaicTypedEventFromDictionary(NSDictionary<NSString*, id>* payload,
         ? payload[@"characters"] : @"";
     NSString* ignoring = [payload[@"charactersIgnoringModifiers"] isKindOfClass:NSString.class]
         ? payload[@"charactersIgnoringModifiers"] : text;
-    // The binary ABI currently carries one text representation. Preserve an
-    // unusual caller that intentionally supplies a distinct ignoring-modifiers
-    // string by keeping that event entirely on the JSON compatibility path.
     if (![text isEqualToString:ignoring]) return NO;
 
     MOSAICGuestInputEvent typed = {};
@@ -558,17 +591,20 @@ BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
                                NSDictionary<NSString*, id>* event) {
     if (inputKey.length == 0 || ![event isKindOfClass:NSDictionary.class]) return NO;
 
+    NSString* appGroup = MosaicInputAppGroup(inputKey);
     MOSAICGuestInputEvent typed = {};
     NSString* characters = nil;
     if (MosaicTypedEventFromDictionary(event, &typed, &characters)) {
         MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
-            kMosaicLegacyRunnerAppGroup, inputKey, &typed, characters);
+            appGroup, inputKey, &typed, characters);
         if (fast == MOSAICFastInputResultSent ||
             fast == MOSAICFastInputResultDroppedCoalescible) {
             return YES;
         }
     }
-    // Control messages and degraded typed events retain the caller's exact
-    // dictionary so rare metadata is never lost during compatibility fallback.
+
+    if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {
+        return MosaicAppendJSONEvent(appGroup, inputKey, event);
+    }
     return MOSAICSendGuestInputEventLegacy(inputKey, event);
 }
