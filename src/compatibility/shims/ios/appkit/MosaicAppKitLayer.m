@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: captures guest Core Animation backing-store images for UIKit presentation.
  * Changelog:
+ * - 2026-08-29 — publish raster frames through the active runner-slot container.
  * - 2026-08-28 — add a raster fallback for Qt Cocoa layer-backed windows.
  */
 
@@ -70,8 +71,7 @@ static NSString* MosaicLayerKey(void) {
 }
 
 static NSString* MosaicLayerFramePath(void) {
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
+    NSURL* groupURL = MosaicRunnerContainerURL();
     if (groupURL == nil) {
         return [NSTemporaryDirectory() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"mosaic-%@-layer.png", MosaicLayerKey()]];
