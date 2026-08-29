@@ -6,6 +6,7 @@
  * Module: bounded loader for class-specific selector type encodings captured
  * from a real macOS runtime by mosaic-objc-oracle.
  * Changelog:
+ * - 2026-08-30: discover synchronized catalogs in the active runner app-group.
  * - 2026-08-30: initial read-only .mosaicabi catalog loader.
  */
 
@@ -66,6 +67,17 @@ static NSURL* MosaicABICatalogURL(void) {
         if (path.length > 0) return [NSURL fileURLWithPath:path];
     }
 
+    NSURL* runnerContainer = MosaicRunnerContainerURL();
+    if (runnerContainer != nil) {
+        NSURL* sharedCatalog = [[[runnerContainer
+            URLByAppendingPathComponent:@"MosaicRunner" isDirectory:YES]
+            URLByAppendingPathComponent:@"compat" isDirectory:YES]
+            URLByAppendingPathComponent:kMosaicABICatalogFileName];
+        if ([NSFileManager.defaultManager fileExistsAtPath:sharedCatalog.path]) {
+            return sharedCatalog.standardizedURL;
+        }
+    }
+
     const char* guestBundlePath = getenv("MOSAIC_GUEST_BUNDLE_PATH");
     if (guestBundlePath == NULL || guestBundlePath[0] == '\0') return nil;
     NSString* bundlePath = [NSString stringWithUTF8String:guestBundlePath];
@@ -116,8 +128,6 @@ static void MosaicLoadExternalABICatalog(void) {
                 : MosaicExternalInstanceABIs();
             NSString* previous = target[key];
             if (previous != nil && ![previous isEqualToString:encoding]) {
-                // A class-specific key must never be ambiguous. Reject both by
-                // removing the entry instead of depending on file ordering.
                 [target removeObjectForKey:key];
                 continue;
             }
