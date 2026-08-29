@@ -1,10 +1,11 @@
 /*
- * Mosaic — lightweight log overview.
+ * Mosaic — lightweight run-log overview.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: category-local run journal summary without unrelated settings work.
  * Changelog:
+ * - 2026-08-29: present persisted entries as distinct runs with active/interrupted counts.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicLogOverviewController.h"
@@ -22,13 +23,12 @@ NS_ASSUME_NONNULL_BEGIN
 @implementation MosaicLogOverviewController
 
 - (instancetype)init {
-    self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    return self;
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Log e crash";
+    self.title = @"Log delle run";
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -43,27 +43,31 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)closeSettings {
-    [self.splitViewController dismissViewControllerAnimated:YES completion:nil];
+    if (self.splitViewController != nil) {
+        [self.splitViewController dismissViewControllerAnimated:YES completion:nil];
+    } else {
+        [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 
 - (void)rebuildRows {
     MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
     NSMutableArray<NSDictionary*>* rows = [NSMutableArray array];
     for (NSString* appName in manager.appNames) {
-        NSArray<MOSAICLogSession*>* sessions = [manager sessionsForApp:appName];
-        NSInteger crashes = 0;
-        for (MOSAICLogSession* session in sessions) {
-            if (session.crashed) crashes += 1;
+        NSArray<MOSAICLogSession*>* runs = [manager sessionsForApp:appName];
+        NSInteger interrupted = 0;
+        NSInteger active = 0;
+        for (MOSAICLogSession* run in runs) {
+            if (run.endedAt == nil) active += 1;
+            else if (run.crashed) interrupted += 1;
         }
-        NSString* detail = [NSString stringWithFormat:@"%lu session%@",
-            (unsigned long)sessions.count, sessions.count == 1 ? @"" : @"i"];
-        if (crashes > 0) {
-            detail = [detail stringByAppendingFormat:@" · %ld crash", (long)crashes];
-        }
-        [rows addObject:@{
-            @"appName" : appName,
-            @"detail" : detail,
-        }];
+
+        NSMutableString* detail = [NSMutableString stringWithFormat:@"%lu run",
+                                   (unsigned long)runs.count];
+        if (active > 0) [detail appendFormat:@" · %ld attiv%@", (long)active, active == 1 ? @"a" : @"e"];
+        if (interrupted > 0) [detail appendFormat:@" · %ld interrott%@", (long)interrupted,
+                              interrupted == 1 ? @"a" : @"e"];
+        [rows addObject:@{ @"appName" : appName, @"detail" : detail }];
     }
     self.rows = rows;
     [self.tableView reloadData];
@@ -83,18 +87,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     (void)section;
+    MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
     return [NSString stringWithFormat:
-        @"Il journal viene letto solo quando apri questa pagina. Crash rilevati: %ld.",
-        (long)MOSAICLogManager.sharedManager.crashCount];
+        @"Ogni avvio conserva un Run ID e un file separato. Run totali: %lu · interrotte: %ld · attive: %ld.",
+        (unsigned long)manager.sessions.count, (long)manager.crashCount,
+        (long)manager.activeSessionCount];
 }
 
-- (UITableViewCell*)tableView:(UITableView*)tableView
-        cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (self.rows.count == 0) {
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = @"Nessun log registrato";
-        cell.detailTextLabel.text = @"Le sessioni guest compariranno qui dopo il primo avvio.";
+        cell.textLabel.text = @"Nessuna run registrata";
+        cell.detailTextLabel.text = @"Ogni avvio di un'app guest comparirà qui come run indipendente.";
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.imageView.image = [UIImage systemImageNamed:@"doc.text"];
         return cell;
@@ -103,7 +108,7 @@ NS_ASSUME_NONNULL_BEGIN
     NSDictionary* row = self.rows[indexPath.row];
     NSString* appName = row[@"appName"];
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"LogApp"];
-    if (!cell) {
+    if (cell == nil) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                       reuseIdentifier:@"LogApp"];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
