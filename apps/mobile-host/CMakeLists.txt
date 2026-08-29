@@ -35,6 +35,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
+    MosaicDiagnosticsManager.mm
+    MosaicDiagnosticsController.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
     MosaicLogOverviewController.mm
