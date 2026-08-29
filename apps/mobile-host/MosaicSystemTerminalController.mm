@@ -5,6 +5,8 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: repair the signed-app POSIX baseline before executing commands.
+ * - 2026-08-29: include the user-local bin directory in the default PATH.
  * - 2026-08-29: provide a bounded HTTPS curl bootstrap until the full package is ACTIVE.
  * - 2026-08-29: bootstrap ACTIVE runtime/tool packages into the terminal registry.
  * - 2026-08-29: replace the bottom command field with native inline terminal editing.
@@ -15,6 +17,7 @@
 
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicTerminalPreferences.h"
+#import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
@@ -267,7 +270,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _environment.cwd = _environment.root;
     _environment.variables["HOME"] = "/";
     _environment.variables["PWD"] = "/";
-    _environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    _environment.variables["PATH"] = "/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     _environment.variables["SHELL"] = "/bin/mosaic-sh";
     _environment.variables["TERM"] = "xterm-256color";
     _environment.variables["MOSAIC_VFS"] = "1";
@@ -460,6 +463,18 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     dispatch_async(self.executionQueue, ^{
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
+
+        // This is deliberately a first-command barrier on the terminal's own
+        // serial worker, not on UIKit's main thread. The signed-app baseline
+        // makes full POSIX syntax available even when the runtime catalog is
+        // offline/404; equal or newer ACTIVE versions make this a cheap no-op.
+        NSArray<NSError*>* bootstrapErrors =
+            [MosaicToolchainManager.sharedManager ensureBundledBootstrapInstalled];
+        for (NSError* bootstrapError in bootstrapErrors) {
+            NSLog(@"[MosaicTerminal] bundled bootstrap repair failed: %@",
+                  bootstrapError.localizedDescription);
+        }
+
         [self reloadInstalledRuntimePackagesIfNeeded];
         if (self->_runtime == nullptr) return;
         mosaic::process::CommandResult result = self->_runtime->run(nativeCommand, self->_environment);
