@@ -5,12 +5,14 @@
  *
  * Module: curated Finder/Terminal namespace over Mosaic-owned storage only.
  * Changelog:
+ * - 2026-08-29: back the VFS with the dedicated File Provider app group.
  * - 2026-08-29: resolve symlinks at mount boundaries and protect mount roots.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicVirtualFileSystem.h"
 
 #import "MosaicLibrary.h"
+#import "../../src/platform/ios/MosaicSharedVFSStorage.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -47,11 +49,28 @@ static NSString* const kVFSSharedName = @"Shared";
     if (!self) return nil;
     NSURL* documents = [NSFileManager.defaultManager
         URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    _backingRootURL = documents;
-    _applicationsURL = MOSAICLibraryManager.sharedManager.applicationsDirectory;
-    _appDataURL = [documents URLByAppendingPathComponent:kVFSAppDataName isDirectory:YES];
-    _filesURL = [documents URLByAppendingPathComponent:kVFSFilesName isDirectory:YES];
-    _sharedURL = [documents URLByAppendingPathComponent:kVFSSharedName isDirectory:YES];
+
+    NSError* migrationError = nil;
+    BOOL sharedReady = MOSAICMigrateLegacyVFSIfNeeded(documents, &migrationError);
+    if (sharedReady) {
+        _backingRootURL = MOSAICSharedVFSRootURL();
+        _applicationsURL = MOSAICSharedVFSApplicationsURL();
+        _appDataURL = MOSAICSharedVFSAppDataURL();
+        _filesURL = MOSAICSharedVFSFilesURL();
+        _sharedURL = MOSAICSharedVFSSharedURL();
+    } else {
+        // Keep unsigned developer/test builds functional when the VFS app-group
+        // entitlement is unavailable. Production packaging requires the group.
+        _backingRootURL = documents;
+        _applicationsURL = MOSAICLibraryManager.sharedManager.applicationsDirectory;
+        _appDataURL = [documents URLByAppendingPathComponent:kVFSAppDataName isDirectory:YES];
+        _filesURL = [documents URLByAppendingPathComponent:kVFSFilesName isDirectory:YES];
+        _sharedURL = [documents URLByAppendingPathComponent:kVFSSharedName isDirectory:YES];
+        if (migrationError != nil) {
+            NSLog(@"[MosaicVFS] shared storage unavailable; private fallback: %@",
+                  migrationError.localizedDescription);
+        }
+    }
     for (NSURL* directory in @[ _appDataURL, _filesURL, _sharedURL ]) {
         [NSFileManager.defaultManager createDirectoryAtURL:directory
                                withIntermediateDirectories:YES attributes:nil error:nil];
