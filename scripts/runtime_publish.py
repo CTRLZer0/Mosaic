@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Generates deterministic package manifests/catalog entries from ZIP artifacts.
 # Changelog:
+# - 2026-08-29: publish display name/summary for data-driven product UI.
 # - 2026-08-29: publish audience metadata for profile-aware onboarding.
 # - 2026-08-29: allow '+' in command tokens such as clang++.
 # - 2026-08-29: publish categories, dependencies, bootstrap and auto-update policy.
@@ -37,6 +38,12 @@ def safe_token(value: str, label: str) -> str:
     return value
 
 
+def display_text(value: str, label: str, limit: int) -> str:
+    if len(value.encode("utf-8")) > limit or any(c in value for c in "\0\r\n"):
+        raise ValueError(f"invalid {label}")
+    return value
+
+
 def token_list(value: str, label: str) -> list[str]:
     return [safe_token(item.strip(), label) for item in value.split(",") if item.strip()]
 
@@ -54,14 +61,19 @@ def runtime_manifest(args: argparse.Namespace) -> str:
     version = safe_token(args.version, "version")
     commands = token_list(args.commands, "command")
     dependencies = token_list(args.depends, "dependency")
+    name = display_text(args.name, "display name", 128)
+    summary = display_text(args.summary, "summary", 512)
     if not commands:
         raise ValueError("at least one command is required")
     if package_id in dependencies:
         raise ValueError("package cannot depend on itself")
 
-    return "\n".join([
-        "schema=1",
-        f"id={package_id}",
+    lines = ["schema=1", f"id={package_id}"]
+    if name:
+        lines.append(f"name={name}")
+    if summary:
+        lines.append(f"summary={summary}")
+    lines.extend([
         f"kind={args.kind}",
         f"category={args.category}",
         f"audience={args.audience}",
@@ -83,6 +95,7 @@ def runtime_manifest(args: argparse.Namespace) -> str:
         f"size={artifact.stat().st_size}",
         "",
     ])
+    return "\n".join(lines)
 
 
 def add_catalog_entry(catalog: Path, manifest_url: str) -> None:
@@ -101,6 +114,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--package-id", required=True)
+    parser.add_argument("--name", default="", help="human-readable package name")
+    parser.add_argument("--summary", default="", help="short product-facing package description")
     parser.add_argument("--kind", required=True, choices=sorted(KINDS))
     parser.add_argument("--category", default="runtime", choices=sorted(CATEGORIES))
     parser.add_argument("--audience", default="all", choices=sorted(AUDIENCES),
