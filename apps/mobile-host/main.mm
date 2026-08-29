@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
  * - 2026-08-29: make the snapshot-backed phone experience the primary iPhone presenter.
  * - 2026-08-29: install the phone external-display scene accessory coordinator.
  * - 2026-08-29: select dedicated iPhone or iPad presentation shells at scene creation.
@@ -20,12 +21,12 @@
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
-#import "MosaicDesktopExperienceController.h"
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
 #import "MosaicPhoneController.h"
 #import "MosaicPhoneExperienceController.h"
+#import "MosaicSceneDesktopExperienceController.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -111,7 +112,7 @@
     if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         return [[MosaicPhoneExperienceController alloc] init];
     }
-    return [[MosaicDesktopExperienceController alloc] init];
+    return [[MosaicSceneDesktopExperienceController alloc] init];
 }
 
 - (void)scene:(UIScene*)scene
