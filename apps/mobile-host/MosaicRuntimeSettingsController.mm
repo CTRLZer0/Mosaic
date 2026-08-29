@@ -3,21 +3,28 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Runtime source configuration, update status, install and rollback UI.
- * Changelog: 2026-08-29 — initial controller.
+ * Module: Runtime catalog configuration, per-package update/install and rollback UI.
+ * Changelog:
+ * - 2026-08-29: render and manage all runtimes from a catalog source.
+ * - 2026-08-29: initial controller.
  */
 #import "MosaicRuntimeSettingsController.h"
 #import "MosaicRuntimeUpdateService.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
+@interface MOSAICRuntimeActionButton : UIButton
+@property(nonatomic, strong) MOSAICRuntimeUpdateInfo* runtimeInfo;
+@end
+@implementation MOSAICRuntimeActionButton
+@end
+
 @interface MosaicRuntimeSettingsController () <UITextFieldDelegate>
 @property(nonatomic, strong) UITextField* sourceField;
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) UIButton* checkButton;
-@property(nonatomic, strong) UIButton* installButton;
-@property(nonatomic, strong) UIButton* rollbackButton;
-@property(nonatomic, strong, nullable) MOSAICRuntimeUpdateInfo* pendingUpdate;
+@property(nonatomic, strong) UIStackView* runtimeStack;
+@property(nonatomic, strong) UIScrollView* scrollView;
 @end
 
 @implementation MosaicRuntimeSettingsController
@@ -27,75 +34,70 @@ NS_ASSUME_NONNULL_BEGIN
     self.title = @"Runtime";
     self.view.backgroundColor = UIColor.systemBackgroundColor;
 
+    self.scrollView = [[UIScrollView alloc] init];
+    self.scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scrollView.alwaysBounceVertical = YES;
+    [self.view addSubview:self.scrollView];
+
     UILabel* title = [[UILabel alloc] init];
-    title.translatesAutoresizingMaskIntoConstraints = NO;
     title.text = @"Runtime aggiornabili";
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     title.adjustsFontForContentSizeCategory = YES;
 
     UILabel* explanation = [[UILabel alloc] init];
-    explanation.translatesAutoresizingMaskIntoConstraints = NO;
     explanation.numberOfLines = 0;
     explanation.textColor = UIColor.secondaryLabelColor;
     explanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    explanation.text = @"Node.js, Python, Bun e gli strumenti nativi vengono installati come package firmati e versionati. La sorgente può essere aggiornata senza ricompilare Mosaic.";
+    explanation.text = @"Node.js, Python, Bun e gli strumenti nativi vengono distribuiti come package versionati. Un catalogo può aggiornarli indipendentemente da Mosaic, con verifica SHA-256, firma locale e rollback.";
 
     self.sourceField = [[UITextField alloc] init];
-    self.sourceField.translatesAutoresizingMaskIntoConstraints = NO;
     self.sourceField.borderStyle = UITextBorderStyleRoundedRect;
-    self.sourceField.placeholder = @"https://…/runtime.manifest";
+    self.sourceField.placeholder = @"https://…/runtime.catalog";
     self.sourceField.keyboardType = UIKeyboardTypeURL;
     self.sourceField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.sourceField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.sourceField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    self.sourceField.returnKeyType = UIReturnKeyDone;
     self.sourceField.delegate = self;
-    self.sourceField.text = MosaicRuntimeUpdateService.sharedService.manifestSourceURL.absoluteString;
+    self.sourceField.text = MosaicRuntimeUpdateService.sharedService.catalogSourceURL.absoluteString;
 
     self.statusLabel = [[UILabel alloc] init];
-    self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.statusLabel.numberOfLines = 0;
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     self.statusLabel.text = @"Nessun controllo eseguito.";
 
     self.checkButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.checkButton.translatesAutoresizingMaskIntoConstraints = NO;
     [self.checkButton setTitle:@"Controlla aggiornamenti" forState:UIControlStateNormal];
-    [self.checkButton addTarget:self action:@selector(checkForUpdates) forControlEvents:UIControlEventTouchUpInside];
+    [self.checkButton addTarget:self action:@selector(checkForUpdates)
+               forControlEvents:UIControlEventTouchUpInside];
 
-    self.installButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.installButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.installButton setTitle:@"Installa aggiornamento" forState:UIControlStateNormal];
-    self.installButton.enabled = NO;
-    [self.installButton addTarget:self action:@selector(installUpdate) forControlEvents:UIControlEventTouchUpInside];
+    self.runtimeStack = [[UIStackView alloc] init];
+    self.runtimeStack.axis = UILayoutConstraintAxisVertical;
+    self.runtimeStack.spacing = 12.0;
 
-    self.rollbackButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.rollbackButton.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.rollbackButton setTitle:@"Ripristina versione precedente" forState:UIControlStateNormal];
-    self.rollbackButton.enabled = NO;
-    [self.rollbackButton addTarget:self action:@selector(rollback) forControlEvents:UIControlEventTouchUpInside];
-
-    UIStackView* actions = [[UIStackView alloc] initWithArrangedSubviews:@[
-        self.checkButton, self.installButton, self.rollbackButton
+    UIStackView* content = [[UIStackView alloc] initWithArrangedSubviews:@[
+        title, explanation, self.sourceField, self.statusLabel, self.checkButton, self.runtimeStack
     ]];
-    actions.translatesAutoresizingMaskIntoConstraints = NO;
-    actions.axis = UILayoutConstraintAxisVertical;
-    actions.spacing = 10.0;
-    actions.alignment = UIStackViewAlignmentLeading;
+    content.translatesAutoresizingMaskIntoConstraints = NO;
+    content.axis = UILayoutConstraintAxisVertical;
+    content.spacing = 16.0;
+    content.alignment = UIStackViewAlignmentFill;
+    [self.scrollView addSubview:content];
 
-    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, explanation, self.sourceField, self.statusLabel, actions
-    ]];
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 16.0;
-    [self.view addSubview:stack];
-
-    UILayoutGuide* guide = self.view.safeAreaLayoutGuide;
+    UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide* contentGuide = self.scrollView.contentLayoutGuide;
+    UILayoutGuide* frameGuide = self.scrollView.frameLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:24.0],
-        [stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-24.0],
-        [stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:24.0],
+        [self.scrollView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [self.scrollView.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [self.scrollView.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [self.scrollView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [content.leadingAnchor constraintEqualToAnchor:contentGuide.leadingAnchor constant:24.0],
+        [content.trailingAnchor constraintEqualToAnchor:contentGuide.trailingAnchor constant:-24.0],
+        [content.topAnchor constraintEqualToAnchor:contentGuide.topAnchor constant:24.0],
+        [content.bottomAnchor constraintEqualToAnchor:contentGuide.bottomAnchor constant:-24.0],
+        [content.widthAnchor constraintEqualToAnchor:frameGuide.widthAnchor constant:-48.0],
         [self.sourceField.heightAnchor constraintGreaterThanOrEqualToConstant:44.0],
     ]];
 }
@@ -107,53 +109,110 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)persistSource {
-    NSString* text = [self.sourceField.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* text = [self.sourceField.text
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSURL* url = text.length > 0 ? [NSURL URLWithString:text] : nil;
-    MosaicRuntimeUpdateService.sharedService.manifestSourceURL = url;
+    MosaicRuntimeUpdateService.sharedService.catalogSourceURL = url;
 }
 
 - (void)setBusy:(BOOL)busy {
     self.sourceField.enabled = !busy;
     self.checkButton.enabled = !busy;
-    self.installButton.enabled = !busy && self.pendingUpdate.isUpdateAvailable;
+    for (UIView* row in self.runtimeStack.arrangedSubviews) {
+        for (UIView* child in row.subviews) {
+            if ([child isKindOfClass:UIButton.class]) ((UIButton*)child).enabled = !busy;
+        }
+    }
+}
+
+- (void)clearRuntimeRows {
+    for (UIView* view in [self.runtimeStack.arrangedSubviews copy]) {
+        [self.runtimeStack removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+}
+
+- (UIView*)runtimeRowForInfo:(MOSAICRuntimeUpdateInfo*)info {
+    UILabel* title = [[UILabel alloc] init];
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.text = info.displayName;
+
+    UILabel* detail = [[UILabel alloc] init];
+    detail.numberOfLines = 0;
+    detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    detail.textColor = UIColor.secondaryLabelColor;
+    NSString* installed = info.installedVersion ?: @"non installato";
+    detail.text = [NSString stringWithFormat:@"Installato: %@   Disponibile: %@",
+                   installed, info.availableVersion];
+
+    MOSAICRuntimeActionButton* install = [MOSAICRuntimeActionButton buttonWithType:UIButtonTypeSystem];
+    install.runtimeInfo = info;
+    [install setTitle:info.isUpdateAvailable ? @"Installa" : @"Aggiornato"
+              forState:UIControlStateNormal];
+    install.enabled = info.isUpdateAvailable;
+    [install addTarget:self action:@selector(installRuntimeFromButton:)
+      forControlEvents:UIControlEventTouchUpInside];
+
+    MOSAICRuntimeActionButton* rollback = [MOSAICRuntimeActionButton buttonWithType:UIButtonTypeSystem];
+    rollback.runtimeInfo = info;
+    [rollback setTitle:@"Rollback" forState:UIControlStateNormal];
+    rollback.enabled = info.installedVersion.length > 0;
+    [rollback addTarget:self action:@selector(rollbackRuntimeFromButton:)
+       forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView* actions = [[UIStackView alloc] initWithArrangedSubviews:@[ install, rollback ]];
+    actions.axis = UILayoutConstraintAxisHorizontal;
+    actions.spacing = 16.0;
+    actions.alignment = UIStackViewAlignmentCenter;
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[ title, detail, actions ]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.spacing = 6.0;
+    row.layoutMarginsRelativeArrangement = YES;
+    row.layoutMargins = UIEdgeInsetsMake(12.0, 14.0, 12.0, 14.0);
+    row.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    row.layer.cornerRadius = 12.0;
+    return row;
 }
 
 - (void)checkForUpdates {
     [self persistSource];
     [self setBusy:YES];
-    self.statusLabel.text = @"Controllo manifest e versione…";
+    [self clearRuntimeRows];
+    self.statusLabel.text = @"Controllo catalogo, manifest e versioni…";
     __weak typeof(self) weakSelf = self;
-    [MosaicRuntimeUpdateService.sharedService checkForUpdateWithCompletion:^(MOSAICRuntimeUpdateInfo* info, NSError* error) {
+    [MosaicRuntimeUpdateService.sharedService
+        checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* updates, NSError* error) {
         typeof(self) self = weakSelf;
         if (self == nil) return;
-        self.pendingUpdate = info;
         [self setBusy:NO];
         if (error != nil) {
             self.statusLabel.text = error.localizedDescription;
-            self.installButton.enabled = NO;
-            self.rollbackButton.enabled = NO;
             return;
         }
-        NSString* installed = info.installedVersion ?: @"non installato";
-        if (info.isUpdateAvailable) {
-            self.statusLabel.text = [NSString stringWithFormat:@"%@ — installato %@, disponibile %@.",
-                                     info.packageID, installed, info.availableVersion];
-            self.installButton.enabled = YES;
-        } else {
-            self.statusLabel.text = [NSString stringWithFormat:@"%@ %@ è aggiornato.",
-                                     info.packageID, installed];
-            self.installButton.enabled = NO;
+        NSUInteger available = 0;
+        for (MOSAICRuntimeUpdateInfo* info in updates) {
+            if (info.isUpdateAvailable) ++available;
+            [self.runtimeStack addArrangedSubview:[self runtimeRowForInfo:info]];
         }
-        self.rollbackButton.enabled = info.installedVersion.length > 0;
+        if (updates.count == 0) {
+            self.statusLabel.text = @"Il catalogo non contiene runtime compatibili con iOS arm64.";
+        } else if (available == 0) {
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu runtime controllati: tutto aggiornato.",
+                                     (unsigned long)updates.count];
+        } else {
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu runtime controllati, %lu aggiornamenti disponibili.",
+                                     (unsigned long)updates.count, (unsigned long)available];
+        }
     }];
 }
 
-- (void)installUpdate {
-    MOSAICRuntimeUpdateInfo* info = self.pendingUpdate;
+- (void)installRuntimeFromButton:(MOSAICRuntimeActionButton*)button {
+    MOSAICRuntimeUpdateInfo* info = button.runtimeInfo;
     if (info == nil) return;
     [self setBusy:YES];
-    self.statusLabel.text = [NSString stringWithFormat:@"Download, verifica e firma di %@ %@…",
-                             info.packageID, info.availableVersion];
+    self.statusLabel.text = [NSString stringWithFormat:@"Download, verifica, preparazione e attivazione di %@ %@…",
+                             info.displayName, info.availableVersion];
     __weak typeof(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService installUpdate:info completion:^(NSError* error) {
         typeof(self) self = weakSelf;
@@ -164,23 +223,23 @@ NS_ASSUME_NONNULL_BEGIN
             return;
         }
         self.statusLabel.text = [NSString stringWithFormat:@"%@ %@ installato e attivato.",
-                                 info.packageID, info.availableVersion];
-        self.pendingUpdate = nil;
-        self.installButton.enabled = NO;
-        self.rollbackButton.enabled = YES;
+                                 info.displayName, info.availableVersion];
+        [self checkForUpdates];
     }];
 }
 
-- (void)rollback {
-    NSString* packageID = self.pendingUpdate.packageID;
-    if (packageID.length == 0) return;
+- (void)rollbackRuntimeFromButton:(MOSAICRuntimeActionButton*)button {
+    MOSAICRuntimeUpdateInfo* info = button.runtimeInfo;
+    if (info.packageID.length == 0) return;
     NSError* error = nil;
-    if (![MosaicRuntimeUpdateService.sharedService rollbackPackageID:packageID error:&error]) {
-        self.statusLabel.text = error.localizedDescription ?: @"Rollback fallito.";
+    if (![MosaicRuntimeUpdateService.sharedService rollbackPackageID:info.packageID error:&error]) {
+        self.statusLabel.text = error.localizedDescription ?: @"Rollback runtime fallito.";
         return;
     }
-    NSString* active = [MosaicRuntimeUpdateService.sharedService activeVersionForPackageID:packageID] ?: @"sconosciuta";
-    self.statusLabel.text = [NSString stringWithFormat:@"%@ ripristinato alla versione %@.", packageID, active];
+    NSString* active = [MosaicRuntimeUpdateService.sharedService
+        activeVersionForPackageID:info.packageID] ?: @"sconosciuta";
+    self.statusLabel.text = [NSString stringWithFormat:@"%@ ripristinato alla versione %@.",
+                             info.displayName, active];
     [self checkForUpdates];
 }
 
