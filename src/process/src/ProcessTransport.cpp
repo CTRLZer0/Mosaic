@@ -6,12 +6,12 @@
  *
  * Module: Thread-safe bounded byte queues and virtual terminal control state.
  * Changelog:
+ * - 2026-08-29: add single-stream chunk drain for language/UI bridges.
  * - 2026-08-29: initial implementation.
  */
 #include <mosaic/process/ProcessTransport.h>
 
 #include <algorithm>
-#include <limits>
 
 namespace mosaic::process {
 
@@ -86,6 +86,21 @@ ProcessIOStatus ProcessTransport::writeOutput(ProcessStream stream, std::string_
     }
     outputBytes_ += bytes.size();
     return ProcessIOStatus::Accepted;
+}
+
+std::optional<ProcessOutputChunk> ProcessTransport::takeOutputChunk(size_t maxBytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (maxBytes == 0 || output_.empty()) return std::nullopt;
+    ProcessOutputChunk& front = output_.front();
+    const size_t count = std::min(maxBytes, front.data.size());
+    ProcessOutputChunk result{front.stream, front.data.substr(0, count)};
+    outputBytes_ -= count;
+    if (count == front.data.size()) {
+        output_.pop_front();
+    } else {
+        front.data.erase(0, count);
+    }
+    return result;
 }
 
 std::vector<ProcessOutputChunk> ProcessTransport::takeOutput(size_t maxBytes) {
