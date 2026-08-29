@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: stateful NSOpenGLContext/NSOpenGLPixelFormat APIs required by Qt Cocoa.
  * Changelog:
+ * - 2026-08-29 — match Qt 6.8 pixel-format, virtual-screen and context queries.
  * - 2026-08-29 — complete context, pixel-format and virtual-screen query surfaces.
  */
 
@@ -15,12 +16,13 @@
 #include <stdint.h>
 
 /*
- * AppKit is unavailable in the iOS SDK, so keep the handful of ABI values used
- * by Qt local to the shim. These are stable NSOpenGLPixelFormatAttribute and
+ * AppKit is unavailable in the iOS SDK, so keep the ABI values queried by Qt
+ * local to the shim. These are stable NSOpenGLPixelFormatAttribute and
  * NSOpenGLContextParameter values from the macOS AppKit ABI.
  */
 enum {
     MosaicNSOpenGLPFAAllRenderers = 1,
+    MosaicNSOpenGLPFATripleBuffer = 3,
     MosaicNSOpenGLPFADoubleBuffer = 5,
     MosaicNSOpenGLPFAStereo = 6,
     MosaicNSOpenGLPFAAuxBuffers = 7,
@@ -45,8 +47,11 @@ enum {
     MosaicNSOpenGLPFANoRecovery = 72,
     MosaicNSOpenGLPFAAccelerated = 73,
     MosaicNSOpenGLPFAClosestPolicy = 74,
+    MosaicNSOpenGLPFARobust = 75,
     MosaicNSOpenGLPFABackingStore = 76,
+    MosaicNSOpenGLPFAMPSafe = 78,
     MosaicNSOpenGLPFAWindow = 80,
+    MosaicNSOpenGLPFAMultiScreen = 81,
     MosaicNSOpenGLPFACompliant = 83,
     MosaicNSOpenGLPFAScreenMask = 84,
     MosaicNSOpenGLPFAPixelBuffer = 90,
@@ -76,6 +81,7 @@ enum {
 enum {
     MosaicNSOpenGLProfileVersionLegacy = 0x1000,
     MosaicNSOpenGLProfileVersion3_2Core = 0x3200,
+    MosaicNSOpenGLProfileVersion4_1Core = 0x4100,
 };
 
 extern void MosaicOpenGLContextMakeCurrent(void* context);
@@ -129,10 +135,12 @@ static NSMutableDictionary<NSNumber*, NSNumber*>* MosaicOpenGLParsePixelAttribut
 
 static int MosaicOpenGLDefaultPixelAttribute(NSInteger attribute) {
     switch (attribute) {
+        case MosaicNSOpenGLPFATripleBuffer: return 0;
         case MosaicNSOpenGLPFADoubleBuffer: return 1;
         case MosaicNSOpenGLPFAStereo: return 0;
         case MosaicNSOpenGLPFAAuxBuffers: return 0;
-        case MosaicNSOpenGLPFAColorSize: return 24;
+        /* Qt expects the driver's realized RGBA color size here, not only RGB. */
+        case MosaicNSOpenGLPFAColorSize: return 32;
         case MosaicNSOpenGLPFAAlphaSize: return 8;
         case MosaicNSOpenGLPFADepthSize: return 24;
         case MosaicNSOpenGLPFAStencilSize: return 8;
@@ -142,6 +150,8 @@ static int MosaicOpenGLDefaultPixelAttribute(NSInteger attribute) {
         case MosaicNSOpenGLPFAAccelerated: return 1;
         case MosaicNSOpenGLPFACompliant: return 1;
         case MosaicNSOpenGLPFAWindow: return 1;
+        /* Mosaic exposes one renderer capable of driving the single virtual display. */
+        case MosaicNSOpenGLPFAScreenMask: return -1;
         case MosaicNSOpenGLPFAOpenGLProfile: return MosaicNSOpenGLProfileVersion3_2Core;
         case MosaicNSOpenGLPFAVirtualScreenCount: return 1;
         default: return 0;
@@ -168,12 +178,26 @@ static void MosaicOpenGLPixelFormatGetValues(id self, SEL _cmd, int* values,
         *values = 0;
         return;
     }
+
     NSDictionary* attributes = objc_getAssociatedObject(self, &kMosaicOpenGLPixelAttributesKey);
     NSNumber* explicitValue = [attributes isKindOfClass:NSDictionary.class]
         ? attributes[@(attribute)] : nil;
-    *values = explicitValue != nil
+    int realizedValue = explicitValue != nil
         ? explicitValue.intValue
         : MosaicOpenGLDefaultPixelAttribute(attribute);
+
+    /*
+     * NSOpenGLPFAColorSize is a minimum request. A desktop driver realizes an
+     * RGBA8888 drawable for the EAGL target, so report the realized 32-bit
+     * buffer even if Qt requested 24 RGB bits. This keeps QSurfaceFormat at
+     * 8/8/8 rather than incorrectly deriving 6/6/6 from the request.
+     */
+    if (attribute == MosaicNSOpenGLPFAColorSize && realizedValue < 32)
+        realizedValue = 32;
+    if (attribute == MosaicNSOpenGLPFAScreenMask)
+        realizedValue = -1;
+
+    *values = realizedValue;
 }
 
 static NSInteger MosaicOpenGLPixelFormatVirtualScreens(id self, SEL _cmd) {
@@ -213,7 +237,7 @@ static NSMutableDictionary<NSNumber*, NSNumber*>* MosaicOpenGLContextParameters(
         values[@(MosaicNSOpenGLCPRasterizationEnable)] = @1;
         values[@(MosaicNSOpenGLCPSurfaceOrder)] = @1;
         values[@(MosaicNSOpenGLCPSurfaceOpacity)] = @1;
-        values[@(MosaicNSOpenGLCPHasDrawable)] = @1;
+        values[@(MosaicNSOpenGLCPHasDrawable)] = @0;
         objc_setAssociatedObject(self, &kMosaicOpenGLContextParametersKey,
                                  values, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -239,8 +263,7 @@ static id MosaicOpenGLContextInit(id self, SEL _cmd, id format, id shareContext)
 static id MosaicOpenGLContextCurrent(id self, SEL _cmd) {
     (void)self;
     (void)_cmd;
-    id context = NSThread.currentThread.threadDictionary[kMosaicCurrentOpenGLContextThreadKey];
-    return context;
+    return NSThread.currentThread.threadDictionary[kMosaicCurrentOpenGLContextThreadKey];
 }
 
 static void MosaicOpenGLContextClearCurrent(id self, SEL _cmd) {
@@ -275,6 +298,7 @@ static void MosaicOpenGLContextSetView(id self, SEL _cmd, id view) {
     (void)_cmd;
     objc_setAssociatedObject(self, &kMosaicOpenGLContextViewKey,
                              view, OBJC_ASSOCIATION_ASSIGN);
+    MosaicOpenGLContextParameters(self)[@(MosaicNSOpenGLCPHasDrawable)] = @(view != nil);
 }
 
 static id MosaicOpenGLContextView(id self, SEL _cmd) {
@@ -316,7 +340,7 @@ static int MosaicOpenGLDefaultContextParameter(NSInteger parameter) {
         case MosaicNSOpenGLCPCurrentRendererID: return 0;
         case MosaicNSOpenGLCPGPUVertexProcessing: return 1;
         case MosaicNSOpenGLCPGPUFragmentProcessing: return 1;
-        case MosaicNSOpenGLCPHasDrawable: return 1;
+        case MosaicNSOpenGLCPHasDrawable: return 0;
         case MosaicNSOpenGLCPMPSwapsInFlight: return 1;
         default: return 0;
     }
@@ -341,15 +365,17 @@ static NSInteger MosaicOpenGLContextCurrentVirtualScreen(id self, SEL _cmd) {
 
 static void MosaicOpenGLContextSetCurrentVirtualScreen(id self, SEL _cmd, NSInteger screen) {
     (void)_cmd;
+    (void)screen;
     /* The EAGL-backed Mosaic surface exposes one virtual screen only. */
     objc_setAssociatedObject(self, &kMosaicOpenGLContextVirtualScreenKey,
-                             @(screen == 0 ? 0 : 0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                             @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void MosaicOpenGLContextClearDrawable(id self, SEL _cmd) {
     (void)_cmd;
     objc_setAssociatedObject(self, &kMosaicOpenGLContextViewKey, nil,
                              OBJC_ASSOCIATION_ASSIGN);
+    MosaicOpenGLContextParameters(self)[@(MosaicNSOpenGLCPHasDrawable)] = @0;
 }
 
 static void* MosaicOpenGLContextCGLObject(id self, SEL _cmd) {
