@@ -209,7 +209,7 @@ static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
         case 0x1E: return 18; case 0x1F: return 19; case 0x20: return 20;
         case 0x21: return 21; case 0x22: return 23; case 0x23: return 22;
         case 0x24: return 26; case 0x25: return 28; case 0x26: return 25;
-        case 0x27: return 29; case 0x28: return 36; case 0x29: return 53;
+        case 0x27: return 29; case 0x28: return 28; case 0x29: return 53;
         case 0x2A: return 51; case 0x2B: return 48; case 0x2C: return 49;
         case 0x2D: return 27; case 0x2E: return 24; case 0x2F: return 33;
         case 0x30: return 30; case 0x31: return 42; case 0x33: return 41;
@@ -424,7 +424,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     NSString* bundlePath = self.bundlePath;
     NSString* logSessionID = self.logSessionID;
     __weak __typeof__(self) weakSelf = self;
-    MOSAICGuestTerminationHandler terminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
+    MOSAICGuestTerminationHandler runnerTerminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
         MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
         [logManager endSession:logSessionID outcome:terminal.title];
         NSString* footer = terminal.message.length > 0
@@ -433,7 +433,11 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         [logManager appendLine:footer toSession:logSessionID];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
-            if (strongSelf != nil) [strongSelf appendLine:footer];
+            if (strongSelf == nil) return;
+            [strongSelf appendLine:footer];
+            if (strongSelf.terminationHandler != nil) {
+                strongSelf.terminationHandler(terminal);
+            }
         });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -441,7 +445,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
             __strong __typeof__(self) strongSelf = weakSelf;
             if (strongSelf != nil) [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
             else [MOSAICLogManager.sharedManager appendLine:line toSession:logSessionID];
-        }, terminationHandler);
+        }, runnerTerminationHandler);
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString* footer = result.message.length > 0
                 ? [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n%@\n", result.title, result.duration, result.message]
