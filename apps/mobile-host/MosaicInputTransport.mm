@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: protect ring create/map paths with no-follow openat directory traversal.
  * - 2026-08-29: use no-follow openat directory walks for ordered text sidecars.
  * - 2026-08-29: harden stale-ring migration without recreating genuinely new mappings.
  * - 2026-08-29: recreate stale ring inodes so ABI upgrades wake guest attach watchers.
@@ -28,7 +29,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static NSString* const kMosaicInputRingDirectory = @"MosaicRunner/input";
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
 // This follows the current legacy runner transport. When runner-slot leases
 // become end-to-end, the caller-visible input key will resolve its lease group
@@ -139,22 +139,48 @@ static uint32_t MosaicInputKindFromString(NSString* kind) {
     return MOSAICGuestInputKindInvalid;
 }
 
-static BOOL MosaicCreateFreshRingFile(NSURL* ringURL, size_t length,
-                                      int* outputFD, MosaicInputRing** outputRing) {
-    if (ringURL == nil || outputFD == NULL || outputRing == NULL) return NO;
-    int fd = open(ringURL.fileSystemRepresentation,
-                  O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0 || ftruncate(fd, (off_t)length) != 0) {
-        if (fd >= 0) {
-            close(fd);
-            unlink(ringURL.fileSystemRepresentation);
-        }
+static int MosaicOpenOrCreateDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    // Ignore mkdirat's result deliberately: an existing real directory is the
+    // common case. openat below is authoritative and rejects symlinks/non-dirs.
+    (void)mkdirat(parentFD, name, 0700);
+    return openat(parentFD, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+static int MosaicOpenTransportDirectory(NSString* appGroupIdentifier,
+                                        const char* transportDirectory) {
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
+    if (groupURL == nil || transportDirectory == NULL) return -1;
+    int groupFD = open(groupURL.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = MosaicOpenOrCreateDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int transportFD = MosaicOpenOrCreateDirectoryAt(runnerFD, transportDirectory);
+    close(runnerFD);
+    return transportFD;
+}
+
+static BOOL MosaicCreateFreshRingFileAt(int directoryFD, const char* filename,
+                                        int* outputFD, MosaicInputRing** outputRing) {
+    if (directoryFD < 0 || filename == NULL || filename[0] == '\0' ||
+        outputFD == NULL || outputRing == NULL) return NO;
+    const size_t length = mosaic_input_ring_bytes();
+    int fd = openat(directoryFD, filename,
+                    O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+    if (ftruncate(fd, (off_t)length) != 0) {
+        close(fd);
+        unlinkat(directoryFD, filename, 0);
         return NO;
     }
     void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (address == MAP_FAILED) {
         close(fd);
-        unlink(ringURL.fileSystemRepresentation);
+        unlinkat(directoryFD, filename, 0);
         return NO;
     }
     MosaicInputRing* ring = (MosaicInputRing*)address;
@@ -164,22 +190,27 @@ static BOOL MosaicCreateFreshRingFile(NSURL* ringURL, size_t length,
     return YES;
 }
 
-static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
-                                            MosaicInputRing** outputRing) {
-    if (ringURL == nil || outputFD == NULL || outputRing == NULL) return NO;
-    const size_t length = mosaic_input_ring_bytes();
-    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return NO;
+static BOOL MosaicPrepareRingFileDescriptorAt(int directoryFD, const char* filename,
+                                              int* outputFD, MosaicInputRing** outputRing) {
+    if (directoryFD < 0 || filename == NULL || filename[0] == '\0' ||
+        outputFD == NULL || outputRing == NULL) return NO;
 
-    struct stat attributes;
-    if (fstat(fd, &attributes) != 0 || attributes.st_size < 0) {
-        close(fd);
-        return NO;
+    // New session is the expected path and avoids opening an attacker-created
+    // object at all when O_EXCL succeeds.
+    if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) {
+        return YES;
     }
-    const BOOL hadExpectedSize = (uint64_t)attributes.st_size == (uint64_t)length;
-    if (!hadExpectedSize && ftruncate(fd, (off_t)length) != 0) {
+
+    int fd = openat(directoryFD, filename,
+                    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return NO;
+    struct stat attributes;
+    const size_t length = mosaic_input_ring_bytes();
+    if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+        attributes.st_size < 0 || (uint64_t)attributes.st_size != (uint64_t)length) {
         close(fd);
-        return NO;
+        if (unlinkat(directoryFD, filename, 0) != 0) return NO;
+        return MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing);
     }
 
     void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -187,24 +218,14 @@ static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
         close(fd);
         return NO;
     }
-
     MosaicInputRing* ring = (MosaicInputRing*)address;
     if (!mosaic_input_ring_is_valid(ring)) {
-        if (!hadExpectedSize) {
-            // New or previously truncated files have no valid prior ABI. They
-            // can be initialized in place; the existing attach retry closes the
-            // tiny create-vs-metadata publication race.
-            mosaic_input_ring_initialize(ring);
-        } else {
-            // A same-sized but incompatible ring is from an older ABI. Change
-            // inode rather than only mmap bytes: a guest may already be waiting
-            // after rejecting that version and directory namespace replacement
-            // gives it an observable wakeup while also discarding stale state.
-            munmap(address, length);
-            close(fd);
-            if (unlink(ringURL.fileSystemRepresentation) != 0) return NO;
-            return MosaicCreateFreshRingFile(ringURL, length, outputFD, outputRing);
-        }
+        // Same-sized stale ABI: replace the inode so a guest that already
+        // rejected it gets a directory event and old counters disappear.
+        munmap(address, length);
+        close(fd);
+        if (unlinkat(directoryFD, filename, 0) != 0) return NO;
+        return MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing);
     }
 
     *outputFD = fd;
@@ -214,26 +235,15 @@ static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
 
 static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupIdentifier,
                                                             NSString* safeKey) {
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
-    if (groupURL == nil) return nil;
-
-    NSURL* directoryURL = [groupURL URLByAppendingPathComponent:kMosaicInputRingDirectory
-                                                    isDirectory:YES];
-    NSError* directoryError = nil;
-    if (![NSFileManager.defaultManager createDirectoryAtURL:directoryURL
-                               withIntermediateDirectories:YES
-                                                attributes:nil
-                                                     error:&directoryError]) {
-        NSLog(@"[MosaicInput] ring directory unavailable: %@", directoryError.localizedDescription);
-        return nil;
-    }
-
-    NSURL* ringURL = [[directoryURL URLByAppendingPathComponent:safeKey]
-        URLByAppendingPathExtension:@"ring"];
+    int inputFD = MosaicOpenTransportDirectory(appGroupIdentifier, "input");
+    if (inputFD < 0) return nil;
+    NSString* filename = [safeKey stringByAppendingString:@".ring"];
     int fd = -1;
     MosaicInputRing* ring = NULL;
-    if (!MosaicPrepareRingFileDescriptor(ringURL, &fd, &ring)) return nil;
+    const BOOL prepared = MosaicPrepareRingFileDescriptorAt(
+        inputFD, filename.UTF8String, &fd, &ring);
+    close(inputFD);
+    if (!prepared) return nil;
 
     MOSAICInputRingMapping* mapping = [MOSAICInputRingMapping new];
     mapping.appGroupIdentifier = appGroupIdentifier;
@@ -299,29 +309,10 @@ static BOOL MosaicCopyInlineInputText(NSData* utf8, MosaicInputRingRecord* recor
     return YES;
 }
 
-static int MosaicOpenOrCreateDirectoryAt(int parentFD, const char* name) {
-    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
-    // Ignore mkdirat's result deliberately: an existing real directory is the
-    // common case. openat below is authoritative and rejects symlinks/non-dirs.
-    (void)mkdirat(parentFD, name, 0700);
-    return openat(parentFD, name,
-                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-}
-
 static int MosaicOpenInputTextSessionDirectory(NSString* appGroupIdentifier,
                                                NSString* safeInputKey) {
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
-    if (groupURL == nil || safeInputKey.length == 0) return -1;
-
-    int groupFD = open(groupURL.fileSystemRepresentation,
-                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (groupFD < 0) return -1;
-    int runnerFD = MosaicOpenOrCreateDirectoryAt(groupFD, "MosaicRunner");
-    close(groupFD);
-    if (runnerFD < 0) return -1;
-    int textFD = MosaicOpenOrCreateDirectoryAt(runnerFD, "input-text");
-    close(runnerFD);
+    if (safeInputKey.length == 0) return -1;
+    int textFD = MosaicOpenTransportDirectory(appGroupIdentifier, "input-text");
     if (textFD < 0) return -1;
     int sessionFD = MosaicOpenOrCreateDirectoryAt(textFD, safeInputKey.UTF8String);
     close(textFD);
