@@ -5,6 +5,7 @@
  *
  * Module: one-row-per-app library browser plus per-app AOT/cache/data lifecycle.
  * Changelog:
+ * - 2026-08-29: keep the per-app header aligned with the visible split-view pane.
  * - 2026-08-29: add app list, detailed maintenance page and safe async operations.
  */
 #import "MosaicLibrarySettingsController.h"
@@ -54,6 +55,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 @property(nonatomic, strong) UILabel* nameLabel;
 @property(nonatomic, strong) UILabel* subtitleLabel;
 @property(nonatomic, strong) UILabel* statusBadge;
+@property(nonatomic, strong) NSLayoutConstraint* headerLeadingConstraint;
+@property(nonatomic, strong) NSLayoutConstraint* headerTrailingConstraint;
 @property(nonatomic, copy, nullable) NSString* architecture;
 @property(nonatomic, assign) uint64_t bundleSize;
 @property(nonatomic, assign) uint64_t appDataSize;
@@ -85,21 +88,34 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
 
+    UIView* header = self.tableView.tableHeaderView;
+    if (header == nil) return;
+
     // UITableView does not automatically resize a tableHeaderView that was
     // created before the split-view secondary column received its final
-    // width.  The old one-point frame made the logo/name/version labels
-    // collapse behind the Settings sidebar whenever the primary column was
-    // visible. Keep the header synchronized with the actual detail column.
-    UIView* header = self.tableView.tableHeaderView;
+    // width. Keep the custom header synchronized with the table bounds.
     CGFloat width = self.tableView.bounds.size.width;
-    if (header == nil || width <= 0.0 ||
-        fabs(header.frame.size.width - width) < 0.5) {
-        return;
+    if (width > 0.0 && fabs(header.frame.size.width - width) >= 0.5) {
+        CGRect frame = header.frame;
+        frame.size.width = width;
+        header.frame = frame;
+        self.tableView.tableHeaderView = header;
     }
-    CGRect frame = header.frame;
-    frame.size.width = width;
-    header.frame = frame;
-    self.tableView.tableHeaderView = header;
+
+    // In overlay/beside split-view states the table keeps its full width while
+    // inset-grouped sections move inside the safe area. A tableHeaderView does
+    // not inherit that horizontal inset, so its icon and labels would remain
+    // under the Settings sidebar. Mirror the current table safe-area insets so
+    // the app identity stays aligned with the visible grouped content.
+    UIEdgeInsets safeInsets = self.tableView.safeAreaInsets;
+    CGFloat leading = 22.0 + MAX(0.0, safeInsets.left);
+    CGFloat trailing = -(22.0 + MAX(0.0, safeInsets.right));
+    if (fabs(self.headerLeadingConstraint.constant - leading) >= 0.5) {
+        self.headerLeadingConstraint.constant = leading;
+    }
+    if (fabs(self.headerTrailingConstraint.constant - trailing) >= 0.5) {
+        self.headerTrailingConstraint.constant = trailing;
+    }
 }
 
 - (void)buildHeader {
@@ -137,14 +153,19 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     self.statusBadge.layer.masksToBounds = YES;
     [header addSubview:self.statusBadge];
 
+    self.headerLeadingConstraint =
+        [self.iconView.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:22.0];
+    self.headerTrailingConstraint =
+        [self.nameLabel.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-22.0];
+
     [NSLayoutConstraint activateConstraints:@[
-        [self.iconView.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:22.0],
+        self.headerLeadingConstraint,
         [self.iconView.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
         [self.iconView.widthAnchor constraintEqualToConstant:76.0],
         [self.iconView.heightAnchor constraintEqualToConstant:76.0],
 
         [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.iconView.trailingAnchor constant:16.0],
-        [self.nameLabel.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-22.0],
+        self.headerTrailingConstraint,
         [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconView.topAnchor constant:4.0],
 
         [self.subtitleLabel.leadingAnchor constraintEqualToAnchor:self.nameLabel.leadingAnchor],
