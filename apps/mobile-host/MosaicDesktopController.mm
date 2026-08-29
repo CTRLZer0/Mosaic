@@ -30,6 +30,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsSidebarController.h"
+#import "MosaicWorkspaceCoordinator.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -100,6 +101,10 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MosaicGuestConsoleController*>* guestControllers;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSValue*>* restoreFrames;
 @property(nonatomic, assign) NSUInteger windowCascadeIndex;
+@end
+
+@interface MosaicDesktopController (MosaicWorkspaceAccess)
+@property(nonatomic, strong, readonly) MosaicWorkspaceCoordinator* workspaceCoordinator;
 @end
 
 @implementation MosaicDesktopController
@@ -584,8 +589,26 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)launchEntryOnDesktop:(MOSAICLibraryEntry*)entry {
     if (entry == nil) return;
+    MosaicWorkspaceCoordinator* workspace = [self respondsToSelector:@selector(workspaceCoordinator)]
+        ? self.workspaceCoordinator : nil;
     MosaicDesktopWindowView* existing = self.guestWindows[entry.entryID];
     if (existing != nil) {
+        if (workspace != nil) {
+            NSArray<NSString*>* components = [existing.spaceIdentifier componentsSeparatedByString:@"."];
+            NSInteger existingSpace = components.count == 2
+                ? components.lastObject.integerValue : workspace.currentSpaceIndex;
+            if (existing.isZoomed) {
+                // A fullscreen app owns its Space. Selecting its icon should
+                // bring that Space forward rather than moving a fullscreen
+                // window into the clicked desktop and breaking teardown.
+                [workspace selectSpaceAtIndex:existingSpace];
+            } else {
+                // Normal app windows follow the desktop from which their icon
+                // was activated, including when they were previously hidden
+                // on another Space.
+                [workspace moveWindow:existing toSpaceIndex:workspace.currentSpaceIndex];
+            }
+        }
         existing.minimized = NO;
         existing.hidden = NO;
         existing.alpha = 1.0;
@@ -622,12 +645,18 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)createGuestWindowForEntry:(MOSAICLibraryEntry*)entry
                        controller:(MosaicGuestConsoleController*)controller {
+    MosaicWorkspaceCoordinator* workspace = [self respondsToSelector:@selector(workspaceCoordinator)]
+        ? self.workspaceCoordinator : nil;
     UIImage* icon = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
     MosaicDesktopWindowView* window = [[MosaicDesktopWindowView alloc] initWithTitle:entry.name icon:icon];
     window.delegate = self;
     window.representedEntryID = entry.entryID;
     window.windowIdentifier = [@"guest." stringByAppendingString:entry.entryID];
     window.minimumWindowSize = CGSizeMake(420.0, 320.0);
+    if (workspace != nil) {
+        window.spaceIdentifier = [NSString stringWithFormat:@"space.%ld",
+                                  (long)workspace.currentSpaceIndex];
+    }
     window.frame = [self initialGuestFrame];
     [self.view addSubview:window];
 

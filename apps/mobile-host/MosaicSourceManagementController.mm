@@ -51,7 +51,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 @implementation MosaicSourceCell
 
-- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString*)reuseIdentifier {
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString* _Nullable)reuseIdentifier {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (!self) return nil;
 
@@ -568,19 +568,19 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     }
 }
 
-- (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView
+- (UISwipeActionsConfiguration* _Nullable)tableView:(UITableView*)tableView
  trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
     (void)tableView;
     if (indexPath.section != 0) return nil;
     MOSAICRuntimeSource* source = self.sources[(NSUInteger)indexPath.row];
     if (source.isBuiltIn) return nil;
 
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
         title:@"Rimuovi" handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
         (void)action;
         (void)sourceView;
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) {
             completionHandler(NO);
             return;
@@ -617,7 +617,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
         @{ @"title": @"Ogni giorno", @"seconds": @(24.0 * 3600.0) },
         @{ @"title": @"Ogni settimana", @"seconds": @(7.0 * 24.0 * 3600.0) },
     ];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     for (NSDictionary* choice in choices) {
         NSTimeInterval interval = [choice[@"seconds"] doubleValue];
         NSString* actionTitle = choice[@"title"];
@@ -625,7 +625,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
             actionTitle = [actionTitle stringByAppendingString:@"  ✓"];
         [sheet addAction:[UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
             (void)action;
-            typeof(self) self = weakSelf;
+            __typeof__(self) self = weakSelf;
             if (self == nil) return;
             MOSAICRuntimeSource* fresh = [self sourceWithIdentifier:source.identifier];
             if (fresh == nil) return;
@@ -647,10 +647,10 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)presentAddSource {
     MosaicAddSourceController* editor = [[MosaicAddSourceController alloc] init];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     editor.completionHandler = ^(MOSAICRuntimeSource* source) {
         (void)source;
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         [self.tableView reloadData];
     };
     UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:editor];
@@ -673,10 +673,10 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
         (void)action;
         completion(NO);
     }]];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"Rimuovi" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
         (void)action;
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) {
             completion(NO);
             return;
@@ -694,10 +694,10 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     if (self.checking) return;
     self.checking = YES;
     [self.tableView reloadData];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* updates, NSError* error) {
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         self.checking = NO;
         [self.tableView reloadData];

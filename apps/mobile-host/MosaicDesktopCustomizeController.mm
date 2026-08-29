@@ -2,6 +2,9 @@
  * Mosaic — desktop application customization.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Changelog:
+ * - 2026-08-29: mask customization-list icons to the same rounded shape as
+ *               desktop icons, including monogram fallbacks.
  */
 #import "MosaicDesktopCustomizeController.h"
 
@@ -78,6 +81,10 @@ NS_ASSUME_NONNULL_BEGIN
     BOOL dock = [store isEntryPinnedToDock:entry];
     cell.textLabel.text = entry.name;
     cell.imageView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
+    cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
+    cell.imageView.layer.cornerRadius = 8.0;
+    cell.imageView.layer.cornerCurve = kCACornerCurveContinuous;
+    cell.imageView.clipsToBounds = YES;
     NSMutableArray<NSString*>* locations = [NSMutableArray array];
     if (desktop) [locations addObject:@"Desktop"];
     if (dock) [locations addObject:@"Dock"];
