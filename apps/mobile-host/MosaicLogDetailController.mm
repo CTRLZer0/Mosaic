@@ -3,20 +3,33 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: per-run metadata, console viewer and export.
+ * Module: per-run metadata, bounded console viewer, verbosity filtering and export.
  * Changelog:
+ * - 2026-08-29: make verbosity filters functional and refresh active run tails incrementally.
+ * - 2026-08-29: read only a bounded file tail instead of materializing arbitrarily large logs.
  * - 2026-08-29: show run/host IDs and avoid unbounded console layout work.
  */
 #import "MosaicLogDetailController.h"
 
+#import "MosaicLogFiltering.h"
+
 NS_ASSUME_NONNULL_BEGIN
 
-static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
+static NSUInteger const kMaximumInlineConsoleBytes = 1024 * 1024;
+static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
 
 @interface MosaicLogDetailController ()
 @property(nonatomic, strong) MOSAICLogSession* session;
 @property(nonatomic, strong) NSDateFormatter* formatter;
+@property(nonatomic, copy) NSString* rawConsoleText;
 @property(nonatomic, copy) NSString* consoleText;
+@property(nonatomic, assign) MOSAICLogVerbosityFilter verbosityFilter;
+@property(nonatomic, assign) BOOL previewTruncated;
+@property(nonatomic, assign) unsigned long long previewFileSize;
+@property(nonatomic, assign) NSUInteger visibleLineCount;
+@property(nonatomic, assign) NSUInteger totalLineCount;
+@property(nonatomic, strong, nullable) NSTimer* refreshTimer;
+@property(nonatomic, strong) UIBarButtonItem* filterButton;
 @end
 
 @implementation MosaicLogDetailController
@@ -28,6 +41,9 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
         _formatter = [[NSDateFormatter alloc] init];
         _formatter.dateStyle = NSDateFormatterMediumStyle;
         _formatter.timeStyle = NSDateFormatterMediumStyle;
+        _rawConsoleText = @"";
+        _consoleText = @"";
+        _verbosityFilter = MOSAICStoredLogVerbosityFilter();
     }
     return self;
 }
@@ -39,23 +55,124 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
         : [NSString stringWithFormat:@"Run %@", self.session.shortRunID];
     self.title = [NSString stringWithFormat:@"%@ · %@", self.session.appName, run];
 
-    NSString* full = [MOSAICLogManager.sharedManager contentsForSession:self.session];
-    if (full.length > kMaximumInlineConsoleCharacters) {
-        NSRange tailRange = NSMakeRange(full.length - kMaximumInlineConsoleCharacters,
-                                        kMaximumInlineConsoleCharacters);
-        NSString* tail = [full substringWithRange:tailRange];
-        self.consoleText = [NSString stringWithFormat:
-            @"[Mosaic] Vista limitata all'ultimo 1.000.000 di caratteri per evitare layout e memoria eccessivi. "
-             "L'esportazione contiene il log completo.\n\n%@", tail];
-    } else {
-        self.consoleText = full;
-    }
-
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+    UIBarButtonItem* export = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAction
                              target:self
                              action:@selector(exportTapped)];
+    export.accessibilityLabel = @"Esporta log completo";
+    self.filterButton = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"]
+                style:UIBarButtonItemStylePlain
+               target:nil action:nil];
+    self.filterButton.accessibilityLabel = @"Filtra verbosità del log";
+    self.navigationItem.rightBarButtonItems = @[ export, self.filterButton ];
+
+    [self reloadPreviewForce:YES];
 }
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadPreviewForce:NO];
+    [self updateRefreshTimer];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.refreshTimer invalidate];
+    self.refreshTimer = nil;
+}
+
+- (void)dealloc {
+    [self.refreshTimer invalidate];
+}
+
+#pragma mark - Preview / filtering
+
+- (void)updateRefreshTimer {
+    [self.refreshTimer invalidate];
+    self.refreshTimer = nil;
+    if (self.session.endedAt != nil) return;
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:kActiveRunRefreshInterval
+                                                         target:self
+                                                       selector:@selector(activeRunRefreshTick:)
+                                                       userInfo:nil
+                                                        repeats:YES];
+}
+
+- (void)activeRunRefreshTick:(NSTimer*)timer {
+    (void)timer;
+    unsigned long long size = MOSAICLogFileSize(self.session);
+    if (size != self.previewFileSize) [self reloadPreviewForce:YES];
+    if (self.session.endedAt != nil) [self updateRefreshTimer];
+}
+
+- (void)reloadPreviewForce:(BOOL)force {
+    unsigned long long currentSize = MOSAICLogFileSize(self.session);
+    if (!force && currentSize == self.previewFileSize && self.rawConsoleText.length > 0) return;
+
+    BOOL truncated = NO;
+    unsigned long long size = 0;
+    NSString* preview = MOSAICLoadLogPreview(self.session, kMaximumInlineConsoleBytes,
+                                             &truncated, &size);
+    self.previewFileSize = size;
+    self.previewTruncated = truncated;
+    self.rawConsoleText = preview ?: @"";
+    [self rebuildFilteredConsole];
+}
+
+- (void)rebuildFilteredConsole {
+    NSUInteger visible = 0;
+    NSUInteger total = 0;
+    NSString* filtered = MOSAICFilterLogText(self.rawConsoleText,
+                                             self.verbosityFilter,
+                                             &visible, &total);
+    self.visibleLineCount = visible;
+    self.totalLineCount = total;
+    self.consoleText = filtered.length > 0
+        ? filtered
+        : [NSString stringWithFormat:
+            @"[Mosaic] Nessuna riga corrisponde al filtro %@.",
+            MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter)];
+    [self rebuildVerbosityMenu];
+
+    if (self.isViewLoaded) {
+        NSIndexSet* consoleSection = [NSIndexSet indexSetWithIndex:3];
+        [self.tableView reloadSections:consoleSection withRowAnimation:UITableViewRowAnimationNone];
+    }
+}
+
+- (void)rebuildVerbosityMenu {
+    NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+    NSArray<NSNumber*>* filters = @[
+        @(MOSAICLogVerbosityFilterAll),
+        @(MOSAICLogVerbosityFilterDebug),
+        @(MOSAICLogVerbosityFilterInfo),
+        @(MOSAICLogVerbosityFilterWarning),
+        @(MOSAICLogVerbosityFilterError),
+    ];
+    __weak __typeof__(self) weakSelf = self;
+    for (NSNumber* value in filters) {
+        MOSAICLogVerbosityFilter filter = (MOSAICLogVerbosityFilter)value.integerValue;
+        UIAction* action = [UIAction actionWithTitle:MOSAICLogVerbosityFilterTitle(filter)
+                                               image:nil
+                                          identifier:nil
+                                             handler:^(__kindof UIAction* item) {
+            (void)item;
+            __strong __typeof__(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            self.verbosityFilter = filter;
+            MOSAICStoreLogVerbosityFilter(filter);
+            [self rebuildFilteredConsole];
+        }];
+        action.state = filter == self.verbosityFilter
+            ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }
+    self.filterButton.menu = [UIMenu menuWithTitle:@"Verbosity visualizzazione"
+                                             children:actions];
+}
+
+#pragma mark - Table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
     (void)tableView;
@@ -75,10 +192,18 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 3) {
-        return @"La vista è scrollabile e limitata per evitare che un log molto grande blocchi il layout. Esporta per ottenere il file completo della singola run.";
-    }
-    return nil;
+    if (section != 3) return nil;
+
+    NSString* size = [NSByteCountFormatter stringFromByteCount:(long long)self.previewFileSize
+                                                    countStyle:NSByteCountFormatterCountStyleFile];
+    NSString* scope = self.previewTruncated
+        ? @"La vista legge solo l'ultimo 1 MiB del file per non bloccare memoria e layout."
+        : @"La vista contiene l'intero file corrente.";
+    return [NSString stringWithFormat:
+        @"Filtro %@ · %lu/%lu righe visibili · %@. %@ L'esportazione resta sempre completa e non filtrata.",
+        MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter),
+        (unsigned long)self.visibleLineCount, (unsigned long)self.totalLineCount,
+        size.length > 0 ? size : @"0 byte", scope];
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
@@ -86,7 +211,7 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
     switch (section) {
         case 0: return 4;
         case 1: return 3;
-        case 2: return 9;
+        case 2: return 10;
         case 3: return 1;
     }
     return 0;
@@ -160,7 +285,10 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
                     break;
                 case 1: title = @"Run ID"; value = self.session.logID ?: @"—"; break;
                 case 2: title = @"Host run"; value = self.session.hostRunID ?: @"legacy"; break;
-                case 3: title = @"File"; value = self.session.logFileName ?: [NSString stringWithFormat:@"%@.log", self.session.logID]; break;
+                case 3:
+                    title = @"File";
+                    value = self.session.logFileName ?: [NSString stringWithFormat:@"%@.log", self.session.logID];
+                    break;
                 case 4: title = @"Avvio"; value = [self.formatter stringFromDate:self.session.startedAt]; break;
                 case 5:
                     title = @"Fine";
@@ -177,6 +305,10 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
                     if (self.session.crashed) cell.detailTextLabel.textColor = UIColor.systemRedColor;
                     break;
                 case 8: title = @"Esito"; value = self.session.outcome ?: @"—"; break;
+                case 9:
+                    title = @"Filtro vista";
+                    value = MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter);
+                    break;
             }
             break;
     }
@@ -193,6 +325,8 @@ static NSUInteger const kMaximumInlineConsoleCharacters = 1000000;
     CGFloat available = MAX(300.0, self.view.bounds.size.height * 0.55);
     return MIN(560.0, available);
 }
+
+#pragma mark - Export
 
 - (void)exportTapped {
     NSURL* url = [MOSAICLogManager.sharedManager exportURLForSession:self.session];
