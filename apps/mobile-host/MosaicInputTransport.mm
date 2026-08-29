@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: use no-follow openat directory walks for ordered text sidecars.
  * - 2026-08-29: harden stale-ring migration without recreating genuinely new mappings.
  * - 2026-08-29: recreate stale ring inodes so ABI upgrades wake guest attach watchers.
  * - 2026-08-29: preserve FIFO ordering for large text with bounded ring-referenced sidecars.
@@ -28,7 +29,6 @@
 #include <unistd.h>
 
 static NSString* const kMosaicInputRingDirectory = @"MosaicRunner/input";
-static NSString* const kMosaicInputTextDirectory = @"MosaicRunner/input-text";
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
 // This follows the current legacy runner transport. When runner-slot leases
 // become end-to-end, the caller-visible input key will resolve its lease group
@@ -145,7 +145,10 @@ static BOOL MosaicCreateFreshRingFile(NSURL* ringURL, size_t length,
     int fd = open(ringURL.fileSystemRepresentation,
                   O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0 || ftruncate(fd, (off_t)length) != 0) {
-        if (fd >= 0) close(fd);
+        if (fd >= 0) {
+            close(fd);
+            unlink(ringURL.fileSystemRepresentation);
+        }
         return NO;
     }
     void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -296,40 +299,69 @@ static BOOL MosaicCopyInlineInputText(NSData* utf8, MosaicInputRingRecord* recor
     return YES;
 }
 
-/// Creates a session-scoped sidecar and stores its opaque token in `record`.
-/// Must be called with MosaicInputRingLock held. The file is fully closed
-/// before the ring record is published, so FIFO consumption cannot observe a
-/// token whose payload is still being written.
-static NSURL* MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
-                                                NSString* safeInputKey,
-                                                NSData* utf8,
-                                                MosaicInputRingRecord* record) {
-    if (appGroupIdentifier.length == 0 || safeInputKey.length == 0 ||
-        utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES ||
-        utf8.length > kMosaicInputTextSidecarMaximumBytes || record == NULL) {
-        return nil;
-    }
+static int MosaicOpenOrCreateDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    // Ignore mkdirat's result deliberately: an existing real directory is the
+    // common case. openat below is authoritative and rejects symlinks/non-dirs.
+    (void)mkdirat(parentFD, name, 0700);
+    return openat(parentFD, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
 
+static int MosaicOpenInputTextSessionDirectory(NSString* appGroupIdentifier,
+                                               NSString* safeInputKey) {
     NSURL* groupURL = [NSFileManager.defaultManager
         containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
-    if (groupURL == nil) return nil;
-    NSURL* directoryURL = [[groupURL URLByAppendingPathComponent:kMosaicInputTextDirectory
-                                                     isDirectory:YES]
-        URLByAppendingPathComponent:safeInputKey isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:directoryURL
-                                withIntermediateDirectories:YES
-                                                 attributes:nil error:nil]) {
-        return nil;
+    if (groupURL == nil || safeInputKey.length == 0) return -1;
+
+    int groupFD = open(groupURL.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = MosaicOpenOrCreateDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int textFD = MosaicOpenOrCreateDirectoryAt(runnerFD, "input-text");
+    close(runnerFD);
+    if (textFD < 0) return -1;
+    int sessionFD = MosaicOpenOrCreateDirectoryAt(textFD, safeInputKey.UTF8String);
+    close(textFD);
+    return sessionFD;
+}
+
+/// Creates a session-scoped sidecar and stores its opaque token in `record`.
+/// Must be called with MosaicInputRingLock held. Every directory component is
+/// traversed through a no-follow directory FD, preventing a guest-controlled
+/// symlink from redirecting the host write outside the transport namespace.
+/// The file is fully closed before the ring record is published.
+static BOOL MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
+                                              NSString* safeInputKey,
+                                              NSData* utf8,
+                                              MosaicInputRingRecord* record,
+                                              int* outputSessionFD,
+                                              NSString** outputFilename) {
+    if (appGroupIdentifier.length == 0 || safeInputKey.length == 0 ||
+        utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES ||
+        utf8.length > kMosaicInputTextSidecarMaximumBytes || record == NULL ||
+        outputSessionFD == NULL || outputFilename == NULL) {
+        return NO;
     }
+
+    int sessionFD = MosaicOpenInputTextSessionDirectory(appGroupIdentifier, safeInputKey);
+    if (sessionFD < 0) return NO;
 
     NSString* token = NSUUID.UUID.UUIDString.lowercaseString;
     NSData* tokenData = [token dataUsingEncoding:NSUTF8StringEncoding];
-    if (tokenData.length == 0 || tokenData.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return nil;
-    NSURL* fileURL = [[directoryURL URLByAppendingPathComponent:token]
-        URLByAppendingPathExtension:@"utf8"];
-    int fd = open(fileURL.fileSystemRepresentation,
-                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) return nil;
+    if (tokenData.length == 0 || tokenData.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) {
+        close(sessionFD);
+        return NO;
+    }
+    NSString* filename = [token stringByAppendingString:@".utf8"];
+    int fd = openat(sessionFD, filename.UTF8String,
+                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        close(sessionFD);
+        return NO;
+    }
 
     const uint8_t* bytes = (const uint8_t*)utf8.bytes;
     size_t offset = 0;
@@ -340,14 +372,17 @@ static NSURL* MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
     }
     const int closeResult = close(fd);
     if (offset != utf8.length || closeResult != 0) {
-        unlink(fileURL.fileSystemRepresentation);
-        return nil;
+        unlinkat(sessionFD, filename.UTF8String, 0);
+        close(sessionFD);
+        return NO;
     }
 
     memcpy(record->characters, tokenData.bytes, tokenData.length);
     record->character_length = (uint32_t)tokenData.length;
     record->flags |= MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR;
-    return fileURL;
+    *outputSessionFD = sessionFD;
+    *outputFilename = filename;
+    return YES;
 }
 
 static MOSAICGuestInputEvent MosaicSanitizeTypedEvent(const MOSAICGuestInputEvent* input) {
@@ -404,24 +439,26 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
         return MOSAICFastInputResultUnavailable;
     }
 
-    NSURL* sidecarURL = nil;
+    int sidecarDirectoryFD = -1;
+    NSString* sidecarFilename = nil;
     if (utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES) {
         if (!MosaicCopyInlineInputText(utf8, &record)) {
             os_unfair_lock_unlock(&MosaicInputRingLock);
             return MOSAICFastInputResultUnsupported;
         }
-    } else {
-        sidecarURL = MosaicWriteInputTextSidecarLocked(
-            mapping.appGroupIdentifier, mapping.inputKey, utf8, &record);
-        if (sidecarURL == nil) {
-            os_unfair_lock_unlock(&MosaicInputRingLock);
-            return MOSAICFastInputResultUnavailable;
-        }
+    } else if (!MosaicWriteInputTextSidecarLocked(
+                   mapping.appGroupIdentifier, mapping.inputKey, utf8, &record,
+                   &sidecarDirectoryFD, &sidecarFilename)) {
+        os_unfair_lock_unlock(&MosaicInputRingLock);
+        return MOSAICFastInputResultUnavailable;
     }
 
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
-    if (!sent && sidecarURL != nil) {
-        unlink(sidecarURL.fileSystemRepresentation);
+    if (sidecarDirectoryFD >= 0) {
+        if (!sent && sidecarFilename.length > 0) {
+            unlinkat(sidecarDirectoryFD, sidecarFilename.UTF8String, 0);
+        }
+        close(sidecarDirectoryFD);
     }
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
