@@ -28,10 +28,6 @@ CommandRuntime::CommandRuntime(CommandLimits limits,
     limits_.maxCommands = std::max<size_t>(1, limits_.maxCommands);
 }
 
-void CommandRuntime::setToolRegistry(std::shared_ptr<ToolRegistry> toolRegistry) {
-    toolRegistry_ = std::move(toolRegistry);
-}
-
 bool CommandRuntime::supports(std::string_view command) const {
     if (detail::isSupportedName(command)) return true;
     return toolRegistry_ != nullptr && toolRegistry_->supports(command);
