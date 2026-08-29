@@ -16,6 +16,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 static const void* kMosaicTrafficGlyphKey = &kMosaicTrafficGlyphKey;
 static const void* kMosaicFullscreenHeightConstraintKey = &kMosaicFullscreenHeightConstraintKey;
+static const void* kMosaicFullscreenHoverKey = &kMosaicFullscreenHoverKey;
+static const void* kMosaicFullscreenTapKey = &kMosaicFullscreenTapKey;
+static const void* kMosaicFullscreenPresentationKey = &kMosaicFullscreenPresentationKey;
+static const void* kMosaicFullscreenChromeVisibleKey = &kMosaicFullscreenChromeVisibleKey;
 
 static UIColor* MOSAICTrafficRed(void) {
     return [UIColor colorWithRed:1.0 green:0.373 blue:0.341 alpha:1.0];
@@ -46,6 +50,9 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
 - (void)mosaic_trafficTouchDown:(UIButton*)sender;
 - (void)mosaic_trafficTouchUp:(UIButton*)sender;
 - (void)mosaic_trafficHover:(UIHoverGestureRecognizer*)gesture;
+- (void)mosaic_fullscreenHover:(UIHoverGestureRecognizer*)gesture;
+- (void)mosaic_fullscreenTap:(UITapGestureRecognizer*)gesture;
+- (void)mosaic_setFullscreenChromeVisible:(BOOL)visible;
 @end
 
 @implementation MosaicDesktopWindowView (MacChrome)
@@ -86,6 +93,26 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
                                        symbol:@"arrow.up.left.and.arrow.down.right"
                                       xOffset:-5.0];
     }
+    if (@available(iOS 13.4, *)) {
+        // The title bar is collapsed while a window owns a dedicated
+        // fullscreen Space. Keep a hover recognizer on the window itself so
+        // moving the pointer to the top edge can reveal the controls again.
+        UIHoverGestureRecognizer* fullscreenHover = [[UIHoverGestureRecognizer alloc]
+            initWithTarget:window action:@selector(mosaic_fullscreenHover:)];
+        [window addGestureRecognizer:fullscreenHover];
+        objc_setAssociatedObject(window, kMosaicFullscreenHoverKey,
+                                 fullscreenHover, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // A finger has no hover phase. A tap in the top reveal zone makes the
+    // collapsed controls discoverable on touch-only iPad sessions as well.
+    UITapGestureRecognizer* fullscreenTap = [[UITapGestureRecognizer alloc]
+        initWithTarget:window action:@selector(mosaic_fullscreenTap:)];
+    fullscreenTap.cancelsTouchesInView = NO;
+    fullscreenTap.delaysTouchesBegan = NO;
+    [window addGestureRecognizer:fullscreenTap];
+    objc_setAssociatedObject(window, kMosaicFullscreenTapKey,
+                             fullscreenTap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return window;
 }
 
@@ -144,6 +171,7 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
         UIHoverGestureRecognizer* hover = [[UIHoverGestureRecognizer alloc]
             initWithTarget:self action:@selector(mosaic_trafficHover:)];
         [button addGestureRecognizer:hover];
+
     }
 }
 
@@ -165,6 +193,78 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
     if (glyph == nil) return;
     glyph.hidden = !(gesture.state == UIGestureRecognizerStateBegan ||
                      gesture.state == UIGestureRecognizerStateChanged);
+}
+
+- (void)mosaic_fullscreenHover:(UIHoverGestureRecognizer*)gesture API_AVAILABLE(ios(13.4)) {
+    MosaicDesktopWindowView* window = [gesture.view isKindOfClass:MosaicDesktopWindowView.class]
+        ? (MosaicDesktopWindowView*)gesture.view : nil;
+    if (window == nil ||
+        ![objc_getAssociatedObject(window, kMosaicFullscreenPresentationKey) boolValue]) {
+        return;
+    }
+
+    BOOL pointerInsideTopEdge = NO;
+    if (gesture.state == UIGestureRecognizerStateBegan ||
+        gesture.state == UIGestureRecognizerStateChanged) {
+        CGPoint location = [gesture locationInView:window];
+        pointerInsideTopEdge = location.y <= 64.0;
+    }
+
+    BOOL visible = [objc_getAssociatedObject(window, kMosaicFullscreenChromeVisibleKey) boolValue];
+    if (visible != pointerInsideTopEdge) {
+        [window mosaic_setFullscreenChromeVisible:pointerInsideTopEdge];
+    }
+}
+
+- (void)mosaic_fullscreenTap:(UITapGestureRecognizer*)gesture {
+    MosaicDesktopWindowView* window = [gesture.view isKindOfClass:MosaicDesktopWindowView.class]
+        ? (MosaicDesktopWindowView*)gesture.view : nil;
+    if (window == nil ||
+        ![objc_getAssociatedObject(window, kMosaicFullscreenPresentationKey) boolValue] ||
+        gesture.state != UIGestureRecognizerStateEnded) {
+        return;
+    }
+
+    CGPoint location = [gesture locationInView:window];
+    if (location.y <= 80.0) {
+        [window mosaic_setFullscreenChromeVisible:YES];
+    }
+}
+
+- (void)mosaic_setFullscreenChromeVisible:(BOOL)visible {
+    UIVisualEffectView* titleBar = MOSAICSafeValueForKey(self, @"titleBar");
+    if (![titleBar isKindOfClass:UIVisualEffectView.class]) return;
+
+    NSLayoutConstraint* heightConstraint = objc_getAssociatedObject(
+        self, kMosaicFullscreenHeightConstraintKey);
+    if (heightConstraint == nil) {
+        for (NSLayoutConstraint* constraint in titleBar.constraints) {
+            if (constraint.firstItem == titleBar &&
+                constraint.firstAttribute == NSLayoutAttributeHeight &&
+                constraint.secondItem == nil) {
+                heightConstraint = constraint;
+                break;
+            }
+        }
+        if (heightConstraint != nil) {
+            objc_setAssociatedObject(self, kMosaicFullscreenHeightConstraintKey,
+                                     heightConstraint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    objc_setAssociatedObject(self, kMosaicFullscreenChromeVisibleKey, @(visible),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (heightConstraint != nil) heightConstraint.constant = visible ? 40.0 : 0.0;
+    titleBar.hidden = NO;
+    titleBar.alpha = visible ? 1.0 : 0.0;
+    [self setNeedsLayout];
+    [UIView animateWithDuration:0.14
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionAllowUserInteraction |
+                                UIViewAnimationOptionCurveEaseOut
+                     animations:^{ [self layoutIfNeeded]; }
+                     completion:nil];
 }
 
 - (void)mosaic_setFullscreenPresentation:(BOOL)fullscreen {
@@ -189,9 +289,19 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
                                          heightConstraint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
         }
-        if (heightConstraint != nil) heightConstraint.constant = fullscreen ? 0.0 : 40.0;
-        titleBar.hidden = fullscreen;
-        titleBar.alpha = fullscreen ? 0.0 : 1.0;
+        BOOL visible = fullscreen
+            ? [objc_getAssociatedObject(self, kMosaicFullscreenChromeVisibleKey) boolValue]
+            : YES;
+        if (fullscreen && ![objc_getAssociatedObject(self, kMosaicFullscreenPresentationKey) boolValue]) {
+            visible = NO;
+        }
+        if (heightConstraint != nil) heightConstraint.constant = fullscreen ? (visible ? 40.0 : 0.0) : 40.0;
+        titleBar.hidden = NO;
+        titleBar.alpha = fullscreen ? (visible ? 1.0 : 0.0) : 1.0;
+        objc_setAssociatedObject(self, kMosaicFullscreenPresentationKey, @(fullscreen),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kMosaicFullscreenChromeVisibleKey, @(visible),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     if ([resizeHandle isKindOfClass:UIImageView.class]) resizeHandle.hidden = fullscreen;
