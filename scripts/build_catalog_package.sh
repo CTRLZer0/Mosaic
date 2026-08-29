@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Normalizes package metadata for curl/Node/Python/Bun/Clang/Rust publishing.
 # Changelog:
+# - 2026-08-29: classify packages for developer/end-user onboarding.
 # - 2026-08-29: derive generic toolchain commands directly from packaged bin/ entries.
 # - 2026-08-29: initial builder.
 set -euo pipefail
@@ -59,23 +60,23 @@ PY
 
 case "$PACKAGE" in
   curl)
-    ID="org.mosaic.runtime.curl"; KIND="curl"; CATEGORY="utility"; CHANNEL="stable"
+    ID="org.mosaic.runtime.curl"; KIND="curl"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
     COMMANDS="curl"; ENTRY="lib/CurlProvider.dylib"; DEPENDS=""; BOOTSTRAP=1; AUTO=1 ;;
   node)
-    ID="org.mosaic.runtime.node"; KIND="node"; CATEGORY="runtime"; CHANNEL="lts"
+    ID="org.mosaic.runtime.node"; KIND="node"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="lts"
     COMMANDS="node,nodejs,npm,npx"; ENTRY="lib/NodeProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   python)
-    ID="org.mosaic.runtime.python"; KIND="python"; CATEGORY="runtime"; CHANNEL="stable"
+    ID="org.mosaic.runtime.python"; KIND="python"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="python,python3,pip,pip3"; ENTRY="lib/CPythonProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   bun)
-    ID="org.mosaic.runtime.bun"; KIND="bun"; CATEGORY="runtime"; CHANNEL="stable"
+    ID="org.mosaic.runtime.bun"; KIND="bun"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="bun,bunx"; ENTRY="lib/BunProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   clang)
-    ID="org.mosaic.toolchain.clang"; KIND="clang"; CATEGORY="compiler"; CHANNEL="stable"
+    ID="org.mosaic.toolchain.clang"; KIND="clang"; CATEGORY="compiler"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
     DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   rust)
-    ID="org.mosaic.toolchain.rust"; KIND="rustup"; CATEGORY="toolchain"; CHANNEL="stable"
+    ID="org.mosaic.toolchain.rust"; KIND="rustup"; CATEGORY="toolchain"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
     DEPENDS="org.mosaic.toolchain.clang"; BOOTSTRAP=0; AUTO=0 ;;
 esac
@@ -87,6 +88,7 @@ printf 'MOSAIC_PACKAGE_VERSION=%s\n' "$VERSION"
 printf 'MOSAIC_PACKAGE_ID=%s\n' "$ID"
 printf 'MOSAIC_PACKAGE_KIND=%s\n' "$KIND"
 printf 'MOSAIC_PACKAGE_CATEGORY=%s\n' "$CATEGORY"
+printf 'MOSAIC_PACKAGE_AUDIENCE=%s\n' "$AUDIENCE"
 printf 'MOSAIC_PACKAGE_CHANNEL=%s\n' "$CHANNEL"
 printf 'MOSAIC_PACKAGE_COMMANDS=%s\n' "$COMMANDS"
 printf 'MOSAIC_PACKAGE_ENTRY=%s\n' "$ENTRY"
