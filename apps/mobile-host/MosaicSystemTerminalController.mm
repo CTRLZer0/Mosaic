@@ -5,17 +5,23 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: bootstrap ACTIVE runtime/tool packages into the terminal registry.
  * - 2026-08-29: replace the bottom command field with native inline terminal editing.
  * - 2026-08-29: confine the shell root to the curated writable /Files mount.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicSystemTerminalController.h"
 
+#import "MosaicRuntimeUpdateService.h"
 #import "MosaicTerminalPreferences.h"
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/runtime/RuntimeBootstrap.h>
+#include <mosaic/runtime/RuntimePackageStore.h>
+#include <mosaic/runtime/UserlandRuntime.h>
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -24,9 +30,32 @@ NS_ASSUME_NONNULL_BEGIN
 static constexpr NSUInteger kTerminalSoftLimitBytes = 2 * 1024 * 1024;
 static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
 
+static std::filesystem::path MOSAICTerminalRuntimeStoreRoot(void) {
+    NSURL* root = MOSAICRuntimePackageStoreRootURL();
+    return std::filesystem::path(root.path.fileSystemRepresentation ?: "");
+}
+
+static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePackageStore& store) {
+    std::vector<std::string> packageIDs = store.packageIDs();
+    std::sort(packageIDs.begin(), packageIDs.end());
+    std::string fingerprint;
+    for (const std::string& packageID : packageIDs) {
+        const auto version = store.activeVersion(packageID);
+        if (!version.has_value()) continue;
+        fingerprint += packageID;
+        fingerprint.push_back('@');
+        fingerprint += *version;
+        fingerprint.push_back('\n');
+    }
+    return fingerprint;
+}
+
 @interface MosaicSystemTerminalController () <UITextViewDelegate> {
+    mosaic::process::CommandLimits _limits;
+    std::unique_ptr<mosaic::runtime::UserlandRuntimeHost> _runtimeHost;
     std::unique_ptr<mosaic::process::CommandRuntime> _runtime;
     mosaic::process::CommandEnvironment _environment;
+    std::string _runtimePackageFingerprint;
 }
 @property(nonatomic, strong) UITextView* terminalView;
 @property(nonatomic, strong) dispatch_queue_t executionQueue;
@@ -38,6 +67,46 @@ static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
 
 @implementation MosaicSystemTerminalController
 
+- (void)reloadInstalledRuntimePackagesIfNeeded {
+    mosaic::runtime::RuntimePackageStore store(MOSAICTerminalRuntimeStoreRoot());
+    const auto prepareStatus = store.prepare();
+    if (!prepareStatus) {
+        if (_runtime == nullptr) {
+            _runtimeHost = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+            _runtime = std::make_unique<mosaic::process::CommandRuntime>(
+                _limits, _runtimeHost->toolRegistry());
+        }
+        NSLog(@"[MosaicTerminal] runtime package store unavailable: %s",
+              prepareStatus.message.c_str());
+        return;
+    }
+
+    const std::string fingerprint = MOSAICTerminalRuntimeFingerprint(store);
+    if (_runtime != nullptr && fingerprint == _runtimePackageFingerprint) return;
+
+    auto host = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+    const auto bootstrap = mosaic::runtime::bootstrapActiveRuntimePackages(
+        store, *host, "ios", "arm64");
+    for (const auto& failure : bootstrap.failures) {
+        NSLog(@"[MosaicTerminal] package bootstrap failed for %s: %s",
+              failure.packageID.c_str(), failure.message.c_str());
+    }
+
+    // Destroy CommandRuntime first because it retains the registry owned by the
+    // old host. Replacing the pair atomically on the serial terminal queue also
+    // makes newly activated package versions visible without reopening the UI.
+    _runtime.reset();
+    _runtimeHost.reset();
+    _runtimeHost = std::move(host);
+    _runtime = std::make_unique<mosaic::process::CommandRuntime>(
+        _limits, _runtimeHost->toolRegistry());
+
+    // Do not cache a fingerprint when one or more ACTIVE packages failed to
+    // load. The next command retries bootstrap instead of permanently hiding a
+    // provider until its version changes.
+    _runtimePackageFingerprint = bootstrap.failures.empty() ? fingerprint : std::string{};
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
@@ -47,13 +116,12 @@ static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
     self.currentInputStart = 0;
     self.commandRunning = NO;
 
-    mosaic::process::CommandLimits limits;
-    limits.maxCommandBytes = 64 * 1024;
-    limits.maxInputBytes = 8 * 1024 * 1024;
-    limits.maxOutputBytes = 16 * 1024 * 1024;
-    limits.maxArguments = 512;
-    limits.maxCommands = 64;
-    _runtime = std::make_unique<mosaic::process::CommandRuntime>(limits);
+    _limits.maxCommandBytes = 64 * 1024;
+    _limits.maxInputBytes = 8 * 1024 * 1024;
+    _limits.maxOutputBytes = 16 * 1024 * 1024;
+    _limits.maxArguments = 512;
+    _limits.maxCommands = 64;
+    [self reloadInstalledRuntimePackagesIfNeeded];
 
     // Do not point CommandRuntime at the app's Documents directory. The native
     // terminal is a Mosaic system tool, but it still follows the curated VFS
@@ -274,7 +342,9 @@ static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(self.executionQueue, ^{
         __strong __typeof__(weakSelf) self = weakSelf;
-        if (self == nil || self->_runtime == nullptr) return;
+        if (self == nil) return;
+        [self reloadInstalledRuntimePackagesIfNeeded];
+        if (self->_runtime == nullptr) return;
         mosaic::process::CommandResult result = self->_runtime->run(nativeCommand, self->_environment);
         NSString* stdoutText = result.stdoutText.empty() ? @"" :
             [NSString stringWithUTF8String:result.stdoutText.c_str()] ?: @"";
