@@ -78,9 +78,12 @@ static NSMutableArray* MosaicMenuItems(id self) {
 
 static id MenuInitWithTitle(id self, SEL _cmd, NSString* title) {
     (void)_cmd;
-    self = ((id (*)(id, SEL))objc_msgSendSuper)(
-        &(struct objc_super){self, class_getSuperclass(object_getClass(self))},
-        sel_registerName("init"));
+    struct objc_super superInfo = {
+        .receiver = self,
+        .super_class = class_getSuperclass(object_getClass(self)),
+    };
+    self = ((id (*)(struct objc_super*, SEL))objc_msgSendSuper)(
+        &superInfo, sel_registerName("init"));
     if (self != nil) {
         MosaicMenuSetObject(self, &kMenuTitleKey, [title copy] ?: @"",
                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -150,6 +153,11 @@ static NSArray* MenuItems(id self, SEL _cmd) {
     return [MosaicMenuItems(self) copy];
 }
 
+static NSArray* MenuItemArray(id self, SEL _cmd) {
+    (void)_cmd;
+    return [MosaicMenuItems(self) copy];
+}
+
 static NSInteger MenuNumberOfItems(id self, SEL _cmd) {
     (void)_cmd;
     return (NSInteger)MosaicMenuItems(self).count;
@@ -205,9 +213,12 @@ static void MenuUpdate(id self, SEL _cmd) {
 static id MenuItemInit(id self, SEL _cmd, NSString* title, SEL action,
                        NSString* keyEquivalent) {
     (void)_cmd;
-    self = ((id (*)(id, SEL))objc_msgSendSuper)(
-        &(struct objc_super){self, class_getSuperclass(object_getClass(self))},
-        sel_registerName("init"));
+    struct objc_super superInfo = {
+        .receiver = self,
+        .super_class = class_getSuperclass(object_getClass(self)),
+    };
+    self = ((id (*)(struct objc_super*, SEL))objc_msgSendSuper)(
+        &superInfo, sel_registerName("init"));
     if (self != nil) {
         MosaicMenuSetObject(self, &kItemTitleKey, [title copy] ?: @"",
                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -326,6 +337,7 @@ static void ItemPerformAction(id self, SEL _cmd) {
     MosaicInstallMenuMethod(menu, "removeItemAtIndex:", (IMP)MenuRemoveItemAtIndex, "v@:q");
     MosaicInstallMenuMethod(menu, "removeAllItems", (IMP)MenuRemoveAllItems, "v@:");
     MosaicInstallMenuMethod(menu, "items", (IMP)MenuItems, "@@:");
+    MosaicInstallMenuMethod(menu, "itemArray", (IMP)MenuItemArray, "@@:");
     MosaicInstallMenuMethod(menu, "numberOfItems", (IMP)MenuNumberOfItems, "q@:");
     MosaicInstallMenuMethod(menu, "itemAtIndex:", (IMP)MenuItemAtIndex, "@@:q");
     MosaicInstallMenuMethod(menu, "itemWithTitle:", (IMP)MenuItemWithTitle, "@@:@");

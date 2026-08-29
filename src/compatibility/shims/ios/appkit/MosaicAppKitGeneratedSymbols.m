@@ -212,17 +212,26 @@ __attribute__((used, visibility("default"))) void* const NSParagraphStyleAttribu
 __attribute__((used, visibility("default"))) void* const NSPasteboardNameDrag = 0;
 __attribute__((used, visibility("default"))) void* const NSPasteboardNameFind = 0;
 __attribute__((used, visibility("default"))) void* const NSPasteboardNameGeneral = 0;
-__attribute__((used, visibility("default"))) void* const NSPreferredScrollerStyleDidChangeNotification = 0;
+// These are notification names, not optional pointer data. A NULL name makes
+// NSNotificationCenter observe every notification, which can invoke Qt's
+// system-theme callback on unrelated events and feed it stale palette state.
+__attribute__((used, visibility("default")))
+NSString* const NSPreferredScrollerStyleDidChangeNotification =
+    @"NSPreferredScrollerStyleDidChangeNotification";
 __attribute__((used, visibility("default"))) void* const NSPrintAllPages = 0;
 __attribute__((used, visibility("default"))) void* const NSPrintFirstPage = 0;
 __attribute__((used, visibility("default"))) void* const NSPrintLastPage = 0;
 __attribute__((used, visibility("default"))) void* const NSRectFill = 0;
-__attribute__((used, visibility("default"))) void* const NSScreenColorSpaceDidChangeNotification = 0;
+__attribute__((used, visibility("default")))
+NSString* const NSScreenColorSpaceDidChangeNotification =
+    @"NSScreenColorSpaceDidChangeNotification";
 __attribute__((used, visibility("default"))) void* const NSShadowAttributeName = 0;
 __attribute__((used, visibility("default"))) void* const NSSharingServiceNameAddToSafariReadingList = 0;
 __attribute__((used, visibility("default"))) void* const NSSharingServiceNameComposeEmail = 0;
 __attribute__((used, visibility("default"))) void* const NSStrikethroughStyleAttributeName = 0;
-__attribute__((used, visibility("default"))) void* const NSSystemColorsDidChangeNotification = 0;
+__attribute__((used, visibility("default")))
+NSString* const NSSystemColorsDidChangeNotification =
+    @"NSSystemColorsDidChangeNotification";
 __attribute__((used, visibility("default"))) void* const NSTextInputReplacementRangeAttributeName = 0;
 __attribute__((used, visibility("default"))) void* const NSTouchBarItemIdentifierCandidateList = 0;
 __attribute__((used, visibility("default"))) void* const NSTouchBarItemIdentifierCharacterPicker = 0;
@@ -247,4 +256,3 @@ __attribute__((used, visibility("default"))) void* const _NSNewKillRingSequence 
 __attribute__((used, visibility("default"))) void* const _NSSetKillRingToYankedState = 0;
 __attribute__((used, visibility("default"))) void* const _NSYankFromKillRing = 0;
 // ===== GENERATED-STUB-BLOCK-END =====
-

@@ -34,7 +34,7 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     return self;
 }
 
-- (id)copyWithZone:(NSZone*)zone {
+- (id)copyWithZone:(NSZone* _Nullable)zone {
     MOSAICRunnerLease* copy = [[[self class] allocWithZone:zone] init];
     copy.slotIndex = self.slotIndex;
     copy.generation = self.generation;
@@ -158,7 +158,7 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
 }
 
 - (void)releaseLease:(MOSAICRunnerLease*)lease
-          completion:(void (^)(NSError* _Nullable))completion {
+          completion:(void (^_Nullable)(NSError* _Nullable))completion {
     if (lease == nil || lease.generation == 0) {
         if (completion != nil) {
             dispatch_async(dispatch_get_main_queue(), ^{
