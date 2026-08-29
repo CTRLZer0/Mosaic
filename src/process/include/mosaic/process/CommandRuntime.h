@@ -7,18 +7,25 @@
  * Module: In-process POSIX-style command execution for macOS guests running
  *         where iOS cannot create ordinary child processes.
  * Changelog:
+ * - 2026-08-29: add isolated launcher hook for PATH-resolved native executables.
+ * - 2026-08-29: expose environment-aware PATH command lookup.
+ * - 2026-08-29: allow external in-process tools through ToolRegistry.
  * - 2026-08-27: initial bounded shell parser and virtual command set.
  */
 #pragma once
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace mosaic::process {
+
+class ToolRegistry;
+class ExecutableLauncher;
 
 struct CommandLimits {
     size_t maxCommandBytes = 64 * 1024;
@@ -41,11 +48,11 @@ struct CommandResult {
     bool outputTruncated = false;
 };
 
-/// Executes a deliberately bounded shell-compatible subset entirely inside the
-/// Mosaic process. No host executable is launched for an unknown command.
 class CommandRuntime {
 public:
-    explicit CommandRuntime(CommandLimits limits = {});
+    explicit CommandRuntime(CommandLimits limits = {},
+                            std::shared_ptr<ToolRegistry> toolRegistry = {},
+                            std::shared_ptr<ExecutableLauncher> executableLauncher = {});
 
     CommandResult run(std::string_view commandLine, CommandEnvironment& environment) const;
     CommandResult runArgv(const std::vector<std::string>& arguments,
@@ -53,11 +60,16 @@ public:
                           std::string_view standardInput = {}) const;
 
     bool supports(std::string_view command) const;
+    bool supports(std::string_view command, CommandEnvironment& environment) const;
     std::vector<std::string> supportedCommands() const;
     const CommandLimits& limits() const { return limits_; }
+    std::shared_ptr<ToolRegistry> toolRegistry() const { return toolRegistry_; }
+    std::shared_ptr<ExecutableLauncher> executableLauncher() const { return executableLauncher_; }
 
 private:
     CommandLimits limits_;
+    std::shared_ptr<ToolRegistry> toolRegistry_;
+    std::shared_ptr<ExecutableLauncher> executableLauncher_;
 };
 
 }  // namespace mosaic::process

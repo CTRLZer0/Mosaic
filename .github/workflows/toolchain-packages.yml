@@ -1,0 +1,92 @@
+name: Toolchain Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to build and publish
+        required: true
+        type: choice
+        options:
+          - archive-tools
+          - node
+          - python
+          - bun
+          - clang
+          - rust
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mosaic-toolchain-${{ inputs.package }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build prerequisites
+        if: ${{ inputs.package == 'clang' }}
+        run: brew install cmake ninja
+
+      - name: Build package
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build_catalog_package.sh "${{ inputs.package }}" | tee /tmp/mosaic-package.env
+          grep '^MOSAIC_PACKAGE_' /tmp/mosaic-package.env >> "$GITHUB_ENV"
+
+      - name: Download existing catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p .build/runtime-catalog
+          gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
+
+      - name: Generate package manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-catalog"
+          name="${{ inputs.package }}.manifest"
+          args=(
+            --artifact "$MOSAIC_PACKAGE_FILE"
+            --output ".build/runtime-catalog/$name"
+            --package-id "$MOSAIC_PACKAGE_ID"
+            --name "$MOSAIC_PACKAGE_NAME"
+            --summary "$MOSAIC_PACKAGE_SUMMARY"
+            --kind "$MOSAIC_PACKAGE_KIND"
+            --category "$MOSAIC_PACKAGE_CATEGORY"
+            --audience "$MOSAIC_PACKAGE_AUDIENCE"
+            --channel "$MOSAIC_PACKAGE_CHANNEL"
+            --version "$MOSAIC_PACKAGE_VERSION"
+            --commands "$MOSAIC_PACKAGE_COMMANDS"
+            --depends "$MOSAIC_PACKAGE_DEPENDS"
+            --url "$base/$(basename "$MOSAIC_PACKAGE_FILE")"
+            --entry "$MOSAIC_PACKAGE_ENTRY"
+            --catalog .build/runtime-catalog/catalog.txt
+            --manifest-url "$base/$name"
+          )
+          [[ "$MOSAIC_PACKAGE_BOOTSTRAP" == 1 ]] && args+=(--bootstrap)
+          [[ "$MOSAIC_PACKAGE_AUTO_UPDATE" == 1 ]] && args+=(--auto-update)
+          python3 scripts/runtime_publish.py "${args[@]}"
+
+      - name: Publish package and catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view runtime-catalog >/dev/null 2>&1; then
+            gh release create runtime-catalog --title "Mosaic Runtime Catalog" \
+              --notes "Machine-managed runtime/toolchain catalog used by Mosaic."
+          fi
+          gh release upload runtime-catalog \
+            "$MOSAIC_PACKAGE_FILE" \
+            ".build/runtime-catalog/${{ inputs.package }}.manifest" \
+            .build/runtime-catalog/catalog.txt \
+            --clobber

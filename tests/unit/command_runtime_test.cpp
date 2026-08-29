@@ -3,17 +3,23 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: shell semantics, sandboxing and libSystem bridge smoke coverage.
- * Changelog: 2026-08-27 — initial virtual CLI contract suite.
+ * Module: shell semantics, sandboxing, extensible userland tools and libSystem
+ *         bridge smoke coverage.
+ * Changelog:
+ * - 2026-08-29: cover registered in-process tools and runtime isolation.
+ * - 2026-08-27: initial virtual CLI contract suite.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include <mosaic/process/CommandRuntimeC.h>
+#include <mosaic/process/ToolRegistry.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 #include <string>
 
 #if !defined(_WIN32)
@@ -23,7 +29,9 @@
 namespace fs = std::filesystem;
 using mosaic::process::CommandEnvironment;
 using mosaic::process::CommandLimits;
+using mosaic::process::CommandResult;
 using mosaic::process::CommandRuntime;
+using mosaic::process::ToolRegistry;
 
 namespace {
 
@@ -122,6 +130,73 @@ int main() {
     result = runtime.run("git status", environment);
     require(result.exitCode == 127, "unknown command returns shell-compatible 127");
 
+    // Extensible userland tools run in-process under the exact same virtual
+    // environment and pipeline semantics. This is the adapter point used by
+    // future Node.js, Python, Bun, curl and git implementations.
+    auto tools = std::make_shared<ToolRegistry>();
+    require(tools->registerTool(
+                "node",
+                [](const std::vector<std::string>& arguments,
+                   CommandEnvironment& childEnvironment,
+                   std::string_view standardInput) {
+                    CommandResult toolResult;
+                    const auto marker = childEnvironment.variables.find("MOSAIC_RUNTIME_TEST");
+                    toolResult.stdoutText = marker == childEnvironment.variables.end()
+                        ? "unset" : marker->second;
+                    toolResult.stdoutText += ":" + std::to_string(arguments.size());
+                    toolResult.stdoutText += ":" + std::string(standardInput);
+                    return toolResult;
+                },
+                "embedded Node.js runtime adapter"),
+            "register node adapter");
+    require(!tools->registerTool("node", [](const auto&, auto&, auto) { return CommandResult{}; }),
+            "duplicate tool registration rejected");
+    require(!tools->registerTool("bad/name", [](const auto&, auto&, auto) { return CommandResult{}; }),
+            "path-like tool names rejected");
+    require(tools->supports("/usr/bin/node"), "tool registry normalizes absolute lookup");
+
+    CommandRuntime userlandRuntime(CommandLimits{}, tools);
+    CommandEnvironment userlandEnvironment = makeEnvironment(root);
+    require(userlandRuntime.supports("node"), "registered runtime exposed through supports");
+    require(userlandRuntime.supports("/usr/bin/node"), "registered runtime supports path lookup");
+    require(userlandRuntime.supportedCommands().size() >= runtime.supportedCommands().size() + 1,
+            "registered runtime appears in command inventory");
+
+    result = userlandRuntime.run("printf payload | MOSAIC_RUNTIME_TEST=isolated node script.js",
+                                 userlandEnvironment);
+    require(result.exitCode == 0 && result.stdoutText == "isolated:2:payload",
+            "registered runtime receives argv, scoped environment and stdin");
+    require(userlandEnvironment.variables.find("MOSAIC_RUNTIME_TEST") ==
+                userlandEnvironment.variables.end(),
+            "command-scoped environment does not leak from registered runtime");
+
+    result = userlandRuntime.run("command -v node", userlandEnvironment);
+    require(result.exitCode == 0 && result.stdoutText == "/usr/bin/node\n",
+            "registered runtime participates in command lookup");
+
+    require(tools->registerTool(
+                "explode",
+                [](const auto&, auto&, auto) -> CommandResult {
+                    throw std::runtime_error("adapter crash");
+                }),
+            "register throwing adapter");
+    result = userlandRuntime.run("explode", userlandEnvironment);
+    require(result.exitCode == 70 && result.stderrText.find("adapter crash") != std::string::npos,
+            "runtime adapter exceptions are contained");
+
+    // Builtins remain authoritative even if an adapter tries to shadow them.
+    require(tools->registerTool(
+                "echo",
+                [](const auto&, auto&, auto) {
+                    CommandResult toolResult;
+                    toolResult.stdoutText = "shadowed\n";
+                    return toolResult;
+                }),
+            "register builtin shadow attempt");
+    result = userlandRuntime.run("echo builtin", userlandEnvironment);
+    require(result.exitCode == 0 && result.stdoutText == "builtin\n",
+            "registered tools cannot shadow core builtins");
+
     CommandLimits smallLimits;
     smallLimits.maxOutputBytes = 4;
     CommandRuntime cappedRuntime(smallLimits);
@@ -129,6 +204,21 @@ int main() {
     result = cappedRuntime.run("echo 123456789", cappedEnvironment);
     require(result.outputTruncated && result.stdoutText.size() == 4,
             "output limit truncates bounded result");
+
+    auto noisyTools = std::make_shared<ToolRegistry>();
+    require(noisyTools->registerTool(
+                "spam",
+                [](const auto&, auto&, auto) {
+                    CommandResult toolResult;
+                    toolResult.stdoutText.assign(128, 'x');
+                    return toolResult;
+                }),
+            "register noisy tool");
+    CommandRuntime boundedUserland(smallLimits, noisyTools);
+    CommandEnvironment boundedUserlandEnvironment = makeEnvironment(root);
+    result = boundedUserland.run("spam", boundedUserlandEnvironment);
+    require(result.outputTruncated && result.stdoutText.size() == 4,
+            "registered tool output uses command runtime limits");
 
     // Validate the exact C ABI consumed by MosaicSys. The bridge deliberately
     // creates a fresh child environment for every invocation, matching

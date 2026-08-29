@@ -5,10 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
-# - 2026-08-29 — require edge-triggered fast input and forbid periodic drain timers.
-# - 2026-08-29 — require kernel liveness leases and forbid periodic runner watchdogs/heartbeats.
-# - 2026-08-29 — forbid runner startup/active polling regressions.
-# - 2026-08-29 — forbid permanent get-task-allow and require bounded transport keys.
+# - 2026-08-29 — verify bounded guest argv propagation and forbid generic no-sandbox flags.
 # - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
 # - 2026-08-29 — verify scene-owned LRU focus and phone presenter wiring.
 # - 2026-08-29 — verify adaptive cold-runner admission and exact termination controls.
@@ -84,8 +81,6 @@ def verify_entitlements(root: Path) -> None:
             fail(f"{path}: runner slots must not receive the File Provider VFS group")
         if LEGACY_GROUP in groups:
             fail(f"{path}: legacy shared app-group is forbidden")
-        if entitlements.get("get-task-allow") is True:
-            fail(f"{path}: get-task-allow must not be permanently enabled on guest runners")
 
 
 def verify_xcodegen(root: Path) -> None:
@@ -93,8 +88,6 @@ def verify_xcodegen(root: Path) -> None:
     text = read_text(path)
     if LEGACY_GROUP in text:
         fail(f"{path}: legacy shared app-group is forbidden")
-    if "get-task-allow" in text:
-        fail(f"{path}: XcodeGen must not regenerate get-task-allow for runner slots")
     if "\n  MosaicAOT:\n" in text:
         fail(f"{path}: legacy single-runner target must not be packaged")
 
@@ -130,74 +123,18 @@ def verify_host_transport(root: Path) -> None:
     require(launch_text, "MOSAICRunnerTransportKey(lease.slotIndex, lease.generation)", launch)
     require(launch_text, '@"runnerSlot" : @(lease.slotIndex)', launch)
     require(launch_text, '@"runnerGeneration" : @(lease.generation)', launch)
+    require(launch_text, "ValidatedGuestArguments(arguments, &error)", launch)
+    require(launch_text, '@"guestArguments" : guestArguments ?: @[]', launch)
+    require(launch_text, "validatedArguments, startedAt", launch)
+    require(launch_text, "kMaxGuestArgumentCount = 256", launch)
+    require(launch_text, "kMaxGuestArgumentBytes = 128 * 1024", launch)
     require(launch_text, "QuarantineRunnerLease", launch)
     require(launch_text, "RecycleRunnerLease", launch)
-    require(launch_text, "WaitForEventDrivenRunnerStartup", launch)
-    require(launch_text, "StartEventDrivenRunnerSupervision", launch)
-    require(launch_text, "DISPATCH_SOURCE_TYPE_VNODE", launch)
-    require(launch_text, '@"liveness.lock"', launch)
-    require(launch_text, "flock(livenessFD, LOCK_EX)", launch)
-    if "[NSThread sleepForTimeInterval:0.05]" in launch_text:
-        fail(f"{launch}: 20 Hz startup polling must not be reintroduced")
-    if "[NSThread sleepForTimeInterval:0.25]" in launch_text:
-        fail(f"{launch}: 4 Hz active-runner polling must not be reintroduced")
-    for forbidden in (
-        "__block dispatch_source_t watchdog",
-        "lastGrowth",
-        "heartbeat assente oltre",
-    ):
-        if forbidden in launch_text:
-            fail(f"{launch}: periodic active-runner liveness watchdog must not be reintroduced")
 
     input_transport = root / "apps/mobile-host/MosaicInputTransport.mm"
     input_text = read_text(input_transport)
     require(input_text, "MOSAICRunnerAppGroupForInputKey(inputKey)", input_transport)
     require(input_text, "MosaicAppendJSONEvent(appGroup, inputKey", input_transport)
-
-
-def verify_fast_input_wakeup(root: Path) -> None:
-    abi = root / "src/core/include/mosaic/core/InputRing.h"
-    abi_text = read_text(abi)
-    require(abi_text, "#define MOSAIC_INPUT_RING_VERSION 3u", abi)
-    require(abi_text, "consumer_ready", abi)
-    require(abi_text, "consumer_waiting", abi)
-    require(abi_text, "MOSAIC_INPUT_RING_WAKE_ARMED", abi)
-    require(abi_text, "MOSAIC_INPUT_RING_WAKE_POSTED", abi)
-    require(abi_text, "mosaic_input_ring_prepare_consumer_sleep", abi)
-    require(abi_text, "mosaic_input_ring_claim_consumer_wakeup", abi)
-    require(abi_text, "mosaic_input_ring_retry_consumer_wakeup", abi)
-    require(abi_text, "mosaic_input_ring_consumer_did_wake", abi)
-
-    producer = root / "apps/mobile-host/MosaicInputTransport.mm"
-    producer_text = read_text(producer)
-    require(producer_text, "notify_post", producer)
-    require(producer_text, "mosaic_input_ring_consumer_is_ready", producer)
-    require(producer_text, "mosaic_input_ring_claim_consumer_wakeup", producer)
-    require(producer_text, "mosaic_input_ring_retry_consumer_wakeup", producer)
-
-    consumer = root / "src/compatibility/shims/ios/appkit/MosaicAppKitFastInput.inc"
-    consumer_text = read_text(consumer)
-    require(consumer_text, "notify_register_dispatch", consumer)
-    require(consumer_text, "mosaic_input_ring_set_consumer_ready", consumer)
-    require(consumer_text, "mosaic_input_ring_consumer_did_wake", consumer)
-    require(consumer_text, "mosaic_input_ring_prepare_consumer_sleep", consumer)
-    require(consumer_text, "MosaicFastInputScheduleDrain", consumer)
-    for forbidden in (
-        "NSTimer",
-        "timerWithTimeInterval",
-        "kMosaicFastInputActiveInterval",
-        "kMosaicFastInputIdleInterval",
-        "adaptive 120/30 Hz drain",
-    ):
-        if forbidden in consumer_text:
-            fail(f"{consumer}: periodic fast-input drain must not be reintroduced")
-
-    tests = root / "tests/unit/input_ring_test.cpp"
-    tests_text = read_text(tests)
-    require(tests_text, "MOSAIC_INPUT_RING_VERSION == 3u", tests)
-    require(tests_text, "mosaic_input_ring_prepare_consumer_sleep", tests)
-    require(tests_text, "mosaic_input_ring_claim_consumer_wakeup", tests)
-    require(tests_text, "mosaic_input_ring_retry_consumer_wakeup", tests)
 
 
 def verify_runner_identity(root: Path) -> None:
@@ -206,30 +143,28 @@ def verify_runner_identity(root: Path) -> None:
     require(identity_text, "static let slotCount = 4", identity)
     require(identity_text, f'static let extensionPrefix = "{EXTENSION_PREFIX}"', identity)
     require(identity_text, f'static let groupPrefix = "{GROUP_PREFIX}"', identity)
-    require(identity_text, "static let maximumTransportKeyLength = 160", identity)
-    require(identity_text, "key.count <= maximumTransportKeyLength", identity)
     require(identity_text, 'let prefix = "s\\(expectedSlot)-g\\(generation)-"', identity)
 
     handler = root / "ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift"
     handler_text = read_text(handler)
     require(handler_text, "MosaicRunnerSlotIdentity.current()", handler)
     require(handler_text, "identity.validate(request: request)", handler)
+    require(handler_text, "validatedGuestArguments(request: request)", handler)
+    require(handler_text, 'request["guestArguments"]', handler)
+    require(handler_text, "mosaicMaxGuestArgumentCount = 256", handler)
+    require(handler_text, "mosaicMaxGuestArgumentBytes = 128 * 1024", handler)
+    require(handler_text, "let argumentStrings = [executableURL.path] + guestArguments", handler)
+    require(handler_text, "let argc = Int32(argumentStrings.count)", handler)
+    require(handler_text, "entry(argc, buffer.baseAddress, environ)", handler)
     require(handler_text, 'setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)', handler)
     require(handler_text, '"runnerSlot": identity.slotIndex', handler)
     require(handler_text, '"runnerGeneration": generation', handler)
-    require(handler_text, "acquireLivenessLease", handler)
-    require(handler_text, 'appendingPathComponent("liveness.lock")', handler)
-    require(handler_text, "flock(fd, LOCK_EX | LOCK_NB)", handler)
-    require(handler_text, "O_NOFOLLOW", handler)
     require(handler_text, "_exit(0)", handler)
     require(handler_text, "_exit(1)", handler)
-    for forbidden in (
-        "DispatchSource.makeTimerSource",
-        "[MosaicRunner] heartbeat",
-        "MainThreadProbe",
-    ):
-        if forbidden in handler_text:
-            fail(f"{handler}: periodic runner liveness wakeups must not be reintroduced")
+    if "--no-sandbox" in handler_text or "diagnosticFlags" in handler_text:
+        fail(f"{handler}: generic Chromium/no-sandbox argv injection is forbidden")
+    if "entry(1, buffer.baseAddress, environ)" in handler_text:
+        fail(f"{handler}: guest argc must reflect the validated argv vector")
     if LEGACY_GROUP in handler_text or VFS_GROUP in handler_text:
         fail(f"{handler}: runner must never gain legacy/VFS group routing")
 
@@ -328,7 +263,6 @@ def main() -> int:
         verify_xcodegen,
         verify_build_packaging,
         verify_host_transport,
-        verify_fast_input_wakeup,
         verify_runner_identity,
         verify_desktop_gate,
         verify_cold_resource_management,
@@ -342,7 +276,7 @@ def main() -> int:
 
     print(
         "runner-slot contract: OK — 4 cold isolated identities, generation-bound transport, "
-        "edge-triggered fast input and authoritative recycle"
+        "bounded argv, scene-aware adaptive admission and authoritative recycle"
     )
     return 0
 

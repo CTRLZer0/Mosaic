@@ -1,0 +1,86 @@
+/*
+ * Mosaic — in-app runtime update service.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: Multi-source runtime/toolchain catalog discovery, install/update and rollback.
+ * Changelog:
+ * - 2026-08-29: add persistent user sources, per-source schedules and provenance.
+ * - 2026-08-29: expose product-facing package display metadata.
+ * - 2026-08-29: support one catalog source containing multiple runtime manifests.
+ * - 2026-08-29: initial service contract.
+ */
+#import <Foundation/Foundation.h>
+#include <math.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface MOSAICRuntimeSource : NSObject <NSCopying>
+@property(nonatomic, copy) NSString* identifier;
+@property(nonatomic, copy) NSString* displayName;
+@property(nonatomic, strong) NSURL* catalogURL;
+@property(nonatomic, assign, getter=isEnabled) BOOL enabled;
+@property(nonatomic, assign, getter=isBuiltIn) BOOL builtIn;
+/// Minimum interval between successful automatic checks. Manual checks ignore it.
+@property(nonatomic, assign) NSTimeInterval checkInterval;
+@property(nonatomic, strong, nullable) NSDate* lastCheckedAt;
+@property(nonatomic, copy, nullable) NSString* lastError;
+@end
+
+@interface MOSAICRuntimeUpdateInfo : NSObject
+@property(nonatomic, copy) NSString* packageID;
+@property(nonatomic, copy) NSString* displayName;
+@property(nonatomic, copy) NSString* summary;
+@property(nonatomic, copy) NSString* availableVersion;
+@property(nonatomic, copy, nullable) NSString* installedVersion;
+@property(nonatomic, copy) NSString* manifestText;
+@property(nonatomic, strong) NSURL* manifestURL;
+@property(nonatomic, strong) NSURL* artifactURL;
+@property(nonatomic, copy) NSString* artifactSHA256;
+@property(nonatomic, copy) NSString* artifactEntry;
+@property(nonatomic, assign) unsigned long long artifactSize;
+@property(nonatomic, assign, getter=isUpdateAvailable) BOOL updateAvailable;
+@property(nonatomic, copy) NSString* sourceIdentifier;
+@property(nonatomic, copy) NSString* sourceName;
+@property(nonatomic, assign) NSUInteger sourcePriority;
+@end
+
+@interface MosaicRuntimeUpdateService : NSObject
++ (instancetype)sharedService;
+
+/// Backwards-compatible alias for the first source. New code should use `sources`.
+@property(nonatomic, strong, nullable) NSURL* catalogSourceURL;
+@property(nonatomic, readonly) NSArray<MOSAICRuntimeSource*>* sources;
+
+/// Creates or repairs the non-removable official source without overwriting user sources.
+- (void)ensureBuiltInSourceWithName:(NSString*)name catalogURL:(NSURL*)catalogURL;
+
+/// User source mutation. Sources are HTTPS-only, capped, persisted locally and
+/// retain insertion order as repository priority. Built-in sources cannot be removed.
+- (nullable MOSAICRuntimeSource*)addSourceWithName:(NSString*)name
+                                        catalogURL:(NSURL*)catalogURL
+                                     checkInterval:(NSTimeInterval)checkInterval
+                                             error:(NSError**)error;
+- (BOOL)updateSource:(MOSAICRuntimeSource*)source error:(NSError**)error;
+- (BOOL)removeSourceIdentifier:(NSString*)identifier error:(NSError**)error;
+
+/// Manual discovery checks every enabled source regardless of its periodic interval.
+- (void)checkForUpdatesWithCompletion:(void (^)(NSArray<MOSAICRuntimeUpdateInfo*>* updates,
+                                                 NSError* _Nullable error))completion;
+/// Automatic discovery checks only enabled sources whose interval has elapsed.
+- (void)checkDueSourcesWithCompletion:(void (^)(NSArray<MOSAICRuntimeUpdateInfo*>* updates,
+                                                 NSArray<NSError*>* errors))completion;
+/// Earliest date at which one enabled source becomes due. Used for BGAppRefresh hints.
+- (nullable NSDate*)nextPeriodicCheckDate;
+
+- (void)checkManifestURL:(NSURL*)manifestURL
+              completion:(void (^)(MOSAICRuntimeUpdateInfo* _Nullable info,
+                                    NSError* _Nullable error))completion;
+- (void)installUpdate:(MOSAICRuntimeUpdateInfo*)info
+           completion:(void (^)(NSError* _Nullable error))completion;
+- (BOOL)rollbackPackageID:(NSString*)packageID error:(NSError**)error;
+- (nullable NSString*)activeVersionForPackageID:(NSString*)packageID;
+@end
+
+NS_ASSUME_NONNULL_END
