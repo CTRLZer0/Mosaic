@@ -5,6 +5,7 @@
  *
  * Module: scene-local guest focus and authoritative terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: bind start/focus/termination to adaptive runner resource policy.
  * - 2026-08-29: initial concurrent-scene focus/lifecycle ownership.
  */
 #import "MosaicSceneDesktopExperienceController.h"
@@ -12,6 +13,7 @@
 #import "MosaicDesktopDockView.h"
 #import "MosaicDesktopWindowView.h"
 #import "MosaicGuestConsoleController.h"
+#import "MosaicRunnerResourceManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -52,6 +54,8 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.sceneFocusedGuestController = controller;
     self.sceneFocusedEntryID = normalizedEntryID;
+    [MOSAICRunnerResourceManager.sharedManager noteFocusForGuestController:controller];
+
     MosaicDesktopFocusedGuestHandler handler = self.focusedGuestDidChangeHandler;
     if (handler != nil) handler(controller, normalizedEntryID);
 }
@@ -78,7 +82,16 @@ NS_ASSUME_NONNULL_BEGIN
         __strong __typeof__(weakSelf) self = weakSelf;
         MosaicGuestConsoleController* liveController = weakController;
         if (liveController != nil) liveController.completionHandler = nil;
-        if (self == nil || result.remainsRunning) return;
+        if (self == nil || liveController == nil) return;
+
+        if (result.remainsRunning && result.inputKey.length > 0) {
+            [MOSAICRunnerResourceManager.sharedManager guestController:liveController
+                                                  didStartWithInputKey:result.inputKey];
+            return;
+        }
+        if (!result.remainsRunning) {
+            [MOSAICRunnerResourceManager.sharedManager guestControllerDidTerminate:liveController];
+        }
 
         // The base callback has already removed an immediately terminated
         // presentation. Keep scene focus/menu/session metadata in sync.
@@ -88,7 +101,7 @@ NS_ASSUME_NONNULL_BEGIN
         if (self.activeMenuGuestController == liveController) {
             [self setGuestMenuItems:@[] controller:nil];
         }
-        if (liveController != nil) liveController.terminationHandler = nil;
+        liveController.terminationHandler = nil;
         [self persistDesktopSession];
     };
 
@@ -98,6 +111,8 @@ NS_ASSUME_NONNULL_BEGIN
         MosaicGuestConsoleController* liveController = weakController;
         MosaicDesktopWindowView* liveWindow = weakWindow;
         if (self == nil || liveController == nil) return;
+
+        [MOSAICRunnerResourceManager.sharedManager guestControllerDidTerminate:liveController];
 
         // A deterministic entry ID can be relaunched after an older generation
         // exits. Never let that delayed terminal callback tear down the new
