@@ -101,12 +101,12 @@ set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
-    PROPERTIES MACOSX_BUNDLE_LOCATION Resources)
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
 set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
-    PROPERTIES MACOSX_BUNDLE_LOCATION Resources/CompatibilityProfiles)
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/CompatibilityProfiles)
 
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
