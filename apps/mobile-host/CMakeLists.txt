@@ -27,6 +27,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
+    MosaicToolchainBundledBootstrap.mm
     MosaicToolchainRefreshScheduler.mm
     MosaicStartupSetupController.mm
     MosaicMachO.mm
