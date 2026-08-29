@@ -5,6 +5,9 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: precompute doorbell names so pointer wakeups stay allocation-free.
+ * - 2026-08-29: coalesce each idle period to one retry-safe fast-input doorbell.
+ * - 2026-08-29: replace periodic fast-input drain wakeups with an armed Darwin doorbell.
  * - 2026-08-29: resolve binary and JSON input lanes from generation-bound slot keys.
  * - 2026-08-29: protect ring create/map paths with no-follow openat directory traversal.
  * - 2026-08-29: use no-follow openat directory walks for ordered text sidecars.
@@ -27,16 +30,18 @@
 
 #include <fcntl.h>
 #include <math.h>
+#include <notify.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
 static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
+static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 
-// Keep the old writer available only for legacy/non-slot input keys while
-// existing development bundles transition to strict slot packaging.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 
@@ -61,6 +66,7 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
 @property(nonatomic, assign) int fd;
 @property(nonatomic, assign) MosaicInputRing* ring;
 @property(nonatomic, assign) size_t length;
+@property(nonatomic, assign) char* wakeName;
 @end
 
 @implementation MOSAICInputRingMapping
@@ -70,6 +76,7 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
         _fd = -1;
         _ring = NULL;
         _length = 0;
+        _wakeName = NULL;
     }
     return self;
 }
@@ -81,6 +88,10 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
     if (_fd >= 0) {
         close(_fd);
         _fd = -1;
+    }
+    if (_wakeName != NULL) {
+        free(_wakeName);
+        _wakeName = NULL;
     }
 }
 @end
@@ -98,6 +109,11 @@ static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
         if (![allowed characterIsMember:[inputKey characterAtIndex:index]]) return nil;
     }
     return inputKey;
+}
+
+static BOOL MosaicPostFastInputWake(const char* wakeName) {
+    if (wakeName == NULL || wakeName[0] == '\0') return NO;
+    return notify_post(wakeName) == NOTIFY_STATUS_OK;
 }
 
 static NSString* MosaicInputAppGroup(NSString* inputKey) {
@@ -199,12 +215,9 @@ static BOOL MosaicPrepareRingFileDescriptorAt(int directoryFD, const char* filen
     if (directoryFD < 0 || filename == NULL || filename[0] == '\0' ||
         outputFD == NULL || outputRing == NULL) return NO;
 
-    if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) {
-        return YES;
-    }
+    if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) return YES;
 
-    int fd = openat(directoryFD, filename,
-                    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    int fd = openat(directoryFD, filename, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return NO;
     struct stat attributes;
     const size_t length = mosaic_input_ring_bytes();
@@ -251,6 +264,9 @@ static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupId
     mapping.fd = fd;
     mapping.ring = ring;
     mapping.length = mosaic_input_ring_bytes();
+    NSString* wakeName = [kMosaicFastInputNotifyPrefix stringByAppendingString:safeKey];
+    mapping.wakeName = wakeName.length > 0 ? strdup(wakeName.UTF8String) : NULL;
+    if (mapping.wakeName == NULL) return nil;
     return mapping;
 }
 
@@ -325,9 +341,7 @@ static BOOL MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
     if (appGroupIdentifier.length == 0 || safeInputKey.length == 0 ||
         utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES ||
         utf8.length > kMosaicInputTextSidecarMaximumBytes || record == NULL ||
-        outputSessionFD == NULL || outputFilename == NULL) {
-        return NO;
-    }
+        outputSessionFD == NULL || outputFilename == NULL) return NO;
 
     int sessionFD = MosaicOpenInputTextSessionDirectory(appGroupIdentifier, safeInputKey);
     if (sessionFD < 0) return NO;
@@ -392,16 +406,12 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     MOSAICGuestInputEvent normalized = MosaicSanitizeTypedEvent(event);
-    if (normalized.kind == MOSAICGuestInputKindInvalid) {
-        return MOSAICFastInputResultUnsupported;
-    }
+    if (normalized.kind == MOSAICGuestInputKindInvalid) return MOSAICFastInputResultUnsupported;
 
     NSString* text = characters ?: @"";
     NSData* utf8 = MosaicInputKindCarriesText(normalized.kind) ? MosaicUTF8InputData(text) : nil;
     if (text.length > 0 && utf8 == nil) return MOSAICFastInputResultUnsupported;
-    if (utf8.length > kMosaicInputTextSidecarMaximumBytes) {
-        return MOSAICFastInputResultUnsupported;
-    }
+    if (utf8.length > kMosaicInputTextSidecarMaximumBytes) return MOSAICFastInputResultUnsupported;
 
     MosaicInputRingRecord record = {};
     record.kind = normalized.kind;
@@ -417,7 +427,7 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
 
     os_unfair_lock_lock(&MosaicInputRingLock);
     MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, inputKey);
-    if (mapping == nil) {
+    if (mapping == nil || !mosaic_input_ring_consumer_is_ready(mapping.ring)) {
         os_unfair_lock_unlock(&MosaicInputRingLock);
         return MOSAICFastInputResultUnavailable;
     }
@@ -437,6 +447,11 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
+    if (sent && mosaic_input_ring_claim_consumer_wakeup(mapping.ring)) {
+        if (!MosaicPostFastInputWake(mapping.wakeName)) {
+            mosaic_input_ring_retry_consumer_wakeup(mapping.ring);
+        }
+    }
     if (sidecarDirectoryFD >= 0) {
         if (!sent && sidecarFilename.length > 0) {
             unlinkat(sidecarDirectoryFD, sidecarFilename.UTF8String, 0);
@@ -466,19 +481,15 @@ static NSDictionary<NSString*, id>* MosaicLegacyPayloadForTypedEvent(
         case MOSAICGuestInputKindMouseUp:
             return @{
                 @"kind": kind,
-                @"x": @(event.x),
-                @"y": @(event.y),
-                @"buttons": @(event.buttons),
-                @"button": @(event.button),
+                @"x": @(event.x), @"y": @(event.y),
+                @"buttons": @(event.buttons), @"button": @(event.button),
                 @"modifiers": @(event.modifiers),
             };
         case MOSAICGuestInputKindScroll:
             return @{
                 @"kind": kind,
-                @"x": @(event.x),
-                @"y": @(event.y),
-                @"deltaX": @(event.deltaX),
-                @"deltaY": @(event.deltaY),
+                @"x": @(event.x), @"y": @(event.y),
+                @"deltaX": @(event.deltaX), @"deltaY": @(event.deltaY),
                 @"modifiers": @(event.modifiers),
             };
         case MOSAICGuestInputKindKeyDown:
@@ -546,9 +557,7 @@ BOOL MOSAICSendGuestTypedInputEvent(NSString* inputKey,
     MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
         appGroup, inputKey, event, characters);
     if (fast == MOSAICFastInputResultSent ||
-        fast == MOSAICFastInputResultDroppedCoalescible) {
-        return YES;
-    }
+        fast == MOSAICFastInputResultDroppedCoalescible) return YES;
 
     NSDictionary<NSString*, id>* fallback = MosaicLegacyPayloadForTypedEvent(event, characters);
     if (fallback == nil) return NO;
@@ -598,9 +607,7 @@ BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
         MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
             appGroup, inputKey, &typed, characters);
         if (fast == MOSAICFastInputResultSent ||
-            fast == MOSAICFastInputResultDroppedCoalescible) {
-            return YES;
-        }
+            fast == MOSAICFastInputResultDroppedCoalescible) return YES;
     }
 
     if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {

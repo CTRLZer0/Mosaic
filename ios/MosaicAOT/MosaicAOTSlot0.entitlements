@@ -10,7 +10,5 @@
 	<array>
 		<string>group.dev.mosaic.runner.slot0</string>
 	</array>
-	<key>get-task-allow</key>
-	<true/>
 </dict>
 </plist>
