@@ -768,6 +768,12 @@ static void MosaicPublishUI(void) {
 - (BOOL)isActive;
 - (void)setMenu:(NSMenu*)menu;
 - (NSMenu*)menu;
+// Qt's Cocoa platform plugin configures the application services menu even
+// though iOS has no AppKit services menu.  Keep this selector available on
+// QNSApplication subclasses so that optional desktop setup remains a no-op
+// instead of raising an unrecognized-selector exception.
+- (void)setServicesMenu:(NSMenu*)menu;
+- (NSMenu*)servicesMenu;
 - (void)setAppearance:(id)appearance;
 - (id)effectiveAppearance;
 - (void)setApplicationIconImage:(id)image;
@@ -873,6 +879,10 @@ static void MosaicPublishUI(void) {
 - (NSMenu*)menu {
     return objc_getAssociatedObject(self, &MosaicApplicationMenuKey);
 }
+- (void)setServicesMenu:(NSMenu*)menu {
+    (void)menu;
+}
+- (NSMenu*)servicesMenu { return nil; }
 - (void)setAppearance:(id)appearance { _appearance = appearance; }
 - (id)effectiveAppearance { return _appearance ?: [NSAppearance currentAppearance]; }
 - (void)setApplicationIconImage:(id)image { _applicationIconImage = image; }

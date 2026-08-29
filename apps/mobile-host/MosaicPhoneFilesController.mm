@@ -141,7 +141,7 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
-- (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView
+- (UISwipeActionsConfiguration* _Nullable)tableView:(UITableView*)tableView
     trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
     (void)tableView;
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.row];

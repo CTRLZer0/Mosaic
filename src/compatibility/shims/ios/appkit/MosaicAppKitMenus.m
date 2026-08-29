@@ -78,7 +78,7 @@ static NSMutableArray* MosaicMenuItems(id self) {
 
 static id MenuInitWithTitle(id self, SEL _cmd, NSString* title) {
     (void)_cmd;
-    self = ((id (*)(id, SEL))objc_msgSendSuper)(
+    self = ((id (*)(struct objc_super*, SEL))objc_msgSendSuper)(
         &(struct objc_super){self, class_getSuperclass(object_getClass(self))},
         sel_registerName("init"));
     if (self != nil) {
@@ -205,7 +205,7 @@ static void MenuUpdate(id self, SEL _cmd) {
 static id MenuItemInit(id self, SEL _cmd, NSString* title, SEL action,
                        NSString* keyEquivalent) {
     (void)_cmd;
-    self = ((id (*)(id, SEL))objc_msgSendSuper)(
+    self = ((id (*)(struct objc_super*, SEL))objc_msgSendSuper)(
         &(struct objc_super){self, class_getSuperclass(object_getClass(self))},
         sel_registerName("init"));
     if (self != nil) {

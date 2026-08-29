@@ -182,7 +182,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     return reservation;
 }
 
-- (void)cancelReservation:(MOSAICRunnerResourceReservation*)reservation {
+- (void)cancelReservation:(MOSAICRunnerResourceReservation* _Nullable)reservation {
     if (reservation.token.length == 0) return;
     dispatch_async(self.queue, ^{
         if (self.pending[reservation.token] == nil) return;
@@ -270,7 +270,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     });
 }
 
-- (void)noteFocusForGuestController:(MosaicGuestConsoleController*)controller
+- (void)noteFocusForGuestController:(MosaicGuestConsoleController* _Nullable)controller
                             ownerKey:(NSString*)ownerKey {
     if (ownerKey.length == 0) return;
     NSString* stableOwner = [ownerKey copy];
@@ -293,7 +293,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     });
 }
 
-- (void)noteFocusForGuestController:(MosaicGuestConsoleController*)controller {
+- (void)noteFocusForGuestController:(MosaicGuestConsoleController* _Nullable)controller {
     [self noteFocusForGuestController:controller ownerKey:kMosaicLegacyFocusOwner];
 }
 

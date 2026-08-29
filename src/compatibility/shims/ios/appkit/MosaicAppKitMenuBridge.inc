@@ -228,6 +228,8 @@ void MosaicPerformMainMenuActionPath(NSArray<NSNumber*>* path) {
     }
 }
 
-#import "MosaicAppKitFastInput.inc"
-
 NS_ASSUME_NONNULL_END
+
+// The fast-input implementation is included after closing the nullability
+// region: Clang rejects textual includes while `assume_nonnull` is active.
+#import "MosaicAppKitFastInput.inc"

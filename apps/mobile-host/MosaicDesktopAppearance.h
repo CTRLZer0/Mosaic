@@ -46,10 +46,10 @@ typedef NS_ENUM(NSInteger, MOSAICDockLayoutMode) {
 /// Imports, validates and normalizes an image selected through Files. Very
 /// large images are downscaled before persistence so desktop presentation does
 /// not retain an unnecessarily huge decoded surface.
-- (BOOL)installWallpaperFromURL:(NSURL*)sourceURL error:(NSError** _Nullable)error;
+- (BOOL)installWallpaperFromURL:(NSURL*)sourceURL error:(NSError* _Nullable * _Nullable)error;
 
 /// Removes only the custom image. Dock and visual-effect preferences remain.
-- (BOOL)clearWallpaper:(NSError** _Nullable)error;
+- (BOOL)clearWallpaper:(NSError* _Nullable * _Nullable)error;
 
 @end
 

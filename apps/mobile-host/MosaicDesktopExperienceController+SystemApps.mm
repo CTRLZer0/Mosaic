@@ -57,7 +57,7 @@ static NSString* const kMosaicTerminalWindowIdentifier = @"mosaic.system.termina
     UIImage* icon = [UIImage systemImageNamed:symbol];
     MosaicDesktopWindowView* window = [[MosaicDesktopWindowView alloc] initWithTitle:title icon:icon];
     window.windowIdentifier = identifier;
-    window.delegate = self;
+    window.delegate = (id<MosaicDesktopWindowViewDelegate>)self;
     window.minimumWindowSize = CGSizeMake(520.0, 360.0);
     window.spaceIdentifier = [NSString stringWithFormat:@"space.%ld",
         (long)self.workspaceCoordinator.currentSpaceIndex];

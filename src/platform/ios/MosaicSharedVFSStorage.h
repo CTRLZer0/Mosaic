@@ -16,12 +16,12 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString* const MOSAICVFSAppGroupIdentifier;
 FOUNDATION_EXPORT NSString* const MOSAICVFSRootDirectoryName;
 
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSContainerURL(void);
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSRootURL(void);
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSApplicationsURL(void);
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSFilesURL(void);
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSAppDataURL(void);
-FOUNDATION_EXPORT nullable NSURL* MOSAICSharedVFSSharedURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSContainerURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSRootURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSApplicationsURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSFilesURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSAppDataURL(void);
+FOUNDATION_EXPORT NSURL* _Nullable MOSAICSharedVFSSharedURL(void);
 
 /// Creates the four curated mounts in the dedicated VFS app group.
 FOUNDATION_EXPORT BOOL MOSAICEnsureSharedVFSLayout(NSError* _Nullable * _Nullable error);

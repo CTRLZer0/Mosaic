@@ -41,7 +41,7 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
 
 @implementation MosaicDesktopWindowView
 
-- (instancetype)initWithTitle:(NSString*)title icon:(UIImage*)icon {
+- (instancetype)initWithTitle:(NSString*)title icon:(UIImage* _Nullable)icon {
     self = [super initWithFrame:CGRectZero];
     if (!self) return nil;
 
@@ -174,7 +174,7 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
     return button;
 }
 
-- (void)setWindowTitle:(NSString*)title icon:(UIImage*)icon {
+- (void)setWindowTitle:(NSString*)title icon:(UIImage* _Nullable)icon {
     self.titleLabel.text = title.length > 0 ? title : @"Mosaic";
     self.titleIconView.image = icon;
     self.titleIconView.hidden = icon == nil;

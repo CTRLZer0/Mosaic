@@ -217,7 +217,7 @@ static MosaicCompatibilityFinding* MosaicFinding(MosaicCompatibilityFindingSever
     return section == 0 ? 1 : (NSInteger)self.report.findings.count;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+- (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     return section == 0 ? self.entry.name : @"Analisi";
 }

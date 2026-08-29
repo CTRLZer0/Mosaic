@@ -26,11 +26,11 @@ NSNotificationName const MOSAICRemoteInputTargetDidChangeNotification =
     return router;
 }
 
-- (MosaicGuestConsoleController*)activeGuestController {
+- (MosaicGuestConsoleController* _Nullable)activeGuestController {
     return _activeGuestController;
 }
 
-- (void)setActiveGuestController:(MosaicGuestConsoleController*)activeGuestController {
+- (void)setActiveGuestController:(MosaicGuestConsoleController* _Nullable)activeGuestController {
     NSAssert(NSThread.isMainThread, @"Remote input focus must change on the main thread.");
     if (_activeGuestController == activeGuestController) return;
     _activeGuestController = activeGuestController;

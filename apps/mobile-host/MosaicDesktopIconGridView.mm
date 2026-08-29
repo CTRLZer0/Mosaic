@@ -65,7 +65,7 @@ NS_ASSUME_NONNULL_BEGIN
     }];
 }
 
-- (UIContextMenuConfiguration*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+- (UIContextMenuConfiguration* _Nullable)contextMenuInteraction:(UIContextMenuInteraction*)interaction
                           configurationForMenuAtLocation:(CGPoint)location {
     (void)interaction;
     (void)location;

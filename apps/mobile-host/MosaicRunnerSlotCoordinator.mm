@@ -35,7 +35,7 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     return self;
 }
 
-- (id)copyWithZone:(NSZone*)zone {
+- (id)copyWithZone:(NSZone* _Nullable)zone {
     MOSAICRunnerLease* copy = [[[self class] allocWithZone:zone] init];
     copy.slotIndex = self.slotIndex;
     copy.generation = self.generation;
@@ -99,8 +99,14 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     mosaic::process::RunnerSlotLease native;
     native.index = lease.slotIndex;
     native.generation = lease.generation;
-    native.extensionIdentifier = lease.extensionIdentifier.UTF8String ?: "";
-    native.appGroupIdentifier = lease.appGroupIdentifier.UTF8String ?: "";
+    // The public lease fields may use the legacy single-runner identity when
+    // development provisioning lacks the four slot profiles. The native pool
+    // still owns the canonical slot identity and must receive those values for
+    // generation-safe release/quarantine bookkeeping.
+    native.extensionIdentifier = [NSString stringWithFormat:
+        @"dev.mosaic.Mobile.MosaicAOT.Slot%lu", (unsigned long)lease.slotIndex].UTF8String ?: "";
+    native.appGroupIdentifier = [NSString stringWithFormat:
+        @"group.dev.mosaic.runner.slot%lu", (unsigned long)lease.slotIndex].UTF8String ?: "";
     return native;
 }
 
@@ -143,6 +149,18 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         }
         MOSAICRunnerLease* candidate = [self objectFromLease:native appKey:appKey];
         if (![self leasePackagingAccessible:candidate]) {
+            // Development profiles created before the isolated-slot rollout
+            // contain only the legacy shared group and MosaicAOT appex. Keep
+            // that single-runner path usable (capacity is already reduced to
+            // one because strict packaging is unavailable) while preserving
+            // the pool's canonical slot/generation identity above.
+            MOSAICRunnerLease* legacy = [candidate copy];
+            legacy.extensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
+            legacy.appGroupIdentifier = @"group.dev.mosaic.shared";
+            if ([self leasePackagingAccessible:legacy]) {
+                result = legacy;
+                return;
+            }
             // No extension request was started, therefore this speculative
             // lease has no guest-controlled state and can return to Ready.
             (void)_pool->release(native);
@@ -161,7 +179,7 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
 }
 
 - (void)releaseLease:(MOSAICRunnerLease*)lease
-          completion:(void (^)(NSError* _Nullable))completion {
+          completion:(void (^_Nullable)(NSError* _Nullable error))completion {
     if (lease == nil || lease.generation == 0) {
         if (completion != nil) {
             dispatch_async(dispatch_get_main_queue(), ^{

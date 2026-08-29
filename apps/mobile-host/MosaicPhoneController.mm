@@ -490,7 +490,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     (void)collectionView;
     [self launchEntry:self.homeEntries[(NSUInteger)indexPath.item]];
 }
-- (UIContextMenuConfiguration*)collectionView:(UICollectionView*)collectionView
+- (UIContextMenuConfiguration* _Nullable)collectionView:(UICollectionView*)collectionView
     contextMenuConfigurationForItemAtIndexPath:(NSIndexPath*)indexPath point:(CGPoint)point {
     (void)collectionView; (void)point;
     MOSAICLibraryEntry* entry = self.homeEntries[(NSUInteger)indexPath.item];

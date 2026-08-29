@@ -18,6 +18,7 @@
 #import "MosaicDesktopWindowView.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicGuestConsoleController+Lifecycle.h"
+#import "MosaicLibrary.h"
 #import "MosaicRunnerResourceManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -27,12 +28,24 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString*, MosaicGuestConsoleController*>* guestControllers;
 @end
 
+// These hooks are implemented by MosaicDesktopController and inherited through
+// MosaicDesktopExperienceController. Redeclaring them on the immediate
+// superclass keeps this scene-owned subclass type-safe without exposing the
+// desktop controller's private implementation surface in its public header.
+@interface MosaicDesktopExperienceController (MosaicSceneBaseHooks)
+- (void)createGuestWindowForEntry:(MOSAICLibraryEntry*)entry
+                       controller:(MosaicGuestConsoleController*)controller;
+- (void)desktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window;
+- (void)desktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window;
+- (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
+@end
+
 @interface MosaicDesktopExperienceController (MosaicSceneLifecycleHooks)
 @property(nonatomic, weak, nullable, readonly) MosaicGuestConsoleController* activeMenuGuestController;
 - (nullable MosaicDesktopWindowView*)guestWindowForEntryID:(NSString*)entryID;
 - (nullable MosaicGuestConsoleController*)guestControllerForWindow:(MosaicDesktopWindowView*)window;
 - (void)setGuestMenuItems:(NSArray<NSDictionary*>*)items
-                controller:(nullable MosaicGuestConsoleController*)controller;
+                controller:(MosaicGuestConsoleController* _Nullable)controller;
 - (void)persistDesktopSession;
 @end
 

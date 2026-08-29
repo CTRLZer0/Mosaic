@@ -154,7 +154,7 @@ static NSString* const kVFSSharedName = @"Shared";
     return nil;
 }
 
-- (NSURL*)backingURLForVirtualPath:(NSString*)virtualPath error:(NSError**)error {
+- (NSURL* _Nullable)backingURLForVirtualPath:(NSString*)virtualPath error:(NSError**)error {
     NSString* normalized = [self normalizedVirtualPath:virtualPath];
     if ([normalized isEqualToString:@"/"]) return self.backingRootURL;
     NSString* relative = nil;
@@ -173,7 +173,7 @@ static NSString* const kVFSSharedName = @"Shared";
     return resolved;
 }
 
-- (NSString*)virtualPathForBackingURL:(NSURL*)url {
+- (NSString* _Nullable)virtualPathForBackingURL:(NSURL*)url {
     if (url == nil) return nil;
     NSArray<NSDictionary*>* mounts = @[
         @{ @"prefix": @"/Applications", @"url": self.applicationsURL },
@@ -196,7 +196,7 @@ static NSString* const kVFSSharedName = @"Shared";
 
 - (MosaicVFSNode*)syntheticRootNodeNamed:(NSString*)name
                                     path:(NSString*)path
-                                     url:(NSURL*)url
+                                     url:(NSURL* _Nullable)url
                                     kind:(MosaicVFSLocationKind)kind
                                 readOnly:(BOOL)readOnly
                                   symbol:(NSString*)symbol {
@@ -292,7 +292,7 @@ static NSString* const kVFSSharedName = @"Shared";
     return nodes;
 }
 
-- (MosaicVFSNode*)nodeAtVirtualPath:(NSString*)virtualPath error:(NSError**)error {
+- (MosaicVFSNode* _Nullable)nodeAtVirtualPath:(NSString*)virtualPath error:(NSError**)error {
     NSString* normalized = [self normalizedVirtualPath:virtualPath];
     if ([normalized isEqualToString:@"/"]) {
         return [self syntheticRootNodeNamed:@"Mosaic" path:@"/" url:nil

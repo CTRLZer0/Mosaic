@@ -29,6 +29,18 @@
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange;
 @end
 
+// NSColor returns an AppKit color-space object on macOS.  Qt asks the
+// Cocoa palette for this object while creating its system colors, so expose
+// stable RGB/gray identities backed by CoreGraphics instead of the generic
+// placeholder class used by unrelated optional AppKit types.
+@interface NSColorSpace : MOSAICAppKitStub
++ (instancetype)genericRGBColorSpace;
++ (instancetype)deviceRGBColorSpace;
++ (instancetype)genericGrayColorSpace;
+- (CGColorSpaceRef)CGColorSpace;
+- (NSInteger)numberOfColorComponents;
+@end
+
 @interface NSWindow : NSResponder
 - (instancetype)initWithContentRect:(CGRect)contentRect
                           styleMask:(NSUInteger)styleMask
@@ -165,7 +177,10 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 - (CGFloat)blueComponent;
 - (CGFloat)alphaComponent;
 - (NSInteger)colorSpaceModel;
+- (NSInteger)type;
+- (NSInteger)numberOfComponents;
 - (id)colorSpace;
+- (void)getComponents:(CGFloat*)components;
 - (CGColorRef)CGColor;
 - (instancetype)colorUsingType:(NSInteger)type;
 - (instancetype)blendedColorWithFraction:(CGFloat)fraction ofColor:(NSColor*)color;
@@ -253,7 +268,16 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 - (CGFloat)blueComponent { return _blue; }
 - (CGFloat)alphaComponent { return _alpha; }
 - (NSInteger)colorSpaceModel { return 1; }
-- (id)colorSpace { return self; }
+- (NSInteger)type { return 0; }
+- (NSInteger)numberOfComponents { return 4; }
+- (id)colorSpace { return [NSColorSpace genericRGBColorSpace]; }
+- (void)getComponents:(CGFloat*)components {
+    if (components == NULL) return;
+    components[0] = _red;
+    components[1] = _green;
+    components[2] = _blue;
+    components[3] = _alpha;
+}
 - (NSString*)colorSpaceName { return NSGenericRGBColorSpace; }
 - (void)getRed:(CGFloat*)red green:(CGFloat*)green blue:(CGFloat*)blue alpha:(CGFloat*)alpha {
     if (red != NULL) *red = _red;
@@ -299,7 +323,58 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 - (void)setStroke {}
 @end
 MOSAIC_APPKIT_STUB(NSColorSampler)
-MOSAIC_APPKIT_STUB(NSColorSpace)
+@implementation NSColorSpace {
+    CGColorSpaceRef _colorSpace;
+    NSInteger _componentCount;
+}
+
+- (instancetype)initWithCGColorSpace:(CGColorSpaceRef)colorSpace
+                    componentCount:(NSInteger)componentCount {
+    self = [super init];
+    if (self != nil) {
+        _colorSpace = colorSpace != NULL ? CGColorSpaceRetain(colorSpace) : NULL;
+        _componentCount = componentCount;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_colorSpace != NULL) CGColorSpaceRelease(_colorSpace);
+}
+
++ (instancetype)genericRGBColorSpace {
+    static NSColorSpace* value;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceRGB()
+                                     componentCount:3];
+    });
+    return value;
+}
+
++ (instancetype)deviceRGBColorSpace {
+    static NSColorSpace* value;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceRGB()
+                                     componentCount:3];
+    });
+    return value;
+}
+
++ (instancetype)genericGrayColorSpace {
+    static NSColorSpace* value;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        value = [[self alloc] initWithCGColorSpace:CGColorSpaceCreateDeviceGray()
+                                     componentCount:1];
+    });
+    return value;
+}
+
+- (CGColorSpaceRef)CGColorSpace { return _colorSpace; }
+- (NSInteger)numberOfColorComponents { return _componentCount; }
+@end
 MOSAIC_APPKIT_VIEW_STUB(NSControl)
 MOSAIC_APPKIT_STUB(NSCursor)
 MOSAIC_APPKIT_STUB(NSCustomTouchBarItem)
@@ -501,7 +576,36 @@ MOSAIC_APPKIT_STUB(NSThemeFrame)
 MOSAIC_APPKIT_STUB(NSTitlebarAccessoryViewController)
 MOSAIC_APPKIT_STUB(NSToolbar)
 MOSAIC_APPKIT_STUB(NSTouchBar)
-MOSAIC_APPKIT_STUB(NSTrackingArea)
+// Qt creates tracking areas for mouse-enter/leave handling even though the
+// iOS bridge delivers input through UIKit. Retain the requested geometry and
+// owner so construction and later bookkeeping remain ABI-compatible; event
+// dispatch itself stays a no-op on platforms without AppKit tracking areas.
+@interface NSTrackingArea : MOSAICAppKitStub
+@property(nonatomic, assign) CGRect rect;
+@property(nonatomic, assign) NSUInteger options;
+@property(nonatomic, weak) id owner;
+@property(nonatomic, strong) NSDictionary* userInfo;
+- (instancetype)initWithRect:(CGRect)rect
+                      options:(NSUInteger)options
+                        owner:(id)owner
+                     userInfo:(NSDictionary*)userInfo;
+@end
+
+@implementation NSTrackingArea
+- (instancetype)initWithRect:(CGRect)rect
+                      options:(NSUInteger)options
+                        owner:(id)owner
+                     userInfo:(NSDictionary*)userInfo {
+    self = [super init];
+    if (self != nil) {
+        _rect = rect;
+        _options = options;
+        _owner = owner;
+        _userInfo = [userInfo copy];
+    }
+    return self;
+}
+@end
 @interface NSViewController : NSResponder @end
 @implementation NSViewController @end
 MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)

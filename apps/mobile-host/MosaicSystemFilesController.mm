@@ -416,7 +416,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         content.image = [UIImage systemImageNamed:[self symbolForNode:node]];
         content.imageProperties.tintColor = node.isDirectory ? UIColor.systemBlueColor : UIColor.secondaryLabelColor;
         cell.contentConfiguration = content;
-        cell.accessories = node.isDirectory ? @[ [UICellAccessory disclosureIndicatorAccessory] ] : @[];
+        cell.accessories = node.isDirectory ? @[ [[UICellAccessoryDisclosureIndicator alloc] init] ] : @[];
         return cell;
     }
 
@@ -436,7 +436,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     else [self previewNode:node];
 }
 
-- (UIContextMenuConfiguration*)collectionView:(UICollectionView*)collectionView
+- (UIContextMenuConfiguration* _Nullable)collectionView:(UICollectionView*)collectionView
     contextMenuConfigurationForItemAtIndexPath:(NSIndexPath*)indexPath point:(CGPoint)point {
     (void)collectionView; (void)point;
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.item];
@@ -645,7 +645,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 
 - (UICollectionViewDropProposal*)collectionView:(UICollectionView*)collectionView
                            dropSessionDidUpdate:(id<UIDropSession>)session
-                     withDestinationIndexPath:(NSIndexPath*)destinationIndexPath {
+                     withDestinationIndexPath:(NSIndexPath* _Nullable)destinationIndexPath {
     (void)collectionView;
     NSString* destination = self.currentVirtualPath;
     if (destinationIndexPath != nil && destinationIndexPath.item < self.filteredNodes.count) {
@@ -656,7 +656,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         return [[UICollectionViewDropProposal alloc] initWithDropOperation:UIDropOperationForbidden];
     }
     return [[UICollectionViewDropProposal alloc] initWithDropOperation:UIDropOperationMove
-                                                                 intent:UICollectionViewDropIntentIntoDestinationIndexPath];
+                                                                 intent:UICollectionViewDropIntentInsertAtDestinationIndexPath];
 }
 
 - (void)collectionView:(UICollectionView*)collectionView

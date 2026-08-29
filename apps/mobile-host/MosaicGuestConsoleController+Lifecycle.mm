@@ -19,7 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @implementation MosaicGuestConsoleController (Lifecycle)
 
-- (BOOL)requestGuestProcessTerminationWithReason:(NSString*)reason {
+- (BOOL)requestGuestProcessTerminationWithReason:(NSString* _Nullable)reason {
     NSString* inputKey = self.guestInputKey;
     if (inputKey.length == 0) return NO;
     return MOSAICRequestGuestTermination(inputKey,

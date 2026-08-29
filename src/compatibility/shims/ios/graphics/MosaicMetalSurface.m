@@ -25,6 +25,7 @@ static size_t MosaicMetalWidth;
 static size_t MosaicMetalHeight;
 static NSUInteger MosaicMetalSurfaceIndex;
 static BOOL MosaicMetalSurfaceLogged;
+static BOOL MosaicMetalCaptureInstalled;
 
 static NSString* MosaicMetalKey(void) {
     const char* rawKey = getenv("MOSAIC_GUEST_FRAME_KEY");
@@ -161,6 +162,7 @@ static void MosaicPresentDrawable(id layer, SEL selector, id drawable) {
 }
 
 static void MosaicInstallMetalCapture(void) {
+    if (MosaicMetalCaptureInstalled) return;
     Class layerClass = NSClassFromString(@"CAMetalLayer");
     Method presentMethod = layerClass != Nil
         ? class_getInstanceMethod(layerClass, @selector(presentDrawable:)) : NULL;
@@ -170,10 +172,18 @@ static void MosaicInstallMetalCapture(void) {
     MosaicOriginalPresentDrawable =
         (MosaicMetalPresentFunction)method_getImplementation(presentMethod);
     method_setImplementation(presentMethod, (IMP)MosaicPresentDrawable);
+    MosaicMetalCaptureInstalled = YES;
+}
+
+// Called by the AppKit layer bridge when the first guest layer is observed.
+// The constructor normally installs the hook early, while this exported entry
+// point also covers load-order variations without double-swizzling the method.
+void MosaicEnsureMetalCapture(void) {
+    MosaicInstallMetalCapture();
 }
 
 __attribute__((constructor))
 static void MosaicMetalSurfaceInitialize(void) {
     MosaicMetalSurfaceLock = [NSObject new];
-    MosaicInstallMetalCapture();
+    MosaicEnsureMetalCapture();
 }
