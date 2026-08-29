@@ -25,6 +25,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicRuntimeUpdateService.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
+    MosaicStartupSetupController.mm
     MosaicMachO.mm
     MosaicSigner.mm
     MosaicCertificate.mm
