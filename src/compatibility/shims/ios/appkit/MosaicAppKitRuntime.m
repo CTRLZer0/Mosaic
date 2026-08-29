@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: selector diagnostics and the shared optional-surface base class.
  * Changelog:
+ * - 2026-08-29 — load the ABI-correct Qt Cocoa window compatibility contract.
  * - 2026-08-28 — stop fabricating ABI-unsafe signatures for unknown selectors.
  * - 2026-08-28 — extract the fallback runtime from the AppKit facade.
  */
@@ -113,3 +114,8 @@ static void MosaicReturnZero(NSInvocation* invocation) {
     MosaicReturnZero(invocation);
 }
 @end
+
+// Kept as an include instead of an additional Xcode source so the compatibility
+// surface remains part of the same runtime target in both generated and checked-in
+// project configurations.
+#include "MosaicAppKitQtWindow.inc"
