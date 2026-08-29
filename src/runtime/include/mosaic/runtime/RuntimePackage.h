@@ -7,6 +7,7 @@
  * Module: Versioned package metadata used to install runtimes, compilers,
  *         package managers, SDKs and native tools without hard-coded versions.
  * Changelog:
+ * - 2026-08-29: add catalog display name/summary metadata.
  * - 2026-08-29: add audience metadata for profile-aware onboarding.
  * - 2026-08-29: advance Mosaic package ABI to v2 for provider command broker support.
  * - 2026-08-29: generalize packages with category, dependencies and install policy.
@@ -68,6 +69,8 @@ struct RuntimePackageArtifact {
 struct RuntimePackageManifest {
     uint32_t schemaVersion = 1;
     std::string packageID;
+    std::string displayName;
+    std::string summary;
     RuntimePackageKind kind = RuntimePackageKind::Custom;
     RuntimePackageCategory category = RuntimePackageCategory::Runtime;
     RuntimePackageAudience audience = RuntimePackageAudience::All;
