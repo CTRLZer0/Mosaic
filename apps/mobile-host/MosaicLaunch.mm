@@ -5,6 +5,7 @@
  *
  * Module: preparation, staging and execution-request transport.
  * Changelog:
+ * - 2026-08-29: validate and forward guest argv through the isolated runner request.
  * - 2026-08-29: bind iOS signing, staging, transport and lifecycle to runner-slot leases.
  * - 2026-08-27: make AOT preparation part of the launch pipeline.
  * - 2026-08-28: forward an explicit Qt style for device smoke diagnostics.
@@ -35,6 +36,9 @@ static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.Mo
 // Bump whenever a compatibility framework gains/changes exported symbols:
 // an existing staged bundle must be re-patched before the next dlopen.
 static NSString* const kGuestBundleCacheVersion = @"16";
+static const NSUInteger kMaxGuestArgumentCount = 256;
+static const NSUInteger kMaxGuestArgumentLength = 16 * 1024;
+static const NSUInteger kMaxGuestArgumentBytes = 128 * 1024;
 
 #if TARGET_OS_IOS
 @interface NSExtension : NSObject
@@ -51,6 +55,55 @@ static NSString* const kGuestBundleCacheVersion = @"16";
 static NSString* const kRunnerInputDirectory = @"MosaicRunner/input";
 static NSObject* MosaicInputWriteLock;
 static uint64_t MosaicInputSequence = 0;
+
+static NSArray<NSString*>* ValidatedGuestArguments(NSArray<NSString*>* arguments,
+                                                   NSError** error) {
+    NSArray* supplied = arguments ?: @[];
+    if (![supplied isKindOfClass:NSArray.class] || supplied.count > kMaxGuestArgumentCount) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                NSLocalizedDescriptionKey : @"Lista argomenti guest non valida o troppo lunga."
+            }];
+        }
+        return nil;
+    }
+
+    NSMutableArray<NSString*>* validated = [NSMutableArray arrayWithCapacity:supplied.count];
+    NSUInteger totalBytes = 0;
+    for (id value in supplied) {
+        if (![value isKindOfClass:NSString.class]) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Gli argomenti guest devono essere stringhe."
+                }];
+            }
+            return nil;
+        }
+        NSString* argument = (NSString*)value;
+        NSData* utf8 = [argument dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+        if (utf8 == nil || utf8.length > kMaxGuestArgumentLength ||
+            (utf8.length > 0 && memchr(utf8.bytes, 0, utf8.length) != NULL) ||
+            totalBytes > kMaxGuestArgumentBytes - MIN(utf8.length, kMaxGuestArgumentBytes)) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Un argomento guest è invalido o supera i limiti di trasporto."
+                }];
+            }
+            return nil;
+        }
+        totalBytes += utf8.length;
+        if (totalBytes > kMaxGuestArgumentBytes) {
+            if (error != nullptr) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Gli argomenti guest superano il limite complessivo di trasporto."
+                }];
+            }
+            return nil;
+        }
+        [validated addObject:argument];
+    }
+    return [validated copy];
+}
 
 static NSString* MosaicSafeInputKey(NSString* inputKey) {
     if (inputKey.length == 0) return nil;
@@ -641,7 +694,8 @@ static int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv
 #if TARGET_OS_IOS
 static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     MOSAICPreparedGuestBundle* preparedBundle, MOSAICRunnerLease* lease,
-    NSDate* startedAt, void (^outputHandler)(NSString* line),
+    NSArray<NSString*>* guestArguments, NSDate* startedAt,
+    void (^outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler terminationHandler) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSFileManager* fileManager = NSFileManager.defaultManager;
@@ -700,6 +754,7 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
         @"guestBundlePath" : preparedBundle.bundleURL.path,
         @"bundleCacheKey" : preparedBundle.cacheKey,
         @"executableRelativePath" : preparedBundle.executableRelativePath,
+        @"guestArguments" : guestArguments ?: @[],
     } mutableCopy];
     const char* requestedQtPlatform = getenv("MOSAIC_AUTOTEST_QT_PLATFORM");
     const char* requestedQtStyle = getenv("MOSAIC_AUTOTEST_QT_STYLE");
@@ -902,11 +957,19 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
                                            NSArray<NSString*>* arguments,
                                            void (^outputHandler)(NSString* line),
                                            MOSAICGuestTerminationHandler terminationHandler) {
-    (void)arguments;
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSDate* startedAt = [NSDate date];
 
     NSError* error = nil;
+    NSArray<NSString*>* validatedArguments = ValidatedGuestArguments(arguments, &error);
+    if (validatedArguments == nil) {
+        result.ran = NO;
+        result.title = @"Argomenti guest non validi";
+        result.message = error.localizedDescription ?: @"La lista argv non è valida.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
     NSString* architecture = MOSAICDetectArchitecture(bundlePath);
     if (MOSAICArchitectureIsSupported(architecture)) {
         if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
@@ -955,7 +1018,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         RecycleRunnerLease(lease, outputHandler);
         return result;
     }
-    return LaunchWithRunnerExtension(preparedBundle, lease, startedAt,
+    return LaunchWithRunnerExtension(preparedBundle, lease, validatedArguments, startedAt,
                                      outputHandler, terminationHandler);
 #else
     NSString* dylibPath = PrepareSignedDylib(bundlePath, kLegacyRunnerExtensionIdentifier,
@@ -1012,9 +1075,15 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     }
 
     NSMutableArray<NSString*>* fullArguments = [NSMutableArray arrayWithObject:dylibPath];
-    [fullArguments addObjectsFromArray:arguments ?: @[]];
+    [fullArguments addObjectsFromArray:validatedArguments];
     const int argc = (int)fullArguments.count;
     char** argv = (char**)calloc((size_t)argc + 1, sizeof(char*));
+    if (argv == NULL) {
+        result.ran = NO; result.title = @"Avvio guest fallito";
+        result.message = @"Memoria insufficiente durante la preparazione di argv.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
     for (int i = 0; i < argc; ++i) argv[i] = (char*)fullArguments[i].fileSystemRepresentation;
     argv[argc] = NULL;
     const int exitCode = RunWithOutputCapture(entry, argc, argv, outputHandler);
