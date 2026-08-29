@@ -4,7 +4,9 @@
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Wraps a macOS arm64 tool tree with Mosaic's generic iOS provider.
-# Changelog: 2026-08-29 — initial builder.
+# Changelog:
+# - 2026-08-29: dereference command symlinks for deterministic ZIP extraction/signing.
+# - 2026-08-29: initial builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,7 +27,9 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/mosaic-tool.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 PACKAGE="$WORK/package"
 mkdir -p "$PACKAGE/lib"
-cp -R "$TREE"/. "$PACKAGE"/
+# ZIP symlink semantics differ across extractors. Materialize linked commands
+# now so every catalog command is a regular Mach-O that Mosaic can patch/sign.
+cp -RL "$TREE"/. "$PACKAGE"/
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 CXX="$(xcrun --sdk iphoneos --find clang++)"
@@ -45,6 +49,6 @@ ZIP="$OUT/$OUTPUT_NAME"
 rm -f "$ZIP"
 (
   cd "$PACKAGE"
-  /usr/bin/zip -qry "$ZIP" .
+  /usr/bin/zip -qr "$ZIP" .
 )
 printf '%s\n' "$ZIP"
