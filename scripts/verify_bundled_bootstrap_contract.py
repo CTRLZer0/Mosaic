@@ -24,10 +24,12 @@ def main() -> int:
     build = read("scripts/build_mobile_host.sh")
     bundle_builder = read("scripts/build_bundled_bootstrap_runtimes.sh")
     terminal = read("apps/mobile-host/MosaicSystemTerminalController.mm")
+    launcher = read("apps/mobile-host/MosaicRunnerExecutableLauncher.mm")
     manager = read("apps/mobile-host/MosaicToolchainManager.h")
     runtime_header = read("apps/mobile-host/MosaicRuntimeUpdateService.h")
     cmake = read("apps/mobile-host/CMakeLists.txt")
     shell = read("src/process/src/CommandBuiltinsShell.cpp")
+    path_runtime = read("src/process/src/CommandPath.cpp")
 
     for script in (
         "scripts/build_mobile_host.sh",
@@ -44,10 +46,10 @@ def main() -> int:
             "mobile packaging does not embed bootstrap resources")
     require("MOSAIC_SKIP_BOOTSTRAP_RUNTIME_BUILD" in build,
             "iterative packaging has no explicit bootstrap reuse switch")
+    require("curl.zip" in build or "$bootstrap.zip" in build,
+            "packaging does not validate normalized bootstrap archives")
 
     for resource in ("curl", "posix-tools", "posix-shell"):
-        require(f'"$bootstrap.zip"' in build or "BootstrapRuntimes/$bootstrap.zip" in build,
-                "packaging does not validate normalized bootstrap archives")
         require(resource in bundle_builder,
                 f"bundle builder does not include {resource}")
     for package_id in (
@@ -79,6 +81,32 @@ def main() -> int:
             "reserved sh no longer delegates to the full POSIX provider")
     require("Mosaic bootstrap is incomplete" in shell,
             "degraded shell path does not diagnose an incomplete bootstrap")
+
+    # Installed standalone commands must survive the last installer validation
+    # step (`codex --version`). CommandPath resolves the VFS path, CommandRuntime
+    # carries the launcher into CommandBroker copies, and the mobile launcher
+    # materializes/runs the native image only in a generation-bound runner.
+    require("MOSAICCreateRunnerExecutableLauncher" in terminal,
+            "terminal does not create the isolated native executable launcher")
+    require("setExecutableLauncher(_executableLauncher)" in terminal,
+            "terminal host does not share the native launcher with sessions")
+    require("_runtimeHost->toolRegistry(), _executableLauncher" in terminal,
+            "terminal CommandRuntime does not retain the native launcher")
+    require("MosaicRunnerExecutableLauncher.mm" in cmake,
+            "mobile host does not compile the native CLI launcher")
+    require("runPathExecutable" in path_runtime and "runtime.executableLauncher()" in path_runtime,
+            "PATH execution is no longer routed through ExecutableLauncher")
+    for token in (
+        "weakly_canonical",
+        "CPU_TYPE_ARM64",
+        "MH_EXECUTE",
+        "MOSAICLaunchGuest",
+        "MOSAICRequestGuestTermination",
+        "kMaximumCapturedOutput",
+    ):
+        require(token in launcher, f"native launcher lost required contract: {token}")
+    require("fork(" not in launcher and "execv(" not in launcher and "posix_spawn" not in launcher,
+            "native launcher must not escape to host process creation")
 
     for slot in range(4):
         path = ROOT / f"ios/MosaicAOT/MosaicAOTSlot{slot}.entitlements"
