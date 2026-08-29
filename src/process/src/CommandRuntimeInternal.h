@@ -78,6 +78,23 @@ bool writeFile(const std::filesystem::path& path,
                std::string_view contents,
                bool append,
                std::string& error);
+
+/// Resolves a command through the guest PATH without ever escaping the configured
+/// command root. Absolute/relative command paths are accepted only when they
+/// resolve inside that root. The returned path is a host path used internally.
+std::optional<std::filesystem::path> resolveExecutable(CommandEnvironment& environment,
+                                                       std::string_view command,
+                                                       std::string& error);
+
+/// Runs an executable script discovered through PATH. Shebangs for sh/bash/zsh,
+/// env, node, python and bun are translated back through CommandRuntime so the
+/// same sandbox/tool broker remains authoritative. Non-script Mach-O files are
+/// deliberately left to the isolated executable/runtime launcher.
+std::optional<CommandResult> runPathExecutable(const CommandRuntime& runtime,
+                                               const std::vector<std::string>& argv,
+                                               CommandEnvironment& environment,
+                                               std::string_view standardInput);
+
 std::optional<std::vector<Token>> tokenize(std::string_view input,
                                            const CommandLimits& limits,
                                            std::string& error);
