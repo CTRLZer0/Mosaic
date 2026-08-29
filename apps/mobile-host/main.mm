@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
  * - 2026-08-29: preserve diagnostics startup while adding profile-aware toolchain onboarding.
  * - 2026-08-29: make curl/bootstrap catalog checks silent and non-blocking.
  * - 2026-08-29: start persistent Mosaic host diagnostics before UIApplicationMain.
@@ -35,11 +36,12 @@
 #import "MosaicScenePhoneExperienceController.h"
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
+#import "MosaicToolchainRefreshScheduler.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
 @property(nonatomic, assign) BOOL automationScheduled;
-@property(nonatomic, assign) BOOL toolchainSyncScheduled;
+@property(nonatomic, assign) BOOL toolchainSyncInFlight;
 @property(nonatomic, assign) BOOL onboardingScheduled;
 @end
 
@@ -128,10 +130,10 @@
     return [[MosaicSceneDesktopExperienceController alloc] init];
 }
 
-- (void)scheduleBackgroundToolchainSync {
-    if (self.toolchainSyncScheduled) return;
-    self.toolchainSyncScheduled = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+- (void)synchronizeDueToolchainsAfterDelay:(NSTimeInterval)delay {
+    if (self.toolchainSyncInFlight) return;
+    self.toolchainSyncInFlight = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(0.0, delay) * NSEC_PER_SEC)),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [MosaicToolchainManager.sharedManager
             synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
@@ -139,6 +141,10 @@
                 NSLog(@"[MosaicToolchains] periodic source sync completed with %lu error(s)",
                       (unsigned long)errors.count);
             }
+            [MosaicToolchainRefreshScheduler scheduleNextRefresh];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.toolchainSyncInFlight = NO;
+            });
         }];
     });
 }
@@ -178,10 +184,17 @@
             installForPrimaryController:hostController];
     }
 
-    [self scheduleBackgroundToolchainSync];
+    [self synchronizeDueToolchainsAfterDelay:1.0];
     [self presentOnboardingIfNeededFrom:hostController];
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
+}
+
+- (void)sceneDidBecomeActive:(UIScene*)scene {
+    (void)scene;
+    // Re-evaluate source intervals every time the app becomes active. The
+    // service skips sources whose minimum interval has not elapsed.
+    [self synchronizeDueToolchainsAfterDelay:0.0];
 }
 
 - (void)scene:(UIScene*)scene openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts {
@@ -197,6 +210,7 @@ int main(int argc, char* argv[]) {
     @autoreleasepool {
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         [MOSAICDiagnosticsManager.sharedManager startMonitoring];
+        [MosaicToolchainRefreshScheduler registerScheduler];
         MOSAICRegisterBuiltInAccountProviders();
         NSString* delegateClassName = NSStringFromClass(MosaicMobileSceneDelegate.class);
         return UIApplicationMain(argc, argv, nil, delegateClassName);
