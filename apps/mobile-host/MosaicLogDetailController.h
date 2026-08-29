@@ -4,8 +4,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Full journal for a single session: device data, app info, session timing
-/// and the complete console output, with export.
+/// Journal for a single run: device/app metadata, bounded live console preview,
+/// non-destructive verbosity filtering and full-file export.
 @interface MosaicLogDetailController : UITableViewController
 
 - (instancetype)initWithSession:(MOSAICLogSession*)session;

@@ -9,6 +9,8 @@
  */
 #import "MosaicWorkspaceCoordinator.h"
 
+#import <objc/message.h>
+
 #import "MosaicDesktopWindowView.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -17,6 +19,17 @@ static NSString* const kWorkspaceSpaceCountKey = @"MOSAICWorkspaceSpaceCount";
 static NSString* const kWorkspaceCurrentSpaceKey = @"MOSAICWorkspaceCurrentSpace";
 static NSString* const kWorkspaceWindowStateKey = @"MOSAICWorkspaceWindowState";
 static NSInteger const kWorkspaceMaximumSpaces = 8;
+
+static UIVisualEffect* MOSAICWorkspaceGlassEffect(void) {
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    SEL selector = NSSelectorFromString(@"effectWithStyle:");
+    if (glassClass != Nil && [glassClass respondsToSelector:selector]) {
+        typedef id (*Factory)(id, SEL, NSInteger);
+        id effect = ((Factory)objc_msgSend)(glassClass, selector, 0);
+        if ([effect isKindOfClass:UIVisualEffect.class]) return effect;
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+}
 
 static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController) {
     @try {
@@ -117,9 +130,11 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 
 - (void)cycleSpaceByOffset:(NSInteger)offset {
     if (offset == 0 || self.spaceCount <= 1) return;
-    NSInteger count = self.spaceCount;
-    NSInteger next = (self.currentSpaceIndex + offset) % count;
-    if (next < 0) next += count;
+    // Spaces are a bounded desktop list. Do not wrap from the first desktop
+    // to the last (or vice versa), which made a swipe look like it created a
+    // new desktop beyond the user's current range.
+    NSInteger next = MIN(MAX(self.currentSpaceIndex + offset, 0), self.spaceCount - 1);
+    if (next == self.currentSpaceIndex) return;
     self.currentSpaceIndex = next;
     [self persistWorkspaceMetadata];
     [self applyCurrentSpaceVisibility];
@@ -192,17 +207,59 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [overlay.contentView addSubview:spaces];
 
     for (NSInteger index = 0; index < self.spaceCount; ++index) {
+        BOOL current = index == self.currentSpaceIndex;
+        UIVisualEffectView* spacePill = [[UIVisualEffectView alloc]
+            initWithEffect:MOSAICWorkspaceGlassEffect()];
+        spacePill.translatesAutoresizingMaskIntoConstraints = NO;
+        spacePill.layer.cornerRadius = 18.0;
+        spacePill.layer.cornerCurve = kCACornerCurveContinuous;
+        spacePill.clipsToBounds = YES;
+        spacePill.contentView.backgroundColor = current
+            ? [UIColor.systemBlueColor colorWithAlphaComponent:0.42]
+            : [UIColor.clearColor colorWithAlphaComponent:0.01];
+
+        UIStackView* pillContents = [[UIStackView alloc] initWithFrame:CGRectZero];
+        pillContents.translatesAutoresizingMaskIntoConstraints = NO;
+        pillContents.axis = UILayoutConstraintAxisHorizontal;
+        pillContents.alignment = UIStackViewAlignmentCenter;
+        pillContents.spacing = 2.0;
+        [spacePill.contentView addSubview:pillContents];
+
         UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-        UIButtonConfiguration* configuration = index == self.currentSpaceIndex
-            ? [UIButtonConfiguration filledButtonConfiguration]
-            : [UIButtonConfiguration tintedButtonConfiguration];
+        UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
         configuration.title = [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
-        configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        configuration.baseForegroundColor = current ? UIColor.whiteColor : UIColor.labelColor;
+        configuration.contentInsets = NSDirectionalEdgeInsetsMake(6.0, 11.0, 6.0, 4.0);
         button.configuration = configuration;
+        button.accessibilityLabel = configuration.title;
         button.tag = index;
         [button addTarget:self action:@selector(spaceButtonTapped:)
          forControlEvents:UIControlEventPrimaryActionTriggered];
-        [spaces addArrangedSubview:button];
+        [pillContents addArrangedSubview:button];
+
+        UIButton* remove = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration* removeConfiguration =
+            [UIButtonConfiguration plainButtonConfiguration];
+        removeConfiguration.image = [UIImage systemImageNamed:@"xmark"];
+        removeConfiguration.baseForegroundColor = current
+            ? [UIColor.whiteColor colorWithAlphaComponent:0.90] : UIColor.secondaryLabelColor;
+        removeConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 5.0, 4.0, 8.0);
+        remove.configuration = removeConfiguration;
+        remove.accessibilityLabel = [NSString stringWithFormat:@"Elimina Desktop %ld", (long)index + 1];
+        remove.tag = index;
+        [remove addTarget:self action:@selector(removeSpaceButtonTapped:)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        [remove.widthAnchor constraintEqualToConstant:28.0].active = YES;
+        [remove.heightAnchor constraintEqualToConstant:32.0].active = YES;
+        [pillContents addArrangedSubview:remove];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [pillContents.topAnchor constraintEqualToAnchor:spacePill.contentView.topAnchor],
+            [pillContents.bottomAnchor constraintEqualToAnchor:spacePill.contentView.bottomAnchor],
+            [pillContents.leadingAnchor constraintEqualToAnchor:spacePill.contentView.leadingAnchor],
+            [pillContents.trailingAnchor constraintEqualToAnchor:spacePill.contentView.trailingAnchor],
+        ]];
+        [spaces addArrangedSubview:spacePill];
     }
     UIButton* addSpace = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* addConfiguration = [UIButtonConfiguration plainButtonConfiguration];
@@ -310,6 +367,18 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     if (gesture.state != UIGestureRecognizerStateEnded) return;
     UIView* target = gesture.view;
     CGPoint point = [gesture locationInView:target];
+
+    // The background recognizer deliberately keeps receiving touches from
+    // controls so taps outside an application card can dismiss Mission
+    // Control. Space controls are part of the overlay too, however: tapping
+    // a desktop selector or its delete button must not dismiss the manager
+    // underneath the control action (especially while the contents are being
+    // rebuilt after a deletion).
+    UIView* spaces = self.spacesBar;
+    if (spaces != nil) {
+        CGRect converted = [target convertRect:spaces.bounds fromView:spaces];
+        if (CGRectContainsPoint(converted, point)) return;
+    }
     for (UIView* view in self.cardsContainer.subviews) {
         CGRect converted = [target convertRect:view.bounds fromView:view];
         if (CGRectContainsPoint(converted, point)) return;
@@ -331,6 +400,16 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [self applyCurrentSpaceVisibility];
     [self buildMissionControlContents];
     [self.hostController.view bringSubviewToFront:self.missionControlOverlay];
+}
+
+- (void)removeSpaceButtonTapped:(UIButton*)sender {
+    if (self.spaceCount <= 1) return;
+    NSInteger target = sender.tag;
+    if (target < 0 || target >= self.spaceCount) return;
+
+    // Prefer the previous desktop, falling back to the next one for Desktop 1.
+    NSInteger destination = target > 0 ? target - 1 : 0;
+    [self removeSpaceAtIndex:target preferredDestinationIndex:destination];
 }
 
 - (void)addSpaceTapped {

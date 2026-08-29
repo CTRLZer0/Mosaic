@@ -7,6 +7,7 @@
  * Module: derives the immutable slot sandbox from the appex bundle identifier
  * and validates generation-bound host requests against that identity.
  * Changelog:
+ * - 2026-08-29: bound generation transport keys before using them as filenames.
  * - 2026-08-29: initial strict slot/request validation contract.
  */
 
@@ -17,6 +18,7 @@ struct MosaicRunnerSlotIdentity: Sendable {
     static let extensionPrefix = "dev.mosaic.Mobile.MosaicAOT.Slot"
     static let legacyExtensionIdentifier = "dev.mosaic.Mobile.MosaicAOT"
     static let groupPrefix = "group.dev.mosaic.runner.slot"
+    static let maximumTransportKeyLength = 160
 
     let slotIndex: Int
     private let usesLegacySharedGroup: Bool
@@ -77,7 +79,10 @@ struct MosaicRunnerSlotIdentity: Sendable {
                                              expectedSlot: Int,
                                              generation: UInt64) -> Bool {
         let prefix = "s\(expectedSlot)-g\(generation)-"
-        guard key.hasPrefix(prefix), key.count > prefix.count else { return false }
+        guard key.hasPrefix(prefix),
+              key.count > prefix.count,
+              key.count <= maximumTransportKeyLength
+        else { return false }
         let suffix = key.dropFirst(prefix.count)
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
         return suffix.unicodeScalars.allSatisfy { allowed.contains($0) }
