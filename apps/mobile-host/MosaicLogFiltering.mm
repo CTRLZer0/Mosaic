@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: non-destructive verbosity filtering and bounded run-log previews.
+ * Module: non-destructive verbosity filtering and bounded run-log I/O.
  * Changelog:
+ * - 2026-08-29: copy persisted logs directly for export instead of loading them as NSString.
  * - 2026-08-29: cache classifier token tables and recognize common structured log levels.
  * - 2026-08-29: initial implementation.
  */
@@ -230,6 +231,20 @@ static NSURL* MOSAICLogURLForSession(MOSAICLogSession* session) {
     return [MOSAICLogManager.sharedManager.logsDirectory URLByAppendingPathComponent:fileName];
 }
 
+static NSString* MOSAICSafeExportComponent(NSString* value) {
+    if (value.length == 0) return @"app";
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* result = [NSMutableString string];
+    NSUInteger count = MIN(value.length, (NSUInteger)48);
+    for (NSUInteger index = 0; index < count; ++index) {
+        unichar character = [value characterAtIndex:index];
+        [result appendString:[allowed characterIsMember:character]
+            ? [NSString stringWithCharacters:&character length:1] : @"-"];
+    }
+    return result.length > 0 ? result : @"app";
+}
+
 unsigned long long MOSAICLogFileSize(MOSAICLogSession* session) {
     if (session == nil) return 0;
     NSDictionary<NSFileAttributeKey, id>* attributes =
@@ -284,6 +299,25 @@ NSString* MOSAICLoadLogPreview(MOSAICLogSession* session,
         }
     }
     return decoded ?: @"";
+}
+
+NSURL* _Nullable MOSAICExportLogFileCopy(MOSAICLogSession* session) {
+    if (session == nil) return nil;
+    MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
+    [manager flushActiveSessions];
+
+    NSURL* source = MOSAICLogURLForSession(session);
+    if (![NSFileManager.defaultManager fileExistsAtPath:source.path]) return nil;
+
+    NSString* fileName = [NSString stringWithFormat:@"%@-run-%04ld-%@.log",
+        MOSAICSafeExportComponent(session.appName), (long)session.runNumber,
+        session.shortRunID.lowercaseString.length > 0 ? session.shortRunID.lowercaseString : @"run"];
+    NSURL* destination = [[NSURL fileURLWithPath:NSTemporaryDirectory()]
+        URLByAppendingPathComponent:fileName];
+    [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
+    NSError* error = nil;
+    if (![NSFileManager.defaultManager copyItemAtURL:source toURL:destination error:&error]) return nil;
+    return destination;
 }
 
 NS_ASSUME_NONNULL_END
