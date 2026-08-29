@@ -43,6 +43,8 @@ If mmap/app-group setup is unavailable, the event falls back to JSON. A coalesci
 
 The binary record carries up to 96 bytes of UTF-8 key/text data. A larger `insertText:` payload, such as a paste or IME commit, is never truncated or split at an arbitrary UTF-8 boundary: the fast path rejects it and the public router sends the complete payload through JSON instead.
 
+The current Objective-C presenter API still materializes its small normalized event dictionary before entering the router. This is no longer serialized on the binary path. A future typed presenter API may remove that final host-side object allocation without changing the ring ABI or guest behavior.
+
 ### Guest wakeup
 
 The AppKit compatibility process does not continuously poll for ring creation.
