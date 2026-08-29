@@ -76,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [api-diff, audit, shimgen, difftest]
+        tool: [api-diff, audit, shimgen, difftest, runner-slots]
     steps:
       - name: Checkout
         shell: bash
@@ -108,5 +108,8 @@ jobs:
               ;;
             difftest)
               python3 tools/difftest/difftest.py --help
+              ;;
+            runner-slots)
+              python3 scripts/verify_runner_slot_contract.py
               ;;
           esac
