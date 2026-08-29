@@ -5,6 +5,7 @@
  *
  * Module: reusable macOS/iPadOS-style application dock presentation.
  * Changelog:
+ * - 2026-08-29: expose Store as a first-class Mosaic system application.
  * - 2026-08-29: expose app minimize/terminate and dock-hide context actions.
  * - 2026-08-29: expose native Files and Terminal system-app actions.
  * - 2026-08-28: initial dock surface and application-state indicators.
@@ -34,6 +35,7 @@ typedef NS_ENUM(NSInteger, MOSAICDockApplicationState) {
 @optional
 - (void)desktopDockDidRequestFiles:(MosaicDesktopDockView*)dock;
 - (void)desktopDockDidRequestTerminal:(MosaicDesktopDockView*)dock;
+- (void)desktopDockDidRequestStore:(MosaicDesktopDockView*)dock;
 - (void)desktopDock:(MosaicDesktopDockView*)dock
  didRequestMinimizeEntry:(MOSAICLibraryEntry*)entry;
 - (void)desktopDock:(MosaicDesktopDockView*)dock
