@@ -1,12 +1,12 @@
 /*
- * Mosaic — updateable runtime package implementation.
+ * Mosaic — updateable runtime/toolchain package implementation.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Dependency-free manifest parser, serializer and compatibility validation.
  * Changelog:
+ * - 2026-08-29: add categories, dependency IDs, bootstrap and auto-update policy.
  * - 2026-08-29: add canonical manifest serialization and 64-bit artifact sizes.
- * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/RuntimePackage.h>
 
@@ -14,6 +14,7 @@
 #include <cctype>
 #include <charconv>
 #include <sstream>
+#include <unordered_set>
 
 namespace mosaic::runtime {
 namespace {
@@ -33,21 +34,28 @@ bool safeToken(std::string_view value) {
 }
 
 bool isHex64(std::string_view value) {
-    if (value.size() != 64) return false;
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) {
+    return value.size() == 64 && std::all_of(value.begin(), value.end(), [](unsigned char c) {
         return std::isxdigit(c) != 0;
     });
 }
 
 std::vector<std::string> split(std::string_view value, char delimiter) {
     std::vector<std::string> result;
+    if (value.empty()) return result;
     while (true) {
         const size_t at = value.find(delimiter);
-        result.push_back(trim(value.substr(0, at)));
+        const std::string item = trim(value.substr(0, at));
+        if (!item.empty()) result.push_back(item);
         if (at == std::string_view::npos) break;
         value.remove_prefix(at + 1);
     }
     return result;
+}
+
+bool parseBool(std::string_view value, bool& out) {
+    if (value == "true" || value == "1" || value == "yes") { out = true; return true; }
+    if (value == "false" || value == "0" || value == "no") { out = false; return true; }
+    return false;
 }
 
 std::optional<RuntimePackageKind> packageKind(std::string_view value) {
@@ -55,6 +63,9 @@ std::optional<RuntimePackageKind> packageKind(std::string_view value) {
     if (value == "python") return RuntimePackageKind::Python;
     if (value == "bun") return RuntimePackageKind::Bun;
     if (value == "curl") return RuntimePackageKind::Curl;
+    if (value == "clang") return RuntimePackageKind::Clang;
+    if (value == "rustup") return RuntimePackageKind::Rustup;
+    if (value == "tool") return RuntimePackageKind::GenericTool;
     if (value == "custom") return RuntimePackageKind::Custom;
     return std::nullopt;
 }
@@ -65,9 +76,34 @@ std::string_view packageKindName(RuntimePackageKind kind) {
         case RuntimePackageKind::Python: return "python";
         case RuntimePackageKind::Bun: return "bun";
         case RuntimePackageKind::Curl: return "curl";
+        case RuntimePackageKind::Clang: return "clang";
+        case RuntimePackageKind::Rustup: return "rustup";
+        case RuntimePackageKind::GenericTool: return "tool";
         case RuntimePackageKind::Custom: return "custom";
     }
     return "custom";
+}
+
+std::optional<RuntimePackageCategory> packageCategory(std::string_view value) {
+    if (value == "runtime") return RuntimePackageCategory::Runtime;
+    if (value == "compiler") return RuntimePackageCategory::Compiler;
+    if (value == "toolchain") return RuntimePackageCategory::Toolchain;
+    if (value == "package-manager") return RuntimePackageCategory::PackageManager;
+    if (value == "utility") return RuntimePackageCategory::Utility;
+    if (value == "sdk") return RuntimePackageCategory::SDK;
+    return std::nullopt;
+}
+
+std::string_view packageCategoryName(RuntimePackageCategory value) {
+    switch (value) {
+        case RuntimePackageCategory::Runtime: return "runtime";
+        case RuntimePackageCategory::Compiler: return "compiler";
+        case RuntimePackageCategory::Toolchain: return "toolchain";
+        case RuntimePackageCategory::PackageManager: return "package-manager";
+        case RuntimePackageCategory::Utility: return "utility";
+        case RuntimePackageCategory::SDK: return "sdk";
+    }
+    return "runtime";
 }
 
 std::optional<RuntimeUpdateChannel> updateChannel(std::string_view value) {
@@ -88,10 +124,8 @@ std::string_view updateChannelName(RuntimeUpdateChannel channel) {
 
 template <typename Integer>
 bool parseUnsigned(std::string_view text, Integer& out) {
-    const auto* first = text.data();
-    const auto* last = first + text.size();
-    const auto parsed = std::from_chars(first, last, out);
-    return parsed.ec == std::errc{} && parsed.ptr == last;
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), out);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
 }
 
 std::vector<int> numericVersion(std::string_view value, bool& prerelease) {
@@ -110,15 +144,14 @@ std::vector<int> numericVersion(std::string_view value, bool& prerelease) {
 
 }  // namespace
 
-core::Status parseRuntimePackageManifest(std::string_view text,
-                                         RuntimePackageManifest& out) {
+core::Status parseRuntimePackageManifest(std::string_view text, RuntimePackageManifest& out) {
     RuntimePackageManifest parsed;
     RuntimePackageArtifact artifact;
     bool inArtifact = false;
     std::istringstream stream(std::string{text});
     std::string line;
     while (std::getline(stream, line)) {
-        auto current = trim(line);
+        const std::string current = trim(line);
         if (current.empty() || current[0] == '#') continue;
         if (current == "[[artifact]]") {
             if (inArtifact) parsed.artifacts.push_back(std::move(artifact));
@@ -127,9 +160,7 @@ core::Status parseRuntimePackageManifest(std::string_view text,
             continue;
         }
         const auto equals = current.find('=');
-        if (equals == std::string::npos) {
-            return core::Status::error(core::StatusCode::InvalidFormat, "runtime manifest line has no '='");
-        }
+        if (equals == std::string::npos) return core::Status::error(core::StatusCode::InvalidFormat, "package manifest line has no '='");
         const std::string key = trim(std::string_view(current).substr(0, equals));
         const std::string value = trim(std::string_view(current).substr(equals + 1));
         if (inArtifact) {
@@ -139,11 +170,8 @@ core::Status parseRuntimePackageManifest(std::string_view text,
             else if (key == "sha256") artifact.sha256 = value;
             else if (key == "entry") artifact.entryLibrary = value;
             else if (key == "symbol") artifact.providerSymbol = value;
-            else if (key == "size") {
-                if (!parseUnsigned(value, artifact.size)) {
-                    return core::Status::error(core::StatusCode::InvalidFormat, "invalid artifact size");
-                }
-            }
+            else if (key == "size" && !parseUnsigned(value, artifact.size))
+                return core::Status::error(core::StatusCode::InvalidFormat, "invalid artifact size");
             continue;
         }
         if (key == "schema") {
@@ -151,8 +179,12 @@ core::Status parseRuntimePackageManifest(std::string_view text,
         } else if (key == "id") parsed.packageID = value;
         else if (key == "kind") {
             const auto kind = packageKind(value);
-            if (!kind) return core::Status::error(core::StatusCode::InvalidFormat, "invalid runtime kind");
+            if (!kind) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package kind");
             parsed.kind = *kind;
+        } else if (key == "category") {
+            const auto category = packageCategory(value);
+            if (!category) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package category");
+            parsed.category = *category;
         } else if (key == "channel") {
             const auto channel = updateChannel(value);
             if (!channel) return core::Status::error(core::StatusCode::InvalidFormat, "invalid update channel");
@@ -162,7 +194,12 @@ core::Status parseRuntimePackageManifest(std::string_view text,
             if (!parseUnsigned(value, parsed.providerABIVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid provider ABI");
         } else if (key == "minimum_mosaic_abi") {
             if (!parseUnsigned(value, parsed.minimumMosaicABI)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid minimum Mosaic ABI");
-        } else if (key == "commands") parsed.commands = split(value, ',');
+        } else if (key == "bootstrap") {
+            if (!parseBool(value, parsed.bootstrapRequired)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid bootstrap flag");
+        } else if (key == "auto_update") {
+            if (!parseBool(value, parsed.autoUpdate)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid auto-update flag");
+        } else if (key == "depends") parsed.dependencies = split(value, ',');
+        else if (key == "commands") parsed.commands = split(value, ',');
     }
     if (inArtifact) parsed.artifacts.push_back(std::move(artifact));
     const auto status = validateRuntimePackageManifest(parsed);
@@ -171,21 +208,28 @@ core::Status parseRuntimePackageManifest(std::string_view text,
     return core::Status::ok();
 }
 
-core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manifest,
-                                              std::string& out) {
+core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manifest, std::string& out) {
     const auto status = validateRuntimePackageManifest(manifest);
     if (!status) return status;
     std::ostringstream stream;
     stream << "schema=" << manifest.schemaVersion << '\n'
            << "id=" << manifest.packageID << '\n'
            << "kind=" << packageKindName(manifest.kind) << '\n'
+           << "category=" << packageCategoryName(manifest.category) << '\n'
            << "channel=" << updateChannelName(manifest.channel) << '\n'
            << "version=" << manifest.version << '\n'
            << "provider_abi=" << manifest.providerABIVersion << '\n'
            << "minimum_mosaic_abi=" << manifest.minimumMosaicABI << '\n'
-           << "commands=";
+           << "bootstrap=" << (manifest.bootstrapRequired ? "true" : "false") << '\n'
+           << "auto_update=" << (manifest.autoUpdate ? "true" : "false") << '\n'
+           << "depends=";
+    for (size_t index = 0; index < manifest.dependencies.size(); ++index) {
+        if (index) stream << ',';
+        stream << manifest.dependencies[index];
+    }
+    stream << "\ncommands=";
     for (size_t index = 0; index < manifest.commands.size(); ++index) {
-        if (index != 0) stream << ',';
+        if (index) stream << ',';
         stream << manifest.commands[index];
     }
     stream << '\n';
@@ -216,41 +260,39 @@ int compareRuntimeVersions(std::string_view lhs, std::string_view rhs) {
     return 0;
 }
 
-std::optional<RuntimePackageArtifact> selectRuntimeArtifact(
-    const RuntimePackageManifest& manifest,
-    std::string_view platform,
-    std::string_view architecture) {
+std::optional<RuntimePackageArtifact> selectRuntimeArtifact(const RuntimePackageManifest& manifest,
+                                                            std::string_view platform,
+                                                            std::string_view architecture) {
     for (const auto& artifact : manifest.artifacts) {
         if (artifact.platform == platform && artifact.architecture == architecture) return artifact;
     }
     return std::nullopt;
 }
 
-core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manifest,
-                                             uint32_t mosaicABI) {
-    if (manifest.schemaVersion != 1 || manifest.providerABIVersion != 1) {
-        return core::Status::error(core::StatusCode::Unsupported, "unsupported runtime package/provider ABI");
-    }
-    if (manifest.minimumMosaicABI > mosaicABI) {
-        return core::Status::error(core::StatusCode::Unsupported, "runtime package requires newer Mosaic ABI");
-    }
-    if (!safeToken(manifest.packageID) || manifest.version.empty() || manifest.commands.empty()) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "runtime package identity is incomplete");
+core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manifest, uint32_t mosaicABI) {
+    if (manifest.schemaVersion != 1 || manifest.providerABIVersion != 1)
+        return core::Status::error(core::StatusCode::Unsupported, "unsupported package/provider ABI");
+    if (manifest.minimumMosaicABI > mosaicABI)
+        return core::Status::error(core::StatusCode::Unsupported, "package requires newer Mosaic ABI");
+    if (!safeToken(manifest.packageID) || manifest.version.empty() || manifest.commands.empty())
+        return core::Status::error(core::StatusCode::InvalidFormat, "package identity is incomplete");
+
+    std::unordered_set<std::string> uniqueDependencies;
+    for (const auto& dependency : manifest.dependencies) {
+        if (!safeToken(dependency) || dependency == manifest.packageID || !uniqueDependencies.insert(dependency).second)
+            return core::Status::error(core::StatusCode::InvalidFormat, "invalid package dependency");
     }
     for (const auto& command : manifest.commands) {
-        if (!safeToken(command)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid runtime command name");
+        if (!safeToken(command)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package command name");
     }
-    if (manifest.artifacts.empty()) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "runtime package has no artifacts");
-    }
+    if (manifest.artifacts.empty()) return core::Status::error(core::StatusCode::InvalidFormat, "package has no artifacts");
     for (const auto& artifact : manifest.artifacts) {
         if (!safeToken(artifact.platform) || !safeToken(artifact.architecture) ||
             artifact.url.rfind("https://", 0) != 0 || !isHex64(artifact.sha256) ||
             artifact.entryLibrary.empty() || artifact.entryLibrary.front() == '/' ||
             artifact.entryLibrary.find("..") != std::string::npos ||
-            !safeToken(artifact.providerSymbol) || artifact.size == 0) {
-            return core::Status::error(core::StatusCode::InvalidFormat, "invalid runtime package artifact");
-        }
+            !safeToken(artifact.providerSymbol) || artifact.size == 0)
+            return core::Status::error(core::StatusCode::InvalidFormat, "invalid package artifact");
     }
     return core::Status::ok();
 }
