@@ -3,9 +3,10 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Runtime descriptor, aliases, capability flags and atomic tool
- *         registration contracts for embedded userland runtimes.
+ * Module: Runtime descriptor, aliases, capability flags, caller context and
+ *         atomic tool registration contracts for embedded userland runtimes.
  * Changelog:
+ * - 2026-08-29: verify ToolRegistry preserves caller-runtime context.
  * - 2026-08-29: initial runtime adapter contract coverage.
  */
 #include <mosaic/process/RuntimeAdapter.h>
@@ -58,6 +59,24 @@ public:
     CommandResult invoke(const std::vector<std::string>& arguments,
                          CommandEnvironment& environment,
                          std::string_view standardInput) override {
+        return invokeImpl(arguments, environment, standardInput);
+    }
+
+    CommandResult invokeWithRuntime(const CommandRuntime* callerRuntime,
+                                    const std::vector<std::string>& arguments,
+                                    CommandEnvironment& environment,
+                                    std::string_view standardInput) override {
+        sawCallerRuntime = callerRuntime != nullptr;
+        return invokeImpl(arguments, environment, standardInput);
+    }
+
+    int invocations = 0;
+    bool sawCallerRuntime = false;
+
+private:
+    CommandResult invokeImpl(const std::vector<std::string>& arguments,
+                             CommandEnvironment& environment,
+                             std::string_view standardInput) {
         ++invocations;
         CommandResult result;
         result.stdoutText = arguments.front() + ":" + std::to_string(arguments.size()) + ":";
@@ -65,8 +84,6 @@ public:
         result.stdoutText += std::string(standardInput);
         return result;
     }
-
-    int invocations = 0;
 };
 
 class CollidingRuntime final : public RuntimeAdapter {
@@ -120,9 +137,14 @@ int main() {
     auto result = runtime.run("printf input | node script.js", environment);
     require(result.exitCode == 0 && result.stdoutText == "node:2:mosaic:input",
             "primary runtime command invokes adapter");
+    require(node->sawCallerRuntime,
+            "registered runtime receives exact caller CommandRuntime context");
+    node->sawCallerRuntime = false;
+
     result = runtime.run("nodejs --version", environment);
     require(result.exitCode == 0 && result.stdoutText == "nodejs:2:mosaic:",
             "runtime alias invokes same adapter");
+    require(node->sawCallerRuntime, "runtime alias preserves caller context");
     require(node->invocations == 2, "adapter lifetime shared across aliases");
 
     ToolRegistry collisionRegistry;
