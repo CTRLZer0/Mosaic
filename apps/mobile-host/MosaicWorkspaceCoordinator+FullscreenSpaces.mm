@@ -5,6 +5,7 @@
  *
  * Module: removal and compaction of dedicated fullscreen Spaces.
  * Changelog:
+ * - 2026-08-29: publish current-Space changes after fullscreen teardown.
  * - 2026-08-29: preserve destination identity when removing a lower-index Space.
  * - 2026-08-29: initial implementation.
  */
@@ -13,6 +14,9 @@
 #import "MosaicDesktopWindowView.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+static NSString* const kMosaicWorkspaceDidChangeSpaceNotification =
+    @"dev.mosaic.workspace.did-change-space";
 
 @interface MosaicWorkspaceCoordinator (FullscreenSpacesPrivate)
 @property(nonatomic, readwrite) NSInteger currentSpaceIndex;
@@ -57,6 +61,8 @@ NS_ASSUME_NONNULL_BEGIN
     [self applyCurrentSpaceVisibility];
     [self persistWindowState];
     [self rebuildMissionControlIfVisible];
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:kMosaicWorkspaceDidChangeSpaceNotification object:self];
 }
 
 @end

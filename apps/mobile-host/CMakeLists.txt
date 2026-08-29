@@ -43,6 +43,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSettingsSidebarController.mm
     MosaicResponsiveSettingsController.mm
     MosaicStorageSettingsController.mm
+    MosaicLibrarySettingsController.mm
     MosaicAppearanceSettingsController.mm
     MosaicAccountService.mm
     MosaicBuiltInAccountProviders.mm
@@ -55,11 +56,14 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopCustomizeController.mm
     MosaicDesktopWindowView.mm
     MosaicDesktopWindowView+WorkspaceState.mm
+    MosaicDesktopWindowView+MacChrome.mm
     MosaicDesktopGuestLaunchCoordinator.mm
     MosaicDesktopController+GuestLifecycle.mm
+    MosaicDesktopController+DockVisibility.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
     MosaicWorkspaceCoordinator+FullscreenSpaces.mm
+    MosaicWorkspaceCoordinator+AnimatedPaging.mm
     MosaicCommandPaletteController.mm
     MosaicActivityCenter.mm
     MosaicCompatibilityDoctor.mm
@@ -75,10 +79,12 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicPhoneHomeEditorController.mm
     MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
+    MosaicDesktopDockView+VisibilityMenu.mm
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
     MosaicDesktopExperienceController+SystemApps.mm
     MosaicSceneDesktopExperienceController.mm
+    MosaicSceneDesktopExperienceController+NativeFullscreen.mm
     MosaicExternalDisplayCoordinator.mm
     MosaicPhoneExternalControlController.mm
     MosaicPhoneController.mm
@@ -87,6 +93,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicScenePhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
+    MosaicStoreVisualPolish.mm
     MosaicStoreController.mm
     MosaicGridController.mm
     MosaicGridController+DesktopChrome.mm

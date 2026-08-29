@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-29: route Library to the dedicated per-app maintenance browser.
  * - 2026-08-29: keep category navigation in the primary column of expanded split settings.
  * - 2026-08-29: expose the phone Home editor only on iPhone.
  * - 2026-08-29: push details on compact phone navigation instead of requiring a split view.
@@ -15,6 +16,7 @@
 
 #import "MosaicAccountController.h"
 #import "MosaicAppearanceSettingsController.h"
+#import "MosaicLibrarySettingsController.h"
 #import "MosaicLogOverviewController.h"
 #import "MosaicPhoneHomeEditorController.h"
 #import "MosaicResponsiveSettingsController.h"
@@ -137,7 +139,7 @@ static NSString* const kRouteDeveloper = @"developer";
     if ([route isEqualToString:kRouteAppearance]) return [[MosaicAppearanceSettingsController alloc] init];
     if ([route isEqualToString:kRoutePhoneHome]) return [[MosaicPhoneHomeEditorController alloc] init];
     if ([route isEqualToString:kRouteLibrary]) {
-        return [[MosaicStorageSettingsController alloc] initWithMode:MOSAICStorageSettingsModeLibrary];
+        return [[MosaicLibrarySettingsController alloc] init];
     }
     if ([route isEqualToString:kRouteStorage]) {
         return [[MosaicStorageSettingsController alloc] initWithMode:MOSAICStorageSettingsModeStorage];
