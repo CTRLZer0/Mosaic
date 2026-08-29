@@ -8,6 +8,7 @@ on:
         required: true
         type: choice
         options:
+          - archive-tools
           - node
           - python
           - bun
@@ -56,6 +57,8 @@ jobs:
             --artifact "$MOSAIC_PACKAGE_FILE"
             --output ".build/runtime-catalog/$name"
             --package-id "$MOSAIC_PACKAGE_ID"
+            --name "$MOSAIC_PACKAGE_NAME"
+            --summary "$MOSAIC_PACKAGE_SUMMARY"
             --kind "$MOSAIC_PACKAGE_KIND"
             --category "$MOSAIC_PACKAGE_CATEGORY"
             --audience "$MOSAIC_PACKAGE_AUDIENCE"
