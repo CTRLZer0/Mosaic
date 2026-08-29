@@ -3,14 +3,20 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Thin ABI-v1 wrapper around nodejs-mobile's stable node_start entry.
- * Changelog: 2026-08-29 — initial provider.
+ * Module: ABI-v1 wrapper around nodejs-mobile with bundled npm/npx dispatch.
+ * Changelog:
+ * - 2026-08-29: resolve bundled npm/npx relative to the provider package.
+ * - 2026-08-29: initial provider.
  */
 #include <mosaic/runtime/RuntimeProviderABI.h>
 #include "../common/MosaicProviderStdio.h"
 
+#include <dlfcn.h>
+
 #include <atomic>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern "C" int node_start(int argc, char* argv[]);
@@ -23,6 +29,53 @@ namespace {
 using namespace mosaic::runtime::provider;
 
 std::atomic<InvocationState*> activeInvocation{nullptr};
+
+std::string commandName(std::string_view command) {
+    const size_t slash = command.find_last_of('/');
+    if (slash != std::string_view::npos) command.remove_prefix(slash + 1);
+    return std::string(command);
+}
+
+std::filesystem::path packageRoot() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void*>(&packageRoot), &info) == 0 || info.dli_fname == nullptr) return {};
+    // Package layout: <root>/lib/NodeProvider.dylib.
+    return std::filesystem::path(info.dli_fname).parent_path().parent_path();
+}
+
+bool prepareNodeArguments(const MosaicRuntimeRequestV1* request,
+                          std::vector<std::string>& storage,
+                          std::string& error) {
+    storage.reserve(static_cast<size_t>(request->argc) + 2);
+    for (int index = 0; index < request->argc; ++index) storage.emplace_back(request->argv[index]);
+    if (storage.empty()) {
+        error = "Node.js invocation has no argv[0]";
+        return false;
+    }
+
+    const std::string command = commandName(storage.front());
+    if (command != "npm" && command != "npx") return true;
+    const auto root = packageRoot();
+    if (root.empty()) {
+        error = "cannot resolve Node.js runtime package root";
+        return false;
+    }
+    const auto cli = root / "Resources" / "npm" / "bin" /
+        (command == "npm" ? "npm-cli.js" : "npx-cli.js");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(cli, ec) || ec) {
+        error = "bundled " + command + " CLI is missing";
+        return false;
+    }
+
+    std::vector<std::string> rewritten;
+    rewritten.reserve(storage.size() + 1);
+    rewritten.emplace_back("node");
+    rewritten.push_back(cli.string());
+    for (size_t index = 1; index < storage.size(); ++index) rewritten.push_back(std::move(storage[index]));
+    storage = std::move(rewritten);
+    return true;
+}
 
 int runNode(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
     if (request == nullptr || host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
@@ -37,9 +90,23 @@ int runNode(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         activeInvocation.store(nullptr);
         return 126;
     }
+
     std::vector<std::string> storage;
-    auto argv = mutableArgv(request, storage);
-    const int result = node_start(request->argc, argv.data());
+    std::string argumentError;
+    if (!prepareNodeArguments(request, storage, argumentError)) {
+        const std::string message = "mosaic-node: " + argumentError + "\n";
+        host->write_output(host->context, MOSAIC_PROVIDER_STDERR_V1,
+                           message.data(), message.size());
+        stdio.stop();
+        host->set_invocation_context(host->context, nullptr);
+        activeInvocation.store(nullptr);
+        return 126;
+    }
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& value : storage) argv.push_back(value.data());
+    argv.push_back(nullptr);
+    const int result = node_start(static_cast<int>(storage.size()), argv.data());
     stdio.stop();
     host->set_invocation_context(host->context, nullptr);
     activeInvocation.store(nullptr);
