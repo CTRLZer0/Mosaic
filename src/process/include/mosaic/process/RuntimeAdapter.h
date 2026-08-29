@@ -7,6 +7,7 @@
  * Module: Common adapter interface for embedded runtimes such as Node.js,
  *         CPython and Bun exposed through Mosaic's in-process command layer.
  * Changelog:
+ * - 2026-08-29: expose caller-runtime context for synchronous child-tool brokers.
  * - 2026-08-29: attach a session-scoped external command broker to runtime processes.
  * - 2026-08-29: add long-lived interactive runtime process contract.
  * - 2026-08-29: make runtime capability masks safely composable.
@@ -96,6 +97,19 @@ public:
     virtual CommandResult invoke(const std::vector<std::string>& arguments,
                                  CommandEnvironment& environment,
                                  std::string_view standardInput) = 0;
+
+    /// Context-aware synchronous invocation. Existing adapters keep the old
+    /// contract by default; providers that can spawn child tools override this
+    /// method to derive a CommandBroker from the exact caller runtime instead
+    /// of escaping to host fork/exec semantics.
+    virtual CommandResult invokeWithRuntime(const CommandRuntime* callerRuntime,
+                                            const std::vector<std::string>& arguments,
+                                            CommandEnvironment& environment,
+                                            std::string_view standardInput) {
+        (void)callerRuntime;
+        return invoke(arguments, environment, standardInput);
+    }
+
     virtual std::unique_ptr<RuntimeProcess> createProcess(RuntimeProcessSpec spec) {
         (void)spec;
         return {};

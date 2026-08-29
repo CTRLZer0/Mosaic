@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // Module: mvdan/sh interpreter with external execution delegated to Mosaic.
+// Changelog:
+// - 2026-08-29: route command -v through Mosaic and normalize host/guest cwd boundaries.
 package main
 
 /*
@@ -79,6 +81,8 @@ import (
     "mvdan.cc/sh/v3/syntax"
 )
 
+const mosaicCommandVMarker = "__mosaic_command_v"
+
 type shellWriters struct {
     stdout io.Writer
     stderr io.Writer
@@ -92,19 +96,52 @@ func guestRoot() string {
     return filepath.Clean(root)
 }
 
+func pathInside(root, child string) (string, bool) {
+    rel, err := filepath.Rel(root, child)
+    if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+        return "", false
+    }
+    return rel, true
+}
+
+// The C++ provider must chdir to a real directory because mvdan's Runner.Dir
+// validates it through the host filesystem. Convert that host directory back
+// into a guest path whenever it crosses the Mosaic command broker boundary.
+func hostDirToGuest(dir string) (string, error) {
+    root := guestRoot()
+    clean := filepath.Clean(dir)
+    if root != "/" {
+        if rel, ok := pathInside(root, clean); ok {
+            if rel == "." {
+                return "/", nil
+            }
+            return "/" + filepath.ToSlash(rel), nil
+        }
+    }
+    if filepath.IsAbs(clean) {
+        // A directory already expressed in the virtual namespace is valid as
+        // long as normal lexical cleanup cannot climb above '/'.
+        return filepath.Clean("/" + strings.TrimPrefix(clean, "/")), nil
+    }
+    return "", os.ErrPermission
+}
+
 func guestToHost(dir, path string) (string, error) {
     if path == "/dev/null" {
         return path, nil
     }
     root := guestRoot()
+    guestDir, err := hostDirToGuest(dir)
+    if err != nil {
+        return "", err
+    }
     guest := path
     if !filepath.IsAbs(guest) {
-        guest = filepath.Join(dir, guest)
+        guest = filepath.Join(guestDir, guest)
     }
     guest = filepath.Clean("/" + strings.TrimPrefix(guest, "/"))
     host := filepath.Join(root, strings.TrimPrefix(guest, "/"))
-    rel, err := filepath.Rel(root, host)
-    if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+    if _, ok := pathInside(root, host); !ok {
         return "", os.ErrPermission
     }
     return host, nil
@@ -156,6 +193,21 @@ func stdinBytes(reader io.Reader) ([]byte, error) {
     return io.ReadAll(io.LimitReader(reader, 16*1024*1024+1))
 }
 
+// mvdan implements `command -v` internally with host os.Stat/LookPath. That is
+// incorrect for Mosaic because package commands live in ToolRegistry rather
+// than the host PATH. Rewrite only the lookup form into a private external
+// command; the execution middleware below translates it back to Mosaic's
+// reserved `command -v` builtin through CommandBroker.
+func mosaicCallHandler(_ context.Context, args []string) ([]string, error) {
+    if len(args) >= 3 && args[0] == "command" && args[1] == "-v" {
+        rewritten := make([]string, 1, len(args)-1)
+        rewritten[0] = mosaicCommandVMarker
+        rewritten = append(rewritten, args[2:]...)
+        return rewritten, nil
+    }
+    return args, nil
+}
+
 func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFunc) interp.ExecHandlerFunc {
     return func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
         return func(ctx context.Context, args []string) error {
@@ -171,12 +223,24 @@ func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFu
                 return errors.New("mosaic shell: child stdin exceeds 16 MiB")
             }
 
-            argv, freeArgv := cStrings(args)
+            brokerArgs := args
+            if args[0] == mosaicCommandVMarker {
+                brokerArgs = make([]string, 2, len(args)+1)
+                brokerArgs[0] = "command"
+                brokerArgs[1] = "-v"
+                brokerArgs = append(brokerArgs, args[1:]...)
+            }
+
+            argv, freeArgv := cStrings(brokerArgs)
             defer freeArgv()
             envValues := environmentPairs(hc.Env)
             envp, freeEnv := cStrings(envValues)
             defer freeEnv()
-            cwd := C.CString(hc.Dir)
+            guestCwd, err := hostDirToGuest(hc.Dir)
+            if err != nil {
+                return err
+            }
+            cwd := C.CString(guestCwd)
             defer C.free(unsafe.Pointer(cwd))
 
             writers := cgo.NewHandle(shellWriters{stdout: hc.Stdout, stderr: hc.Stderr})
@@ -187,7 +251,7 @@ func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFu
             }
             status := int(C.mosaic_shell_broker_run(
                 broker,
-                C.int(len(args)),
+                C.int(len(brokerArgs)),
                 (**C.char)(argv),
                 (**C.char)(envp),
                 cwd,
@@ -327,6 +391,7 @@ func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char,
         interp.Env(expand.ListEnviron(envValues...)),
         interp.StdIO(os.Stdin, os.Stdout, os.Stderr),
         interp.Params(append([]string{"--"}, params...)...),
+        interp.CallHandler(mosaicCallHandler),
         interp.ExecHandlers(brokerMiddleware(broker)),
         interp.OpenHandler(openHandler),
         interp.ReadDirHandler2(readDirHandler),

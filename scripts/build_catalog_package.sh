@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Normalizes package metadata for Mosaic's updateable package catalog.
 # Changelog:
+# - 2026-08-29: add Toybox/One True Awk POSIX tools bootstrap package.
+# - 2026-08-29: add POSIX shell as automatic bootstrap infrastructure.
 # - 2026-08-29: add product-facing name/summary and archive-tools package.
 # - 2026-08-29: classify packages for developer/end-user onboarding.
 # - 2026-08-29: derive generic toolchain commands directly from packaged bin/ entries.
@@ -12,7 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PACKAGE="${1:?usage: build_catalog_package.sh curl|archive-tools|node|python|bun|clang|rust}"
+PACKAGE="${1:?usage: build_catalog_package.sh curl|posix-shell|posix-tools|archive-tools|node|python|bun|clang|rust}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
 mkdir -p "$OUT"
 BEFORE="$(mktemp)"
@@ -22,6 +24,8 @@ find "$OUT" -maxdepth 1 -type f -name '*.zip' -print | sort > "$BEFORE"
 
 case "$PACKAGE" in
   curl)          "$ROOT/scripts/build_curl_runtime_ios.sh" ;;
+  posix-shell)   "$ROOT/scripts/build_posix_shell_runtime_ios.sh" ;;
+  posix-tools)   "$ROOT/scripts/build_posix_tools_runtime_mosaic.sh" ;;
   archive-tools) "$ROOT/scripts/build_archive_tools_runtime_ios.sh" ;;
   node)          "$ROOT/scripts/build_node_runtime_ios.sh" ;;
   python)        "$ROOT/scripts/build_python_runtime_ios.sh" ;;
@@ -65,6 +69,16 @@ case "$PACKAGE" in
     ID="org.mosaic.runtime.curl"; NAME="curl"; SUMMARY="Network transfer utility used by Mosaic and command-line workflows."
     KIND="curl"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
     COMMANDS="curl"; ENTRY="lib/CurlProvider.dylib"; DEPENDS=""; BOOTSTRAP=1; AUTO=1 ;;
+  posix-tools)
+    ID="org.mosaic.runtime.posix-tools"; NAME="POSIX Tools"; SUMMARY="Portable awk, find, sed, checksums and common command-line utilities for scripts and installers."
+    KIND="tool"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
+    COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
+    DEPENDS=""; BOOTSTRAP=1; AUTO=1 ;;
+  posix-shell)
+    ID="org.mosaic.runtime.posix-shell"; NAME="POSIX Shell"; SUMMARY="Full POSIX shell engine used by installers, scripts and command-line workflows."
+    KIND="custom"; CATEGORY="runtime"; AUDIENCE="all"; CHANNEL="stable"
+    COMMANDS="mosaic-posix-sh"; ENTRY="lib/PosixShellProvider.dylib"
+    DEPENDS="org.mosaic.runtime.posix-tools"; BOOTSTRAP=1; AUTO=1 ;;
   archive-tools)
     ID="org.mosaic.tool.archive-tools"; NAME="Archive Tools"; SUMMARY="tar, unzip, gzip and gunzip for archives and downloaded packages."
     KIND="tool"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"

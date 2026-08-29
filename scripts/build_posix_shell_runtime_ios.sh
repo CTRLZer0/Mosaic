@@ -65,3 +65,6 @@ echo "Version: $VERSION"
 echo "Minimum Mosaic ABI: 2"
 echo "Entry: lib/PosixShellProvider.dylib"
 echo "Commands: mosaic-posix-sh"
+# Machine-readable output consumed by runtime-catalog publishing workflows.
+echo "MOSAIC_POSIX_SHELL_PACKAGE=$ZIP"
+echo "MOSAIC_POSIX_SHELL_VERSION=$VERSION"

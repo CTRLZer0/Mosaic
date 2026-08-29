@@ -6,6 +6,7 @@
  *
  * Module: Multi-source runtime/toolchain catalog discovery, install/update and rollback.
  * Changelog:
+ * - 2026-08-29: expose the canonical package-store root to runtime consumers.
  * - 2026-08-29: add persistent user sources, per-source schedules and provenance.
  * - 2026-08-29: expose product-facing package display metadata.
  * - 2026-08-29: support one catalog source containing multiple runtime manifests.
@@ -15,6 +16,19 @@
 #include <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+/// Canonical Application Support location used by both the updater and runtime
+/// consumers. Keeping this path centralized prevents a terminal/runner from
+/// accidentally bootstrapping a different package store than the updater.
+NS_INLINE NSURL* MOSAICRuntimePackageStoreRootURL(void) {
+    NSURL* applicationSupport = [NSFileManager.defaultManager
+        URLForDirectory:NSApplicationSupportDirectory
+               inDomain:NSUserDomainMask
+      appropriateForURL:nil
+                 create:YES
+                  error:nil];
+    return [applicationSupport URLByAppendingPathComponent:@"Mosaic/Runtimes" isDirectory:YES];
+}
 
 @interface MOSAICRuntimeSource : NSObject <NSCopying>
 @property(nonatomic, copy) NSString* identifier;
