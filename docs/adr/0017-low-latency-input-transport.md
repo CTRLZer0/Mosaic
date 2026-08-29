@@ -35,6 +35,20 @@ The writer never overwrites unread records. Reaching the absolute capacity is di
 
 Ring ABI v2 assigns one previously reserved record byte to transport flags. A stale ring from an older ABI is not rewritten in place: the producer unlinks and recreates the ring inode. This both discards stale counters/records and generates a namespace event visible to a guest that may already be waiting after rejecting the old version.
 
+### Filesystem transport boundary
+
+The mmap ring and ordered text sidecars are inside an application-group container that is also visible to the guest runner. The host must therefore not treat path strings inside that namespace as inherently trustworthy.
+
+Both producer and consumer walk the transport hierarchy with directory file descriptors. Every intermediate component is opened with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, and final ring/sidecar files are opened relative to the verified parent with `openat` plus `O_NOFOLLOW`. Ring and sidecar consumers additionally require a regular file with the exact/bounded expected size before mapping or reading it.
+
+This applies to:
+
+- `MosaicRunner/input/<input-key>.ring` creation, stale-ABI replacement and mmap attach;
+- the vnode watcher, which observes an already-open verified `input` directory descriptor rather than reopening a composed path;
+- `MosaicRunner/input-text/<input-key>/<token>.utf8` creation, read and deletion.
+
+The design prevents an untrusted guest from replacing an intermediate directory with a symlink and redirecting host transport I/O outside the intended namespace. Ring replacement and sidecar cleanup use `unlinkat` against the verified parent descriptor.
+
 ### Typed host producer
 
 `MosaicInputTransport.h` exposes `MOSAICGuestInputEvent`, a fixed-layout 56-byte POD description of pointer, scroll and key metadata. It intentionally contains no Objective-C object pointers. Keyboard text is supplied separately because pointer/scroll events should not participate in ARC object traffic at all.
@@ -58,12 +72,12 @@ Larger text, such as paste, IME commits or long Terminal submissions, must not s
 For text larger than 96 bytes and up to 1 MiB, the producer therefore uses a session-scoped sidecar:
 
 1. under the same producer lock used for ring publication, encode the complete UTF-8 payload;
-2. write it under `MosaicRunner/input-text/<input-key>/<opaque-token>.utf8`;
-3. close the sidecar completely;
+2. create/open the sidecar hierarchy with no-follow directory FDs;
+3. write `MosaicRunner/input-text/<input-key>/<opaque-token>.utf8` completely and close it;
 4. put only the validated opaque token in the next ring record and set `MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR`;
 5. publish that record through the same FIFO ring as every subsequent key transition.
 
-The guest encounters the reference in FIFO order, validates the token, opens the sidecar with `O_NOFOLLOW`, requires a regular file no larger than 1 MiB, reads the complete payload, unlinks the single-use file, decodes UTF-8 and only then constructs the corresponding `NSEvent`.
+The guest encounters the reference in FIFO order, validates the token, walks the same hierarchy through no-follow directory FDs, requires a regular file no larger than 1 MiB, reads the complete payload, unlinks the single-use file, decodes UTF-8 and only then constructs the corresponding `NSEvent`.
 
 If ring publication fails after a sidecar was created, the producer removes that sidecar immediately.
 
@@ -81,7 +95,7 @@ If even the 128-slot critical reserve is exhausted, a critical transition likewi
 
 The AppKit compatibility process does not continuously poll for ring creation.
 
-Before the ring exists it watches the shared input directory using a vnode dispatch source. Creation/extension of the ring wakes the guest, which maps and validates it. A short delayed retry closes the `ftruncate` versus metadata-publication race. ABI replacement recreates the ring inode so a guest waiting on an incompatible stale file receives a directory event instead of depending on mmap-write notification behavior.
+Before the ring exists it creates/opens the verified `MosaicRunner/input` directory hierarchy through no-follow directory FDs and watches that descriptor with a vnode dispatch source. Creation/extension/replacement of the ring wakes the guest, which opens the final filename with `openat`, validates the regular file and ABI, and then maps it. A short delayed retry closes the `ftruncate` versus metadata-publication race. ABI replacement recreates the ring inode so a guest waiting on an incompatible stale file receives a directory event instead of depending on mmap-write notification behavior.
 
 After attachment, an `NSTimer` in `NSRunLoopCommonModes` drains the ring at 120 Hz. This wakes the AppKit run loop independently of the legacy 50 ms JSON/control polling interval without forcing the entire application loop to spin at a higher frequency.
 
@@ -126,11 +140,11 @@ When runner-slot transport becomes generation-bound end-to-end, each ring and it
 - absolute full-ring rejection without unread overwrite;
 - wraparound across multiple ring capacities.
 
-The shared ring header is valid as both C11 and C++20 and has previously been compile-smoked with `-Wall -Wextra -Werror -pedantic`; the v2 header must be revalidated by CI/device build once runner infrastructure executes jobs again.
+The v2 shared ring header has been compile-smoked locally as both C11 and C++20 with `-Wall -Wextra -Werror -pedantic`. This validates the dependency-neutral ABI/header contract, not the signed iOS integration.
 
 The typed producer contract has a compile-time 56-byte size assertion and compile-time checks that its event-kind values remain aligned with the ring ABI.
 
-End-to-end device validation must additionally measure physical HID/touch-to-`NSEvent` latency and verify long drags, rapid button transitions, sustained scroll bursts, hardware keyboard input, ordered long paste/IME delivery, sidecar cleanup and stale-ring upgrade behavior.
+End-to-end device validation must additionally measure physical HID/touch-to-`NSEvent` latency and verify long drags, rapid button transitions, sustained scroll bursts, hardware keyboard input, ordered long paste/IME delivery, sidecar cleanup, no-follow transport traversal and stale-ring upgrade behavior.
 
 ## Consequences
 
@@ -140,6 +154,7 @@ End-to-end device validation must additionally measure physical HID/touch-to-`NS
 - the normal AppKit 50 ms control-poll cadence no longer determines pointer latency;
 - bounded large text remains in the same FIFO ordering domain as subsequent key events;
 - sidecar file I/O is paid only by text that exceeds the 96-byte inline record capacity;
+- guest-visible transport paths no longer rely on symlink-following path traversal;
 - geometry from ADR 0016 remains unchanged and independently testable;
 - backpressure behavior is explicit and bounded;
 - the legacy JSON transport remains available as a fail-safe and control channel;
