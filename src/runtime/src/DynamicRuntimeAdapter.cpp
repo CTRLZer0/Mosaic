@@ -5,11 +5,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: expose session-scoped external command broker to providers.
  * - 2026-08-29: publish live invocation context and use component-wise root validation.
  * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimeProviderABI.h>
+#include <mosaic/process/CommandBroker.h>
 
 #include <dlfcn.h>
 
@@ -75,6 +77,8 @@ MosaicProviderSignalV1 toProviderSignal(ProcessSignal signal) {
 struct HostContext {
     std::shared_ptr<ProcessTransport> transport;
     std::atomic<void*>* invocationContext = nullptr;
+    MosaicCommandBrokerV1 brokerABI{};
+    bool hasBroker = false;
 };
 
 size_t hostReadStdin(void* opaque, void* buffer, size_t capacity) {
@@ -140,6 +144,7 @@ MosaicRuntimeHostV1 makeHost(HostContext& context) {
         hostTakeSignals,
         hostTerminalSize,
         hostSetInvocationContext,
+        context.hasBroker ? &context.brokerABI : nullptr,
     };
 }
 
@@ -171,10 +176,7 @@ private:
 struct DynamicRuntimeAdapter::ProviderLibrary {
     void* handle = nullptr;
     const MosaicRuntimeProviderV1* provider = nullptr;
-
-    ~ProviderLibrary() {
-        if (handle != nullptr) dlclose(handle);
-    }
+    ~ProviderLibrary() { if (handle != nullptr) dlclose(handle); }
 };
 
 namespace {
@@ -209,7 +211,11 @@ Status ProviderProcess::start(const std::shared_ptr<ProcessTransport>& transport
         MosaicRuntimeRequestV1 request{
             static_cast<int>(argv.size()), argv.data(), cwd.c_str(), envp.data(), spec_.terminal ? 1 : 0
         };
-        HostContext hostContext{transport_, &invocationContext_};
+        HostContext hostContext{transport_, &invocationContext_, {}, false};
+        if (spec_.commandBroker != nullptr) {
+            hostContext.brokerABI = spec_.commandBroker->cABI();
+            hostContext.hasBroker = true;
+        }
         const auto host = makeHost(hostContext);
         const int exitCode = provider_->provider->run(&request, &host);
         invocationContext_.store(nullptr, std::memory_order_release);
