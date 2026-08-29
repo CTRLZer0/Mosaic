@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: weak routing of phone-controller input to the current guest target.
+ * Changelog:
+ * - 2026-08-29: add conditional target clearing for concurrent scene-safe focus changes.
  */
 #import <UIKit/UIKit.h>
 
@@ -16,8 +18,14 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICRemoteInputTargetDidChangeNotif
 @interface MosaicRemoteInputRouter : NSObject
 + (instancetype)sharedRouter;
 
+/// The guest that currently owns remote phone/controller input. This is a
+/// presentation/focus target, not a registry of all live guest processes.
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* activeGuestController;
 @property(nonatomic, readonly) BOOL hasActiveGuest;
+
+/// Clears the target only when it still matches `controller`. This prevents a
+/// late minimize/termination from App A from erasing a newer focus on App B.
+- (void)clearActiveGuestControllerIfMatches:(MosaicGuestConsoleController*)controller;
 
 - (void)sendPointerPhase:(NSString*)phase
           normalizedPoint:(CGPoint)normalizedPoint
