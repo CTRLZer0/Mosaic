@@ -4,14 +4,20 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: rustup-compatible control surface for Mosaic-managed signed Rust toolchains.
- * Changelog: 2026-08-29 — initial stable-channel frontend.
+ * Changelog:
+ * - 2026-08-29: execute rustup run targets through virtual posix_spawn/waitpid.
+ * - 2026-08-29: initial stable-channel frontend.
  */
 #include <filesystem>
 #include <iostream>
+#include <spawn.h>
 #include <string>
 #include <string_view>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+
+extern char** environ;
 
 #ifndef MOSAIC_RUSTUP_COMPAT_VERSION
 #define MOSAIC_RUSTUP_COMPAT_VERSION "1.29.0"
@@ -37,8 +43,22 @@ int runSibling(const std::filesystem::path& bin, int argc, char** argv, int firs
     child.push_back(executableStorage.data());
     for (int index = firstArgument + 1; index < argc; ++index) child.push_back(argv[index]);
     child.push_back(nullptr);
-    execv(executableStorage.c_str(), child.data());
-    perror("rustup run");
+
+    pid_t pid = 0;
+    const int spawnStatus = posix_spawn(&pid, executableStorage.c_str(), nullptr, nullptr,
+                                        child.data(), environ);
+    if (spawnStatus != 0) {
+        std::cerr << "rustup: failed to start " << command << ": "
+                  << std::strerror(spawnStatus) << '\n';
+        return 1;
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        perror("rustup waitpid");
+        return 1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return 1;
 }
 }  // namespace
@@ -95,8 +115,6 @@ int main(int argc, char** argv) {
         return runSibling(bin, argc, argv, 3);
     }
     if (command == "update" || command == "check") {
-        // Executable updates must pass through Mosaic's hash/sign/activation
-        // pipeline; rustup downloading raw Mach-O files would bypass it.
         std::cout << "info: Rust updates are managed automatically by Mosaic Toolchains\n"
                   << "info: active rustc version " << MOSAIC_RUST_TOOLCHAIN_VERSION << "\n";
         return 0;
