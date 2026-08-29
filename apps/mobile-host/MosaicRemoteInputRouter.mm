@@ -2,6 +2,9 @@
  * Mosaic — remote input router.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Changelog:
+ * - 2026-08-29: conditionally clear the weak target under concurrent focus changes.
  */
 #import "MosaicRemoteInputRouter.h"
 
@@ -28,10 +31,17 @@ NSNotificationName const MOSAICRemoteInputTargetDidChangeNotification =
 }
 
 - (void)setActiveGuestController:(MosaicGuestConsoleController*)activeGuestController {
+    NSAssert(NSThread.isMainThread, @"Remote input focus must change on the main thread.");
     if (_activeGuestController == activeGuestController) return;
     _activeGuestController = activeGuestController;
     [NSNotificationCenter.defaultCenter
         postNotificationName:MOSAICRemoteInputTargetDidChangeNotification object:self];
+}
+
+- (void)clearActiveGuestControllerIfMatches:(MosaicGuestConsoleController*)controller {
+    NSAssert(NSThread.isMainThread, @"Remote input focus must change on the main thread.");
+    if (controller == nil || _activeGuestController != controller) return;
+    self.activeGuestController = nil;
 }
 
 - (BOOL)hasActiveGuest { return _activeGuestController != nil; }
