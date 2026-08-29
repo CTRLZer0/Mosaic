@@ -58,6 +58,7 @@ jobs:
             --package-id "$MOSAIC_PACKAGE_ID"
             --kind "$MOSAIC_PACKAGE_KIND"
             --category "$MOSAIC_PACKAGE_CATEGORY"
+            --audience "$MOSAIC_PACKAGE_AUDIENCE"
             --channel "$MOSAIC_PACKAGE_CHANNEL"
             --version "$MOSAIC_PACKAGE_VERSION"
             --commands "$MOSAIC_PACKAGE_COMMANDS"
