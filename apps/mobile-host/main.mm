@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: register toolchain BG refresh from application launch lifecycle.
  * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
  * - 2026-08-29: preserve diagnostics startup while adding profile-aware toolchain onboarding.
  * - 2026-08-29: make curl/bootstrap catalog checks silent and non-blocking.
@@ -38,7 +39,7 @@
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
 
-@interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@interface MosaicMobileSceneDelegate : UIResponder <UIApplicationDelegate, UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
 @property(nonatomic, assign) BOOL automationScheduled;
 @property(nonatomic, assign) BOOL toolchainSyncInFlight;
@@ -46,6 +47,16 @@
 @end
 
 @implementation MosaicMobileSceneDelegate
+
+- (BOOL)application:(UIApplication*)application
+    didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id>*)launchOptions {
+    (void)application;
+    (void)launchOptions;
+    // Apple requires every permitted BGTask identifier to be registered before
+    // the application launch sequence completes.
+    [MosaicToolchainRefreshScheduler registerScheduler];
+    return YES;
+}
 
 - (void)captureAutomationScreenshot {
     if (self.mainWindow == nil || !self.mainWindow.windowScene) return;
@@ -210,7 +221,6 @@ int main(int argc, char* argv[]) {
     @autoreleasepool {
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         [MOSAICDiagnosticsManager.sharedManager startMonitoring];
-        [MosaicToolchainRefreshScheduler registerScheduler];
         MOSAICRegisterBuiltInAccountProviders();
         NSString* delegateClassName = NSStringFromClass(MosaicMobileSceneDelegate.class);
         return UIApplicationMain(argc, argv, nil, delegateClassName);
