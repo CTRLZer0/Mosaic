@@ -5,9 +5,10 @@
  *
  * Module: scene-local guest focus and authoritative terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: remove duplicate launch accounting wrapper from scene presentation.
  * - 2026-08-29: make Close request exact process termination instead of presentation-only minimize.
  * - 2026-08-29: centralize launch/termination resource accounting in the embedded guest controller.
- * - 2026-08-29: bind start/focus/termination to adaptive runner resource policy.
+ * - 2026-08-29: bind focus to adaptive runner resource policy.
  * - 2026-08-29: initial concurrent-scene focus/lifecycle ownership.
  */
 #import "MosaicSceneDesktopExperienceController.h"
@@ -20,14 +21,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Accessors implemented by MosaicDesktopController. Redeclaring this narrow
-/// internal surface keeps scene ownership typed without KVC/runtime ivar access.
 @interface MosaicDesktopController (MosaicSceneLifecycleHooks)
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString*, MosaicDesktopWindowView*>* guestWindows;
 @property(nonatomic, strong, readonly) NSMutableDictionary<NSString*, MosaicGuestConsoleController*>* guestControllers;
 @end
 
-/// Internal experience hooks already implemented by the direct superclass.
 @interface MosaicDesktopExperienceController (MosaicSceneLifecycleHooks)
 @property(nonatomic, weak, nullable, readonly) MosaicGuestConsoleController* activeMenuGuestController;
 - (nullable MosaicDesktopWindowView*)guestWindowForEntryID:(NSString*)entryID;
@@ -67,33 +65,12 @@ NS_ASSUME_NONNULL_BEGIN
     MosaicDesktopWindowView* window = [self guestWindowForEntryID:entry.entryID];
     if (window == nil || controller == nil) return;
 
-    // Keep the presenter's launch bookkeeping while the embedded controller
-    // owns global reservation/session accounting. This layer owns only scene
-    // focus and presentation cleanup.
-    void (^baseCompletion)(MOSAICGuestLaunchResult*) = [controller.completionHandler copy];
+    // Global resource accounting is installed by MosaicEmbeddedGuestController.
+    // The scene owns only terminal presentation cleanup and scene-local focus.
     __weak __typeof__(self) weakSelf = self;
     __weak MosaicGuestConsoleController* weakController = controller;
     __weak MosaicDesktopWindowView* weakWindow = window;
     NSString* entryID = [entry.entryID copy];
-
-    controller.completionHandler = ^(MOSAICGuestLaunchResult* result) {
-        if (baseCompletion != nil) baseCompletion(result);
-        __strong __typeof__(weakSelf) self = weakSelf;
-        MosaicGuestConsoleController* liveController = weakController;
-        if (liveController != nil) liveController.completionHandler = nil;
-        if (self == nil || liveController == nil) return;
-
-        if (!result.remainsRunning) {
-            if (self.sceneFocusedGuestController == liveController) {
-                [self publishFocusedGuest:nil entryID:nil];
-            }
-            if (self.activeMenuGuestController == liveController) {
-                [self setGuestMenuItems:@[] controller:nil];
-            }
-            liveController.terminationHandler = nil;
-            [self persistDesktopSession];
-        }
-    };
 
     controller.terminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
         (void)terminal;
@@ -102,9 +79,6 @@ NS_ASSUME_NONNULL_BEGIN
         MosaicDesktopWindowView* liveWindow = weakWindow;
         if (self == nil || liveController == nil || liveWindow == nil) return;
 
-        // A deterministic entry ID can be relaunched after an older generation
-        // exits. Never let that delayed terminal callback tear down the new
-        // controller/window for the same app.
         if (self.guestControllers[entryID] != liveController ||
             self.guestWindows[entryID] != liveWindow) {
             liveController.terminationHandler = nil;
@@ -148,17 +122,11 @@ NS_ASSUME_NONNULL_BEGIN
         return;
     }
 
-    // Close is process lifecycle; Minimize is presentation lifecycle. Once a
-    // generation-bound input key exists, request a real cold transition and
-    // hide the presentation while the authoritative terminal response arrives.
     BOOL accepted = [guest requestGuestProcessTerminationWithReason:
         @"Chiusura dell'applicazione richiesta dall'utente."];
     if (accepted) {
         [super desktopWindowDidRequestMinimize:window];
     } else {
-        // During pre-launch preparation there is no process identity to stop.
-        // Preserve the safe historical behavior instead of targeting another
-        // session or guessing a PlugInKit process.
         [super desktopWindowDidRequestClose:window];
     }
     if (guest == self.sceneFocusedGuestController) {
