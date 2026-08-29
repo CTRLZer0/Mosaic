@@ -1,16 +1,18 @@
 /*
- * Mosaic — asynchronous library/storage settings.
+ * Mosaic — asynchronous storage settings.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: off-main-thread library sizing and storage maintenance UI.
+ * Module: aggregate storage sizing and global maintenance UI.
  * Changelog:
+ * - 2026-08-29: move per-app Library management to its dedicated controller.
  * - 2026-08-28: snapshot library entries before background filesystem work.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicStorageSettingsController.h"
 
 #import "MosaicLibrary.h"
+#import "MosaicLibrarySettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -31,7 +33,24 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.mode == MOSAICStorageSettingsModeLibrary ? @"Libreria" : @"Archiviazione";
+
+    // Preserve old callers of MOSAICStorageSettingsModeLibrary while keeping
+    // Library and Storage architecturally separate from this point forward.
+    if (self.mode == MOSAICStorageSettingsModeLibrary) {
+        MosaicLibrarySettingsController* replacement = [[MosaicLibrarySettingsController alloc] init];
+        UINavigationController* navigation = self.navigationController;
+        if (navigation != nil) {
+            NSMutableArray<UIViewController*>* stack = [navigation.viewControllers mutableCopy];
+            NSUInteger index = [stack indexOfObjectIdenticalTo:self];
+            if (index != NSNotFound) {
+                stack[index] = replacement;
+                [navigation setViewControllers:stack animated:NO];
+                return;
+            }
+        }
+    }
+
+    self.title = @"Archiviazione";
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -85,25 +104,25 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
     (void)tableView;
-    return self.mode == MOSAICStorageSettingsModeLibrary ? 1 : 2;
+    return 2;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView;
-    return section == 0 ? 2 : 2;
+    (void)tableView; (void)section;
+    return 2;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? @"Libreria" : @"Manutenzione";
+    return section == 0 ? @"Utilizzo spazio" : @"Manutenzione globale";
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"La scansione dello spazio occupato usa uno snapshot stabile della libreria e viene eseguita fuori dalla main thread.";
+        return @"Il calcolo dello spazio occupato usa uno snapshot stabile della libreria ed è eseguito fuori dalla main thread.";
     }
-    return @"Le immagini AOT eliminate vengono rigenerate automaticamente quando servono.";
+    return @"Questa pagina gestisce lo storage complessivo. Per AOT, cache, dati e disinstallazione di una singola app usa Impostazioni > Libreria.";
 }
 
 - (UITableViewCell*)valueCellWithTitle:(NSString*)title value:(NSString*)value {
@@ -121,10 +140,10 @@ NS_ASSUME_NONNULL_BEGIN
     MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
-            return [self valueCellWithTitle:@"App nella libreria"
+            return [self valueCellWithTitle:@"Applicazioni installate"
                                       value:[NSString stringWithFormat:@"%lu", (unsigned long)manager.apps.count]];
         }
-        UITableViewCell* cell = [self valueCellWithTitle:@"Spazio occupato"
+        UITableViewCell* cell = [self valueCellWithTitle:@"Bundle applicazioni"
                                                    value:self.loadingSize
                                                        ? @"Calcolo…"
                                                        : [MOSAICLibraryManager formattedSize:self.measuredSize]];
@@ -139,12 +158,13 @@ NS_ASSUME_NONNULL_BEGIN
 
     if (indexPath.row == 0) {
         return [self valueCellWithTitle:@"Cache AOT"
-                                  value:@"Inclusa nei bundle applicazione"];
+                                  value:@"Distribuita nei bundle"];
     }
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    cell.textLabel.text = @"Svuota cache AOT";
+    cell.textLabel.text = @"Svuota cache AOT globale";
     cell.textLabel.textColor = self.view.tintColor;
+    cell.imageView.image = [UIImage systemImageNamed:@"trash.slash"];
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
 }
@@ -158,8 +178,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)confirmClearAOTCache {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Svuotare la cache AOT?"
-                         message:@"Le immagini preparate verranno rimosse in background."
+        alertControllerWithTitle:@"Svuotare tutta la cache AOT?"
+                         message:@"Le immagini preparate di tutte le applicazioni verranno rimosse in background. I bundle originali e i dati delle app non vengono modificati."
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
                                               style:UIAlertActionStyleCancel handler:nil]];
@@ -190,7 +210,7 @@ NS_ASSUME_NONNULL_BEGIN
             strongSelf.view.userInteractionEnabled = YES;
             [strongSelf beginSizeMeasurement];
             UIAlertController* done = [UIAlertController
-                alertControllerWithTitle:@"Cache svuotata"
+                alertControllerWithTitle:@"Cache AOT svuotata"
                                  message:[NSString stringWithFormat:@"%ld immagini rimosse.", (long)removed]
                           preferredStyle:UIAlertControllerStyleAlert];
             [done addAction:[UIAlertAction actionWithTitle:@"OK"
