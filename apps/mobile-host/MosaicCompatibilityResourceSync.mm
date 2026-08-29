@@ -6,6 +6,7 @@
  * Module: bounded, fail-closed replication of data-only compatibility
  * resources into every accessible runner app-group.
  * Changelog:
+ * - 2026-08-30: expose per-app-group staging for generation-bound runner leases.
  * - 2026-08-30: initial Objective-C ABI catalog synchronization.
  */
 #import "MosaicCompatibilityResourceSync.h"
@@ -34,6 +35,12 @@ static NSData* MOSAICValidatedABICatalogData(NSURL* sourceURL) {
     return [header isEqualToString:kMosaicABICatalogHeader] ? data : nil;
 }
 
+static NSData* MOSAICActiveABICatalogData(void) {
+    NSURL* sourceURL = [MOSAICCompatibilityPackActivationRootURL()
+        URLByAppendingPathComponent:kMosaicABICatalogFileName];
+    return MOSAICValidatedABICatalogData(sourceURL);
+}
+
 static NSArray<NSString*>* MOSAICRunnerAppGroups(void) {
     return @[
         @"group.dev.mosaic.runner.slot0",
@@ -44,36 +51,44 @@ static NSArray<NSString*>* MOSAICRunnerAppGroups(void) {
     ];
 }
 
-void MOSAICSyncRunnerCompatibilityResources(void) {
+static void MOSAICWriteCatalogToAppGroup(NSString* appGroupIdentifier, NSData* catalog) {
+    if (appGroupIdentifier.length == 0) return;
     NSFileManager* fileManager = NSFileManager.defaultManager;
-    NSURL* sourceURL = [MOSAICCompatibilityPackActivationRootURL()
-        URLByAppendingPathComponent:kMosaicABICatalogFileName];
-    NSData* catalog = MOSAICValidatedABICatalogData(sourceURL);
+    NSURL* groupURL = [fileManager
+        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
+    if (groupURL == nil) return;
+    NSURL* directory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner"
+                                                   isDirectory:YES]
+        URLByAppendingPathComponent:@"compat" isDirectory:YES];
+    NSURL* target = [directory URLByAppendingPathComponent:kMosaicABICatalogFileName];
 
+    if (catalog == nil) {
+        [fileManager removeItemAtURL:target error:nil];
+        return;
+    }
+    if (![fileManager createDirectoryAtURL:directory
+               withIntermediateDirectories:YES
+                                attributes:nil
+                                     error:nil]) return;
+    NSError* writeError = nil;
+    if (![catalog writeToURL:target options:NSDataWritingAtomic error:&writeError]) {
+        [fileManager removeItemAtURL:target error:nil];
+        NSLog(@"[MosaicCompat] unable to synchronize ABI catalog into %@: %@",
+              appGroupIdentifier, writeError.localizedDescription);
+    }
+}
+
+void MOSAICSyncCompatibilityResourcesForAppGroup(NSString* appGroupIdentifier) {
+    @autoreleasepool {
+        MOSAICWriteCatalogToAppGroup(appGroupIdentifier, MOSAICActiveABICatalogData());
+    }
+}
+
+void MOSAICSyncRunnerCompatibilityResources(void) {
+    NSData* catalog = MOSAICActiveABICatalogData();
     for (NSString* appGroup in MOSAICRunnerAppGroups()) {
         @autoreleasepool {
-            NSURL* groupURL = [fileManager
-                containerURLForSecurityApplicationGroupIdentifier:appGroup];
-            if (groupURL == nil) continue;
-            NSURL* directory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner"
-                                                           isDirectory:YES]
-                URLByAppendingPathComponent:@"compat" isDirectory:YES];
-            NSURL* target = [directory URLByAppendingPathComponent:kMosaicABICatalogFileName];
-
-            if (catalog == nil) {
-                [fileManager removeItemAtURL:target error:nil];
-                continue;
-            }
-            if (![fileManager createDirectoryAtURL:directory
-                       withIntermediateDirectories:YES
-                                        attributes:nil
-                                             error:nil]) continue;
-            NSError* writeError = nil;
-            if (![catalog writeToURL:target options:NSDataWritingAtomic error:&writeError]) {
-                [fileManager removeItemAtURL:target error:nil];
-                NSLog(@"[MosaicCompat] unable to synchronize ABI catalog into %@: %@",
-                      appGroup, writeError.localizedDescription);
-            }
+            MOSAICWriteCatalogToAppGroup(appGroup, catalog);
         }
     }
 }
