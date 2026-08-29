@@ -8,6 +8,8 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: dispatch binary records directly into NSEvent without JSON containers.
+ * - 2026-08-29: harden ring-creation wakeup against ftruncate/initialization races.
  * - 2026-08-29: initial mmap consumer, directory wakeup and 120 Hz drain.
  */
 
@@ -15,19 +17,16 @@
 
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-// Defined later in MosaicAppKitInput.m. Keeping the JSON/control parser and the
-// binary transport on one event dispatcher prevents semantic drift between
-// the two paths while the mmap transport is introduced.
-static void MosaicSendInputEventToView(NSDictionary* payload);
 
 static MosaicInputRing* MosaicFastInputRing = NULL;
 static size_t MosaicFastInputRingLength = 0;
 static NSTimer* MosaicFastInputTimer;
 static dispatch_source_t MosaicFastInputDirectorySource;
+static BOOL MosaicFastInputRetryScheduled = NO;
 static BOOL MosaicFastInputLogged = NO;
 
 static NSURL* MosaicFastInputDirectoryURL(void) {
@@ -85,49 +84,102 @@ static BOOL MosaicFastInputTryMap(void) {
     return YES;
 }
 
-static NSString* MosaicFastInputKindString(uint32_t kind) {
-    switch (kind) {
-        case MOSAIC_INPUT_RING_KIND_MOUSE_MOVE: return @"mouseMove";
-        case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN: return @"mouseDown";
-        case MOSAIC_INPUT_RING_KIND_MOUSE_UP: return @"mouseUp";
-        case MOSAIC_INPUT_RING_KIND_SCROLL: return @"scroll";
-        case MOSAIC_INPUT_RING_KIND_KEY_DOWN: return @"keyDown";
-        case MOSAIC_INPUT_RING_KIND_KEY_UP: return @"keyUp";
-        case MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED: return @"flagsChanged";
-        default: return nil;
-    }
+static NSString* MosaicFastInputCharacters(const MosaicInputRingRecord* record) {
+    if (record == NULL || record->character_length == 0) return @"";
+    const NSUInteger byteLength = MIN((NSUInteger)record->character_length,
+                                      (NSUInteger)MOSAIC_INPUT_RING_CHARACTER_BYTES);
+    NSString* value = [[NSString alloc] initWithBytes:record->characters
+                                               length:byteLength
+                                             encoding:NSUTF8StringEncoding];
+    return value ?: @"";
 }
 
 static void MosaicFastInputDispatchRecord(const MosaicInputRingRecord* record) {
-    if (record == NULL) return;
-    NSString* kind = MosaicFastInputKindString(record->kind);
-    if (kind.length == 0) return;
+    if (record == NULL || MosaicEventView == nil ||
+        !isfinite(record->x) || !isfinite(record->y) ||
+        !isfinite(record->delta_x) || !isfinite(record->delta_y)) {
+        return;
+    }
 
-    const NSUInteger byteLength = MIN((NSUInteger)record->character_length,
-                                      (NSUInteger)MOSAIC_INPUT_RING_CHARACTER_BYTES);
-    NSString* characters = byteLength > 0
-        ? [[NSString alloc] initWithBytes:record->characters
-                                  length:byteLength
-                                encoding:NSUTF8StringEncoding]
-        : @"";
-    if (characters == nil) characters = @"";
+    id eventView = (id)MosaicEventView;
+    if (![eventView respondsToSelector:@selector(bounds)]) return;
+    CGRect viewBounds = ((CGRect (*)(id, SEL))objc_msgSend)(eventView, @selector(bounds));
+    const double width = MAX(1.0, viewBounds.size.width);
+    const double height = MAX(1.0, viewBounds.size.height);
+    const double maxX = nextafter(width, 0.0);
+    const double maxY = nextafter(height, 0.0);
+    const double x = MIN(MAX(record->x, 0.0), maxX);
+    const double y = MIN(MAX(record->y, 0.0), maxY);
+    const CGPoint location = CGPointMake((CGFloat)x, (CGFloat)(height - y));
 
-    NSDictionary* payload = @{
-        @"kind": kind,
-        @"x": @(record->x),
-        @"y": @(record->y),
-        @"deltaX": @(record->delta_x),
-        @"deltaY": @(record->delta_y),
-        @"buttons": @(record->buttons),
-        @"button": @(record->button),
-        @"modifiers": @(record->modifiers),
-        @"keyCode": @(record->key_code),
-        @"characters": characters,
-        @"charactersIgnoringModifiers": characters,
-        @"repeat": @(record->is_repeat != 0),
-        @"seq": @(record->sequence),
-    };
-    MosaicSendInputEventToView(payload);
+    NSEventType eventType = NSEventTypeApplicationDefined;
+    SEL selector = NULL;
+    switch (record->kind) {
+        case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN:
+            eventType = record->button == 1 ? NSEventTypeRightMouseDown :
+                        record->button == 2 ? NSEventTypeOtherMouseDown : NSEventTypeLeftMouseDown;
+            selector = record->button == 1 ? @selector(rightMouseDown:) :
+                       record->button == 2 ? @selector(otherMouseDown:) : @selector(mouseDown:);
+            break;
+        case MOSAIC_INPUT_RING_KIND_MOUSE_UP:
+            eventType = record->button == 1 ? NSEventTypeRightMouseUp :
+                        record->button == 2 ? NSEventTypeOtherMouseUp : NSEventTypeLeftMouseUp;
+            selector = record->button == 1 ? @selector(rightMouseUp:) :
+                       record->button == 2 ? @selector(otherMouseUp:) : @selector(mouseUp:);
+            break;
+        case MOSAIC_INPUT_RING_KIND_MOUSE_MOVE:
+            if ((record->buttons & 2u) != 0) {
+                eventType = NSEventTypeRightMouseDragged;
+                selector = @selector(rightMouseDragged:);
+            } else if ((record->buttons & 4u) != 0) {
+                eventType = NSEventTypeOtherMouseDragged;
+                selector = @selector(otherMouseDragged:);
+            } else if (record->buttons != 0) {
+                eventType = NSEventTypeLeftMouseDragged;
+                selector = @selector(mouseDragged:);
+            } else {
+                eventType = NSEventTypeMouseMoved;
+                selector = @selector(mouseMoved:);
+            }
+            break;
+        case MOSAIC_INPUT_RING_KIND_SCROLL:
+            eventType = NSEventTypeScrollWheel;
+            selector = @selector(scrollWheel:);
+            break;
+        case MOSAIC_INPUT_RING_KIND_KEY_DOWN:
+            eventType = NSEventTypeKeyDown;
+            selector = @selector(keyDown:);
+            break;
+        case MOSAIC_INPUT_RING_KIND_KEY_UP:
+            eventType = NSEventTypeKeyUp;
+            selector = @selector(keyUp:);
+            break;
+        case MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED:
+            eventType = NSEventTypeFlagsChanged;
+            selector = @selector(flagsChanged:);
+            break;
+        default:
+            return;
+    }
+    if (selector == NULL || ![eventView respondsToSelector:selector]) return;
+
+    NSString* characters =
+        (record->kind == MOSAIC_INPUT_RING_KIND_KEY_DOWN ||
+         record->kind == MOSAIC_INPUT_RING_KIND_KEY_UP ||
+         record->kind == MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED)
+        ? MosaicFastInputCharacters(record) : @"";
+    NSEvent* event = [NSEvent mosaicEventWithType:eventType
+                                          location:location
+                                    modifierFlags:(NSUInteger)record->modifiers
+                                      buttonNumber:(NSInteger)record->button
+                                   scrollingDeltaX:record->delta_x
+                                   scrollingDeltaY:record->delta_y
+                                          keyCode:(NSUInteger)record->key_code
+                                       characters:characters
+                            charactersIgnoringModifiers:characters
+                                          isRepeat:record->is_repeat != 0];
+    typedef void (*EventMessage)(id, SEL, id);
+    ((EventMessage)objc_msgSend)(eventView, selector, event);
 }
 
 static void MosaicFastInputFlushPending(MosaicInputRingRecord* move,
@@ -149,57 +201,57 @@ static void MosaicFastInputDrain(void) {
         return;
     }
 
-    static const NSUInteger kMaximumRecordsPerTick = 256;
-    MosaicInputRingRecord pendingMove = {};
-    MosaicInputRingRecord pendingScroll = {};
-    BOOL hasMove = NO;
-    BOOL hasScroll = NO;
+    @autoreleasepool {
+        static const NSUInteger kMaximumRecordsPerTick = 256;
+        MosaicInputRingRecord pendingMove = {};
+        MosaicInputRingRecord pendingScroll = {};
+        BOOL hasMove = NO;
+        BOOL hasScroll = NO;
 
-    for (NSUInteger index = 0; index < kMaximumRecordsPerTick; ++index) {
-        MosaicInputRingRecord record = {};
-        if (!mosaic_input_ring_pop(MosaicFastInputRing, &record)) break;
+        for (NSUInteger index = 0; index < kMaximumRecordsPerTick; ++index) {
+            MosaicInputRingRecord record = {};
+            if (!mosaic_input_ring_pop(MosaicFastInputRing, &record)) break;
 
-        if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE) {
-            if (hasScroll) {
-                MosaicFastInputDispatchRecord(&pendingScroll);
-                hasScroll = NO;
+            if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE) {
+                if (hasScroll) {
+                    MosaicFastInputDispatchRecord(&pendingScroll);
+                    hasScroll = NO;
+                }
+                if (!hasMove || pendingMove.buttons == record.buttons) {
+                    pendingMove = record;
+                    hasMove = YES;
+                } else {
+                    MosaicFastInputDispatchRecord(&pendingMove);
+                    pendingMove = record;
+                    hasMove = YES;
+                }
+                continue;
             }
-            // Consecutive pointer samples with the same button state describe
-            // one trajectory; only the newest point is observable by AppKit.
-            if (!hasMove || pendingMove.buttons == record.buttons) {
-                pendingMove = record;
-                hasMove = YES;
-            } else {
-                MosaicFastInputDispatchRecord(&pendingMove);
-                pendingMove = record;
-                hasMove = YES;
+
+            if (record.kind == MOSAIC_INPUT_RING_KIND_SCROLL) {
+                if (hasMove) {
+                    MosaicFastInputDispatchRecord(&pendingMove);
+                    hasMove = NO;
+                }
+                if (hasScroll && pendingScroll.modifiers == record.modifiers) {
+                    pendingScroll.x = record.x;
+                    pendingScroll.y = record.y;
+                    pendingScroll.delta_x += record.delta_x;
+                    pendingScroll.delta_y += record.delta_y;
+                    pendingScroll.sequence = record.sequence;
+                } else {
+                    if (hasScroll) MosaicFastInputDispatchRecord(&pendingScroll);
+                    pendingScroll = record;
+                    hasScroll = YES;
+                }
+                continue;
             }
-            continue;
+
+            MosaicFastInputFlushPending(&pendingMove, &hasMove, &pendingScroll, &hasScroll);
+            MosaicFastInputDispatchRecord(&record);
         }
-
-        if (record.kind == MOSAIC_INPUT_RING_KIND_SCROLL) {
-            if (hasMove) {
-                MosaicFastInputDispatchRecord(&pendingMove);
-                hasMove = NO;
-            }
-            if (hasScroll && pendingScroll.modifiers == record.modifiers) {
-                pendingScroll.x = record.x;
-                pendingScroll.y = record.y;
-                pendingScroll.delta_x += record.delta_x;
-                pendingScroll.delta_y += record.delta_y;
-                pendingScroll.sequence = record.sequence;
-            } else {
-                if (hasScroll) MosaicFastInputDispatchRecord(&pendingScroll);
-                pendingScroll = record;
-                hasScroll = YES;
-            }
-            continue;
-        }
-
         MosaicFastInputFlushPending(&pendingMove, &hasMove, &pendingScroll, &hasScroll);
-        MosaicFastInputDispatchRecord(&record);
     }
-    MosaicFastInputFlushPending(&pendingMove, &hasMove, &pendingScroll, &hasScroll);
 }
 
 static void MosaicFastInputStartTimer(void) {
@@ -224,13 +276,25 @@ static void MosaicFastInputStopDirectoryWatcher(void) {
     }
 }
 
+static BOOL MosaicFastInputFinishAttachIfReady(void) {
+    if (!MosaicFastInputTryMap()) return NO;
+    MosaicFastInputStopDirectoryWatcher();
+    MosaicFastInputStartTimer();
+    return YES;
+}
+
+static void MosaicFastInputScheduleRetry(void) {
+    if (MosaicFastInputRetryScheduled || MosaicFastInputRing != NULL) return;
+    MosaicFastInputRetryScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        MosaicFastInputRetryScheduled = NO;
+        MosaicFastInputFinishAttachIfReady();
+    });
+}
+
 static void MosaicFastInputAttachOrWatch(void) {
-    NSCAssert(NSThread.isMainThread, @"fast input transport must attach on the guest main thread");
-    if (MosaicFastInputTryMap()) {
-        MosaicFastInputStopDirectoryWatcher();
-        MosaicFastInputStartTimer();
-        return;
-    }
+    if (MosaicFastInputFinishAttachIfReady()) return;
     if (MosaicFastInputDirectorySource != nil) return;
 
     NSURL* directory = MosaicFastInputDirectoryURL();
@@ -252,9 +316,11 @@ static void MosaicFastInputAttachOrWatch(void) {
     }
     MosaicFastInputDirectorySource = source;
     dispatch_source_set_event_handler(source, ^{
-        if (MosaicFastInputTryMap()) {
-            MosaicFastInputStopDirectoryWatcher();
-            MosaicFastInputStartTimer();
+        if (!MosaicFastInputFinishAttachIfReady()) {
+            // ftruncate can wake the directory source just before the producer
+            // publishes the ring magic/version. Retry once after initialization
+            // without turning missing-input idle time into polling.
+            MosaicFastInputScheduleRetry();
         }
     });
     dispatch_source_set_cancel_handler(source, ^{
@@ -264,10 +330,7 @@ static void MosaicFastInputAttachOrWatch(void) {
 
     // Close the creation-vs-watch race: the ring may have appeared after the
     // first map attempt but before the vnode source became active.
-    if (MosaicFastInputTryMap()) {
-        MosaicFastInputStopDirectoryWatcher();
-        MosaicFastInputStartTimer();
-    }
+    if (!MosaicFastInputFinishAttachIfReady()) MosaicFastInputScheduleRetry();
 }
 
 __attribute__((constructor))
