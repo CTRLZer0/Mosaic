@@ -5,18 +5,22 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: captures guest Core Animation backing-store images for UIKit presentation.
  * Changelog:
- * - 2026-08-29 — publish raster frames through the active runner-slot container.
+ * - 2026-08-29 — merge Qt/IOSurface capture fixes with generation-bound runner-slot frame storage.
  * - 2026-08-28 — add a raster fallback for Qt Cocoa layer-backed windows.
  */
 
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <QuartzCore/QuartzCore.h>
 
 #import "MosaicAppKitCompatPrivate.h"
 
 #include <objc/runtime.h>
+#include <objc/message.h>
+#include <dlfcn.h>
+#include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +33,198 @@ static atomic_int MosaicLayerEncodeBusy;
 static BOOL MosaicLayerCaptureLogged;
 static BOOL MosaicLayerImageLogged;
 static BOOL MosaicLayerNoImageLogged;
+static BOOL MosaicLayerDisplayLogged;
+static BOOL MosaicLayerNeedsDisplayLogged;
+static BOOL MosaicSurfaceCaptureLogged;
+static BOOL MosaicCAImageQueueCaptureLogged;
+static BOOL MosaicManualDisplayDiagnosticLogged;
+static atomic_int MosaicSetViewsNeedDisplayHits;
+static atomic_int MosaicQtCallbackDiagnostics;
+static atomic_int MosaicManualDisplayBusy;
+static NSObject* MosaicTrackedSurfacesLock;
+static IOSurfaceRef MosaicTrackedSurfaces[64];
+static size_t MosaicTrackedSurfaceCount;
+static NSTimer* MosaicGuestDisplayRetryTimer;
+
+typedef void (*MosaicLayerSetContentsFunction)(id, SEL, id);
+static MosaicLayerSetContentsFunction MosaicOriginalSetContents;
+
+static void MosaicPublishLayerImage(CGImageRef image);
+static void MosaicCaptureIOSurface(IOSurfaceRef surface);
+static void MosaicCaptureCAImageQueue(id contents);
+static void MosaicSetContents(id layer, SEL selector, id contents);
+static void MosaicSetViewsNeedDisplay(id window, SEL selector, BOOL needsDisplay);
+static void MosaicInstallWindowFlushCapture(id window);
+static void MosaicCaptureTrackedSurfaceForLayer(CALayer* layer);
+static void MosaicInitializeLayerRegistry(void);
+static void MosaicRequestGuestLayerDisplay(CALayer* layer);
+
+// Qt's private QNSView asks AppKit whether a view (or one of its ancestors)
+// is hidden before it paints. UIKit does not expose that AppKit-only helper,
+// and QNSView is not an instance of our NSView compatibility class, so normal
+// NSView method shims cannot satisfy the message. Install this small method
+// directly on the concrete Qt view class when the guest layer is registered.
+static BOOL MosaicIsHiddenOrHasHiddenAncestor(id view, SEL selector) {
+    (void)selector;
+    if (view == nil) {
+        return NO;
+    }
+
+    SEL hiddenSelector = sel_registerName("isHidden");
+    Method hiddenMethod = class_getInstanceMethod(object_getClass(view), hiddenSelector);
+    if (hiddenMethod != NULL &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(view, hiddenSelector)) {
+        return YES;
+    }
+
+    SEL superviewSelector = sel_registerName("superview");
+    Method superviewMethod = class_getInstanceMethod(object_getClass(view), superviewSelector);
+    if (superviewMethod == NULL) {
+        return NO;
+    }
+    id superview = ((id (*)(id, SEL))objc_msgSend)(view, superviewSelector);
+    if (superview == nil || superview == view) {
+        return NO;
+    }
+
+    SEL hiddenAncestorSelector = sel_registerName("isHiddenOrHasHiddenAncestor");
+    Method ancestorMethod = class_getInstanceMethod(object_getClass(superview),
+                                                     hiddenAncestorSelector);
+    return ancestorMethod != NULL &&
+        ((BOOL (*)(id, SEL))objc_msgSend)(superview, hiddenAncestorSelector);
+}
+
+static void MosaicInstallHiddenAncestorSelector(id object) {
+    if (object == nil) {
+        return;
+    }
+    Class cls = object_getClass(object);
+    if (cls == Nil) {
+        return;
+    }
+    class_addMethod(cls,
+                    sel_registerName("isHiddenOrHasHiddenAncestor"),
+                    (IMP)MosaicIsHiddenOrHasHiddenAncestor,
+                    "c@:");
+}
+
+static void MosaicRequestAllGuestLayerDisplays(void) {
+    MosaicInitializeLayerRegistry();
+    NSArray<CALayer*>* layers = nil;
+    @synchronized (MosaicGuestLayersLock) {
+        layers = MosaicGuestLayers.allObjects;
+    }
+    for (CALayer* layer in layers) {
+        MosaicRequestGuestLayerDisplay(layer);
+    }
+}
+
+static void MosaicScheduleGuestDisplayRetries(void) {
+    if (MosaicGuestDisplayRetryTimer != nil) {
+        return;
+    }
+    // Qt creates the QNSPanel first and only marks its QWindow exposed after
+    // the native window has completed geometry/visibility setup. The first
+    // synchronous callback therefore commonly observes isExposed == false.
+    // A short run-loop timer retries the same callback while that transition
+    // settles, including inside Qt's nested modal run loop.
+    __block NSUInteger ticks = 0;
+    NSTimer* timer = [NSTimer timerWithTimeInterval:0.25
+                                               repeats:YES
+                                                 block:^(NSTimer* timer) {
+        MosaicRequestAllGuestLayerDisplays();
+        ticks += 1;
+        if (ticks >= 80) {
+            [timer invalidate];
+            MosaicGuestDisplayRetryTimer = nil;
+        }
+    }];
+    MosaicGuestDisplayRetryTimer = timer;
+    [[NSRunLoop currentRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
+static void MosaicRequestGuestLayerDisplay(CALayer* layer) {
+    int expected = 0;
+    if (layer == nil || !MosaicIsGuestLayer(layer) ||
+        !atomic_compare_exchange_strong(&MosaicManualDisplayBusy, &expected, 1)) {
+        return;
+    }
+    void (^displayLayer)(void) = ^{
+        @autoreleasepool {
+            @try {
+                id delegate = layer.delegate;
+                SEL selector = @selector(displayLayer:);
+                if (!MosaicManualDisplayDiagnosticLogged) {
+                    MosaicManualDisplayDiagnosticLogged = YES;
+                    fprintf(stderr,
+                            "[MosaicLayer] displayLayer probe layer=%p delegate=%p class=%s responds=%d main=%d\n",
+                            layer,
+                            delegate,
+                            object_getClass(delegate) != Nil
+                                ? class_getName(object_getClass(delegate)) : "<nil>",
+                            [delegate respondsToSelector:selector],
+                            NSThread.isMainThread);
+                    fflush(stderr);
+                }
+                if ([delegate respondsToSelector:selector]) {
+                    static BOOL logged;
+                    if (!logged) {
+                        logged = YES;
+                        fprintf(stderr, "[MosaicLayer] manual displayLayer bridge active delegate=%s\n",
+                                object_getClass(delegate) != Nil
+                                    ? class_getName(object_getClass(delegate)) : "<nil>");
+                        fflush(stderr);
+                    }
+                    ((void (*)(id, SEL, CALayer*))objc_msgSend)(delegate, selector, layer);
+                }
+                MosaicCaptureCAImageQueue(layer.contents);
+                MosaicCaptureTrackedSurfaceForLayer(layer);
+            } @finally {
+                atomic_store(&MosaicManualDisplayBusy, 0);
+            }
+        }
+    };
+    // The AOT extension invokes the guest entry point synchronously while
+    // Qt owns a nested Cocoa event loop. That loop does not reliably drain
+    // blocks queued onto dispatch_get_main_queue(); leaving the first request
+    // queued would also leave MosaicManualDisplayBusy set forever and make
+    // every later invalidation a no-op. Invoke the delegate at the call site
+    // so the first expose cannot be lost. Qt's backing store callback is
+    // re-entrant-safe here because MosaicManualDisplayBusy coalesces nested
+    // invalidations.
+    displayLayer();
+}
+
+typedef struct {
+    Class layerClass;
+    MosaicLayerSetContentsFunction original;
+} MosaicLayerSetContentsHook;
+static MosaicLayerSetContentsHook MosaicLayerSetContentsHooks[8];
+static size_t MosaicLayerSetContentsHookCount;
+
+static void MosaicInstallLayerContentsCapture(Class layerClass) {
+    if (layerClass == Nil || MosaicLayerSetContentsHookCount >= 8) {
+        return;
+    }
+    Method method = class_getInstanceMethod(layerClass, @selector(setContents:));
+    if (method == NULL || method_getImplementation(method) == (IMP)MosaicSetContents) {
+        return;
+    }
+    for (size_t index = 0; index < MosaicLayerSetContentsHookCount; ++index) {
+        if (MosaicLayerSetContentsHooks[index].layerClass == layerClass) {
+            return;
+        }
+    }
+    MosaicLayerSetContentsHooks[MosaicLayerSetContentsHookCount++] = (MosaicLayerSetContentsHook){
+        .layerClass = layerClass,
+        .original = (MosaicLayerSetContentsFunction)method_getImplementation(method),
+    };
+    class_replaceMethod(layerClass, @selector(setContents:), (IMP)MosaicSetContents,
+                        method_getTypeEncoding(method));
+    fprintf(stderr, "[MosaicLayer] setContents installed class=%s original=%p\n",
+            class_getName(layerClass), (void*)MosaicLayerSetContentsHooks[MosaicLayerSetContentsHookCount - 1].original);
+    fflush(stderr);
+}
 
 static void MosaicInitializeLayerRegistry(void) {
     static dispatch_once_t onceToken;
@@ -38,13 +234,78 @@ static void MosaicInitializeLayerRegistry(void) {
     });
 }
 
+static void MosaicInitializeTrackedSurfaces(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        MosaicTrackedSurfacesLock = [NSObject new];
+    });
+}
+
+static void MosaicTrackCreatedSurface(IOSurfaceRef surface) {
+    if (surface == NULL) {
+        return;
+    }
+    size_t width = IOSurfaceGetWidth(surface);
+    size_t height = IOSurfaceGetHeight(surface);
+    if (width < 64 || height < 64 || width > 4096 || height > 4096) {
+        return;
+    }
+    MosaicInitializeTrackedSurfaces();
+    @synchronized (MosaicTrackedSurfacesLock) {
+        for (size_t index = 0; index < MosaicTrackedSurfaceCount; ++index) {
+            if (MosaicTrackedSurfaces[index] == surface) {
+                return;
+            }
+        }
+        if (MosaicTrackedSurfaceCount == sizeof(MosaicTrackedSurfaces) /
+                sizeof(MosaicTrackedSurfaces[0])) {
+            CFRelease(MosaicTrackedSurfaces[0]);
+            memmove(MosaicTrackedSurfaces,
+                    MosaicTrackedSurfaces + 1,
+                    (MosaicTrackedSurfaceCount - 1) * sizeof(MosaicTrackedSurfaces[0]));
+            --MosaicTrackedSurfaceCount;
+        }
+        MosaicTrackedSurfaces[MosaicTrackedSurfaceCount++] = (IOSurfaceRef)CFRetain(surface);
+    }
+    fprintf(stderr, "[MosaicLayer] IOSurface tracked id=%u size=%zux%zu\n",
+            (unsigned)IOSurfaceGetID(surface), width, height);
+    fflush(stderr);
+}
+
+__attribute__((visibility("default")))
+void MosaicRegisterCreatedIOSurface(IOSurfaceRef surface) {
+    MosaicTrackCreatedSurface(surface);
+}
+
 void MosaicTrackGuestLayer(CALayer* layer) {
     if (layer == nil) {
         return;
     }
+    MosaicEnsureMetalCapture();
     MosaicInitializeLayerRegistry();
+    MosaicInstallLayerContentsCapture(layer.class);
     @synchronized (MosaicGuestLayersLock) {
         [MosaicGuestLayers addObject:layer];
+    }
+    id delegate = layer.delegate;
+    MosaicInstallHiddenAncestorSelector(delegate);
+    SEL windowSelector = sel_registerName("window");
+    if (delegate != nil && [delegate respondsToSelector:windowSelector]) {
+        id window = ((id (*)(id, SEL))objc_msgSend)(delegate, windowSelector);
+        MosaicInstallWindowFlushCapture(window);
+    }
+    MosaicInstallWindowFlushCapture(NSClassFromString(@"QNSPanel"));
+    MosaicInstallWindowFlushCapture(NSClassFromString(@"QNSWindow"));
+    id contents = layer.contents;
+    if (contents != nil) {
+        CFTypeRef value = (__bridge CFTypeRef)contents;
+        if (CFGetTypeID(value) == CGImageGetTypeID()) {
+            MosaicPublishLayerImage((__bridge CGImageRef)contents);
+        } else if (CFGetTypeID(value) == IOSurfaceGetTypeID()) {
+            MosaicCaptureIOSurface((IOSurfaceRef)value);
+        } else {
+            MosaicCaptureCAImageQueue(contents);
+        }
     }
     if (!MosaicLayerCaptureLogged) {
         MosaicLayerCaptureLogged = YES;
@@ -52,6 +313,8 @@ void MosaicTrackGuestLayer(CALayer* layer) {
                 NSStringFromClass(layer.class).UTF8String);
         fflush(stderr);
     }
+    MosaicRequestGuestLayerDisplay(layer);
+    MosaicScheduleGuestDisplayRetries();
 }
 
 BOOL MosaicIsGuestLayer(CALayer* layer) {
@@ -126,11 +389,246 @@ static void MosaicPublishLayerImage(CGImageRef image) {
     });
 }
 
-typedef void (*MosaicLayerSetContentsFunction)(id, SEL, id);
-static MosaicLayerSetContentsFunction MosaicOriginalSetContents;
+static void MosaicLogLayerEvent(const char* event, CALayer* layer) {
+    CFTypeRef contents = (__bridge CFTypeRef)layer.contents;
+    CFTypeID contentsType = contents != NULL ? CFGetTypeID(contents) : 0;
+    CFStringRef contentsTypeDescription = contents != NULL
+        ? CFCopyTypeIDDescription(contentsType) : NULL;
+    char typeDescription[128] = "none";
+    if (contentsTypeDescription != NULL) {
+        CFStringGetCString(contentsTypeDescription, typeDescription,
+                           sizeof(typeDescription), kCFStringEncodingUTF8);
+    }
+    fprintf(stderr, "[MosaicLayer] %s class=%s bounds=%.0fx%.0f contents=%s\n",
+            event,
+            NSStringFromClass(layer.class).UTF8String,
+            layer.bounds.size.width,
+            layer.bounds.size.height,
+            layer.contents != nil ? NSStringFromClass([layer.contents class]).UTF8String : "nil");
+    fprintf(stderr, "[MosaicLayer] contents type=%lu cgImage=%lu ioSurface=%lu (%s)\n",
+            (unsigned long)contentsType,
+            (unsigned long)CGImageGetTypeID(),
+            (unsigned long)IOSurfaceGetTypeID(),
+            typeDescription);
+    fflush(stderr);
+    if (contentsTypeDescription != NULL) {
+        CFRelease(contentsTypeDescription);
+    }
+}
+
+static void MosaicReleaseSurfaceBytes(void* info, const void* data, size_t size) {
+    (void)info;
+    (void)size;
+    free((void*)data);
+}
+
+static void MosaicCaptureIOSurface(IOSurfaceRef surface) {
+    if (surface == NULL || MosaicGuestLayers == nil ||
+        atomic_load(&MosaicLayerEncodeBusy) != 0) {
+        return;
+    }
+    size_t width = IOSurfaceGetWidth(surface);
+    size_t height = IOSurfaceGetHeight(surface);
+    size_t rowBytes = IOSurfaceGetBytesPerRow(surface);
+    if (width == 0 || height == 0 || width > 4096 || height > 4096 ||
+        rowBytes < width * 4 || rowBytes > width * 8) {
+        return;
+    }
+    size_t byteCount = rowBytes * height;
+    uint8_t* bytes = (uint8_t*)malloc(byteCount);
+    if (bytes == NULL) {
+        return;
+    }
+    void* baseAddress = IOSurfaceGetBaseAddress(surface);
+    if (baseAddress == NULL) {
+        free(bytes);
+        return;
+    }
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != KERN_SUCCESS) {
+        free(bytes);
+        return;
+    }
+    memcpy(bytes, baseAddress, byteCount);
+    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+    CGDataProviderRef provider = CGDataProviderCreateWithData(
+        NULL, bytes, byteCount, MosaicReleaseSurfaceBytes);
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = provider != NULL && colorSpace != NULL
+        ? CGImageCreate(width, height, 8, 32, rowBytes, colorSpace,
+                        kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
+                        provider, NULL, false, kCGRenderingIntentDefault)
+        : NULL;
+    if (image != NULL) {
+        if (!MosaicSurfaceCaptureLogged) {
+            MosaicSurfaceCaptureLogged = YES;
+            fprintf(stderr, "[MosaicLayer] IOSurface backing-store capture active size=%zux%zu\n",
+                    width, height);
+            fflush(stderr);
+        }
+        MosaicPublishLayerImage(image);
+        CGImageRelease(image);
+    }
+    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+    if (provider != NULL) CGDataProviderRelease(provider);
+}
+
+static BOOL MosaicSurfaceHasPixels(IOSurfaceRef surface) {
+    if (surface == NULL) {
+        return NO;
+    }
+    size_t width = IOSurfaceGetWidth(surface);
+    size_t height = IOSurfaceGetHeight(surface);
+    size_t rowBytes = IOSurfaceGetBytesPerRow(surface);
+    void* baseAddress = IOSurfaceGetBaseAddress(surface);
+    if (width == 0 || height == 0 || rowBytes < width * 4 || baseAddress == NULL ||
+        IOSurfaceLock(surface, kIOSurfaceLockReadOnly | kIOSurfaceLockAvoidSync, NULL) !=
+            kIOSurfaceSuccess) {
+        return NO;
+    }
+    const uint8_t* bytes = (const uint8_t*)baseAddress;
+    size_t nonZeroSamples = 0;
+    const size_t stepX = MAX((size_t)1, width / 32);
+    const size_t stepY = MAX((size_t)1, height / 32);
+    for (size_t y = 0; y < height; y += stepY) {
+        const uint8_t* row = bytes + y * rowBytes;
+        for (size_t x = 0; x < width; x += stepX) {
+            const uint8_t* pixel = row + x * 4;
+            if (pixel[0] > 8 || pixel[1] > 8 || pixel[2] > 8 || pixel[3] > 8) {
+                ++nonZeroSamples;
+            }
+        }
+    }
+    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly | kIOSurfaceLockAvoidSync, NULL);
+    return nonZeroSamples >= 8;
+}
+
+static void MosaicCaptureTrackedSurfaceForLayer(CALayer* layer) {
+    if (layer == nil || !MosaicIsGuestLayer(layer)) {
+        return;
+    }
+    MosaicInitializeTrackedSurfaces();
+    IOSurfaceRef candidates[64];
+    size_t candidateCount = 0;
+    @synchronized (MosaicTrackedSurfacesLock) {
+        candidateCount = MosaicTrackedSurfaceCount;
+        for (size_t index = 0; index < candidateCount; ++index) {
+            candidates[index] = (IOSurfaceRef)CFRetain(MosaicTrackedSurfaces[index]);
+        }
+    }
+    for (size_t offset = 0; offset < candidateCount; ++offset) {
+        IOSurfaceRef surface = candidates[candidateCount - offset - 1];
+        if (MosaicSurfaceHasPixels(surface)) {
+            if (!MosaicSurfaceCaptureLogged) {
+                fprintf(stderr, "[MosaicLayer] tracked Qt surface selected id=%u size=%zux%zu\n",
+                        (unsigned)IOSurfaceGetID(surface), IOSurfaceGetWidth(surface),
+                        IOSurfaceGetHeight(surface));
+                fflush(stderr);
+            }
+            MosaicCaptureIOSurface(surface);
+            for (size_t index = 0; index < candidateCount; ++index) {
+                CFRelease(candidates[index]);
+            }
+            return;
+        }
+    }
+    for (size_t index = 0; index < candidateCount; ++index) {
+        CFRelease(candidates[index]);
+    }
+}
+
+typedef IOSurfaceRef (*MosaicCAImageQueueCopyDisplayedIOSurfaceFunction)(CFTypeRef);
+static MosaicCAImageQueueCopyDisplayedIOSurfaceFunction
+    MosaicCAImageQueueCopyDisplayedIOSurface;
+static BOOL MosaicCAImageQueueSymbolResolved;
+
+static void MosaicCaptureCAImageQueue(id contents) {
+    if (contents == nil) {
+        return;
+    }
+    CFTypeRef value = (__bridge CFTypeRef)contents;
+    CFStringRef typeDescription = CFCopyTypeIDDescription(CFGetTypeID(value));
+    BOOL isImageQueue = typeDescription != NULL &&
+        CFStringFind(typeDescription, CFSTR("CAImageQueue"), 0).location != kCFNotFound;
+    if (typeDescription != NULL) {
+        CFRelease(typeDescription);
+    }
+    if (!isImageQueue) {
+        return;
+    }
+    if (!MosaicCAImageQueueSymbolResolved) {
+        MosaicCAImageQueueSymbolResolved = YES;
+        MosaicCAImageQueueCopyDisplayedIOSurface =
+            (MosaicCAImageQueueCopyDisplayedIOSurfaceFunction)dlsym(
+                RTLD_DEFAULT, "CAImageQueueCopyDisplayedIOSurface");
+        if (MosaicCAImageQueueCopyDisplayedIOSurface == NULL) {
+            fprintf(stderr, "[MosaicLayer] CAImageQueueCopyDisplayedIOSurface unavailable\n");
+            fflush(stderr);
+        }
+    }
+    if (MosaicCAImageQueueCopyDisplayedIOSurface == NULL) {
+        return;
+    }
+    IOSurfaceRef surface = MosaicCAImageQueueCopyDisplayedIOSurface(value);
+    if (surface == NULL) {
+        return;
+    }
+    if (!MosaicCAImageQueueCaptureLogged) {
+        MosaicCAImageQueueCaptureLogged = YES;
+        fprintf(stderr, "[MosaicLayer] CAImageQueue displayed IOSurface capture active\n");
+        fflush(stderr);
+    }
+    MosaicCaptureIOSurface(surface);
+    CFRelease(surface);
+}
+
+void MosaicCaptureQtBackingStoreFromAppKitCallback(CALayer* layer,
+                                                   void* callerFrame,
+                                                   void* returnAddress) {
+    if (layer == nil || callerFrame == NULL || returnAddress == NULL ||
+        !MosaicIsGuestLayer(layer)) {
+        return;
+    }
+    Dl_info callerInfo = {0};
+    if (dladdr(returnAddress, &callerInfo) == 0 ||
+        callerInfo.dli_fname == NULL ||
+        strstr(callerInfo.dli_fname, "libqcocoa") == NULL) {
+        return;
+    }
+    uintptr_t backingStore = ((uintptr_t*)callerFrame)[-1];
+    if (backingStore == 0) {
+        return;
+    }
+    uintptr_t buffer = *(uintptr_t*)(backingStore + 0x38);
+    if (buffer == 0) {
+        return;
+    }
+    uintptr_t graphicsBuffer = *(uintptr_t*)(buffer + 0x10);
+    if (graphicsBuffer == 0) {
+        return;
+    }
+    IOSurfaceRef surface = *(IOSurfaceRef*)(graphicsBuffer + 0x28);
+    if (surface == NULL) {
+        return;
+    }
+    if (!MosaicSurfaceCaptureLogged) {
+        fprintf(stderr, "[MosaicLayer] Qt flush IOSurface capture active\n");
+        fflush(stderr);
+    }
+    MosaicCaptureIOSurface(surface);
+}
 
 static void MosaicSetContents(id layer, SEL selector, id contents) {
-    MosaicOriginalSetContents(layer, selector, contents);
+    MosaicLayerSetContentsFunction original = MosaicOriginalSetContents;
+    Class layerClass = object_getClass(layer);
+    for (size_t index = 0; index < MosaicLayerSetContentsHookCount; ++index) {
+        if (MosaicLayerSetContentsHooks[index].layerClass == layerClass) {
+            original = MosaicLayerSetContentsHooks[index].original;
+            break;
+        }
+    }
+    if (original != NULL && original != MosaicSetContents) {
+        original(layer, selector, contents);
+    }
     if (!MosaicIsGuestLayer((CALayer*)layer) || contents == nil) {
         return;
     }
@@ -139,6 +637,16 @@ static void MosaicSetContents(id layer, SEL selector, id contents) {
         MosaicPublishLayerImage((CGImageRef)value);
         return;
     }
+    if (value != NULL && CFGetTypeID(value) == IOSurfaceGetTypeID()) {
+        if (!MosaicSurfaceCaptureLogged) {
+            fprintf(stderr, "[MosaicLayer] CALayer IOSurface input received id=%u\n",
+                    (unsigned)IOSurfaceGetID((IOSurfaceRef)value));
+            fflush(stderr);
+        }
+        MosaicCaptureIOSurface((IOSurfaceRef)value);
+        return;
+    }
+    MosaicCaptureCAImageQueue(contents);
     if (!MosaicLayerNoImageLogged) {
         MosaicLayerNoImageLogged = YES;
         fprintf(stderr, "[MosaicLayer] guest layer contents are not a CGImage (%s)\n",
@@ -157,10 +665,200 @@ static void MosaicAddSublayer(id layer, SEL selector, CALayer* child) {
     }
 }
 
+typedef void (*MosaicLayerVoidFunction)(id, SEL);
+static MosaicLayerVoidFunction MosaicOriginalDisplay;
+static MosaicLayerVoidFunction MosaicOriginalSetNeedsDisplay;
+
+typedef void (*MosaicWindowSetVisibleFunction)(id, SEL, BOOL);
+typedef void (*MosaicWindowOrderFunction)(id, SEL);
+typedef void (*MosaicWindowOrderSenderFunction)(id, SEL, id);
+typedef struct {
+    Class windowClass;
+    MosaicWindowSetVisibleFunction setVisible;
+    MosaicWindowOrderFunction orderFrontRegardless;
+    MosaicWindowOrderSenderFunction makeKeyAndOrderFront;
+    MosaicWindowOrderSenderFunction orderFront;
+} MosaicWindowPresentationHook;
+static MosaicWindowPresentationHook MosaicWindowPresentationHooks[8];
+static size_t MosaicWindowPresentationHookCount;
+
+static MosaicWindowPresentationHook* MosaicWindowPresentationHookForClass(Class cls) {
+    for (size_t index = 0; index < MosaicWindowPresentationHookCount; ++index) {
+        if (MosaicWindowPresentationHooks[index].windowClass == cls) {
+            return &MosaicWindowPresentationHooks[index];
+        }
+    }
+    return NULL;
+}
+
+static void MosaicWindowSetVisible(id window, SEL selector, BOOL visible) {
+    Class cls = object_getClass(window);
+    MosaicWindowPresentationHook* hook = MosaicWindowPresentationHookForClass(cls);
+    if (hook != NULL && hook->setVisible != NULL) {
+        hook->setVisible(window, selector, visible);
+    }
+    if (visible) {
+        MosaicRequestAllGuestLayerDisplays();
+    }
+}
+
+static void MosaicWindowOrderFrontRegardless(id window, SEL selector) {
+    Class cls = object_getClass(window);
+    MosaicWindowPresentationHook* hook = MosaicWindowPresentationHookForClass(cls);
+    if (hook != NULL && hook->orderFrontRegardless != NULL) {
+        hook->orderFrontRegardless(window, selector);
+    }
+    MosaicRequestAllGuestLayerDisplays();
+}
+
+static void MosaicWindowMakeKeyAndOrderFront(id window, SEL selector, id sender) {
+    Class cls = object_getClass(window);
+    MosaicWindowPresentationHook* hook = MosaicWindowPresentationHookForClass(cls);
+    if (hook != NULL && hook->makeKeyAndOrderFront != NULL) {
+        hook->makeKeyAndOrderFront(window, selector, sender);
+    }
+    MosaicRequestAllGuestLayerDisplays();
+}
+
+static void MosaicWindowOrderFront(id window, SEL selector, id sender) {
+    Class cls = object_getClass(window);
+    MosaicWindowPresentationHook* hook = MosaicWindowPresentationHookForClass(cls);
+    if (hook != NULL && hook->orderFront != NULL) {
+        hook->orderFront(window, selector, sender);
+    }
+    MosaicRequestAllGuestLayerDisplays();
+}
+
+static void MosaicDisplay(id layer, SEL selector) {
+    MosaicOriginalDisplay(layer, selector);
+    CALayer* guestLayer = (CALayer*)layer;
+    if (!MosaicIsGuestLayer(guestLayer)) {
+        return;
+    }
+    if (!MosaicLayerDisplayLogged) {
+        MosaicLayerDisplayLogged = YES;
+        MosaicLogLayerEvent("display", guestLayer);
+    }
+    MosaicCaptureTrackedSurfaceForLayer(guestLayer);
+}
+
+static void MosaicSetNeedsDisplay(id layer, SEL selector) {
+    MosaicOriginalSetNeedsDisplay(layer, selector);
+    CALayer* guestLayer = (CALayer*)layer;
+    if (MosaicIsGuestLayer(guestLayer) && !MosaicLayerNeedsDisplayLogged) {
+        MosaicLayerNeedsDisplayLogged = YES;
+        MosaicLogLayerEvent("setNeedsDisplay", guestLayer);
+    }
+    if (MosaicIsGuestLayer(guestLayer)) {
+        MosaicCaptureCAImageQueue(guestLayer.contents);
+        MosaicCaptureTrackedSurfaceForLayer(guestLayer);
+        MosaicRequestGuestLayerDisplay(guestLayer);
+    }
+}
+
+static void MosaicSetViewsNeedDisplay(id window, SEL selector, BOOL needsDisplay) {
+    (void)selector;
+    if (atomic_fetch_add(&MosaicSetViewsNeedDisplayHits, 1) == 0) {
+        fprintf(stderr, "[MosaicLayer] setViewsNeedDisplay hit class=%s needs=%d\n",
+                object_getClass(window) != Nil
+                    ? class_getName(object_getClass(window)) : "<nil>",
+                needsDisplay);
+        fflush(stderr);
+    }
+    if (!needsDisplay || window == nil ||
+        ![window respondsToSelector:@selector(contentView)]) {
+        return;
+    }
+    id contentView = ((id (*)(id, SEL))objc_msgSend)(window,
+                                                     @selector(contentView));
+    if (contentView == nil ||
+        ![contentView respondsToSelector:@selector(layer)]) {
+        return;
+    }
+    id layer = ((id (*)(id, SEL))objc_msgSend)(contentView, @selector(layer));
+    if (atomic_fetch_add(&MosaicQtCallbackDiagnostics, 1) == 0) {
+        fprintf(stderr, "[MosaicLayer] setViewsNeedDisplay contentView=%s layer=%s ptr=%p\n",
+                object_getClass(contentView) != Nil
+                    ? class_getName(object_getClass(contentView)) : "<nil>",
+                object_getClass(layer) != Nil
+                    ? class_getName(object_getClass(layer)) : "<nil>",
+                layer);
+        fflush(stderr);
+    }
+    if (![layer isKindOfClass:CALayer.class]) {
+        return;
+    }
+    MosaicCaptureQtBackingStoreFromAppKitCallback(
+        (CALayer*)layer,
+        __builtin_frame_address(1),
+        __builtin_return_address(0));
+    if ([contentView respondsToSelector:@selector(setNeedsDisplay:)]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(contentView,
+                                                 @selector(setNeedsDisplay:),
+                                                 YES);
+    }
+}
+
+static void MosaicInstallWindowFlushCapture(id window) {
+    if (window == nil) {
+        return;
+    }
+    Class windowClass = object_isClass(window) ? (Class)window : object_getClass(window);
+    if (windowClass == Nil) {
+        return;
+    }
+    MosaicWindowPresentationHook* presentationHook =
+        MosaicWindowPresentationHookForClass(windowClass);
+    if (presentationHook == NULL && MosaicWindowPresentationHookCount < 8) {
+        presentationHook = &MosaicWindowPresentationHooks[MosaicWindowPresentationHookCount++];
+        *presentationHook = (MosaicWindowPresentationHook){.windowClass = windowClass};
+        Method method = class_getInstanceMethod(windowClass, @selector(setVisible:));
+        presentationHook->setVisible = method != NULL
+            ? (MosaicWindowSetVisibleFunction)method_getImplementation(method) : NULL;
+        class_replaceMethod(windowClass, @selector(setVisible:),
+                            (IMP)MosaicWindowSetVisible, "v@:c");
+        method = class_getInstanceMethod(windowClass, @selector(orderFrontRegardless));
+        presentationHook->orderFrontRegardless = method != NULL
+            ? (MosaicWindowOrderFunction)method_getImplementation(method) : NULL;
+        class_replaceMethod(windowClass, @selector(orderFrontRegardless),
+                            (IMP)MosaicWindowOrderFrontRegardless, "v@:");
+        method = class_getInstanceMethod(windowClass, @selector(makeKeyAndOrderFront:));
+        presentationHook->makeKeyAndOrderFront = method != NULL
+            ? (MosaicWindowOrderSenderFunction)method_getImplementation(method) : NULL;
+        class_replaceMethod(windowClass, @selector(makeKeyAndOrderFront:),
+                            (IMP)MosaicWindowMakeKeyAndOrderFront, "v@:@");
+        method = class_getInstanceMethod(windowClass, @selector(orderFront:));
+        presentationHook->orderFront = method != NULL
+            ? (MosaicWindowOrderSenderFunction)method_getImplementation(method) : NULL;
+        class_replaceMethod(windowClass, @selector(orderFront:),
+                            (IMP)MosaicWindowOrderFront, "v@:@");
+    }
+    SEL selector = @selector(setViewsNeedDisplay:);
+    Method existing = class_getInstanceMethod(windowClass, selector);
+    IMP previous = existing != NULL ? method_getImplementation(existing) : NULL;
+    class_replaceMethod(windowClass, selector, (IMP)MosaicSetViewsNeedDisplay, "v@:c");
+    static NSMutableSet<NSString*>* loggedClasses;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        loggedClasses = [NSMutableSet set];
+    });
+    NSString* className = NSStringFromClass(windowClass);
+    @synchronized (loggedClasses) {
+        if (![loggedClasses containsObject:className]) {
+            [loggedClasses addObject:className];
+            fprintf(stderr, "[MosaicLayer] setViewsNeedDisplay installed class=%s previous=%p\n",
+                    className.UTF8String, previous);
+            fflush(stderr);
+        }
+    }
+}
+
 static void MosaicInstallLayerCapture(void) {
     MosaicInitializeLayerRegistry();
     Method contentsMethod = class_getInstanceMethod(CALayer.class, @selector(setContents:));
     Method sublayerMethod = class_getInstanceMethod(CALayer.class, @selector(addSublayer:));
+    Method displayMethod = class_getInstanceMethod(CALayer.class, @selector(display));
+    Method needsDisplayMethod = class_getInstanceMethod(CALayer.class, @selector(setNeedsDisplay));
     if (contentsMethod != NULL) {
         MosaicOriginalSetContents = (MosaicLayerSetContentsFunction)
             method_getImplementation(contentsMethod);
@@ -171,6 +869,19 @@ static void MosaicInstallLayerCapture(void) {
             method_getImplementation(sublayerMethod);
         method_setImplementation(sublayerMethod, (IMP)MosaicAddSublayer);
     }
+    if (displayMethod != NULL) {
+        MosaicOriginalDisplay = (MosaicLayerVoidFunction)method_getImplementation(displayMethod);
+        method_setImplementation(displayMethod, (IMP)MosaicDisplay);
+    }
+    if (needsDisplayMethod != NULL) {
+        MosaicOriginalSetNeedsDisplay =
+            (MosaicLayerVoidFunction)method_getImplementation(needsDisplayMethod);
+        method_setImplementation(needsDisplayMethod, (IMP)MosaicSetNeedsDisplay);
+    }
+    class_replaceMethod(NSObject.class,
+                        @selector(setViewsNeedDisplay:),
+                        (IMP)MosaicSetViewsNeedDisplay,
+                        "v@:c");
 }
 
 __attribute__((constructor))
