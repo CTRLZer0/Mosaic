@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Dependency-free manifest parser, serializer and compatibility validation.
  * Changelog:
+ * - 2026-08-29: add profile-aware package audience metadata.
  * - 2026-08-29: allow '+' in command tokens such as clang++.
  * - 2026-08-29: add categories, dependency IDs, bootstrap and auto-update policy.
  * - 2026-08-29: add canonical manifest serialization and 64-bit artifact sizes.
@@ -107,6 +108,22 @@ std::string_view packageCategoryName(RuntimePackageCategory value) {
     return "runtime";
 }
 
+std::optional<RuntimePackageAudience> packageAudience(std::string_view value) {
+    if (value == "all") return RuntimePackageAudience::All;
+    if (value == "developer") return RuntimePackageAudience::Developer;
+    if (value == "end-user") return RuntimePackageAudience::EndUser;
+    return std::nullopt;
+}
+
+std::string_view packageAudienceName(RuntimePackageAudience value) {
+    switch (value) {
+        case RuntimePackageAudience::All: return "all";
+        case RuntimePackageAudience::Developer: return "developer";
+        case RuntimePackageAudience::EndUser: return "end-user";
+    }
+    return "all";
+}
+
 std::optional<RuntimeUpdateChannel> updateChannel(std::string_view value) {
     if (value == "stable") return RuntimeUpdateChannel::Stable;
     if (value == "lts") return RuntimeUpdateChannel::LTS;
@@ -186,6 +203,10 @@ core::Status parseRuntimePackageManifest(std::string_view text, RuntimePackageMa
             const auto category = packageCategory(value);
             if (!category) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package category");
             parsed.category = *category;
+        } else if (key == "audience") {
+            const auto audience = packageAudience(value);
+            if (!audience) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package audience");
+            parsed.audience = *audience;
         } else if (key == "channel") {
             const auto channel = updateChannel(value);
             if (!channel) return core::Status::error(core::StatusCode::InvalidFormat, "invalid update channel");
@@ -217,6 +238,7 @@ core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manif
            << "id=" << manifest.packageID << '\n'
            << "kind=" << packageKindName(manifest.kind) << '\n'
            << "category=" << packageCategoryName(manifest.category) << '\n'
+           << "audience=" << packageAudienceName(manifest.audience) << '\n'
            << "channel=" << updateChannelName(manifest.channel) << '\n'
            << "version=" << manifest.version << '\n'
            << "provider_abi=" << manifest.providerABIVersion << '\n'
