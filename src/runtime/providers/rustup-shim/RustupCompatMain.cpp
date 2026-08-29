@@ -8,6 +8,7 @@
  * - 2026-08-29: execute rustup run targets through virtual posix_spawn/waitpid.
  * - 2026-08-29: initial stable-channel frontend.
  */
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <spawn.h>
