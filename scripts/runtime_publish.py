@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-# Mosaic — runtime package publisher.
+# Mosaic — runtime/toolchain package publisher.
 # Copyright (C) 2026 seregonwar and Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: Generates deterministic runtime manifests/catalog entries from built ZIP artifacts.
-# Changelog: 2026-08-29 — initial publishing workflow.
+# Module: Generates deterministic package manifests/catalog entries from ZIP artifacts.
+# Changelog:
+# - 2026-08-29: publish categories, dependencies, bootstrap and auto-update policy.
+# - 2026-08-29: initial publishing workflow.
 
 from __future__ import annotations
 
@@ -13,7 +15,8 @@ import hashlib
 from pathlib import Path
 import sys
 
-KINDS = {"node", "python", "bun", "curl", "custom"}
+KINDS = {"node", "python", "bun", "curl", "clang", "rustup", "tool", "custom"}
+CATEGORIES = {"runtime", "compiler", "toolchain", "package-manager", "utility", "sdk"}
 CHANNELS = {"stable", "lts", "preview"}
 
 
@@ -31,14 +34,14 @@ def safe_token(value: str, label: str) -> str:
     return value
 
 
+def token_list(value: str, label: str) -> list[str]:
+    return [safe_token(item.strip(), label) for item in value.split(",") if item.strip()]
+
+
 def runtime_manifest(args: argparse.Namespace) -> str:
     artifact = args.artifact.resolve()
     if not artifact.is_file():
         raise ValueError(f"artifact does not exist: {artifact}")
-    if args.kind not in KINDS:
-        raise ValueError(f"unsupported kind: {args.kind}")
-    if args.channel not in CHANNELS:
-        raise ValueError(f"unsupported channel: {args.channel}")
     if not args.url.startswith("https://"):
         raise ValueError("artifact URL must use https://")
     if args.entry.startswith("/") or ".." in Path(args.entry).parts:
@@ -46,18 +49,25 @@ def runtime_manifest(args: argparse.Namespace) -> str:
 
     package_id = safe_token(args.package_id, "package id")
     version = safe_token(args.version, "version")
-    commands = [safe_token(item.strip(), "command") for item in args.commands.split(",") if item.strip()]
+    commands = token_list(args.commands, "command")
+    dependencies = token_list(args.depends, "dependency")
     if not commands:
         raise ValueError("at least one command is required")
+    if package_id in dependencies:
+        raise ValueError("package cannot depend on itself")
 
     return "\n".join([
         "schema=1",
         f"id={package_id}",
         f"kind={args.kind}",
+        f"category={args.category}",
         f"channel={args.channel}",
         f"version={version}",
         "provider_abi=1",
         f"minimum_mosaic_abi={args.minimum_mosaic_abi}",
+        f"bootstrap={'true' if args.bootstrap else 'false'}",
+        f"auto_update={'true' if args.auto_update else 'false'}",
+        f"depends={','.join(dependencies)}",
         f"commands={','.join(commands)}",
         "[[artifact]]",
         f"platform={safe_token(args.platform, 'platform')}",
@@ -74,14 +84,8 @@ def runtime_manifest(args: argparse.Namespace) -> str:
 def add_catalog_entry(catalog: Path, manifest_url: str) -> None:
     if not manifest_url.startswith("https://"):
         raise ValueError("manifest URL must use https://")
-    existing: list[str] = []
-    if catalog.exists():
-        existing = catalog.read_text(encoding="utf-8").splitlines()
-    entries = {
-        line.removeprefix("manifest=")
-        for line in existing
-        if line.startswith("manifest=")
-    }
+    existing = catalog.read_text(encoding="utf-8").splitlines() if catalog.exists() else []
+    entries = {line.removeprefix("manifest=") for line in existing if line.startswith("manifest=")}
     entries.add(manifest_url)
     content = ["catalog_schema=1"] + [f"manifest={url}" for url in sorted(entries)] + [""]
     catalog.parent.mkdir(parents=True, exist_ok=True)
@@ -89,17 +93,18 @@ def add_catalog_entry(catalog: Path, manifest_url: str) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Generate a Mosaic runtime package manifest from a built ZIP artifact."
-    )
+    parser = argparse.ArgumentParser(description="Generate a Mosaic package manifest from a ZIP artifact.")
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--package-id", required=True)
     parser.add_argument("--kind", required=True, choices=sorted(KINDS))
+    parser.add_argument("--category", default="runtime", choices=sorted(CATEGORIES))
     parser.add_argument("--channel", default="stable", choices=sorted(CHANNELS))
     parser.add_argument("--version", required=True)
-    parser.add_argument("--commands", required=True,
-                        help="comma-separated command/alias list, e.g. node,nodejs,npm,npx")
+    parser.add_argument("--commands", required=True, help="comma-separated commands/aliases")
+    parser.add_argument("--depends", default="", help="comma-separated Mosaic package IDs")
+    parser.add_argument("--bootstrap", action="store_true", help="required during first-run setup")
+    parser.add_argument("--auto-update", action="store_true", help="update automatically at app startup")
     parser.add_argument("--url", required=True, help="HTTPS URL where the ZIP will be published")
     parser.add_argument("--entry", required=True, help="provider dylib path inside the ZIP")
     parser.add_argument("--symbol", default="mosaic_runtime_provider_v1")
@@ -107,8 +112,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--arch", default="arm64")
     parser.add_argument("--minimum-mosaic-abi", type=int, default=1)
     parser.add_argument("--catalog", type=Path)
-    parser.add_argument("--manifest-url",
-                        help="HTTPS URL for this generated manifest, required with --catalog")
+    parser.add_argument("--manifest-url", help="HTTPS URL for this manifest, required with --catalog")
     return parser.parse_args()
 
 
