@@ -14,8 +14,6 @@
 		<string>group.dev.mosaic.runner.slot1</string>
 		<string>group.dev.mosaic.runner.slot2</string>
 		<string>group.dev.mosaic.runner.slot3</string>
-		<!-- Transitional development group; strict Slot0…Slot3 guests never use it. -->
-		<string>group.dev.mosaic.shared</string>
 	</array>
 </dict>
 </plist>
