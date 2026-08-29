@@ -4,7 +4,9 @@
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Normalizes package metadata for curl/Node/Python/Bun/Clang/Rust publishing.
-# Changelog: 2026-08-29 — initial builder.
+# Changelog:
+# - 2026-08-29: derive generic toolchain commands directly from packaged bin/ entries.
+# - 2026-08-29: initial builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +31,6 @@ esac
 find "$OUT" -maxdepth 1 -type f -name '*.zip' -print | sort > "$AFTER"
 ARTIFACT="$(comm -13 "$BEFORE" "$AFTER" | tail -n 1)"
 if [[ -z "$ARTIFACT" ]]; then
-  # Rebuilding an existing version replaces the same path; select newest file.
   ARTIFACT="$(find "$OUT" -maxdepth 1 -type f -name "$PACKAGE-*-ios-arm64.zip" -print0 \
     | xargs -0 ls -1t 2>/dev/null | head -n 1 || true)"
 fi
@@ -38,6 +39,23 @@ fi
 BASE="$(basename "$ARTIFACT")"
 VERSION="${BASE#${PACKAGE}-}"
 VERSION="${VERSION%-ios-arm64.zip}"
+
+commands_from_bin() {
+  python3 - "$ARTIFACT" <<'PY'
+import re, sys, zipfile
+safe = re.compile(r'^[A-Za-z0-9._+\-]+$')
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    names = set()
+    for item in zf.infolist():
+        name = item.filename.rstrip('/')
+        if not name.startswith('bin/') or '/' in name[4:] or not name[4:]:
+            continue
+        command = name[4:]
+        if safe.fullmatch(command):
+            names.add(command)
+print(','.join(sorted(names)))
+PY
+}
 
 case "$PACKAGE" in
   curl)
@@ -54,13 +72,15 @@ case "$PACKAGE" in
     COMMANDS="bun,bunx"; ENTRY="lib/BunProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   clang)
     ID="org.mosaic.toolchain.clang"; KIND="clang"; CATEGORY="compiler"; CHANNEL="stable"
-    COMMANDS="clang,clang++,lld,ld.lld,llvm-ar,llvm-ranlib,llvm-nm,llvm-objdump,llvm-readobj,llvm-strip"
-    ENTRY="lib/GenericDarwinCLIProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
+    COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
+    DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   rust)
     ID="org.mosaic.toolchain.rust"; KIND="rustup"; CATEGORY="toolchain"; CHANNEL="stable"
-    COMMANDS="rustup,rustc,cargo,rustdoc"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
+    COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
     DEPENDS="org.mosaic.toolchain.clang"; BOOTSTRAP=0; AUTO=0 ;;
 esac
+
+[[ -n "$COMMANDS" ]] || { echo "package exposes no commands" >&2; exit 1; }
 
 printf 'MOSAIC_PACKAGE_FILE=%s\n' "$ARTIFACT"
 printf 'MOSAIC_PACKAGE_VERSION=%s\n' "$VERSION"
