@@ -12,6 +12,7 @@
  * - 2026-08-29: initial service contract.
  */
 #import <Foundation/Foundation.h>
+#include <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
