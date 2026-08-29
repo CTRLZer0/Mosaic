@@ -3,8 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: authoritative close/destruction for Mosaic-owned desktop windows.
+ * Module: authoritative close/destruction and focus context for Mosaic-owned
+ *         desktop windows.
  * Changelog:
+ * - 2026-08-29: keep active desktop context synchronized for system windows.
  * - 2026-08-29: destroy Files/Terminal/Store windows instead of minimizing them.
  */
 #import "MosaicDesktopController.h"
@@ -24,6 +26,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MosaicDesktopController (MosaicLifecycleInternal)
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSValue*>* restoreFrames;
 @property(nonatomic, strong) UILabel* activeContextLabel;
+- (void)desktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window;
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
 - (nullable MosaicDesktopWindowView*)mosaic_lifecycleFocusedWindow;
 - (void)mosaic_lifecycleFocusFrontmostWindowExcluding:(MosaicDesktopWindowView* _Nullable)excluded;
@@ -52,6 +55,7 @@ static UIViewController* _Nullable MOSAICChildControllerOwnedByWindow(
 }
 
 @interface MosaicDesktopController (MosaicSystemWindowLifecycle)
+- (void)mosaic_systemLifecycleDesktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window;
 - (void)mosaic_systemLifecycleDesktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
 @end
 
@@ -60,13 +64,29 @@ static UIViewController* _Nullable MOSAICChildControllerOwnedByWindow(
 + (void)load {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Method original = class_getInstanceMethod(self, @selector(desktopWindowDidRequestClose:));
-        Method replacement = class_getInstanceMethod(
-            self, @selector(mosaic_systemLifecycleDesktopWindowDidRequestClose:));
-        if (original != NULL && replacement != NULL) {
-            method_exchangeImplementations(original, replacement);
+        NSArray<NSArray<NSString*>*>* pairs = @[
+            @[ NSStringFromSelector(@selector(desktopWindowDidRequestFocus:)),
+               NSStringFromSelector(@selector(mosaic_systemLifecycleDesktopWindowDidRequestFocus:)) ],
+            @[ NSStringFromSelector(@selector(desktopWindowDidRequestClose:)),
+               NSStringFromSelector(@selector(mosaic_systemLifecycleDesktopWindowDidRequestClose:)) ],
+        ];
+        for (NSArray<NSString*>* pair in pairs) {
+            Method original = class_getInstanceMethod(self, NSSelectorFromString(pair[0]));
+            Method replacement = class_getInstanceMethod(self, NSSelectorFromString(pair[1]));
+            if (original != NULL && replacement != NULL) {
+                method_exchangeImplementations(original, replacement);
+            }
         }
     });
+}
+
+- (void)mosaic_systemLifecycleDesktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window {
+    [self mosaic_systemLifecycleDesktopWindowDidRequestFocus:window];
+    if (window != nil && MOSAICIsDestroyableSystemWindow(window) &&
+        !window.mosaic_lifecycleIsClosing) {
+        self.activeContextLabel.text = window.titleLabel.text.length > 0
+            ? window.titleLabel.text : @"Mosaic";
+    }
 }
 
 - (void)mosaic_systemLifecycleDesktopWindowDidRequestClose:(MosaicDesktopWindowView*)window {
