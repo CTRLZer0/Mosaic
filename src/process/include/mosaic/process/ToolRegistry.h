@@ -7,6 +7,7 @@
  * Module: Registers bounded in-process tools that can be exposed through the
  *         virtual command runtime without spawning host processes.
  * Changelog:
+ * - 2026-08-29: add optional caller-runtime context for broker-aware providers.
  * - 2026-08-29: add atomic multi-tool registration for runtime aliases.
  * - 2026-08-29: initial extensible tool registry for embedded runtimes.
  */
@@ -30,6 +31,12 @@ public:
         CommandEnvironment& environment,
         std::string_view standardInput)>;
 
+    using ContextHandler = std::function<CommandResult(
+        const CommandRuntime* callerRuntime,
+        const std::vector<std::string>& arguments,
+        CommandEnvironment& environment,
+        std::string_view standardInput)>;
+
     struct ToolInfo {
         std::string name;
         std::string description;
@@ -37,18 +44,15 @@ public:
 
     struct Registration {
         std::string name;
-        Handler handler;
+        ContextHandler handler;
         std::string description;
     };
 
-    /// Registers one bare command name. Registration is intentionally bounded
-    /// to names that can safely participate in shell-style lookup.
     bool registerTool(std::string name, Handler handler, std::string description = {});
-
-    /// Registers a group under one lock. The entire batch is rejected if any
-    /// name is invalid, duplicated in the batch or already present.
+    bool registerContextTool(std::string name,
+                             ContextHandler handler,
+                             std::string description = {});
     bool registerTools(std::vector<Registration> registrations);
-
     bool unregisterTool(std::string_view name);
 
     bool supports(std::string_view command) const;
@@ -57,11 +61,12 @@ public:
     CommandResult run(std::string_view command,
                       const std::vector<std::string>& arguments,
                       CommandEnvironment& environment,
-                      std::string_view standardInput = {}) const;
+                      std::string_view standardInput = {},
+                      const CommandRuntime* callerRuntime = nullptr) const;
 
 private:
     struct Entry {
-        Handler handler;
+        ContextHandler handler;
         std::string description;
     };
 
