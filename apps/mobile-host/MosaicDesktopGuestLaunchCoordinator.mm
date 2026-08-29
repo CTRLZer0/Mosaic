@@ -5,10 +5,10 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: reserve adaptive runner capacity before asynchronous AOT preparation.
  * - 2026-08-29: track live/prepared guests weakly instead of abusing remote-input focus.
  * - 2026-08-29: gate concurrent guests on strict slot packaging instead of a static flag.
  * - 2026-08-29: publish preparation failures for cross-scene state cleanup.
- * - 2026-08-29: enforce the legacy single-guest gate across every presenter.
  * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
  * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
  */
@@ -16,6 +16,7 @@
 
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
+#import "MosaicRunnerResourceManager.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
@@ -80,22 +81,11 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 
 - (instancetype)init {
     self = [super init];
-    if (self != nil) {
-        _preparedControllers = [NSHashTable weakObjectsHashTable];
-    }
+    if (self != nil) _preparedControllers = [NSHashTable weakObjectsHashTable];
     return self;
 }
 
-- (BOOL)hasPreparedGuest {
-    NSAssert(NSThread.isMainThread, @"Guest presenter registry is main-thread owned.");
-    return self.preparedControllers.allObjects.count > 0;
-}
-
 - (BOOL)supportsConcurrentIsolatedGuests {
-    // Concurrency is a runtime packaging capability, not a UI feature flag.
-    // MosaicLaunch, input, frames and lifecycle are generation-bound; keep the
-    // multi-guest path closed unless the installed host can resolve all four
-    // distinct appex identities and all four private runner app-groups.
     return MOSAICRunnerSlotCoordinator.sharedCoordinator.isStrictSlotPackagingAvailable;
 }
 
@@ -108,23 +98,30 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         return;
     }
 
-    // Fail closed on development/legacy packages that do not contain the four
-    // independently entitled runner identities. This registry tracks actual
-    // presenter-owned controllers, not whichever guest happens to own remote
-    // phone input at this instant.
-    if (!self.supportsConcurrentIsolatedGuests && [self hasPreparedGuest]) {
-        MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
-            7, @"Un guest Mosaic è già attivo. Questa build non contiene ancora tutte le runner slot isolate richieste per avviare un secondo guest."), completion);
+    MOSAICRunnerResourceManager* resources = MOSAICRunnerResourceManager.sharedManager;
+    NSError* admissionError = nil;
+    NSString* appKey = entry.entryID.length > 0 ? entry.entryID :
+        (entry.bundleIdentifier.length > 0 ? entry.bundleIdentifier : entry.name);
+    MOSAICRunnerResourceReservation* reservation =
+        [resources reserveGuestForAppKey:appKey error:&admissionError];
+    if (reservation == nil) {
+        MOSAICFinishGuestPreparation(entry, nil, admissionError ?: MOSAICDesktopLaunchError(
+            7, @"Nessuna capacità runner disponibile."), completion);
         return;
     }
+
+    void (^fail)(NSError*) = ^(NSError* error) {
+        [resources cancelReservation:reservation];
+        MOSAICFinishGuestPreparation(entry, nil, error, completion);
+    };
 
     NSString* bundlePath = [MOSAICLibraryManager.sharedManager bundleURLForEntry:entry].path;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError* planError = nil;
         NSDictionary* plan = MOSAICExecutionPlanForBundle(bundlePath, &planError);
         if (plan == nil) {
-            MOSAICFinishGuestPreparation(entry, nil, planError ?: MOSAICDesktopLaunchError(
-                2, @"Mosaic non ha potuto analizzare il bundle."), completion);
+            fail(planError ?: MOSAICDesktopLaunchError(
+                2, @"Mosaic non ha potuto analizzare il bundle."));
             return;
         }
 
@@ -132,12 +129,12 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         if (![analysis[@"architectureSupported"] boolValue]) {
             NSString* reason = analysis[@"reason"] ?:
                 @"Questa applicazione non contiene una slice ARM64/ARM64e supportata.";
-            MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(3, reason), completion);
+            fail(MOSAICDesktopLaunchError(3, reason));
             return;
         }
         if (![plan[@"provider"] isEqualToString:@"AOT"]) {
-            MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
-                4, @"Il dispositivo usa il provider AOT e il piano corrente non è eseguibile."), completion);
+            fail(MOSAICDesktopLaunchError(
+                4, @"Il dispositivo usa il provider AOT e il piano corrente non è eseguibile."));
             return;
         }
 
@@ -148,32 +145,25 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
             BOOL automatic = [defaults objectForKey:@"MOSAICAutomaticAOT"]
                 ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;
             if (!automatic) {
-                MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
-                    5, @"La preparazione AOT automatica è disattivata."), completion);
+                fail(MOSAICDesktopLaunchError(
+                    5, @"La preparazione AOT automatica è disattivata."));
                 return;
             }
             NSError* aotError = nil;
             if (!MOSAICBuildAOTImage(bundlePath, &aotError)) {
-                MOSAICFinishGuestPreparation(entry, nil, aotError ?: MOSAICDesktopLaunchError(
-                    6, @"Preparazione AOT non riuscita."), completion);
+                fail(aotError ?: MOSAICDesktopLaunchError(6, @"Preparazione AOT non riuscita."));
                 return;
             }
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            // Re-check after asynchronous preparation to close the race between
-            // two scenes when strict slot packaging is unavailable.
-            if (!self.supportsConcurrentIsolatedGuests && [self hasPreparedGuest]) {
-                MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
-                    7, @"Un altro guest ha acquisito il runner durante la preparazione."), completion);
-                return;
-            }
             MosaicGuestConsoleController* controller = [[MosaicEmbeddedGuestController alloc]
                 initWithBundlePath:bundlePath
                            appName:entry.name
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
             [self.preparedControllers addObject:controller];
+            [resources attachReservation:reservation toController:controller];
             MOSAICFinishGuestPreparation(entry, controller, nil, completion);
         });
     });
