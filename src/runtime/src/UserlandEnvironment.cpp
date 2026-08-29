@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Desktop-like sandbox layout and durable user-exported variables.
- * Changelog: 2026-08-29 — initial implementation.
+ * Changelog:
+ * - 2026-08-29: restrict profile permissions and complete build dependencies.
+ * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/UserlandEnvironment.h>
 
@@ -13,6 +15,7 @@
 #include <fstream>
 #include <random>
 #include <system_error>
+#include <vector>
 
 namespace mosaic::runtime {
 namespace {
@@ -91,23 +94,13 @@ process::CommandEnvironment UserlandEnvironmentProfile::makeEnvironment() const 
     environment.cwd = paths_.home;
     const std::string home = guestHome(userName_);
     environment.variables = {
-        {"HOME", home},
-        {"USER", userName_},
-        {"LOGNAME", userName_},
-        {"SHELL", "/bin/sh"},
-        {"PWD", home},
-        {"TERM", "xterm-256color"},
-        {"COLORTERM", "truecolor"},
-        {"LANG", "en_US.UTF-8"},
-        {"LC_ALL", "en_US.UTF-8"},
-        {"XDG_CONFIG_HOME", home + "/.config"},
-        {"XDG_CACHE_HOME", home + "/.cache"},
-        {"XDG_DATA_HOME", home + "/.local/share"},
-        {"XDG_STATE_HOME", home + "/.local/state"},
-        {"NPM_CONFIG_PREFIX", home + "/.local/npm"},
-        {"npm_config_prefix", home + "/.local/npm"},
-        {"PYTHONUSERBASE", home + "/.local/python"},
-        {"PIP_USER", "1"},
+        {"HOME", home}, {"USER", userName_}, {"LOGNAME", userName_},
+        {"SHELL", "/bin/sh"}, {"PWD", home}, {"TERM", "xterm-256color"},
+        {"COLORTERM", "truecolor"}, {"LANG", "en_US.UTF-8"}, {"LC_ALL", "en_US.UTF-8"},
+        {"XDG_CONFIG_HOME", home + "/.config"}, {"XDG_CACHE_HOME", home + "/.cache"},
+        {"XDG_DATA_HOME", home + "/.local/share"}, {"XDG_STATE_HOME", home + "/.local/state"},
+        {"NPM_CONFIG_PREFIX", home + "/.local/npm"}, {"npm_config_prefix", home + "/.local/npm"},
+        {"PYTHONUSERBASE", home + "/.local/python"}, {"PIP_USER", "1"},
         {"PATH", home + "/.local/bin:" + home + "/.local/npm/bin:" +
                  home + "/.local/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
     };
@@ -132,7 +125,6 @@ Status UserlandEnvironmentProfile::load(process::CommandEnvironment& environment
         if (!validKey(key) || !safeValue(value) || !persistentKey(key)) continue;
         environment.variables[key] = value;
     }
-    // Root/cwd are host-side capabilities and are never loaded from disk.
     environment.root = root_;
     environment.cwd = paths_.home;
     environment.variables["PWD"] = guestHome(userName_);
@@ -161,6 +153,13 @@ Status UserlandEnvironmentProfile::save(const process::CommandEnvironment& envir
             std::filesystem::remove(temporary, ec);
             return Status::error(StatusCode::InternalError, "cannot flush persistent environment");
         }
+    }
+    std::filesystem::permissions(temporary,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace, ec);
+    if (ec) {
+        std::filesystem::remove(temporary, ec);
+        return Status::error(StatusCode::InternalError, "cannot restrict environment profile permissions");
     }
     std::filesystem::rename(temporary, paths_.profileFile, ec);
     if (ec) {
