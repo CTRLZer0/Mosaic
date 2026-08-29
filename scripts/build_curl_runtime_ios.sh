@@ -3,14 +3,16 @@
 # Copyright (C) 2026 seregonwar and Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: Builds upstream curltool+libcurl for iOS and links the full Mosaic CLI provider.
-# Changelog: 2026-08-29 — initial reproducible builder.
+# Module: Builds latest upstream curltool+libcurl for Mosaic iOS bootstrap.
+# Changelog:
+# - 2026-08-29: resolve latest curl release automatically when version is unset.
+# - 2026-08-29: initial reproducible builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${MOSAIC_CURL_VERSION:-8.21.0}"
-SOURCE_REF="${MOSAIC_CURL_SOURCE_REF:-curl-${VERSION//./_}}"
 SOURCE_REPO="${MOSAIC_CURL_SOURCE_REPO:-https://github.com/curl/curl.git}"
+VERSION="${MOSAIC_CURL_VERSION:-}"
+SOURCE_REF="${MOSAIC_CURL_SOURCE_REF:-}"
 WORK="${MOSAIC_RUNTIME_WORK:-$ROOT/.build/runtime-curl}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
 DEPLOYMENT_TARGET="${MOSAIC_IOS_DEPLOYMENT_TARGET:-17.4}"
@@ -19,6 +21,21 @@ command -v git >/dev/null
 command -v cmake >/dev/null
 command -v xcrun >/dev/null
 command -v zip >/dev/null
+
+if [[ -z "$SOURCE_REF" ]]; then
+  if [[ -z "$VERSION" ]]; then
+    SOURCE_REF="$(git ls-remote --tags --refs "$SOURCE_REPO" 'refs/tags/curl-*' \
+      | awk '{print $2}' | sed 's#refs/tags/##' | sort -V | tail -n 1)"
+    [[ -n "$SOURCE_REF" ]] || { echo "unable to resolve latest curl release" >&2; exit 1; }
+    VERSION="${SOURCE_REF#curl-}"
+    VERSION="${VERSION//_/.}"
+  else
+    SOURCE_REF="curl-${VERSION//./_}"
+  fi
+elif [[ -z "$VERSION" ]]; then
+  VERSION="${SOURCE_REF#curl-}"
+  VERSION="${VERSION//_/.}"
+fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK" "$OUT"
@@ -73,10 +90,7 @@ cmake -S "$WORK" -B "$WORK/build" -G Xcode \
 cmake --build "$WORK/build" --config Release --target MosaicCurlProvider -- -quiet
 
 PROVIDER="$(find "$WORK/build" -name CurlProvider.dylib -type f -print -quit)"
-if [[ -z "$PROVIDER" ]]; then
-  echo "CurlProvider.dylib not found" >&2
-  exit 1
-fi
+[[ -n "$PROVIDER" ]] || { echo "CurlProvider.dylib not found" >&2; exit 1; }
 
 PACKAGE="$WORK/package"
 mkdir -p "$PACKAGE/lib"
@@ -89,7 +103,5 @@ rm -f "$ZIP"
   /usr/bin/zip -qry "$ZIP" .
 )
 
-echo "curl runtime package: $ZIP"
-echo "Version: $VERSION"
-echo "Entry: lib/CurlProvider.dylib"
-echo "Commands: curl"
+printf 'MOSAIC_CURL_VERSION=%s\n' "$VERSION"
+printf 'MOSAIC_CURL_PACKAGE=%s\n' "$ZIP"
