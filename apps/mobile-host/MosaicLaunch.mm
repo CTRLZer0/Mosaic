@@ -5,6 +5,7 @@
  *
  * Module: preparation, staging and execution-request transport.
  * Changelog:
+ * - 2026-08-29: replace startup polling with vnode-driven state/output observation.
  * - 2026-08-29: replace active-runner 4 Hz polling with vnode-driven supervision.
  * - 2026-08-29: bind iOS signing, staging, transport and lifecycle to runner-slot leases.
  * - 2026-08-27: make AOT preparation part of the launch pipeline.
@@ -717,6 +718,163 @@ static void StartEventDrivenRunnerSupervision(
         consumeResponse();
     });
 }
+
+static BOOL WaitForEventDrivenRunnerStartup(
+    NSURL* outputURL,
+    NSURL* outputDirectory,
+    NSURL* responseURL,
+    NSURL* responseDirectory,
+    NSTimeInterval startupGracePeriod,
+    void (^outputHandler)(NSString* line),
+    NSDictionary** responseOut,
+    NSDictionary** lastProgressOut,
+    NSUInteger* outputOffsetOut,
+    BOOL* fatalOut,
+    BOOL* readyOut) {
+    dispatch_queue_t queue = dispatch_queue_create(
+        "dev.mosaic.runner.startup", DISPATCH_QUEUE_SERIAL);
+    dispatch_semaphore_t signal = dispatch_semaphore_create(0);
+    int outputDirectoryFD = open(outputDirectory.fileSystemRepresentation,
+                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    int responseDirectoryFD = open(responseDirectory.fileSystemRepresentation,
+                                   O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (outputDirectoryFD < 0 || responseDirectoryFD < 0) {
+        if (outputDirectoryFD >= 0) close(outputDirectoryFD);
+        if (responseDirectoryFD >= 0) close(responseDirectoryFD);
+        return NO;
+    }
+
+    __block dispatch_source_t outputSource = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)outputDirectoryFD,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_RENAME |
+            DISPATCH_VNODE_DELETE, queue);
+    __block dispatch_source_t responseSource = dispatch_source_create(
+        DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)responseDirectoryFD,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_RENAME |
+            DISPATCH_VNODE_DELETE, queue);
+    __block dispatch_source_t graceTimer = nil;
+    if (outputSource == nil || responseSource == nil) {
+        if (outputSource != nil) dispatch_source_cancel(outputSource);
+        if (responseSource != nil) dispatch_source_cancel(responseSource);
+        close(outputDirectoryFD);
+        close(responseDirectoryFD);
+        return NO;
+    }
+
+    __block NSDictionary* response = nil;
+    __block NSDictionary* lastProgress = nil;
+    __block NSString* phase = nil;
+    __block NSUInteger outputOffset = 0;
+    __block BOOL fatal = NO;
+    __block BOOL ready = NO;
+    __block BOOL signaled = NO;
+
+    void (^signalOnce)(void) = ^{
+        if (signaled) return;
+        signaled = YES;
+        dispatch_semaphore_signal(signal);
+    };
+
+    void (^cancelGraceTimer)(void) = ^{
+        if (graceTimer == nil) return;
+        dispatch_source_cancel(graceTimer);
+        graceTimer = nil;
+    };
+
+    void (^drainOutput)(void) = ^{
+        NSData* output = [NSData dataWithContentsOfURL:outputURL
+                                               options:NSDataReadingMappedIfSafe
+                                                 error:nil];
+        if (output.length < outputOffset) outputOffset = 0;
+        if (output.length <= outputOffset) return;
+        NSData* delta = [output subdataWithRange:
+            NSMakeRange(outputOffset, output.length - outputOffset)];
+        outputOffset = output.length;
+        NSString* text = [[NSString alloc] initWithData:delta encoding:NSUTF8StringEncoding];
+        if ([text rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
+            fatal = YES;
+            signalOnce();
+        }
+        if (outputHandler != nil && text.length > 0)
+            outputHandler([text stringByTrimmingCharactersInSet:
+                NSCharacterSet.newlineCharacterSet]);
+    };
+
+    void (^consumeResponse)(void) = ^{
+        NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+        if (state == nil) return;
+        response = state;
+        if (![state[@"state"] isEqualToString:@"progress"]) {
+            cancelGraceTimer();
+            signalOnce();
+            return;
+        }
+
+        lastProgress = state;
+        NSString* nextPhase = state[@"phase"];
+        BOOL changed = ![nextPhase isEqualToString:phase];
+        phase = nextPhase;
+        if (changed && ![phase isEqualToString:@"running"] &&
+            outputHandler != nil && [state[@"message"] length] > 0) {
+            outputHandler(state[@"message"]);
+        }
+
+        if (![phase isEqualToString:@"running"]) {
+            cancelGraceTimer();
+            return;
+        }
+        if (graceTimer != nil) return;
+
+        graceTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+        if (graceTimer == nil) return;
+        dispatch_source_set_timer(
+            graceTimer,
+            dispatch_time(DISPATCH_TIME_NOW,
+                          (int64_t)(startupGracePeriod * (NSTimeInterval)NSEC_PER_SEC)),
+            DISPATCH_TIME_FOREVER,
+            (uint64_t)(25 * NSEC_PER_MSEC));
+        dispatch_source_set_event_handler(graceTimer, ^{
+            if ([phase isEqualToString:@"running"]) {
+                ready = YES;
+                signalOnce();
+            }
+        });
+        dispatch_resume(graceTimer);
+    };
+
+    dispatch_source_set_event_handler(outputSource, ^{
+        if (!signaled) drainOutput();
+    });
+    dispatch_source_set_cancel_handler(outputSource, ^{ close(outputDirectoryFD); });
+    dispatch_source_set_event_handler(responseSource, ^{
+        if (!signaled) consumeResponse();
+    });
+    dispatch_source_set_cancel_handler(responseSource, ^{ close(responseDirectoryFD); });
+    dispatch_resume(outputSource);
+    dispatch_resume(responseSource);
+    dispatch_async(queue, ^{
+        drainOutput();
+        consumeResponse();
+    });
+
+    long waitResult = dispatch_semaphore_wait(
+        signal,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_SEC)));
+    dispatch_sync(queue, ^{
+        drainOutput();
+        consumeResponse();
+    });
+    cancelGraceTimer();
+    dispatch_source_cancel(outputSource);
+    dispatch_source_cancel(responseSource);
+
+    if (responseOut != nullptr) *responseOut = response;
+    if (lastProgressOut != nullptr) *lastProgressOut = lastProgress;
+    if (outputOffsetOut != nullptr) *outputOffsetOut = outputOffset;
+    if (fatalOut != nullptr) *fatalOut = fatal;
+    if (readyOut != nullptr) *readyOut = ready;
+    return waitResult == 0;
+}
 #endif
 
 static uint64_t GuestEntryOffset(void* imageHeader) {
@@ -802,13 +960,15 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     NSURL* requestDirectory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests" isDirectory:YES]
         URLByAppendingPathComponent:requestID isDirectory:YES];
     NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses" isDirectory:YES];
+    NSURL* outputDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/output" isDirectory:YES];
     NSURL* responseURL = [responseDirectory
         URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
-    NSURL* outputURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/output" isDirectory:YES]
-        URLByAppendingPathComponent:requestID] URLByAppendingPathExtension:@"log"];
+    NSURL* outputURL = [[outputDirectory URLByAppendingPathComponent:requestID]
+        URLByAppendingPathExtension:@"log"];
     NSError* error = nil;
     if (![fileManager createDirectoryAtURL:requestDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
-        ![fileManager createDirectoryAtURL:responseDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
+        ![fileManager createDirectoryAtURL:responseDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![fileManager createDirectoryAtURL:outputDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
         result.title = @"Preparazione runner fallita";
         result.message = error.localizedDescription ?: @"Creazione del transport slot fallita.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
@@ -875,69 +1035,59 @@ static MOSAICGuestLaunchResult* LaunchWithRunnerExtension(
     }
     result.inputKey = requestID;
 
-    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:180.0];
-    NSDictionary* response = nil; NSDictionary* lastProgress = nil;
-    NSString* lastPhase = nil; NSDate* runningSince = nil;
-    NSUInteger outputOffset = 0; BOOL sawFatalSignal = NO;
-    while ([deadline timeIntervalSinceNow] > 0.0) {
-        NSData* output = [NSData dataWithContentsOfURL:outputURL];
-        if (output.length > outputOffset) {
-            NSData* delta = [output subdataWithRange:NSMakeRange(outputOffset, output.length - outputOffset)];
-            outputOffset = output.length;
-            NSString* text = [[NSString alloc] initWithData:delta encoding:NSUTF8StringEncoding];
-            if ([text rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound)
-                sawFatalSignal = YES;
-            if (outputHandler != nil && text.length > 0)
-                outputHandler([text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]);
-        }
-        response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
-        if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
-            result.inputKey = requestID; result.ran = NO;
-            result.title = @"Guest crash rilevato";
-            result.message = @"Il runner ha registrato un segnale fatale; l'output è stato acquisito prima della sanitizzazione della slot.";
-            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
-            [fileManager removeItemAtURL:responseURL error:nil];
-            [fileManager removeItemAtURL:requestDirectory error:nil];
-            RecycleRunnerLease(lease, outputHandler);
-            return result;
-        }
-        if (response != nil) {
-            NSString* state = response[@"state"];
-            if (![state isEqualToString:@"progress"]) break;
-            lastProgress = response;
-            NSString* phase = response[@"phase"];
-            if (![phase isEqualToString:lastPhase]) {
-                lastPhase = phase;
-                if (![phase isEqualToString:@"running"] && outputHandler != nil &&
-                    [response[@"message"] length] > 0) outputHandler(response[@"message"]);
-            }
-            if ([phase isEqualToString:@"running"]) {
-                if (runningSince == nil) runningSince = [NSDate date];
-                if (-[runningSince timeIntervalSinceNow] >= preparedBundle.startupGracePeriod) {
-                    result.ran = YES; result.remainsRunning = YES;
-                    result.title = @"Guest avviato";
-                    result.message = [NSString stringWithFormat:
-                        @"Entry point attivo in Runner Slot%lu generation %llu.",
-                        (unsigned long)lease.slotIndex, (unsigned long long)lease.generation];
-                    NSNumber* runnerDuration = response[@"duration"];
-                    result.duration = runnerDuration != nil ? runnerDuration.doubleValue
-                        : [[NSDate date] timeIntervalSinceDate:startedAt];
-                    StartEventDrivenRunnerSupervision(
-                        outputURL, responseURL, responseDirectory, requestDirectory,
-                        requestID, outputOffset, lease, startedAt,
-                        outputHandler, terminationHandler);
-                    return result;
-                }
-            }
-        }
-        [NSThread sleepForTimeInterval:0.05];
+    NSDictionary* response = nil;
+    NSDictionary* lastProgress = nil;
+    NSUInteger outputOffset = 0;
+    BOOL sawFatalSignal = NO;
+    BOOL startupReady = NO;
+    BOOL observed = WaitForEventDrivenRunnerStartup(
+        outputURL, outputDirectory, responseURL, responseDirectory,
+        preparedBundle.startupGracePeriod, outputHandler,
+        &response, &lastProgress, &outputOffset, &sawFatalSignal, &startupReady);
+
+    if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
+        result.inputKey = requestID;
+        result.ran = NO;
+        result.title = @"Guest crash rilevato";
+        result.message = @"Il runner ha registrato un segnale fatale; l'output è stato acquisito prima della sanitizzazione della slot.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        [fileManager removeItemAtURL:responseURL error:nil];
+        [fileManager removeItemAtURL:requestDirectory error:nil];
+        RecycleRunnerLease(lease, outputHandler);
+        return result;
     }
 
-    if (response == nil) {
+    if (observed && startupReady && response != nil &&
+        [response[@"state"] isEqualToString:@"progress"] &&
+        [response[@"phase"] isEqualToString:@"running"]) {
+        result.ran = YES;
+        result.remainsRunning = YES;
+        result.title = @"Guest avviato";
+        result.message = [NSString stringWithFormat:
+            @"Entry point attivo in Runner Slot%lu generation %llu.",
+            (unsigned long)lease.slotIndex, (unsigned long long)lease.generation];
+        NSNumber* runnerDuration = response[@"duration"];
+        result.duration = runnerDuration != nil ? runnerDuration.doubleValue
+            : [[NSDate date] timeIntervalSinceDate:startedAt];
+        StartEventDrivenRunnerSupervision(
+            outputURL, responseURL, responseDirectory, requestDirectory,
+            requestID, outputOffset, lease, startedAt,
+            outputHandler, terminationHandler);
+        return result;
+    }
+
+    if (!observed && response == nil) {
         result.title = @"Runner AOT in attesa";
         result.message = @"La richiesta è partita ma non ha prodotto stato autorevole entro 180 secondi; slot in quarantena.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         QuarantineRunnerLease(lease, outputHandler, @"timeout prima del primo stato runner");
+        return result;
+    }
+    if (response == nil) {
+        result.title = @"Runner AOT in attesa";
+        result.message = @"La richiesta non ha prodotto uno stato runner leggibile; slot in quarantena.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        QuarantineRunnerLease(lease, outputHandler, @"stato runner illeggibile");
         return result;
     }
     if ([response[@"state"] isEqualToString:@"progress"]) {
