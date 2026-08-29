@@ -3,15 +3,16 @@
 # Copyright (C) 2026 seregonwar and Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: Normalizes package metadata for curl/Node/Python/Bun/Clang/Rust publishing.
+# Module: Normalizes package metadata for Mosaic's updateable package catalog.
 # Changelog:
+# - 2026-08-29: add product-facing name/summary and archive-tools package.
 # - 2026-08-29: classify packages for developer/end-user onboarding.
 # - 2026-08-29: derive generic toolchain commands directly from packaged bin/ entries.
 # - 2026-08-29: initial builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PACKAGE="${1:?usage: build_catalog_package.sh curl|node|python|bun|clang|rust}"
+PACKAGE="${1:?usage: build_catalog_package.sh curl|archive-tools|node|python|bun|clang|rust}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
 mkdir -p "$OUT"
 BEFORE="$(mktemp)"
@@ -20,12 +21,13 @@ trap 'rm -f "$BEFORE" "$AFTER"' EXIT
 find "$OUT" -maxdepth 1 -type f -name '*.zip' -print | sort > "$BEFORE"
 
 case "$PACKAGE" in
-  curl)   "$ROOT/scripts/build_curl_runtime_ios.sh" ;;
-  node)   "$ROOT/scripts/build_node_runtime_ios.sh" ;;
-  python) "$ROOT/scripts/build_python_runtime_ios.sh" ;;
-  bun)    "$ROOT/scripts/build_bun_runtime_ios.sh" ;;
-  clang)  "$ROOT/scripts/build_clang_toolchain_mosaic.sh" ;;
-  rust)   "$ROOT/scripts/build_rust_toolchain_mosaic.sh" ;;
+  curl)          "$ROOT/scripts/build_curl_runtime_ios.sh" ;;
+  archive-tools) "$ROOT/scripts/build_archive_tools_runtime_ios.sh" ;;
+  node)          "$ROOT/scripts/build_node_runtime_ios.sh" ;;
+  python)        "$ROOT/scripts/build_python_runtime_ios.sh" ;;
+  bun)           "$ROOT/scripts/build_bun_runtime_ios.sh" ;;
+  clang)         "$ROOT/scripts/build_clang_toolchain_mosaic.sh" ;;
+  rust)          "$ROOT/scripts/build_rust_toolchain_mosaic.sh" ;;
   *) echo "unsupported package: $PACKAGE" >&2; exit 2 ;;
 esac
 
@@ -60,23 +62,33 @@ PY
 
 case "$PACKAGE" in
   curl)
-    ID="org.mosaic.runtime.curl"; KIND="curl"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
+    ID="org.mosaic.runtime.curl"; NAME="curl"; SUMMARY="Network transfer utility used by Mosaic and command-line workflows."
+    KIND="curl"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
     COMMANDS="curl"; ENTRY="lib/CurlProvider.dylib"; DEPENDS=""; BOOTSTRAP=1; AUTO=1 ;;
+  archive-tools)
+    ID="org.mosaic.tool.archive-tools"; NAME="Archive Tools"; SUMMARY="tar, unzip, gzip and gunzip for archives and downloaded packages."
+    KIND="tool"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
+    COMMANDS="tar,unzip,gzip,gunzip"; ENTRY="lib/ArchiveToolsProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   node)
-    ID="org.mosaic.runtime.node"; KIND="node"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="lts"
+    ID="org.mosaic.runtime.node"; NAME="Node.js"; SUMMARY="JavaScript runtime with npm and npx for development tools and CLI applications."
+    KIND="node"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="lts"
     COMMANDS="node,nodejs,npm,npx"; ENTRY="lib/NodeProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   python)
-    ID="org.mosaic.runtime.python"; KIND="python"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
+    ID="org.mosaic.runtime.python"; NAME="Python"; SUMMARY="CPython runtime with pip for scripts, automation and Python CLI applications."
+    KIND="python"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="python,python3,pip,pip3"; ENTRY="lib/CPythonProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   bun)
-    ID="org.mosaic.runtime.bun"; KIND="bun"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
+    ID="org.mosaic.runtime.bun"; NAME="Bun"; SUMMARY="Fast JavaScript and TypeScript runtime, package manager and CLI environment."
+    KIND="bun"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="bun,bunx"; ENTRY="lib/BunProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   clang)
-    ID="org.mosaic.toolchain.clang"; KIND="clang"; CATEGORY="compiler"; AUDIENCE="developer"; CHANNEL="stable"
+    ID="org.mosaic.toolchain.clang"; NAME="LLVM / Clang"; SUMMARY="C and C++ compiler toolchain with LLVM utilities and lld."
+    KIND="clang"; CATEGORY="compiler"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
     DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
   rust)
-    ID="org.mosaic.toolchain.rust"; KIND="rustup"; CATEGORY="toolchain"; AUDIENCE="developer"; CHANNEL="stable"
+    ID="org.mosaic.toolchain.rust"; NAME="Rust"; SUMMARY="Rust compiler, Cargo, rustdoc and Mosaic-managed rustup compatibility."
+    KIND="rustup"; CATEGORY="toolchain"; AUDIENCE="developer"; CHANNEL="stable"
     COMMANDS="$(commands_from_bin)"; ENTRY="lib/GenericDarwinCLIProvider.dylib"
     DEPENDS="org.mosaic.toolchain.clang"; BOOTSTRAP=0; AUTO=0 ;;
 esac
@@ -86,6 +98,8 @@ esac
 printf 'MOSAIC_PACKAGE_FILE=%s\n' "$ARTIFACT"
 printf 'MOSAIC_PACKAGE_VERSION=%s\n' "$VERSION"
 printf 'MOSAIC_PACKAGE_ID=%s\n' "$ID"
+printf 'MOSAIC_PACKAGE_NAME=%s\n' "$NAME"
+printf 'MOSAIC_PACKAGE_SUMMARY=%s\n' "$SUMMARY"
 printf 'MOSAIC_PACKAGE_KIND=%s\n' "$KIND"
 printf 'MOSAIC_PACKAGE_CATEGORY=%s\n' "$CATEGORY"
 printf 'MOSAIC_PACKAGE_AUDIENCE=%s\n' "$AUDIENCE"
