@@ -7,6 +7,7 @@
  * Module: Runtime catalog/manifest fetch, SHA-256 verification, ZIP staging,
  *         Mach-O patch/sign preparation, atomic activation and rollback.
  * Changelog:
+ * - 2026-08-29: use manifest display name/summary for all package kinds.
  * - 2026-08-29: support multi-runtime catalogs and require signed provider entry.
  * - 2026-08-29: initial implementation.
  */
@@ -228,13 +229,23 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL,
 
     MOSAICRuntimeUpdateInfo* info = [[MOSAICRuntimeUpdateInfo alloc] init];
     info.packageID = [NSString stringWithUTF8String:manifest.packageID.c_str()];
-    switch (manifest.kind) {
-        case mosaic::runtime::RuntimePackageKind::NodeJS: info.displayName = @"Node.js"; break;
-        case mosaic::runtime::RuntimePackageKind::Python: info.displayName = @"Python"; break;
-        case mosaic::runtime::RuntimePackageKind::Bun: info.displayName = @"Bun"; break;
-        case mosaic::runtime::RuntimePackageKind::Curl: info.displayName = @"curl"; break;
-        case mosaic::runtime::RuntimePackageKind::Custom: info.displayName = info.packageID; break;
+    if (!manifest.displayName.empty()) {
+        info.displayName = [NSString stringWithUTF8String:manifest.displayName.c_str()];
+    } else {
+        switch (manifest.kind) {
+            case mosaic::runtime::RuntimePackageKind::NodeJS: info.displayName = @"Node.js"; break;
+            case mosaic::runtime::RuntimePackageKind::Python: info.displayName = @"Python"; break;
+            case mosaic::runtime::RuntimePackageKind::Bun: info.displayName = @"Bun"; break;
+            case mosaic::runtime::RuntimePackageKind::Curl: info.displayName = @"curl"; break;
+            case mosaic::runtime::RuntimePackageKind::Clang: info.displayName = @"LLVM / Clang"; break;
+            case mosaic::runtime::RuntimePackageKind::Rustup: info.displayName = @"Rust"; break;
+            case mosaic::runtime::RuntimePackageKind::GenericTool:
+            case mosaic::runtime::RuntimePackageKind::Custom: info.displayName = info.packageID; break;
+        }
     }
+    info.summary = manifest.summary.empty()
+        ? @""
+        : [NSString stringWithUTF8String:manifest.summary.c_str()];
     info.availableVersion = [NSString stringWithUTF8String:manifest.version.c_str()];
     info.installedVersion = [self activeVersionForPackageID:info.packageID];
     info.manifestText = manifestText;
@@ -336,8 +347,6 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL,
             return;
         }
 
-        // A direct package manifest remains accepted so existing development
-        // sources continue to work while deployments migrate to catalogs.
         if ([text rangeOfString:@"\nid="].location != NSNotFound || [text hasPrefix:@"id="]) {
             NSError* parseError = nil;
             MOSAICRuntimeUpdateInfo* info = [self infoForManifestText:text sourceURL:sourceURL error:&parseError];
