@@ -1,3 +1,13 @@
+/*
+ * Mosaic — per-application run journal.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: searchable/filterable list of immutable application runs.
+ * Changelog:
+ * - 2026-08-29: add cached status/search filtering and safe deletion of completed runs.
+ * - 2026-08-29: expose run number, run UUID, duration and active state per launch.
+ */
 #import "MosaicAppLogsController.h"
 
 #import "MosaicLibrary.h"
@@ -6,14 +16,24 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface MosaicAppLogsController ()
+typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
+    MOSAICRunStatusFilterAll = 0,
+    MOSAICRunStatusFilterActive,
+    MOSAICRunStatusFilterCompleted,
+    MOSAICRunStatusFilterInterrupted,
+};
+
+@interface MosaicAppLogsController () <UISearchResultsUpdating>
 @property(nonatomic, copy) NSString* appName;
-@property(nonatomic, strong) NSArray<MOSAICLogSession*>* allSessions;
+@property(nonatomic, copy) NSArray<MOSAICLogSession*>* allSessions;
+@property(nonatomic, copy) NSArray<MOSAICLogSession*>* visibleSessions;
 @property(nonatomic, strong, nullable) NSDate* selectedDay;
 @property(nonatomic, copy, nullable) NSString* selectedMosaicVersion;
+@property(nonatomic, assign) MOSAICRunStatusFilter selectedStatus;
 @property(nonatomic, assign) BOOL showDatePicker;
-@property(nonatomic, strong) NSDateFormatter* shortFormatter;
+@property(nonatomic, strong) NSDateFormatter* timeFormatter;
 @property(nonatomic, strong) NSDateFormatter* dayFormatter;
+@property(nonatomic, strong) UISearchController* searchController;
 @end
 
 @implementation MosaicAppLogsController
@@ -23,9 +43,11 @@ NS_ASSUME_NONNULL_BEGIN
     if (self) {
         _appName = [appName copy];
         _allSessions = @[];
-        _shortFormatter = [[NSDateFormatter alloc] init];
-        _shortFormatter.dateStyle = NSDateFormatterShortStyle;
-        _shortFormatter.timeStyle = NSDateFormatterShortStyle;
+        _visibleSessions = @[];
+        _selectedStatus = MOSAICRunStatusFilterAll;
+        _timeFormatter = [[NSDateFormatter alloc] init];
+        _timeFormatter.dateStyle = NSDateFormatterNoStyle;
+        _timeFormatter.timeStyle = NSDateFormatterMediumStyle;
         _dayFormatter = [[NSDateFormatter alloc] init];
         _dayFormatter.dateStyle = NSDateFormatterMediumStyle;
         _dayFormatter.timeStyle = NSDateFormatterNoStyle;
@@ -35,147 +57,243 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [NSString stringWithFormat:@"Log — %@", self.appName];
+    self.title = [NSString stringWithFormat:@"Run — %@", self.appName];
+
+    self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
+    self.searchController.searchResultsUpdater = self;
+    self.searchController.obscuresBackgroundDuringPresentation = NO;
+    self.searchController.searchBar.placeholder = @"Run ID, esito, versione…";
+    self.navigationItem.searchController = self.searchController;
+    self.navigationItem.hidesSearchBarWhenScrolling = YES;
+    self.definesPresentationContext = YES;
+
+    [self reloadSessions];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self reloadSessions];
 }
 
 - (void)reloadSessions {
     self.allSessions = [MOSAICLogManager.sharedManager sessionsForApp:self.appName];
-    [self.tableView reloadData];
+    [self rebuildVisibleSessions];
 }
 
 #pragma mark - Filtering
 
-- (NSArray<MOSAICLogSession*>*)filteredSessions {
-    NSMutableArray* result = [NSMutableArray array];
+- (BOOL)session:(MOSAICLogSession*)session matchesStatus:(MOSAICRunStatusFilter)status {
+    switch (status) {
+        case MOSAICRunStatusFilterAll: return YES;
+        case MOSAICRunStatusFilterActive: return session.endedAt == nil;
+        case MOSAICRunStatusFilterCompleted: return session.endedAt != nil && !session.crashed;
+        case MOSAICRunStatusFilterInterrupted: return session.endedAt != nil && session.crashed;
+    }
+    return YES;
+}
+
+- (NSString*)statusFilterTitle:(MOSAICRunStatusFilter)status {
+    switch (status) {
+        case MOSAICRunStatusFilterAll: return @"Tutte";
+        case MOSAICRunStatusFilterActive: return @"In esecuzione";
+        case MOSAICRunStatusFilterCompleted: return @"Completate";
+        case MOSAICRunStatusFilterInterrupted: return @"Interrotte";
+    }
+    return @"Tutte";
+}
+
+- (BOOL)session:(MOSAICLogSession*)session matchesSearch:(NSString*)query {
+    if (query.length == 0) return YES;
+    NSString* needle = query.lowercaseString;
+    NSArray<NSString*>* values = @[
+        session.logID ?: @"",
+        session.shortRunID ?: @"",
+        session.outcome ?: @"",
+        session.mosaicVersion ?: @"",
+        session.logFileName ?: @"",
+        session.hostRunID ?: @"",
+        session.runNumber > 0 ? [NSString stringWithFormat:@"%ld", (long)session.runNumber] : @"",
+    ];
+    for (NSString* value in values) {
+        if ([value.lowercaseString containsString:needle]) return YES;
+    }
+    return NO;
+}
+
+- (void)rebuildVisibleSessions {
+    NSString* query = [self.searchController.searchBar.text
+        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    NSMutableArray<MOSAICLogSession*>* result = [NSMutableArray array];
     for (MOSAICLogSession* session in self.allSessions) {
-        if (self.selectedDay != nil) {
-            if (![NSCalendar.currentCalendar isDate:session.startedAt
-                                          inSameDayAsDate:self.selectedDay]) {
-                continue;
-            }
+        if (self.selectedDay != nil &&
+            ![NSCalendar.currentCalendar isDate:session.startedAt inSameDayAsDate:self.selectedDay]) {
+            continue;
         }
         if (self.selectedMosaicVersion.length > 0 &&
             ![session.mosaicVersion isEqualToString:self.selectedMosaicVersion]) {
             continue;
         }
+        if (![self session:session matchesStatus:self.selectedStatus]) continue;
+        if (![self session:session matchesSearch:query]) continue;
         [result addObject:session];
     }
-    return result;
+    self.visibleSessions = result;
+    [self.tableView reloadData];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController*)searchController {
+    (void)searchController;
+    [self rebuildVisibleSessions];
 }
 
 - (void)toggleDatePicker {
     self.showDatePicker = !self.showDatePicker;
-    [self.tableView reloadData];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                  withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 
 - (void)dateChanged:(UIDatePicker*)picker {
     self.selectedDay = picker.date;
-    [self.tableView reloadData];
+    [self rebuildVisibleSessions];
 }
 
 - (void)clearDateFilter {
     self.selectedDay = nil;
     self.showDatePicker = NO;
-    [self.tableView reloadData];
+    [self rebuildVisibleSessions];
 }
 
 - (void)promptVersionFilter {
     NSArray<NSString*>* versions = [MOSAICLogManager.sharedManager mosaicVersionsForApp:self.appName];
     UIAlertController* alert = [UIAlertController
         alertControllerWithTitle:@"Versione Mosaic"
-                         message:@"Mostra solo i log generati da questa versione dell'host."
+                         message:@"Mostra solo le run generate da questa versione dell'host."
                   preferredStyle:UIAlertControllerStyleActionSheet];
     [alert addAction:[UIAlertAction actionWithTitle:@"Tutte le versioni"
                                               style:UIAlertActionStyleDefault
-                                            handler:^(UIAlertAction* action) {
-        (void)action;
+                                            handler:^(__unused UIAlertAction* action) {
         self.selectedMosaicVersion = nil;
-        [self.tableView reloadData];
+        [self rebuildVisibleSessions];
     }]];
     for (NSString* version in versions) {
         [alert addAction:[UIAlertAction actionWithTitle:version
                                                   style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction* action) {
-            (void)action;
+                                                handler:^(__unused UIAlertAction* action) {
             self.selectedMosaicVersion = version;
-            [self.tableView reloadData];
+            [self rebuildVisibleSessions];
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
                                               style:UIAlertActionStyleCancel handler:nil]];
-    if (alert.popoverPresentationController) {
-        alert.popoverPresentationController.sourceView = self.view;
-        alert.popoverPresentationController.sourceRect = CGRectMake(
-            self.view.bounds.size.width / 2, 8, 1, 1);
-    }
+    [self configurePopoverForAlert:alert];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)promptStatusFilter {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Stato run"
+                         message:@"Filtra la cronologia senza modificare i log salvati."
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSNumber*>* filters = @[
+        @(MOSAICRunStatusFilterAll), @(MOSAICRunStatusFilterActive),
+        @(MOSAICRunStatusFilterCompleted), @(MOSAICRunStatusFilterInterrupted),
+    ];
+    for (NSNumber* number in filters) {
+        MOSAICRunStatusFilter status = (MOSAICRunStatusFilter)number.integerValue;
+        [alert addAction:[UIAlertAction actionWithTitle:[self statusFilterTitle:status]
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction* action) {
+            self.selectedStatus = status;
+            [self rebuildVisibleSessions];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    [self configurePopoverForAlert:alert];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)configurePopoverForAlert:(UIAlertController*)alert {
+    if (alert.popoverPresentationController == nil) return;
+    alert.popoverPresentationController.sourceView = self.view;
+    alert.popoverPresentationController.sourceRect = CGRectMake(
+        self.view.bounds.size.width / 2.0, 8.0, 1.0, 1.0);
 }
 
 #pragma mark - Table view
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
     (void)tableView;
-    return 2;  // 0 = filters, 1 = sessions
+    return 2;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 1) {
-        NSInteger count = (NSInteger)self.filteredSessions.count;
-        return [NSString stringWithFormat:@"%ld session%@",
-                (long)count, count == 1 ? @"" : @"i"];
+    if (section == 0) return @"Filtri run";
+    return [NSString stringWithFormat:@"%ld run", (long)self.visibleSessions.count];
+}
+
+- (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    (void)tableView;
+    if (section == 0) {
+        return @"Data, versione, stato e ricerca sono combinabili. Questi filtri cambiano soltanto la cronologia mostrata.";
     }
-    return nil;
+    return @"Ogni avvio genera un nuovo Run ID e un file di log indipendente: una run non può sovrascrivere quella precedente.";
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) {
-        NSInteger rows = 2;  // date row + version row
-        if (self.showDatePicker) {
-            rows += 2;  // inline picker + clear row
-        }
-        return rows;
-    }
-    return (NSInteger)self.filteredSessions.count;
+    if (section == 0) return self.showDatePicker ? 5 : 3;
+    return (NSInteger)self.visibleSessions.count;
 }
 
 - (CGFloat)tableView:(UITableView*)tableView heightForRowAtIndexPath:(NSIndexPath*)indexPath {
     (void)tableView;
-    if (indexPath.section == 0 && self.showDatePicker && indexPath.row == 1) {
-        return 320;
-    }
+    if (indexPath.section == 0 && self.showDatePicker && indexPath.row == 1) return 320.0;
     return UITableViewAutomaticDimension;
 }
 
-- (UITableViewCell*)tableView:(UITableView*)tableView
-        cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+- (NSString*)statusForSession:(MOSAICLogSession*)session {
+    if (session.endedAt == nil) return @"In esecuzione";
+    if (session.crashed) return @"Interrotta";
+    return session.outcome.length > 0 ? session.outcome : @"Completata";
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (indexPath.section == 1) {
-        static NSString* sessionCellID = @"SessionCell";
+        static NSString* const sessionCellID = @"SessionCell";
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:sessionCellID];
-        if (!cell) {
+        if (cell == nil) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                           reuseIdentifier:sessionCellID];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        MOSAICLogSession* session = self.filteredSessions[indexPath.row];
-        cell.textLabel.text = [self.shortFormatter stringFromDate:session.startedAt];
-        NSString* outcome = session.outcome ?: (session.crashed ? @"Crash" : @"Completato");
-        NSString* mosaic = session.mosaicVersion ?: @"?";
-        cell.detailTextLabel.text =
-            [NSString stringWithFormat:@"%@ · Mosaic %@", outcome, mosaic];
-        cell.imageView.image = [UIImage systemImageNamed:
-            session.crashed ? @"exclamationmark.triangle.fill" : @"doc.text.fill"];
-        cell.imageView.tintColor = session.crashed ? UIColor.systemRedColor
-                                                   : UIColor.secondaryLabelColor;
+        MOSAICLogSession* session = self.visibleSessions[indexPath.row];
+        NSString* time = [self.timeFormatter stringFromDate:session.startedAt];
+        cell.textLabel.text = session.runNumber > 0
+            ? [NSString stringWithFormat:@"Run #%ld · %@", (long)session.runNumber, time]
+            : [NSString stringWithFormat:@"Run %@ · %@", session.shortRunID, time];
+
+        NSString* status = [self statusForSession:session];
+        NSString* duration = session.endedAt != nil
+            ? [NSString stringWithFormat:@"%.2fs", session.duration] : @"attiva";
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@ · Mosaic %@",
+            session.shortRunID, status, duration, session.mosaicVersion ?: @"?"];
+        cell.detailTextLabel.numberOfLines = 1;
+
+        BOOL active = session.endedAt == nil;
+        NSString* symbol = active ? @"record.circle.fill"
+            : session.crashed ? @"exclamationmark.triangle.fill" : @"doc.text.fill";
+        cell.imageView.image = [UIImage systemImageNamed:symbol];
+        cell.imageView.tintColor = active ? UIColor.systemGreenColor
+            : session.crashed ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
         return cell;
     }
 
-    if (indexPath.section == 0 && self.showDatePicker && indexPath.row == 1) {
-        static NSString* pickerCellID = @"PickerCell";
+    if (self.showDatePicker && indexPath.row == 1) {
+        static NSString* const pickerCellID = @"PickerCell";
         UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:pickerCellID];
-        if (!cell) {
+        if (cell == nil) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                           reuseIdentifier:pickerCellID];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -186,70 +304,107 @@ NS_ASSUME_NONNULL_BEGIN
             picker.tag = 77;
             [cell.contentView addSubview:picker];
             [NSLayoutConstraint activateConstraints:@[
-                [picker.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],
-                [picker.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8],
-                [picker.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8],
-                [picker.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8],
+                [picker.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8.0],
+                [picker.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8.0],
+                [picker.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:8.0],
+                [picker.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-8.0],
             ]];
         }
-        UIDatePicker* picker = [cell.contentView viewWithTag:77];
+        UIDatePicker* picker = (UIDatePicker*)[cell.contentView viewWithTag:77];
         picker.date = self.selectedDay ?: [NSDate date];
         [picker removeTarget:nil action:NULL forControlEvents:UIControlEventValueChanged];
         [picker addTarget:self action:@selector(dateChanged:)
-        forControlEvents:UIControlEventValueChanged];
+         forControlEvents:UIControlEventValueChanged];
         return cell;
     }
 
-    static NSString* filterCellID = @"FilterCell";
+    static NSString* const filterCellID = @"FilterCell";
     UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:filterCellID];
-    if (!cell) {
+    if (cell == nil) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                       reuseIdentifier:filterCellID];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     }
-    NSInteger row = indexPath.row;
-    if (self.showDatePicker) {
-        row = (row == 0) ? 0 : row - 2;  // keep alignment: date, [picker, clear], version
-    }
-    if (row == 0) {
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.textLabel.textColor = UIColor.labelColor;
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+
+    if (indexPath.row == 0) {
         cell.textLabel.text = @"Data";
         cell.detailTextLabel.text = self.selectedDay
-            ? [self.dayFormatter stringFromDate:self.selectedDay]
-            : @"Tutte";
+            ? [self.dayFormatter stringFromDate:self.selectedDay] : @"Tutte";
         cell.imageView.image = [UIImage systemImageNamed:@"calendar"];
-    } else {
+        return cell;
+    }
+    if (self.showDatePicker && indexPath.row == 2) {
+        cell.textLabel.text = @"Rimuovi filtro data";
+        cell.detailTextLabel.text = @"";
+        cell.textLabel.textColor = UIColor.systemBlueColor;
+        cell.imageView.image = [UIImage systemImageNamed:@"calendar.badge.minus"];
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        return cell;
+    }
+
+    NSInteger versionRow = self.showDatePicker ? 3 : 1;
+    if (indexPath.row == versionRow) {
         cell.textLabel.text = @"Versione Mosaic";
         cell.detailTextLabel.text = self.selectedMosaicVersion.length > 0
             ? self.selectedMosaicVersion : @"Tutte";
         cell.imageView.image = [UIImage systemImageNamed:@"cube"];
+        return cell;
     }
-    cell.textLabel.textColor = UIColor.labelColor;
+
+    cell.textLabel.text = @"Stato";
+    cell.detailTextLabel.text = [self statusFilterTitle:self.selectedStatus];
+    cell.imageView.image = [UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"];
     return cell;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
-        MOSAICLogSession* session = self.filteredSessions[indexPath.row];
-        MosaicLogDetailController* detail =
-            [[MosaicLogDetailController alloc] initWithSession:session];
+        MOSAICLogSession* session = self.visibleSessions[indexPath.row];
+        MosaicLogDetailController* detail = [[MosaicLogDetailController alloc] initWithSession:session];
         [self.navigationController pushViewController:detail animated:YES];
         return;
     }
-    NSInteger row = indexPath.row;
-    if (self.showDatePicker) {
-        row = (row == 0) ? 0 : row - 2;
+
+    if (indexPath.row == 0) {
+        [self toggleDatePicker];
+        return;
     }
-    if (row == 0) {
-        if (self.showDatePicker && indexPath.row == 2) {
-            [self clearDateFilter];
-        } else {
-            [self toggleDatePicker];
-        }
-    } else {
+    if (self.showDatePicker && indexPath.row == 2) {
+        [self clearDateFilter];
+        return;
+    }
+    NSInteger versionRow = self.showDatePicker ? 3 : 1;
+    if (indexPath.row == versionRow) {
         [self promptVersionFilter];
+        return;
     }
+    [self promptStatusFilter];
+}
+
+- (nullable UISwipeActionsConfiguration*)tableView:(UITableView*)tableView
+        trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)self.visibleSessions.count) return nil;
+    MOSAICLogSession* session = self.visibleSessions[indexPath.row];
+    if (session.endedAt == nil) return nil;
+
+    __weak __typeof__(self) weakSelf = self;
+    UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+                                                                         title:@"Elimina"
+                                                                       handler:^(__unused UIContextualAction* action,
+                                                                                 __unused UIView* sourceView,
+                                                                                 void (^completionHandler)(BOOL)) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) { completionHandler(NO); return; }
+        [MOSAICLogManager.sharedManager deleteSession:session];
+        [self reloadSessions];
+        completionHandler(YES);
+    }];
+    remove.image = [UIImage systemImageNamed:@"trash"];
+    return [UISwipeActionsConfiguration configurationWithActions:@[ remove ]];
 }
 
 @end

@@ -3,82 +3,78 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: append-only run metadata and console log persistence.
+ * Module: append-only, run-scoped console persistence and metadata.
  * Changelog:
+ * - 2026-08-29: add visible run identity, per-run files and multi-active-session bookkeeping.
  * - 2026-08-27: serialize journal mutations and preserve append semantics.
  */
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// One captured guest run (its console output plus journal metadata).
+FOUNDATION_EXPORT NSNotificationName const MOSAICLogSessionDidBeginNotification;
+FOUNDATION_EXPORT NSNotificationName const MOSAICLogSessionDidEndNotification;
+
+/// One captured guest run. Every launch receives a new UUID, monotonically
+/// increasing per-app run number and independent log file.
 @interface MOSAICLogSession : NSObject
 @property(nonatomic, copy) NSString* logID;
 @property(nonatomic, copy) NSString* appName;
+@property(nonatomic, assign) NSInteger runNumber;
+@property(nonatomic, copy, nullable) NSString* hostRunID;
+@property(nonatomic, copy, nullable) NSString* logFileName;
 
 /// Journal metadata captured at session begin.
 @property(nonatomic, copy, nullable) NSString* appVersion;
 @property(nonatomic, copy, nullable) NSString* bundleIdentifier;
 @property(nonatomic, copy, nullable) NSString* architecture;
-@property(nonatomic, copy, nullable) NSString* deviceModel;     // e.g. "iPad13,18"
-@property(nonatomic, copy, nullable) NSString* systemVersion;   // e.g. "26.2"
-@property(nonatomic, copy, nullable) NSString* mosaicVersion;   // host build, e.g. "0.1.0"
+@property(nonatomic, copy, nullable) NSString* deviceModel;
+@property(nonatomic, copy, nullable) NSString* systemVersion;
+@property(nonatomic, copy, nullable) NSString* mosaicVersion;
 
 @property(nonatomic, strong) NSDate* startedAt;
 @property(nonatomic, strong, nullable) NSDate* endedAt;
-@property(nonatomic, assign) BOOL crashed;      // session started but never finished
-@property(nonatomic, copy, nullable) NSString* outcome;  // title from launch result
+@property(nonatomic, assign) BOOL crashed;
+@property(nonatomic, copy, nullable) NSString* outcome;
+
+/// Eight-character form used by list UI; the full UUID remains available in
+/// details and exports.
+- (NSString*)shortRunID;
 - (NSString*)displayTitle;
+- (NSTimeInterval)duration;
 @end
 
-/// Captures guest stdout/stderr into per-session files under Documents/Logs,
-/// and detects crashes: if a session is started but the host never records its
-/// end (because the guest crashed the process), it is flagged on next launch.
+/// Captures guest stdout/stderr into immutable per-run files under
+/// Documents/Logs. A later launch never reuses the previous run's file.
 @interface MOSAICLogManager : NSObject
 
 + (instancetype)sharedManager;
 
-/// Directory where log files live (Documents/Logs).
+@property(nonatomic, readonly, copy) NSString* hostRunID;
+
 - (NSURL*)logsDirectory;
-
-/// All recorded sessions, newest first.
 - (NSArray<MOSAICLogSession*>*)sessions;
-
-/// Number of sessions flagged as crashes.
 - (NSInteger)crashCount;
+- (NSInteger)activeSessionCount;
 
-/// Marks a new run as in-progress (persisted so a crash is detectable).
-/// Captures device + host + app metadata into the session journal.
+/// Starts a new run and returns its globally unique run UUID.
 - (NSString*)beginSessionForApp:(NSString*)appName
                      appVersion:(nullable NSString*)appVersion
                bundleIdentifier:(nullable NSString*)bundleIdentifier;
 
-/// Appends a console line to the given session.
 - (void)appendLine:(NSString*)line toSession:(NSString*)logID;
-
-/// Marks the session finished normally.
 - (void)endSession:(NSString*)logID outcome:(nullable NSString*)outcome;
-
-/// Called at host startup: flags any in-progress session from a previous run.
 - (void)reconcileIncompleteSessions;
+- (void)flushActiveSessions;
 
-/// Full console text of a session (for display/export).
 - (NSString*)contentsForSession:(MOSAICLogSession*)session;
-
-/// Exports the log file to a temporary URL the share sheet can hand out.
 - (nullable NSURL*)exportURLForSession:(MOSAICLogSession*)session;
-
 - (void)deleteSession:(MOSAICLogSession*)session;
 
 #pragma mark - Grouping / filtering helpers
 
-/// Distinct app names that have at least one session, sorted alphabetically.
 - (NSArray<NSString*>*)appNames;
-
-/// Sessions for a single app, newest first.
 - (NSArray<MOSAICLogSession*>*)sessionsForApp:(NSString*)appName;
-
-/// Distinct Mosaic host versions present in an app's sessions (for filters).
 - (NSArray<NSString*>*)mosaicVersionsForApp:(NSString*)appName;
 
 @end
