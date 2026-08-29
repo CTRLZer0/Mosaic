@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer for high-frequency guest input events.
  * Changelog:
+ * - 2026-08-29: preserve oversized UTF-8 text through the lossless JSON fallback.
  * - 2026-08-29: distinguish ring backpressure from transport unavailability.
  * - 2026-08-29: route the public input entry point through fast-path/fallback dispatch.
  * - 2026-08-29: initial bounded SPSC producer with JSON fallback semantics.
@@ -162,14 +163,19 @@ static MOSAICInputRingMapping* MosaicFastInputMappingLocked(NSString* appGroupId
     return mapping;
 }
 
-static void MosaicCopyFastInputCharacters(NSString* characters,
+/// Returns NO when the text cannot be represented losslessly by the fixed
+/// record. The public router then uses the JSON control path instead of
+/// truncating a paste/IME payload or splitting a UTF-8 sequence.
+static BOOL MosaicCopyFastInputCharacters(NSString* characters,
                                           MosaicInputRingRecord* record) {
-    if (characters.length == 0 || record == NULL) return;
+    if (record == NULL) return NO;
+    if (characters.length == 0) return YES;
     NSData* utf8 = [characters dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
-    if (utf8.length == 0) return;
-    const NSUInteger length = MIN(utf8.length, (NSUInteger)MOSAIC_INPUT_RING_CHARACTER_BYTES);
-    memcpy(record->characters, utf8.bytes, length);
-    record->character_length = (uint32_t)length;
+    if (utf8 == nil || utf8.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return NO;
+    if (utf8.length == 0) return YES;
+    memcpy(record->characters, utf8.bytes, utf8.length);
+    record->character_length = (uint32_t)utf8.length;
+    return YES;
 }
 
 MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
@@ -198,7 +204,9 @@ MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
     record.y = [event[@"y"] doubleValue];
     record.delta_x = [event[@"deltaX"] doubleValue];
     record.delta_y = [event[@"deltaY"] doubleValue];
-    MosaicCopyFastInputCharacters(event[@"characters"], &record);
+    if (!MosaicCopyFastInputCharacters(event[@"characters"], &record)) {
+        return MOSAICFastInputResultUnsupported;
+    }
 
     if (!isfinite(record.x)) record.x = 0.0;
     if (!isfinite(record.y)) record.y = 0.0;
