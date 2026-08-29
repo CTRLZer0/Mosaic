@@ -1,0 +1,33 @@
+name: Terminal Extension Process Experiment
+
+on:
+  pull_request:
+    paths:
+      - 'CMakeLists.txt'
+      - 'apps/mobile-host/**'
+      - 'ios/MosaicTerminalProcess/**'
+      - 'src/process/**'
+      - 'scripts/build_terminal_extension_process_experiment.sh'
+      - 'scripts/verify_terminal_extension_process_experiment.py'
+      - '.github/workflows/terminal-extension-process-experiment.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Verify experiment contract
+        run: python3 scripts/verify_terminal_extension_process_experiment.py
