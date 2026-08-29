@@ -4,6 +4,7 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Changelog:
+ * - 2026-08-29: diagnose incomplete POSIX bootstrap instead of lexer background errors.
  * - 2026-08-29: delegate reserved `sh` to the full POSIX provider when available.
  */
 #include <mosaic/process/CommandRuntime.h>
@@ -35,6 +36,25 @@ std::string decodeEscapes(std::string_view input) {
     }
     return output;
 }
+
+namespace {
+
+CommandResult clarifyMissingPOSIXProvider(CommandResult result) {
+    if (result.exitCode != kUsageError) return result;
+    static constexpr std::string_view parserLimitMessages[] = {
+        "background execution is not supported",
+        "command substitution is not supported",
+    };
+    for (const auto message : parserLimitMessages) {
+        if (result.stderrText.find(message) == std::string::npos) continue;
+        return failure(126,
+            "sh: full POSIX shell provider is unavailable; Mosaic bootstrap is incomplete");
+    }
+    return result;
+}
+
+}  // namespace
+
 std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, const std::vector<std::string>& argv,
                                          CommandEnvironment& environment, std::string_view standardInput,
                                          const std::string& name) {
@@ -47,24 +67,31 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
         // ACTIVE. bash/zsh keep the bounded compatibility parser because the
         // provider intentionally implements POSIX sh rather than pretending to
         // implement Bash or Zsh extensions.
+        bool fullPOSIXAvailable = false;
         if (name == "sh") {
             const auto registry = runtime.toolRegistry();
-            if (registry != nullptr && registry->supports("mosaic-posix-sh")) {
+            fullPOSIXAvailable = registry != nullptr && registry->supports("mosaic-posix-sh");
+            if (fullPOSIXAvailable) {
                 std::vector<std::string> delegated = argv;
                 delegated[0] = "mosaic-posix-sh";
                 return registry->run("mosaic-posix-sh", delegated, environment,
                                      standardInput, &runtime);
             }
         }
-        if (argv.size() == 3 && argv[1] == "-c") return runtime.run(argv[2], environment);
+        auto runFallback = [&](std::string_view script) {
+            CommandResult result = runtime.run(script, environment);
+            return name == "sh" && !fullPOSIXAvailable
+                ? clarifyMissingPOSIXProvider(std::move(result)) : result;
+        };
+        if (argv.size() == 3 && argv[1] == "-c") return runFallback(argv[2]);
         if (argv.size() == 1 && !standardInput.empty()) {
-            // Enables the conventional installer form `curl ... | sh` while
-            // keeping execution inside the bounded Mosaic shell/parser when a
-            // full POSIX provider has not been installed yet.
+            // Tiny scripts can still run on the bounded compatibility parser in
+            // degraded builds. Full shell grammar is never approximated here:
+            // unsupported syntax is reported as a missing bootstrap provider.
             if (standardInput.size() > runtime.limits().maxCommandBytes) {
                 return failure(kLimitError, name + ": script exceeds configured command limit");
             }
-            return runtime.run(standardInput, environment);
+            return runFallback(standardInput);
         }
         if (argv.size() == 2) {
             std::string error;
@@ -72,7 +99,7 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
             if (!scriptPath.has_value()) return failure(1, name + ": " + error);
             const auto script = readFileBounded(*scriptPath, runtime.limits().maxCommandBytes, error);
             if (!script.has_value()) return failure(1, name + ": " + error);
-            return runtime.run(*script, environment);
+            return runFallback(*script);
         }
         return failure(kUsageError, name + ": expected -c <command>, script path, or stdin script");
     }
