@@ -3,8 +3,10 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Manifest validation, version selection and atomic rollback contracts.
- * Changelog: 2026-08-29 — initial coverage.
+ * Module: Manifest persistence, version selection and atomic rollback contracts.
+ * Changelog:
+ * - 2026-08-29: cover canonical manifest persistence and package discovery.
+ * - 2026-08-29: initial coverage.
  */
 #include <mosaic/runtime/RuntimePackage.h>
 #include <mosaic/runtime/RuntimePackageStore.h>
@@ -20,6 +22,7 @@ using mosaic::runtime::RuntimePackageStore;
 using mosaic::runtime::compareRuntimeVersions;
 using mosaic::runtime::parseRuntimePackageManifest;
 using mosaic::runtime::selectRuntimeArtifact;
+using mosaic::runtime::serializeRuntimePackageManifest;
 
 namespace {
 void require(bool condition, const char* message) {
@@ -62,6 +65,17 @@ int main() {
     require(!selectRuntimeArtifact(parsed, "ios", "x86_64").has_value(),
             "do not fall back across architecture");
 
+    std::string canonical;
+    require(static_cast<bool>(serializeRuntimePackageManifest(parsed, canonical)),
+            "serialize canonical manifest");
+    RuntimePackageManifest roundTrip;
+    require(static_cast<bool>(parseRuntimePackageManifest(canonical, roundTrip)),
+            "parse serialized manifest");
+    require(roundTrip.packageID == parsed.packageID && roundTrip.version == parsed.version &&
+                roundTrip.commands == parsed.commands && roundTrip.artifacts.size() == 1 &&
+                roundTrip.artifacts[0].size == 1024,
+            "manifest round trip retains launch metadata");
+
     require(compareRuntimeVersions("24.20.0", "24.19.0") > 0, "numeric version ordering");
     require(compareRuntimeVersions("26.8.1", "24.20.0") > 0, "major version ordering");
     require(compareRuntimeVersions("1.4.0-rc1", "1.4.0") < 0, "prerelease below stable");
@@ -84,9 +98,18 @@ int main() {
     require(!ec, "create first staging directory");
     std::ofstream(stage / "lib/NodeProvider.dylib") << "verified-test-provider";
     require(static_cast<bool>(store.installVerified(parsed, stage)), "finalize verified v1");
+    require(fs::is_regular_file(store.packageVersionRoot(parsed.packageID, parsed.version) /
+                                "mosaic.runtime.manifest"),
+            "installed version persists canonical manifest");
     require(static_cast<bool>(store.activate(parsed.packageID, parsed.version)), "activate v1");
     require(store.activeVersion(parsed.packageID) == std::optional<std::string>("24.20.0"),
             "active pointer v1");
+    require(store.packageIDs() == std::vector<std::string>{parsed.packageID},
+            "active package discovery");
+    RuntimePackageManifest active;
+    require(static_cast<bool>(store.activeManifest(parsed.packageID, active)) &&
+                active.version == "24.20.0" && active.commands[3] == "npx",
+            "active manifest reload after installation");
 
     RuntimePackageManifest second;
     require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.21.0"), second)),
@@ -104,6 +127,9 @@ int main() {
     require(static_cast<bool>(store.rollback(second.packageID)), "rollback succeeds");
     require(store.activeVersion(second.packageID) == std::optional<std::string>("24.20.0"),
             "rollback restores previous version");
+    require(static_cast<bool>(store.activeManifest(second.packageID, active)) &&
+                active.version == "24.20.0",
+            "rollback switches manifest and package atomically");
 
     // A path outside .staging must never be accepted even if it looks like a
     // valid runtime tree.
