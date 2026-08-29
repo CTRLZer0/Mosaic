@@ -11,6 +11,10 @@ else()
 endif()
 configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
+set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
+    "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
+    CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
+
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
     ../../src/platform/ios/MosaicSharedVFSStorage.m
@@ -20,6 +24,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
     MosaicRuntimeSettingsController.mm
+    MosaicToolchainManager.mm
+    MosaicStartupSetupController.mm
     MosaicMachO.mm
     MosaicSigner.mm
     MosaicCertificate.mm
@@ -132,11 +138,10 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-# Preserve the existing JSONL implementation as the slow/control-plane writer.
-# MosaicInputTransport.mm owns the public symbol and routes hot input into the
-# mmap ring before falling back to this renamed implementation.
 set_source_files_properties(MosaicLaunch.mm PROPERTIES
     COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
+target_compile_definitions(mosaic_mobile_host PRIVATE
+    MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
