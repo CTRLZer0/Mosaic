@@ -62,8 +62,6 @@ public:
     bool supports(std::string_view command) const;
     std::vector<std::string> supportedCommands() const;
     const CommandLimits& limits() const { return limits_; }
-
-    void setToolRegistry(std::shared_ptr<ToolRegistry> toolRegistry);
     std::shared_ptr<ToolRegistry> toolRegistry() const { return toolRegistry_; }
 
 private:
