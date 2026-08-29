@@ -5,6 +5,14 @@ project(Mosaic
     DESCRIPTION "macOS Application Compatibility Runtime for iOS and iPadOS"
     LANGUAGES C CXX OBJC OBJCXX)
 
+# Device Lab intentionally shares one Swift/CryptoKit protocol implementation
+# between Compatibility Studio and the real iOS host. Swift is enabled only for
+# iOS builds so non-Apple/core builds keep the existing toolchain surface.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    enable_language(Swift)
+    set(CMAKE_Swift_LANGUAGE_VERSION 6)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
