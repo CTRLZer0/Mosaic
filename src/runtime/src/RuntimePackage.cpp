@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Dependency-free manifest parser, serializer and compatibility validation.
  * Changelog:
+ * - 2026-08-29: add bounded display name/summary catalog metadata.
  * - 2026-08-29: add profile-aware package audience metadata.
  * - 2026-08-29: allow '+' in command tokens such as clang++.
  * - 2026-08-29: add categories, dependency IDs, bootstrap and auto-update policy.
@@ -33,6 +34,13 @@ bool safeToken(std::string_view value) {
         if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-' || c == '+')) return false;
     }
     return true;
+}
+
+bool safeDisplayText(std::string_view value, size_t limit) {
+    if (value.size() > limit) return false;
+    return value.find('\0') == std::string_view::npos &&
+           value.find('\n') == std::string_view::npos &&
+           value.find('\r') == std::string_view::npos;
 }
 
 bool isHex64(std::string_view value) {
@@ -195,6 +203,8 @@ core::Status parseRuntimePackageManifest(std::string_view text, RuntimePackageMa
         if (key == "schema") {
             if (!parseUnsigned(value, parsed.schemaVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid manifest schema");
         } else if (key == "id") parsed.packageID = value;
+        else if (key == "name") parsed.displayName = value;
+        else if (key == "summary") parsed.summary = value;
         else if (key == "kind") {
             const auto kind = packageKind(value);
             if (!kind) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package kind");
@@ -235,8 +245,10 @@ core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manif
     if (!status) return status;
     std::ostringstream stream;
     stream << "schema=" << manifest.schemaVersion << '\n'
-           << "id=" << manifest.packageID << '\n'
-           << "kind=" << packageKindName(manifest.kind) << '\n'
+           << "id=" << manifest.packageID << '\n';
+    if (!manifest.displayName.empty()) stream << "name=" << manifest.displayName << '\n';
+    if (!manifest.summary.empty()) stream << "summary=" << manifest.summary << '\n';
+    stream << "kind=" << packageKindName(manifest.kind) << '\n'
            << "category=" << packageCategoryName(manifest.category) << '\n'
            << "audience=" << packageAudienceName(manifest.audience) << '\n'
            << "channel=" << updateChannelName(manifest.channel) << '\n'
@@ -299,6 +311,8 @@ core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manife
         return core::Status::error(core::StatusCode::Unsupported, "package requires newer Mosaic ABI");
     if (!safeToken(manifest.packageID) || manifest.version.empty() || manifest.commands.empty())
         return core::Status::error(core::StatusCode::InvalidFormat, "package identity is incomplete");
+    if (!safeDisplayText(manifest.displayName, 128) || !safeDisplayText(manifest.summary, 512))
+        return core::Status::error(core::StatusCode::InvalidFormat, "invalid package display metadata");
 
     std::unordered_set<std::string> uniqueDependencies;
     for (const auto& dependency : manifest.dependencies) {
