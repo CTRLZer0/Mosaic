@@ -46,6 +46,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicCertificate.mm
     MosaicLaunch.mm
     MosaicRunnerExecutableLauncher.mm
+    MosaicLegacyRunnerBenchmark.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
