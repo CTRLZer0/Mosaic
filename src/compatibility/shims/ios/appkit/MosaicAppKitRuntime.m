@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: selector diagnostics and the shared optional-surface base class.
  * Changelog:
+ * - 2026-08-29 — disable expensive Qt plugin/QPA tracing unless Mosaic diagnostics are explicitly enabled.
  * - 2026-08-29 — load the multi-window Qt lifecycle bridge.
  * - 2026-08-29 — load the Qt Cocoa modal-session bridge.
  * - 2026-08-29 — load Qt 6.8 window bootstrap extras.
@@ -20,6 +21,26 @@
 #include <string.h>
 
 static NSUInteger MosaicAppKitTraceCount = 0;
+
+static BOOL MosaicDiagnosticsEnabled(void) {
+    const char* value = getenv("MOSAIC_DIAGNOSTICS");
+    return value != NULL &&
+           (strcmp(value, "1") == 0 || strcmp(value, "true") == 0 ||
+            strcmp(value, "on") == 0 || strcmp(value, "yes") == 0);
+}
+
+// The runner used to force Qt's most verbose plugin and QPA categories for all
+// launches. That is useful while bringing up a new application but produces a
+// large amount of pipe traffic and persistent log I/O for normal sessions. This
+// constructor runs after the AppKit compatibility framework is loaded and before
+// the guest main entry point, so production launches become quiet without
+// changing the runner's explicit MOSAIC_DIAGNOSTICS=1 troubleshooting mode.
+__attribute__((constructor))
+static void MosaicApplyQtDiagnosticsPolicy(void) {
+    if (MosaicDiagnosticsEnabled()) return;
+    setenv("QT_DEBUG_PLUGINS", "0", 1);
+    setenv("QT_LOGGING_RULES", "qt.qpa.*=false", 1);
+}
 
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector) {
     if (MosaicAppKitTraceCount >= 256) {
