@@ -367,6 +367,18 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     if (gesture.state != UIGestureRecognizerStateEnded) return;
     UIView* target = gesture.view;
     CGPoint point = [gesture locationInView:target];
+
+    // The background recognizer deliberately keeps receiving touches from
+    // controls so taps outside an application card can dismiss Mission
+    // Control. Space controls are part of the overlay too, however: tapping
+    // a desktop selector or its delete button must not dismiss the manager
+    // underneath the control action (especially while the contents are being
+    // rebuilt after a deletion).
+    UIView* spaces = self.spacesBar;
+    if (spaces != nil) {
+        CGRect converted = [target convertRect:spaces.bounds fromView:spaces];
+        if (CGRectContainsPoint(converted, point)) return;
+    }
     for (UIView* view in self.cardsContainer.subviews) {
         CGRect converted = [target convertRect:view.bounds fromView:view];
         if (CGRectContainsPoint(converted, point)) return;
