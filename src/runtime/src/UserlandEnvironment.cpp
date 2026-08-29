@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Desktop-like sandbox layout and durable user-exported variables.
  * Changelog:
+ * - 2026-08-29: provision sandboxed /tmp and TMPDIR for installers.
  * - 2026-08-29: restrict profile permissions and complete build dependencies.
  * - 2026-08-29: initial implementation.
  */
@@ -78,13 +79,18 @@ UserlandEnvironmentProfile::UserlandEnvironmentProfile(std::filesystem::path roo
 
 Status UserlandEnvironmentProfile::prepare() {
     std::error_code ec;
+    const std::filesystem::path tmp = root_ / "tmp";
     for (const auto& directory : {
              paths_.home, paths_.localBin, paths_.configHome, paths_.cacheHome,
              paths_.dataHome, paths_.stateHome, paths_.npmPrefix / "bin",
-             paths_.pythonUserBase / "bin", paths_.profileFile.parent_path()}) {
+             paths_.pythonUserBase / "bin", paths_.profileFile.parent_path(), tmp}) {
         std::filesystem::create_directories(directory, ec);
         if (ec) return Status::error(StatusCode::InternalError, "cannot create userland environment directory");
     }
+    std::filesystem::permissions(tmp,
+        std::filesystem::perms::owner_all,
+        std::filesystem::perm_options::replace, ec);
+    if (ec) return Status::error(StatusCode::InternalError, "cannot restrict userland temporary directory");
     return Status::ok();
 }
 
@@ -95,8 +101,9 @@ process::CommandEnvironment UserlandEnvironmentProfile::makeEnvironment() const 
     const std::string home = guestHome(userName_);
     environment.variables = {
         {"HOME", home}, {"USER", userName_}, {"LOGNAME", userName_},
-        {"SHELL", "/bin/sh"}, {"PWD", home}, {"TERM", "xterm-256color"},
-        {"COLORTERM", "truecolor"}, {"LANG", "en_US.UTF-8"}, {"LC_ALL", "en_US.UTF-8"},
+        {"SHELL", "/bin/sh"}, {"PWD", home}, {"TMPDIR", "/tmp"},
+        {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"},
+        {"LANG", "en_US.UTF-8"}, {"LC_ALL", "en_US.UTF-8"},
         {"XDG_CONFIG_HOME", home + "/.config"}, {"XDG_CACHE_HOME", home + "/.cache"},
         {"XDG_DATA_HOME", home + "/.local/share"}, {"XDG_STATE_HOME", home + "/.local/state"},
         {"NPM_CONFIG_PREFIX", home + "/.local/npm"}, {"npm_config_prefix", home + "/.local/npm"},
