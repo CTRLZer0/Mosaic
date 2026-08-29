@@ -5,6 +5,7 @@
  *
  * Module: removal and compaction of dedicated fullscreen Spaces.
  * Changelog:
+ * - 2026-08-29: preserve destination identity when removing a lower-index Space.
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicWorkspaceCoordinator.h"
@@ -30,12 +31,13 @@ NS_ASSUME_NONNULL_BEGIN
 
     NSInteger destination = MIN(MAX(destinationIndex, 0), self.spaceCount - 1);
     if (destination == spaceIndex) destination = spaceIndex > 0 ? spaceIndex - 1 : 1;
+    NSInteger adjustedDestination = destination > spaceIndex ? destination - 1 : destination;
 
     NSString* removedID = [self identifierForSpaceIndex:spaceIndex];
-    NSString* destinationID = [self identifierForSpaceIndex:destination];
+    NSString* adjustedDestinationID = [self identifierForSpaceIndex:adjustedDestination];
     for (MosaicDesktopWindowView* window in [self desktopWindows]) {
         if ([window.spaceIdentifier isEqualToString:removedID]) {
-            window.spaceIdentifier = destinationID;
+            window.spaceIdentifier = adjustedDestinationID;
             continue;
         }
         NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
@@ -45,7 +47,6 @@ NS_ASSUME_NONNULL_BEGIN
         }
     }
 
-    NSInteger adjustedDestination = destination > spaceIndex ? destination - 1 : destination;
     NSInteger nextCurrent = self.currentSpaceIndex;
     if (nextCurrent == spaceIndex) nextCurrent = adjustedDestination;
     else if (nextCurrent > spaceIndex) nextCurrent -= 1;
