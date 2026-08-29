@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
  * Changelog:
+ * - 2026-08-29: auto-update third-party packages only after explicit installation.
+ * - 2026-08-29: force a catalog check while mandatory curl bootstrap is missing.
  * - 2026-08-29: check only due sources during automatic synchronization.
  * - 2026-08-29: add de-duplicated batch installs for selectable onboarding.
- * - 2026-08-29: initial manager.
  */
 #import "MosaicToolchainManager.h"
 #import "MosaicRuntimeUpdateService.h"
@@ -20,6 +21,7 @@
 #endif
 
 NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
+static NSString* const kMosaicOfficialSourceIdentifier = @"dev.mosaic.source.official";
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -169,40 +171,69 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     [self installPackageID:MOSAICBootstrapCurlPackageID completion:completion];
 }
 
-- (void)synchronizeAutomaticPackagesWithCompletion:
-    (void (^)(NSArray<NSError*>* errors))completion {
-    [MosaicRuntimeUpdateService.sharedService
-        checkDueSourcesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSArray<NSError*>* sourceErrors) {
-        if (infos.count == 0) {
-            completion(sourceErrors ?: @[]);
+- (void)installAutomaticPackagesFromInfos:(NSArray<MOSAICRuntimeUpdateInfo*>*)infos
+                             sourceErrors:(NSArray<NSError*>*)sourceErrors
+                               completion:(void (^)(NSArray<NSError*>*))completion {
+    if (infos.count == 0) {
+        completion(sourceErrors ?: @[]);
+        return;
+    }
+
+    NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSet];
+    for (MOSAICRuntimeUpdateInfo* info in infos) {
+        mosaic::runtime::RuntimePackageManifest manifest;
+        if ([self manifestForInfo:info storage:manifest] == nullptr || !manifest.autoUpdate) continue;
+
+        const BOOL alreadyInstalled = info.installedVersion.length > 0;
+        const BOOL trustedBootstrap = manifest.bootstrapRequired &&
+            [info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier];
+
+        // A third-party source can advertise updates, but it cannot cause a
+        // never-requested executable package to appear just by setting
+        // auto_update=true. Once a user installs that package explicitly,
+        // normal automatic updates are allowed while the source stays enabled.
+        if (alreadyInstalled || trustedBootstrap) [targets addObject:info.packageID];
+    }
+
+    NSMutableArray<NSError*>* errors = [sourceErrors mutableCopy] ?: [NSMutableArray array];
+    __block void (^installNext)(NSUInteger);
+    installNext = ^(NSUInteger index) {
+        if (index >= targets.count) { completion(errors); return; }
+        NSString* packageID = targets[index];
+        NSError* graphError = nil;
+        NSArray<MOSAICRuntimeUpdateInfo*>* order =
+            [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
+        if (order == nil) {
+            if (graphError != nil) [errors addObject:graphError];
+            installNext(index + 1);
             return;
         }
-        NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSet];
-        for (MOSAICRuntimeUpdateInfo* info in infos) {
-            mosaic::runtime::RuntimePackageManifest manifest;
-            if ([self manifestForInfo:info storage:manifest] != nullptr && manifest.autoUpdate)
-                [targets addObject:info.packageID];
-        }
+        [self installOrder:order index:0 completion:^(NSError* installError) {
+            if (installError != nil) [errors addObject:installError];
+            installNext(index + 1);
+        }];
+    };
+    installNext(0);
+}
 
-        NSMutableArray<NSError*>* errors = [sourceErrors mutableCopy] ?: [NSMutableArray array];
-        __block void (^installNext)(NSUInteger);
-        installNext = ^(NSUInteger index) {
-            if (index >= targets.count) { completion(errors); return; }
-            NSString* packageID = targets[index];
-            NSError* graphError = nil;
-            NSArray<MOSAICRuntimeUpdateInfo*>* order =
-                [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
-            if (order == nil) {
-                if (graphError != nil) [errors addObject:graphError];
-                installNext(index + 1);
-                return;
-            }
-            [self installOrder:order index:0 completion:^(NSError* installError) {
-                if (installError != nil) [errors addObject:installError];
-                installNext(index + 1);
-            }];
-        };
-        installNext(0);
+- (void)synchronizeAutomaticPackagesWithCompletion:
+    (void (^)(NSArray<NSError*>* errors))completion {
+    MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
+
+    // curl is mandatory infrastructure but remains non-blocking. If it is
+    // missing (including after an interrupted first install), bypass the
+    // periodic interval once so Mosaic can retry immediately in background.
+    if (!self.isBootstrapComplete) {
+        [service checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
+            NSArray<NSError*>* errors = error != nil ? @[ error ] : @[];
+            [self installAutomaticPackagesFromInfos:infos sourceErrors:errors completion:completion];
+        }];
+        return;
+    }
+
+    [service checkDueSourcesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos,
+                                              NSArray<NSError*>* sourceErrors) {
+        [self installAutomaticPackagesFromInfos:infos sourceErrors:sourceErrors completion:completion];
     }];
 }
 
