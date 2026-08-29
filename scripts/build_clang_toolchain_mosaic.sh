@@ -3,8 +3,10 @@
 # Copyright (C) 2026 seregonwar and Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: Builds a compact upstream LLVM/Clang/lld package consumable by Mosaic.
-# Changelog: 2026-08-29 — initial builder.
+# Module: Builds an upstream LLVM/Clang/lld package consumable by Mosaic.
+# Changelog:
+# - 2026-08-29: keep the complete installed bin/lib runtime tree for driver subtools.
+# - 2026-08-29: initial builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,11 +47,11 @@ cmake -S "$WORK/llvm-project/llvm" -B "$WORK/build" -G Ninja \
 cmake --build "$WORK/build" --parallel "$JOBS"
 cmake --install "$WORK/build" --strip
 
-# Keep the compiler/linker/core object tools and resource files; remove large
-# development-only CMake/share metadata that is unnecessary at runtime.
-find "$WORK/tree/bin" -maxdepth 1 -type f ! -name 'clang*' ! -name 'lld*' \
-  ! -name 'ld.lld' ! -name 'llvm-ar' ! -name 'llvm-ranlib' ! -name 'llvm-nm' \
-  ! -name 'llvm-objdump' ! -name 'llvm-readobj' ! -name 'llvm-strip' -delete
+# Do not prune bin/: Clang's driver, lld and language frontends discover and
+# launch sibling LLVM tools by name. Keeping the complete runtime tool set is
+# both more compatible and easier to update than maintaining a fragile list.
+# Headers/CMake development metadata are not required for executing the tools;
+# Clang resource headers under lib/clang remain part of the package.
 rm -rf "$WORK/tree/include" "$WORK/tree/share" "$WORK/tree/lib/cmake"
 
 export MOSAIC_PACKAGE_ID="org.mosaic.toolchain.clang"
