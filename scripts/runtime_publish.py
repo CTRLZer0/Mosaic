@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Generates deterministic package manifests/catalog entries from ZIP artifacts.
 # Changelog:
+# - 2026-08-29: allow '+' in command tokens such as clang++.
 # - 2026-08-29: publish categories, dependencies, bootstrap and auto-update policy.
 # - 2026-08-29: initial publishing workflow.
 
@@ -29,7 +30,7 @@ def sha256(path: Path) -> str:
 
 
 def safe_token(value: str, label: str) -> str:
-    if not value or any(not (c.isalnum() or c in "._-") for c in value):
+    if not value or any(not (c.isalnum() or c in "._-+") for c in value):
         raise ValueError(f"invalid {label}: {value!r}")
     return value
 
