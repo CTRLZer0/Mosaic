@@ -7,6 +7,7 @@
  * Module: Common adapter interface for embedded runtimes such as Node.js,
  *         CPython and Bun exposed through Mosaic's in-process command layer.
  * Changelog:
+ * - 2026-08-29: add long-lived interactive runtime process contract.
  * - 2026-08-29: make runtime capability masks safely composable.
  * - 2026-08-29: initial runtime adapter contract and capability descriptor.
  */
@@ -18,7 +19,9 @@
 #include <string_view>
 #include <vector>
 
+#include <mosaic/core/Status.h>
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ProcessTransport.h>
 
 namespace mosaic::process {
 
@@ -73,14 +76,47 @@ struct RuntimeDescriptor {
     RuntimeCapabilities capabilities = runtimeCapability(RuntimeCapability::None);
 };
 
+/// Immutable launch state for one long-lived embedded runtime invocation.
+/// Environment is copied from the parent shell session, matching ordinary
+/// child-process semantics: a Node/Python process cannot mutate the shell's cwd
+/// or exported variables merely by changing its own process state.
+struct RuntimeProcessSpec {
+    std::vector<std::string> arguments;
+    CommandEnvironment environment;
+    bool terminal = false;
+    TerminalSize terminalSize{};
+};
+
+/// One active invocation of an embedded runtime. Implementations may own a
+/// worker thread/event loop, but all terminal I/O and control traffic crosses
+/// the bounded ProcessTransport rather than assuming fork(), PTYs or host
+/// process creation are available on iOS.
+class RuntimeProcess {
+public:
+    virtual ~RuntimeProcess() = default;
+
+    virtual core::Status start(const std::shared_ptr<ProcessTransport>& transport) = 0;
+    virtual void requestStop() = 0;
+};
+
 class RuntimeAdapter {
 public:
     virtual ~RuntimeAdapter() = default;
 
     virtual RuntimeDescriptor descriptor() const = 0;
+
+    /// Synchronous compatibility entry point used by CommandRuntime pipelines.
     virtual CommandResult invoke(const std::vector<std::string>& arguments,
                                  CommandEnvironment& environment,
                                  std::string_view standardInput) = 0;
+
+    /// Optional long-lived invocation used by interactive terminals and agent
+    /// harnesses. Adapters that do not implement it remain valid synchronous
+    /// tools and return nullptr.
+    virtual std::unique_ptr<RuntimeProcess> createProcess(RuntimeProcessSpec spec) {
+        (void)spec;
+        return {};
+    }
 };
 
 /// Registers the adapter command and all aliases atomically. On any collision
