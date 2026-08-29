@@ -3,8 +3,10 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Dependency-free manifest parser and compatibility validation.
- * Changelog: 2026-08-29 — initial implementation.
+ * Module: Dependency-free manifest parser, serializer and compatibility validation.
+ * Changelog:
+ * - 2026-08-29: add canonical manifest serialization and 64-bit artifact sizes.
+ * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/RuntimePackage.h>
 
@@ -57,6 +59,17 @@ std::optional<RuntimePackageKind> packageKind(std::string_view value) {
     return std::nullopt;
 }
 
+std::string_view packageKindName(RuntimePackageKind kind) {
+    switch (kind) {
+        case RuntimePackageKind::NodeJS: return "node";
+        case RuntimePackageKind::Python: return "python";
+        case RuntimePackageKind::Bun: return "bun";
+        case RuntimePackageKind::Curl: return "curl";
+        case RuntimePackageKind::Custom: return "custom";
+    }
+    return "custom";
+}
+
 std::optional<RuntimeUpdateChannel> updateChannel(std::string_view value) {
     if (value == "stable") return RuntimeUpdateChannel::Stable;
     if (value == "lts") return RuntimeUpdateChannel::LTS;
@@ -64,7 +77,17 @@ std::optional<RuntimeUpdateChannel> updateChannel(std::string_view value) {
     return std::nullopt;
 }
 
-bool parseUInt(std::string_view text, uint32_t& out) {
+std::string_view updateChannelName(RuntimeUpdateChannel channel) {
+    switch (channel) {
+        case RuntimeUpdateChannel::Stable: return "stable";
+        case RuntimeUpdateChannel::LTS: return "lts";
+        case RuntimeUpdateChannel::Preview: return "preview";
+    }
+    return "stable";
+}
+
+template <typename Integer>
+bool parseUnsigned(std::string_view text, Integer& out) {
     const auto* first = text.data();
     const auto* last = first + text.size();
     const auto parsed = std::from_chars(first, last, out);
@@ -117,14 +140,14 @@ core::Status parseRuntimePackageManifest(std::string_view text,
             else if (key == "entry") artifact.entryLibrary = value;
             else if (key == "symbol") artifact.providerSymbol = value;
             else if (key == "size") {
-                uint32_t size = 0;
-                if (!parseUInt(value, size)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid artifact size");
-                artifact.size = size;
+                if (!parseUnsigned(value, artifact.size)) {
+                    return core::Status::error(core::StatusCode::InvalidFormat, "invalid artifact size");
+                }
             }
             continue;
         }
         if (key == "schema") {
-            if (!parseUInt(value, parsed.schemaVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid manifest schema");
+            if (!parseUnsigned(value, parsed.schemaVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid manifest schema");
         } else if (key == "id") parsed.packageID = value;
         else if (key == "kind") {
             const auto kind = packageKind(value);
@@ -136,15 +159,47 @@ core::Status parseRuntimePackageManifest(std::string_view text,
             parsed.channel = *channel;
         } else if (key == "version") parsed.version = value;
         else if (key == "provider_abi") {
-            if (!parseUInt(value, parsed.providerABIVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid provider ABI");
+            if (!parseUnsigned(value, parsed.providerABIVersion)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid provider ABI");
         } else if (key == "minimum_mosaic_abi") {
-            if (!parseUInt(value, parsed.minimumMosaicABI)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid minimum Mosaic ABI");
+            if (!parseUnsigned(value, parsed.minimumMosaicABI)) return core::Status::error(core::StatusCode::InvalidFormat, "invalid minimum Mosaic ABI");
         } else if (key == "commands") parsed.commands = split(value, ',');
     }
     if (inArtifact) parsed.artifacts.push_back(std::move(artifact));
     const auto status = validateRuntimePackageManifest(parsed);
     if (!status) return status;
     out = std::move(parsed);
+    return core::Status::ok();
+}
+
+core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manifest,
+                                              std::string& out) {
+    const auto status = validateRuntimePackageManifest(manifest);
+    if (!status) return status;
+    std::ostringstream stream;
+    stream << "schema=" << manifest.schemaVersion << '\n'
+           << "id=" << manifest.packageID << '\n'
+           << "kind=" << packageKindName(manifest.kind) << '\n'
+           << "channel=" << updateChannelName(manifest.channel) << '\n'
+           << "version=" << manifest.version << '\n'
+           << "provider_abi=" << manifest.providerABIVersion << '\n'
+           << "minimum_mosaic_abi=" << manifest.minimumMosaicABI << '\n'
+           << "commands=";
+    for (size_t index = 0; index < manifest.commands.size(); ++index) {
+        if (index != 0) stream << ',';
+        stream << manifest.commands[index];
+    }
+    stream << '\n';
+    for (const auto& artifact : manifest.artifacts) {
+        stream << "[[artifact]]\n"
+               << "platform=" << artifact.platform << '\n'
+               << "arch=" << artifact.architecture << '\n'
+               << "url=" << artifact.url << '\n'
+               << "sha256=" << artifact.sha256 << '\n'
+               << "entry=" << artifact.entryLibrary << '\n'
+               << "symbol=" << artifact.providerSymbol << '\n'
+               << "size=" << artifact.size << '\n';
+    }
+    out = stream.str();
     return core::Status::ok();
 }
 
