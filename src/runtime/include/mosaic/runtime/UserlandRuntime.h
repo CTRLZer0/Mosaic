@@ -7,12 +7,14 @@
  * Module: Hosts shared in-process tools/runtimes and creates isolated persistent
  *         command sessions for terminals and agent harnesses.
  * Changelog:
+ * - 2026-08-29: expose long-lived runtime processes from session snapshots.
  * - 2026-08-29: initial userland host and persistent session model.
  */
 #pragma once
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,11 +32,22 @@ struct UserlandSessionConfig {
     std::unordered_map<std::string, std::string> environment;
 };
 
+using RuntimeAdapterMap =
+    std::unordered_map<std::string, std::shared_ptr<process::RuntimeAdapter>>;
+
 class UserlandSession {
 public:
     process::CommandResult run(std::string_view commandLine);
     process::CommandResult runArgv(const std::vector<std::string>& arguments,
                                    std::string_view standardInput = {});
+
+    /// Creates one long-lived embedded runtime invocation from the current
+    /// session cwd/environment snapshot. The returned process is not started;
+    /// callers attach a ProcessTransport and then call RuntimeProcess::start().
+    std::unique_ptr<process::RuntimeProcess> createProcess(
+        std::vector<std::string> arguments,
+        bool terminal = false,
+        process::TerminalSize terminalSize = {});
 
     bool supports(std::string_view command) const;
     std::vector<std::string> supportedCommands() const;
@@ -46,14 +59,17 @@ private:
 
     UserlandSession(process::CommandLimits limits,
                     std::shared_ptr<process::ToolRegistry> registry,
+                    RuntimeAdapterMap runtimeAdapters,
                     UserlandSessionConfig config);
 
     process::CommandRuntime runtime_;
     process::CommandEnvironment environment_;
+    RuntimeAdapterMap runtimeAdapters_;
 };
 
 /// One host is shared by a runner generation. Runtime/tool providers are shared
-/// and thread-safe; each created UserlandSession owns independent cwd/env state.
+/// and thread-safe; each created UserlandSession owns independent cwd/env state
+/// and an immutable snapshot of the runtime command/alias catalog.
 class UserlandRuntimeHost {
 public:
     explicit UserlandRuntimeHost(process::CommandLimits limits = {});
@@ -71,6 +87,8 @@ public:
 private:
     process::CommandLimits limits_;
     std::shared_ptr<process::ToolRegistry> registry_;
+    mutable std::mutex runtimeMutex_;
+    RuntimeAdapterMap runtimeAdapters_;
 };
 
 }  // namespace mosaic::runtime
