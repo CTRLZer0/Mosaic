@@ -40,6 +40,10 @@ add_executable(mosaic_userland_runtime_test userland_runtime_test.cpp)
 target_link_libraries(mosaic_userland_runtime_test PRIVATE mosaic::runtime)
 add_test(NAME userland_runtime_contracts COMMAND mosaic_userland_runtime_test)
 
+add_executable(mosaic_userland_environment_test userland_environment_test.cpp)
+target_link_libraries(mosaic_userland_environment_test PRIVATE mosaic::runtime)
+add_test(NAME userland_environment_contracts COMMAND mosaic_userland_environment_test)
+
 add_executable(mosaic_runtime_process_test runtime_process_test.cpp)
 target_link_libraries(mosaic_runtime_process_test PRIVATE mosaic::runtime)
 add_test(NAME runtime_process_contracts COMMAND mosaic_runtime_process_test)
