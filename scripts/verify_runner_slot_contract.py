@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — forbid runner startup/active polling regressions.
 # - 2026-08-29 — forbid permanent get-task-allow and require bounded transport keys.
 # - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
 # - 2026-08-29 — verify scene-owned LRU focus and phone presenter wiring.
@@ -129,6 +130,13 @@ def verify_host_transport(root: Path) -> None:
     require(launch_text, '@"runnerGeneration" : @(lease.generation)', launch)
     require(launch_text, "QuarantineRunnerLease", launch)
     require(launch_text, "RecycleRunnerLease", launch)
+    require(launch_text, "WaitForEventDrivenRunnerStartup", launch)
+    require(launch_text, "StartEventDrivenRunnerSupervision", launch)
+    require(launch_text, "DISPATCH_SOURCE_TYPE_VNODE", launch)
+    if "[NSThread sleepForTimeInterval:0.05]" in launch_text:
+        fail(f"{launch}: 20 Hz startup polling must not be reintroduced")
+    if "[NSThread sleepForTimeInterval:0.25]" in launch_text:
+        fail(f"{launch}: 4 Hz active-runner polling must not be reintroduced")
 
     input_transport = root / "apps/mobile-host/MosaicInputTransport.mm"
     input_text = read_text(input_transport)
