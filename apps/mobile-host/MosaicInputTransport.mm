@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: precompute doorbell names so pointer wakeups stay allocation-free.
  * - 2026-08-29: coalesce each idle period to one retry-safe fast-input doorbell.
  * - 2026-08-29: replace periodic fast-input drain wakeups with an armed Darwin doorbell.
  * - 2026-08-29: resolve binary and JSON input lanes from generation-bound slot keys.
@@ -30,6 +31,8 @@
 #include <fcntl.h>
 #include <math.h>
 #include <notify.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -63,6 +66,7 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
 @property(nonatomic, assign) int fd;
 @property(nonatomic, assign) MosaicInputRing* ring;
 @property(nonatomic, assign) size_t length;
+@property(nonatomic, assign) char* wakeName;
 @end
 
 @implementation MOSAICInputRingMapping
@@ -72,6 +76,7 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
         _fd = -1;
         _ring = NULL;
         _length = 0;
+        _wakeName = NULL;
     }
     return self;
 }
@@ -83,6 +88,10 @@ static_assert((uint32_t)MOSAICGuestInputKindFlagsChanged ==
     if (_fd >= 0) {
         close(_fd);
         _fd = -1;
+    }
+    if (_wakeName != NULL) {
+        free(_wakeName);
+        _wakeName = NULL;
     }
 }
 @end
@@ -102,16 +111,9 @@ static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
     return inputKey;
 }
 
-static NSString* MosaicFastInputNotificationName(NSString* inputKey) {
-    NSString* safeKey = MosaicSafeFastInputKey(inputKey);
-    return safeKey.length > 0
-        ? [kMosaicFastInputNotifyPrefix stringByAppendingString:safeKey] : nil;
-}
-
-static BOOL MosaicPostFastInputWake(NSString* inputKey) {
-    NSString* name = MosaicFastInputNotificationName(inputKey);
-    if (name.length == 0) return NO;
-    return notify_post(name.UTF8String) == NOTIFY_STATUS_OK;
+static BOOL MosaicPostFastInputWake(const char* wakeName) {
+    if (wakeName == NULL || wakeName[0] == '\0') return NO;
+    return notify_post(wakeName) == NOTIFY_STATUS_OK;
 }
 
 static NSString* MosaicInputAppGroup(NSString* inputKey) {
@@ -262,6 +264,9 @@ static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupId
     mapping.fd = fd;
     mapping.ring = ring;
     mapping.length = mosaic_input_ring_bytes();
+    NSString* wakeName = [kMosaicFastInputNotifyPrefix stringByAppendingString:safeKey];
+    mapping.wakeName = wakeName.length > 0 ? strdup(wakeName.UTF8String) : NULL;
+    if (mapping.wakeName == NULL) return nil;
     return mapping;
 }
 
@@ -443,7 +448,7 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
 
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
     if (sent && mosaic_input_ring_claim_consumer_wakeup(mapping.ring)) {
-        if (!MosaicPostFastInputWake(mapping.inputKey)) {
+        if (!MosaicPostFastInputWake(mapping.wakeName)) {
             mosaic_input_ring_retry_consumer_wakeup(mapping.ring);
         }
     }
