@@ -27,6 +27,14 @@ jobs:
           scripts/build_curl_runtime_ios.sh | tee /tmp/mosaic-curl.env
           grep '^MOSAIC_CURL_' /tmp/mosaic-curl.env >> "$GITHUB_ENV"
 
+      - name: Download existing catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p .build/runtime-catalog
+          gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
+
       - name: Generate signed-package metadata
         shell: bash
         run: |
