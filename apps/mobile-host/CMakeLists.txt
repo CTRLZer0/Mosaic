@@ -34,6 +34,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicRunnerExecutableLauncher.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
