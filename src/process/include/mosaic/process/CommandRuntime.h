@@ -7,6 +7,7 @@
  * Module: In-process POSIX-style command execution for macOS guests running
  *         where iOS cannot create ordinary child processes.
  * Changelog:
+ * - 2026-08-29: expose environment-aware PATH command lookup.
  * - 2026-08-29: allow external in-process tools through ToolRegistry.
  * - 2026-08-27: initial bounded shell parser and virtual command set.
  */
@@ -45,10 +46,6 @@ struct CommandResult {
     bool outputTruncated = false;
 };
 
-/// Executes a deliberately bounded shell-compatible subset entirely inside the
-/// Mosaic process. Unknown host executables are never launched. Optional tools
-/// registered through ToolRegistry run in-process under the same environment,
-/// sandbox root and output limits as the built-in command set.
 class CommandRuntime {
 public:
     explicit CommandRuntime(CommandLimits limits = {},
@@ -60,6 +57,7 @@ public:
                           std::string_view standardInput = {}) const;
 
     bool supports(std::string_view command) const;
+    bool supports(std::string_view command, CommandEnvironment& environment) const;
     std::vector<std::string> supportedCommands() const;
     const CommandLimits& limits() const { return limits_; }
     std::shared_ptr<ToolRegistry> toolRegistry() const { return toolRegistry_; }
