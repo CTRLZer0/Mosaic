@@ -22,6 +22,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.FileProvider
         INFOPLIST_FILE: Sources/Info.plist
         CODE_SIGN_ENTITLEMENTS: MosaicFileProvider.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
         CLANG_ENABLE_MODULES: YES
         CLANG_ENABLE_OBJC_ARC: YES
         OTHER_LDFLAGS: $(inherited) -framework FileProvider -framework UniformTypeIdentifiers
