@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
- * Changelog: 2026-08-29 — initial manager.
+ * Changelog:
+ * - 2026-08-29: add de-duplicated batch installs for selectable onboarding.
+ * - 2026-08-29: initial manager.
  */
 #import "MosaicToolchainManager.h"
 #import "MosaicRuntimeUpdateService.h"
@@ -126,8 +128,9 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
         return;
     }
     MOSAICRuntimeUpdateInfo* info = order[index];
-    // Preserve active versions when no update is necessary. Dependencies are
-    // still traversed so a missing dependency is installed before its parent.
+    // The version comparison happens before any artifact download. An ACTIVE
+    // package at the catalog version is never re-downloaded, extracted, signed
+    // or reactivated.
     if (!info.isUpdateAvailable && info.installedVersion.length > 0) {
         [self installOrder:order index:index + 1 completion:completion];
         return;
@@ -143,27 +146,43 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 
 - (void)installPackageID:(NSString*)packageID
               completion:(void (^)(NSError* _Nullable))completion {
+    [self installPackageIDs:@[ packageID ] completion:completion];
+}
+
+- (void)installPackageIDs:(NSArray<NSString*>*)packageIDs
+               completion:(void (^)(NSError* _Nullable))completion {
+    if (packageIDs.count == 0) {
+        completion(nil);
+        return;
+    }
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
         if (error != nil) {
             completion(error);
             return;
         }
-        NSError* graphError = nil;
-        NSArray<MOSAICRuntimeUpdateInfo*>* order =
-            [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
-        if (order == nil) {
-            completion(graphError);
-            return;
+
+        NSMutableArray<MOSAICRuntimeUpdateInfo*>* combined = [NSMutableArray array];
+        NSMutableSet<NSString*>* seen = [NSMutableSet set];
+        for (NSString* packageID in packageIDs) {
+            NSError* graphError = nil;
+            NSArray<MOSAICRuntimeUpdateInfo*>* order =
+                [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
+            if (order == nil) {
+                completion(graphError ?: ToolchainError(6, @"Installazione package fallita."));
+                return;
+            }
+            for (MOSAICRuntimeUpdateInfo* info in order) {
+                if ([seen containsObject:info.packageID]) continue;
+                [seen addObject:info.packageID];
+                [combined addObject:info];
+            }
         }
-        [self installOrder:order index:0 completion:completion];
+        [self installOrder:combined index:0 completion:completion];
     }];
 }
 
 - (void)ensureBootstrapWithCompletion:(void (^)(NSError* _Nullable))completion {
-    // curl is both the first-run bootstrap primitive and an always-current
-    // system utility. Running this on every startup makes the first call an
-    // install and later calls an update check without special version logic.
     [self installPackageID:MOSAICBootstrapCurlPackageID completion:completion];
 }
 
@@ -175,7 +194,8 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
             completion(@[ catalogError ]);
             return;
         }
-        NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSetWithObject:MOSAICBootstrapCurlPackageID];
+        NSMutableOrderedSet<NSString*>* targets =
+            [NSMutableOrderedSet orderedSetWithObject:MOSAICBootstrapCurlPackageID];
         for (MOSAICRuntimeUpdateInfo* info in infos) {
             mosaic::runtime::RuntimePackageManifest manifest;
             if ([self manifestForInfo:info storage:manifest] != nullptr && manifest.autoUpdate)
