@@ -62,6 +62,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)persistDesktopSession;
 @end
 
+@interface MosaicSceneDesktopExperienceController (NativeFullscreenTouchReveal)
+- (BOOL)mosaic_revealFullscreenChromeForTouch;
+@end
+
 @interface MosaicSceneDesktopExperienceController ()
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* sceneFocusedGuestController;
 @property(nonatomic, copy, nullable) NSString* sceneFocusedEntryID;
@@ -75,10 +79,28 @@ NS_ASSUME_NONNULL_BEGIN
     [super viewDidLoad];
     self.fullscreenReturnSpaces = [NSMutableDictionary dictionary];
 
-    // Desktop switching is explicit from the Dock's Desktop selector. Do not
-    // let a horizontal swipe silently wrap around Spaces or create the
-    // impression that another desktop appeared beyond the current one.
-    self.fullscreenGestureCoordinator.horizontalGestureHandler = nil;
+    // Three-finger paging remains available, but the coordinator clamps at
+    // the first/last desktop so swiping can never wrap or create a Space.
+    __weak __typeof__(self) weakSelf = self;
+    self.fullscreenGestureCoordinator.horizontalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        if (direction == 0) return;
+        [self.workspaceCoordinator cycleSpaceByOffset:direction];
+    };
+
+    // A downward three-finger gesture normally maps to Show Desktop. When a
+    // dedicated fullscreen window owns the current Space, let the scene use
+    // that gesture to reveal its enlarged, touch-friendly toolbar instead.
+    self.fullscreenGestureCoordinator.verticalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        if (direction > 0) {
+            [self.workspaceCoordinator presentMissionControl];
+        } else if (![self mosaic_revealFullscreenChromeForTouch]) {
+            [self.workspaceCoordinator showDesktop];
+        }
+    };
 }
 
 - (NSInteger)mosaic_spaceIndexForWindow:(MosaicDesktopWindowView*)window {

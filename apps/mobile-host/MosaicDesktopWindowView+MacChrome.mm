@@ -7,6 +7,7 @@
  *         fullscreen Spaces without changing window/process ownership.
  * Changelog:
  * - 2026-08-29: add macOS traffic-light visuals and fullscreen chrome mode.
+ * - 2026-08-29: add an enlarged touch reveal for fullscreen window chrome.
  */
 #import "MosaicDesktopWindowView.h"
 
@@ -20,6 +21,8 @@ static const void* kMosaicFullscreenHoverKey = &kMosaicFullscreenHoverKey;
 static const void* kMosaicFullscreenTapKey = &kMosaicFullscreenTapKey;
 static const void* kMosaicFullscreenPresentationKey = &kMosaicFullscreenPresentationKey;
 static const void* kMosaicFullscreenChromeVisibleKey = &kMosaicFullscreenChromeVisibleKey;
+static const void* kMosaicFullscreenChromeTouchExpandedKey =
+    &kMosaicFullscreenChromeTouchExpandedKey;
 
 static UIColor* MOSAICTrafficRed(void) {
     return [UIColor colorWithRed:1.0 green:0.373 blue:0.341 alpha:1.0];
@@ -53,6 +56,8 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
 - (void)mosaic_fullscreenHover:(UIHoverGestureRecognizer*)gesture;
 - (void)mosaic_fullscreenTap:(UITapGestureRecognizer*)gesture;
 - (void)mosaic_setFullscreenChromeVisible:(BOOL)visible;
+- (void)mosaic_setFullscreenChromeVisible:(BOOL)visible touchExpanded:(BOOL)touchExpanded;
+- (void)mosaic_revealFullscreenChromeForTouch;
 @end
 
 @implementation MosaicDesktopWindowView (MacChrome)
@@ -211,8 +216,13 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
     }
 
     BOOL visible = [objc_getAssociatedObject(window, kMosaicFullscreenChromeVisibleKey) boolValue];
-    if (visible != pointerInsideTopEdge) {
-        [window mosaic_setFullscreenChromeVisible:pointerInsideTopEdge];
+    BOOL touchExpanded = [objc_getAssociatedObject(window,
+                                                   kMosaicFullscreenChromeTouchExpandedKey) boolValue];
+    if (visible != pointerInsideTopEdge || touchExpanded) {
+        // A pointer reveal always uses the compact mouse-sized toolbar. This
+        // also collapses a previously enlarged touch toolbar as soon as a
+        // mouse/trackpad enters the title-bar zone.
+        [window mosaic_setFullscreenChromeVisible:pointerInsideTopEdge touchExpanded:NO];
     }
 }
 
@@ -227,11 +237,16 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
 
     CGPoint location = [gesture locationInView:window];
     if (location.y <= 80.0) {
-        [window mosaic_setFullscreenChromeVisible:YES];
+        [window mosaic_setFullscreenChromeVisible:YES touchExpanded:YES];
     }
 }
 
 - (void)mosaic_setFullscreenChromeVisible:(BOOL)visible {
+    [self mosaic_setFullscreenChromeVisible:visible touchExpanded:NO];
+}
+
+- (void)mosaic_setFullscreenChromeVisible:(BOOL)visible
+                            touchExpanded:(BOOL)touchExpanded {
     UIVisualEffectView* titleBar = MOSAICSafeValueForKey(self, @"titleBar");
     if (![titleBar isKindOfClass:UIVisualEffectView.class]) return;
 
@@ -252,9 +267,50 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
         }
     }
 
+    BOOL expanded = visible && touchExpanded;
     objc_setAssociatedObject(self, kMosaicFullscreenChromeVisibleKey, @(visible),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (heightConstraint != nil) heightConstraint.constant = visible ? 40.0 : 0.0;
+    objc_setAssociatedObject(self, kMosaicFullscreenChromeTouchExpandedKey, @(expanded),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (heightConstraint != nil) heightConstraint.constant = visible ? (expanded ? 64.0 : 40.0) : 0.0;
+
+    UIButton* closeButton = MOSAICSafeValueForKey(self, @"closeButton");
+    UIButton* minimizeButton = MOSAICSafeValueForKey(self, @"minimizeButton");
+    UIButton* zoomButton = MOSAICSafeValueForKey(self, @"zoomButton");
+    NSArray<UIButton*>* chromeButtons = @[
+        [closeButton isKindOfClass:UIButton.class] ? closeButton : (id)[NSNull null],
+        [minimizeButton isKindOfClass:UIButton.class] ? minimizeButton : (id)[NSNull null],
+        [zoomButton isKindOfClass:UIButton.class] ? zoomButton : (id)[NSNull null],
+    ];
+    for (id candidate in chromeButtons) {
+        if (![candidate isKindOfClass:UIButton.class]) continue;
+        UIButton* button = (UIButton*)candidate;
+        NSLayoutConstraint* width = nil;
+        NSLayoutConstraint* height = nil;
+        for (NSLayoutConstraint* constraint in button.constraints) {
+            if (constraint.firstItem != button || constraint.secondItem != nil) continue;
+            if (constraint.firstAttribute == NSLayoutAttributeWidth) width = constraint;
+            if (constraint.firstAttribute == NSLayoutAttributeHeight) height = constraint;
+        }
+        if (width != nil) width.constant = expanded ? 42.0 : 26.0;
+        if (height != nil) height.constant = expanded ? 42.0 : 26.0;
+    }
+
+    UIImageView* titleIconView = MOSAICSafeValueForKey(self, @"titleIconView");
+    if ([titleIconView isKindOfClass:UIImageView.class]) {
+        for (NSLayoutConstraint* constraint in titleIconView.constraints) {
+            if (constraint.firstItem != titleIconView || constraint.secondItem != nil) continue;
+            if (constraint.firstAttribute == NSLayoutAttributeWidth ||
+                constraint.firstAttribute == NSLayoutAttributeHeight) {
+                constraint.constant = expanded ? 28.0 : 20.0;
+            }
+        }
+    }
+    UILabel* titleLabel = MOSAICSafeValueForKey(self, @"titleLabel");
+    if ([titleLabel isKindOfClass:UILabel.class]) {
+        titleLabel.font = [UIFont systemFontOfSize:expanded ? 16.0 : 13.0
+                                               weight:UIFontWeightSemibold];
+    }
     titleBar.hidden = NO;
     titleBar.alpha = visible ? 1.0 : 0.0;
     [self setNeedsLayout];
@@ -265,6 +321,11 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
                                 UIViewAnimationOptionCurveEaseOut
                      animations:^{ [self layoutIfNeeded]; }
                      completion:nil];
+}
+
+- (void)mosaic_revealFullscreenChromeForTouch {
+    if (![objc_getAssociatedObject(self, kMosaicFullscreenPresentationKey) boolValue]) return;
+    [self mosaic_setFullscreenChromeVisible:YES touchExpanded:YES];
 }
 
 - (void)mosaic_setFullscreenPresentation:(BOOL)fullscreen {
@@ -295,13 +356,10 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
         if (fullscreen && ![objc_getAssociatedObject(self, kMosaicFullscreenPresentationKey) boolValue]) {
             visible = NO;
         }
-        if (heightConstraint != nil) heightConstraint.constant = fullscreen ? (visible ? 40.0 : 0.0) : 40.0;
-        titleBar.hidden = NO;
-        titleBar.alpha = fullscreen ? (visible ? 1.0 : 0.0) : 1.0;
         objc_setAssociatedObject(self, kMosaicFullscreenPresentationKey, @(fullscreen),
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, kMosaicFullscreenChromeVisibleKey, @(visible),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self mosaic_setFullscreenChromeVisible:fullscreen ? visible : YES
+                                  touchExpanded:NO];
     }
 
     if ([resizeHandle isKindOfClass:UIImageView.class]) resizeHandle.hidden = fullscreen;

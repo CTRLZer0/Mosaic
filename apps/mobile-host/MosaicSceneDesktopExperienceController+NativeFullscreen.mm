@@ -9,6 +9,8 @@
  * Changelog:
  * - 2026-08-29: add full-display presentation, Space slide transitions and
  *               non-guest fullscreen Space ownership.
+ * - 2026-08-29: expose touch-sized fullscreen chrome reveal for three-finger
+ *               downward gestures.
  */
 #import "MosaicSceneDesktopExperienceController.h"
 
@@ -45,6 +47,7 @@ static CGRect MOSAICFullscreenFrameForView(UIView* view) {
 
 @interface MosaicDesktopWindowView (MosaicNativeFullscreenPresentation)
 - (void)mosaic_setFullscreenPresentation:(BOOL)fullscreen;
+- (void)mosaic_revealFullscreenChromeForTouch;
 @end
 
 @interface MosaicSceneDesktopExperienceController (NativeFullscreenPrivate)
@@ -195,6 +198,26 @@ static CGRect MOSAICFullscreenFrameForView(UIView* view) {
             if (hasGuestMenus) guestMenuStrip.alpha = 1.0;
         }
     }
+}
+
+- (BOOL)mosaic_revealFullscreenChromeForTouch {
+    MosaicWorkspaceCoordinator* workspace = [self mosaic_workspaceCoordinator];
+    if (workspace == nil) return NO;
+
+    NSString* currentID = [NSString stringWithFormat:@"space.%ld",
+                            (long)workspace.currentSpaceIndex];
+    for (UIView* candidate in self.view.subviews) {
+        if (![candidate isKindOfClass:MosaicDesktopWindowView.class]) continue;
+        MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)candidate;
+        if (![window.spaceIdentifier isEqualToString:currentID] ||
+            !window.isZoomed || window.isMinimized ||
+            ![self mosaic_hasDedicatedFullscreenSpaceForWindow:window]) {
+            continue;
+        }
+        [window mosaic_revealFullscreenChromeForTouch];
+        return YES;
+    }
+    return NO;
 }
 
 - (UIView*)mosaic_snapshotForSpaceTransition {

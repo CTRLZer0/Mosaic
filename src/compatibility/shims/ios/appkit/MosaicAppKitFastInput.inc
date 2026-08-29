@@ -8,6 +8,8 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: replace 120/30 Hz draining with race-free edge-triggered wakeups.
+ * - 2026-08-29: adapt the ring drain from 120 Hz active to 30 Hz idle.
  * - 2026-08-29: protect ring mmap/attach/watcher paths with no-follow openat traversal.
  * - 2026-08-29: traverse text sidecars through no-follow openat directory FDs.
  * - 2026-08-29: consume bounded large-text sidecars in FIFO ring order.
@@ -23,19 +25,22 @@
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <math.h>
+#include <notify.h>
 #include <stdio.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const NSUInteger kMosaicFastInputTextSidecarMaximumBytes = 1024 * 1024;
+static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 
 static MosaicInputRing* MosaicFastInputRing = NULL;
 static size_t MosaicFastInputRingLength = 0;
-static NSTimer* MosaicFastInputTimer;
 static dispatch_source_t MosaicFastInputDirectorySource;
 static BOOL MosaicFastInputRetryScheduled = NO;
 static BOOL MosaicFastInputLogged = NO;
+static BOOL MosaicFastInputDrainScheduled = NO;
+static int MosaicFastInputNotifyToken = -1;
 
 static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
     if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
@@ -76,7 +81,25 @@ static NSString* MosaicFastInputRingFilename(void) {
     return guestKey.length > 0 ? [guestKey stringByAppendingString:@".ring"] : nil;
 }
 
+static NSString* MosaicFastInputNotificationName(void) {
+    NSString* guestKey = MosaicMenuSafeGuestKey();
+    return guestKey.length > 0
+        ? [kMosaicFastInputNotifyPrefix stringByAppendingString:guestKey] : nil;
+}
+
+static void MosaicFastInputCancelWakeReceiver(void) {
+    if (MosaicFastInputRing != NULL && mosaic_input_ring_is_valid(MosaicFastInputRing)) {
+        mosaic_input_ring_set_consumer_ready(MosaicFastInputRing, 0);
+    }
+    if (MosaicFastInputNotifyToken >= 0) {
+        notify_cancel(MosaicFastInputNotifyToken);
+        MosaicFastInputNotifyToken = -1;
+    }
+    MosaicFastInputDrainScheduled = NO;
+}
+
 static void MosaicFastInputUnmap(void) {
+    MosaicFastInputCancelWakeReceiver();
     if (MosaicFastInputRing != NULL && MosaicFastInputRingLength > 0) {
         munmap(MosaicFastInputRing, MosaicFastInputRingLength);
     }
@@ -330,21 +353,23 @@ static void MosaicFastInputFlushPending(MosaicInputRingRecord* move,
     }
 }
 
-static void MosaicFastInputDrain(void) {
+static NSUInteger MosaicFastInputDrain(void) {
     if (MosaicFastInputRing == NULL || !mosaic_input_ring_is_valid(MosaicFastInputRing)) {
-        return;
+        return 0;
     }
 
+    NSUInteger consumed = 0;
     @autoreleasepool {
-        static const NSUInteger kMaximumRecordsPerTick = 256;
+        static const NSUInteger kMaximumRecordsPerDrain = 256;
         MosaicInputRingRecord pendingMove = {0};
         MosaicInputRingRecord pendingScroll = {0};
         BOOL hasMove = NO;
         BOOL hasScroll = NO;
 
-        for (NSUInteger index = 0; index < kMaximumRecordsPerTick; ++index) {
+        for (NSUInteger index = 0; index < kMaximumRecordsPerDrain; ++index) {
             MosaicInputRingRecord record = {0};
             if (!mosaic_input_ring_pop(MosaicFastInputRing, &record)) break;
+            consumed += 1;
 
             if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE) {
                 if (hasScroll) {
@@ -386,21 +411,66 @@ static void MosaicFastInputDrain(void) {
         }
         MosaicFastInputFlushPending(&pendingMove, &hasMove, &pendingScroll, &hasScroll);
     }
+    return consumed;
 }
 
-static void MosaicFastInputStartTimer(void) {
-    if (MosaicFastInputTimer != nil) return;
-    MosaicFastInputTimer = [NSTimer timerWithTimeInterval:(1.0 / 120.0)
-                                                  repeats:YES
-                                                    block:^(__unused NSTimer* timer) {
-        MosaicFastInputDrain();
-    }];
-    [NSRunLoop.mainRunLoop addTimer:MosaicFastInputTimer forMode:NSRunLoopCommonModes];
+static void MosaicFastInputPump(void);
+
+static void MosaicFastInputScheduleDrain(void) {
+    if (MosaicFastInputDrainScheduled) return;
+    MosaicFastInputDrainScheduled = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MosaicFastInputDrainScheduled = NO;
+        MosaicFastInputPump();
+    });
+}
+
+static void MosaicFastInputPump(void) {
+    if (MosaicFastInputRing == NULL || !mosaic_input_ring_is_valid(MosaicFastInputRing)) return;
+
+    (void)MosaicFastInputDrain();
+    if (mosaic_input_ring_pending(MosaicFastInputRing) > 0u) {
+        // Yield between bounded batches instead of monopolizing the main queue.
+        MosaicFastInputScheduleDrain();
+        return;
+    }
+
+    // Arm only after observing the ring empty, then recheck inside the ABI
+    // helper. A concurrent producer either sees the armed bit and posts the
+    // doorbell or becomes visible to the recheck, so no wakeup can be lost.
+    if (!mosaic_input_ring_prepare_consumer_sleep(MosaicFastInputRing)) {
+        MosaicFastInputScheduleDrain();
+    }
+}
+
+static BOOL MosaicFastInputInstallWakeReceiver(void) {
+    if (MosaicFastInputRing == NULL || !mosaic_input_ring_is_valid(MosaicFastInputRing)) return NO;
+    if (MosaicFastInputNotifyToken >= 0) return YES;
+
+    NSString* name = MosaicFastInputNotificationName();
+    if (name.length == 0) return NO;
+    int token = -1;
+    uint32_t status = notify_register_dispatch(
+        name.UTF8String, &token, dispatch_get_main_queue(), ^(__unused int deliveredToken) {
+            if (MosaicFastInputRing == NULL ||
+                !mosaic_input_ring_is_valid(MosaicFastInputRing)) return;
+            mosaic_input_ring_consumer_did_wake(MosaicFastInputRing);
+            MosaicFastInputPump();
+        });
+    if (status != NOTIFY_STATUS_OK || token < 0) {
+        if (token >= 0) notify_cancel(token);
+        return NO;
+    }
+
+    MosaicFastInputNotifyToken = token;
+    mosaic_input_ring_set_consumer_ready(MosaicFastInputRing, 1);
+    MosaicFastInputPump();
     if (!MosaicFastInputLogged) {
         MosaicFastInputLogged = YES;
-        fprintf(stderr, "[MosaicInput] mmap fast-input ring attached (120 Hz drain)\n");
+        fprintf(stderr, "[MosaicInput] mmap fast-input ring attached (edge-triggered, zero idle timer)\n");
         fflush(stderr);
     }
+    return YES;
 }
 
 static void MosaicFastInputStopDirectoryWatcher(void) {
@@ -412,13 +482,13 @@ static void MosaicFastInputStopDirectoryWatcher(void) {
 
 static BOOL MosaicFastInputFinishAttachIfReady(void) {
     if (!MosaicFastInputTryMap()) return NO;
+    if (!MosaicFastInputInstallWakeReceiver()) return NO;
     MosaicFastInputStopDirectoryWatcher();
-    MosaicFastInputStartTimer();
     return YES;
 }
 
 static void MosaicFastInputScheduleRetry(void) {
-    if (MosaicFastInputRetryScheduled || MosaicFastInputRing != NULL) return;
+    if (MosaicFastInputRetryScheduled || MosaicFastInputNotifyToken >= 0) return;
     MosaicFastInputRetryScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
