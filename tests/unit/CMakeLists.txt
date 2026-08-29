@@ -165,6 +165,11 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
 endif()
 
 if(TARGET mosaic_hello_app)
+    add_executable(mosaic_compatibility_engine_test compatibility_engine_test.cpp)
+    target_link_libraries(mosaic_compatibility_engine_test PRIVATE mosaic::compatibility)
+    add_test(NAME compatibility_engine_contracts COMMAND mosaic_compatibility_engine_test
+        "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
+
     add_executable(mosaic_aot_test aot_test.cpp)
     target_link_libraries(mosaic_aot_test PRIVATE mosaic::aot mosaic::runtime)
     add_test(NAME aot_hello_execute COMMAND mosaic_aot_test
