@@ -26,6 +26,8 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS
+    "Build the iOS 26 ExtensionFoundation terminal process experiment" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -78,15 +80,10 @@ if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/native-cocoa)
     add_subdirectory(examples/native-nib)
     add_subdirectory(examples/objc-class)
-    add_subdirectory(examples/terminal)
-    add_subdirectory(examples/thread-local)
     add_subdirectory(examples/window)
-endif()
-
-if(MOSAIC_BUILD_DBT)
-    add_subdirectory(src/dbt)
 endif()
 
 if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
+    add_subdirectory(tests/integration)
 endif()
