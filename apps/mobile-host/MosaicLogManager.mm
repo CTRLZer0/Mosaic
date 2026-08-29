@@ -3,8 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: append-only run metadata and console log persistence.
+ * Module: append-only, run-scoped console persistence and metadata.
  * Changelog:
+ * - 2026-08-29: give every launch an explicit run number, UUID and immutable log file.
+ * - 2026-08-29: support multiple active run IDs and amortize file synchronization.
  * - 2026-08-27: serialize journal mutations and preserve append semantics.
  */
 #import "MosaicLogManager.h"
@@ -14,15 +16,21 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+NSNotificationName const MOSAICLogSessionDidBeginNotification =
+    @"dev.mosaic.log.session-did-begin";
+NSNotificationName const MOSAICLogSessionDidEndNotification =
+    @"dev.mosaic.log.session-did-end";
+
 static NSString* const kSessionListFile = @"sessions.plist";
-static NSString* const kActiveKey = @"active";
+static NSString* const kLegacyActiveKey = @"active";
+static NSString* const kActiveSessionsKey = @"activeSessions";
 static NSString* const kSessionsKey = @"sessions";
+static const NSUInteger kFlushLineInterval = 64;
+static const NSTimeInterval kFlushTimeInterval = 2.0;
 
 static NSString* MosaicDeviceModel(void) {
     struct utsname info;
-    if (uname(&info) == 0) {
-        return [NSString stringWithUTF8String:info.machine];
-    }
+    if (uname(&info) == 0) return [NSString stringWithUTF8String:info.machine];
     return UIDevice.currentDevice.model;
 }
 
@@ -36,24 +44,55 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
     return [value isKindOfClass:NSNull.class] ? nil : value;
 }
 
+static NSString* MosaicSafeLogComponent(NSString* value) {
+    if (value.length == 0) return @"app";
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* result = [NSMutableString string];
+    NSUInteger count = MIN(value.length, (NSUInteger)48);
+    for (NSUInteger index = 0; index < count; ++index) {
+        unichar character = [value characterAtIndex:index];
+        [result appendString:[allowed characterIsMember:character]
+            ? [NSString stringWithCharacters:&character length:1] : @"-"];
+    }
+    return result.length > 0 ? result : @"app";
+}
+
 @implementation MOSAICLogSession
+
+- (NSString*)shortRunID {
+    if (self.logID.length <= 8) return self.logID ?: @"";
+    return [self.logID substringToIndex:8].uppercaseString;
+}
+
+- (NSTimeInterval)duration {
+    NSDate* end = self.endedAt ?: [NSDate date];
+    return MAX(0.0, [end timeIntervalSinceDate:self.startedAt]);
+}
 
 - (NSString*)displayTitle {
     NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
     formatter.dateStyle = NSDateFormatterShortStyle;
-    formatter.timeStyle = NSDateFormatterShortStyle;
+    formatter.timeStyle = NSDateFormatterMediumStyle;
     NSString* date = [formatter stringFromDate:self.startedAt];
+    NSString* run = self.runNumber > 0
+        ? [NSString stringWithFormat:@"Run #%ld", (long)self.runNumber]
+        : [NSString stringWithFormat:@"Run %@", self.shortRunID];
     if (self.crashed) {
-        return [NSString stringWithFormat:@"%@ — %@ (crash)", self.appName, date];
+        return [NSString stringWithFormat:@"%@ · %@ · %@ (crash)", self.appName, run, date];
     }
-    return [NSString stringWithFormat:@"%@ — %@", self.appName, date];
+    return [NSString stringWithFormat:@"%@ · %@ · %@", self.appName, run, date];
 }
 
 @end
 
 @interface MOSAICLogManager ()
 @property(nonatomic, strong) NSMutableArray<MOSAICLogSession*>* mutableSessions;
-@property(nonatomic, copy, nullable) NSString* activeLogID;
+@property(nonatomic, strong) NSMutableSet<NSString*>* activeLogIDs;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSFileHandle*>* activeHandles;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* lineCounts;
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSDate*>* lastFlushDates;
+@property(nonatomic, readwrite, copy) NSString* hostRunID;
 @end
 
 @implementation MOSAICLogManager
@@ -61,9 +100,7 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
 + (instancetype)sharedManager {
     static MOSAICLogManager* shared = nil;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        shared = [[MOSAICLogManager alloc] init];
-    });
+    dispatch_once(&onceToken, ^{ shared = [[MOSAICLogManager alloc] init]; });
     return shared;
 }
 
@@ -71,9 +108,28 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
     self = [super init];
     if (self) {
         _mutableSessions = [NSMutableArray array];
+        _activeLogIDs = [NSMutableSet set];
+        _activeHandles = [NSMutableDictionary dictionary];
+        _lineCounts = [NSMutableDictionary dictionary];
+        _lastFlushDates = [NSMutableDictionary dictionary];
+        _hostRunID = NSUUID.UUID.UUIDString.lowercaseString;
         [self loadSessions];
+        [NSNotificationCenter.defaultCenter addObserver:self
+                                               selector:@selector(applicationDidEnterBackground:)
+                                                   name:UIApplicationDidEnterBackgroundNotification
+                                                 object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self flushActiveSessions];
+}
+
+- (void)applicationDidEnterBackground:(NSNotification*)notification {
+    (void)notification;
+    [self flushActiveSessions];
 }
 
 #pragma mark - Persistence
@@ -91,169 +147,316 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
     return [self.logsDirectory URLByAppendingPathComponent:kSessionListFile];
 }
 
+- (NSString*)identityKeyForSession:(MOSAICLogSession*)session {
+    return session.bundleIdentifier.length > 0 ? session.bundleIdentifier : session.appName;
+}
+
+- (void)backfillRunNumbers {
+    NSMutableDictionary<NSString*, NSNumber*>* counters = [NSMutableDictionary dictionary];
+    for (MOSAICLogSession* session in [self.mutableSessions reverseObjectEnumerator]) {
+        NSString* key = [self identityKeyForSession:session] ?: @"";
+        NSInteger current = counters[key].integerValue;
+        if (session.runNumber <= 0) session.runNumber = current + 1;
+        counters[key] = @(MAX(current, session.runNumber));
+    }
+}
+
 - (void)loadSessions {
     @synchronized (self) {
-    NSDictionary* plist = [NSDictionary dictionaryWithContentsOfURL:self.sessionsFileURL];
-    NSArray* stored = plist[kSessionsKey];
-    for (NSDictionary* dict in stored) {
-        MOSAICLogSession* session = [[MOSAICLogSession alloc] init];
-        session.logID = dict[@"logID"];
-        session.appName = dict[@"appName"];
-        session.startedAt = dict[@"startedAt"];
-        session.endedAt = MosaicNullableValue(dict, @"endedAt");
-        session.crashed = [dict[@"crashed"] boolValue];
-        session.outcome = MosaicNullableValue(dict, @"outcome");
-        session.appVersion = MosaicNullableValue(dict, @"appVersion");
-        session.bundleIdentifier = MosaicNullableValue(dict, @"bundleIdentifier");
-        session.architecture = MosaicNullableValue(dict, @"architecture");
-        session.deviceModel = MosaicNullableValue(dict, @"deviceModel");
-        session.systemVersion = MosaicNullableValue(dict, @"systemVersion");
-        session.mosaicVersion = MosaicNullableValue(dict, @"mosaicVersion");
-        if (session.logID.length > 0 && session.startedAt != nil) {
-            [self.mutableSessions addObject:session];
+        NSDictionary* plist = [NSDictionary dictionaryWithContentsOfURL:self.sessionsFileURL];
+        NSArray* stored = [plist[kSessionsKey] isKindOfClass:NSArray.class] ? plist[kSessionsKey] : @[];
+        for (NSDictionary* dict in stored) {
+            if (![dict isKindOfClass:NSDictionary.class]) continue;
+            MOSAICLogSession* session = [[MOSAICLogSession alloc] init];
+            session.logID = [dict[@"logID"] isKindOfClass:NSString.class] ? dict[@"logID"] : @"";
+            session.appName = [dict[@"appName"] isKindOfClass:NSString.class] ? dict[@"appName"] : @"App";
+            session.runNumber = [dict[@"runNumber"] integerValue];
+            session.hostRunID = MosaicNullableValue(dict, @"hostRunID");
+            session.logFileName = MosaicNullableValue(dict, @"logFileName");
+            session.startedAt = [dict[@"startedAt"] isKindOfClass:NSDate.class] ? dict[@"startedAt"] : nil;
+            session.endedAt = MosaicNullableValue(dict, @"endedAt");
+            session.crashed = [dict[@"crashed"] boolValue];
+            session.outcome = MosaicNullableValue(dict, @"outcome");
+            session.appVersion = MosaicNullableValue(dict, @"appVersion");
+            session.bundleIdentifier = MosaicNullableValue(dict, @"bundleIdentifier");
+            session.architecture = MosaicNullableValue(dict, @"architecture");
+            session.deviceModel = MosaicNullableValue(dict, @"deviceModel");
+            session.systemVersion = MosaicNullableValue(dict, @"systemVersion");
+            session.mosaicVersion = MosaicNullableValue(dict, @"mosaicVersion");
+            if (session.logID.length > 0 && session.startedAt != nil) {
+                [self.mutableSessions addObject:session];
+            }
         }
-    }
-    self.activeLogID = plist[kActiveKey];
+        [self backfillRunNumbers];
+
+        NSArray* active = [plist[kActiveSessionsKey] isKindOfClass:NSArray.class]
+            ? plist[kActiveSessionsKey] : nil;
+        if (active != nil) {
+            for (id value in active) {
+                if ([value isKindOfClass:NSString.class] && [value length] > 0) {
+                    [self.activeLogIDs addObject:value];
+                }
+            }
+        } else {
+            NSString* legacyActive = [plist[kLegacyActiveKey] isKindOfClass:NSString.class]
+                ? plist[kLegacyActiveKey] : nil;
+            if (legacyActive.length > 0) [self.activeLogIDs addObject:legacyActive];
+        }
     }
 }
 
 - (void)saveSessions {
     @synchronized (self) {
-    NSMutableArray* stored = [NSMutableArray array];
+        NSMutableArray* stored = [NSMutableArray arrayWithCapacity:self.mutableSessions.count];
+        for (MOSAICLogSession* session in self.mutableSessions) {
+            [stored addObject:@{
+                @"logID" : session.logID ?: @"",
+                @"appName" : session.appName ?: @"",
+                @"runNumber" : @(session.runNumber),
+                @"hostRunID" : session.hostRunID ?: [NSNull null],
+                @"logFileName" : session.logFileName ?: [NSNull null],
+                @"startedAt" : session.startedAt ?: [NSDate date],
+                @"endedAt" : session.endedAt ?: [NSNull null],
+                @"crashed" : @(session.crashed),
+                @"outcome" : session.outcome ?: [NSNull null],
+                @"appVersion" : session.appVersion ?: [NSNull null],
+                @"bundleIdentifier" : session.bundleIdentifier ?: [NSNull null],
+                @"architecture" : session.architecture ?: [NSNull null],
+                @"deviceModel" : session.deviceModel ?: [NSNull null],
+                @"systemVersion" : session.systemVersion ?: [NSNull null],
+                @"mosaicVersion" : session.mosaicVersion ?: [NSNull null],
+            }];
+        }
+        NSDictionary* plist = @{
+            kSessionsKey : stored,
+            kActiveSessionsKey : self.activeLogIDs.allObjects,
+        };
+        [plist writeToURL:self.sessionsFileURL atomically:YES];
+    }
+}
+
+#pragma mark - Session helpers
+
+- (MOSAICLogSession* _Nullable)sessionForLogID:(NSString*)logID {
     for (MOSAICLogSession* session in self.mutableSessions) {
-        [stored addObject:@{
-            @"logID" : session.logID ?: @"",
-            @"appName" : session.appName ?: @"",
-            @"startedAt" : session.startedAt ?: [NSDate date],
-            @"endedAt" : session.endedAt ?: [NSNull null],
-            @"crashed" : @(session.crashed),
-            @"outcome" : session.outcome ?: [NSNull null],
-            @"appVersion" : session.appVersion ?: [NSNull null],
-            @"bundleIdentifier" : session.bundleIdentifier ?: [NSNull null],
-            @"architecture" : session.architecture ?: [NSNull null],
-            @"deviceModel" : session.deviceModel ?: [NSNull null],
-            @"systemVersion" : session.systemVersion ?: [NSNull null],
-            @"mosaicVersion" : session.mosaicVersion ?: [NSNull null],
-        }];
+        if ([session.logID isEqualToString:logID]) return session;
     }
-    NSDictionary* plist = @{
-        kSessionsKey : stored,
-        kActiveKey : self.activeLogID ?: @"",
-    };
-    [plist writeToURL:self.sessionsFileURL atomically:YES];
+    return nil;
+}
+
+- (NSURL*)fileURLForSession:(MOSAICLogSession*)session {
+    NSString* fileName = session.logFileName.length > 0
+        ? session.logFileName
+        : [NSString stringWithFormat:@"%@.log", session.logID];
+    return [self.logsDirectory URLByAppendingPathComponent:fileName];
+}
+
+- (NSURL*)fileURLForLogID:(NSString*)logID {
+    MOSAICLogSession* session = [self sessionForLogID:logID];
+    if (session != nil) return [self fileURLForSession:session];
+    return [self.logsDirectory URLByAppendingPathComponent:
+        [NSString stringWithFormat:@"%@.log", logID]];
+}
+
+- (NSInteger)nextRunNumberForApp:(NSString*)appName bundleIdentifier:(NSString* _Nullable)bundleIdentifier {
+    NSString* identity = bundleIdentifier.length > 0 ? bundleIdentifier : appName;
+    NSInteger maximum = 0;
+    for (MOSAICLogSession* session in self.mutableSessions) {
+        if ([[self identityKeyForSession:session] isEqualToString:identity]) {
+            maximum = MAX(maximum, session.runNumber);
+        }
     }
+    return maximum + 1;
+}
+
+- (NSString*)newLogFileNameForApp:(NSString*)appName
+                        runNumber:(NSInteger)runNumber
+                            logID:(NSString*)logID
+                        startedAt:(NSDate*)startedAt {
+    NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyyMMdd-HHmmss-SSS";
+    NSString* stamp = [formatter stringFromDate:startedAt];
+    NSString* shortID = logID.length > 8 ? [logID substringToIndex:8] : logID;
+    NSString* name = [NSString stringWithFormat:@"%@-run-%04ld-%@-%@.log",
+        MosaicSafeLogComponent(appName), (long)runNumber, stamp, shortID.lowercaseString];
+    return name;
+}
+
+- (NSFileHandle* _Nullable)openHandleForSessionID:(NSString*)logID keepOpen:(BOOL)keepOpen {
+    NSFileHandle* cached = self.activeHandles[logID];
+    if (cached != nil) return cached;
+    NSURL* fileURL = [self fileURLForLogID:logID];
+    if (![NSFileManager.defaultManager fileExistsAtPath:fileURL.path]) {
+        if (![NSFileManager.defaultManager createFileAtPath:fileURL.path contents:nil attributes:nil]) {
+            return nil;
+        }
+    }
+    NSFileHandle* handle = [NSFileHandle fileHandleForWritingToURL:fileURL error:nil];
+    if (handle == nil) return nil;
+    @try {
+        [handle seekToEndOfFile];
+    } @catch (__unused NSException* exception) {
+        [handle closeFile];
+        return nil;
+    }
+    if (keepOpen) self.activeHandles[logID] = handle;
+    return handle;
 }
 
 #pragma mark - Sessions
 
 - (NSArray<MOSAICLogSession*>*)sessions {
-    @synchronized (self) {
-        return [self.mutableSessions copy];
-    }
+    @synchronized (self) { return [self.mutableSessions copy]; }
 }
 
 - (NSInteger)crashCount {
     @synchronized (self) {
-    NSInteger count = 0;
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if (session.crashed) {
-            count += 1;
-        }
+        NSInteger count = 0;
+        for (MOSAICLogSession* session in self.mutableSessions) if (session.crashed) count += 1;
+        return count;
     }
-    return count;
-    }
+}
+
+- (NSInteger)activeSessionCount {
+    @synchronized (self) { return (NSInteger)self.activeLogIDs.count; }
 }
 
 - (NSString*)beginSessionForApp:(NSString*)appName
                      appVersion:(nullable NSString*)appVersion
                bundleIdentifier:(nullable NSString*)bundleIdentifier {
+    __block MOSAICLogSession* created = nil;
     @synchronized (self) {
-    NSString* logID = [NSUUID UUID].UUIDString;
-    MOSAICLogSession* session = [[MOSAICLogSession alloc] init];
-    session.logID = logID;
-    session.appName = appName;
-    session.appVersion = appVersion;
-    session.bundleIdentifier = bundleIdentifier;
-    session.architecture = @"arm64";
-    session.deviceModel = MosaicDeviceModel();
-    session.systemVersion = UIDevice.currentDevice.systemVersion;
-    session.mosaicVersion = MosaicHostVersion();
-    session.startedAt = [NSDate date];
-    [self.mutableSessions insertObject:session atIndex:0];
-    self.activeLogID = logID;
-    [self saveSessions];
-    NSURL* logURL = [self.logsDirectory URLByAppendingPathComponent:
-        [NSString stringWithFormat:@"%@.log", logID]];
-    [NSFileManager.defaultManager createFileAtPath:logURL.path
-                                           contents:nil
-                                         attributes:nil];
-    [self appendLine:@"[Mosaic] sessione avviata; log persistente attivo."
-          toSession:logID];
-    return logID;
+        NSString* normalizedName = appName.length > 0 ? appName : @"App";
+        NSString* logID = NSUUID.UUID.UUIDString.lowercaseString;
+        NSDate* startedAt = [NSDate date];
+        NSInteger runNumber = [self nextRunNumberForApp:normalizedName bundleIdentifier:bundleIdentifier];
+
+        MOSAICLogSession* session = [[MOSAICLogSession alloc] init];
+        session.logID = logID;
+        session.appName = normalizedName;
+        session.runNumber = runNumber;
+        session.hostRunID = self.hostRunID;
+        session.appVersion = appVersion;
+        session.bundleIdentifier = bundleIdentifier;
+        session.architecture = @"arm64";
+        session.deviceModel = MosaicDeviceModel();
+        session.systemVersion = UIDevice.currentDevice.systemVersion;
+        session.mosaicVersion = MosaicHostVersion();
+        session.startedAt = startedAt;
+        session.logFileName = [self newLogFileNameForApp:normalizedName
+                                               runNumber:runNumber
+                                                   logID:logID
+                                               startedAt:startedAt];
+
+        [self.mutableSessions insertObject:session atIndex:0];
+        [self.activeLogIDs addObject:logID];
+        [self saveSessions];
+
+        NSURL* logURL = [self fileURLForSession:session];
+        if ([NSFileManager.defaultManager fileExistsAtPath:logURL.path]) {
+            session.logFileName = [NSString stringWithFormat:@"%@-%@.log",
+                [session.logFileName stringByDeletingPathExtension], NSUUID.UUID.UUIDString.lowercaseString];
+            logURL = [self fileURLForSession:session];
+            [self saveSessions];
+        }
+        [NSFileManager.defaultManager createFileAtPath:logURL.path contents:nil attributes:nil];
+        [self openHandleForSessionID:logID keepOpen:YES];
+        self.lineCounts[logID] = @0;
+        self.lastFlushDates[logID] = startedAt;
+        created = session;
     }
+
+    [self appendLine:[NSString stringWithFormat:
+        @"[Mosaic] Run #%ld avviata · run-id=%@ · host-run=%@",
+        (long)created.runNumber, created.logID, created.hostRunID ?: @"—"]
+          toSession:created.logID];
+    [NSNotificationCenter.defaultCenter postNotificationName:MOSAICLogSessionDidBeginNotification
+                                                      object:created];
+    return created.logID;
 }
 
 - (void)appendLine:(NSString*)line toSession:(NSString*)logID {
+    if (line.length == 0 || logID.length == 0) return;
     @synchronized (self) {
-    if (line.length == 0 || logID.length == 0) {
-        return;
-    }
-    NSURL* fileURL = [self.logsDirectory URLByAppendingPathComponent:
-        [NSString stringWithFormat:@"%@.log", logID]];
-    if (![NSFileManager.defaultManager fileExistsAtPath:fileURL.path] &&
-        ![NSFileManager.defaultManager createFileAtPath:fileURL.path
-                                                contents:nil attributes:nil]) {
-        return;
-    }
-    NSFileHandle* handle = [NSFileHandle fileHandleForWritingToURL:fileURL error:nil];
-    if (handle == nil) return;
-    @try {
-        [handle seekToEndOfFile];
-        [handle writeData:[[line stringByAppendingString:@"\n"]
-            dataUsingEncoding:NSUTF8StringEncoding]];
-        [handle synchronizeFile];
-        [handle closeFile];
-    } @catch (NSException* exception) {
-        [handle closeFile];
-    }
+        BOOL active = [self.activeLogIDs containsObject:logID];
+        NSFileHandle* handle = [self openHandleForSessionID:logID keepOpen:active];
+        if (handle == nil) return;
+        @try {
+            NSData* data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+            [handle writeData:data];
+            NSUInteger count = self.lineCounts[logID].unsignedIntegerValue + 1;
+            self.lineCounts[logID] = @(count);
+            NSDate* now = [NSDate date];
+            NSDate* lastFlush = self.lastFlushDates[logID] ?: now;
+            if (active && (count % kFlushLineInterval == 0 ||
+                           [now timeIntervalSinceDate:lastFlush] >= kFlushTimeInterval)) {
+                [handle synchronizeFile];
+                self.lastFlushDates[logID] = now;
+            }
+            if (!active) [handle closeFile];
+        } @catch (__unused NSException* exception) {
+            @try { [handle closeFile]; } @catch (__unused NSException* ignored) {}
+            [self.activeHandles removeObjectForKey:logID];
+        }
     }
 }
 
 - (void)endSession:(NSString*)logID outcome:(nullable NSString*)outcome {
+    __block MOSAICLogSession* ended = nil;
     @synchronized (self) {
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if ([session.logID isEqualToString:logID]) {
-            session.endedAt = [NSDate date];
-            session.outcome = outcome;
-            session.crashed = NO;
-            break;
+        ended = [self sessionForLogID:logID];
+        if (ended != nil) {
+            ended.endedAt = [NSDate date];
+            ended.outcome = outcome;
+            ended.crashed = NO;
         }
+        NSFileHandle* handle = self.activeHandles[logID];
+        if (handle != nil) {
+            @try { [handle synchronizeFile]; [handle closeFile]; }
+            @catch (__unused NSException* exception) {}
+        }
+        [self.activeHandles removeObjectForKey:logID];
+        [self.lineCounts removeObjectForKey:logID];
+        [self.lastFlushDates removeObjectForKey:logID];
+        [self.activeLogIDs removeObject:logID];
+        [self saveSessions];
     }
-    if ([self.activeLogID isEqualToString:logID]) {
-        self.activeLogID = nil;
+    if (ended != nil) {
+        [NSNotificationCenter.defaultCenter postNotificationName:MOSAICLogSessionDidEndNotification
+                                                          object:ended];
     }
-    [self saveSessions];
+}
+
+- (void)flushActiveSessions {
+    @synchronized (self) {
+        for (NSString* logID in self.activeHandles.allKeys.copy) {
+            NSFileHandle* handle = self.activeHandles[logID];
+            @try { [handle synchronizeFile]; }
+            @catch (__unused NSException* exception) {}
+            self.lastFlushDates[logID] = [NSDate date];
+        }
     }
 }
 
 - (void)reconcileIncompleteSessions {
     @synchronized (self) {
-    BOOL changed = NO;
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if (session.endedAt == nil) {
+        BOOL changed = NO;
+        for (MOSAICLogSession* session in self.mutableSessions) {
+            if (session.endedAt != nil) continue;
             session.crashed = YES;
             session.outcome = @"Interruzione rilevata al riavvio dell'host";
             session.endedAt = [NSDate date];
             [self appendLine:
-                @"[Mosaic] l'host è stato interrotto prima del completamento della run; sessione conservata per analisi."
+                @"[Mosaic] La run precedente non ha registrato una terminazione; conservata come run interrotta."
                   toSession:session.logID];
             changed = YES;
         }
-    }
-    self.activeLogID = nil;
-    if (changed) {
-        [self saveSessions];
-    }
+        [self.activeLogIDs removeAllObjects];
+        [self.activeHandles removeAllObjects];
+        [self.lineCounts removeAllObjects];
+        [self.lastFlushDates removeAllObjects];
+        if (changed) [self saveSessions];
     }
 }
 
@@ -261,34 +464,39 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
 
 - (NSString*)contentsForSession:(MOSAICLogSession*)session {
     @synchronized (self) {
-    NSURL* fileURL = [self.logsDirectory URLByAppendingPathComponent:
-        [NSString stringWithFormat:@"%@.log", session.logID]];
-    NSString* content = [NSString stringWithContentsOfURL:fileURL
-                                                 encoding:NSUTF8StringEncoding error:nil];
-    return content ?: @"(log vuoto)";
+        NSURL* fileURL = [self fileURLForSession:session];
+        NSString* content = [NSString stringWithContentsOfURL:fileURL
+                                                     encoding:NSUTF8StringEncoding error:nil];
+        return content ?: @"(log vuoto)";
     }
 }
 
 - (nullable NSURL*)exportURLForSession:(MOSAICLogSession*)session {
     @synchronized (self) {
-    NSString* safeName = [session.appName
-        stringByReplacingOccurrencesOfString:@"/" withString:@"-"];
-    NSURL* tempURL = [NSURL fileURLWithPath:NSTemporaryDirectory()];
-    tempURL = [tempURL URLByAppendingPathComponent:
-        [NSString stringWithFormat:@"%@-%@.log", safeName, session.logID]];
-    NSString* content = [self contentsForSession:session];
-    [content writeToURL:tempURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    return tempURL;
+        NSString* safeName = MosaicSafeLogComponent(session.appName);
+        NSURL* tempURL = [NSURL fileURLWithPath:NSTemporaryDirectory()];
+        NSString* fileName = [NSString stringWithFormat:@"%@-run-%04ld-%@.log",
+            safeName, (long)session.runNumber, session.shortRunID.lowercaseString];
+        tempURL = [tempURL URLByAppendingPathComponent:fileName];
+        NSString* content = [self contentsForSession:session];
+        [content writeToURL:tempURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        return tempURL;
     }
 }
 
 - (void)deleteSession:(MOSAICLogSession*)session {
     @synchronized (self) {
-    NSURL* fileURL = [self.logsDirectory URLByAppendingPathComponent:
-        [NSString stringWithFormat:@"%@.log", session.logID]];
-    [NSFileManager.defaultManager removeItemAtURL:fileURL error:nil];
-    [self.mutableSessions removeObject:session];
-    [self saveSessions];
+        NSFileHandle* handle = self.activeHandles[session.logID];
+        if (handle != nil) {
+            @try { [handle closeFile]; } @catch (__unused NSException* exception) {}
+        }
+        [self.activeHandles removeObjectForKey:session.logID];
+        [self.activeLogIDs removeObject:session.logID];
+        [self.lineCounts removeObjectForKey:session.logID];
+        [self.lastFlushDates removeObjectForKey:session.logID];
+        [NSFileManager.defaultManager removeItemAtURL:[self fileURLForSession:session] error:nil];
+        [self.mutableSessions removeObject:session];
+        [self saveSessions];
     }
 }
 
@@ -296,37 +504,33 @@ static id MosaicNullableValue(NSDictionary* dictionary, NSString* key) {
 
 - (NSArray<NSString*>*)appNames {
     @synchronized (self) {
-    NSMutableOrderedSet* names = [NSMutableOrderedSet orderedSet];
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if (session.appName.length > 0) {
-            [names addObject:session.appName];
+        NSMutableOrderedSet* names = [NSMutableOrderedSet orderedSet];
+        for (MOSAICLogSession* session in self.mutableSessions) {
+            if (session.appName.length > 0) [names addObject:session.appName];
         }
-    }
-    return [[names array] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        return [[names array] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
     }
 }
 
 - (NSArray<MOSAICLogSession*>*)sessionsForApp:(NSString*)appName {
     @synchronized (self) {
-    NSMutableArray<MOSAICLogSession*>* result = [NSMutableArray array];
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if ([session.appName isEqualToString:appName]) {
-            [result addObject:session];
+        NSMutableArray<MOSAICLogSession*>* result = [NSMutableArray array];
+        for (MOSAICLogSession* session in self.mutableSessions) {
+            if ([session.appName isEqualToString:appName]) [result addObject:session];
         }
-    }
-    return result;
+        return result;
     }
 }
 
 - (NSArray<NSString*>*)mosaicVersionsForApp:(NSString*)appName {
     @synchronized (self) {
-    NSMutableOrderedSet* versions = [NSMutableOrderedSet orderedSet];
-    for (MOSAICLogSession* session in self.mutableSessions) {
-        if ([session.appName isEqualToString:appName] && session.mosaicVersion.length > 0) {
-            [versions addObject:session.mosaicVersion];
+        NSMutableOrderedSet* versions = [NSMutableOrderedSet orderedSet];
+        for (MOSAICLogSession* session in self.mutableSessions) {
+            if ([session.appName isEqualToString:appName] && session.mosaicVersion.length > 0) {
+                [versions addObject:session.mosaicVersion];
+            }
         }
-    }
-    return [versions array];
+        return [versions array];
     }
 }
 
