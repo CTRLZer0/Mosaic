@@ -75,10 +75,15 @@ NS_ASSUME_NONNULL_BEGIN
     [super viewDidLoad];
     self.fullscreenReturnSpaces = [NSMutableDictionary dictionary];
 
-    // Desktop switching is explicit from the Dock's Desktop selector. Do not
-    // let a horizontal swipe silently wrap around Spaces or create the
-    // impression that another desktop appeared beyond the current one.
-    self.fullscreenGestureCoordinator.horizontalGestureHandler = nil;
+    // Three-finger paging remains available, but the coordinator clamps at
+    // the first/last desktop so swiping can never wrap or create a Space.
+    __weak __typeof__(self) weakSelf = self;
+    self.fullscreenGestureCoordinator.horizontalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        if (direction == 0) return;
+        [self.workspaceCoordinator cycleSpaceByOffset:direction];
+    };
 }
 
 - (NSInteger)mosaic_spaceIndexForWindow:(MosaicDesktopWindowView*)window {

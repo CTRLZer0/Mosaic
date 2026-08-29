@@ -117,9 +117,11 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 
 - (void)cycleSpaceByOffset:(NSInteger)offset {
     if (offset == 0 || self.spaceCount <= 1) return;
-    NSInteger count = self.spaceCount;
-    NSInteger next = (self.currentSpaceIndex + offset) % count;
-    if (next < 0) next += count;
+    // Spaces are a bounded desktop list. Do not wrap from the first desktop
+    // to the last (or vice versa), which made a swipe look like it created a
+    // new desktop beyond the user's current range.
+    NSInteger next = MIN(MAX(self.currentSpaceIndex + offset, 0), self.spaceCount - 1);
+    if (next == self.currentSpaceIndex) return;
     self.currentSpaceIndex = next;
     [self persistWorkspaceMetadata];
     [self applyCurrentSpaceVisibility];
@@ -198,11 +200,35 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
             : [UIButtonConfiguration tintedButtonConfiguration];
         configuration.title = [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
         configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+        configuration.baseForegroundColor = index == self.currentSpaceIndex
+            ? UIColor.whiteColor : UIColor.labelColor;
         button.configuration = configuration;
+        button.accessibilityLabel = configuration.title;
         button.tag = index;
         [button addTarget:self action:@selector(spaceButtonTapped:)
          forControlEvents:UIControlEventPrimaryActionTriggered];
-        [spaces addArrangedSubview:button];
+
+        UIStackView* spaceItem = [[UIStackView alloc] initWithFrame:CGRectZero];
+        spaceItem.axis = UILayoutConstraintAxisHorizontal;
+        spaceItem.alignment = UIStackViewAlignmentCenter;
+        spaceItem.spacing = 3.0;
+        [spaceItem addArrangedSubview:button];
+
+        UIButton* remove = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration* removeConfiguration =
+            [UIButtonConfiguration plainButtonConfiguration];
+        removeConfiguration.image = [UIImage systemImageNamed:@"xmark.circle.fill"];
+        removeConfiguration.baseForegroundColor = UIColor.systemRedColor;
+        removeConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(2.0, 2.0, 2.0, 2.0);
+        remove.configuration = removeConfiguration;
+        remove.accessibilityLabel = [NSString stringWithFormat:@"Elimina Desktop %ld", (long)index + 1];
+        remove.tag = index;
+        [remove addTarget:self action:@selector(removeSpaceButtonTapped:)
+         forControlEvents:UIControlEventPrimaryActionTriggered];
+        [remove.widthAnchor constraintEqualToConstant:26.0].active = YES;
+        [remove.heightAnchor constraintEqualToConstant:26.0].active = YES;
+        [spaceItem addArrangedSubview:remove];
+        [spaces addArrangedSubview:spaceItem];
     }
     UIButton* addSpace = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* addConfiguration = [UIButtonConfiguration plainButtonConfiguration];
@@ -331,6 +357,16 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [self applyCurrentSpaceVisibility];
     [self buildMissionControlContents];
     [self.hostController.view bringSubviewToFront:self.missionControlOverlay];
+}
+
+- (void)removeSpaceButtonTapped:(UIButton*)sender {
+    if (self.spaceCount <= 1) return;
+    NSInteger target = sender.tag;
+    if (target < 0 || target >= self.spaceCount) return;
+
+    // Prefer the previous desktop, falling back to the next one for Desktop 1.
+    NSInteger destination = target > 0 ? target - 1 : 0;
+    [self removeSpaceAtIndex:target preferredDestinationIndex:destination];
 }
 
 - (void)addSpaceTapped {
