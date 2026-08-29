@@ -5,6 +5,7 @@
  *
  * Module: per-run metadata, bounded console viewer, verbosity filtering and export.
  * Changelog:
+ * - 2026-08-29: export the persisted file directly without materializing large logs as text.
  * - 2026-08-29: make verbosity filters functional and refresh active run tails incrementally.
  * - 2026-08-29: read only a bounded file tail instead of materializing arbitrarily large logs.
  * - 2026-08-29: show run/host IDs and avoid unbounded console layout work.
@@ -329,7 +330,7 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
 #pragma mark - Export
 
 - (void)exportTapped {
-    NSURL* url = [MOSAICLogManager.sharedManager exportURLForSession:self.session];
+    NSURL* url = MOSAICExportLogFileCopy(self.session);
     if (url == nil) return;
     UIActivityViewController* share = [[UIActivityViewController alloc]
         initWithActivityItems:@[ url ] applicationActivities:nil];
