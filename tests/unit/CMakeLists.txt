@@ -105,6 +105,14 @@ add_executable(mosaic_support_pack_test support_pack_test.cpp)
 target_link_libraries(mosaic_support_pack_test PRIVATE mosaic::compatibility)
 add_test(NAME support_pack_contracts COMMAND mosaic_support_pack_test)
 
+add_executable(mosaic_support_project_test support_project_test.cpp)
+target_link_libraries(mosaic_support_project_test PRIVATE mosaic::compatibility)
+add_test(NAME support_project_contracts COMMAND mosaic_support_project_test)
+
+add_executable(mosaic_compatibility_learning_test compatibility_learning_test.cpp)
+target_link_libraries(mosaic_compatibility_learning_test PRIVATE mosaic::compatibility)
+add_test(NAME compatibility_learning_contracts COMMAND mosaic_compatibility_learning_test)
+
 add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
 target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
