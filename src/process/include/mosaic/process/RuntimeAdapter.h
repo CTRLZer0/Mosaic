@@ -7,6 +7,7 @@
  * Module: Common adapter interface for embedded runtimes such as Node.js,
  *         CPython and Bun exposed through Mosaic's in-process command layer.
  * Changelog:
+ * - 2026-08-29: make runtime capability masks safely composable.
  * - 2026-08-29: initial runtime adapter contract and capability descriptor.
  */
 #pragma once
@@ -48,6 +49,14 @@ constexpr RuntimeCapabilities runtimeCapability(RuntimeCapability capability) {
 
 constexpr RuntimeCapabilities operator|(RuntimeCapability lhs, RuntimeCapability rhs) {
     return runtimeCapability(lhs) | runtimeCapability(rhs);
+}
+
+constexpr RuntimeCapabilities operator|(RuntimeCapabilities lhs, RuntimeCapability rhs) {
+    return lhs | runtimeCapability(rhs);
+}
+
+constexpr RuntimeCapabilities operator|(RuntimeCapability lhs, RuntimeCapabilities rhs) {
+    return runtimeCapability(lhs) | rhs;
 }
 
 constexpr bool runtimeHasCapability(RuntimeCapabilities capabilities,
