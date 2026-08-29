@@ -28,9 +28,9 @@ typedef NS_ENUM(NSInteger, MOSAICFastInputResult) {
     MOSAICFastInputResultUnavailable = 3,
 };
 
-/// Attempts to send one high-frequency guest input event through the mmap ring.
-/// Unsupported control/oversized-text messages and critical-event transport
-/// failures must fall back to MOSAICSendGuestInputEvent's JSON control path.
+/// Internal data-plane primitive. Product UI should continue to call the
+/// policy-owning `MOSAICSendGuestInputEvent` entry point from MosaicLaunch.h;
+/// this function is exposed only for transport tests and slot migration.
 MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
     NSString* appGroupIdentifier,
     NSString* inputKey,
