@@ -5,6 +5,7 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: provide a bounded HTTPS curl bootstrap until the full package is ACTIVE.
  * - 2026-08-29: bootstrap ACTIVE runtime/tool packages into the terminal registry.
  * - 2026-08-29: replace the bottom command field with native inline terminal editing.
  * - 2026-08-29: confine the shell root to the curated writable /Files mount.
@@ -22,6 +23,7 @@
 #include <mosaic/runtime/UserlandRuntime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <string>
 
@@ -29,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 static constexpr NSUInteger kTerminalSoftLimitBytes = 2 * 1024 * 1024;
 static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
+static constexpr NSUInteger kBootstrapCurlMaximumBytes = 16 * 1024 * 1024;
 
 static std::filesystem::path MOSAICTerminalRuntimeStoreRoot(void) {
     NSURL* root = MOSAICRuntimePackageStoreRootURL();
@@ -48,6 +51,128 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
         fingerprint.push_back('\n');
     }
     return fingerprint;
+}
+
+static mosaic::process::CommandResult MOSAICBootstrapCurl(
+    const std::vector<std::string>& arguments,
+    mosaic::process::CommandEnvironment& environment,
+    std::string_view standardInput) {
+    (void)environment;
+    (void)standardInput;
+    mosaic::process::CommandResult result;
+    bool failOnHTTPError = false;
+    bool silent = false;
+    bool showError = false;
+    NSString* userAgent = @"curl/mosaic-bootstrap";
+    std::string urlText;
+
+    auto usage = [&](std::string message) {
+        result.exitCode = 2;
+        result.stderrText = "curl: " + std::move(message) + "\n";
+        return result;
+    };
+
+    for (size_t index = 1; index < arguments.size(); ++index) {
+        const std::string& argument = arguments[index];
+        if (argument == "--") {
+            if (++index >= arguments.size()) return usage("missing URL");
+            if (!urlText.empty()) return usage("bootstrap supports one URL");
+            urlText = arguments[index];
+            if (index + 1 != arguments.size()) return usage("bootstrap supports one URL");
+            break;
+        }
+        if (argument == "--fail" || argument == "--fail-with-body") {
+            failOnHTTPError = true;
+            continue;
+        }
+        if (argument == "--silent") { silent = true; continue; }
+        if (argument == "--show-error") { showError = true; continue; }
+        if (argument == "--location" || argument == "--compressed") continue;
+        if (argument == "--user-agent" || argument == "-A") {
+            if (++index >= arguments.size()) return usage("missing user-agent value");
+            userAgent = [NSString stringWithUTF8String:arguments[index].c_str()] ?: @"curl/mosaic-bootstrap";
+            continue;
+        }
+        if (argument.size() > 1 && argument[0] == '-' && argument[1] != '-') {
+            for (size_t flag = 1; flag < argument.size(); ++flag) {
+                switch (argument[flag]) {
+                    case 'f': failOnHTTPError = true; break;
+                    case 's': silent = true; break;
+                    case 'S': showError = true; break;
+                    case 'L': break;  // NSURLSession follows redirects by default.
+                    default: return usage("unsupported bootstrap option -" + std::string(1, argument[flag]));
+                }
+            }
+            continue;
+        }
+        if (!argument.empty() && argument[0] == '-') {
+            return usage("unsupported bootstrap option " + argument);
+        }
+        if (!urlText.empty()) return usage("bootstrap supports one URL");
+        urlText = argument;
+    }
+
+    if (urlText.empty()) return usage("missing URL");
+    NSString* urlString = [NSString stringWithUTF8String:urlText.c_str()];
+    NSURL* url = urlString != nil ? [NSURL URLWithString:urlString] : nil;
+    NSString* scheme = url.scheme.lowercaseString;
+    if (url == nil || (!([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]))) {
+        return usage("bootstrap accepts only HTTP(S) URLs");
+    }
+
+    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPMethod = @"GET";
+    request.timeoutInterval = 60.0;
+    [request setValue:userAgent forHTTPHeaderField:@"User-Agent"];
+
+    NSURLSessionConfiguration* configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    configuration.timeoutIntervalForRequest = 60.0;
+    configuration.timeoutIntervalForResource = 120.0;
+    configuration.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    NSURLSession* session = [NSURLSession sessionWithConfiguration:configuration];
+
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block NSData* responseData = nil;
+    __block NSHTTPURLResponse* httpResponse = nil;
+    __block NSError* requestError = nil;
+    NSURLSessionDataTask* task = [session dataTaskWithRequest:request
+        completionHandler:^(NSData* data, NSURLResponse* response, NSError* error) {
+        responseData = data;
+        if ([response isKindOfClass:NSHTTPURLResponse.class]) httpResponse = (NSHTTPURLResponse*)response;
+        requestError = error;
+        dispatch_semaphore_signal(semaphore);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
+    [session finishTasksAndInvalidate];
+
+    auto appendNetworkError = [&](NSString* message) {
+        if (!silent || showError) {
+            result.stderrText = "curl: ";
+            result.stderrText += message.UTF8String ?: "request failed";
+            result.stderrText.push_back('\n');
+        }
+    };
+
+    if (requestError != nil) {
+        result.exitCode = requestError.code == NSURLErrorTimedOut ? 28 : 7;
+        appendNetworkError(requestError.localizedDescription ?: @"request failed");
+        return result;
+    }
+    if (responseData.length > kBootstrapCurlMaximumBytes) {
+        result.exitCode = 63;
+        appendNetworkError(@"bootstrap response exceeds 16 MiB limit");
+        return result;
+    }
+    if (failOnHTTPError && httpResponse.statusCode >= 400) {
+        result.exitCode = 22;
+        appendNetworkError([NSString stringWithFormat:@"HTTP %ld", (long)httpResponse.statusCode]);
+        return result;
+    }
+    if (responseData.length > 0) {
+        result.stdoutText.assign(static_cast<const char*>(responseData.bytes), responseData.length);
+    }
+    return result;
 }
 
 @interface MosaicSystemTerminalController () <UITextViewDelegate> {
@@ -73,6 +198,8 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
     if (!prepareStatus) {
         if (_runtime == nullptr) {
             _runtimeHost = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+            _runtimeHost->installTool("curl", MOSAICBootstrapCurl,
+                                      "temporary HTTPS bootstrap until curl package activation");
             _runtime = std::make_unique<mosaic::process::CommandRuntime>(
                 _limits, _runtimeHost->toolRegistry());
         }
@@ -90,6 +217,14 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
     for (const auto& failure : bootstrap.failures) {
         NSLog(@"[MosaicTerminal] package bootstrap failed for %s: %s",
               failure.packageID.c_str(), failure.message.c_str());
+    }
+
+    // The fallback exists only while no full curl provider is ACTIVE. Once the
+    // package manager activates curl, bootstrap registers the real adapter first
+    // and this branch is skipped on the next fingerprint refresh.
+    if (!host->toolRegistry()->supports("curl")) {
+        host->installTool("curl", MOSAICBootstrapCurl,
+                          "temporary HTTPS bootstrap until curl package activation");
     }
 
     // Destroy CommandRuntime first because it retains the registry owned by the
@@ -181,8 +316,6 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
         bottomConstraint,
     ]];
 
-    // Keep the shell visually close to a normal desktop terminal: output,
-    // prompt, caret and typed command all live in the same text surface.
     [self appendRawText:@"Mosaic Terminal\n\n"];
     [self appendPrompt];
 }
@@ -194,14 +327,10 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
 
 - (NSArray<UIKeyCommand*>* _Nullable)keyCommands {
     return @[
-        [UIKeyCommand keyCommandWithInput:@"k" modifierFlags:UIKeyModifierCommand
-                                   action:@selector(clearTranscript)],
-        [UIKeyCommand keyCommandWithInput:UIKeyInputUpArrow modifierFlags:0
-                                   action:@selector(historyPrevious)],
-        [UIKeyCommand keyCommandWithInput:UIKeyInputDownArrow modifierFlags:0
-                                   action:@selector(historyNext)],
-        [UIKeyCommand keyCommandWithInput:@"l" modifierFlags:UIKeyModifierCommand
-                                   action:@selector(focusInput)],
+        [UIKeyCommand keyCommandWithInput:@"k" modifierFlags:UIKeyModifierCommand action:@selector(clearTranscript)],
+        [UIKeyCommand keyCommandWithInput:UIKeyInputUpArrow modifierFlags:0 action:@selector(historyPrevious)],
+        [UIKeyCommand keyCommandWithInput:UIKeyInputDownArrow modifierFlags:0 action:@selector(historyNext)],
+        [UIKeyCommand keyCommandWithInput:@"l" modifierFlags:UIKeyModifierCommand action:@selector(focusInput)],
     ];
 }
 
@@ -273,15 +402,12 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
 - (NSString*)promptPWD {
     NSString* pwd = [self guestPWD];
     if ([pwd isEqualToString:@"/Files"]) return @"~";
-    if ([pwd hasPrefix:@"/Files/"]) {
-        return [@"~" stringByAppendingString:[pwd substringFromIndex:@"/Files".length]];
-    }
+    if ([pwd hasPrefix:@"/Files/"]) return [@"~" stringByAppendingString:[pwd substringFromIndex:@"/Files".length]];
     return pwd;
 }
 
 - (void)appendPrompt {
-    NSString* prompt = [NSString stringWithFormat:@"%@@mosaic %@ %% ",
-        MOSAICTerminalUsername(), [self promptPWD]];
+    NSString* prompt = [NSString stringWithFormat:@"%@@mosaic %@ %% ", MOSAICTerminalUsername(), [self promptPWD]];
     [self appendRawText:prompt];
     self.currentInputStart = self.terminalView.text.length;
     self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
@@ -291,11 +417,9 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
 - (void)trimTerminalBufferIfNeeded {
     NSUInteger length = self.terminalView.text.length;
     if (length <= kTerminalSoftLimitBytes) return;
-
     NSUInteger desiredCut = length - kTerminalRetainedBytes;
     NSUInteger safeCut = MIN(desiredCut, self.currentInputStart);
     if (safeCut == 0) return;
-
     [self.terminalView.textStorage deleteCharactersInRange:NSMakeRange(0, safeCut)];
     self.currentInputStart -= safeCut;
 }
@@ -307,8 +431,7 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
         NSFontAttributeName: self.terminalView.font,
         NSForegroundColorAttributeName: UIColor.whiteColor,
     };
-    NSAttributedString* fragment = [[NSAttributedString alloc] initWithString:text
-                                                                   attributes:attributes];
+    NSAttributedString* fragment = [[NSAttributedString alloc] initWithString:text attributes:attributes];
     [self.terminalView.textStorage appendAttributedString:fragment];
     [self scrollToBottom];
 }
@@ -320,16 +443,10 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
 
 - (void)submitCurrentCommand {
     if (self.commandRunning) return;
-
-    NSString* command = [[self currentCommand]
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString* command = [[self currentCommand] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     [self appendRawText:@"\n"];
     self.currentInputStart = self.terminalView.text.length;
-
-    if (command.length == 0) {
-        [self appendPrompt];
-        return;
-    }
+    if (command.length == 0) { [self appendPrompt]; return; }
 
     if (self.history.count == 0 || ![self.history.lastObject isEqualToString:command]) {
         [self.history addObject:command];
@@ -346,10 +463,8 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
         [self reloadInstalledRuntimePackagesIfNeeded];
         if (self->_runtime == nullptr) return;
         mosaic::process::CommandResult result = self->_runtime->run(nativeCommand, self->_environment);
-        NSString* stdoutText = result.stdoutText.empty() ? @"" :
-            [NSString stringWithUTF8String:result.stdoutText.c_str()] ?: @"";
-        NSString* stderrText = result.stderrText.empty() ? @"" :
-            [NSString stringWithUTF8String:result.stderrText.c_str()] ?: @"";
+        NSString* stdoutText = result.stdoutText.empty() ? @"" : [NSString stringWithUTF8String:result.stdoutText.c_str()] ?: @"";
+        NSString* stderrText = result.stderrText.empty() ? @"" : [NSString stringWithUTF8String:result.stderrText.c_str()] ?: @"";
         int exitCode = result.exitCode;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) self = weakSelf;
@@ -357,9 +472,7 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
             if (stdoutText.length > 0) [self appendRawText:stdoutText];
             if (stderrText.length > 0) [self appendRawText:stderrText];
             if (exitCode != 0) {
-                if (self.terminalView.text.length > 0 && ![self.terminalView.text hasSuffix:@"\n"]) {
-                    [self appendRawText:@"\n"];
-                }
+                if (self.terminalView.text.length > 0 && ![self.terminalView.text hasSuffix:@"\n"]) [self appendRawText:@"\n"];
                 [self appendRawText:[NSString stringWithFormat:@"[exit %d]\n", exitCode]];
             }
             self.commandRunning = NO;
@@ -371,23 +484,17 @@ static std::string MOSAICTerminalRuntimeFingerprint(mosaic::runtime::RuntimePack
 
 #pragma mark - UITextViewDelegate
 
-- (BOOL)textView:(UITextView*)textView
- shouldChangeTextInRange:(NSRange)range
- replacementText:(NSString*)text {
+- (BOOL)textView:(UITextView*)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text {
     if (textView != self.terminalView || self.commandRunning) return NO;
-
     NSUInteger end = textView.text.length;
     if (range.location < self.currentInputStart || NSMaxRange(range) < self.currentInputStart) {
         textView.selectedRange = NSMakeRange(end, 0);
         return NO;
     }
-
     NSRange newline = [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet];
     if (newline.location != NSNotFound) {
         NSString* prefix = [text substringToIndex:newline.location];
-        if (prefix.length > 0) {
-            [textView.textStorage replaceCharactersInRange:range withString:prefix];
-        }
+        if (prefix.length > 0) [textView.textStorage replaceCharactersInRange:range withString:prefix];
         [self submitCurrentCommand];
         return NO;
     }
