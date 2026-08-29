@@ -101,6 +101,10 @@ target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
 add_test(NAME architecture_contracts COMMAND mosaic_architecture_test)
 
+add_executable(mosaic_support_pack_test support_pack_test.cpp)
+target_link_libraries(mosaic_support_pack_test PRIVATE mosaic::compatibility)
+add_test(NAME support_pack_contracts COMMAND mosaic_support_pack_test)
+
 add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
 target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
