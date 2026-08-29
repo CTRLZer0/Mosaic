@@ -6,7 +6,9 @@
  *
  * Module: Loads an independently updateable, already verified/signed provider
  *         package and exposes it through RuntimeAdapter/ProcessTransport.
- * Changelog: 2026-08-29 — initial implementation contract.
+ * Changelog:
+ * - 2026-08-29: expose opaque provider-library lifetime to process bridge.
+ * - 2026-08-29: initial implementation contract.
  */
 #pragma once
 
@@ -21,6 +23,8 @@ namespace mosaic::runtime {
 
 class DynamicRuntimeAdapter final : public process::RuntimeAdapter {
 public:
+    struct ProviderLibrary;
+
     ~DynamicRuntimeAdapter() override;
 
     static core::Status load(const RuntimePackageManifest& manifest,
@@ -36,7 +40,6 @@ public:
         process::RuntimeProcessSpec spec) override;
 
 private:
-    struct ProviderLibrary;
     DynamicRuntimeAdapter(RuntimePackageManifest manifest,
                           std::shared_ptr<ProviderLibrary> provider);
 
