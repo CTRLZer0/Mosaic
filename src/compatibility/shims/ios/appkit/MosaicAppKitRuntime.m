@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: selector diagnostics and ABI-safe adaptive optional-surface fallback.
  * Changelog:
+ * - 2026-08-30 — consume class-specific macOS ABI catalogs and advertise safely forwardable selectors.
  * - 2026-08-30 — infer missing selector ABIs from the live Objective-C runtime and fail soft only when unambiguous.
  * - 2026-08-29 — load Qt OpenGL drawable-view, palette and exact NSOpenGL contracts.
  * - 2026-08-29 — disable expensive Qt plugin/QPA tracing unless Mosaic diagnostics are explicitly enabled.
@@ -23,7 +24,7 @@
 #include <string.h>
 
 static NSUInteger MosaicAppKitTraceCount = 0;
-static const NSUInteger kMosaicAdaptiveSelectorCacheLimit = 8192;
+static const NSUInteger kMosaicAdaptiveSelectorCacheLimit = 32768;
 
 static BOOL MosaicDiagnosticsEnabled(void) {
     const char* value = getenv("MOSAIC_DIAGNOSTICS");
@@ -32,12 +33,6 @@ static BOOL MosaicDiagnosticsEnabled(void) {
             strcmp(value, "on") == 0 || strcmp(value, "yes") == 0);
 }
 
-// The runner used to force Qt's most verbose plugin and QPA categories for all
-// launches. That is useful while bringing up a new application but produces a
-// large amount of pipe traffic and persistent log I/O for normal sessions. This
-// constructor runs after the AppKit compatibility framework is loaded and before
-// the guest main entry point, so production launches become quiet without
-// changing the runner's explicit MOSAIC_DIAGNOSTICS=1 troubleshooting mode.
 __attribute__((constructor))
 static void MosaicApplyQtDiagnosticsPolicy(void) {
     if (MosaicDiagnosticsEnabled()) return;
@@ -74,8 +69,6 @@ static BOOL MosaicAdaptiveABIFallbackEnabled(void) {
     static int enabled = -1;
     if (enabled < 0) {
         const char* value = getenv("MOSAIC_APPKIT_ADAPTIVE_ABI_FALLBACK");
-        // Safe inference is enabled by default. Set the variable to 0/off/no to
-        // return to strict missing-selector behavior for differential testing.
         enabled = value == NULL ||
                   !(strcmp(value, "0") == 0 || strcmp(value, "off") == 0 ||
                     strcmp(value, "no") == 0 || strcmp(value, "false") == 0);
@@ -83,11 +76,8 @@ static BOOL MosaicAdaptiveABIFallbackEnabled(void) {
     return enabled != 0;
 }
 
-// Compatibility escape hatch for diagnostics only. The old implementation
-// synthesized an object-returning signature for every selector, including
-// scalar and struct APIs. Keeping that behavior as the default can corrupt the
-// Objective-C call ABI. Unknown selectors now use the adaptive ABI resolver
-// first and reach this legacy mode only when explicitly requested.
+#include "MosaicAppKitABICatalog.inc"
+
 static NSMethodSignature* MosaicLegacyFallbackSignature(SEL selector) {
     NSMutableString* types = [NSMutableString stringWithString:@"@@:"];
     NSString* name = NSStringFromSelector(selector);
@@ -100,9 +90,7 @@ static NSMethodSignature* MosaicLegacyFallbackSignature(SEL selector) {
 static const char* MosaicSkipTypeQualifiers(const char* type) {
     if (type == NULL) return "";
     while (*type == 'r' || *type == 'n' || *type == 'N' || *type == 'o' ||
-           *type == 'O' || *type == 'R' || *type == 'V') {
-        ++type;
-    }
+           *type == 'O' || *type == 'R' || *type == 'V') ++type;
     return type;
 }
 
@@ -113,24 +101,16 @@ static BOOL MosaicPointerLikeType(char type) {
 static BOOL MosaicIntegerType(char type) {
     switch (type) {
         case 'c': case 'C': case 's': case 'S': case 'i': case 'I':
-        case 'l': case 'L': case 'q': case 'Q': case 'B':
-            return YES;
-        default:
-            return NO;
+        case 'l': case 'L': case 'q': case 'Q': case 'B': return YES;
+        default: return NO;
     }
 }
 
-// Compare calling convention, not semantic type names. Object/class/selector/
-// pointer values all occupy the same ARM64 general-purpose register class.
-// Integers are compatible only when their ABI size/alignment match. Floating
-// point and aggregate types remain strict because confusing those classes can
-// corrupt register marshalling during Objective-C forwarding.
 static BOOL MosaicTypesABIEquivalent(const char* left, const char* right) {
     left = MosaicSkipTypeQualifiers(left);
     right = MosaicSkipTypeQualifiers(right);
     if (strcmp(left, right) == 0) return YES;
     if (*left == '\0' || *right == '\0') return NO;
-
     if (MosaicPointerLikeType(*left) && MosaicPointerLikeType(*right)) return YES;
     if (MosaicIntegerType(*left) && MosaicIntegerType(*right)) {
         NSUInteger leftSize = 0, leftAlignment = 0;
@@ -183,7 +163,6 @@ static void MosaicRecordCandidateEncoding(NSMutableDictionary<NSString*, id>* ca
     NSString* key = NSStringFromSelector(selector);
     NSString* candidate = [NSString stringWithUTF8String:encoding];
     if (key.length == 0 || candidate.length == 0) return;
-
     id previous = cache[key];
     if (previous == nil) {
         cache[key] = candidate;
@@ -232,7 +211,6 @@ static void MosaicBuildAdaptiveABIIndex(void) {
     dispatch_once(&onceToken, ^{
         NSMutableDictionary* instanceCache = MosaicAdaptiveInstanceSignatures();
         NSMutableDictionary* classCache = MosaicAdaptiveClassSignatures();
-
         int classCount = objc_getClassList(NULL, 0);
         if (classCount > 0) {
             Class* classes = calloc((size_t)classCount, sizeof(Class));
@@ -267,8 +245,14 @@ static void MosaicBuildAdaptiveABIIndex(void) {
     });
 }
 
-static NSMethodSignature* MosaicAdaptiveMethodSignature(SEL selector, BOOL classMethod) {
+static NSMethodSignature* MosaicAdaptiveMethodSignature(Class targetClass,
+                                                         SEL selector,
+                                                         BOOL classMethod) {
     if (!MosaicAdaptiveABIFallbackEnabled() || selector == NULL) return nil;
+
+    NSMethodSignature* external = MosaicExternalABIMethodSignature(targetClass, selector, classMethod);
+    if (external != nil) return external;
+
     MosaicBuildAdaptiveABIIndex();
     NSMutableDictionary* cache = classMethod
         ? MosaicAdaptiveClassSignatures()
@@ -292,24 +276,37 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 }
 
 @implementation MOSAICAppKitStub
+- (BOOL)respondsToSelector:(SEL)selector {
+    if ([super respondsToSelector:selector]) return YES;
+    return MosaicAdaptiveMethodSignature(self.class, selector, NO) != nil;
+}
+
++ (BOOL)respondsToSelector:(SEL)selector {
+    if ([super respondsToSelector:selector]) return YES;
+    return MosaicAdaptiveMethodSignature(self, selector, YES) != nil;
+}
+
++ (BOOL)instancesRespondToSelector:(SEL)selector {
+    if ([super instancesRespondToSelector:selector]) return YES;
+    return MosaicAdaptiveMethodSignature(self, selector, NO) != nil;
+}
+
 - (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
     if (signature != nil) return signature;
-
-    signature = MosaicAdaptiveMethodSignature(selector, NO);
+    signature = MosaicAdaptiveMethodSignature(self.class, selector, NO);
     if (signature != nil) {
-        MosaicTraceAppKit("adaptive selector", object_getClass(self), selector);
+        MosaicTraceAppKit("adaptive selector", self.class, selector);
         return signature;
     }
-
-    MosaicTraceAppKit("missing selector", object_getClass(self), selector);
+    MosaicTraceAppKit("missing selector", self.class, selector);
     return MosaicLegacyPermissiveFallbackEnabled()
         ? MosaicLegacyFallbackSignature(selector)
         : nil;
 }
 
 - (void)forwardInvocation:(NSInvocation*)invocation {
-    if (MosaicAdaptiveMethodSignature(invocation.selector, NO) != nil ||
+    if (MosaicAdaptiveMethodSignature(self.class, invocation.selector, NO) != nil ||
         MosaicLegacyPermissiveFallbackEnabled()) {
         MosaicReturnZero(invocation);
         return;
@@ -320,13 +317,11 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 + (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
     if (signature != nil) return signature;
-
-    signature = MosaicAdaptiveMethodSignature(selector, YES);
+    signature = MosaicAdaptiveMethodSignature(self, selector, YES);
     if (signature != nil) {
         MosaicTraceAppKit("adaptive class selector", self, selector);
         return signature;
     }
-
     MosaicTraceAppKit("missing class selector", self, selector);
     return MosaicLegacyPermissiveFallbackEnabled()
         ? MosaicLegacyFallbackSignature(selector)
@@ -334,7 +329,7 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 }
 
 + (void)forwardInvocation:(NSInvocation*)invocation {
-    if (MosaicAdaptiveMethodSignature(invocation.selector, YES) != nil ||
+    if (MosaicAdaptiveMethodSignature(self, invocation.selector, YES) != nil ||
         MosaicLegacyPermissiveFallbackEnabled()) {
         MosaicReturnZero(invocation);
         return;
@@ -343,9 +338,6 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 }
 @end
 
-// Kept as includes instead of additional Xcode sources so the compatibility
-// surfaces remain part of the same runtime target in both generated and
-// checked-in project configurations.
 #include "MosaicAppKitQtWindow.inc"
 #include "MosaicAppKitQtWindowExtras.inc"
 #include "MosaicAppKitQtModal.inc"
