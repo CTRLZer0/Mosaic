@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Manifest persistence, package policy, version selection and rollback contracts.
  * Changelog:
+ * - 2026-08-29: cover display name/summary persistence.
  * - 2026-08-29: cover audience metadata and backwards-compatible all-audience default.
  * - 2026-08-29: cover category/dependency/bootstrap/auto-update metadata.
  * - 2026-08-29: cover canonical manifest persistence and package discovery.
@@ -35,12 +36,16 @@ void require(bool condition, const char* message) {
     }
 }
 
-std::string manifest(std::string_view version, bool includeAudience = true) {
+std::string manifest(std::string_view version, bool includeAudience = true,
+                     bool includeDisplayMetadata = true) {
     return std::string(
         "schema=1\n"
-        "id=org.mosaic.runtime.node\n"
+        "id=org.mosaic.runtime.node\n") +
+        (includeDisplayMetadata
+             ? "name=Node.js\nsummary=JavaScript runtime with npm and npx.\n"
+             : "") +
         "kind=node\n"
-        "category=runtime\n") +
+        "category=runtime\n" +
         (includeAudience ? "audience=developer\n" : "") +
         "channel=lts\n"
         "version=" + std::string(version) +
@@ -66,6 +71,9 @@ int main() {
     require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0"), parsed)),
             "parse valid runtime manifest");
     require(parsed.packageID == "org.mosaic.runtime.node", "package id");
+    require(parsed.displayName == "Node.js" &&
+                parsed.summary == "JavaScript runtime with npm and npx.",
+            "package display metadata");
     require(parsed.category == RuntimePackageCategory::Runtime, "package category");
     require(parsed.audience == RuntimePackageAudience::Developer, "package audience");
     require(!parsed.bootstrapRequired && !parsed.autoUpdate, "package install policy");
@@ -79,10 +87,12 @@ int main() {
             "do not fall back across architecture");
 
     RuntimePackageManifest legacyAudience;
-    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0", false), legacyAudience)),
-            "parse package created before audience metadata");
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0", false, false), legacyAudience)),
+            "parse package created before onboarding/display metadata");
     require(legacyAudience.audience == RuntimePackageAudience::All,
             "legacy package defaults to all audience");
+    require(legacyAudience.displayName.empty() && legacyAudience.summary.empty(),
+            "legacy package accepts missing display metadata");
 
     std::string canonical;
     require(static_cast<bool>(serializeRuntimePackageManifest(parsed, canonical)),
@@ -91,6 +101,7 @@ int main() {
     require(static_cast<bool>(parseRuntimePackageManifest(canonical, roundTrip)),
             "parse serialized manifest");
     require(roundTrip.packageID == parsed.packageID && roundTrip.version == parsed.version &&
+                roundTrip.displayName == parsed.displayName && roundTrip.summary == parsed.summary &&
                 roundTrip.commands == parsed.commands && roundTrip.dependencies == parsed.dependencies &&
                 roundTrip.category == parsed.category && roundTrip.audience == parsed.audience &&
                 roundTrip.artifacts.size() == 1 && roundTrip.artifacts[0].size == 1024,
@@ -113,6 +124,14 @@ int main() {
                             "audience=unknown");
     require(!static_cast<bool>(parseRuntimePackageManifest(invalidAudience, invalid)),
             "reject unknown onboarding audience");
+
+    std::string invalidDisplay = manifest("24.20.0");
+    const auto summaryAt = invalidDisplay.find("summary=JavaScript runtime with npm and npx.");
+    invalidDisplay.replace(summaryAt,
+                           std::string("summary=JavaScript runtime with npm and npx.").size(),
+                           "summary=bad\rvalue");
+    require(!static_cast<bool>(parseRuntimePackageManifest(invalidDisplay, invalid)),
+            "reject unsafe display metadata");
 
     std::string selfDependency = manifest("24.20.0");
     const auto dependencyAt = selfDependency.find("depends=org.mosaic.runtime.curl");
@@ -143,7 +162,8 @@ int main() {
     RuntimePackageManifest active;
     require(static_cast<bool>(store.activeManifest(parsed.packageID, active)) &&
                 active.version == "24.20.0" && active.commands[3] == "npx" &&
-                active.dependencies == parsed.dependencies && active.audience == parsed.audience,
+                active.dependencies == parsed.dependencies && active.audience == parsed.audience &&
+                active.displayName == parsed.displayName,
             "active manifest reload after installation");
 
     RuntimePackageManifest second;
