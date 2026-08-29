@@ -6,6 +6,7 @@
  *
  * Module: Opaque ownership and enum/data conversion for the transport C ABI.
  * Changelog:
+ * - 2026-08-29: make zero-length writes safe with NULL data pointers.
  * - 2026-08-29: initial implementation.
  */
 #include <mosaic/process/ProcessTransportC.h>
@@ -84,6 +85,12 @@ std::shared_ptr<ProcessTransport> transportValue(const MosaicProcessTransport* t
     return transport != nullptr ? transport->value : nullptr;
 }
 
+std::string_view byteView(const void* bytes, size_t length) {
+    return length == 0
+        ? std::string_view{}
+        : std::string_view(static_cast<const char*>(bytes), length);
+}
+
 }  // namespace
 
 extern "C" MosaicProcessTransport* mosaic_process_transport_create(
@@ -111,8 +118,7 @@ extern "C" MosaicProcessIOStatusC mosaic_process_transport_write_stdin(
     MosaicProcessTransport* transport, const void* bytes, size_t length) {
     const auto value = transportValue(transport);
     if (value == nullptr || (length != 0 && bytes == nullptr)) return MOSAIC_PROCESS_IO_INVALID;
-    return toCStatus(value->writeStdin(std::string_view(
-        static_cast<const char*>(bytes), length)));
+    return toCStatus(value->writeStdin(byteView(bytes, length)));
 }
 
 extern "C" size_t mosaic_process_transport_take_stdin(
@@ -151,8 +157,7 @@ extern "C" MosaicProcessIOStatusC mosaic_process_transport_write_output(
         (length != 0 && bytes == nullptr)) {
         return MOSAIC_PROCESS_IO_INVALID;
     }
-    return toCStatus(value->writeOutput(converted, std::string_view(
-        static_cast<const char*>(bytes), length)));
+    return toCStatus(value->writeOutput(converted, byteView(bytes, length)));
 }
 
 extern "C" MosaicProcessReadResultC mosaic_process_transport_read_output(
