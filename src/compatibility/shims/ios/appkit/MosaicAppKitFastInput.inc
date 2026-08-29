@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: traverse text sidecars through no-follow openat directory FDs.
  * - 2026-08-29: consume bounded large-text sidecars in FIFO ring order.
  * - 2026-08-29: make the private transport include self-contained for C declarations.
  * - 2026-08-29: use standard C zero initialization in the Objective-C transport unit.
@@ -104,6 +105,30 @@ static BOOL MosaicFastInputSidecarTokenIsSafe(NSString* token) {
     return YES;
 }
 
+static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    return openat(parentFD, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+static int MosaicFastInputOpenTextSessionDirectory(void) {
+    NSURL* container = MosaicRunnerContainerURL();
+    if (container == nil) return -1;
+    int groupFD = open(container.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = MosaicFastInputOpenDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int textFD = MosaicFastInputOpenDirectoryAt(runnerFD, "input-text");
+    close(runnerFD);
+    if (textFD < 0) return -1;
+    NSString* guestKey = MosaicMenuSafeGuestKey();
+    int sessionFD = MosaicFastInputOpenDirectoryAt(textFD, guestKey.UTF8String);
+    close(textFD);
+    return sessionFD;
+}
+
 static NSString* MosaicFastInputReadTextSidecar(const MosaicInputRingRecord* record) {
     if (record == NULL || record->character_length == 0 ||
         record->character_length > MOSAIC_INPUT_RING_CHARACTER_BYTES) {
@@ -118,16 +143,16 @@ static NSString* MosaicFastInputReadTextSidecar(const MosaicInputRingRecord* rec
         return @"";
     }
 
-    NSURL* container = MosaicRunnerContainerURL();
-    if (container == nil) return @"";
-    NSURL* directory = [[[container URLByAppendingPathComponent:@"MosaicRunner/input-text"
-                                                     isDirectory:YES]
-        URLByAppendingPathComponent:MosaicMenuSafeGuestKey() isDirectory:YES] copy];
-    NSURL* fileURL = [[directory URLByAppendingPathComponent:token]
-        URLByAppendingPathExtension:@"utf8"];
-
-    int fd = open(fileURL.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int sessionFD = MosaicFastInputOpenTextSessionDirectory();
+    if (sessionFD < 0) {
+        fprintf(stderr, "[MosaicInput] ordered text-sidecar directory unavailable\n");
+        return @"";
+    }
+    NSString* filename = [token stringByAppendingString:@".utf8"];
+    int fd = openat(sessionFD, filename.UTF8String,
+                    O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
+        close(sessionFD);
         fprintf(stderr, "[MosaicInput] ordered text sidecar missing\n");
         return @"";
     }
@@ -137,7 +162,8 @@ static NSString* MosaicFastInputReadTextSidecar(const MosaicInputRingRecord* rec
         attributes.st_size <= 0 ||
         (uint64_t)attributes.st_size > (uint64_t)kMosaicFastInputTextSidecarMaximumBytes) {
         close(fd);
-        unlink(fileURL.fileSystemRepresentation);
+        unlinkat(sessionFD, filename.UTF8String, 0);
+        close(sessionFD);
         fprintf(stderr, "[MosaicInput] rejected invalid text-sidecar file\n");
         return @"";
     }
@@ -154,7 +180,8 @@ static NSString* MosaicFastInputReadTextSidecar(const MosaicInputRingRecord* rec
     close(fd);
     // The token is single-use and session-scoped. Remove it after the read even
     // if decoding fails so a malformed payload cannot accumulate indefinitely.
-    unlink(fileURL.fileSystemRepresentation);
+    unlinkat(sessionFD, filename.UTF8String, 0);
+    close(sessionFD);
     if (offset != length) {
         fprintf(stderr, "[MosaicInput] truncated text-sidecar read\n");
         return @"";
