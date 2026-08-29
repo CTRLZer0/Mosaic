@@ -2,6 +2,8 @@
  * Mosaic — branded default wallpaper.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Changelog:
+ * - 2026-08-29: lift default Mosaic logo brightness and add a subtle glow.
  */
 #import "MosaicDefaultWallpaperView.h"
 
@@ -36,7 +38,11 @@ NS_ASSUME_NONNULL_BEGIN
     UIImage* logo = logoPath.length > 0 ? [UIImage imageWithContentsOfFile:logoPath] : nil;
     self.logoView = [[UIImageView alloc] initWithImage:logo];
     self.logoView.contentMode = UIViewContentModeScaleAspectFit;
-    self.logoView.alpha = 0.17;
+    self.logoView.alpha = 0.28;
+    self.logoView.layer.shadowColor = UIColor.whiteColor.CGColor;
+    self.logoView.layer.shadowOpacity = 0.10;
+    self.logoView.layer.shadowRadius = 16.0;
+    self.logoView.layer.shadowOffset = CGSizeZero;
     [self addSubview:self.logoView];
 
     [NSNotificationCenter.defaultCenter addObserver:self

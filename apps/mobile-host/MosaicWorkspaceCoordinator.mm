@@ -5,6 +5,8 @@
  *
  * Module: Mission Control, Spaces, show-desktop and persistent window layout.
  * Changelog:
+ * - 2026-08-29: persist a selectable primary Space and publish direct Space selection.
+ * - 2026-08-29: defer primary-Space pill rebuilds until the tap event unwinds.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicWorkspaceCoordinator.h"
@@ -17,7 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kWorkspaceSpaceCountKey = @"MOSAICWorkspaceSpaceCount";
 static NSString* const kWorkspaceCurrentSpaceKey = @"MOSAICWorkspaceCurrentSpace";
+static NSString* const kWorkspacePrimarySpaceKey = @"MOSAICWorkspacePrimarySpace";
 static NSString* const kWorkspaceWindowStateKey = @"MOSAICWorkspaceWindowState";
+static NSString* const kWorkspaceDidChangeSpaceNotification =
+    @"dev.mosaic.workspace.did-change-space";
 static NSInteger const kWorkspaceMaximumSpaces = 8;
 
 static UIVisualEffect* MOSAICWorkspaceGlassEffect(void) {
@@ -50,6 +55,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 @property(nonatomic, weak) UIViewController* hostController;
 @property(nonatomic, readwrite) NSInteger currentSpaceIndex;
 @property(nonatomic, readwrite) NSInteger spaceCount;
+@property(nonatomic, readwrite) NSInteger primarySpaceIndex;
 @property(nonatomic, strong, nullable) UIVisualEffectView* missionControlOverlay;
 @property(nonatomic, strong, nullable) UIStackView* spacesBar;
 @property(nonatomic, strong, nullable) UIView* cardsContainer;
@@ -64,8 +70,10 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [hostController loadViewIfNeeded];
     NSInteger storedCount = [NSUserDefaults.standardUserDefaults integerForKey:kWorkspaceSpaceCountKey];
     NSInteger storedCurrent = [NSUserDefaults.standardUserDefaults integerForKey:kWorkspaceCurrentSpaceKey];
+    NSInteger storedPrimary = [NSUserDefaults.standardUserDefaults integerForKey:kWorkspacePrimarySpaceKey];
     _spaceCount = MIN(MAX(storedCount, 1), kWorkspaceMaximumSpaces);
     _currentSpaceIndex = MIN(MAX(storedCurrent, 0), _spaceCount - 1);
+    _primarySpaceIndex = MIN(MAX(storedPrimary, 0), _spaceCount - 1);
     return self;
 }
 
@@ -95,6 +103,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 - (void)persistWorkspaceMetadata {
     [NSUserDefaults.standardUserDefaults setInteger:self.spaceCount forKey:kWorkspaceSpaceCountKey];
     [NSUserDefaults.standardUserDefaults setInteger:self.currentSpaceIndex forKey:kWorkspaceCurrentSpaceKey];
+    [NSUserDefaults.standardUserDefaults setInteger:self.primarySpaceIndex forKey:kWorkspacePrimarySpaceKey];
 }
 
 - (void)addSpace {
@@ -104,28 +113,25 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [self persistWorkspaceMetadata];
     [self applyCurrentSpaceVisibility];
     [self rebuildMissionControlIfVisible];
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:kWorkspaceDidChangeSpaceNotification object:self];
 }
 
 - (void)removeCurrentSpace {
-    if (self.spaceCount <= 1) return;
+    if (self.spaceCount <= 1 || self.currentSpaceIndex == self.primarySpaceIndex) return;
     NSInteger removed = self.currentSpaceIndex;
     NSInteger destination = removed > 0 ? removed - 1 : 0;
-    NSString* removedID = [self identifierForSpaceIndex:removed];
-    NSString* destinationID = [self identifierForSpaceIndex:destination];
-    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
-        if ([window.spaceIdentifier isEqualToString:removedID]) window.spaceIdentifier = destinationID;
-        else {
-            NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
-            NSInteger index = components.count == 2 ? components.lastObject.integerValue : 0;
-            if (index > removed) window.spaceIdentifier = [self identifierForSpaceIndex:index - 1];
-        }
-    }
-    self.spaceCount -= 1;
-    self.currentSpaceIndex = MIN(destination, self.spaceCount - 1);
+    [self removeSpaceAtIndex:removed preferredDestinationIndex:destination];
+}
+
+- (void)selectSpaceAtIndex:(NSInteger)index {
+    if (index < 0 || index >= self.spaceCount || index == self.currentSpaceIndex) return;
+    self.currentSpaceIndex = index;
     [self persistWorkspaceMetadata];
     [self applyCurrentSpaceVisibility];
-    [self persistWindowState];
     [self rebuildMissionControlIfVisible];
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:kWorkspaceDidChangeSpaceNotification object:self];
 }
 
 - (void)cycleSpaceByOffset:(NSInteger)offset {
@@ -134,10 +140,14 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     // to the last (or vice versa), which made a swipe look like it created a
     // new desktop beyond the user's current range.
     NSInteger next = MIN(MAX(self.currentSpaceIndex + offset, 0), self.spaceCount - 1);
-    if (next == self.currentSpaceIndex) return;
-    self.currentSpaceIndex = next;
+    [self selectSpaceAtIndex:next];
+}
+
+- (void)setPrimarySpaceIndex:(NSInteger)index {
+    if (index < 0 || index >= self.spaceCount || index == self.primarySpaceIndex) return;
+    self.primarySpaceIndex = index;
     [self persistWorkspaceMetadata];
-    [self applyCurrentSpaceVisibility];
+    [self rebuildMissionControlIfVisible];
 }
 
 - (void)moveWindow:(MosaicDesktopWindowView*)window toSpaceIndex:(NSInteger)spaceIndex {
@@ -208,12 +218,16 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 
     for (NSInteger index = 0; index < self.spaceCount; ++index) {
         BOOL current = index == self.currentSpaceIndex;
+        BOOL primary = index == self.primarySpaceIndex;
         UIVisualEffectView* spacePill = [[UIVisualEffectView alloc]
             initWithEffect:MOSAICWorkspaceGlassEffect()];
         spacePill.translatesAutoresizingMaskIntoConstraints = NO;
         spacePill.layer.cornerRadius = 18.0;
         spacePill.layer.cornerCurve = kCACornerCurveContinuous;
+        spacePill.layer.borderWidth = 0.6;
+        spacePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         spacePill.clipsToBounds = YES;
+        [spacePill.heightAnchor constraintEqualToConstant:38.0].active = YES;
         spacePill.contentView.backgroundColor = current
             ? [UIColor.systemBlueColor colorWithAlphaComponent:0.42]
             : [UIColor.clearColor colorWithAlphaComponent:0.01];
@@ -237,6 +251,24 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
          forControlEvents:UIControlEventPrimaryActionTriggered];
         [pillContents addArrangedSubview:button];
 
+        UIButton* primaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration* primaryConfiguration =
+            [UIButtonConfiguration plainButtonConfiguration];
+        primaryConfiguration.image = [UIImage systemImageNamed:primary ? @"star.fill" : @"star"];
+        primaryConfiguration.baseForegroundColor = primary
+            ? UIColor.systemYellowColor : UIColor.secondaryLabelColor;
+        primaryConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 4.0, 4.0, 4.0);
+        primaryButton.configuration = primaryConfiguration;
+        primaryButton.accessibilityLabel = primary
+            ? [NSString stringWithFormat:@"Desktop %ld principale", (long)index + 1]
+            : [NSString stringWithFormat:@"Imposta Desktop %ld come principale", (long)index + 1];
+        primaryButton.tag = index;
+        [primaryButton addTarget:self action:@selector(primarySpaceButtonTapped:)
+                 forControlEvents:UIControlEventPrimaryActionTriggered];
+        [primaryButton.widthAnchor constraintEqualToConstant:30.0].active = YES;
+        [primaryButton.heightAnchor constraintEqualToConstant:32.0].active = YES;
+        [pillContents addArrangedSubview:primaryButton];
+
         UIButton* remove = [UIButton buttonWithType:UIButtonTypeSystem];
         UIButtonConfiguration* removeConfiguration =
             [UIButtonConfiguration plainButtonConfiguration];
@@ -245,7 +277,11 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
             ? [UIColor.whiteColor colorWithAlphaComponent:0.90] : UIColor.secondaryLabelColor;
         removeConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 5.0, 4.0, 8.0);
         remove.configuration = removeConfiguration;
-        remove.accessibilityLabel = [NSString stringWithFormat:@"Elimina Desktop %ld", (long)index + 1];
+        remove.enabled = !primary;
+        remove.alpha = primary ? 0.35 : 1.0;
+        remove.accessibilityLabel = primary
+            ? [NSString stringWithFormat:@"Desktop %ld principale: non eliminabile", (long)index + 1]
+            : [NSString stringWithFormat:@"Elimina Desktop %ld", (long)index + 1];
         remove.tag = index;
         [remove addTarget:self action:@selector(removeSpaceButtonTapped:)
          forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -395,17 +431,32 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 - (void)spaceButtonTapped:(UIButton*)sender {
     NSInteger target = sender.tag;
     if (target < 0 || target >= self.spaceCount) return;
-    self.currentSpaceIndex = target;
-    [self persistWorkspaceMetadata];
-    [self applyCurrentSpaceVisibility];
-    [self buildMissionControlContents];
+    [self selectSpaceAtIndex:target];
     [self.hostController.view bringSubviewToFront:self.missionControlOverlay];
+}
+
+- (void)primarySpaceButtonTapped:(UIButton*)sender {
+    NSInteger target = sender.tag;
+    if (target < 0 || target >= self.spaceCount) return;
+
+    // Rebuilding the pill row removes the button that is currently dispatching
+    // this UIControl event. Defer the mutation until UIKit has finished
+    // delivering the tap so the old control hierarchy is never torn down from
+    // inside its own action (which could otherwise terminate the host app).
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || self.missionControlOverlay == nil) return;
+        [self setPrimarySpaceIndex:target];
+        [self.hostController.view bringSubviewToFront:self.missionControlOverlay];
+    });
 }
 
 - (void)removeSpaceButtonTapped:(UIButton*)sender {
     if (self.spaceCount <= 1) return;
     NSInteger target = sender.tag;
     if (target < 0 || target >= self.spaceCount) return;
+    if (target == self.primarySpaceIndex) return;
 
     // Prefer the previous desktop, falling back to the next one for Desktop 1.
     NSInteger destination = target > 0 ? target - 1 : 0;

@@ -15,6 +15,8 @@
 #import "MosaicSourceManagementController.h"
 #import "MosaicToolchainManager.h"
 
+#import <objc/message.h>
+
 #include <mosaic/runtime/RuntimePackage.h>
 
 NSString* const MOSAICToolchainOnboardingCompletedKey = @"MosaicToolchainOnboardingCompletedV1";
@@ -29,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) UILabel* titleLabel;
 @property(nonatomic, strong) UILabel* detailLabel;
 @property(nonatomic, strong) UIView* contentHost;
+@property(nonatomic, strong) UIVisualEffectView* contentGlassView;
 @property(nonatomic, strong) UIStackView* profileStack;
 @property(nonatomic, strong) UIView* packageView;
 @property(nonatomic, strong) UIButton* sourceButton;
@@ -50,6 +53,17 @@ NS_ASSUME_NONNULL_BEGIN
 
 @implementation MosaicStartupSetupController
 
+static UIVisualEffect* MosaicSetupMaterial(void) {
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    SEL selector = NSSelectorFromString(@"effectWithStyle:");
+    if (glassClass != Nil && [glassClass respondsToSelector:selector]) {
+        typedef id (*Factory)(id, SEL, NSInteger);
+        id effect = ((Factory)objc_msgSend)(glassClass, selector, 0);
+        if ([effect isKindOfClass:UIVisualEffect.class]) return effect;
+    }
+    return [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
+}
+
 + (BOOL)shouldPresentOnboarding {
     return ![NSUserDefaults.standardUserDefaults boolForKey:MOSAICToolchainOnboardingCompletedKey];
 }
@@ -60,7 +74,7 @@ NS_ASSUME_NONNULL_BEGIN
         _allPackages = @[];
         _packages = @[];
         _selectedPackageIDs = [NSMutableSet set];
-        _modalInPresentation = YES;
+        self.modalInPresentation = YES;
     }
     return self;
 }
@@ -70,10 +84,11 @@ NS_ASSUME_NONNULL_BEGIN
                         systemImage:(NSString*)systemImage
                              action:(SEL)action {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration* configuration = [UIButtonConfiguration tintedButtonConfiguration];
+    UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
     configuration.title = title;
     configuration.subtitle = subtitle;
     configuration.image = [UIImage systemImageNamed:systemImage];
+    configuration.baseForegroundColor = UIColor.labelColor;
     configuration.imagePadding = 14.0;
     configuration.imagePlacement = NSDirectionalRectEdgeLeading;
     configuration.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
@@ -81,6 +96,22 @@ NS_ASSUME_NONNULL_BEGIN
     configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     button.configuration = configuration;
     button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
+    button.layer.cornerRadius = 22.0;
+    button.layer.cornerCurve = kCACornerCurveContinuous;
+    button.clipsToBounds = YES;
+    UIVisualEffectView* glass = [[UIVisualEffectView alloc] initWithEffect:MosaicSetupMaterial()];
+    glass.translatesAutoresizingMaskIntoConstraints = NO;
+    glass.userInteractionEnabled = NO;
+    glass.layer.cornerRadius = 22.0;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
+    glass.clipsToBounds = YES;
+    [button insertSubview:glass atIndex:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [glass.leadingAnchor constraintEqualToAnchor:button.leadingAnchor],
+        [glass.trailingAnchor constraintEqualToAnchor:button.trailingAnchor],
+        [glass.topAnchor constraintEqualToAnchor:button.topAnchor],
+        [glass.bottomAnchor constraintEqualToAnchor:button.bottomAnchor],
+    ]];
     [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     [button.heightAnchor constraintGreaterThanOrEqualToConstant:82.0].active = YES;
     return button;
@@ -113,6 +144,14 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.contentHost = [[UIView alloc] init];
     self.contentHost.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.contentGlassView = [[UIVisualEffectView alloc] initWithEffect:MosaicSetupMaterial()];
+    self.contentGlassView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.contentGlassView.userInteractionEnabled = NO;
+    self.contentGlassView.layer.cornerRadius = 28.0;
+    self.contentGlassView.layer.cornerCurve = kCACornerCurveContinuous;
+    self.contentGlassView.clipsToBounds = YES;
+    [self.contentHost addSubview:self.contentGlassView];
 
     UIButton* developer = [self profileButtonWithTitle:@"Sviluppo e strumenti avanzati"
                                                subtitle:@"Terminale, runtime, compilatori, package manager e toolchain"
@@ -299,6 +338,10 @@ NS_ASSUME_NONNULL_BEGIN
         [self.profileStack.trailingAnchor constraintEqualToAnchor:self.contentHost.trailingAnchor],
         [self.profileStack.topAnchor constraintEqualToAnchor:self.contentHost.topAnchor],
         [self.profileStack.bottomAnchor constraintLessThanOrEqualToAnchor:self.contentHost.bottomAnchor],
+        [self.contentGlassView.leadingAnchor constraintEqualToAnchor:self.contentHost.leadingAnchor],
+        [self.contentGlassView.trailingAnchor constraintEqualToAnchor:self.contentHost.trailingAnchor],
+        [self.contentGlassView.topAnchor constraintEqualToAnchor:self.contentHost.topAnchor],
+        [self.contentGlassView.bottomAnchor constraintEqualToAnchor:self.contentHost.bottomAnchor],
         [self.packageView.leadingAnchor constraintEqualToAnchor:self.contentHost.leadingAnchor],
         [self.packageView.trailingAnchor constraintEqualToAnchor:self.contentHost.trailingAnchor],
         [self.packageView.topAnchor constraintEqualToAnchor:self.contentHost.topAnchor],
@@ -368,9 +411,9 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.busy) return;
     MosaicSourceManagementController* controller =
         [[MosaicSourceManagementController alloc] initWithOnboardingMode:YES];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     controller.completionHandler = ^{
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         [self refreshSourceSummary];
         [self loadCatalog];
@@ -462,7 +505,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)setBusy:(BOOL)busy {
-    self.busy = busy;
+    _busy = busy;
     self.tableView.userInteractionEnabled = !busy;
     self.sourceButton.enabled = !busy;
     self.skipButton.enabled = !busy;
@@ -480,10 +523,10 @@ NS_ASSUME_NONNULL_BEGIN
     self.statusLabel.text = @"Caricamento dei cataloghi configurati…";
     [self setBusy:YES];
 
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
         [self refreshSourceSummary];
@@ -590,9 +633,9 @@ NS_ASSUME_NONNULL_BEGIN
     [self setBusy:YES];
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.text = @"Download, verifica e installazione degli strumenti selezionati…";
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [MosaicToolchainManager.sharedManager installPackageIDs:packageIDs completion:^(NSError* error) {
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
         if (error != nil) {

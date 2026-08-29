@@ -251,7 +251,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)setBusy:(BOOL)busy {
-    self.busy = busy;
+    _busy = busy;
     self.profileControl.enabled = !busy;
     self.sourceButton.enabled = !busy;
     self.checkButton.enabled = !busy;
@@ -325,10 +325,10 @@ NS_ASSUME_NONNULL_BEGIN
     [self clearStack:self.runtimeStack];
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.text = @"Controllo sorgenti, manifest e versioni…";
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* updates, NSError* error) {
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
         [self refreshSourceSummary];
@@ -362,9 +362,9 @@ NS_ASSUME_NONNULL_BEGIN
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.text = [NSString stringWithFormat:@"Risoluzione dipendenze e installazione di %@ %@…",
                              info.displayName, info.availableVersion];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [MosaicToolchainManager.sharedManager installPackageID:info.packageID completion:^(NSError* error) {
-        typeof(self) self = weakSelf;
+        __typeof__(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
         if (error != nil) {
