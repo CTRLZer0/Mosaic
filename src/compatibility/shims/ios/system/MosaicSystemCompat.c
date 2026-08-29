@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-08-29 — attach broker-backed posix_spawn/wait virtualization.
  * - 2026-08-29 — virtualize desktop userland paths under MOSAIC_CLI_ROOT.
  * - 2026-08-29 — attach the native socket/network policy compatibility surface.
  * - 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
@@ -112,3 +113,4 @@ int pclose(FILE* stream) {
 // source while the policy surfaces remain independently reviewable.
 #include "MosaicPathCompat.c"
 #include "MosaicNetworkCompat.c"
+#include "MosaicSpawnCompat.c"
