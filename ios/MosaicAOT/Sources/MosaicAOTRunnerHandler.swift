@@ -5,7 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
- * - 2026-08-29 — make fatal-signal logging async-signal-safe and remove steady-state fsync/heartbeat overhead.
+ * - 2026-08-29 — keep a low-rate liveness heartbeat while gating expensive memory probes behind diagnostics.
+ * - 2026-08-29 — make fatal-signal logging async-signal-safe and remove steady-state fsync overhead.
  * - 2026-08-29 — make verbose Qt/guest diagnostics explicit opt-in and canonicalize staged source roots.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
@@ -200,10 +201,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
                 setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
-                // Compatibility providers are signed inside this runner
-                // extension. Expose their immutable directory to the C
-                // sandbox fast path so the guest can load the shims without
-                // widening access to arbitrary container paths.
                 let runnerFrameworksPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks", isDirectory: true).path
                 setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
@@ -305,10 +302,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.completeRequest(returningItems: nil)
-            // A completed extension request is not guaranteed to destroy the
-            // PlugInKit process. Force process teardown after publishing the
-            // terminal state: the next generation must start with a fresh heap,
-            // dyld namespace, Objective-C registry and compatibility globals.
             fflush(nil)
             _exit(0)
         } catch {
@@ -381,9 +374,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 return
             }
             outputLock.lock()
-            // FileHandle writes into the kernel page cache. Do not synchronize
-            // every stdout/stderr chunk: Qt plugin traces can otherwise turn a
-            // launch into hundreds of forced-storage flushes per second.
             try? output.write(contentsOf: data)
             outputLock.unlock()
         }
@@ -402,25 +392,33 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         mainProbe?.arm(period: 5.0)
         defer { mainProbe?.stop() }
 
+        // The host currently treats log growth as an authoritative liveness
+        // signal and quarantines a slot after 20 seconds of silence. Keep that
+        // contract with a low-rate, allocation-light heartbeat. Expensive RSS
+        // and available-memory sampling is diagnostics-only.
         let startedTick = Date()
-        let heartbeat: DispatchSourceTimer? = diagnostics
-            ? DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-            : nil
-        if let heartbeat {
-            heartbeat.schedule(deadline: .now() + 5.0, repeating: 5.0, leeway: .milliseconds(500))
-            heartbeat.setEventHandler {
-                let elapsed = Int(Date().timeIntervalSince(startedTick))
+        let heartbeat = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        heartbeat.schedule(deadline: .now() + 15.0,
+                           repeating: 15.0,
+                           leeway: .seconds(2))
+        heartbeat.setEventHandler {
+            let elapsed = Int(Date().timeIntervalSince(startedTick))
+            let line: String
+            if diagnostics {
                 let availableMB = os_proc_available_memory() / (1024 * 1024)
                 let residentMB = mosaicResidentMemoryMB()
-                outputLock.lock()
-                try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe?.count ?? 0)\n".utf8))
-                outputLock.unlock()
+                line = "[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe?.count ?? 0)\n"
+            } else {
+                line = "[MosaicRunner] heartbeat t=\(elapsed)s\n"
             }
-            heartbeat.resume()
+            outputLock.lock()
+            try? output.write(contentsOf: Data(line.utf8))
+            outputLock.unlock()
         }
+        heartbeat.resume()
 
         defer {
-            heartbeat?.cancel()
+            heartbeat.cancel()
             fflush(nil)
             dup2(savedStdout, STDOUT_FILENO)
             dup2(savedStderr, STDERR_FILENO)
@@ -481,9 +479,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw runnerError("Percorso del bundle guest non valido.")
         }
 
-        // standardizedFileURL is lexical. Resolve symlinks before the boundary
-        // comparison so an app-group symlink cannot redirect staging into a
-        // different container or system location.
         let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true)
             .resolvingSymlinksInPath()
             .standardizedFileURL
