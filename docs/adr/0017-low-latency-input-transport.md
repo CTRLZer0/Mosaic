@@ -33,17 +33,25 @@ The ring reserves 128 entries for critical transitions. Coalescible `mouseMove` 
 
 The writer never overwrites unread records. Reaching the absolute capacity is diagnosed through `dropped_records`.
 
-### Public routing surface
+### Typed host producer
 
-UI presenters continue to call the existing `MOSAICSendGuestInputEvent` entry point. The implementation routes supported high-frequency events to the ring and preserves the original JSON writer as the slow/control fallback.
+`MosaicInputTransport.h` exposes `MOSAICGuestInputEvent`, a fixed-layout 56-byte POD description of pointer, scroll and key metadata. It intentionally contains no Objective-C object pointers. Keyboard text is supplied separately because pointer/scroll events should not participate in ARC object traffic at all.
 
-This deliberately avoids separate input policies for iPhone, iPad, external-display control and future presenters.
+The primary iPad/iPhone guest presenter, the external-display controller path and the Terminal bridge use `MOSAICSendGuestTypedInputEvent` directly. The common pointer path is therefore:
 
-If mmap/app-group setup is unavailable, the event falls back to JSON. A coalescible event is considered intentionally dropped only when a valid mapped ring is under backpressure.
+`UIKit sample → geometry mapping → stack record → ring lookup → atomic ring push`
 
-The binary record carries up to 96 bytes of UTF-8 key/text data. A larger `insertText:` payload, such as a paste or IME commit, is never truncated or split at an arbitrary UTF-8 boundary: the fast path rejects it and the public router sends the complete payload through JSON instead.
+It no longer creates an `NSDictionary`, boxes coordinates into `NSNumber`, or dispatches event kinds through `NSString` comparisons.
 
-The current Objective-C presenter API still materializes its small normalized event dictionary before entering the router. This is no longer serialized on the binary path. A future typed presenter API may remove that final host-side object allocation without changing the ring ABI or guest behavior.
+The attached-ring cache is bounded to eight retained mappings. The hot lookup compares the existing application-group and input-key strings directly and does not construct a composite cache key. Filename validation, directory creation, file open/truncate and mmap happen only on a cache miss/session attach.
+
+The older `MOSAICSendGuestInputEvent(NSDictionary *)` surface remains as a compatibility/control API. If it receives a standard pointer/key dictionary, it can still opportunistically encode it into the binary ring; control records remain JSON.
+
+### Fallback semantics
+
+If mmap/app-group setup is unavailable, the typed event is converted to JSON only at the fallback boundary. A coalescible event is considered intentionally dropped only when a valid mapped ring is under backpressure.
+
+The binary record carries up to 96 bytes of UTF-8 key/text data. A larger `insertText:` payload, such as a paste or IME commit, is never truncated or split at an arbitrary UTF-8 boundary: the fast path rejects it and the router sends the complete payload through JSON instead.
 
 If even the 128-slot critical reserve is exhausted, a critical transition degrades to the JSON fallback rather than being silently lost. That state represents severe consumer starvation; ordering between an already queued ring backlog and the fallback record is not promised. Device diagnostics should treat non-coalescible ring exhaustion as a transport-health fault, not as ordinary backpressure.
 
@@ -97,11 +105,15 @@ When runner-slot transport becomes generation-bound end-to-end, each ring must m
 
 The shared ring header is valid as both C11 and C++20 and has been compile-smoked with `-Wall -Wextra -Werror -pedantic`.
 
-End-to-end device validation must additionally measure physical HID/touch-to-`NSEvent` latency and verify long drags, rapid button transitions and sustained scroll bursts.
+The typed producer contract has a compile-time 56-byte size assertion and compile-time checks that its event-kind values remain aligned with the ring ABI.
+
+End-to-end device validation must additionally measure physical HID/touch-to-`NSEvent` latency and verify long drags, rapid button transitions, sustained scroll bursts, hardware keyboard input and oversized paste/IME fallback.
 
 ## Consequences
 
 - hot pointer input no longer performs JSON serialization or per-event file open/close;
+- primary pointer/scroll producers no longer allocate a normalized Objective-C dictionary per sample;
+- the attached-ring cache no longer allocates a composite lookup key per event;
 - the normal AppKit 50 ms control-poll cadence no longer determines pointer latency;
 - geometry from ADR 0016 remains unchanged and independently testable;
 - backpressure behavior is explicit and bounded;
