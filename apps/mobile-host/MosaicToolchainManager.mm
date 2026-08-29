@@ -1,0 +1,212 @@
+/*
+ * Mosaic — runtime/toolchain package manager implementation.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: Bootstrap, dependency graph resolution and automatic updates.
+ * Changelog: 2026-08-29 — initial manager.
+ */
+#import "MosaicToolchainManager.h"
+#import "MosaicRuntimeUpdateService.h"
+
+#include <mosaic/runtime/RuntimePackage.h>
+
+#ifndef MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
+#define MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL \
+    "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
+#endif
+
+NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
+
+NS_ASSUME_NONNULL_BEGIN
+
+static NSError* ToolchainError(NSInteger code, NSString* message) {
+    return [NSError errorWithDomain:@"dev.mosaic.toolchains" code:code userInfo:@{
+        NSLocalizedDescriptionKey : message ?: @"Errore toolchain Mosaic."
+    }];
+}
+
+@interface MosaicToolchainManager ()
+@end
+
+@implementation MosaicToolchainManager
+
++ (instancetype)sharedManager {
+    static MosaicToolchainManager* manager;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ manager = [[MosaicToolchainManager alloc] init]; });
+    return manager;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
+        if (service.catalogSourceURL == nil) {
+            NSString* source = [NSString stringWithUTF8String:MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL];
+            service.catalogSourceURL = [NSURL URLWithString:source];
+        }
+    }
+    return self;
+}
+
+- (BOOL)isBootstrapComplete {
+    return [MosaicRuntimeUpdateService.sharedService
+        activeVersionForPackageID:MOSAICBootstrapCurlPackageID].length > 0;
+}
+
+- (nullable mosaic::runtime::RuntimePackageManifest*)manifestForInfo:
+    (MOSAICRuntimeUpdateInfo*)info storage:(mosaic::runtime::RuntimePackageManifest&)storage {
+    if (info.manifestText.length == 0) return nullptr;
+    const auto status = mosaic::runtime::parseRuntimePackageManifest(info.manifestText.UTF8String, storage);
+    return status ? &storage : nullptr;
+}
+
+- (nullable NSArray<MOSAICRuntimeUpdateInfo*>*)resolveInstallOrderForPackageID:(NSString*)packageID
+                                                                        infos:(NSArray<MOSAICRuntimeUpdateInfo*>*)infos
+                                                                        error:(NSError**)error {
+    NSMutableDictionary<NSString*, MOSAICRuntimeUpdateInfo*>* byID = [NSMutableDictionary dictionary];
+    for (MOSAICRuntimeUpdateInfo* info in infos) {
+        if (info.packageID.length > 0) byID[info.packageID] = info;
+    }
+    if (byID[packageID] == nil) {
+        if (error != nullptr) *error = ToolchainError(1,
+            [NSString stringWithFormat:@"Package %@ non presente nel catalogo.", packageID]);
+        return nil;
+    }
+
+    NSMutableSet<NSString*>* visiting = [NSMutableSet set];
+    NSMutableSet<NSString*>* visited = [NSMutableSet set];
+    NSMutableArray<MOSAICRuntimeUpdateInfo*>* order = [NSMutableArray array];
+    __block NSError* graphError = nil;
+
+    __block BOOL (^visit)(NSString*);
+    visit = ^BOOL(NSString* currentID) {
+        if ([visited containsObject:currentID]) return YES;
+        if ([visiting containsObject:currentID]) {
+            graphError = ToolchainError(2,
+                [NSString stringWithFormat:@"Dipendenza ciclica rilevata in %@.", currentID]);
+            return NO;
+        }
+        MOSAICRuntimeUpdateInfo* info = byID[currentID];
+        if (info == nil) {
+            graphError = ToolchainError(3,
+                [NSString stringWithFormat:@"Dipendenza %@ assente dal catalogo.", currentID]);
+            return NO;
+        }
+        [visiting addObject:currentID];
+        mosaic::runtime::RuntimePackageManifest manifest;
+        if ([self manifestForInfo:info storage:manifest] == nullptr) {
+            graphError = ToolchainError(4,
+                [NSString stringWithFormat:@"Manifest non valido per %@.", currentID]);
+            return NO;
+        }
+        for (const std::string& dependency : manifest.dependencies) {
+            NSString* dependencyID = [NSString stringWithUTF8String:dependency.c_str()];
+            if (!visit(dependencyID)) return NO;
+        }
+        [visiting removeObject:currentID];
+        [visited addObject:currentID];
+        [order addObject:info];
+        return YES;
+    };
+
+    if (!visit(packageID)) {
+        if (error != nullptr) *error = graphError ?: ToolchainError(5, @"Risoluzione dipendenze fallita.");
+        return nil;
+    }
+    return order;
+}
+
+- (void)installOrder:(NSArray<MOSAICRuntimeUpdateInfo*>*)order
+                index:(NSUInteger)index
+           completion:(void (^)(NSError* _Nullable))completion {
+    if (index >= order.count) {
+        completion(nil);
+        return;
+    }
+    MOSAICRuntimeUpdateInfo* info = order[index];
+    // Preserve active versions when no update is necessary. Dependencies are
+    // still traversed so a missing dependency is installed before its parent.
+    if (!info.isUpdateAvailable && info.installedVersion.length > 0) {
+        [self installOrder:order index:index + 1 completion:completion];
+        return;
+    }
+    [MosaicRuntimeUpdateService.sharedService installUpdate:info completion:^(NSError* error) {
+        if (error != nil) {
+            completion(error);
+            return;
+        }
+        [self installOrder:order index:index + 1 completion:completion];
+    }];
+}
+
+- (void)installPackageID:(NSString*)packageID
+              completion:(void (^)(NSError* _Nullable))completion {
+    [MosaicRuntimeUpdateService.sharedService
+        checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
+        if (error != nil) {
+            completion(error);
+            return;
+        }
+        NSError* graphError = nil;
+        NSArray<MOSAICRuntimeUpdateInfo*>* order =
+            [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
+        if (order == nil) {
+            completion(graphError);
+            return;
+        }
+        [self installOrder:order index:0 completion:completion];
+    }];
+}
+
+- (void)ensureBootstrapWithCompletion:(void (^)(NSError* _Nullable))completion {
+    // curl is both the first-run bootstrap primitive and an always-current
+    // system utility. Running this on every startup makes the first call an
+    // install and later calls an update check without special version logic.
+    [self installPackageID:MOSAICBootstrapCurlPackageID completion:completion];
+}
+
+- (void)synchronizeAutomaticPackagesWithCompletion:
+    (void (^)(NSArray<NSError*>* errors))completion {
+    [MosaicRuntimeUpdateService.sharedService
+        checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* catalogError) {
+        if (catalogError != nil) {
+            completion(@[ catalogError ]);
+            return;
+        }
+        NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSetWithObject:MOSAICBootstrapCurlPackageID];
+        for (MOSAICRuntimeUpdateInfo* info in infos) {
+            mosaic::runtime::RuntimePackageManifest manifest;
+            if ([self manifestForInfo:info storage:manifest] != nullptr && manifest.autoUpdate)
+                [targets addObject:info.packageID];
+        }
+
+        NSMutableArray<NSError*>* errors = [NSMutableArray array];
+        __block void (^installNext)(NSUInteger);
+        installNext = ^(NSUInteger index) {
+            if (index >= targets.count) {
+                completion(errors);
+                return;
+            }
+            NSString* packageID = targets[index];
+            NSError* graphError = nil;
+            NSArray<MOSAICRuntimeUpdateInfo*>* order =
+                [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
+            if (order == nil) {
+                if (graphError != nil) [errors addObject:graphError];
+                installNext(index + 1);
+                return;
+            }
+            [self installOrder:order index:0 completion:^(NSError* installError) {
+                if (installError != nil) [errors addObject:installError];
+                installNext(index + 1);
+            }];
+        };
+        installNext(0);
+    }];
+}
+
+@end
+
+NS_ASSUME_NONNULL_END
