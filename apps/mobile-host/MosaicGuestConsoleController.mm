@@ -1,5 +1,6 @@
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicInputTransport.h"
 #import "MosaicLaunch.h"
 #import "MosaicLogManager.h"
 #import "MosaicMetalSurfaceView.h"
@@ -9,9 +10,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^MosaicGuestMouseHandler)(NSString* kind, CGPoint point,
+typedef void (^MosaicGuestMouseHandler)(MOSAICGuestInputKind kind, CGPoint point,
                                          NSUInteger buttons, NSInteger button);
-typedef void (^MosaicGuestKeyHandler)(NSString* kind, NSUInteger keyCode,
+typedef void (^MosaicGuestKeyHandler)(MOSAICGuestInputKind kind, NSUInteger keyCode,
                                        NSString* characters, NSUInteger modifiers,
                                        BOOL isRepeat);
 typedef void (^MosaicGuestScrollHandler)(CGPoint point, CGFloat deltaX, CGFloat deltaY);
@@ -28,7 +29,7 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 }
 
 /// UIKit view layered over the streamed framebuffer. It translates direct
-/// touch, trackpad pointer and hardware-keyboard callbacks into the small
+/// touch, trackpad pointer and hardware-keyboard callbacks into the typed
 /// normalized event protocol consumed by the AOT AppKit bridge.
 @interface MosaicGuestInputView : UIImageView <UIKeyInput>
 @property(nonatomic, copy, nullable) MosaicGuestMouseHandler mouseHandler;
@@ -66,14 +67,16 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 
 - (void)mosaic_hover:(UIHoverGestureRecognizer*)gesture {
     if (self.mouseHandler == nil || self.activeTouch != nil) return;
-    self.mouseHandler(@"mouseMove", [gesture locationInView:self], self.pressedButtons, 0);
+    self.mouseHandler(MOSAICGuestInputKindMouseMove,
+                      [gesture locationInView:self], self.pressedButtons, 0);
 }
 
 - (void)mosaic_pan:(UIPanGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
         self.suppressMouseSequence = YES;
         if (self.activeTouch != nil && self.mouseHandler != nil) {
-            self.mouseHandler(@"mouseUp", MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
+            self.mouseHandler(MOSAICGuestInputKindMouseUp,
+                              MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
         }
         self.pressedButtons = 0;
         self.activeTouch = nil;
@@ -103,14 +106,14 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 
 - (void)insertText:(NSString*)text {
     if (text.length == 0 || self.keyHandler == nil) return;
-    self.keyHandler(@"keyDown", 0, text, 0, NO);
-    self.keyHandler(@"keyUp", 0, text, 0, NO);
+    self.keyHandler(MOSAICGuestInputKindKeyDown, 0, text, 0, NO);
+    self.keyHandler(MOSAICGuestInputKindKeyUp, 0, text, 0, NO);
 }
 
 - (void)deleteBackward {
     if (self.keyHandler != nil) {
-        self.keyHandler(@"keyDown", 51, @"", 0, NO);
-        self.keyHandler(@"keyUp", 51, @"", 0, NO);
+        self.keyHandler(MOSAICGuestInputKindKeyDown, 51, @"", 0, NO);
+        self.keyHandler(MOSAICGuestInputKindKeyUp, 51, @"", 0, NO);
     }
 }
 
@@ -120,7 +123,7 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
         UIKey* key = press.key;
         if (key == nil || self.keyHandler == nil) continue;
         NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(@"keyDown", MosaicMacKeyCodeForHIDUsage(usage),
+        self.keyHandler(MOSAICGuestInputKindKeyDown, MosaicMacKeyCodeForHIDUsage(usage),
                         key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
     }
 }
@@ -131,7 +134,7 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
         UIKey* key = press.key;
         if (key == nil || self.keyHandler == nil) continue;
         NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(@"keyUp", MosaicMacKeyCodeForHIDUsage(usage),
+        self.keyHandler(MOSAICGuestInputKindKeyUp, MosaicMacKeyCodeForHIDUsage(usage),
                         key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
     }
 }
@@ -148,7 +151,7 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
     self.activeTouch = touch;
     if (self.mouseHandler != nil) {
         self.pressedButtons = 1;
-        self.mouseHandler(@"mouseDown", MosaicPreciseTouchPoint(touch, self),
+        self.mouseHandler(MOSAICGuestInputKindMouseDown, MosaicPreciseTouchPoint(touch, self),
                           self.pressedButtons, 0);
     }
     [self becomeFirstResponder];
@@ -166,7 +169,8 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
     if (samples.count == 0) samples = @[ self.activeTouch ];
     const NSUInteger start = samples.count > 8 ? samples.count - 8 : 0;
     for (NSUInteger index = start; index < samples.count; ++index) {
-        self.mouseHandler(@"mouseMove", MosaicPreciseTouchPoint(samples[index], self),
+        self.mouseHandler(MOSAICGuestInputKindMouseMove,
+                          MosaicPreciseTouchPoint(samples[index], self),
                           self.pressedButtons, 0);
     }
 }
@@ -182,7 +186,8 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
     }
     if (self.activeTouch == nil || ![touches containsObject:self.activeTouch]) return;
     if (self.mouseHandler != nil) {
-        self.mouseHandler(@"mouseUp", MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
+        self.mouseHandler(MOSAICGuestInputKindMouseUp,
+                          MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
     }
     self.pressedButtons = 0;
     self.activeTouch = nil;
@@ -257,9 +262,9 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
-- (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
+- (void)sendGuestMouseEvent:(MOSAICGuestInputKind)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button;
-- (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
+- (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat;
 - (void)sendGuestScrollEventAtPoint:(CGPoint)point deltaX:(CGFloat)deltaX
@@ -334,12 +339,12 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestImageView.hidden = YES;
     self.guestImageView.userInteractionEnabled = YES;
     __weak __typeof__(self) weakSelf = self;
-    self.guestImageView.mouseHandler = ^(NSString* kind, CGPoint point,
+    self.guestImageView.mouseHandler = ^(MOSAICGuestInputKind kind, CGPoint point,
                                          NSUInteger buttons, NSInteger button) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
         if (strongSelf != nil) [strongSelf sendGuestMouseEvent:kind point:point buttons:buttons button:button];
     };
-    self.guestImageView.keyHandler = ^(NSString* kind, NSUInteger keyCode,
+    self.guestImageView.keyHandler = ^(MOSAICGuestInputKind kind, NSUInteger keyCode,
                                        NSString* characters, NSUInteger modifiers,
                                        BOOL isRepeat) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
@@ -628,13 +633,13 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     return YES;
 }
 
-- (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
+- (void)sendGuestMouseEvent:(MOSAICGuestInputKind)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button {
     if (self.guestInputKey.length == 0) return;
-    NSString* eventKind = kind.length > 0 ? kind : @"mouseMove";
-    const BOOL isDown = [eventKind isEqualToString:@"mouseDown"];
-    const BOOL isUp = [eventKind isEqualToString:@"mouseUp"];
-    const BOOL isMove = [eventKind isEqualToString:@"mouseMove"];
+    const BOOL isDown = kind == MOSAICGuestInputKindMouseDown;
+    const BOOL isUp = kind == MOSAICGuestInputKindMouseUp;
+    const BOOL isMove = kind == MOSAICGuestInputKindMouseMove;
+    if (!isDown && !isUp && !isMove) return;
 
     if (isUp && !self.guestPointerSequenceActive) return;
     if (isMove && buttons != 0 && !self.guestPointerSequenceActive) return;
@@ -645,15 +650,13 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     if (![self convertGuestPoint:point clampOutside:clampOutside toLogical:&logical]) return;
     if (isDown) self.guestPointerSequenceActive = YES;
 
-    NSDictionary* event = @{
-        @"kind" : eventKind,
-        @"x" : @(logical.x),
-        @"y" : @(logical.y),
-        @"buttons" : @(buttons),
-        @"button" : @(button),
-        @"modifiers" : @0,
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.buttons = (uint32_t)buttons;
+    event.button = (int32_t)button;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, nil);
     if (isUp && buttons == 0) self.guestPointerSequenceActive = NO;
 }
 
@@ -664,30 +667,28 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     // Scrolling is a continuous gesture. Clamp it to the closest content edge
     // so a small excursion into a letterbox strip does not abruptly stop it.
     if (![self convertGuestPoint:point clampOutside:YES toLogical:&logical]) return;
-    NSDictionary* event = @{
-        @"kind" : @"scroll",
-        @"x" : @(logical.x),
-        @"y" : @(logical.y),
-        @"deltaX" : @(deltaX),
-        @"deltaY" : @(deltaY),
-        @"modifiers" : @0,
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    MOSAICGuestInputEvent event = {};
+    event.kind = MOSAICGuestInputKindScroll;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.deltaX = deltaX;
+    event.deltaY = deltaY;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, nil);
 }
 
-- (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
+- (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat {
     if (self.guestInputKey.length == 0) return;
-    NSDictionary* event = @{
-        @"kind" : kind ?: @"keyDown",
-        @"keyCode" : @(keyCode),
-        @"characters" : characters ?: @"",
-        @"charactersIgnoringModifiers" : characters ?: @"",
-        @"modifiers" : @(modifiers),
-        @"repeat" : @(isRepeat),
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    if (kind != MOSAICGuestInputKindKeyDown &&
+        kind != MOSAICGuestInputKindKeyUp &&
+        kind != MOSAICGuestInputKindFlagsChanged) return;
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.keyCode = (uint32_t)keyCode;
+    event.modifiers = (uint32_t)modifiers;
+    event.isRepeat = isRepeat ? 1u : 0u;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, characters ?: @"");
 }
 
 - (void)guestButtonTapped:(UIButton*)sender {
