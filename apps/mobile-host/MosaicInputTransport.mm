@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: recreate stale ring inodes so ABI upgrades wake guest attach watchers.
  * - 2026-08-29: preserve FIFO ordering for large text with bounded ring-referenced sidecars.
  * - 2026-08-29: make attached-ring lookup allocation-free on pointer/scroll hot paths.
  * - 2026-08-29: remove NSDictionary from typed pointer/scroll/key hot paths.
@@ -137,6 +138,57 @@ static uint32_t MosaicInputKindFromString(NSString* kind) {
     return MOSAICGuestInputKindInvalid;
 }
 
+static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
+                                            MosaicInputRing** outputRing) {
+    if (ringURL == nil || outputFD == NULL || outputRing == NULL) return NO;
+    const size_t length = mosaic_input_ring_bytes();
+    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
+
+    struct stat attributes;
+    if (fstat(fd, &attributes) != 0 ||
+        ((uint64_t)attributes.st_size != (uint64_t)length &&
+         ftruncate(fd, (off_t)length) != 0)) {
+        close(fd);
+        return NO;
+    }
+
+    void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        return NO;
+    }
+
+    MosaicInputRing* ring = (MosaicInputRing*)address;
+    if (!mosaic_input_ring_is_valid(ring)) {
+        // A stale ABI must change inode, not only mmap bytes. The guest may
+        // already be watching the directory after rejecting an older ring;
+        // unlink+recreate provides a visible namespace event and guarantees old
+        // counters/records cannot be mistaken for the new session ABI.
+        munmap(address, length);
+        close(fd);
+        if (unlink(ringURL.fileSystemRepresentation) != 0 && errno != ENOENT) return NO;
+        fd = open(ringURL.fileSystemRepresentation,
+                  O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 || ftruncate(fd, (off_t)length) != 0) {
+            if (fd >= 0) close(fd);
+            return NO;
+        }
+        address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (address == MAP_FAILED) {
+            close(fd);
+            unlink(ringURL.fileSystemRepresentation);
+            return NO;
+        }
+        ring = (MosaicInputRing*)address;
+        mosaic_input_ring_initialize(ring);
+    }
+
+    *outputFD = fd;
+    *outputRing = ring;
+    return YES;
+}
+
 static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupIdentifier,
                                                             NSString* safeKey) {
     NSURL* groupURL = [NSFileManager.defaultManager
@@ -156,38 +208,16 @@ static MOSAICInputRingMapping* MosaicCreateFastInputMapping(NSString* appGroupId
 
     NSURL* ringURL = [[directoryURL URLByAppendingPathComponent:safeKey]
         URLByAppendingPathExtension:@"ring"];
-    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return nil;
-
-    const size_t length = mosaic_input_ring_bytes();
-    struct stat attributes;
-    if (fstat(fd, &attributes) != 0) {
-        close(fd);
-        return nil;
-    }
-    if ((uint64_t)attributes.st_size != (uint64_t)length &&
-        ftruncate(fd, (off_t)length) != 0) {
-        close(fd);
-        return nil;
-    }
-
-    void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (address == MAP_FAILED) {
-        close(fd);
-        return nil;
-    }
-
-    MosaicInputRing* ring = (MosaicInputRing*)address;
-    if (!mosaic_input_ring_is_valid(ring)) {
-        mosaic_input_ring_initialize(ring);
-    }
+    int fd = -1;
+    MosaicInputRing* ring = NULL;
+    if (!MosaicPrepareRingFileDescriptor(ringURL, &fd, &ring)) return nil;
 
     MOSAICInputRingMapping* mapping = [MOSAICInputRingMapping new];
     mapping.appGroupIdentifier = appGroupIdentifier;
     mapping.inputKey = safeKey;
     mapping.fd = fd;
     mapping.ring = ring;
-    mapping.length = length;
+    mapping.length = mosaic_input_ring_bytes();
     return mapping;
 }
 
