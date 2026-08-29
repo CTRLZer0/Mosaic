@@ -140,9 +140,7 @@ UserlandSession::UserlandSession(process::CommandLimits limits,
 }
 
 void UserlandSession::persistEnvironment() {
-    if (persistentProfile_ != nullptr) {
-        (void)persistentProfile_->save(environment_);
-    }
+    if (persistentProfile_ != nullptr) (void)persistentProfile_->save(environment_);
 }
 
 process::CommandResult UserlandSession::run(std::string_view commandLine) {
@@ -177,16 +175,13 @@ std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
     spec.terminalSize = terminalSize;
     auto process = iterator->second->createProcess(std::move(spec));
     if (process == nullptr) return {};
-    return std::make_unique<GenerationBoundRuntimeProcess>(
-        std::move(process), lifetime_);
+    return std::make_unique<GenerationBoundRuntimeProcess>(std::move(process), lifetime_);
 }
 
 bool UserlandSession::supports(std::string_view command) const {
     if (!active()) return false;
-    if (runtime_.supports(command)) return true;
-    auto copy = environment_;
-    std::string error;
-    return process::detail::resolveExecutable(copy, command, error).has_value();
+    auto environment = environment_;
+    return runtime_.supports(command, environment);
 }
 
 std::vector<std::string> UserlandSession::supportedCommands() const {
@@ -213,11 +208,9 @@ UserlandRuntimeHost::~UserlandRuntimeHost() {
     invalidate();
 }
 
-bool UserlandRuntimeHost::installRuntime(
-    const std::shared_ptr<process::RuntimeAdapter>& adapter) {
+bool UserlandRuntimeHost::installRuntime(const std::shared_ptr<process::RuntimeAdapter>& adapter) {
     if (!active() || adapter == nullptr) return false;
     const process::RuntimeDescriptor descriptor = adapter->descriptor();
-
     std::lock_guard<std::mutex> lock(runtimeMutex_);
     if (!active() || !process::registerRuntimeAdapter(*registry_, adapter)) return false;
 
@@ -235,8 +228,7 @@ bool UserlandRuntimeHost::installTool(std::string name,
                                       process::ToolRegistry::Handler handler,
                                       std::string description) {
     if (!active()) return false;
-    return registry_->registerTool(
-        std::move(name), std::move(handler), std::move(description));
+    return registry_->registerTool(std::move(name), std::move(handler), std::move(description));
 }
 
 std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSessionWithProfile(
@@ -253,8 +245,7 @@ std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSessionWithProfile(
         limits_, registry_, std::move(runtimeSnapshot), lifetime_, std::move(config), std::move(profile)));
 }
 
-std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(
-    UserlandSessionConfig config) const {
+std::unique_ptr<UserlandSession> UserlandRuntimeHost::createSession(UserlandSessionConfig config) const {
     return createSessionWithProfile(std::move(config), {});
 }
 
