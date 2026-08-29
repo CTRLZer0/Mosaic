@@ -6,15 +6,15 @@
  *
  * Module: Shared runtime/tool installation plus per-session cwd/environment state.
  * Changelog:
+ * - 2026-08-29: attach session command broker to child-capable runtime invocations.
  * - 2026-08-29: bind generation-aware native executable launcher to sessions.
  * - 2026-08-29: persist desktop-style HOME/PATH/XDG environment profiles.
  * - 2026-08-29: invalidate sessions/processes atomically at runner-generation teardown.
- * - 2026-08-29: serialize runtime install/catalog snapshots and refresh stale aliases.
- * - 2026-08-29: add session-scoped long-lived runtime process creation.
  * - 2026-08-29: initial userland host/session implementation.
  */
 #include <mosaic/runtime/UserlandRuntime.h>
 #include <mosaic/runtime/UserlandEnvironment.h>
+#include <mosaic/process/CommandBroker.h>
 
 #include <algorithm>
 #include <atomic>
@@ -156,9 +156,15 @@ std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
     if (terminal && (terminalSize.columns == 0 || terminalSize.rows == 0)) return {};
     const auto iterator = runtimeAdapters_.find(runtimeCommandName(arguments.front()));
     if (iterator == runtimeAdapters_.end() || iterator->second == nullptr) return {};
+
     process::RuntimeProcessSpec spec;
     spec.arguments = std::move(arguments);
     spec.environment = environment_;
+    const auto descriptor = iterator->second->descriptor();
+    if (process::runtimeHasCapability(descriptor.capabilities,
+                                      process::RuntimeCapability::ChildTools)) {
+        spec.commandBroker = std::make_shared<process::CommandBroker>(runtime_, environment_);
+    }
     spec.terminal = terminal;
     spec.terminalSize = terminalSize;
     auto child = iterator->second->createProcess(std::move(spec));
