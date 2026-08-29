@@ -5,6 +5,7 @@
  *
  * Module: adaptive admission, heartbeat accounting and generation-bound LRU eviction.
  * Changelog:
+ * - 2026-08-29: track independent scene focus owners for correct multi-display LRU.
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicRunnerResourceManager.h"
@@ -20,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 NSNotificationName const MOSAICRunnerResourceStateDidChangeNotification =
     @"MOSAICRunnerResourceStateDidChangeNotification";
+
+static NSString* const kMosaicLegacyFocusOwner = @"process.legacy-focus";
 
 static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runner.resources"
@@ -52,7 +55,9 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
 @property(nonatomic, strong) dispatch_queue_t queue;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MOSAICRunnerResourceReservation*>* pending;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MOSAICRunnerResourceSession*>* sessions;
-@property(nonatomic, copy, nullable) NSString* focusedToken;
+/// ownerKey -> reservation token. Different UIWindowScenes may protect
+/// different sessions at the same time.
+@property(nonatomic, strong) NSMutableDictionary<NSString*, NSString*>* focusedTokensByOwner;
 @property(nonatomic, assign) MOSAICRunnerMemoryPressureState pressureState;
 @end
 
@@ -71,6 +76,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     _queue = dispatch_queue_create("dev.mosaic.runner.resource-manager", DISPATCH_QUEUE_SERIAL);
     _pending = [NSMutableDictionary dictionary];
     _sessions = [NSMutableDictionary dictionary];
+    _focusedTokensByOwner = [NSMutableDictionary dictionary];
     _pressureState = MOSAICRunnerMemoryPressureStateNormal;
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(applicationMemoryWarning:)
@@ -201,6 +207,20 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     return nil;
 }
 
+- (BOOL)sessionIsFocusedLocked:(MOSAICRunnerResourceSession*)session {
+    if (session == nil || session.reservation.token.length == 0) return NO;
+    return [self.focusedTokensByOwner.allValues containsObject:session.reservation.token];
+}
+
+- (NSUInteger)focusOwnerCountForSessionLocked:(MOSAICRunnerResourceSession*)session {
+    if (session == nil || session.reservation.token.length == 0) return 0;
+    NSUInteger count = 0;
+    for (NSString* token in self.focusedTokensByOwner.allValues) {
+        if ([token isEqualToString:session.reservation.token]) ++count;
+    }
+    return count;
+}
+
 - (void)guestController:(MosaicGuestConsoleController*)controller
    didStartWithInputKey:(NSString*)inputKey {
     if (controller == nil || inputKey.length == 0) return;
@@ -230,27 +250,36 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
         if (pending != nil) [self.pending removeObjectForKey:pending.token];
         MOSAICRunnerResourceSession* session = [self sessionForControllerLocked:controller];
         if (session != nil) {
-            if ([self.focusedToken isEqualToString:session.reservation.token]) self.focusedToken = nil;
-            [self.sessions removeObjectForKey:session.reservation.token];
+            NSString* token = session.reservation.token;
+            NSArray<NSString*>* owners = [self.focusedTokensByOwner allKeysForObject:token];
+            [self.focusedTokensByOwner removeObjectsForKeys:owners];
+            [self.sessions removeObjectForKey:token];
         }
         [self evaluatePressureEvictionLocked:@"Il limite dinamico è diminuito dopo la terminazione di un guest."];
         [self postStateChange];
     });
 }
 
-- (void)noteFocusForGuestController:(MosaicGuestConsoleController*)controller {
+- (void)noteFocusForGuestController:(MosaicGuestConsoleController*)controller
+                            ownerKey:(NSString*)ownerKey {
+    if (ownerKey.length == 0) return;
+    NSString* stableOwner = [ownerKey copy];
     dispatch_async(self.queue, ^{
         if (controller == nil) {
-            self.focusedToken = nil;
+            [self.focusedTokensByOwner removeObjectForKey:stableOwner];
             [self postStateChange];
             return;
         }
         MOSAICRunnerResourceSession* session = [self sessionForControllerLocked:controller];
         if (session == nil) return;
         session.lastFocusDate = NSDate.date;
-        self.focusedToken = session.reservation.token;
+        self.focusedTokensByOwner[stableOwner] = session.reservation.token;
         [self postStateChange];
     });
+}
+
+- (void)noteFocusForGuestController:(MosaicGuestConsoleController*)controller {
+    [self noteFocusForGuestController:controller ownerKey:kMosaicLegacyFocusOwner];
 }
 
 static NSUInteger MosaicMetricAfterToken(NSString* line, NSString* token) {
@@ -298,13 +327,16 @@ static NSUInteger MosaicMetricAfterToken(NSString* line, NSString* token) {
     MOSAICRunnerResourceSession* selected = nil;
     for (MOSAICRunnerResourceSession* session in self.sessions.allValues) {
         if (session.evictionRequested) continue;
-        BOOL focused = [self.focusedToken isEqualToString:session.reservation.token];
-        if (focused && self.sessions.count > 1) continue;
+        if ([self sessionIsFocusedLocked:session] && self.sessions.count > 1) continue;
         if (selected == nil || [session.lastFocusDate compare:selected.lastFocusDate] == NSOrderedAscending) {
             selected = session;
         }
     }
     if (selected != nil || self.sessions.count <= 1) return selected;
+
+    // If every live guest is focused by some independent scene, capacity must
+    // still be enforceable under critical pressure. Fall back to the oldest
+    // focused session rather than violating the dynamic limit indefinitely.
     for (MOSAICRunnerResourceSession* session in self.sessions.allValues) {
         if (session.evictionRequested) continue;
         if (selected == nil || [session.lastFocusDate compare:selected.lastFocusDate] == NSOrderedAscending)
@@ -372,6 +404,7 @@ static NSUInteger MosaicMetricAfterToken(NSString* line, NSString* token) {
         for (MOSAICRunnerResourceSession* session in self.sessions.allValues) {
             NSUInteger slot = NSNotFound; uint64_t generation = 0;
             (void)MOSAICRunnerTransportKeyParse(session.inputKey, &slot, &generation);
+            NSUInteger focusOwners = [self focusOwnerCountForSessionLocked:session];
             [rows addObject:@{
                 @"appKey": session.reservation.appKey ?: @"",
                 @"inputKey": session.inputKey ?: @"",
@@ -379,7 +412,8 @@ static NSUInteger MosaicMetricAfterToken(NSString* line, NSString* token) {
                 @"generation": @(generation),
                 @"rssMB": @(session.rssMB),
                 @"availableMB": @(session.availableMB),
-                @"focused": @([self.focusedToken isEqualToString:session.reservation.token]),
+                @"focused": @(focusOwners > 0),
+                @"focusOwners": @(focusOwners),
                 @"evictionRequested": @(session.evictionRequested),
                 @"lastFocus": @([session.lastFocusDate timeIntervalSince1970]),
             }];
