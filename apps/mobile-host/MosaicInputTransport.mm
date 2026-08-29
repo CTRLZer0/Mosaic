@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: replace periodic fast-input drain wakeups with an armed Darwin doorbell.
  * - 2026-08-29: resolve binary and JSON input lanes from generation-bound slot keys.
  * - 2026-08-29: protect ring create/map paths with no-follow openat directory traversal.
  * - 2026-08-29: use no-follow openat directory walks for ordered text sidecars.
@@ -27,12 +28,14 @@
 
 #include <fcntl.h>
 #include <math.h>
+#include <notify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
 static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
+static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 
 // Keep the old writer available only for legacy/non-slot input keys while
@@ -98,6 +101,20 @@ static NSString* MosaicSafeFastInputKey(NSString* inputKey) {
         if (![allowed characterIsMember:[inputKey characterAtIndex:index]]) return nil;
     }
     return inputKey;
+}
+
+static NSString* MosaicFastInputNotificationName(NSString* inputKey) {
+    NSString* safeKey = MosaicSafeFastInputKey(inputKey);
+    return safeKey.length > 0
+        ? [kMosaicFastInputNotifyPrefix stringByAppendingString:safeKey] : nil;
+}
+
+static void MosaicPostFastInputWake(NSString* inputKey) {
+    NSString* name = MosaicFastInputNotificationName(inputKey);
+    if (name.length == 0) return;
+    // The notification is only a doorbell. The mmap ring remains the sole
+    // source of truth, so duplicate/spurious notifications are harmless.
+    (void)notify_post(name.UTF8String);
 }
 
 static NSString* MosaicInputAppGroup(NSString* inputKey) {
@@ -417,7 +434,7 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
 
     os_unfair_lock_lock(&MosaicInputRingLock);
     MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, inputKey);
-    if (mapping == nil) {
+    if (mapping == nil || !mosaic_input_ring_consumer_is_ready(mapping.ring)) {
         os_unfair_lock_unlock(&MosaicInputRingLock);
         return MOSAICFastInputResultUnavailable;
     }
@@ -437,6 +454,8 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
+    const BOOL shouldWake = sent && mosaic_input_ring_consumer_needs_wakeup(mapping.ring);
+    NSString* wakeInputKey = shouldWake ? mapping.inputKey : nil;
     if (sidecarDirectoryFD >= 0) {
         if (!sent && sidecarFilename.length > 0) {
             unlinkat(sidecarDirectoryFD, sidecarFilename.UTF8String, 0);
@@ -445,6 +464,7 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
+    if (shouldWake) MosaicPostFastInputWake(wakeInputKey);
     if (sent) return MOSAICFastInputResultSent;
     if (mosaic_input_ring_kind_is_coalescible(normalized.kind)) {
         return MOSAICFastInputResultDroppedCoalescible;
