@@ -21,6 +21,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
     MosaicGuestConsoleController+MenuBridge.mm
@@ -108,6 +109,11 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+# Preserve the existing JSONL implementation as the slow/control-plane writer.
+# MosaicInputTransport.mm owns the public symbol and routes hot input into the
+# mmap ring before falling back to this renamed implementation.
+set_source_files_properties(MosaicLaunch.mm PROPERTIES
+    COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
@@ -122,6 +128,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
     mosaic::compatibility
+    mosaic::core
     mosaic::process
     mosaic::runtime
     mosaic::store
