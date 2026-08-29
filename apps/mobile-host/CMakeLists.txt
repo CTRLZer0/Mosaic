@@ -88,6 +88,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicScenePhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
+    MosaicStoreVisualPolish.mm
     MosaicStoreController.mm
     MosaicGridController.mm
     MosaicGridController+DesktopChrome.mm
