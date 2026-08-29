@@ -6,6 +6,7 @@
  *
  * Module: Thread-safe registration and invocation of in-process userland tools.
  * Changelog:
+ * - 2026-08-29: make grouped runtime/alias registration atomic under one lock.
  * - 2026-08-29: reject path-like names at registration and keep lookup normalization read-only.
  * - 2026-08-29: initial registry implementation.
  */
@@ -14,6 +15,7 @@
 #include <algorithm>
 #include <cctype>
 #include <exception>
+#include <unordered_set>
 #include <utility>
 
 namespace mosaic::process {
@@ -46,15 +48,38 @@ bool ToolRegistry::validName(std::string_view name) {
     return true;
 }
 
+bool ToolRegistry::validRegistrationName(std::string_view name) {
+    return name.find('/') == std::string_view::npos &&
+        name.find('\\') == std::string_view::npos && validName(name);
+}
+
 bool ToolRegistry::registerTool(std::string name, Handler handler, std::string description) {
-    if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
-    if (!validName(name) || !handler) return false;
+    std::vector<Registration> registrations;
+    registrations.push_back(Registration{
+        std::move(name), std::move(handler), std::move(description)});
+    return registerTools(std::move(registrations));
+}
+
+bool ToolRegistry::registerTools(std::vector<Registration> registrations) {
+    if (registrations.empty()) return false;
+
+    std::unordered_set<std::string> batchNames;
+    batchNames.reserve(registrations.size());
+    for (const auto& registration : registrations) {
+        if (!validRegistrationName(registration.name) || !registration.handler) return false;
+        if (!batchNames.insert(registration.name).second) return false;
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    auto [iterator, inserted] = entries_.emplace(
-        std::move(name), Entry{std::move(handler), std::move(description)});
-    (void)iterator;
-    return inserted;
+    for (const auto& registration : registrations) {
+        if (entries_.find(registration.name) != entries_.end()) return false;
+    }
+    for (auto& registration : registrations) {
+        entries_.emplace(
+            std::move(registration.name),
+            Entry{std::move(registration.handler), std::move(registration.description)});
+    }
+    return true;
 }
 
 bool ToolRegistry::unregisterTool(std::string_view name) {
