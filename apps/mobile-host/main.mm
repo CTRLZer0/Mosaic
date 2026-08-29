@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
  * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
  * - 2026-08-29: make the snapshot-backed phone experience the primary iPhone presenter.
@@ -86,7 +87,10 @@
                    dispatch_get_main_queue(), ^{
         [hostController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+    // The first guest expose is asynchronous: wait until the runner has had
+    // enough time to publish its first backing-store/IOSurface frame instead
+    // of capturing the initial black placeholder.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self captureAutomationScreenshot];
     });
