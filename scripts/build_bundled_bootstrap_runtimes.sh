@@ -5,6 +5,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Builds curl + POSIX tools + POSIX shell archives and deterministic
 #         manifests for installation without a network catalog.
+# Changelog:
+# - 2026-08-29: invoke repository builders explicitly through bash; executable
+#               file mode is not part of the package-builder contract.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,11 +27,11 @@ capture_value() {
 }
 
 MOSAIC_RUNTIME_OUTPUT="$PACKAGE_OUT" \
-  "$ROOT/scripts/build_curl_runtime_ios.sh" | tee "$TMP/curl.env"
+  bash "$ROOT/scripts/build_curl_runtime_ios.sh" | tee "$TMP/curl.env"
 MOSAIC_RUNTIME_OUTPUT="$PACKAGE_OUT" \
-  "$ROOT/scripts/build_posix_tools_runtime_mosaic.sh" | tee "$TMP/posix-tools.env"
+  bash "$ROOT/scripts/build_posix_tools_runtime_mosaic.sh" | tee "$TMP/posix-tools.env"
 MOSAIC_RUNTIME_OUTPUT="$PACKAGE_OUT" \
-  "$ROOT/scripts/build_posix_shell_runtime_ios.sh" | tee "$TMP/posix-shell.env"
+  bash "$ROOT/scripts/build_posix_shell_runtime_ios.sh" | tee "$TMP/posix-shell.env"
 
 CURL_PACKAGE="$(capture_value "$TMP/curl.env" MOSAIC_CURL_PACKAGE)"
 CURL_VERSION="$(capture_value "$TMP/curl.env" MOSAIC_CURL_VERSION)"
