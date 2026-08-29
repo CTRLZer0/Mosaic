@@ -173,7 +173,7 @@ def verify_runner_identity(root: Path) -> None:
     require(handler_text, '"runnerGeneration": generation', handler)
     require(handler_text, "acquireLivenessLease", handler)
     require(handler_text, 'appendingPathComponent("liveness.lock")', handler)
-    require(handler_text, "Darwin.flock(fd, LOCK_EX | LOCK_NB)", handler)
+    require(handler_text, "flock(fd, LOCK_EX | LOCK_NB)", handler)
     require(handler_text, "O_NOFOLLOW", handler)
     require(handler_text, "_exit(0)", handler)
     require(handler_text, "_exit(1)", handler)
