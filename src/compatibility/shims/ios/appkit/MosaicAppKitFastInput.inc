@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: use standard C zero initialization in the Objective-C transport unit.
  * - 2026-08-29: dispatch binary records directly into NSEvent without JSON containers.
  * - 2026-08-29: harden ring-creation wakeup against ftruncate/initialization races.
  * - 2026-08-29: initial mmap consumer, directory wakeup and 120 Hz drain.
@@ -203,13 +204,13 @@ static void MosaicFastInputDrain(void) {
 
     @autoreleasepool {
         static const NSUInteger kMaximumRecordsPerTick = 256;
-        MosaicInputRingRecord pendingMove = {};
-        MosaicInputRingRecord pendingScroll = {};
+        MosaicInputRingRecord pendingMove = {0};
+        MosaicInputRingRecord pendingScroll = {0};
         BOOL hasMove = NO;
         BOOL hasScroll = NO;
 
         for (NSUInteger index = 0; index < kMaximumRecordsPerTick; ++index) {
-            MosaicInputRingRecord record = {};
+            MosaicInputRingRecord record = {0};
             if (!mosaic_input_ring_pop(MosaicFastInputRing, &record)) break;
 
             if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE) {
