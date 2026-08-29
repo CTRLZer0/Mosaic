@@ -88,6 +88,14 @@
     <string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Mosaic uses the local network only when a guest application you run requests LAN services.</string>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>dev.mosaic.Mobile.toolchain-refresh</string>
+    </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>fetch</string>
+    </array>
 @MOSAIC_MOBILE_DEVICE_FAMILY_PLIST@
     <key>UIApplicationSceneManifest</key>
     <dict>
