@@ -7,6 +7,7 @@
  * Module: Bounded byte-oriented stdin/stdout/stderr transport with terminal
  *         resize, signal and exit-status semantics for virtual processes.
  * Changelog:
+ * - 2026-08-29: expose single-stream chunk drain for C/Swift frontends.
  * - 2026-08-29: initial virtual PTY/process transport contract.
  */
 #pragma once
@@ -78,6 +79,7 @@ public:
     size_t pendingStdinBytes() const;
 
     ProcessIOStatus writeOutput(ProcessStream stream, std::string_view bytes);
+    std::optional<ProcessOutputChunk> takeOutputChunk(size_t maxBytes);
     std::vector<ProcessOutputChunk> takeOutput(size_t maxBytes);
     size_t pendingOutputBytes() const;
 
