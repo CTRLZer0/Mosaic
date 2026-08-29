@@ -64,6 +64,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicAccountController.mm
     MosaicRunnerSlotCoordinator.mm
     MosaicDeviceLabBridge.mm
+    MosaicDeviceLabBootstrap.mm
     MosaicDeviceLabSettingsController.mm
     MosaicDesktopAppearance.mm
     MosaicDefaultWallpaperView.mm
