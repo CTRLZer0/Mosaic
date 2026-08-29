@@ -45,6 +45,8 @@ The binary record carries up to 96 bytes of UTF-8 key/text data. A larger `inser
 
 The current Objective-C presenter API still materializes its small normalized event dictionary before entering the router. This is no longer serialized on the binary path. A future typed presenter API may remove that final host-side object allocation without changing the ring ABI or guest behavior.
 
+If even the 128-slot critical reserve is exhausted, a critical transition degrades to the JSON fallback rather than being silently lost. That state represents severe consumer starvation; ordering between an already queued ring backlog and the fallback record is not promised. Device diagnostics should treat non-coalescible ring exhaustion as a transport-health fault, not as ordinary backpressure.
+
 ### Guest wakeup
 
 The AppKit compatibility process does not continuously poll for ring creation.
