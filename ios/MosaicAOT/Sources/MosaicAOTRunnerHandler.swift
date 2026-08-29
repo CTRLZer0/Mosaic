@@ -283,7 +283,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         guard fd >= 0 else {
             throw runnerError("Impossibile creare la lease di liveness del runner.")
         }
-        guard Darwin.flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             let code = errno
             close(fd)
             let detail = strerror(code).map { String(cString: $0) } ?? "errore sconosciuto"
@@ -471,7 +471,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw error
         }
 
-        try FileManager.default.setAttributes(
+        try fileManager.setAttributes(
             [.posixPermissions: 0o755],
             ofItemAtPath: destinationExecutable.path
         )
