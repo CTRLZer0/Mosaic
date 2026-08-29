@@ -28,6 +28,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+LiveConsole.mm
     MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
