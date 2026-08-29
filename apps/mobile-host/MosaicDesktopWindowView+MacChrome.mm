@@ -39,6 +39,10 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
 
 @interface MosaicDesktopWindowView (MacChromePrivate)
 - (instancetype)mosaic_macInitWithTitle:(NSString*)title icon:(UIImage* _Nullable)icon;
+- (void)mosaic_styleTrafficLightButton:(UIButton*)button
+                                  color:(UIColor*)color
+                                 symbol:(NSString*)symbol
+                                xOffset:(CGFloat)xOffset;
 - (void)mosaic_trafficTouchDown:(UIButton*)sender;
 - (void)mosaic_trafficTouchUp:(UIButton*)sender;
 - (void)mosaic_trafficHover:(UIHoverGestureRecognizer*)gesture;
