@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: selector diagnostics and the shared optional-surface base class.
  * Changelog:
+ * - 2026-08-29 — load Qt OpenGL drawable-view, palette and exact NSOpenGL contracts.
  * - 2026-08-29 — disable expensive Qt plugin/QPA tracing unless Mosaic diagnostics are explicitly enabled.
  * - 2026-08-29 — load the multi-window Qt lifecycle bridge.
  * - 2026-08-29 — load the Qt Cocoa modal-session bridge.
@@ -146,3 +147,7 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 #include "MosaicAppKitQtWindowExtras.inc"
 #include "MosaicAppKitQtModal.inc"
 #include "MosaicAppKitQtWindowLifecycle.inc"
+#include "MosaicAppKitQtColors.inc"
+#include "MosaicAppKitQtOpenGLView.inc"
+#include "MosaicAppKitQtOpenGL.inc"
+#include "MosaicAppKitQtOpenGLABI.inc"
