@@ -5,10 +5,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: type-safe AppKit system colors required by Qt Cocoa bootstrap.
  * Changelog:
+ * - 2026-08-29 — harden palette validation for the iPhoneOS Objective-C compiler.
  * - 2026-08-29 — guarantee Qt 6.8 palette selectors return NSColor objects.
  */
 
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -134,12 +136,13 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     }
 
     SEL alternatingSelector = sel_registerName("alternatingContentBackgroundColors");
-    id alternating = [colorClass respondsToSelector:alternatingSelector]
+    id alternatingValue = [colorClass respondsToSelector:alternatingSelector]
         ? ((id (*)(id, SEL))objc_msgSend)(colorClass, alternatingSelector) : nil;
-    BOOL validAlternating = [alternating isKindOfClass:NSArray.class] &&
-                            [alternating count] >= 2 &&
-                            [alternating[0] isKindOfClass:colorClass] &&
-                            [alternating[1] isKindOfClass:colorClass];
+    NSArray* alternatingColors = [alternatingValue isKindOfClass:[NSArray class]]
+        ? (NSArray*)alternatingValue : nil;
+    BOOL validAlternating = alternatingColors.count >= 2 &&
+                            [[alternatingColors objectAtIndex:0] isKindOfClass:colorClass] &&
+                            [[alternatingColors objectAtIndex:1] isKindOfClass:colorClass];
     if (!validAlternating) {
         fprintf(stderr, "[MosaicAppKit] invalid Qt alternating background color contract\n");
     }
