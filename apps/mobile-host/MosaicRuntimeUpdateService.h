@@ -6,6 +6,7 @@
  *
  * Module: Downloads, verifies, signs, installs and rolls back runtime packages.
  * Changelog:
+ * - 2026-08-29: expose product-facing package display metadata.
  * - 2026-08-29: support one catalog source containing multiple runtime manifests.
  * - 2026-08-29: initial service contract.
  */
@@ -16,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MOSAICRuntimeUpdateInfo : NSObject
 @property(nonatomic, copy) NSString* packageID;
 @property(nonatomic, copy) NSString* displayName;
+@property(nonatomic, copy) NSString* summary;
 @property(nonatomic, copy) NSString* availableVersion;
 @property(nonatomic, copy, nullable) NSString* installedVersion;
 @property(nonatomic, copy) NSString* manifestText;
