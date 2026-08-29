@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: selector diagnostics and the shared optional-surface base class.
  * Changelog:
+ * - 2026-08-29 — load the Qt Cocoa modal-session bridge.
  * - 2026-08-29 — load Qt 6.8 window bootstrap extras.
  * - 2026-08-29 — load the ABI-correct Qt Cocoa window compatibility contract.
  * - 2026-08-28 — stop fabricating ABI-unsafe signatures for unknown selectors.
@@ -121,3 +122,4 @@ static void MosaicReturnZero(NSInvocation* invocation) {
 // checked-in project configurations.
 #include "MosaicAppKitQtWindow.inc"
 #include "MosaicAppKitQtWindowExtras.inc"
+#include "MosaicAppKitQtModal.inc"
