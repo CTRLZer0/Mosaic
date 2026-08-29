@@ -5,11 +5,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-29 — make fatal-signal logging async-signal-safe and remove steady-state fsync/heartbeat overhead.
+ * - 2026-08-29 — make verbose Qt/guest diagnostics explicit opt-in and canonicalize staged source roots.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
  * - 2026-08-28 — pass the process environment to guest main entry points.
  * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
- * - 2026-08-28 — append a post-signal backtrace to persistent guest logs.
  */
 
 import Darwin
@@ -19,6 +20,19 @@ nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
 
+private func mosaicDiagnosticsEnabled() -> Bool {
+    guard let raw = getenv("MOSAIC_DIAGNOSTICS") else { return false }
+    switch String(cString: raw).lowercased() {
+    case "1", "true", "on", "yes": return true
+    default: return false
+    }
+}
+
+// Fatal-signal context is deliberately tiny. backtrace(), symbolication,
+// Foundation, locks and fsync are not async-signal-safe and can deadlock when
+// the signal was raised while malloc/dyld/Foundation already held a lock. The
+// persistent log gets a deterministic terminal marker; richer diagnostics are
+// collected by normal runner paths before/after execution where it is safe.
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     let fd = mosaicCrashLogFD
     if fd >= 0 {
@@ -35,17 +49,6 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
         message.withUTF8Buffer { bytes in
             _ = write(fd, bytes.baseAddress, bytes.count)
         }
-        let stackHeader = "[MosaicRunner] crash backtrace:\n"
-        stackHeader.withCString { bytes in
-            _ = write(fd, bytes, strlen(bytes))
-        }
-        withUnsafeTemporaryAllocation(of: UnsafeMutableRawPointer?.self, capacity: 64) { frames in
-            let frameCount = backtrace(frames.baseAddress, Int32(frames.count))
-            if frameCount > 0 {
-                backtrace_symbols_fd(frames.baseAddress, frameCount, fd)
-            }
-        }
-        _ = fsync(fd)
     }
     _exit(128 + signal)
 }
@@ -186,8 +189,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
                     setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
                 }
-                setenv("QT_DEBUG_PLUGINS", "1", 1)
-                setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
+                if mosaicDiagnosticsEnabled() {
+                    setenv("QT_DEBUG_PLUGINS", "1", 1)
+                    setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
+                } else {
+                    setenv("QT_DEBUG_PLUGINS", "0", 1)
+                    setenv("QT_LOGGING_RULES", "qt.qpa.*=false", 1)
+                }
 
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
@@ -254,23 +262,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                     let argument = strdup(executableURL.path)
                     defer { free(argument) }
-                    let diagnosticFlags = [
-                        "--single-process",
-                        "--no-sandbox",
-                        "--enable-logging=stderr",
-                        "--disable-breakpad",
-                        "--js-flags=--max-old-space-size=512",
-                    ]
-                    var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
-                    defer {
-                        for flag in arguments.dropFirst() {
-                            free(flag)
-                        }
-                    }
-                    for flag in diagnosticFlags {
-                        arguments.append(strdup(flag))
-                    }
-                    arguments.append(nil)
+                    var arguments: [UnsafeMutablePointer<CChar>?] = [argument, nil]
                     try self.writeProgress(
                         phase: "running",
                         message: "Entry point avviato nel runner AOT (main thread).",
@@ -367,7 +359,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
         let output = try FileHandle(forWritingTo: url)
         try output.seekToEnd()
-        let crashLogFD = open(url.path, O_WRONLY | O_APPEND)
+        let crashLogFD = open(url.path, O_WRONLY | O_APPEND | O_CLOEXEC)
         guard crashLogFD >= 0 else {
             try? output.close()
             throw runnerError("Impossibile aprire il log del runner.")
@@ -389,8 +381,10 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 return
             }
             outputLock.lock()
+            // FileHandle writes into the kernel page cache. Do not synchronize
+            // every stdout/stderr chunk: Qt plugin traces can otherwise turn a
+            // launch into hundreds of forced-storage flushes per second.
             try? output.write(contentsOf: data)
-            try? output.synchronize()
             outputLock.unlock()
         }
 
@@ -401,28 +395,32 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
         outputLock.lock()
         try? output.write(contentsOf: Data("[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n".utf8))
-        try? output.synchronize()
         outputLock.unlock()
 
-        let mainProbe = MainThreadProbe()
-        mainProbe.arm(period: 5.0)
-        defer { mainProbe.stop() }
+        let diagnostics = mosaicDiagnosticsEnabled()
+        let mainProbe: MainThreadProbe? = diagnostics ? MainThreadProbe() : nil
+        mainProbe?.arm(period: 5.0)
+        defer { mainProbe?.stop() }
+
         let startedTick = Date()
-        let heartbeat = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        heartbeat.schedule(deadline: .now() + 5.0, repeating: 5.0)
-        heartbeat.setEventHandler {
-            let elapsed = Int(Date().timeIntervalSince(startedTick))
-            let availableMB = os_proc_available_memory() / (1024 * 1024)
-            let residentMB = mosaicResidentMemoryMB()
-            outputLock.lock()
-            try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe.count)\n".utf8))
-            try? output.synchronize()
-            outputLock.unlock()
+        let heartbeat: DispatchSourceTimer? = diagnostics
+            ? DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            : nil
+        if let heartbeat {
+            heartbeat.schedule(deadline: .now() + 5.0, repeating: 5.0, leeway: .milliseconds(500))
+            heartbeat.setEventHandler {
+                let elapsed = Int(Date().timeIntervalSince(startedTick))
+                let availableMB = os_proc_available_memory() / (1024 * 1024)
+                let residentMB = mosaicResidentMemoryMB()
+                outputLock.lock()
+                try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe?.count ?? 0)\n".utf8))
+                outputLock.unlock()
+            }
+            heartbeat.resume()
         }
-        heartbeat.resume()
 
         defer {
-            heartbeat.cancel()
+            heartbeat?.cancel()
             fflush(nil)
             dup2(savedStdout, STDOUT_FILENO)
             dup2(savedStderr, STDERR_FILENO)
@@ -474,18 +472,28 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let fileManager = FileManager.default
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
         guard !cacheKey.isEmpty,
+              cacheKey.count <= 160,
               cacheKey.unicodeScalars.allSatisfy({ allowed.contains($0) }),
               !executableRelativePath.hasPrefix("/"),
+              executableRelativePath.count <= 1024,
               !executableRelativePath.split(separator: "/").contains("..")
         else {
             throw runnerError("Percorso del bundle guest non valido.")
         }
 
+        // standardizedFileURL is lexical. Resolve symlinks before the boundary
+        // comparison so an app-group symlink cannot redirect staging into a
+        // different container or system location.
         let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true)
+            .resolvingSymlinksInPath()
             .standardizedFileURL
-        let allowedSourceRoot = groupURL
+        let allowedSourceRootURL = groupURL
             .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
-            .standardizedFileURL.path + "/"
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        let allowedSourceRoot = allowedSourceRootURL.path.hasSuffix("/")
+            ? allowedSourceRootURL.path
+            : allowedSourceRootURL.path + "/"
         guard sourceBundle.path.hasPrefix(allowedSourceRoot) else {
             throw runnerError("Il bundle guest non proviene dal contenitore della runner slot.")
         }
