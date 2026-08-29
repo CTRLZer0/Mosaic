@@ -6,7 +6,9 @@
  *
  * Module: Updateable tar/unzip/gzip/gunzip commands backed by libarchive/zlib.
  *         Archive extraction rejects absolute paths and parent traversal.
- * Changelog: 2026-08-29 — initial provider.
+ * Changelog:
+ * - 2026-08-29 — harden C++ path construction during archive validation.
+ * - 2026-08-29 — initial provider.
  */
 #include <mosaic/runtime/RuntimeProviderABI.h>
 #include "../common/MosaicProviderStdio.h"
@@ -35,7 +37,7 @@ std::atomic<InvocationState*> activeInvocation{nullptr};
 
 bool safeArchivePath(std::string_view path) {
     if (path.empty() || path.front() == '/') return false;
-    fs::path parsed(std::string(path));
+    fs::path parsed{std::string(path)};
     for (const auto& component : parsed) {
         if (component == "..") return false;
     }
@@ -163,8 +165,6 @@ int runUnzip(const std::vector<std::string>& argv) {
         } else if (argv[index] == "-l") {
             list = true;
         } else if (!argv[index].empty() && argv[index][0] == '-') {
-            // -q/-o are accepted compatibility hints; libarchive extraction is
-            // already noninteractive and overwrites according to disk writer.
             if (argv[index] != "-q" && argv[index] != "-o") return 2;
         } else if (archivePath.empty()) {
             archivePath = argv[index];
