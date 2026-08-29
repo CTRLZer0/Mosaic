@@ -5,12 +5,14 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Resolves installed userland commands inside the sandbox root and
- *         dispatches shebang scripts back through Mosaic's runtime broker.
+ *         dispatches scripts/runtimes/native images without host fork/exec.
  * Changelog:
+ * - 2026-08-29: route non-shebang executable images to isolated launcher hook.
  * - 2026-08-29: handle env -S and avoid feeding shebang comments to shell parser.
  * - 2026-08-29: initial PATH/shebang execution support.
  */
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ExecutableLauncher.h>
 #include "CommandRuntimeInternal.h"
 
 #include <algorithm>
@@ -99,8 +101,12 @@ std::optional<CommandResult> runPathExecutable(const CommandRuntime& runtime,
     if (firstLine.size() > 4096) return failure(kUsageError, commandName(argv.front()) + ": shebang too long");
     const auto shebang = shebangWords(firstLine);
     if (shebang.empty()) {
-        return failure(126, commandName(argv.front()) +
-            ": executable image requires Mosaic isolated guest launcher");
+        const auto launcher = runtime.executableLauncher();
+        if (launcher == nullptr || !launcher->supportsExecutable(*executable)) {
+            return failure(126, commandName(argv.front()) +
+                ": executable format is not available in this Mosaic session");
+        }
+        return launcher->runExecutable(*executable, argv, environment, standardInput);
     }
 
     std::vector<std::string> interpreter;
@@ -117,8 +123,6 @@ std::optional<CommandResult> runPathExecutable(const CommandRuntime& runtime,
     for (size_t index = shebangArg; index < shebang.size(); ++index) interpreter.push_back(shebang[index]);
 
     if (interpreterName == "sh" || interpreterName == "bash" || interpreterName == "zsh") {
-        // Skip the shebang itself: Mosaic's bounded shell does not treat '#'
-        // as a syntax token, and the interpreter has already consumed it.
         const std::string script((std::istreambuf_iterator<char>(stream)),
                                  std::istreambuf_iterator<char>());
         return runtime.run(script, environment);
