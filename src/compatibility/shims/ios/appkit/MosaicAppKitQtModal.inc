@@ -53,6 +53,12 @@ static void MosaicQtStopTopModalSession(NSApplication* application, NSInteger re
     session->response = response;
 }
 
+static id MosaicQtActiveModalWindow(id application, SEL selector) {
+    (void)selector;
+    MosaicQtModalSessionState* session = MosaicQtTopModalSession(application);
+    return session != NULL ? session->window : nil;
+}
+
 @interface NSApplication (MosaicQtCocoaModalSessionContract)
 - (void*)beginModalSessionForWindow:(NSWindow*)window;
 - (NSInteger)runModalSession:(void*)session;
@@ -63,6 +69,16 @@ static void MosaicQtStopTopModalSession(NSApplication* application, NSInteger re
 @end
 
 @implementation NSApplication (MosaicQtCocoaModalSessionContract)
++ (void)load {
+    // MosaicAppKitQtWindowExtras provides a bootstrap modalWindow selector so
+    // Qt can link safely before any modal loop exists. Install the stateful IMP
+    // here without declaring the same Objective-C method in two categories.
+    class_replaceMethod(self,
+                        NSSelectorFromString(@"modalWindow"),
+                        (IMP)MosaicQtActiveModalWindow,
+                        "@@:");
+}
+
 - (void*)beginModalSessionForWindow:(NSWindow*)window {
     if (window == nil) return NULL;
 
@@ -118,16 +134,5 @@ static void MosaicQtStopTopModalSession(NSApplication* application, NSInteger re
 
 - (void)abortModal {
     MosaicQtStopTopModalSession(self, MosaicNSModalResponseAbort);
-}
-@end
-
-// The bootstrap category's modalWindow implementation intentionally has no
-// state of its own. Replace it here with the active Qt session, if any. This
-// category is included after the bootstrap surface in the same translation
-// unit, making the selector ownership deterministic for MosaicAppKitCompat.
-@implementation NSApplication (MosaicQtCocoaActiveModalWindowContract)
-- (NSWindow*)modalWindow {
-    MosaicQtModalSessionState* session = MosaicQtTopModalSession(self);
-    return session != NULL ? session->window : nil;
 }
 @end
