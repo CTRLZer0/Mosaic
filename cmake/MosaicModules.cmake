@@ -1,15 +1,24 @@
 # Shared helpers for Mosaic modules.
 
 function(mosaic_enable_warnings target)
+    # Keep warning policy on the C-family frontends. Some application targets
+    # also contain Swift; forwarding Clang/MSVC warning switches to swiftc is
+    # invalid and makes mixed-language targets unnecessarily fragile.
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4)
+        target_compile_options(${target} PRIVATE
+            $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
         if(MOSAIC_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE /WX)
+            target_compile_options(${target} PRIVATE
+                $<$<COMPILE_LANGUAGE:C,CXX>:/WX>)
         endif()
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target} PRIVATE
+            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wall>
+            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wextra>
+            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wpedantic>)
         if(MOSAIC_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE -Werror)
+            target_compile_options(${target} PRIVATE
+                $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Werror>)
         endif()
     endif()
 endfunction()
