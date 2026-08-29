@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: protect ring mmap/attach/watcher paths with no-follow openat traversal.
  * - 2026-08-29: traverse text sidecars through no-follow openat directory FDs.
  * - 2026-08-29: consume bounded large-text sidecars in FIFO ring order.
  * - 2026-08-29: make the private transport include self-contained for C declarations.
@@ -36,18 +37,43 @@ static dispatch_source_t MosaicFastInputDirectorySource;
 static BOOL MosaicFastInputRetryScheduled = NO;
 static BOOL MosaicFastInputLogged = NO;
 
-static NSURL* MosaicFastInputDirectoryURL(void) {
-    NSURL* container = MosaicRunnerContainerURL();
-    return container != nil
-        ? [container URLByAppendingPathComponent:@"MosaicRunner/input" isDirectory:YES]
-        : nil;
+static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    return openat(parentFD, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 
-static NSURL* MosaicFastInputRingURL(void) {
-    NSURL* directory = MosaicFastInputDirectoryURL();
-    if (directory == nil) return nil;
-    return [[directory URLByAppendingPathComponent:MosaicMenuSafeGuestKey()]
-        URLByAppendingPathExtension:@"ring"];
+static int MosaicFastInputOpenOrCreateDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    (void)mkdirat(parentFD, name, 0700);
+    return MosaicFastInputOpenDirectoryAt(parentFD, name);
+}
+
+/// Opens MosaicRunner/<transportDirectory> by walking every path component as
+/// a directory FD. No intermediate symlink is ever followed. `create` is used
+/// by the pre-ring watcher so it can exist before the host publishes a ring.
+static int MosaicFastInputOpenTransportDirectory(const char* transportDirectory,
+                                                 BOOL create) {
+    NSURL* container = MosaicRunnerContainerURL();
+    if (container == nil || transportDirectory == NULL) return -1;
+    int groupFD = open(container.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = create
+        ? MosaicFastInputOpenOrCreateDirectoryAt(groupFD, "MosaicRunner")
+        : MosaicFastInputOpenDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int transportFD = create
+        ? MosaicFastInputOpenOrCreateDirectoryAt(runnerFD, transportDirectory)
+        : MosaicFastInputOpenDirectoryAt(runnerFD, transportDirectory);
+    close(runnerFD);
+    return transportFD;
+}
+
+static NSString* MosaicFastInputRingFilename(void) {
+    NSString* guestKey = MosaicMenuSafeGuestKey();
+    return guestKey.length > 0 ? [guestKey stringByAppendingString:@".ring"] : nil;
 }
 
 static void MosaicFastInputUnmap(void) {
@@ -64,14 +90,22 @@ static BOOL MosaicFastInputTryMap(void) {
     }
     MosaicFastInputUnmap();
 
-    NSURL* ringURL = MosaicFastInputRingURL();
-    if (ringURL == nil) return NO;
-    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
+    int inputFD = MosaicFastInputOpenTransportDirectory("input", NO);
+    if (inputFD < 0) return NO;
+    NSString* filename = MosaicFastInputRingFilename();
+    if (filename.length == 0) {
+        close(inputFD);
+        return NO;
+    }
+    int fd = openat(inputFD, filename.UTF8String,
+                    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    close(inputFD);
     if (fd < 0) return NO;
 
     struct stat attributes;
     const size_t expected = mosaic_input_ring_bytes();
-    if (fstat(fd, &attributes) != 0 || attributes.st_size < 0 ||
+    if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+        attributes.st_size < 0 ||
         (uint64_t)attributes.st_size != (uint64_t)expected) {
         close(fd);
         return NO;
@@ -105,26 +139,12 @@ static BOOL MosaicFastInputSidecarTokenIsSafe(NSString* token) {
     return YES;
 }
 
-static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
-    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
-    return openat(parentFD, name,
-                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-}
-
 static int MosaicFastInputOpenTextSessionDirectory(void) {
-    NSURL* container = MosaicRunnerContainerURL();
-    if (container == nil) return -1;
-    int groupFD = open(container.fileSystemRepresentation,
-                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (groupFD < 0) return -1;
-    int runnerFD = MosaicFastInputOpenDirectoryAt(groupFD, "MosaicRunner");
-    close(groupFD);
-    if (runnerFD < 0) return -1;
-    int textFD = MosaicFastInputOpenDirectoryAt(runnerFD, "input-text");
-    close(runnerFD);
+    int textFD = MosaicFastInputOpenTransportDirectory("input-text", NO);
     if (textFD < 0) return -1;
     NSString* guestKey = MosaicMenuSafeGuestKey();
-    int sessionFD = MosaicFastInputOpenDirectoryAt(textFD, guestKey.UTF8String);
+    int sessionFD = guestKey.length > 0
+        ? MosaicFastInputOpenDirectoryAt(textFD, guestKey.UTF8String) : -1;
     close(textFD);
     return sessionFD;
 }
@@ -411,11 +431,10 @@ static void MosaicFastInputAttachOrWatch(void) {
     if (MosaicFastInputFinishAttachIfReady()) return;
     if (MosaicFastInputDirectorySource != nil) return;
 
-    NSURL* directory = MosaicFastInputDirectoryURL();
-    if (directory == nil) return;
-    [NSFileManager.defaultManager createDirectoryAtURL:directory
-                           withIntermediateDirectories:YES attributes:nil error:nil];
-    int directoryFD = open(directory.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
+    // The guest may arrive before the host's first input sample. Create only
+    // the directory hierarchy, through no-follow directory FDs, then watch that
+    // already-open descriptor for ring creation/replacement.
+    int directoryFD = MosaicFastInputOpenTransportDirectory("input", YES);
     if (directoryFD < 0) return;
 
     dispatch_source_t source = dispatch_source_create(
