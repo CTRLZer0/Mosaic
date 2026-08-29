@@ -28,6 +28,10 @@ add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
 
+add_executable(mosaic_installed_command_test installed_command_test.cpp)
+target_link_libraries(mosaic_installed_command_test PRIVATE mosaic::process)
+add_test(NAME installed_command_contracts COMMAND mosaic_installed_command_test)
+
 add_executable(mosaic_runtime_adapter_test runtime_adapter_test.cpp)
 target_link_libraries(mosaic_runtime_adapter_test PRIVATE mosaic::process)
 add_test(NAME runtime_adapter_contracts COMMAND mosaic_runtime_adapter_test)
@@ -115,7 +119,7 @@ endif()
 
 add_executable(mosaic_loader_test loader_test.cpp)
 target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
-if(TARGET mosaic_guest_math AND TARGET mosaic_guest_facade AND
+if(TARGET mosaic_hello_app AND TARGET mosaic_guest_facade AND
    TARGET mosaic_hello_app)
     add_test(NAME unit_loader COMMAND mosaic_loader_test
         "$<TARGET_FILE:mosaic_guest_math>"
