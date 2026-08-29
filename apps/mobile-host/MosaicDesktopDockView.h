@@ -36,6 +36,7 @@ typedef NS_ENUM(NSInteger, MOSAICDockApplicationState) {
 - (void)desktopDockDidRequestFiles:(MosaicDesktopDockView*)dock;
 - (void)desktopDockDidRequestTerminal:(MosaicDesktopDockView*)dock;
 - (void)desktopDockDidRequestStore:(MosaicDesktopDockView*)dock;
+- (void)desktopDockDidRequestSpaces:(MosaicDesktopDockView*)dock;
 - (void)desktopDock:(MosaicDesktopDockView*)dock
  didRequestMinimizeEntry:(MOSAICLibraryEntry*)entry;
 - (void)desktopDock:(MosaicDesktopDockView*)dock

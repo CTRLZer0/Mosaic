@@ -124,6 +124,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 @property(nonatomic, strong) UIButton* filesButton;
 @property(nonatomic, strong) UIButton* terminalButton;
 @property(nonatomic, strong) UIButton* storeButton;
+@property(nonatomic, strong) UIButton* spacesButton;
 @property(nonatomic, strong) UIButton* settingsButton;
 @property(nonatomic, strong) UIButton* edgeButton;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* states;
@@ -168,6 +169,9 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     self.storeButton = [self chromeButtonWithImage:@"bag.fill"
                                       accessibility:@"Store Mosaic"
                                              action:@selector(storeTapped)];
+    self.spacesButton = [self chromeButtonWithImage:@"rectangle.3.group.fill"
+                                       accessibility:@"Desktop Mosaic"
+                                              action:@selector(spacesTapped)];
     self.settingsButton = [self chromeButtonWithImage:@"gearshape.fill"
                                          accessibility:@"Impostazioni Mosaic"
                                                 action:@selector(settingsTapped)];
@@ -324,6 +328,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     } else {
         [spacer.heightAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
     }
+    [self.stackView addArrangedSubview:self.spacesButton];
     [self.stackView addArrangedSubview:self.edgeButton];
     [self.stackView addArrangedSubview:self.settingsButton];
 }
@@ -458,6 +463,10 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 - (void)storeTapped {
     if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestStore:)])
         [self.delegate desktopDockDidRequestStore:self];
+}
+- (void)spacesTapped {
+    if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestSpaces:)])
+        [self.delegate desktopDockDidRequestSpaces:self];
 }
 - (void)settingsTapped { [self.delegate desktopDockDidRequestSettings:self]; }
 - (void)edgeTapped { [self.delegate desktopDockDidRequestEdgeChange:self]; }
