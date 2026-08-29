@@ -5,6 +5,7 @@
  *
  * Module: generation-bound runner leases, packaging checks and slot sanitization.
  * Changelog:
+ * - 2026-08-30: expose immutable slot state/packaging diagnostics.
  * - 2026-08-29: quarantine ambiguous terminations without sanitizing/reusing the slot.
  * - 2026-08-28: fix packaging probe generation construction.
  * - 2026-08-28: initial implementation.
@@ -21,6 +22,15 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runner.slots"
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey : message ?: @"Runner slot error"}];
+}
+
+static NSString* MOSAICRunnerSlotStateName(mosaic::process::RunnerSlotState state) {
+    switch (state) {
+        case mosaic::process::RunnerSlotState::Ready: return @"ready";
+        case mosaic::process::RunnerSlotState::Leased: return @"leased";
+        case mosaic::process::RunnerSlotState::NeedsSanitization: return @"needsSanitization";
+    }
+    return @"unknown";
 }
 
 @implementation MOSAICRunnerLease
@@ -270,6 +280,33 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         }
     });
     return available;
+}
+
+- (NSArray<NSDictionary<NSString*, id>*>*)diagnosticSnapshot {
+    __block NSMutableArray<NSDictionary<NSString*, id>*>* result = [NSMutableArray array];
+    dispatch_sync(self.queue, ^{
+        const auto snapshot = _pool->snapshot();
+        result = [NSMutableArray arrayWithCapacity:snapshot.size()];
+        for (const auto& slot : snapshot) {
+            MOSAICRunnerLease* lease = [[MOSAICRunnerLease alloc] init];
+            lease.slotIndex = slot.index;
+            lease.generation = slot.generation != 0 ? slot.generation : 1;
+            lease.extensionIdentifier = [NSString stringWithUTF8String:slot.extensionIdentifier.c_str()] ?: @"";
+            lease.appGroupIdentifier = [NSString stringWithUTF8String:slot.appGroupIdentifier.c_str()] ?: @"";
+            NSString* appKey = slot.appKey.has_value()
+                ? ([NSString stringWithUTF8String:slot.appKey->c_str()] ?: @"") : @"";
+            [result addObject:@{
+                @"index" : @(slot.index),
+                @"generation" : @(slot.generation),
+                @"state" : MOSAICRunnerSlotStateName(slot.state),
+                @"appKey" : appKey,
+                @"extensionIdentifier" : lease.extensionIdentifier,
+                @"appGroupIdentifier" : lease.appGroupIdentifier,
+                @"packagingAccessible" : @([self leasePackagingAccessible:lease]),
+            }];
+        }
+    });
+    return [result copy];
 }
 
 @end
