@@ -5,7 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Downloads, verifies, signs, installs and rolls back runtime packages.
- * Changelog: 2026-08-29 — initial service contract.
+ * Changelog:
+ * - 2026-08-29: support one catalog source containing multiple runtime manifests.
+ * - 2026-08-29: initial service contract.
  */
 #import <Foundation/Foundation.h>
 
@@ -28,12 +30,16 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MosaicRuntimeUpdateService : NSObject
 + (instancetype)sharedService;
 
-/// Manifest source configured by the user or deployment profile. Updating this
-/// URL never requires rebuilding Mosaic.
-@property(nonatomic, strong, nullable) NSURL* manifestSourceURL;
+/// Catalog source configured by the user or deployment profile. The catalog is
+/// a tiny UTF-8 document containing HTTPS `manifest=` lines. A direct runtime
+/// manifest URL is accepted too for backwards compatibility.
+@property(nonatomic, strong, nullable) NSURL* catalogSourceURL;
 
-- (void)checkForUpdateWithCompletion:(void (^)(MOSAICRuntimeUpdateInfo* _Nullable info,
-                                                NSError* _Nullable error))completion;
+- (void)checkForUpdatesWithCompletion:(void (^)(NSArray<MOSAICRuntimeUpdateInfo*>* updates,
+                                                 NSError* _Nullable error))completion;
+- (void)checkManifestURL:(NSURL*)manifestURL
+              completion:(void (^)(MOSAICRuntimeUpdateInfo* _Nullable info,
+                                    NSError* _Nullable error))completion;
 - (void)installUpdate:(MOSAICRuntimeUpdateInfo*)info
            completion:(void (^)(NSError* _Nullable error))completion;
 - (BOOL)rollbackPackageID:(NSString*)packageID error:(NSError**)error;
