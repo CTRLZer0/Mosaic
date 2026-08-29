@@ -5,6 +5,7 @@
  *
  * Module: exposes only runtime/library metrics Mosaic actually measures.
  * Changelog:
+ * - 2026-08-29: expose cold runner capacity, pressure, RSS/headroom and LRU state.
  * - 2026-08-28: make duration math dependencies explicit.
  * - 2026-08-28: initial implementation.
  */
@@ -12,6 +13,8 @@
 
 #import "MosaicCompatibilityDoctor.h"
 #import "MosaicLibrary.h"
+#import "MosaicRunnerResourceManager.h"
+#import "MosaicRunnerSlotCoordinator.h"
 
 #include <math.h>
 
@@ -19,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MosaicPerformanceCenterController ()
 @property(nonatomic, copy) NSArray<MOSAICLibraryEntry*>* entries;
+@property(nonatomic, copy) NSArray<NSDictionary<NSString*, id>*>* runnerSessions;
 @end
 
 @implementation MosaicPerformanceCenterController
@@ -30,31 +34,52 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Performance Center";
-    self.entries = MOSAICLibraryManager.sharedManager.apps;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"] style:UIBarButtonItemStylePlain
                target:self action:@selector(reloadMetrics)];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(resourceStateDidChange:)
+                                               name:MOSAICRunnerResourceStateDidChangeNotification
+                                             object:nil];
+    [self reloadMetrics];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)resourceStateDidChange:(NSNotification*)notification {
+    (void)notification;
+    [self reloadMetrics];
 }
 
 - (void)reloadMetrics {
     self.entries = MOSAICLibraryManager.sharedManager.apps;
+    self.runnerSessions = MOSAICRunnerResourceManager.sharedManager.sessionSnapshots;
     [self.tableView reloadData];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
     (void)tableView;
-    return MAX((NSInteger)self.entries.count, 1);
+    return 1 + (NSInteger)self.entries.count;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView; (void)section;
-    return self.entries.count == 0 ? 1 : 5;
+    (void)tableView;
+    if (section == 0) return 3 + (NSInteger)self.runnerSessions.count;
+    return 5;
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (self.entries.count == 0) return @"Mosaic";
-    return self.entries[(NSUInteger)section].name;
+    if (section == 0) return @"Runner AOT";
+    return self.entries[(NSUInteger)section - 1].name;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+    (void)tableView;
+    if (section != 0) return nil;
+    return @"Le appex non occupano RAM quando sono cold. Mosaic avvia un runner solo per un guest reale e ricicla la slot dopo terminazione autorevole + sanitizzazione.";
 }
 
 - (UITableViewCell*)metricCell:(UITableView*)tableView title:(NSString*)title value:(NSString*)value symbol:(NSString*)symbol {
@@ -68,12 +93,66 @@ NS_ASSUME_NONNULL_BEGIN
     return cell;
 }
 
-- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
-    if (self.entries.count == 0) {
-        return [self metricCell:tableView title:@"Nessun dato"
-                          value:@"Importa e avvia un'app" symbol:@"chart.bar.xaxis"];
+- (NSString*)pressureLabel {
+    switch (MOSAICRunnerResourceManager.sharedManager.memoryPressureState) {
+        case MOSAICRunnerMemoryPressureStateWarning: return @"elevata";
+        case MOSAICRunnerMemoryPressureStateCritical: return @"critica";
+        default: return @"normale";
     }
-    MOSAICLibraryEntry* entry = self.entries[(NSUInteger)indexPath.section];
+}
+
+- (UITableViewCell*)runnerCell:(UITableView*)tableView row:(NSInteger)row {
+    MOSAICRunnerResourceManager* resources = MOSAICRunnerResourceManager.sharedManager;
+    NSUInteger active = resources.activeGuestCount;
+    NSUInteger reserved = resources.reservedGuestCount;
+    NSUInteger limit = resources.activeGuestLimit;
+    NSUInteger capacity = MOSAICRunnerSlotCoordinator.sharedCoordinator.capacity;
+    NSUInteger cold = capacity > active ? capacity - active : 0;
+
+    if (row == 0) {
+        return [self metricCell:tableView title:@"Admission"
+                          value:[NSString stringWithFormat:@"%lu attivi · %lu riservati · limite %lu",
+                                 (unsigned long)active, (unsigned long)reserved, (unsigned long)limit]
+                         symbol:@"square.stack.3d.up"];
+    }
+    if (row == 1) {
+        return [self metricCell:tableView title:@"Pressione memoria"
+                          value:[self pressureLabel]
+                         symbol:resources.memoryPressureState == MOSAICRunnerMemoryPressureStateCritical
+                            ? @"exclamationmark.triangle.fill" : @"memorychip"];
+    }
+    if (row == 2) {
+        return [self metricCell:tableView title:@"Runner cold"
+                          value:[NSString stringWithFormat:@"%lu / %lu",
+                                 (unsigned long)cold, (unsigned long)capacity]
+                         symbol:@"snowflake"];
+    }
+
+    NSDictionary* session = self.runnerSessions[(NSUInteger)row - 3];
+    NSInteger slot = [session[@"slot"] integerValue];
+    unsigned long long generation = [session[@"generation"] unsignedLongLongValue];
+    NSUInteger rss = [session[@"rssMB"] unsignedIntegerValue];
+    NSUInteger available = [session[@"availableMB"] unsignedIntegerValue];
+    BOOL focused = [session[@"focused"] boolValue];
+    BOOL evicting = [session[@"evictionRequested"] boolValue];
+    NSString* title = slot >= 0
+        ? [NSString stringWithFormat:@"Slot%ld · g%llu", (long)slot, generation]
+        : @"Runner in avvio";
+    NSString* state = evicting ? @"terminazione LRU" : (focused ? @"focus" : @"background");
+    NSString* memory = rss > 0
+        ? [NSString stringWithFormat:@"%lu MB RSS", (unsigned long)rss] : @"RSS in attesa";
+    if (available > 0) {
+        memory = [memory stringByAppendingFormat:@" · %lu MB liberi", (unsigned long)available];
+    }
+    return [self metricCell:tableView title:title
+                      value:[NSString stringWithFormat:@"%@ · %@", memory, state]
+                     symbol:evicting ? @"xmark.circle" : (focused ? @"scope" : @"app.dashed")];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    if (indexPath.section == 0) return [self runnerCell:tableView row:indexPath.row];
+
+    MOSAICLibraryEntry* entry = self.entries[(NSUInteger)indexPath.section - 1];
     MOSAICLibraryManager* library = MOSAICLibraryManager.sharedManager;
     switch (indexPath.row) {
         case 0:
