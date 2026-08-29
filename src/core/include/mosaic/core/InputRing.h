@@ -6,6 +6,7 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
+ * - 2026-08-29: keep edge wakeups armed until the consumer actually runs.
  * - 2026-08-29: bump ABI to v3 for race-free edge-triggered consumer wakeups.
  * - 2026-08-29: bump ABI to v2 for ordered text-sidecar semantics.
  * - 2026-08-29: define ordered text-sidecar metadata without changing record size.
@@ -195,13 +196,18 @@ static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring
     return 1;
 }
 
-/* Called by the producer only after publishing a record. Exactly one producer
- * owns this exchange, so a wakeup is emitted only when the consumer actually
- * armed itself for sleep. Continuous pointer traffic therefore pays no notify
- * syscall once the consumer is already awake. */
-static inline int mosaic_input_ring_take_consumer_wakeup(MosaicInputRing* ring) {
+/* The producer treats this bit as a level-triggered doorbell request. It is
+ * intentionally not cleared by the producer: if notify_post fails, the next
+ * input record retries the wake. The consumer clears it only when it actually
+ * executes or when it detects work during the arm/recheck handshake. */
+static inline int mosaic_input_ring_consumer_needs_wakeup(const MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0;
-    return __atomic_exchange_n(&ring->consumer_waiting, 0u, __ATOMIC_ACQ_REL) != 0u;
+    return __atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) != 0u;
+}
+
+static inline void mosaic_input_ring_consumer_did_wake(MosaicInputRing* ring) {
+    if (!mosaic_input_ring_is_valid(ring)) return;
+    __atomic_store_n(&ring->consumer_waiting, 0u, __ATOMIC_RELEASE);
 }
 
 #ifdef __cplusplus
