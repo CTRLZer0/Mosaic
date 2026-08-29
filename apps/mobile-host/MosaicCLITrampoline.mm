@@ -6,6 +6,8 @@
  *
  * Module: Entry point for synthetic CLI bundles. Applies a bounded execution
  *         context, then transfers control to the staged/patched native payload.
+ * Changelog:
+ * - 2026-08-29: route payload stdin/stdout/stderr through VFS-owned invocation files.
  */
 #import <Foundation/Foundation.h>
 
@@ -90,9 +92,7 @@ bool applyEnvironment(NSDictionary* context) {
         NSString* key = (NSString*)rawKey;
         NSString* value = (NSString*)rawValue;
         if (key.length == 0 || key.length > 128 || value.length > 64 * 1024 ||
-            [key rangeOfString:@"="].location != NSNotFound ||
-            [key rangeOfString:@"\0"].location != NSNotFound ||
-            [value rangeOfString:@"\0"].location != NSNotFound) {
+            [key rangeOfString:@"="].location != NSNotFound) {
             writeDiagnostic(@"environment entry exceeds limits");
             return false;
         }
@@ -104,6 +104,52 @@ bool applyEnvironment(NSDictionary* context) {
     return true;
 }
 
+bool attachInput(NSDictionary* context, NSString* bundlePath, NSString* root) {
+    NSString* requested = [context[@"stdin"] isKindOfClass:NSString.class] ? context[@"stdin"] : nil;
+    NSString* path = @"/dev/null";
+    if (requested.length > 0) {
+        if ([requested hasPrefix:@"/"]) {
+            if (!pathWithin(root, requested)) {
+                writeDiagnostic(@"stdin path escapes VFS root");
+                return false;
+            }
+            path = requested.stringByStandardizingPath;
+        } else {
+            if ([requested.pathComponents containsObject:@".."]) {
+                writeDiagnostic(@"invalid stdin resource path");
+                return false;
+            }
+            path = [bundlePath stringByAppendingPathComponent:requested].stringByStandardizingPath;
+        }
+    }
+    const int input = open(path.fileSystemRepresentation, O_RDONLY);
+    if (input < 0 || dup2(input, STDIN_FILENO) < 0) {
+        if (input >= 0) close(input);
+        writeDiagnostic(@"cannot attach stdin");
+        return false;
+    }
+    close(input);
+    return true;
+}
+
+bool attachOutput(NSDictionary* context, NSString* key, NSString* root,
+                  int descriptor, NSString* label) {
+    NSString* path = [context[key] isKindOfClass:NSString.class] ? context[key] : nil;
+    if (path.length == 0 || ![path hasPrefix:@"/"] || !pathWithin(root, path)) {
+        writeDiagnostic([NSString stringWithFormat:@"invalid %@ path", label]);
+        return false;
+    }
+    const int output = open(path.fileSystemRepresentation,
+                            O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (output < 0 || dup2(output, descriptor) < 0) {
+        if (output >= 0) close(output);
+        writeDiagnostic([NSString stringWithFormat:@"cannot attach %@", label]);
+        return false;
+    }
+    close(output);
+    return true;
+}
+
 bool applyContext(NSDictionary* context, NSString* bundlePath) {
     if (![applyEnvironment(context)]) return false;
 
@@ -112,7 +158,8 @@ bool applyContext(NSDictionary* context, NSString* bundlePath) {
         ? context[@"workingDirectory"] : root;
     NSString* identity = [context[@"executableIdentity"] isKindOfClass:NSString.class]
         ? context[@"executableIdentity"] : nil;
-    if (root.length == 0 || cwd.length == 0 || identity.length == 0 || !pathWithin(root, cwd)) {
+    if (root.length == 0 || cwd.length == 0 || identity.length == 0 ||
+        ![root hasPrefix:@"/"] || !pathWithin(root, cwd)) {
         writeDiagnostic(@"invalid VFS root/cwd/executable identity");
         return false;
     }
@@ -125,23 +172,12 @@ bool applyContext(NSDictionary* context, NSString* bundlePath) {
         return false;
     }
 
-    NSString* stdinRelative = [context[@"stdin"] isKindOfClass:NSString.class]
-        ? context[@"stdin"] : nil;
-    NSString* stdinPath = stdinRelative.length > 0
-        ? [bundlePath stringByAppendingPathComponent:stdinRelative]
-        : @"/dev/null";
-    if (stdinRelative.length > 0 &&
-        ([stdinRelative hasPrefix:@"/"] || [stdinRelative.pathComponents containsObject:@".."])) {
-        writeDiagnostic(@"invalid stdin resource path");
-        return false;
-    }
-    const int input = open(stdinPath.fileSystemRepresentation, O_RDONLY);
-    if (input < 0 || dup2(input, STDIN_FILENO) < 0) {
-        if (input >= 0) close(input);
-        writeDiagnostic(@"cannot attach stdin");
-        return false;
-    }
-    close(input);
+    // Attach stdout/stderr last: setup diagnostics before this point remain in
+    // the runner log, while every byte produced by the payload is isolated from
+    // runner heartbeat/progress output and can be returned verbatim to the shell.
+    if (!attachInput(context, bundlePath, root)) return false;
+    if (!attachOutput(context, @"stdout", root, STDOUT_FILENO, @"stdout")) return false;
+    if (!attachOutput(context, @"stderr", root, STDERR_FILENO, @"stderr")) return false;
     return true;
 }
 }  // namespace
@@ -175,6 +211,7 @@ int main(int argc, char** argv) {
             return 126;
         }
 
+        int status = 126;
         // Runner argv is [trampoline, original-command, arg1, ...]. The target
         // must see the original command as argv[0], exactly as CommandRuntime
         // resolved it before entering the isolated generation.
@@ -182,8 +219,14 @@ int main(int argc, char** argv) {
             NSString* identity = context[@"executableIdentity"];
             std::string argvZero(identity.UTF8String ?: "mosaic-cli");
             char* targetArgv[] = {argvZero.data(), nullptr};
-            return entry(1, targetArgv);
+            status = entry(1, targetArgv);
+        } else {
+            status = entry(argc - 1, argv + 1);
         }
-        return entry(argc - 1, argv + 1);
+        // The runner calls this main as a function; returning from the target
+        // does not invoke libc exit(), so flush process stdio explicitly before
+        // control returns to the runner and it publishes the terminal response.
+        fflush(nullptr);
+        return status;
     }
 }
