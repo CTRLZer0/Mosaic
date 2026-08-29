@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
  * - 2026-08-28 — pass the process environment to guest main entry points.
  * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
  * - 2026-08-28 — append a post-signal backtrace to persistent guest logs.
@@ -12,8 +13,6 @@
 
 import Darwin
 import Foundation
-
-private let mosaicAppGroupIdentifier = "group.dev.mosaic.shared"
 
 // The signal handler only reads this descriptor and writes a static record.
 // Keep it outside the handler closure because @convention(c) closures cannot
@@ -45,10 +44,6 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
         stackHeader.withCString { bytes in
             _ = write(fd, bytes, strlen(bytes))
         }
-        // `backtrace_symbols_fd` writes directly to the already-open append
-        // descriptor and does not require allocating symbol strings in the
-        // signal path. This keeps the post-mortem record useful even when the
-        // guest faults inside a dynamic-loader callback.
         withUnsafeTemporaryAllocation(of: UnsafeMutableRawPointer?.self, capacity: 64) { frames in
             let frameCount = backtrace(frames.baseAddress, Int32(frames.count))
             if frameCount > 0 {
@@ -60,11 +55,6 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     _exit(128 + signal)
 }
 
-// Probe sul main thread del guest: se smette di rispondere mentre heartbeat
-// continua, il processo è vivo ma bloccato (deadlock/watchdog), se muore tutto
-// insieme è SIGKILL (jetsam). I timer su .main vengono serviti solo se il
-// run loop della main queue avanza, quindi il contatore distingue i due casi.
-// La protezione è interna (NSLock), quindi @unchecked Sendable.
 private final class MainThreadProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var tickCount = 0
@@ -100,9 +90,6 @@ private final class MainThreadProbe: @unchecked Sendable {
     }
 }
 
-/// Resident set size of the runner process. `os_proc_available_memory()` is
-/// useful for jetsam diagnostics but is not the amount owned by this guest;
-/// logging both values makes memory growth and system pressure distinguishable.
 private func mosaicResidentMemoryMB() -> UInt64 {
     var info = mach_task_basic_info()
     var count = mach_msg_type_number_t(
@@ -123,25 +110,30 @@ private func mosaicResidentMemoryMB() -> UInt64 {
 }
 
 final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
-    // Keep CFBundle objects alive for the duration of the guest. dlopen() is
-    // enough for dyld symbol binding, but APIs such as
-    // CFBundleGetBundleWithIdentifier (used by GLFW NSGL/TIS) consult the
-    // CoreFoundation bundle registry and may not see a bare dlopen handle.
     private var loadedCompatibilityBundles: [Bundle] = []
 
     func beginRequest(with context: NSExtensionContext) {
+        guard let identity = MosaicRunnerSlotIdentity.current() else {
+            context.cancelRequest(withError: runnerError(
+                "Runner non isolato: questa build non possiede una identità Slot0…Slot3 valida."
+            ))
+            return
+        }
         guard
             let item = context.inputItems.first as? NSExtensionItem,
             let request = item.userInfo,
+            let generation = identity.validate(request: request),
             let requestID = request["requestID"] as? String,
             let sourceBundlePath = request["guestBundlePath"] as? String,
             let bundleCacheKey = request["bundleCacheKey"] as? String,
             let executableRelativePath = request["executableRelativePath"] as? String,
             let groupURL = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: mosaicAppGroupIdentifier
+                forSecurityApplicationGroupIdentifier: identity.appGroupIdentifier
             )
         else {
-            context.cancelRequest(withError: runnerError("Richiesta runner non valida."))
+            context.cancelRequest(withError: runnerError(
+                "Richiesta runner non valida o non appartenente a questa slot/generazione."
+            ))
             return
         }
 
@@ -157,7 +149,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
-                message: "Preparazione del guest nel runner…",
+                message: "Preparazione del guest nel runner isolato…",
                 startedAt: startedAt,
                 to: responseURL
             )
@@ -173,56 +165,38 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 startedAt: startedAt,
                 to: responseURL
             )
-            // Un'app macOS viene caricata e avviata dal thread principale. In
-            // particolare Chromium registra oggetti Objective-C e crea il
-            // message loop durante i costruttori statici: farlo sulla coda
-            // globale di PlugInKit può trasformare un accesso main-thread-only
-            // in un CHECK/BRK (SIGTRAP) prima ancora di entrare in main().
-            // Esegui quindi dlopen + entry sul main thread dell'appex, che è
-            // anche il thread su cui il bridge AppKit emulato gestisce l'event
-            // loop. Il blocco resta sincrono: la risposta XPC viene pubblicata
-            // solo quando il guest termina davvero.
             let runGuest: () throws -> Int32 = {
+                // Apply app-provided variables first. Transport identity and
+                // executable/frame paths below are trusted runner state and are
+                // intentionally re-applied afterwards so the guest cannot
+                // redirect IPC into another slot via its own environment.
+                if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
+                    for (key, value) in guestEnvironment {
+                        setenv(key, value, 1)
+                    }
+                }
+
+                setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)
+                setenv("MOSAIC_RUNNER_SLOT", String(identity.slotIndex), 1)
+                setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
                 setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
                 let guestBundleURL = executableURL
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
                 setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
-                // The OpenGL compatibility surface publishes framebuffer PNGs
-                // in the shared app-group container. Use the request UUID as
-                // a stable, collision-free filename so the host can consume
-                // the latest frame while the guest event loop is alive.
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
-                // Qt's Cocoa plugin calls TransformProcessType for plain
-                // macOS executables. That Process Manager operation has no
-                // iOS equivalent and the compatibility symbol is intentionally
-                // inert; skip the transition so Cocoa can continue into its
-                // screen/event initialization on the iOS host.
+
                 if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
                     setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
                 }
-                // Qt otherwise collapses all platform-plugin load failures to
-                // the generic "cocoa was found" message. Keep its loader
-                // diagnostics in the persistent per-run log.
                 setenv("QT_DEBUG_PLUGINS", "1", 1)
                 setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
-                if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
-                    for (key, value) in guestEnvironment {
-                        setenv(key, value, 1)
-                    }
-                }
-                // MemDBG's ImGui loader opens the desktop OpenGL.framework
-                // path directly. Point the dlopen interposer at the signed
-                // compatibility framework bundled inside this appex.
+
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
                 setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
 
-                // Le app macOS cercano spesso asset relativi all'eseguibile.
-                // MemDBG, per esempio, distribuisce manifest e repository in
-                // Contents/MacOS. Mantieni quella directory anche durante i
-                // costruttori statici eseguiti da dlopen().
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
                 let guestWorkingDirectory = executableURL.deletingLastPathComponent().path
                 guard FileManager.default.changeCurrentDirectoryPath(guestWorkingDirectory) else {
@@ -235,9 +209,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 }
 
                 return try self.captureOutput(to: outputURL) {
-                    // Install output capture and crash diagnostics before
-                    // loading any guest image. Static initializers run during
-                    // dlopen and must be covered by the same run record.
                     try? self.writeProgress(
                         phase: "running",
                         message: "Runner isolato; caricamento del guest…",
@@ -245,10 +216,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         to: responseURL
                     )
 
-                    // Load compatibility providers globally. Some desktop
-                    // frameworks resolve symbols through dlsym(NULL, ...).
                     let loadedShims = self.installCompatibilityShims()
-                    let prelude = "[MosaicRunner] cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
+                    let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
                     }
@@ -282,9 +251,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                     let argument = strdup(executableURL.path)
                     defer { free(argument) }
-                    // Chromium cannot spawn child processes inside an iOS
-                    // extension. These flags keep startup in one process and
-                    // route browser diagnostics to the persistent log.
                     let diagnosticFlags = [
                         "--single-process",
                         "--no-sandbox",
@@ -340,6 +306,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "message": "Exit code \(exitCode)",
                 "exitCode": exitCode,
                 "duration": Date().timeIntervalSince(startedAt),
+                "runnerSlot": identity.slotIndex,
+                "runnerGeneration": generation,
             ], to: responseURL)
             context.completeRequest(returningItems: nil)
         } catch {
@@ -347,6 +315,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "state": "error",
                 "title": "Avvio guest fallito",
                 "message": error.localizedDescription,
+                "runnerSlot": identity.slotIndex,
+                "runnerGeneration": generation,
             ], to: responseURL)
             context.cancelRequest(withError: error)
         }
@@ -385,8 +355,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw runnerError("Impossibile catturare stdout/stderr del guest.")
         }
 
-        // Sia il drain del pipe sia l'heartbeat scrivono sullo stesso file:
-        // serializza con un lock (FileHandle non è thread-safe).
         let outputLock = NSLock()
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -403,28 +371,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         fflush(nil)
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
         dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
-
-        // Install before invoking any guest code, including static initializers
-        // reached by dlopen. The crash path writes to an independent O_APPEND
-        // descriptor, so it cannot race FileHandle's current offset.
         installCrashLogging(to: crashLogFD)
 
-        // Marker iniziale: attesta end-to-end che lo streaming host->runner
-        // funziona (l'host lo mostra in console se il tail è attivo).
         outputLock.lock()
         try? output.write(contentsOf: Data("[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n".utf8))
         try? output.synchronize()
         outputLock.unlock()
 
-        // Heartbeat: un guest GUI (es. Chromium) può vivere in un event loop
-        // senza scrivere nulla per molto tempo. Un tick periodico sul file di
-        // output permette all'host di distinguere "guest silenzioso ma vivo"
-        // da "processo morto" (crash/exit brusco) anche senza risposta finale.
-        // Il tick include RSS del runner, memoria disponibile e contatore della
-        // probe del main thread: una crescita dell'RSS con memoria disponibile
-        // in calo punta a jetsam, un contatore fermo ma process vivo a
-        // deadlock/watchdog. SIGKILL non è intercettabile: questa telemetria
-        // nel file di log è l'unica traccia post-mortem disponibile.
         let mainProbe = MainThreadProbe()
         mainProbe.arm(period: 5.0)
         defer { mainProbe.stop() }
@@ -433,7 +386,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         heartbeat.schedule(deadline: .now() + 5.0, repeating: 5.0)
         heartbeat.setEventHandler {
             let elapsed = Int(Date().timeIntervalSince(startedTick))
-            // Megabyte disponibili per il processo corrente (soglia jetsam).
             let availableMB = os_proc_available_memory() / (1024 * 1024)
             let residentMB = mosaicResidentMemoryMB()
             outputLock.lock()
@@ -451,8 +403,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             close(savedStdout)
             close(savedStderr)
             try? pipe.fileHandleForWriting.close()
-            // Give the readability handler one scheduling turn to drain the
-            // final bytes before the output handle is closed.
             usleep(20_000)
             pipe.fileHandleForReading.readabilityHandler = nil
             outputLock.lock()
@@ -511,7 +461,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
             .standardizedFileURL.path + "/"
         guard sourceBundle.path.hasPrefix(allowedSourceRoot) else {
-            throw runnerError("Il bundle guest non proviene dal contenitore condiviso.")
+            throw runnerError("Il bundle guest non proviene dal contenitore della runner slot.")
         }
 
         let bundlesRoot = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
@@ -536,9 +486,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         try fileManager.createDirectory(at: temporaryRoot, withIntermediateDirectories: true)
         let temporaryBundle = temporaryRoot.appendingPathComponent("Guest.app", isDirectory: true)
         do {
-            // Both containers live on the same APFS volume. Foundation uses
-            // clone/copyfile where possible, so the 400+ MB Chromium resources
-            // are paid once and subsequent launches reuse this directory.
             try fileManager.copyItem(at: sourceBundle, to: temporaryBundle)
             try cacheKey.write(
                 to: temporaryRoot.appendingPathComponent("ready.version"),
@@ -576,10 +523,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         loadedCompatibilityBundles.removeAll(keepingCapacity: true)
         let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
         let shimCandidates = [
-            // Load the AppKit provider before any guest image. Window guests
-            // bind their Objective-C classes and NSApp global during startup;
-            // resolving that surface lazily through @rpath is not reliable in
-            // an app-extension process.
             bundledFrameworksURL.appendingPathComponent("MosaicAppKitCompat.framework/MosaicAppKitCompat").path,
             bundledFrameworksURL.appendingPathComponent("MC.framework/MC").path,
             bundledFrameworksURL.appendingPathComponent("M2.framework/M2").path,
@@ -602,10 +545,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             guard FileManager.default.fileExists(atPath: candidate) else {
                 continue
             }
-            // Resolve provider imports before the guest is loaded. A number
-            // of desktop SDK symbols are optional on iOS but mandatory in a
-            // guest's two-level namespace; leaving them lazy can preserve a
-            // null lazy pointer even when the typed provider is present.
             if let providerHandle = dlopen(candidate, RTLD_NOW | RTLD_GLOBAL) {
                 let frameworkURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
                 let isCoreGraphicsProvider = candidate.hasSuffix("/MT.framework/MT")
@@ -635,8 +574,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         loaded.append("CGDisplayMirrorsDisplay[\(coreGraphicsDisplayProvider)]")
         return loaded
     }
-
-    // MARK: - Crash diagnostics
 
     private func installCrashLogging(to fd: Int32) {
         mosaicCrashLogFD = fd
