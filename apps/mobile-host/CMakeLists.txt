@@ -61,6 +61,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopWindowView+MacChrome.mm
     MosaicDesktopGuestLaunchCoordinator.mm
     MosaicDesktopController+GuestLifecycle.mm
+    MosaicDesktopSystemWindowLifecycle.mm
     MosaicDesktopController+DockVisibility.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
