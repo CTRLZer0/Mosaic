@@ -19,6 +19,7 @@ static char MosaicQtPostsBoundsChangedKey;
 static char MosaicQtAllowedTouchTypesKey;
 static char MosaicQtAutoresizingMaskKey;
 static char MosaicQtAutoresizesSubviewsKey;
+static char MosaicQtTrackingAreasKey;
 
 @interface NSView (MosaicQtCocoaViewBootstrapContract)
 @property(nonatomic, assign) NSInteger focusRingType;
@@ -81,17 +82,20 @@ static char MosaicQtAutoresizesSubviewsKey;
     MosaicQtSetNumber(self, &MosaicQtAutoresizesSubviewsKey, @(value));
 }
 
-- (CGRect)visibleRect { return self.frame.size.width >= 0 && self.frame.size.height >= 0
-    ? CGRectMake(0, 0, self.frame.size.width, self.frame.size.height) : CGRectZero; }
+- (CGRect)visibleRect {
+    if (self.frame.size.width < 0 || self.frame.size.height < 0) return CGRectZero;
+    return CGRectMake(0, 0, self.frame.size.width, self.frame.size.height);
+}
+
 - (BOOL)isFlipped { return YES; }
 
 - (BOOL)isHiddenOrHasHiddenAncestor {
-    if (self.isHidden) return YES;
+    SEL hiddenSelector = NSSelectorFromString(@"isHidden");
     SEL superviewSelector = NSSelectorFromString(@"superview");
     id current = self;
     for (NSUInteger depth = 0; depth < 32 && current != nil; ++depth) {
-        if ([current respondsToSelector:@selector(isHidden)] &&
-            ((BOOL (*)(id, SEL))objc_msgSend)(current, @selector(isHidden))) {
+        if ([current respondsToSelector:hiddenSelector] &&
+            ((BOOL (*)(id, SEL))objc_msgSend)(current, hiddenSelector)) {
             return YES;
         }
         if (![current respondsToSelector:superviewSelector]) break;
@@ -120,7 +124,10 @@ static char MosaicQtAutoresizesSubviewsKey;
 
 - (void)setNeedsDisplayInRect:(CGRect)rect {
     (void)rect;
-    [self setNeedsDisplay:YES];
+    SEL selector = NSSelectorFromString(@"setNeedsDisplay:");
+    if ([self respondsToSelector:selector]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, selector, YES);
+    }
 }
 
 - (void)addSubview:(NSView*)view positioned:(NSInteger)place relativeTo:(NSView*)otherView {
@@ -134,18 +141,17 @@ static char MosaicQtAutoresizesSubviewsKey;
 
 - (void)addTrackingArea:(id)trackingArea {
     if (trackingArea == nil) return;
-    static char trackingAreasKey;
-    NSMutableArray* areas = objc_getAssociatedObject(self, &trackingAreasKey);
+    NSMutableArray* areas = objc_getAssociatedObject(self, &MosaicQtTrackingAreasKey);
     if (areas == nil) {
         areas = [NSMutableArray array];
-        objc_setAssociatedObject(self, &trackingAreasKey, areas, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, &MosaicQtTrackingAreasKey,
+                                 areas, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (![areas containsObject:trackingArea]) [areas addObject:trackingArea];
 }
 
 - (void)removeTrackingArea:(id)trackingArea {
-    static char trackingAreasKey;
-    NSMutableArray* areas = objc_getAssociatedObject(self, &trackingAreasKey);
+    NSMutableArray* areas = objc_getAssociatedObject(self, &MosaicQtTrackingAreasKey);
     [areas removeObjectIdenticalTo:trackingArea];
 }
 @end
@@ -203,6 +209,13 @@ static char MosaicQtAutoresizesSubviewsKey;
 
 - (BOOL)worksWhenModal { return NO; }
 - (void)invalidateCursorRectsForView:(NSView*)view { (void)view; }
+@end
+
+// NSApplication does not exist in the iOS SDK. The real compatibility class is
+// implemented in MosaicAppKitCompat.m; this declaration only makes its Qt-facing
+// category compile in the runtime translation unit.
+@interface NSApplication : NSObject
+- (NSArray*)windows;
 @end
 
 @interface NSApplication (MosaicQtCocoaApplicationWindowContract)
