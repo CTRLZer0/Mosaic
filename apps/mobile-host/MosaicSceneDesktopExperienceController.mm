@@ -6,6 +6,7 @@
  * Module: scene-local guest focus, dedicated fullscreen Spaces and authoritative
  *         terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: remove dedicated fullscreen Spaces on both zoom exit and process termination.
  * - 2026-08-29: move fullscreen guests into dedicated Spaces and page them with three fingers.
  * - 2026-08-29: add Dock reopen/minimize/terminate lifecycle routing.
  * - 2026-08-29: bind LRU protection to an exact desktop scene owner.
@@ -63,6 +64,12 @@ NS_ASSUME_NONNULL_BEGIN
         if (self == nil || direction == 0) return;
         [self.workspaceCoordinator cycleSpaceByOffset:direction];
     };
+}
+
+- (NSInteger)mosaic_spaceIndexForWindow:(MosaicDesktopWindowView*)window {
+    NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
+    return components.count == 2 ? components.lastObject.integerValue
+                                 : self.workspaceCoordinator.currentSpaceIndex;
 }
 
 - (NSString*)mosaicRunnerFocusOwnerKey {
@@ -129,7 +136,19 @@ NS_ASSUME_NONNULL_BEGIN
 
         liveController.completionHandler = nil;
         liveController.terminationHandler = nil;
-        [self.fullscreenReturnSpaces removeObjectForKey:liveWindow.windowIdentifier ?: @""];
+
+        NSString* windowKey = liveWindow.windowIdentifier.length > 0
+            ? liveWindow.windowIdentifier : liveWindow.representedEntryID;
+        NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
+        if (returnNumber != nil && self.workspaceCoordinator.spaceCount > 1) {
+            NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:liveWindow];
+            NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
+                                        self.workspaceCoordinator.spaceCount - 1);
+            [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
+                                 preferredDestinationIndex:returnSpace];
+        }
+        [self.fullscreenReturnSpaces removeObjectForKey:windowKey ?: @""];
+
         if (self.sceneFocusedGuestController == liveController) {
             [self publishFocusedGuest:nil entryID:nil];
         }
@@ -181,16 +200,11 @@ NS_ASSUME_NONNULL_BEGIN
     NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
     if (returnNumber == nil || self.workspaceCoordinator.spaceCount <= 1) return;
 
-    NSInteger removedSpace = self.workspaceCoordinator.currentSpaceIndex;
+    NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:window];
     NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
                                 self.workspaceCoordinator.spaceCount - 1);
-    if (returnSpace == removedSpace) returnSpace = MAX(0, removedSpace - 1);
-
-    [self.workspaceCoordinator moveWindow:window toSpaceIndex:returnSpace];
-    [self.workspaceCoordinator removeCurrentSpace];
-    NSInteger adjustedReturn = returnSpace > removedSpace ? returnSpace - 1 : returnSpace;
-    NSInteger offset = adjustedReturn - self.workspaceCoordinator.currentSpaceIndex;
-    if (offset != 0) [self.workspaceCoordinator cycleSpaceByOffset:offset];
+    [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
+                         preferredDestinationIndex:returnSpace];
     [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
     [super desktopWindowDidRequestFocus:window];
 }
@@ -219,9 +233,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)desktopDock:(MosaicDesktopDockView*)dock didActivateEntry:(MOSAICLibraryEntry*)entry {
     MosaicDesktopWindowView* existing = self.guestWindows[entry.entryID];
     if (existing != nil) {
-        NSArray<NSString*>* components = [existing.spaceIdentifier componentsSeparatedByString:@"."];
-        NSInteger targetSpace = components.count == 2 ? components.lastObject.integerValue
-                                                      : self.workspaceCoordinator.currentSpaceIndex;
+        NSInteger targetSpace = [self mosaic_spaceIndexForWindow:existing];
         if (targetSpace >= 0 && targetSpace < self.workspaceCoordinator.spaceCount) {
             NSInteger offset = targetSpace - self.workspaceCoordinator.currentSpaceIndex;
             if (offset != 0) [self.workspaceCoordinator cycleSpaceByOffset:offset];
