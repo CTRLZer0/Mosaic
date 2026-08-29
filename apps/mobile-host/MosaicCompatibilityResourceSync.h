@@ -11,5 +11,6 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT void MOSAICSyncRunnerCompatibilityResources(void);
+FOUNDATION_EXPORT void MOSAICSyncCompatibilityResourcesForAppGroup(NSString* appGroupIdentifier);
 
 NS_ASSUME_NONNULL_END
