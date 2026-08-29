@@ -961,6 +961,12 @@ static void MosaicWindowSetUnsignedProperty(id window, SEL selector, NSUInteger 
     (void)value;
 }
 
+static NSUInteger MosaicWindowUnsignedProperty(id window, SEL selector) {
+    (void)window;
+    (void)selector;
+    return 0;
+}
+
 static void MosaicInstallWindowFlushCapture(id window) {
     if (window == nil) {
         return;
@@ -1024,9 +1030,17 @@ static void MosaicInstallWindowFlushCapture(id window) {
                     (IMP)MosaicWindowSetUnsignedProperty,
                     "v@:Q");
     class_addMethod(windowClass,
+                    sel_registerName("styleMask"),
+                    (IMP)MosaicWindowUnsignedProperty,
+                    "Q@:");
+    class_addMethod(windowClass,
                     sel_registerName("setCollectionBehavior:"),
                     (IMP)MosaicWindowSetUnsignedProperty,
                     "v@:Q");
+    class_addMethod(windowClass,
+                    sel_registerName("collectionBehavior"),
+                    (IMP)MosaicWindowUnsignedProperty,
+                    "Q@:");
     class_addMethod(windowClass,
                     sel_registerName("setTabbingMode:"),
                     (IMP)MosaicWindowSetIntegerProperty,
