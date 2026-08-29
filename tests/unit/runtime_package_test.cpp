@@ -1,12 +1,12 @@
 /*
- * Mosaic — runtime package/update tests.
+ * Mosaic — runtime/toolchain package update tests.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Manifest persistence, version selection and atomic rollback contracts.
+ * Module: Manifest persistence, package policy, version selection and rollback contracts.
  * Changelog:
+ * - 2026-08-29: cover category/dependency/bootstrap/auto-update metadata.
  * - 2026-08-29: cover canonical manifest persistence and package discovery.
- * - 2026-08-29: initial coverage.
  */
 #include <mosaic/runtime/RuntimePackage.h>
 #include <mosaic/runtime/RuntimePackageStore.h>
@@ -17,6 +17,7 @@
 #include <iostream>
 
 namespace fs = std::filesystem;
+using mosaic::runtime::RuntimePackageCategory;
 using mosaic::runtime::RuntimePackageManifest;
 using mosaic::runtime::RuntimePackageStore;
 using mosaic::runtime::compareRuntimeVersions;
@@ -37,10 +38,14 @@ std::string manifest(std::string_view version) {
         "schema=1\n"
         "id=org.mosaic.runtime.node\n"
         "kind=node\n"
+        "category=runtime\n"
         "channel=lts\n"
         "version=") + std::string(version) +
         "\nprovider_abi=1\n"
         "minimum_mosaic_abi=1\n"
+        "bootstrap=false\n"
+        "auto_update=false\n"
+        "depends=org.mosaic.runtime.curl\n"
         "commands=node,nodejs,npm,npx\n"
         "[[artifact]]\n"
         "platform=ios\n"
@@ -58,6 +63,10 @@ int main() {
     require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0"), parsed)),
             "parse valid runtime manifest");
     require(parsed.packageID == "org.mosaic.runtime.node", "package id");
+    require(parsed.category == RuntimePackageCategory::Runtime, "package category");
+    require(!parsed.bootstrapRequired && !parsed.autoUpdate, "package install policy");
+    require(parsed.dependencies == std::vector<std::string>{"org.mosaic.runtime.curl"},
+            "package dependencies");
     require(parsed.commands.size() == 4 && parsed.commands[2] == "npm", "command aliases");
     const auto artifact = selectRuntimeArtifact(parsed, "ios", "arm64");
     require(artifact.has_value() && artifact->entryLibrary == "lib/NodeProvider.dylib",
@@ -72,9 +81,10 @@ int main() {
     require(static_cast<bool>(parseRuntimePackageManifest(canonical, roundTrip)),
             "parse serialized manifest");
     require(roundTrip.packageID == parsed.packageID && roundTrip.version == parsed.version &&
-                roundTrip.commands == parsed.commands && roundTrip.artifacts.size() == 1 &&
+                roundTrip.commands == parsed.commands && roundTrip.dependencies == parsed.dependencies &&
+                roundTrip.category == parsed.category && roundTrip.artifacts.size() == 1 &&
                 roundTrip.artifacts[0].size == 1024,
-            "manifest round trip retains launch metadata");
+            "manifest round trip retains package metadata");
 
     require(compareRuntimeVersions("24.20.0", "24.19.0") > 0, "numeric version ordering");
     require(compareRuntimeVersions("26.8.1", "24.20.0") > 0, "major version ordering");
@@ -86,6 +96,13 @@ int main() {
     escaped.replace(at, std::string("entry=lib/NodeProvider.dylib").size(), "entry=../evil.dylib");
     require(!static_cast<bool>(parseRuntimePackageManifest(escaped, invalid)),
             "reject entry traversal");
+
+    std::string selfDependency = manifest("24.20.0");
+    const auto dependencyAt = selfDependency.find("depends=org.mosaic.runtime.curl");
+    selfDependency.replace(dependencyAt, std::string("depends=org.mosaic.runtime.curl").size(),
+                           "depends=org.mosaic.runtime.node");
+    require(!static_cast<bool>(parseRuntimePackageManifest(selfDependency, invalid)),
+            "reject self dependency");
 
     const fs::path root = fs::temp_directory_path() / "mosaic-runtime-package-test";
     std::error_code ec;
@@ -108,7 +125,8 @@ int main() {
             "active package discovery");
     RuntimePackageManifest active;
     require(static_cast<bool>(store.activeManifest(parsed.packageID, active)) &&
-                active.version == "24.20.0" && active.commands[3] == "npx",
+                active.version == "24.20.0" && active.commands[3] == "npx" &&
+                active.dependencies == parsed.dependencies,
             "active manifest reload after installation");
 
     RuntimePackageManifest second;
@@ -131,8 +149,6 @@ int main() {
                 active.version == "24.20.0",
             "rollback switches manifest and package atomically");
 
-    // A path outside .staging must never be accepted even if it looks like a
-    // valid runtime tree.
     const fs::path foreign = root / "foreign";
     fs::create_directories(foreign, ec);
     require(!static_cast<bool>(store.installVerified(second, foreign)),
