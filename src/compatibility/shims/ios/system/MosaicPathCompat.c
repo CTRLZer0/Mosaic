@@ -6,11 +6,13 @@
  *
  * Module: Maps desktop-style guest absolute paths such as /home/admin and /tmp
  *         into MOSAIC_CLI_ROOT while preserving required native iOS system
- *         namespaces. Relative paths remain native relative to the already
- *         sandboxed process cwd.
- * Changelog: 2026-08-29 — initial userland path virtualization.
+ *         namespaces. Paths returned to guests are translated back.
+ * Changelog:
+ * - 2026-08-29: round-trip getcwd/realpath/readlink and translate symlink targets.
+ * - 2026-08-29: initial userland path virtualization.
  */
 
+#include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -80,9 +82,6 @@ static const char* mosaicTranslatePath(const char* path,
     if (path == NULL || path[0] != '/' || mosaicPathIsNativeSystem(path)) return path;
     const char* root = getenv("MOSAIC_CLI_ROOT");
     if (root == NULL || root[0] != '/') return path;
-
-    /* Already-native paths inside the configured root must never be prefixed a
-     * second time. This is common when a runtime resolves cwd before open(). */
     const size_t rootLength = strlen(root);
     if (strncmp(path, root, rootLength) == 0 &&
         (path[rootLength] == '\0' || path[rootLength] == '/')) return path;
@@ -102,6 +101,17 @@ static const char* mosaicTranslatePath(const char* path,
     return storage;
 }
 
+static const char* mosaicGuestPathFromNative(const char* nativePath) {
+    if (nativePath == NULL) return NULL;
+    const char* root = getenv("MOSAIC_CLI_ROOT");
+    if (root == NULL || root[0] != '/') return nativePath;
+    const size_t rootLength = strlen(root);
+    if (strncmp(nativePath, root, rootLength) != 0 ||
+        (nativePath[rootLength] != '\0' && nativePath[rootLength] != '/')) return nativePath;
+    const char* guest = nativePath + rootLength;
+    return *guest == '\0' ? "/" : guest;
+}
+
 #define MOSAIC_NATIVE_FN(type, name) \
     static type mosaic_native_##name(void) { \
         static type fn; \
@@ -110,8 +120,12 @@ static const char* mosaicTranslatePath(const char* path,
     }
 
 typedef int (*MosaicOpenFn)(const char*, int, ...);
+typedef int (*MosaicOpenAtFn)(int, const char*, int, ...);
+typedef FILE* (*MosaicFopenFn)(const char*, const char*);
+typedef DIR* (*MosaicOpendirFn)(const char*);
 typedef int (*MosaicAccessFn)(const char*, int);
 typedef int (*MosaicChdirFn)(const char*);
+typedef char* (*MosaicGetcwdFn)(char*, size_t);
 typedef int (*MosaicStatFn)(const char*, struct stat*);
 typedef int (*MosaicLstatFn)(const char*, struct stat*);
 typedef int (*MosaicUnlinkFn)(const char*);
@@ -121,11 +135,16 @@ typedef int (*MosaicChmodFn)(const char*, mode_t);
 typedef int (*MosaicRenameFn)(const char*, const char*);
 typedef int (*MosaicSymlinkFn)(const char*, const char*);
 typedef int (*MosaicLinkFn)(const char*, const char*);
+typedef ssize_t (*MosaicReadlinkFn)(const char*, char*, size_t);
 typedef char* (*MosaicRealpathFn)(const char*, char*);
 
 MOSAIC_NATIVE_FN(MosaicOpenFn, open)
+MOSAIC_NATIVE_FN(MosaicOpenAtFn, openat)
+MOSAIC_NATIVE_FN(MosaicFopenFn, fopen)
+MOSAIC_NATIVE_FN(MosaicOpendirFn, opendir)
 MOSAIC_NATIVE_FN(MosaicAccessFn, access)
 MOSAIC_NATIVE_FN(MosaicChdirFn, chdir)
+MOSAIC_NATIVE_FN(MosaicGetcwdFn, getcwd)
 MOSAIC_NATIVE_FN(MosaicStatFn, stat)
 MOSAIC_NATIVE_FN(MosaicLstatFn, lstat)
 MOSAIC_NATIVE_FN(MosaicUnlinkFn, unlink)
@@ -135,6 +154,7 @@ MOSAIC_NATIVE_FN(MosaicChmodFn, chmod)
 MOSAIC_NATIVE_FN(MosaicRenameFn, rename)
 MOSAIC_NATIVE_FN(MosaicSymlinkFn, symlink)
 MOSAIC_NATIVE_FN(MosaicLinkFn, link)
+MOSAIC_NATIVE_FN(MosaicReadlinkFn, readlink)
 MOSAIC_NATIVE_FN(MosaicRealpathFn, realpath)
 
 __attribute__((used, visibility("default")))
@@ -144,15 +164,50 @@ int open(const char* path, int flags, ...) {
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
     if (actual == NULL) return -1;
-    mode_t mode = 0;
     if ((flags & O_CREAT) != 0) {
         va_list args;
         va_start(args, flags);
-        mode = (mode_t)va_arg(args, int);
+        const mode_t mode = (mode_t)va_arg(args, int);
         va_end(args);
         return native(actual, flags, mode);
     }
     return native(actual, flags);
+}
+
+__attribute__((used, visibility("default")))
+int openat(int directoryFD, const char* path, int flags, ...) {
+    MosaicOpenAtFn native = mosaic_native_openat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char translated[PATH_MAX];
+    const char* actual = path != NULL && path[0] == '/'
+        ? mosaicTranslatePath(path, translated, sizeof(translated)) : path;
+    if (actual == NULL) return -1;
+    if ((flags & O_CREAT) != 0) {
+        va_list args;
+        va_start(args, flags);
+        const mode_t mode = (mode_t)va_arg(args, int);
+        va_end(args);
+        return native(directoryFD, actual, flags, mode);
+    }
+    return native(directoryFD, actual, flags);
+}
+
+__attribute__((used, visibility("default")))
+FILE* fopen(const char* path, const char* mode) {
+    MosaicFopenFn native = mosaic_native_fopen();
+    if (native == NULL) { errno = ENOSYS; return NULL; }
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    return actual == NULL ? NULL : native(actual, mode);
+}
+
+__attribute__((used, visibility("default")))
+DIR* opendir(const char* path) {
+    MosaicOpendirFn native = mosaic_native_opendir();
+    if (native == NULL) { errno = ENOSYS; return NULL; }
+    char translated[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
+    return actual == NULL ? NULL : native(actual);
 }
 
 #define MOSAIC_ONE_PATH_WRAPPER(name, type, args, callargs) \
@@ -176,6 +231,25 @@ MOSAIC_ONE_PATH_WRAPPER(rmdir, MosaicRmdirFn, (const char* path), (actual))
 MOSAIC_ONE_PATH_WRAPPER(chmod, MosaicChmodFn, (const char* path, mode_t mode), (actual, mode))
 
 __attribute__((used, visibility("default")))
+char* getcwd(char* buffer, size_t size) {
+    MosaicGetcwdFn native = mosaic_native_getcwd();
+    if (native == NULL) { errno = ENOSYS; return NULL; }
+    char nativePath[PATH_MAX];
+    if (native(nativePath, sizeof(nativePath)) == NULL) return NULL;
+    const char* guest = mosaicGuestPathFromNative(nativePath);
+    const size_t required = strlen(guest) + 1;
+    if (buffer == NULL) {
+        char* allocated = malloc(required);
+        if (allocated == NULL) return NULL;
+        memcpy(allocated, guest, required);
+        return allocated;
+    }
+    if (size < required) { errno = ERANGE; return NULL; }
+    memcpy(buffer, guest, required);
+    return buffer;
+}
+
+__attribute__((used, visibility("default")))
 int rename(const char* from, const char* to) {
     MosaicRenameFn native = mosaic_native_rename();
     if (native == NULL) { errno = ENOSYS; return -1; }
@@ -190,12 +264,12 @@ __attribute__((used, visibility("default")))
 int symlink(const char* target, const char* linkPath) {
     MosaicSymlinkFn native = mosaic_native_symlink();
     if (native == NULL) { errno = ENOSYS; return -1; }
-    char linkStorage[PATH_MAX];
+    char targetStorage[PATH_MAX], linkStorage[PATH_MAX];
+    const char* actualTarget = target != NULL && target[0] == '/'
+        ? mosaicTranslatePath(target, targetStorage, sizeof(targetStorage)) : target;
     const char* actualLink = mosaicTranslatePath(linkPath, linkStorage, sizeof(linkStorage));
-    if (actualLink == NULL) return -1;
-    /* Preserve guest target text. Absolute symlink targets are translated only
-     * when a later path operation dereferences them through this facade. */
-    return native(target, actualLink);
+    if (actualTarget == NULL || actualLink == NULL) return -1;
+    return native(actualTarget, actualLink);
 }
 
 __attribute__((used, visibility("default")))
@@ -210,6 +284,26 @@ int link(const char* target, const char* linkPath) {
 }
 
 __attribute__((used, visibility("default")))
+ssize_t readlink(const char* path, char* buffer, size_t capacity) {
+    MosaicReadlinkFn native = mosaic_native_readlink();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char pathStorage[PATH_MAX], nativeTarget[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, pathStorage, sizeof(pathStorage));
+    if (actual == NULL) return -1;
+    const ssize_t count = native(actual, nativeTarget, sizeof(nativeTarget) - 1);
+    if (count < 0) return count;
+    nativeTarget[count] = '\0';
+    const char* guest = nativeTarget[0] == '/' ? mosaicGuestPathFromNative(nativeTarget) : nativeTarget;
+    const size_t length = strlen(guest);
+    if (length > capacity) {
+        if (capacity != 0) memcpy(buffer, guest, capacity);
+        return (ssize_t)capacity;
+    }
+    if (length != 0) memcpy(buffer, guest, length);
+    return (ssize_t)length;
+}
+
+__attribute__((used, visibility("default")))
 char* realpath(const char* path, char* resolved) {
     MosaicRealpathFn native = mosaic_native_realpath();
     if (native == NULL) { errno = ENOSYS; return NULL; }
@@ -217,18 +311,8 @@ char* realpath(const char* path, char* resolved) {
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
     if (actual == NULL) return NULL;
     char nativeResult[PATH_MAX];
-    char* value = native(actual, nativeResult);
-    if (value == NULL) return NULL;
-    const char* root = getenv("MOSAIC_CLI_ROOT");
-    const char* guest = nativeResult;
-    if (root != NULL) {
-        const size_t rootLength = strlen(root);
-        if (strncmp(nativeResult, root, rootLength) == 0 &&
-            (nativeResult[rootLength] == '\0' || nativeResult[rootLength] == '/')) {
-            guest = nativeResult + rootLength;
-            if (*guest == '\0') guest = "/";
-        }
-    }
+    if (native(actual, nativeResult) == NULL) return NULL;
+    const char* guest = mosaicGuestPathFromNative(nativeResult);
     if (resolved == NULL) return strdup(guest);
     const size_t length = strlen(guest) + 1;
     if (length > PATH_MAX) { errno = ENAMETOOLONG; return NULL; }
