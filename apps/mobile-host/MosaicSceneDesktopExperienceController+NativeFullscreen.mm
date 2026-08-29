@@ -41,7 +41,6 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
 
 @interface MosaicSceneDesktopExperienceController (NativeFullscreenPrivate)
 - (void)mosaic_nativeViewDidLoad;
-- (void)mosaic_nativeViewDidLayoutSubviews;
 - (void)mosaic_nativeDesktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
 - (void)mosaic_nativeDesktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window;
 - (void)mosaic_nativeDesktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
@@ -55,8 +54,6 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
         NSArray<NSArray<NSString*>*>* pairs = @[
             @[ NSStringFromSelector(@selector(viewDidLoad)),
                NSStringFromSelector(@selector(mosaic_nativeViewDidLoad)) ],
-            @[ NSStringFromSelector(@selector(viewDidLayoutSubviews)),
-               NSStringFromSelector(@selector(mosaic_nativeViewDidLayoutSubviews)) ],
             @[ NSStringFromSelector(@selector(desktopWindowDidRequestToggleZoom:)),
                NSStringFromSelector(@selector(mosaic_nativeDesktopWindowDidRequestToggleZoom:)) ],
             @[ NSStringFromSelector(@selector(desktopWindowDidRequestMinimize:)),
@@ -128,8 +125,12 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
     [self mosaic_updateChromeForCurrentSpace];
 }
 
-- (void)mosaic_nativeViewDidLayoutSubviews {
-    [self mosaic_nativeViewDidLayoutSubviews];
+// MosaicSceneDesktopExperienceController inherits the desktop layout pass. A
+// category method on the subclass cleanly extends that inherited behavior;
+// swizzling an inherited UIKit callback would risk mutating the superclass's
+// method table for every desktop presenter.
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
     MosaicWorkspaceCoordinator* workspace = [self mosaic_workspaceCoordinator];
     if (workspace == nil) return;
     NSString* currentID = [NSString stringWithFormat:@"space.%ld",
