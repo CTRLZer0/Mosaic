@@ -90,6 +90,16 @@ jobs:
           plutil -lint apps/mobile-host/MosaicMobile.entitlements
           plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
           plutil -lint ios/MosaicFileProvider/Sources/Info.plist
+      - name: Device Lab wire and crypto contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 6 \
+            apple/MosaicShared/DeviceLabModels.swift \
+            apple/MosaicShared/DeviceLabProtocol.swift \
+            tests/device_lab_protocol_contract.swift \
+            -o /tmp/mosaic-device-lab-protocol-contract
+          /tmp/mosaic-device-lab-protocol-contract
       - name: File Provider iPhoneOS syntax
         shell: bash
         run: |
@@ -114,12 +124,51 @@ jobs:
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
 
+  mobile-host-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Configure iPhoneOS host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-ios-ci -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 \
+            -DMOSAIC_BUILD_TESTS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+      - name: Build mobile host without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-ios-ci/Mosaic.xcodeproj \
+            -target mosaic_mobile_host \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
   tooling:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider]
+        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, plugins]
     steps:
       - name: Checkout
         shell: bash
@@ -157,5 +206,8 @@ jobs:
               ;;
             file-provider)
               python3 scripts/verify_file_provider_contract.py
+              ;;
+            plugins)
+              python3 tests/plugin_reference_contract.py
               ;;
           esac
