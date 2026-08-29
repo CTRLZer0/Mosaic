@@ -13,6 +13,7 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
+    ../../src/platform/ios/MosaicSharedVFSStorage.m
     MosaicZip.mm
     MosaicDiskImage.mm
     MosaicLibrary.mm
