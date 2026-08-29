@@ -13,6 +13,7 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
+    ../../src/platform/ios/MosaicSharedVFSStorage.m
     MosaicZip.mm
     MosaicDiskImage.mm
     MosaicLibrary.mm
@@ -21,8 +22,16 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicRunnerTransport.mm
+    MosaicRunnerControl.mm
+    MosaicRunnerResourceManager.mm
+    MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+Lifecycle.mm
+    MosaicGuestConsoleController+MenuBridge.mm
+    MosaicGuestConsoleController+RemoteInput.mm
+    MosaicRemoteInputRouter.mm
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
@@ -40,9 +49,38 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicAccountController.mm
     MosaicRunnerSlotCoordinator.mm
     MosaicDesktopAppearance.mm
+    MosaicDefaultWallpaperView.mm
+    MosaicDesktopLayoutStore.mm
+    MosaicDesktopIconGridView.mm
+    MosaicDesktopCustomizeController.mm
+    MosaicDesktopWindowView.mm
+    MosaicDesktopWindowView+WorkspaceState.mm
+    MosaicDesktopGuestLaunchCoordinator.mm
+    MosaicDesktopController+GuestLifecycle.mm
+    MosaicFullscreenGestureCoordinator.mm
+    MosaicWorkspaceCoordinator.mm
+    MosaicCommandPaletteController.mm
+    MosaicActivityCenter.mm
+    MosaicCompatibilityDoctor.mm
+    MosaicCompatibilityDoctorPickerController.mm
+    MosaicPerformanceCenterController.mm
+    MosaicVirtualFileSystem.mm
+    MosaicSystemFilesController.mm
+    MosaicPhoneFilesController.mm
+    MosaicPhoneHomeStore.mm
+    MosaicPhoneHomeEditorController.mm
+    MosaicSystemTerminalController.mm
     MosaicDesktopDockView.mm
     MosaicDesktopController.mm
-    MosaicDesktopController+Account.mm
+    MosaicDesktopExperienceController.mm
+    MosaicDesktopExperienceController+SystemApps.mm
+    MosaicSceneDesktopExperienceController.mm
+    MosaicExternalDisplayCoordinator.mm
+    MosaicPhoneExternalControlController.mm
+    MosaicPhoneController.mm
+    MosaicPhoneController+GuestLifecycle.mm
+    MosaicPhoneExperienceController.mm
+    MosaicScenePhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
@@ -52,15 +90,13 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicShortcutController.mm)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
-# Static resources bundled with the app (credits banner, …).
+
 set(MOSAIC_MOBILE_HOST_RESOURCES
-    Resources/credits-banner.png)
+    Resources/credits-banner.png
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
-# Compatibility profiles are data, not application-specific code. Bundle the
-# shipped pack so the mobile frontend can resolve the same profiles used by
-# the desktop tools when it performs a live analysis.
 set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
@@ -82,6 +118,11 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+# Preserve the existing JSONL implementation as the slow/control-plane writer.
+# MosaicInputTransport.mm owns the public symbol and routes hot input into the
+# mmap ring before falling back to this renamed implementation.
+set_source_files_properties(MosaicLaunch.mm PROPERTIES
+    COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
@@ -90,14 +131,13 @@ find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
-# CommonCrypto is a plain SDK module on iOS (no framework to link — it lives in
-# libSystem); on macOS it also ships as a framework. Link it only when
-# find_library locates it, so iOS builds don't fail.
+find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
     mosaic::compatibility
+    mosaic::core
     mosaic::process
     mosaic::runtime
     mosaic::store
@@ -108,6 +148,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE

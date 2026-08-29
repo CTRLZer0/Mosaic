@@ -1,16 +1,18 @@
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicInputTransport.h"
 #import "MosaicLaunch.h"
 #import "MosaicLogManager.h"
 #import "MosaicMetalSurfaceView.h"
 
+#include <mosaic/runtime/InputGeometry.h>
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef void (^MosaicGuestMouseHandler)(NSString* kind, CGPoint point,
+typedef void (^MosaicGuestMouseHandler)(MOSAICGuestInputKind kind, CGPoint point,
                                          NSUInteger buttons, NSInteger button);
-typedef void (^MosaicGuestKeyHandler)(NSString* kind, NSUInteger keyCode,
+typedef void (^MosaicGuestKeyHandler)(MOSAICGuestInputKind kind, NSUInteger keyCode,
                                        NSString* characters, NSUInteger modifiers,
                                        BOOL isRepeat);
 typedef void (^MosaicGuestScrollHandler)(CGPoint point, CGFloat deltaX, CGFloat deltaY);
@@ -18,8 +20,16 @@ typedef void (^MosaicGuestScrollHandler)(CGPoint point, CGFloat deltaX, CGFloat 
 static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage);
 static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
 
+static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
+    if (touch == nil || view == nil) return CGPointZero;
+    if ([touch respondsToSelector:@selector(preciseLocationInView:)]) {
+        return [touch preciseLocationInView:view];
+    }
+    return [touch locationInView:view];
+}
+
 /// UIKit view layered over the streamed framebuffer. It translates direct
-/// touch, trackpad pointer and hardware-keyboard callbacks into the small
+/// touch, trackpad pointer and hardware-keyboard callbacks into the typed
 /// normalized event protocol consumed by the AOT AppKit bridge.
 @interface MosaicGuestInputView : UIImageView <UIKeyInput>
 @property(nonatomic, copy, nullable) MosaicGuestMouseHandler mouseHandler;
@@ -56,18 +66,17 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
 }
 
 - (void)mosaic_hover:(UIHoverGestureRecognizer*)gesture {
-    if (self.mouseHandler == nil || self.activeTouch != nil) {
-        return;
-    }
-    self.mouseHandler(@"mouseMove", [gesture locationInView:self],
-                      self.pressedButtons, 0);
+    if (self.mouseHandler == nil || self.activeTouch != nil) return;
+    self.mouseHandler(MOSAICGuestInputKindMouseMove,
+                      [gesture locationInView:self], self.pressedButtons, 0);
 }
 
 - (void)mosaic_pan:(UIPanGestureRecognizer*)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
         self.suppressMouseSequence = YES;
         if (self.activeTouch != nil && self.mouseHandler != nil) {
-            self.mouseHandler(@"mouseUp", [self.activeTouch locationInView:self], 0, 0);
+            self.mouseHandler(MOSAICGuestInputKindMouseUp,
+                              MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
         }
         self.pressedButtons = 0;
         self.activeTouch = nil;
@@ -79,9 +88,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
         self.suppressMouseSequence = NO;
         return;
     }
-    if (self.scrollHandler == nil || gesture.state != UIGestureRecognizerStateChanged) {
-        return;
-    }
+    if (self.scrollHandler == nil || gesture.state != UIGestureRecognizerStateChanged) return;
     CGPoint delta = [gesture translationInView:self];
     [gesture setTranslation:CGPointZero inView:self];
     self.scrollHandler([gesture locationInView:self], delta.x, -delta.y);
@@ -98,20 +105,15 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
 - (BOOL)hasText { return NO; }
 
 - (void)insertText:(NSString*)text {
-    if (text.length == 0 || self.keyHandler == nil) {
-        return;
-    }
-    // Text input has no stable physical key code. GLFW's Cocoa backend uses
-    // `insertText:` for character callbacks, so a keyCode of zero is the
-    // correct representation here.
-    self.keyHandler(@"keyDown", 0, text, 0, NO);
-    self.keyHandler(@"keyUp", 0, text, 0, NO);
+    if (text.length == 0 || self.keyHandler == nil) return;
+    self.keyHandler(MOSAICGuestInputKindKeyDown, 0, text, 0, NO);
+    self.keyHandler(MOSAICGuestInputKindKeyUp, 0, text, 0, NO);
 }
 
 - (void)deleteBackward {
     if (self.keyHandler != nil) {
-        self.keyHandler(@"keyDown", 51, @"", 0, NO);
-        self.keyHandler(@"keyUp", 51, @"", 0, NO);
+        self.keyHandler(MOSAICGuestInputKindKeyDown, 51, @"", 0, NO);
+        self.keyHandler(MOSAICGuestInputKindKeyUp, 51, @"", 0, NO);
     }
 }
 
@@ -119,13 +121,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
     (void)event;
     for (UIPress* press in presses) {
         UIKey* key = press.key;
-        if (key == nil || self.keyHandler == nil) {
-            continue;
-        }
+        if (key == nil || self.keyHandler == nil) continue;
         NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(@"keyDown", MosaicMacKeyCodeForHIDUsage(usage),
-                         key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags),
-                         NO);
+        self.keyHandler(MOSAICGuestInputKindKeyDown, MosaicMacKeyCodeForHIDUsage(usage),
+                        key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
     }
 }
 
@@ -133,13 +132,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
     (void)event;
     for (UIPress* press in presses) {
         UIKey* key = press.key;
-        if (key == nil || self.keyHandler == nil) {
-            continue;
-        }
+        if (key == nil || self.keyHandler == nil) continue;
         NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(@"keyUp", MosaicMacKeyCodeForHIDUsage(usage),
-                         key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags),
-                         NO);
+        self.keyHandler(MOSAICGuestInputKindKeyUp, MosaicMacKeyCodeForHIDUsage(usage),
+                        key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
     }
 }
 
@@ -149,30 +145,32 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
     (void)event;
-    if (self.suppressMouseSequence || self.activeTouch != nil) {
-        return;
-    }
+    if (self.suppressMouseSequence || self.activeTouch != nil) return;
     UITouch* touch = touches.anyObject;
-    if (touch == nil) {
-        return;
-    }
+    if (touch == nil) return;
     self.activeTouch = touch;
     if (self.mouseHandler != nil) {
         self.pressedButtons = 1;
-        self.mouseHandler(@"mouseDown", [touch locationInView:self],
+        self.mouseHandler(MOSAICGuestInputKindMouseDown, MosaicPreciseTouchPoint(touch, self),
                           self.pressedButtons, 0);
     }
     [self becomeFirstResponder];
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    (void)event;
     if (self.suppressMouseSequence || self.activeTouch == nil ||
-        ![touches containsObject:self.activeTouch]) {
-        return;
-    }
-    if (self.mouseHandler != nil) {
-        self.mouseHandler(@"mouseMove", [self.activeTouch locationInView:self],
+        ![touches containsObject:self.activeTouch] || self.mouseHandler == nil) return;
+
+    // UIKit can deliver several hardware samples in one callback. Replaying a
+    // bounded tail of those coalesced samples preserves fine pointer paths and
+    // handwriting-like drags without relying on predicted positions that may
+    // overshoot the guest cursor.
+    NSArray<UITouch*>* samples = event != nil ? [event coalescedTouchesForTouch:self.activeTouch] : nil;
+    if (samples.count == 0) samples = @[ self.activeTouch ];
+    const NSUInteger start = samples.count > 8 ? samples.count - 8 : 0;
+    for (NSUInteger index = start; index < samples.count; ++index) {
+        self.mouseHandler(MOSAICGuestInputKindMouseMove,
+                          MosaicPreciseTouchPoint(samples[index], self),
                           self.pressedButtons, 0);
     }
 }
@@ -186,11 +184,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
         }
         return;
     }
-    if (self.activeTouch == nil || ![touches containsObject:self.activeTouch]) {
-        return;
-    }
+    if (self.activeTouch == nil || ![touches containsObject:self.activeTouch]) return;
     if (self.mouseHandler != nil) {
-        self.mouseHandler(@"mouseUp", [self.activeTouch locationInView:self], 0, 0);
+        self.mouseHandler(MOSAICGuestInputKindMouseUp,
+                          MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
     }
     self.pressedButtons = 0;
     self.activeTouch = nil;
@@ -203,15 +200,11 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
 @end
 
 static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
-    // macOS virtual key codes used by GLFW's Cocoa backend. USB HID usages
-    // for A…Z are contiguous, but the Mac layout is intentionally not.
     static const uint8_t alpha[] = {
         0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
         45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
     };
-    if (usage >= 0x04 && usage <= 0x1D) {
-        return alpha[usage - 0x04];
-    }
+    if (usage >= 0x04 && usage <= 0x1D) return alpha[usage - 0x04];
     switch (usage) {
         case 0x1E: return 18; case 0x1F: return 19; case 0x20: return 20;
         case 0x21: return 21; case 0x22: return 23; case 0x23: return 22;
@@ -228,12 +221,8 @@ static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
         case 0x43: return 109; case 0x44: return 103; case 0x4A: return 115;
         case 0x4D: return 121; case 0x4E: return 119; case 0x4F: return 124;
         case 0x50: return 123; case 0x51: return 125; case 0x52: return 126;
-        case 0x53: return 71; // keypad clear
-        case 0x54: return 75; // keypad divide
-        case 0x55: return 67; // keypad multiply
-        case 0x56: return 78; // keypad minus
-        case 0x57: return 69; // keypad plus
-        case 0x58: return 76; // keypad enter
+        case 0x53: return 71; case 0x54: return 75; case 0x55: return 67;
+        case 0x56: return 78; case 0x57: return 69; case 0x58: return 76;
         case 0xE0: return 59; case 0xE1: return 56; case 0xE2: return 58;
         case 0xE3: return 55; case 0xE4: return 62; case 0xE5: return 60;
         case 0xE6: return 61; case 0xE7: return 54;
@@ -268,18 +257,20 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 @property(nonatomic, copy, nullable) NSString* logSessionID;
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
 @property(nonatomic, assign) CGSize guestLogicalSize;
+@property(nonatomic, assign) BOOL guestPointerSequenceActive;
 - (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
-- (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
+- (void)sendGuestMouseEvent:(MOSAICGuestInputKind)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button;
-- (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
+- (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat;
 - (void)sendGuestScrollEventAtPoint:(CGPoint)point deltaX:(CGFloat)deltaX
                              deltaY:(CGFloat)deltaY;
-- (BOOL)convertGuestPoint:(CGPoint)point toLogical:(CGPoint*)logical;
+- (BOOL)convertGuestPoint:(CGPoint)point clampOutside:(BOOL)clampOutside
+                toLogical:(CGPoint*)logical;
 @end
 
 @implementation MosaicGuestConsoleController
@@ -304,10 +295,8 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.view.backgroundColor = UIColor.blackColor;
     self.title = self.appName.length > 0 ? self.appName : @"Guest";
 
-    UIBarButtonItem* close =
-        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
-                                                      target:self
-                                                      action:@selector(closeTapped)];
+    UIBarButtonItem* close = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTapped)];
     self.navigationItem.rightBarButtonItem = close;
 
     self.consoleView = [[UITextView alloc] initWithFrame:CGRectZero];
@@ -325,10 +314,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 
     self.guestSurfaceView = [[UIView alloc] initWithFrame:CGRectZero];
     self.guestSurfaceView.translatesAutoresizingMaskIntoConstraints = NO;
-    // Match the default ImGui clear colour so AspectFit letterboxing does not
-    // look like a second, unrelated black window around the guest.
-    UIColor* guestBackground = [UIColor colorWithRed:0.043 green:0.043
-                                                blue:0.055 alpha:1.0];
+    UIColor* guestBackground = [UIColor colorWithRed:0.043 green:0.043 blue:0.055 alpha:1.0];
     self.guestSurfaceView.backgroundColor = guestBackground;
     self.guestSurfaceView.hidden = YES;
     [self.view addSubview:self.guestSurfaceView];
@@ -339,18 +325,11 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestCanvasView.clipsToBounds = YES;
     [self.guestSurfaceView addSubview:self.guestCanvasView];
 
-    // Metal guests publish an IOSurface ID instead of a temporary PNG. Keep
-    // the surface renderer below the input view so touch and keyboard events
-    // use the same normalized protocol for both rendering paths.
     self.guestMetalView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
     self.guestMetalView.translatesAutoresizingMaskIntoConstraints = NO;
     self.guestMetalView.hidden = YES;
     [self.guestCanvasView addSubview:self.guestMetalView];
 
-    // OpenGL guests publish their framebuffer through the runner's shared
-    // container.  The image view is edge-to-edge so the guest uses all the
-    // available iPad area; no faux macOS title bar or traffic lights are
-    // needed because the UINavigationBar already supplies the app title.
     self.guestImageView = [[MosaicGuestInputView alloc] initWithFrame:CGRectZero];
     self.guestImageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.guestImageView.contentMode = UIViewContentModeScaleAspectFit;
@@ -360,14 +339,12 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestImageView.hidden = YES;
     self.guestImageView.userInteractionEnabled = YES;
     __weak __typeof__(self) weakSelf = self;
-    self.guestImageView.mouseHandler = ^(NSString* kind, CGPoint point,
+    self.guestImageView.mouseHandler = ^(MOSAICGuestInputKind kind, CGPoint point,
                                          NSUInteger buttons, NSInteger button) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf != nil) {
-            [strongSelf sendGuestMouseEvent:kind point:point buttons:buttons button:button];
-        }
+        if (strongSelf != nil) [strongSelf sendGuestMouseEvent:kind point:point buttons:buttons button:button];
     };
-    self.guestImageView.keyHandler = ^(NSString* kind, NSUInteger keyCode,
+    self.guestImageView.keyHandler = ^(MOSAICGuestInputKind kind, NSUInteger keyCode,
                                        NSString* characters, NSUInteger modifiers,
                                        BOOL isRepeat) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
@@ -378,20 +355,14 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     };
     self.guestImageView.scrollHandler = ^(CGPoint point, CGFloat deltaX, CGFloat deltaY) {
         __strong __typeof__(weakSelf) strongSelf = weakSelf;
-        if (strongSelf != nil) {
-            [strongSelf sendGuestScrollEventAtPoint:point deltaX:deltaX deltaY:deltaY];
-        }
+        if (strongSelf != nil) [strongSelf sendGuestScrollEventAtPoint:point deltaX:deltaX deltaY:deltaY];
     };
     [self.guestCanvasView addSubview:self.guestImageView];
 
-    // The guest surface is edge-to-edge. Keep only a small, native exit
-    // affordance in the safe-area corner instead of placing a UINavigationBar
-    // over the streamed framebuffer.
     self.guestCloseButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.guestCloseButton.translatesAutoresizingMaskIntoConstraints = NO;
     if (@available(iOS 13.0, *)) {
-        [self.guestCloseButton setImage:[UIImage systemImageNamed:@"xmark"]
-                               forState:UIControlStateNormal];
+        [self.guestCloseButton setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
     } else {
         [self.guestCloseButton setTitle:@"×" forState:UIControlStateNormal];
     }
@@ -432,10 +403,8 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         [self.guestImageView.leadingAnchor constraintEqualToAnchor:self.guestCanvasView.leadingAnchor],
         [self.guestImageView.trailingAnchor constraintEqualToAnchor:self.guestCanvasView.trailingAnchor],
         [self.guestImageView.bottomAnchor constraintEqualToAnchor:self.guestCanvasView.bottomAnchor],
-        [self.guestCloseButton.topAnchor constraintEqualToAnchor:
-            self.guestSurfaceView.safeAreaLayoutGuide.topAnchor constant:10.0],
-        [self.guestCloseButton.trailingAnchor constraintEqualToAnchor:
-            self.guestSurfaceView.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
+        [self.guestCloseButton.topAnchor constraintEqualToAnchor:self.guestSurfaceView.safeAreaLayoutGuide.topAnchor constant:10.0],
+        [self.guestCloseButton.trailingAnchor constraintEqualToAnchor:self.guestSurfaceView.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
         [self.guestCloseButton.widthAnchor constraintEqualToConstant:44.0],
         [self.guestCloseButton.heightAnchor constraintEqualToConstant:44.0],
         [self.activityView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
@@ -445,94 +414,64 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    if (self.launched) {
-        return;
-    }
+    if (self.launched) return;
     self.launched = YES;
     [self.activityView startAnimating];
 
-    self.logSessionID =
-        [MOSAICLogManager.sharedManager beginSessionForApp:self.appName
-                                                appVersion:self.appVersion
-                                          bundleIdentifier:self.bundleIdentifier];
-
+    self.logSessionID = [MOSAICLogManager.sharedManager beginSessionForApp:self.appName
+                                                                appVersion:self.appVersion
+                                                          bundleIdentifier:self.bundleIdentifier];
     NSString* bundlePath = self.bundlePath;
     NSString* logSessionID = self.logSessionID;
     __weak __typeof__(self) weakSelf = self;
-    MOSAICGuestTerminationHandler terminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
+    MOSAICGuestTerminationHandler runnerTerminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
         MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
         [logManager endSession:logSessionID outcome:terminal.title];
         NSString* footer = terminal.message.length > 0
-            ? [NSString stringWithFormat:
-                @"\n——— %@ (%.2fs) ———\n%@\n",
-                terminal.title, terminal.duration, terminal.message]
-            : [NSString stringWithFormat:
-                @"\n——— %@ (%.2fs) ———\n", terminal.title, terminal.duration];
+            ? [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n%@\n", terminal.title, terminal.duration, terminal.message]
+            : [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n", terminal.title, terminal.duration];
         [logManager appendLine:footer toSession:logSessionID];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
-            if (strongSelf != nil) {
-                [strongSelf appendLine:footer];
+            if (strongSelf == nil) return;
+            [strongSelf appendLine:footer];
+            if (strongSelf.terminationHandler != nil) {
+                strongSelf.terminationHandler(terminal);
             }
         });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        MOSAICGuestLaunchResult* result =
-            MOSAICLaunchGuest(bundlePath, @[], ^(NSString* line) {
-                __strong __typeof__(self) strongSelf = weakSelf;
-                if (strongSelf != nil) {
-                    [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
-                } else {
-                    // The console can be dismissed while the guest continues
-                    // running. Persist output even after its view controller
-                    // has gone away.
-                    [MOSAICLogManager.sharedManager appendLine:line
-                                                    toSession:logSessionID];
-                }
-            }, terminationHandler);
+        MOSAICGuestLaunchResult* result = MOSAICLaunchGuest(bundlePath, @[], ^(NSString* line) {
+            __strong __typeof__(self) strongSelf = weakSelf;
+            if (strongSelf != nil) [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
+            else [MOSAICLogManager.sharedManager appendLine:line toSession:logSessionID];
+        }, runnerTerminationHandler);
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSString* footer;
-            if (result.message.length > 0) {
-                footer = [NSString stringWithFormat:
-                    @"\n——— %@ (%.2fs) ———\n%@\n",
-                    result.title, result.duration, result.message];
-            } else {
-                footer = [NSString stringWithFormat:
-                    @"\n——— %@ (%.2fs) ———\n", result.title, result.duration];
-            }
+            NSString* footer = result.message.length > 0
+                ? [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n%@\n", result.title, result.duration, result.message]
+                : [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n", result.title, result.duration];
             if (!result.remainsRunning) {
-                [MOSAICLogManager.sharedManager endSession:logSessionID
-                                                   outcome:result.title];
-                [MOSAICLogManager.sharedManager appendLine:footer
-                                                  toSession:logSessionID];
+                [MOSAICLogManager.sharedManager endSession:logSessionID outcome:result.title];
+                [MOSAICLogManager.sharedManager appendLine:footer toSession:logSessionID];
             } else {
                 [MOSAICLogManager.sharedManager appendLine:
                     @"[MosaicRunner] sessione mantenuta attiva; il risultato finale verrà registrato alla terminazione del guest."
                                                   toSession:logSessionID];
             }
             __strong __typeof__(self) strongSelf = weakSelf;
-            if (strongSelf == nil) {
-                return;
-            }
-            if (result.inputKey.length > 0) {
-                strongSelf.guestInputKey = result.inputKey;
-            }
+            if (strongSelf == nil) return;
+            if (result.inputKey.length > 0) strongSelf.guestInputKey = result.inputKey;
             [strongSelf.activityView stopAnimating];
             [strongSelf appendLine:footer];
-            if (strongSelf.completionHandler != nil) {
-                strongSelf.completionHandler(result);
-            }
+            if (strongSelf.completionHandler != nil) strongSelf.completionHandler(result);
         });
     });
 }
 
 - (void)handleRunnerOutput:(NSString*)output logSessionID:(NSString*)logSessionID {
-    NSArray<NSString*>* lines = [output componentsSeparatedByCharactersInSet:
-        NSCharacterSet.newlineCharacterSet];
+    NSArray<NSString*>* lines = [output componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
     for (NSString* line in lines) {
-        if (line.length == 0) {
-            continue;
-        }
+        if (line.length == 0) continue;
         static NSString* const marker = @"__MOSAIC_UI__";
         static NSString* const frameMarker = @"__MOSAIC_FRAME__";
         static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
@@ -545,8 +484,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
             continue;
         }
         if ([line hasPrefix:metalMarker]) {
-            NSArray<NSString*>* fields = [[line substringFromIndex:metalMarker.length]
-                componentsSeparatedByString:@","];
+            NSArray<NSString*>* fields = [[line substringFromIndex:metalMarker.length] componentsSeparatedByString:@","];
             if (fields.count >= 4) {
                 uint32_t surfaceID = (uint32_t)strtoul(fields[0].UTF8String, NULL, 10);
                 NSUInteger width = (NSUInteger)strtoull(fields[1].UTF8String, NULL, 10);
@@ -556,36 +494,25 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                     [NSString stringWithFormat:@"[MosaicHost] guest Metal surface ricevuta: %u (%lux%lu)",
                      surfaceID, (unsigned long)width, (unsigned long)height]
                     toSession:logSessionID];
-                [self presentGuestMetalSurfaceWithID:surfaceID
-                                                width:width
-                                               height:height
-                                             inputKey:inputKey];
+                [self presentGuestMetalSurfaceWithID:surfaceID width:width height:height inputKey:inputKey];
             }
             continue;
         }
         if ([line hasPrefix:marker]) {
-            NSData* data = [[line substringFromIndex:marker.length]
-                dataUsingEncoding:NSUTF8StringEncoding];
-            NSDictionary* state = data != nil
-                ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSData* data = [[line substringFromIndex:marker.length] dataUsingEncoding:NSUTF8StringEncoding];
+            NSDictionary* state = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             if ([state isKindOfClass:NSDictionary.class]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self presentGuestState:state];
-                });
+                dispatch_async(dispatch_get_main_queue(), ^{ [self presentGuestState:state]; });
             }
             continue;
         }
         [MOSAICLogManager.sharedManager appendLine:line toSession:logSessionID];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self appendLine:line];
-        });
+        dispatch_async(dispatch_get_main_queue(), ^{ [self appendLine:line]; });
     }
 }
 
 - (void)presentGuestState:(NSDictionary*)state {
-    if (![state[@"visible"] boolValue]) {
-        return;
-    }
+    if (![state[@"visible"] boolValue]) return;
     self.consoleView.hidden = YES;
     self.guestSurfaceView.hidden = NO;
     [self.navigationController setNavigationBarHidden:YES animated:NO];
@@ -597,18 +524,14 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestImageView.hidden = YES;
 
     for (UIView* view in self.guestCanvasView.subviews) {
-        if (view == self.guestImageView || view == self.guestMetalView) {
-            continue;
-        }
+        if (view == self.guestImageView || view == self.guestMetalView) continue;
         [view removeFromSuperview];
     }
     const CGFloat guestWidth = MAX(1.0, [state[@"width"] doubleValue]);
     const CGFloat guestHeight = MAX(1.0, [state[@"height"] doubleValue]);
     NSArray* views = [state[@"views"] isKindOfClass:NSArray.class] ? state[@"views"] : @[];
     for (NSDictionary* description in views) {
-        if (![description isKindOfClass:NSDictionary.class]) {
-            continue;
-        }
+        if (![description isKindOfClass:NSDictionary.class]) continue;
         NSString* type = description[@"type"];
         UIView* nativeView = nil;
         if ([type isEqualToString:@"label"]) {
@@ -621,8 +544,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
             nativeView = label;
         } else if ([type isEqualToString:@"button"]) {
             UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
-            UIButtonConfiguration* configuration =
-                [UIButtonConfiguration filledButtonConfiguration];
+            UIButtonConfiguration* configuration = [UIButtonConfiguration filledButtonConfiguration];
             configuration.title = description[@"text"] ?: @"Azione";
             configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
             button.configuration = configuration;
@@ -630,9 +552,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
              forControlEvents:UIControlEventPrimaryActionTriggered];
             nativeView = button;
         }
-        if (nativeView == nil) {
-            continue;
-        }
+        if (nativeView == nil) continue;
         nativeView.translatesAutoresizingMaskIntoConstraints = NO;
         [self.guestCanvasView addSubview:nativeView];
         const CGFloat x = [description[@"x"] doubleValue] / guestWidth;
@@ -641,22 +561,14 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         const CGFloat top = (guestHeight - [description[@"y"] doubleValue] -
                              [description[@"height"] doubleValue]) / guestHeight;
         [NSLayoutConstraint activateConstraints:@[
-            [NSLayoutConstraint constraintWithItem:nativeView
-                                         attribute:NSLayoutAttributeLeading
-                                         relatedBy:NSLayoutRelationEqual
-                                            toItem:self.guestCanvasView
-                                         attribute:NSLayoutAttributeWidth
-                                        multiplier:x constant:0],
-            [NSLayoutConstraint constraintWithItem:nativeView
-                                         attribute:NSLayoutAttributeTop
-                                         relatedBy:NSLayoutRelationEqual
-                                            toItem:self.guestCanvasView
-                                         attribute:NSLayoutAttributeHeight
-                                        multiplier:top constant:0],
-            [nativeView.widthAnchor constraintEqualToAnchor:self.guestCanvasView.widthAnchor
-                                                  multiplier:MAX(0.01, width)],
-            [nativeView.heightAnchor constraintEqualToAnchor:self.guestCanvasView.heightAnchor
-                                                   multiplier:MAX(0.01, height)],
+            [NSLayoutConstraint constraintWithItem:nativeView attribute:NSLayoutAttributeLeading
+                                         relatedBy:NSLayoutRelationEqual toItem:self.guestCanvasView
+                                         attribute:NSLayoutAttributeWidth multiplier:x constant:0],
+            [NSLayoutConstraint constraintWithItem:nativeView attribute:NSLayoutAttributeTop
+                                         relatedBy:NSLayoutRelationEqual toItem:self.guestCanvasView
+                                         attribute:NSLayoutAttributeHeight multiplier:top constant:0],
+            [nativeView.widthAnchor constraintEqualToAnchor:self.guestCanvasView.widthAnchor multiplier:MAX(0.01, width)],
+            [nativeView.heightAnchor constraintEqualToAnchor:self.guestCanvasView.heightAnchor multiplier:MAX(0.01, height)],
         ]];
     }
 }
@@ -665,18 +577,14 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey {
-    if (surfaceID == 0 || width == 0 || height == 0) {
-        return;
-    }
+    if (surfaceID == 0 || width == 0 || height == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.consoleView.hidden = YES;
         self.guestSurfaceView.hidden = NO;
         [self.navigationController setNavigationBarHidden:YES animated:NO];
         self.guestCloseButton.hidden = NO;
         self.guestLogicalSize = CGSizeMake(width, height);
-        if (inputKey.length > 0) {
-            self.guestInputKey = inputKey;
-        }
+        if (inputKey.length > 0) self.guestInputKey = inputKey;
         self.guestImageView.image = nil;
         self.guestImageView.hidden = NO;
         self.guestMetalView.hidden = NO;
@@ -687,36 +595,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 }
 
 - (void)presentGuestFrameAtPath:(NSString*)path {
-    if (path.length == 0) {
-        return;
-    }
-    // The frame producer runs in the AOT extension.  Its absolute sandbox
-    // path contains the extension container UUID, while this host process
-    // has a different container UUID even though both processes share the
-    // same application-group directory.  Prefer the reported path for
-    // diagnostics, then resolve the basename through our own app-group URL.
+    if (path.length == 0) return;
     NSData* data = [NSData dataWithContentsOfFile:path];
-    NSString* resolvedPath = path;
-    if (data.length == 0) {
-        NSURL* groupURL = [NSFileManager.defaultManager
-            containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
-        NSString* basename = path.lastPathComponent;
-        if (groupURL != nil && basename.length > 0) {
-            NSURL* sharedFrameURL = [[groupURL URLByAppendingPathComponent:
-                @"MosaicRunner/frames" isDirectory:YES]
-                URLByAppendingPathComponent:basename];
-            resolvedPath = sharedFrameURL.path;
-            data = [NSData dataWithContentsOfURL:sharedFrameURL];
-        }
-    }
     UIImage* image = data.length > 0 ? [UIImage imageWithData:data scale:1.0] : nil;
-    if (image == nil) {
-        [MOSAICLogManager.sharedManager appendLine:
-            [NSString stringWithFormat:@"[MosaicHost] frame non leggibile: %@ (risolto %@)",
-             path, resolvedPath]
-            toSession:self.logSessionID];
-        return;
-    }
+    if (image == nil) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.consoleView.hidden = YES;
         self.guestSurfaceView.hidden = NO;
@@ -724,104 +606,93 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         self.guestCloseButton.hidden = NO;
         self.guestMetalView.hidden = YES;
         [self.guestMetalView clearSurface];
+        self.guestLogicalSize = CGSizeMake(MAX(1.0, image.size.width), MAX(1.0, image.size.height));
         self.guestImageView.image = image;
         self.guestImageView.hidden = NO;
-        // The frame filename is the runner request UUID. This makes the
-        // input channel available as soon as the first image arrives, even
-        // before the launch result's grace-period callback reaches the host.
         NSString* inputKey = path.lastPathComponent.stringByDeletingPathExtension;
-        if (inputKey.length > 0) {
-            self.guestInputKey = inputKey;
-        }
+        if (inputKey.length > 0) self.guestInputKey = inputKey;
         [self.guestImageView becomeFirstResponder];
         [self.activityView stopAnimating];
     });
 }
 
-- (BOOL)convertGuestPoint:(CGPoint)point toLogical:(CGPoint*)logical {
-    if (logical == NULL) {
-        return NO;
-    }
-    CGSize viewSize = self.guestImageView.bounds.size;
-    if (viewSize.width <= 1.0 || viewSize.height <= 1.0) {
-        return NO;
-    }
-    CGSize imageSize = self.guestImageView.image.size;
-    if (imageSize.width <= 1.0 || imageSize.height <= 1.0) {
-        imageSize = self.guestLogicalSize;
-    }
-    CGFloat scale = MIN(viewSize.width / imageSize.width,
-                        viewSize.height / imageSize.height);
-    if (scale <= 0.0) {
-        return NO;
-    }
-    CGSize renderedSize = CGSizeMake(imageSize.width * scale, imageSize.height * scale);
-    CGPoint origin = CGPointMake((viewSize.width - renderedSize.width) * 0.5,
-                                 (viewSize.height - renderedSize.height) * 0.5);
-    CGRect renderedRect = (CGRect){ origin, renderedSize };
-    if (!CGRectContainsPoint(renderedRect, point)) {
-        return NO;
-    }
-    CGFloat imageX = (point.x - origin.x) / scale;
-    CGFloat imageY = (point.y - origin.y) / scale;
-    logical->x = imageX * self.guestLogicalSize.width / imageSize.width;
-    logical->y = imageY * self.guestLogicalSize.height / imageSize.height;
-    logical->x = MIN(MAX(logical->x, 0.0), self.guestLogicalSize.width);
-    logical->y = MIN(MAX(logical->y, 0.0), self.guestLogicalSize.height);
+- (BOOL)convertGuestPoint:(CGPoint)point clampOutside:(BOOL)clampOutside
+                toLogical:(CGPoint*)logical {
+    if (logical == NULL) return NO;
+    const CGSize viewSize = self.guestImageView.bounds.size;
+    CGSize sourceSize = self.guestImageView.image.size;
+    if (sourceSize.width <= 0.0 || sourceSize.height <= 0.0) sourceSize = self.guestLogicalSize;
+
+    mosaic::runtime::InputPoint mapped{};
+    const bool ok = mosaic::runtime::mapHostPointToGuest(
+        {(double)point.x, (double)point.y},
+        {(double)viewSize.width, (double)viewSize.height},
+        {(double)sourceSize.width, (double)sourceSize.height},
+        {(double)self.guestLogicalSize.width, (double)self.guestLogicalSize.height},
+        clampOutside,
+        mapped);
+    if (!ok) return NO;
+    logical->x = (CGFloat)mapped.x;
+    logical->y = (CGFloat)mapped.y;
     return YES;
 }
 
-- (void)sendGuestMouseEvent:(NSString*)kind point:(CGPoint)point
+- (void)sendGuestMouseEvent:(MOSAICGuestInputKind)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button {
+    if (self.guestInputKey.length == 0) return;
+    const BOOL isDown = kind == MOSAICGuestInputKindMouseDown;
+    const BOOL isUp = kind == MOSAICGuestInputKindMouseUp;
+    const BOOL isMove = kind == MOSAICGuestInputKindMouseMove;
+    if (!isDown && !isUp && !isMove) return;
+
+    if (isUp && !self.guestPointerSequenceActive) return;
+    if (isMove && buttons != 0 && !self.guestPointerSequenceActive) return;
+    const BOOL clampOutside = isUp || (isMove && buttons != 0 && self.guestPointerSequenceActive) ||
+                              (isDown && self.guestPointerSequenceActive);
+
     CGPoint logical = CGPointZero;
-    if (![self convertGuestPoint:point toLogical:&logical] ||
-        self.guestInputKey.length == 0) {
-        return;
-    }
-    NSDictionary* event = @{
-        @"kind" : kind ?: @"mouseMove",
-        @"x" : @(logical.x),
-        @"y" : @(logical.y),
-        @"buttons" : @(buttons),
-        @"button" : @(button),
-        @"modifiers" : @0,
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    if (![self convertGuestPoint:point clampOutside:clampOutside toLogical:&logical]) return;
+    if (isDown) self.guestPointerSequenceActive = YES;
+
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.buttons = (uint32_t)buttons;
+    event.button = (int32_t)button;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, nil);
+    if (isUp && buttons == 0) self.guestPointerSequenceActive = NO;
 }
 
 - (void)sendGuestScrollEventAtPoint:(CGPoint)point deltaX:(CGFloat)deltaX
                              deltaY:(CGFloat)deltaY {
+    if (self.guestInputKey.length == 0) return;
     CGPoint logical = CGPointZero;
-    if (![self convertGuestPoint:point toLogical:&logical] ||
-        self.guestInputKey.length == 0) {
-        return;
-    }
-    NSDictionary* event = @{
-        @"kind" : @"scroll",
-        @"x" : @(logical.x),
-        @"y" : @(logical.y),
-        @"deltaX" : @(deltaX),
-        @"deltaY" : @(deltaY),
-        @"modifiers" : @0,
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    // Scrolling is a continuous gesture. Clamp it to the closest content edge
+    // so a small excursion into a letterbox strip does not abruptly stop it.
+    if (![self convertGuestPoint:point clampOutside:YES toLogical:&logical]) return;
+    MOSAICGuestInputEvent event = {};
+    event.kind = MOSAICGuestInputKindScroll;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.deltaX = deltaX;
+    event.deltaY = deltaY;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, nil);
 }
 
-- (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
+- (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat {
-    if (self.guestInputKey.length == 0) {
-        return;
-    }
-    NSDictionary* event = @{
-        @"kind" : kind ?: @"keyDown",
-        @"keyCode" : @(keyCode),
-        @"characters" : characters ?: @"",
-        @"charactersIgnoringModifiers" : characters ?: @"",
-        @"modifiers" : @(modifiers),
-        @"repeat" : @(isRepeat),
-    };
-    MOSAICSendGuestInputEvent(self.guestInputKey, event);
+    if (self.guestInputKey.length == 0) return;
+    if (kind != MOSAICGuestInputKindKeyDown &&
+        kind != MOSAICGuestInputKindKeyUp &&
+        kind != MOSAICGuestInputKindFlagsChanged) return;
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.keyCode = (uint32_t)keyCode;
+    event.modifiers = (uint32_t)modifiers;
+    event.isRepeat = isRepeat ? 1u : 0u;
+    (void)MOSAICSendGuestTypedInputEvent(self.guestInputKey, &event, characters ?: @"");
 }
 
 - (void)guestButtonTapped:(UIButton*)sender {
@@ -831,15 +702,8 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 }
 
 - (void)appendLine:(NSString*)line {
-    if (line.length == 0) {
-        return;
-    }
-    NSString* updated = [self.consoleView.text
-        stringByAppendingFormat:@"%@\n", line];
-    // Keep the on-screen console bounded. The complete stream remains in the
-    // persistent log manager; retaining every heartbeat/output line in a
-    // UITextView made long-running guests progressively consume memory and
-    // eventually stall UIKit.
+    if (line.length == 0) return;
+    NSString* updated = [self.consoleView.text stringByAppendingFormat:@"%@\n", line];
     static const NSUInteger maxConsoleCharacters = 120000;
     if (updated.length > maxConsoleCharacters) {
         updated = [updated substringFromIndex:updated.length - maxConsoleCharacters];
@@ -848,12 +712,11 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     [self.consoleView scrollRangeToVisible:NSMakeRange(self.consoleView.text.length, 0)];
 }
 
-- (void)closeTapped {
-    [self dismissViewControllerAnimated:YES completion:nil];
-}
+- (void)closeTapped { [self dismissViewControllerAnimated:YES completion:nil]; }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    self.guestPointerSequenceActive = NO;
     [self.navigationController setNavigationBarHidden:NO animated:NO];
 }
 

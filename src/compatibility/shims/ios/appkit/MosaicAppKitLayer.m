@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: captures guest Core Animation backing-store images for UIKit presentation.
  * Changelog:
+ * - 2026-08-29 — merge Qt/IOSurface capture fixes with generation-bound runner-slot frame storage.
  * - 2026-08-28 — add a raster fallback for Qt Cocoa layer-backed windows.
  */
 
@@ -59,9 +60,9 @@ static void MosaicInitializeLayerRegistry(void);
 static void MosaicRequestGuestLayerDisplay(CALayer* layer);
 
 // Qt's private QNSView asks AppKit whether a view (or one of its ancestors)
-// is hidden before it paints.  UIKit does not expose that AppKit-only helper,
+// is hidden before it paints. UIKit does not expose that AppKit-only helper,
 // and QNSView is not an instance of our NSView compatibility class, so normal
-// NSView method shims cannot satisfy the message.  Install this small method
+// NSView method shims cannot satisfy the message. Install this small method
 // directly on the concrete Qt view class when the guest layer is registered.
 static BOOL MosaicIsHiddenOrHasHiddenAncestor(id view, SEL selector) {
     (void)selector;
@@ -123,7 +124,7 @@ static void MosaicScheduleGuestDisplayRetries(void) {
         return;
     }
     // Qt creates the QNSPanel first and only marks its QWindow exposed after
-    // the native window has completed geometry/visibility setup.  The first
+    // the native window has completed geometry/visibility setup. The first
     // synchronous callback therefore commonly observes isExposed == false.
     // A short run-loop timer retries the same callback while that transition
     // settles, including inside Qt's nested modal run loop.
@@ -176,9 +177,6 @@ static void MosaicRequestGuestLayerDisplay(CALayer* layer) {
                     }
                     ((void (*)(id, SEL, CALayer*))objc_msgSend)(delegate, selector, layer);
                 }
-                // A QCALayerBackingStore flush may have installed a new queue
-                // image without going through Objective-C -setContents:. Give
-                // the public queue bridge a chance to observe that image now.
                 MosaicCaptureCAImageQueue(layer.contents);
                 MosaicCaptureTrackedSurfaceForLayer(layer);
             } @finally {
@@ -283,19 +281,12 @@ void MosaicTrackGuestLayer(CALayer* layer) {
     if (layer == nil) {
         return;
     }
-    // The Metal framework may not have registered CAMetalLayer yet when the
-    // compatibility framework constructors run. Retry at the first real
-    // guest layer instead of making capture depend on loader order.
     MosaicEnsureMetalCapture();
     MosaicInitializeLayerRegistry();
     MosaicInstallLayerContentsCapture(layer.class);
     @synchronized (MosaicGuestLayersLock) {
         [MosaicGuestLayers addObject:layer];
     }
-    // Qt's layer delegate is its private QNSView. Once that view has a
-    // window, install the hand-off on the concrete QNSPanel/QNSWindow class;
-    // those classes can have their own forwarding path and therefore may not
-    // inherit the NSObject selector installed during module initialization.
     id delegate = layer.delegate;
     MosaicInstallHiddenAncestorSelector(delegate);
     SEL windowSelector = sel_registerName("window");
@@ -305,10 +296,6 @@ void MosaicTrackGuestLayer(CALayer* layer) {
     }
     MosaicInstallWindowFlushCapture(NSClassFromString(@"QNSPanel"));
     MosaicInstallWindowFlushCapture(NSClassFromString(@"QNSWindow"));
-    // Qt may populate CALayer.contents before NSView's setLayer: reaches the
-    // compatibility surface. Inspect the current value as well as watching
-    // future setContents: calls, otherwise the first (and often only) frame
-    // is lost during QCALayerBackingStore setup.
     id contents = layer.contents;
     if (contents != nil) {
         CFTypeRef value = (__bridge CFTypeRef)contents;
@@ -326,9 +313,6 @@ void MosaicTrackGuestLayer(CALayer* layer) {
                 NSStringFromClass(layer.class).UTF8String);
         fflush(stderr);
     }
-    // The guest has no native AppKit display loop. Request the first Qt
-    // display callback as soon as the layer/delegate pair is complete; later
-    // invalidations are handled by MosaicSetNeedsDisplay.
     MosaicRequestGuestLayerDisplay(layer);
     MosaicScheduleGuestDisplayRetries();
 }
@@ -350,8 +334,7 @@ static NSString* MosaicLayerKey(void) {
 }
 
 static NSString* MosaicLayerFramePath(void) {
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
+    NSURL* groupURL = MosaicRunnerContainerURL();
     if (groupURL == nil) {
         return [NSTemporaryDirectory() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"mosaic-%@-layer.png", MosaicLayerKey()]];
@@ -532,8 +515,6 @@ static void MosaicCaptureTrackedSurfaceForLayer(CALayer* layer) {
             candidates[index] = (IOSurfaceRef)CFRetain(MosaicTrackedSurfaces[index]);
         }
     }
-    // The newest surface is the one Qt has just painted for this guest. Scan
-    // backwards so stale buffers from the application startup do not win.
     for (size_t offset = 0; offset < candidateCount; ++offset) {
         IOSurfaceRef surface = candidates[candidateCount - offset - 1];
         if (MosaicSurfaceHasPixels(surface)) {
@@ -613,9 +594,6 @@ void MosaicCaptureQtBackingStoreFromAppKitCallback(CALayer* layer,
         strstr(callerInfo.dli_fname, "libqcocoa") == NULL) {
         return;
     }
-    // QCALayerBackingStore::flush saves x19 (the `this` pointer) at x29-8.
-    // The callback above is made directly from that method, so this is the
-    // completed back buffer that Qt is about to make visible.
     uintptr_t backingStore = ((uintptr_t*)callerFrame)[-1];
     if (backingStore == 0) {
         return;
@@ -660,10 +638,6 @@ static void MosaicSetContents(id layer, SEL selector, id contents) {
         return;
     }
     if (value != NULL && CFGetTypeID(value) == IOSurfaceGetTypeID()) {
-        // QCALayerBackingStore paints into an IOSurface and assigns that
-        // surface directly to CALayer.contents. Capture the input object here
-        // rather than the CAImageQueue wrapper that Core Animation creates
-        // after the original setter returns.
         if (!MosaicSurfaceCaptureLogged) {
             fprintf(stderr, "[MosaicLayer] CALayer IOSurface input received id=%u\n",
                     (unsigned)IOSurfaceGetID((IOSurfaceRef)value));
@@ -778,10 +752,6 @@ static void MosaicSetNeedsDisplay(id layer, SEL selector) {
     if (MosaicIsGuestLayer(guestLayer)) {
         MosaicCaptureCAImageQueue(guestLayer.contents);
         MosaicCaptureTrackedSurfaceForLayer(guestLayer);
-        // There is no host-owned AppKit window tree inside the AOT guest, so
-        // Core Animation has no display cycle that would normally consume
-        // this invalidation. Invoke Qt's own displayLayer: callback on the
-        // main queue once per cycle to make the backing store paint for real.
         MosaicRequestGuestLayerDisplay(guestLayer);
     }
 }
@@ -908,10 +878,6 @@ static void MosaicInstallLayerCapture(void) {
             (MosaicLayerVoidFunction)method_getImplementation(needsDisplayMethod);
         method_setImplementation(needsDisplayMethod, (IMP)MosaicSetNeedsDisplay);
     }
-    // Qt's QNSPanel/QNSWindow classes are private classes in libqcocoa and do
-    // not inherit the compatibility NSWindow implementation. Installing the
-    // small selector on NSObject lets those private subclasses reach the same
-    // flush hand-off while leaving their other methods untouched.
     class_replaceMethod(NSObject.class,
                         @selector(setViewsNeedDisplay:),
                         (IMP)MosaicSetViewsNeedDisplay,

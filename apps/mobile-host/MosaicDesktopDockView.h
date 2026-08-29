@@ -5,6 +5,7 @@
  *
  * Module: reusable macOS/iPadOS-style application dock presentation.
  * Changelog:
+ * - 2026-08-29: expose native Files and Terminal system-app actions.
  * - 2026-08-28: initial dock surface and application-state indicators.
  */
 #import <UIKit/UIKit.h>
@@ -29,6 +30,9 @@ typedef NS_ENUM(NSInteger, MOSAICDockApplicationState) {
 - (void)desktopDockDidRequestLibrary:(MosaicDesktopDockView*)dock;
 - (void)desktopDockDidRequestSettings:(MosaicDesktopDockView*)dock;
 - (void)desktopDockDidRequestEdgeChange:(MosaicDesktopDockView*)dock;
+@optional
+- (void)desktopDockDidRequestFiles:(MosaicDesktopDockView*)dock;
+- (void)desktopDockDidRequestTerminal:(MosaicDesktopDockView*)dock;
 @end
 
 /// Presentation-only application dock. It owns no process lifecycle state: the

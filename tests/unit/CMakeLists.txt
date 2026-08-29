@@ -32,6 +32,18 @@ add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
 target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
 add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
 
+add_executable(mosaic_network_policy_test network_policy_test.cpp)
+target_link_libraries(mosaic_network_policy_test PRIVATE mosaic::process)
+add_test(NAME network_policy_contracts COMMAND mosaic_network_policy_test)
+
+add_executable(mosaic_input_geometry_test input_geometry_test.cpp)
+target_link_libraries(mosaic_input_geometry_test PRIVATE mosaic::runtime)
+add_test(NAME input_geometry_contracts COMMAND mosaic_input_geometry_test)
+
+add_executable(mosaic_input_ring_test input_ring_test.cpp)
+target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
+add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
+
 add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
 target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
 add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)

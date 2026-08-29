@@ -5,20 +5,30 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
+ * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
+ * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
+ * - 2026-08-29: make the snapshot-backed phone experience the primary iPhone presenter.
+ * - 2026-08-29: install the phone external-display scene accessory coordinator.
+ * - 2026-08-29: select dedicated iPhone or iPad presentation shells at scene creation.
+ * - 2026-08-28: make the workspace experience layer the root desktop presenter.
+ * - 2026-08-28: install desktop-level three-finger fullscreen app switching.
+ * - 2026-08-28: let desktop chrome own the integrated Liquid Glass account control.
  * - 2026-08-28: register built-in account provider adapters at bootstrap.
- * - 2026-08-28: install provider-neutral account access in desktop chrome.
  * - 2026-08-28: make the desktop shell the primary mobile presentation surface.
  * - 2026-08-28: route mosaic://launch shortcuts to installed applications.
- * - 2026-08-27: route “Apri con” documents to the library importer.
  */
 #import <UIKit/UIKit.h>
 
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
-#import "MosaicDesktopController.h"
-#import "MosaicDesktopController+Account.h"
+#import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
+#import "MosaicMobileHostController.h"
+#import "MosaicPhoneController.h"
+#import "MosaicSceneDesktopExperienceController.h"
+#import "MosaicScenePhoneExperienceController.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -28,43 +38,31 @@
 @implementation MosaicMobileSceneDelegate
 
 - (void)captureAutomationScreenshot {
-    if (self.mainWindow == nil || !self.mainWindow.windowScene) {
-        return;
-    }
+    if (self.mainWindow == nil || !self.mainWindow.windowScene) return;
     NSURL* documents = [NSFileManager.defaultManager
         URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL* directory = [documents URLByAppendingPathComponent:@"Automation"
-                                                    isDirectory:YES];
+    NSURL* directory = [documents URLByAppendingPathComponent:@"Automation" isDirectory:YES];
     if (![NSFileManager.defaultManager createDirectoryAtURL:directory
-                                withIntermediateDirectories:YES
-                                                 attributes:nil
-                                                      error:nil]) {
-        return;
-    }
+                                withIntermediateDirectories:YES attributes:nil error:nil]) return;
+
     NSString* runID = [NSString stringWithUTF8String:getenv("MOSAIC_AUTOTEST_RUN_ID") ?: ""];
-    if (runID.length == 0) {
-        runID = NSUUID.UUID.UUIDString;
-    }
-    NSCharacterSet* allowed = [NSCharacterSet
-        characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    if (runID.length == 0) runID = NSUUID.UUID.UUIDString;
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
     NSMutableString* safeRunID = [NSMutableString string];
     for (NSUInteger index = 0; index < runID.length; ++index) {
         unichar character = [runID characterAtIndex:index];
-        if ([allowed characterIsMember:character]) {
-            [safeRunID appendFormat:@"%C", character];
-        }
+        if ([allowed characterIsMember:character]) [safeRunID appendFormat:@"%C", character];
     }
-    if (safeRunID.length == 0) {
-        safeRunID = [NSUUID.UUID.UUIDString mutableCopy];
-    }
+    if (safeRunID.length == 0) safeRunID = [NSUUID.UUID.UUIDString mutableCopy];
+
     CGFloat scale = MAX(1.0, self.mainWindow.screen.scale);
     UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
     format.scale = scale;
     UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc]
         initWithSize:self.mainWindow.bounds.size format:format];
     UIImage* image = [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
-        [self.mainWindow drawViewHierarchyInRect:self.mainWindow.bounds
-                              afterScreenUpdates:YES];
+        [self.mainWindow drawViewHierarchyInRect:self.mainWindow.bounds afterScreenUpdates:YES];
         (void)context;
     }];
     NSData* png = UIImagePNGRepresentation(image);
@@ -75,29 +73,23 @@
     }
 }
 
-- (void)scheduleAutomationForDesktopController:(MosaicDesktopController*)desktopController {
-    if (self.automationScheduled || desktopController == nil) {
-        return;
-    }
+- (void)scheduleAutomationForHostController:(id<MosaicMobileHostController>)hostController {
+    if (self.automationScheduled || hostController == nil) return;
     const char* bundleIdentifierValue = getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER");
     const char* importPathValue = getenv("MOSAIC_AUTOTEST_IMPORT_PATH");
     NSString* bundleIdentifier = bundleIdentifierValue != NULL
         ? [NSString stringWithUTF8String:bundleIdentifierValue] : nil;
     NSString* importPath = importPathValue != NULL
         ? [NSString stringWithUTF8String:importPathValue] : nil;
-    if (bundleIdentifier.length == 0 && importPath.length == 0) {
-        return;
-    }
+    if (bundleIdentifier.length == 0 && importPath.length == 0) return;
     self.automationScheduled = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        [desktopController runAutomationForBundleIdentifier:bundleIdentifier
-                                                 importPath:importPath];
+        [hostController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
     });
-    // The first guest expose is asynchronous: the runner must render and
-    // publish its backing-store frame before the host surface can be sampled.
-    // Capture after that hand-off rather than recording the initial black
-    // placeholder shown while the guest is still starting.
+    // The first guest expose is asynchronous: wait until the runner has had
+    // enough time to publish its first backing-store/IOSurface frame instead
+    // of capturing the initial black placeholder.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self captureAutomationScreenshot];
@@ -105,60 +97,56 @@
 }
 
 - (void)routeURLContexts:(NSSet<UIOpenURLContext*>*)contexts
-     toDesktopController:(MosaicDesktopController*)desktopController {
-    if (contexts.count == 0 || desktopController == nil) {
-        return;
-    }
-
+        toHostController:(id<MosaicMobileHostController>)hostController {
+    if (contexts.count == 0 || hostController == nil) return;
     NSMutableArray<NSURL*>* importURLs = [NSMutableArray arrayWithCapacity:contexts.count];
     NSMutableArray<NSURL*>* launchURLs = [NSMutableArray array];
     for (UIOpenURLContext* context in contexts) {
         NSURL* url = context.URL;
-        if (url == nil) {
-            continue;
-        }
-        if ([url.scheme.lowercaseString isEqualToString:@"mosaic"]) {
-            [launchURLs addObject:url];
-        } else {
-            [importURLs addObject:url];
-        }
+        if (url == nil) continue;
+        if ([url.scheme.lowercaseString isEqualToString:@"mosaic"]) [launchURLs addObject:url];
+        else [importURLs addObject:url];
     }
-
     dispatch_async(dispatch_get_main_queue(), ^{
-        for (NSURL* launchURL in launchURLs) {
-            [desktopController handleMosaicLaunchURL:launchURL];
-        }
-        if (importURLs.count > 0) {
-            [desktopController importExternalURLs:importURLs];
-        }
+        for (NSURL* launchURL in launchURLs) [hostController handleMosaicLaunchURL:launchURL];
+        if (importURLs.count > 0) [hostController importExternalURLs:importURLs];
     });
+}
+
+- (UIViewController<MosaicMobileHostController>*)hostControllerForWindowScene:(UIWindowScene*)windowScene {
+    if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        return [[MosaicScenePhoneExperienceController alloc] init];
+    }
+    return [[MosaicSceneDesktopExperienceController alloc] init];
 }
 
 - (void)scene:(UIScene*)scene
     willConnectToSession:(UISceneSession*)session
                  options:(UISceneConnectionOptions*)options {
     (void)session;
-    if (![scene isKindOfClass:[UIWindowScene class]]) {
-        return;
-    }
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
     UIWindowScene* windowScene = (UIWindowScene*)scene;
 
     self.mainWindow = [[UIWindow alloc] initWithWindowScene:windowScene];
-    MosaicDesktopController* desktopController = [[MosaicDesktopController alloc] init];
-    [desktopController loadViewIfNeeded];
-    [desktopController installMosaicAccountButton];
-    self.mainWindow.rootViewController = desktopController;
+    UIViewController<MosaicMobileHostController>* hostController =
+        [self hostControllerForWindowScene:windowScene];
+    self.mainWindow.rootViewController = hostController;
     [self.mainWindow makeKeyAndVisible];
-    [self routeURLContexts:options.URLContexts toDesktopController:desktopController];
-    [self scheduleAutomationForDesktopController:desktopController];
+
+    if ([hostController isKindOfClass:MosaicPhoneController.class]) {
+        [MosaicExternalDisplayCoordinator.sharedCoordinator
+            installForPrimaryController:hostController];
+    }
+
+    [self routeURLContexts:options.URLContexts toHostController:hostController];
+    [self scheduleAutomationForHostController:hostController];
 }
 
-- (void)scene:(UIScene*)scene
-    openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts {
+- (void)scene:(UIScene*)scene openURLContexts:(NSSet<UIOpenURLContext*>*)URLContexts {
     (void)scene;
-    MosaicDesktopController* desktopController =
-        (MosaicDesktopController*)self.mainWindow.rootViewController;
-    [self routeURLContexts:URLContexts toDesktopController:desktopController];
+    UIViewController* root = self.mainWindow.rootViewController;
+    if (![root conformsToProtocol:@protocol(MosaicMobileHostController)]) return;
+    [self routeURLContexts:URLContexts toHostController:(id<MosaicMobileHostController>)root];
 }
 
 @end
@@ -167,7 +155,7 @@ int main(int argc, char* argv[]) {
     @autoreleasepool {
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         MOSAICRegisterBuiltInAccountProviders();
-        NSString* delegateClassName = NSStringFromClass([MosaicMobileSceneDelegate class]);
+        NSString* delegateClassName = NSStringFromClass(MosaicMobileSceneDelegate.class);
         return UIApplicationMain(argc, argv, nil, delegateClassName);
     }
 }

@@ -36,11 +36,6 @@ static inline int mosaicSandboxFastPathHasTraversal(const char* path) {
 
 static inline int mosaicSandboxFastPathWithin(const char* path, const char* root) {
     if (path == NULL || root == NULL || path[0] == '\0' || root[0] == '\0') return 0;
-    // iOS may spell the same container path as /var/... or
-    // /private/var/.... Treat only this kernel-level alias as equivalent;
-    // all other path components remain subject to the exact boundary check.
-    if (strncmp(path, "/private/", 8) == 0 && root[0] == '/') path += 8;
-    if (strncmp(root, "/private/", 8) == 0 && path[0] == '/') root += 8;
     const size_t rootLength = strlen(root);
     if (strncmp(path, root, rootLength) != 0) return 0;
     if (rootLength == 1 && root[0] == '/') return 1;
@@ -61,26 +56,6 @@ static inline int mosaicSandboxFastPathSystemReadable(const char* path) {
 
 static inline int mosaicSandboxFastPathGuestExecutable(const char* path) {
     if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
-    // Launchers commonly hand execve the already materialized executable
-    // instead of a path reconstructed from the bundle root. The runner has
-    // validated and exported this exact path before guest code starts; keep
-    // that identity as an explicit, narrow allow-list entry.
-    const char* executablePath = getenv("MOSAIC_GUEST_EXECUTABLE_PATH");
-    if (executablePath != NULL && strcmp(path, executablePath) == 0) return 1;
-    if (executablePath != NULL) {
-        // The guest launcher may hand execve a sibling helper such as
-        // Contents/Resources/bin/freecad. Derive the bundle boundary from
-        // the runner-validated executable path instead of trusting a new
-        // environment root supplied by guest code.
-        const char* contents = strstr(executablePath, "/Contents/");
-        if (contents != NULL) {
-            const size_t bundleLength = (size_t)(contents - executablePath);
-            if (bundleLength > 0 && strncmp(path, executablePath, bundleLength) == 0 &&
-                (path[bundleLength] == '\0' || path[bundleLength] == '/')) {
-                return 1;
-            }
-        }
-    }
     const char* bundleRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
     if (mosaicSandboxFastPathWithin(path, bundleRoot)) return 1;
 

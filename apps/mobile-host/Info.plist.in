@@ -86,11 +86,13 @@
     <true/>
     <key>MinimumOSVersion</key>
     <string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Mosaic uses the local network only when a guest application you run requests LAN services.</string>
 @MOSAIC_MOBILE_DEVICE_FAMILY_PLIST@
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
+        <true/>
         <key>UISceneConfigurations</key>
         <dict>
             <key>UIWindowSceneSessionRoleApplication</key>
@@ -100,6 +102,15 @@
                     <string>Mosaic Mobile</string>
                     <key>UISceneDelegateClassName</key>
                     <string>MosaicMobileSceneDelegate</string>
+                </dict>
+            </array>
+            <key>UIWindowSceneSessionRoleExternalDisplayNonInteractive</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Mosaic External Display</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>MosaicExternalDisplaySceneDelegate</string>
                 </dict>
             </array>
         </dict>
@@ -112,6 +123,7 @@
     <true/>
     <key>UISupportedInterfaceOrientations</key>
     <array>
+        <string>UIInterfaceOrientationPortrait</string>
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>

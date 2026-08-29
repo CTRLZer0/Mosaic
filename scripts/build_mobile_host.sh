@@ -1,10 +1,12 @@
 #!/bin/bash
-# Mosaic — mobile host and AOT packaging
+# Mosaic — mobile host, AOT runners and File Provider packaging
 # Copyright (C) 2026 Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: builds, packages, signs, and installs the mobile host and runner.
+# Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-29 — require, sign and embed the VFS File Provider extension.
+# - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
 # - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
 
 set -euo pipefail
@@ -14,12 +16,13 @@ TEAM="${MOSAIC_DEVELOPMENT_TEAM:-TEAMID0000}"
 IDENTITY="${MOSAIC_SIGN_IDENTITY:-SIGNING_IDENTITY}"
 DEVICE="${1:-}"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+RUNNER_SLOTS=(0 1 2 3)
+VFS_GROUP="group.dev.mosaic.vfs"
+FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
 
 cd "$ROOT"
 
-if [ "${MOSAIC_SKIP_CMAKE:-0}" = "1" ]; then
-    echo "MOSAIC_SKIP_CMAKE=1: riuso il progetto Xcode host già configurato."
-elif [ ! -d build-ios ]; then
+if [ ! -d build-ios ]; then
     cmake -B build-ios -G Xcode \
         -DCMAKE_SYSTEM_NAME=iOS \
         -DCMAKE_OSX_SYSROOT=iphoneos \
@@ -33,11 +36,6 @@ else
     cmake -B build-ios > /dev/null
 fi
 
-# Generate loader-safe exports for a guest before compiling the AOT providers.
-# The guest is optional because the regular host build does not have to target
-# one particular application; XcodeGen marks these generated source files as
-# optional in that case. Set MOSAIC_GUEST_APP to make the build automatically
-# discover its missing class/data imports.
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
 if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
     if [ ! -e "$MOSAIC_GUEST_APP" ]; then
@@ -71,20 +69,38 @@ else
         -allowProvisioningDeviceRegistration build
 fi
 
-# Build the AOT execution runner. It is an NSExtension because iOS grants
-# extension containers the executable-mapping sandbox capability that a normal
-# application data container does not receive.
+# Four independently signed extension identities are mandatory for safe
+# concurrency. They share source/framework targets, but each product receives
+# exactly one slot app-group entitlement.
 (cd ios/MosaicAOT && xcodegen generate --spec project.yml > /dev/null)
 if [ "${MOSAIC_SKIP_AOT_BUILD:-0}" = "1" ]; then
-    echo "MOSAIC_SKIP_AOT_BUILD=1: riuso MosaicAOT.appex già compilato."
+    echo "MOSAIC_SKIP_AOT_BUILD=1: riuso i quattro MosaicAOTSlotN.appex già compilati."
 else
-    xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
-        -target MosaicAOT \
+    for slot in "${RUNNER_SLOTS[@]}"; do
+        xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target "MosaicAOTSlot${slot}" \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
+            OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
+    done
+fi
+
+# Mosaic Drive is a separate, cold, nonreplicated File Provider. It receives
+# only group.dev.mosaic.vfs and cannot see any runner group or the host's
+# private Documents container.
+(cd ios/MosaicFileProvider && xcodegen generate --spec project.yml > /dev/null)
+if [ "${MOSAIC_SKIP_FILE_PROVIDER_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_FILE_PROVIDER_BUILD=1: riuso MosaicFileProvider.appex già compilata."
+else
+    xcodebuild -project ios/MosaicFileProvider/MosaicFileProvider.xcodeproj \
+        -target MosaicFileProvider \
         -configuration Debug \
         -sdk iphoneos \
         CODE_SIGNING_ALLOWED=NO \
-        SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
-        OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
+        SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
+        OBJROOT="$(pwd)/ios/MosaicFileProvider/.build/obj" build
 fi
 
 latest_profile() {
@@ -93,40 +109,55 @@ latest_profile() {
         security cms -D -i "$f" 2>/dev/null > /tmp/mosaic-profile-check.plist || continue
         local app_id
         app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/mosaic-profile-check.plist 2>/dev/null || true)
-        if [ "$app_id" = "TEAMID0000.$1" ]; then
+        if [ "$app_id" = "${TEAM}.$1" ]; then
             echo "$f"
             return 0
         fi
     done
-    echo "Nessun profilo per $1: esegui una build con -allowProvisioningUpdates" >&2
+    echo "Nessun profilo per $1: genera il provisioning profile con Xcode/-allowProvisioningUpdates." >&2
     return 1
 }
 
+require_profile_group() {
+    local profile="$1" group="$2" label="$3"
+    security cms -D -i "$profile" 2>/dev/null > /tmp/mosaic-profile-groups.plist || {
+        echo "$label: provisioning profile non decodificabile." >&2
+        exit 1
+    }
+    if ! /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.security.application-groups' \
+        /tmp/mosaic-profile-groups.plist 2>/dev/null | grep -Fq "$group"; then
+        echo "$label: il provisioning profile non contiene l'app-group $group." >&2
+        exit 1
+    fi
+}
+
 OUT_APP="/tmp/MosaicMobile.app"
-APPEX_OUT="/tmp/MosaicAOT.appex"
-rm -rf "$OUT_APP" "$APPEX_OUT"
+RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
+FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
+FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
+rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
+mkdir -p "$RUNNER_TMP_ROOT"
 if [ ! -d build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app ]; then
     echo "Prodotto host assente: eseguire prima una build di mosaic_mobile_host." >&2
     exit 1
 fi
-if [ ! -d ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex ]; then
-    echo "Prodotto AOT assente: eseguire prima una build di MosaicAOT." >&2
+cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
+
+for slot in "${RUNNER_SLOTS[@]}"; do
+    source_appex="ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOTSlot${slot}.appex"
+    if [ ! -d "$source_appex" ]; then
+        echo "Prodotto runner Slot${slot} assente: $source_appex" >&2
+        exit 1
+    fi
+    cp -R "$source_appex" "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
+done
+if [ ! -d "$FILE_PROVIDER_SOURCE" ]; then
+    echo "Prodotto File Provider assente: $FILE_PROVIDER_SOURCE" >&2
     exit 1
 fi
-cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
-cp -R ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOT.appex "$APPEX_OUT"
-xattr -cr "$OUT_APP" "$APPEX_OUT"
+cp -R "$FILE_PROVIDER_SOURCE" "$FILE_PROVIDER_TMP"
+xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
-# A single guest can link several macOS umbrella frameworks at once. dyld
-# rejects duplicate LC_LOAD_DYLIB entries, so every compatibility route gets a
-# distinct install name. IMPORTANT: the aliases must NOT be physical copies of
-# the provider — each copy would re-register the same ObjC classes
-# (CWWiFiClient, IOBluetooth*, OD*, SC*, NSAppleEventDescriptor, …) in the
-# global runtime, producing hundreds of "implemented in both" warnings and
-# mysterious crashes. Instead each alias is a THIN RE-EXPORT dylib
-# (LC_REEXPORT_DYLIB) of the canonical provider (MC/MZ): the class is defined
-# exactly once, and every alias resolves it through the re-export chain for
-# two-level binding, exactly like Cocoa.framework re-exports Foundation.
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
@@ -156,10 +187,10 @@ make_reexport_alias() {
     mkdir -p "$dir"
     local linker_command=(
         xcrun ld -dylib -arch arm64 -platform_version ios 17.4 "$SDK_VERSION"
-        -not_for_dyld_shared_cache \
-        -syslibroot "$SDK_PATH" \
-        -F "$APPEX_OUT/Frameworks" \
-        -install_name "$install_name" \
+        -not_for_dyld_shared_cache
+        -syslibroot "$SDK_PATH"
+        -F "$APPEX_OUT/Frameworks"
+        -install_name "$install_name"
         -reexport_framework "$provider"
     )
     if [ -n "$extra_framework" ]; then
@@ -167,10 +198,6 @@ make_reexport_alias() {
     fi
     linker_command+=(-o "$dir/$alias" "${alias_objects[@]}")
     "${linker_command[@]}"
-    # CFBundle-based SDK loaders (GLFW NSGL, plugin hosts, legacy Cocoa
-    # frameworks) ignore a bare dylib even when dyld has loaded it. Give every
-    # compatibility alias a real framework identity so lookups by bundle ID
-    # can resolve the already-loaded shim.
     plutil -create xml1 "$dir/Info.plist"
     plutil -insert CFBundleExecutable -string "$alias" "$dir/Info.plist"
     plutil -insert CFBundleIdentifier -string "$bundle_identifier" "$dir/Info.plist"
@@ -179,116 +206,71 @@ make_reexport_alias() {
     plutil -insert CFBundleVersion -string 1 "$dir/Info.plist"
 }
 
-# macOS-only SDKs with no iOS equivalent (Cocoa, Carbon, CoreWLAN,
-# IOBluetooth, OpenDirectory, ScreenCaptureKit, SecurityInterface, …):
-# canonical provider is MC (MosaicMacOSCompat).
-for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
-    # M2 is the real Carbon compatibility provider built by MosaicAOT. It
-    # must not be replaced with a thin MC alias: Qt guests resolve Carbon's
-    # data symbols (for example _kTISPropertyLocalizedName) from this image.
-    if [ "$alias" = M2 ]; then
-        continue
+prepare_runner_aliases() {
+    for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
+        if [ "$alias" = M2 ]; then
+            continue
+        fi
+        if [ "$alias" = M8 ]; then
+            make_reexport_alias "$alias" MC com.apple.opengl
+        elif [ "$alias" = M1 ]; then
+            make_reexport_alias "$alias" M2
+        elif [ "$alias" = MJ ]; then
+            make_reexport_alias "$alias" MC "dev.mosaic.Mobile.Alias.$alias" \
+                "@rpath/$alias.framework/$alias" \
+                /tmp/mosaic_core_services_icon_compat.o
+        else
+            make_reexport_alias "$alias" MC
+        fi
+    done
+
+    make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
+        /System/Library/Frameworks/ColorSync.framework/ColorSync \
+        /tmp/mosaic_colorsync_compat.o \
+        CoreFoundation
+
+    if [ -d "$APPEX_OUT/Frameworks/M2.framework" ] &&
+       [ ! -f "$APPEX_OUT/Frameworks/M2.framework/Info.plist" ]; then
+        plutil -create xml1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleExecutable -string M2 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCarbonCompat "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundlePackageType -string FMWK "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 1.0 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleVersion -string 1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
     fi
-    if [ "$alias" = M8 ]; then
-        make_reexport_alias "$alias" MC com.apple.opengl
-    elif [ "$alias" = M1 ]; then
-        # Qt's Cocoa plugin imports the Carbon Pasteboard C API through the
-        # ApplicationServices install name. Route that alias through M2 so
-        # both Carbon and ApplicationServices see the same implementation.
-        make_reexport_alias "$alias" M2
-    elif [ "$alias" = MJ ]; then
-        # CoreServices is a separate two-level namespace in Qt Cocoa. Keep
-        # the icon ABI directly visible from MJ; a transitive re-export from
-        # MC is not sufficient for dyld's expected-library lookup on iOS.
-        make_reexport_alias "$alias" MC "dev.mosaic.Mobile.Alias.$alias" \
-            "@rpath/$alias.framework/$alias" \
-            /tmp/mosaic_core_services_icon_compat.o
-    else
-        make_reexport_alias "$alias" MC
+
+    if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ] &&
+       [ ! -f "$APPEX_OUT/Frameworks/CFN.framework/Info.plist" ]; then
+        plutil -create xml1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleExecutable -string CFN "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCFNetworkCompat "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundlePackageType -string FMWK "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 1.0 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleVersion -string 1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
     fi
-done
 
-# Qt Cocoa records CGDisplayCreateUUIDFromDisplayID as a ColorSync import on
-# macOS. Keep that two-level identity distinct from CoreGraphics while
-# resolving both through the canonical MT provider.
-make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
-    /System/Library/Frameworks/ColorSync.framework/ColorSync \
-    /tmp/mosaic_colorsync_compat.o \
-    CoreFoundation
+    for framework in MV MW; do
+        framework_dir="$APPEX_OUT/Frameworks/$framework.framework"
+        if [ -d "$framework_dir" ] && [ ! -f "$framework_dir/Info.plist" ]; then
+            plutil -create xml1 "$framework_dir/Info.plist"
+            plutil -insert CFBundleExecutable -string "$framework" "$framework_dir/Info.plist"
+            plutil -insert CFBundleIdentifier -string "dev.mosaic.Mobile.$framework" "$framework_dir/Info.plist"
+            plutil -insert CFBundlePackageType -string FMWK "$framework_dir/Info.plist"
+            plutil -insert CFBundleShortVersionString -string 1.0 "$framework_dir/Info.plist"
+            plutil -insert CFBundleVersion -string 1 "$framework_dir/Info.plist"
+        fi
+    done
 
-# Framework targets may emit only the binary when SKIP_INSTALL is enabled.
-# Keep a minimal bundle identity for CFBundle-based guest loaders without
-# changing the provider binary or its @rpath/M2.framework/M2 install name.
-if [ -d "$APPEX_OUT/Frameworks/M2.framework" ] &&
-   [ ! -f "$APPEX_OUT/Frameworks/M2.framework/Info.plist" ]; then
-    plutil -create xml1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-    plutil -insert CFBundleExecutable -string M2 \
-        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-    plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCarbonCompat \
-        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-    plutil -insert CFBundlePackageType -string FMWK \
-        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-    plutil -insert CFBundleShortVersionString -string 1.0 \
-        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-    plutil -insert CFBundleVersion -string 1 \
-        "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
-fi
+    for alias in MU MV MW MX MY NU NV NW NX; do
+        if [ "$alias" = MV ] || [ "$alias" = MW ]; then
+            continue
+        fi
+        make_reexport_alias "$alias" MZ
+    done
+}
 
-if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ] &&
-   [ ! -f "$APPEX_OUT/Frameworks/CFN.framework/Info.plist" ]; then
-    plutil -create xml1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-    plutil -insert CFBundleExecutable -string CFN \
-        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-    plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCFNetworkCompat \
-        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-    plutil -insert CFBundlePackageType -string FMWK \
-        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-    plutil -insert CFBundleShortVersionString -string 1.0 \
-        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-    plutil -insert CFBundleVersion -string 1 \
-        "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
-fi
-
-for framework in MV MW; do
-    framework_dir="$APPEX_OUT/Frameworks/$framework.framework"
-    if [ -d "$framework_dir" ] && [ ! -f "$framework_dir/Info.plist" ]; then
-        plutil -create xml1 "$framework_dir/Info.plist"
-        plutil -insert CFBundleExecutable -string "$framework" \
-            "$framework_dir/Info.plist"
-        plutil -insert CFBundleIdentifier -string "dev.mosaic.Mobile.$framework" \
-            "$framework_dir/Info.plist"
-        plutil -insert CFBundlePackageType -string FMWK \
-            "$framework_dir/Info.plist"
-        plutil -insert CFBundleShortVersionString -string 1.0 \
-            "$framework_dir/Info.plist"
-        plutil -insert CFBundleVersion -string 1 \
-            "$framework_dir/Info.plist"
-    fi
-done
-
-# Native frameworks with macOS-only symbols (Security, Metal, CoreVideo,
-# CoreText, Foundation, AuthenticationServices, SafariServices,
-# LocalAuthenticationEmbeddedUI, CoreLocation): MZ is the canonical provider.
-for alias in MU MV MW MX MY NU NV NW NX; do
-    # MV and MW are real providers built by MosaicAOT. They must not be
-    # replaced with aliases to the broad MZ umbrella: Qt Cocoa needs CoreVideo
-    # and Metal independently of optional framework availability.
-    if [ "$alias" = MV ] || [ "$alias" = MW ]; then
-        continue
-    fi
-    make_reexport_alias "$alias" MZ
-done
-
-# Certificato di firma: esporta SOLO l'identità usata per firmare l'host e
-# integrala nel bundle. I guest vengono firmati ON-DEVICE con lo stesso
-# certificato (AOT, nessun debugger richiesto al lancio).
-# In alternativa l'utente può importare il proprio .p12 dalle Impostazioni.
 P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
 mkdir -p "$OUT_APP/Mosaic"
-
-# `security export` non filtra per identità, quindi passiamo da un keychain
-# temporaneo: importiamo tutte le identità, eliminiamo i certificati non
-# target e riesportiamo — nel .p12 resta solo l'identità del bundle.
 TMP_KC="$(mktemp -u /tmp/mosaic-signing.XXXXXX.keychain-db)"
 ALL_P12="/tmp/mosaic-all-identities.p12"
 rm -f "$ALL_P12"
@@ -304,96 +286,88 @@ done
 security export -k "$TMP_KC" -t identities -f pkcs12 -P "$P12_PASSWORD" \
     -o "$OUT_APP/Mosaic/signing.p12" > /dev/null 2>&1
 rm -f "$TMP_KC" "$ALL_P12"
-
 /usr/libexec/PlistBuddy -c "Add :password string '$P12_PASSWORD'" \
     "$OUT_APP/Mosaic/signing.plist" 2>/dev/null || \
     /usr/libexec/PlistBuddy -c "Set :password '$P12_PASSWORD'" \
         "$OUT_APP/Mosaic/signing.plist"
-
 echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
-RUNNER_PROFILE=$(latest_profile dev.mosaic.Mobile.MosaicAOT)
-cp "$RUNNER_PROFILE" "$APPEX_OUT/embedded.mobileprovision"
-if [ -d "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MosaicAppKitCompat.framework"
+mkdir -p "$OUT_APP/PlugIns"
+for slot in "${RUNNER_SLOTS[@]}"; do
+    APPEX_OUT="$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
+    prepare_runner_aliases
+    xattr -cr "$APPEX_OUT"
+
+    bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
+    runner_profile=$(latest_profile "$bundle_id")
+    require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
+    cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
+
+    if [ -d "$APPEX_OUT/Frameworks" ]; then
+        while IFS= read -r framework; do
+            codesign --force --sign "$IDENTITY" --timestamp=none "$framework"
+        done < <(find "$APPEX_OUT/Frameworks" -maxdepth 1 -type d -name '*.framework' -print | sort)
+    fi
+
+    codesign --force --sign "$IDENTITY" \
+        --entitlements "ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements" \
+        --timestamp=none --generate-entitlement-der "$APPEX_OUT"
+
+    actual_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APPEX_OUT/Info.plist")
+    if [ "$actual_identifier" != "$bundle_id" ]; then
+        echo "Runner Slot${slot}: CFBundleIdentifier inatteso ($actual_identifier)." >&2
+        exit 1
+    fi
+    codesign --verify --strict --verbose=2 "$APPEX_OUT"
+    cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex"
+done
+
+FILE_PROVIDER_PROFILE=$(latest_profile "$FILE_PROVIDER_BUNDLE_ID")
+require_profile_group "$FILE_PROVIDER_PROFILE" "$VFS_GROUP" "Mosaic File Provider"
+cp "$FILE_PROVIDER_PROFILE" "$FILE_PROVIDER_TMP/embedded.mobileprovision"
+xattr -cr "$FILE_PROVIDER_TMP"
+codesign --force --sign "$IDENTITY" \
+    --entitlements ios/MosaicFileProvider/MosaicFileProvider.entitlements \
+    --timestamp=none --generate-entitlement-der "$FILE_PROVIDER_TMP"
+actual_provider_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$FILE_PROVIDER_TMP/Info.plist")
+if [ "$actual_provider_identifier" != "$FILE_PROVIDER_BUNDLE_ID" ]; then
+    echo "File Provider: CFBundleIdentifier inatteso ($actual_provider_identifier)." >&2
+    exit 1
 fi
-if [ -d "$APPEX_OUT/Frameworks/MSys.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MSys.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MC.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MC.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/CFN.framework"
-fi
-for framework in MV MW; do
-    if [ -d "$APPEX_OUT/Frameworks/$framework.framework" ]; then
-        codesign --force --sign "$IDENTITY" --timestamp=none \
-            "$APPEX_OUT/Frameworks/$framework.framework"
+codesign --verify --strict --verbose=2 "$FILE_PROVIDER_TMP"
+cp -R "$FILE_PROVIDER_TMP" "$OUT_APP/PlugIns/MosaicFileProvider.appex"
+
+# Packaging is all-or-nothing: never ship a build that advertises safe
+# concurrency or Mosaic Drive but silently lacks an extension identity.
+for slot in "${RUNNER_SLOTS[@]}"; do
+    if [ ! -d "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex" ]; then
+        echo "Runner Slot${slot} non incorporato: packaging isolato incompleto." >&2
+        exit 1
     fi
 done
-if [ -d "$APPEX_OUT/Frameworks/MZ.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MZ.framework"
+if [ ! -d "$OUT_APP/PlugIns/MosaicFileProvider.appex" ]; then
+    echo "MosaicFileProvider.appex non incorporata: Mosaic Drive incompleto." >&2
+    exit 1
 fi
-if [ -d "$APPEX_OUT/Frameworks/MI.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MI.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MH.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MH.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MQ.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MQ.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MS.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MS.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MT.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MT.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/ColorSync.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/ColorSync.framework"
-fi
-if [ -d "$APPEX_OUT/Frameworks/MHIT.framework" ]; then
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/MHIT.framework"
-fi
-for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK MU MV MW MX MY NU NV NW NX; do
-    codesign --force --sign "$IDENTITY" --timestamp=none \
-        "$APPEX_OUT/Frameworks/$alias.framework"
-done
-codesign --force --sign "$IDENTITY" \
-    --entitlements ios/MosaicAOT/MosaicAOT.entitlements \
-    --timestamp=none --generate-entitlement-der "$APPEX_OUT"
-mkdir -p "$OUT_APP/PlugIns"
-cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOT.appex"
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
+for slot in "${RUNNER_SLOTS[@]}"; do
+    require_profile_group "$HOST_PROFILE" "group.dev.mosaic.runner.slot${slot}" "Mosaic host"
+done
+require_profile_group "$HOST_PROFILE" "$VFS_GROUP" "Mosaic host"
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
-# Xcode and CoreDevice can attach Finder/FileProvider metadata to generated
-# bundles. Strip it after the final copy so codesign sees only bundle content.
 xattr -cr "$OUT_APP"
 codesign --force --sign "$IDENTITY" \
     --entitlements apps/mobile-host/MosaicMobile.entitlements \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
+codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP (con runner AOT NSExtension)"
+echo "Bundle firmato: $OUT_APP (4 runner AOT isolati + Mosaic Drive File Provider)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
     if [ "${MOSAIC_SKIP_DEVICE_LAUNCH:-0}" != "1" ]; then
-        echo "App installata. Avvio (nessun debugger/JIT: i guest vengono"
-        echo "firmati e caricati nel runner NSExtension)..."
+        echo "App installata. Avvio (guest AOT nei runner-slot isolati)..."
         launch_options=(--device "$DEVICE" --terminate-existing)
         if [ -n "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" ] ||

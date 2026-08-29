@@ -10,7 +10,11 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.dev.mosaic.shared</string>
+		<string>group.dev.mosaic.runner.slot0</string>
+		<string>group.dev.mosaic.runner.slot1</string>
+		<string>group.dev.mosaic.runner.slot2</string>
+		<string>group.dev.mosaic.runner.slot3</string>
+		<string>group.dev.mosaic.vfs</string>
 	</array>
 </dict>
 </plist>

@@ -43,7 +43,6 @@ static char kImageScalingKey;
 static char kImageAlignmentKey;
 static char kButtonTypeKey;
 static char kBezelStyleKey;
-static char kHighlightedKey;
 static char kStateKey;
 static char kTagKey;
 static char kObjectValueKey;
@@ -131,12 +130,6 @@ static void SetState(id self, SEL _cmd, NSInteger value) {
     (void)_cmd; MosaicSetNumber(self, &kStateKey, @(value));
 }
 static NSInteger State(id self, SEL _cmd) { return MosaicInteger(self, _cmd, &kStateKey, 0); }
-static void Highlight(id self, SEL _cmd, BOOL value) {
-    (void)_cmd; MosaicSetNumber(self, &kHighlightedKey, @(value));
-}
-static BOOL IsHighlighted(id self, SEL _cmd) {
-    return MosaicBool(self, _cmd, &kHighlightedKey, NO);
-}
 static void SetDoubleValue(id self, SEL _cmd, double value) {
     (void)_cmd; MosaicSetNumber(self, &kDoubleValueKey, @(value));
 }
@@ -289,10 +282,7 @@ static void Set##Name(id self, SEL _cmd, NSInteger value) { \
 } \
 static NSInteger Name(id self, SEL _cmd) { return MosaicInteger(self, _cmd, &key, Default); }
 
-// MacTypes.h already declares `Style` as a typedef. Keep the AppKit
-// selector names unchanged while avoiding that SDK namespace in our C
-// accessor symbols.
-MOSAIC_INTEGER_ACCESSORS(ProgressStyle, kStyleKey, 0)
+MOSAIC_INTEGER_ACCESSORS(Style, kStyleKey, 0)
 MOSAIC_INTEGER_ACCESSORS(ControlSize, kControlSizeKey, 0)
 MOSAIC_INTEGER_ACCESSORS(NumberOfTickMarks, kNumberOfTickMarksKey, 0)
 MOSAIC_INTEGER_ACCESSORS(DividerStyle, kDividerStyleKey, 0)
@@ -350,8 +340,8 @@ static void InstallProgressIndicator(Class cls) {
     MosaicInstall(cls, "startAnimation:", (IMP)StartAnimation, "v@:@");
     MosaicInstall(cls, "stopAnimation:", (IMP)StopAnimation, "v@:@");
     MosaicInstall(cls, "isAnimating", (IMP)IsAnimating, "B@:");
-    MosaicInstall(cls, "setStyle:", (IMP)SetProgressStyle, "v@:q");
-    MosaicInstall(cls, "style", (IMP)ProgressStyle, "q@:");
+    MosaicInstall(cls, "setStyle:", (IMP)SetStyle, "v@:q");
+    MosaicInstall(cls, "style", (IMP)Style, "q@:");
     MosaicInstall(cls, "setControlSize:", (IMP)SetControlSize, "v@:q");
     MosaicInstall(cls, "controlSize", (IMP)ControlSize, "q@:");
     MosaicInstall(cls, "setMinValue:", (IMP)SetMinValue, "v@:d");
@@ -412,8 +402,6 @@ static void InstallButtonCell(Class cls) {
     InstallCell(cls);
     MosaicInstall(cls, "setButtonType:", (IMP)SetButtonType, "v@:q");
     MosaicInstall(cls, "buttonType", (IMP)ButtonType, "q@:");
-    MosaicInstall(cls, "highlight:", (IMP)Highlight, "v@:B");
-    MosaicInstall(cls, "isHighlighted", (IMP)IsHighlighted, "B@:");
     MosaicInstall(cls, "setBezelStyle:", (IMP)SetBezelStyle, "v@:q");
     MosaicInstall(cls, "bezelStyle", (IMP)BezelStyle, "q@:");
     MosaicInstall(cls, "setKeyEquivalent:", (IMP)SetKeyEquivalent, "v@:@");
@@ -443,7 +431,6 @@ static void InstallStepperCell(Class cls) {
     InstallBox(NSClassFromString(@"NSBox"));
     InstallImageView(NSClassFromString(@"NSImageView"));
     InstallCell(NSClassFromString(@"NSCell"));
-    InstallButtonCell(NSClassFromString(@"NSButton"));
     InstallButtonCell(NSClassFromString(@"NSButtonCell"));
     InstallStepperCell(NSClassFromString(@"NSStepperCell"));
 }

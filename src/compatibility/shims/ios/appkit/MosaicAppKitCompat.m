@@ -16,7 +16,6 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
-#import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
 
@@ -30,7 +29,6 @@
 @class NSCoder;
 @class NSEvent;
 @class NSMenu;
-@class NSTrackingArea;
 @class NSUndoManager;
 @class NSWindow;
 @interface NSAppearance : MOSAICAppKitStub
@@ -50,32 +48,6 @@ static volatile BOOL MosaicApplicationRunning = NO;
 NSView* MosaicEventView = nil;
 NSWindow* MosaicEventWindow = nil;
 static char MosaicApplicationMenuKey;
-static char MosaicApplicationServicesMenuKey;
-static char MosaicApplicationWindowsMenuKey;
-static char MosaicViewFocusRingTypeKey;
-static char MosaicViewTrackingAreasKey;
-static char MosaicViewDraggedTypesKey;
-static char MosaicViewPostsFrameChangedNotificationsKey;
-static char MosaicWindowDelegateKey;
-static char MosaicWindowRestorableKey;
-static char MosaicWindowLevelKey;
-static char MosaicWindowTabbingModeKey;
-static char MosaicWindowHidesOnDeactivateKey;
-static char MosaicWindowCollectionBehaviorKey;
-static char MosaicWindowTitlebarTransparentKey;
-static char MosaicWindowAlphaValueKey;
-static char MosaicWindowDocumentEditedKey;
-static char MosaicWindowExcludedFromWindowsMenuKey;
-static char MosaicWindowHasShadowKey;
-static char MosaicWindowIgnoresMouseEventsKey;
-static char MosaicWindowAcceptsMouseMovedEventsKey;
-
-static void MosaicPostWindowNotification(NSString* name, NSWindow* window) {
-    if (name == nil || window == nil) {
-        return;
-    }
-    [[NSNotificationCenter defaultCenter] postNotificationName:name object:window];
-}
 
 
 // AppKit's responder root keeps the responder chain functional and forwards
@@ -334,29 +306,14 @@ static void MosaicPublishUI(void) {
 - (void)setFrameOrigin:(CGPoint)origin;
 - (void)setFrameSize:(CGSize)size;
 - (void)setNeedsDisplay:(BOOL)needsDisplay;
-- (void)setViewsNeedDisplay:(BOOL)needsDisplay;
-- (void)setFocusRingType:(NSInteger)focusRingType;
-- (NSInteger)focusRingType;
-- (void)addTrackingArea:(NSTrackingArea*)trackingArea;
-- (void)removeTrackingArea:(NSTrackingArea*)trackingArea;
-- (NSArray<NSTrackingArea*>*)trackingAreas;
-- (void)registerForDraggedTypes:(NSArray*)types;
-- (NSArray*)registeredDraggedTypes;
-- (void)setPostsFrameChangedNotifications:(BOOL)postsFrameChangedNotifications;
-- (BOOL)postsFrameChangedNotifications;
 - (void)displayIfNeeded;
 - (void)interpretKeyEvents:(NSArray*)events;
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange;
 - (CGRect)bounds;
-- (NSView*)hitTest:(CGPoint)point;
 - (void)setBounds:(CGRect)bounds;
 - (CGPoint)convertPoint:(CGPoint)point fromView:(NSView*)view;
 - (CGPoint)convertPoint:(CGPoint)point toView:(NSView*)view;
 - (CGRect)convertRectToBacking:(CGRect)rect;
-- (CGRect)convertRect:(CGRect)rect toView:(NSView*)view;
-- (CGSize)convertSizeToBacking:(CGSize)size;
-- (UIEdgeInsets)safeAreaInsets;
-- (NSWindow*)window;
 - (NSDictionary*)mosaicDescription;
 @end
 
@@ -443,20 +400,6 @@ static void MosaicPublishUI(void) {
     return CGRectMake(0, 0, self.frame.size.width, self.frame.size.height);
 }
 
-- (NSView*)hitTest:(CGPoint)point {
-    if (self.hidden || !CGRectContainsPoint(self.bounds, point)) {
-        return nil;
-    }
-    for (NSView* subview in [self.subviews reverseObjectEnumerator]) {
-        CGPoint subviewPoint = [self convertPoint:point toView:subview];
-        NSView* hit = [subview hitTest:subviewPoint];
-        if (hit != nil) {
-            return hit;
-        }
-    }
-    return self;
-}
-
 - (void)setBounds:(CGRect)bounds {
     self.frame = CGRectMake(self.frame.origin.x, self.frame.origin.y,
                             bounds.size.width, bounds.size.height);
@@ -468,29 +411,6 @@ static void MosaicPublishUI(void) {
     // identity conversion keeps GLFW's framebuffer query non-zero without
     // inventing a scale that would make the off-screen target inconsistent.
     return rect;
-}
-
-- (CGRect)convertRect:(CGRect)rect toView:(NSView*)view {
-    if (view == nil || view == self) {
-        return rect;
-    }
-    CGPoint origin = [self convertPoint:rect.origin toView:view];
-    return CGRectMake(origin.x, origin.y, rect.size.width, rect.size.height);
-}
-
-- (CGSize)convertSizeToBacking:(CGSize)size { return size; }
-
-- (UIEdgeInsets)safeAreaInsets { return UIEdgeInsetsZero; }
-
-- (NSWindow*)window {
-    NSView* ancestor = self;
-    while (ancestor.superview != nil) {
-        ancestor = ancestor.superview;
-    }
-    // Qt's QNSView instances are often installed directly as a window's
-    // content view.  The bridge has no native AppKit window tree, so the
-    // tracked Mosaic window is the correct owner for that root view too.
-    return MosaicEventWindow;
 }
 
 - (CGPoint)convertPoint:(CGPoint)point fromView:(NSView*)view {
@@ -517,80 +437,8 @@ static void MosaicPublishUI(void) {
                        point.y + fromOrigin.y - toOrigin.y);
 }
 
-- (void)setNeedsDisplay:(BOOL)needsDisplay {
-    if (!needsDisplay || self.layer == nil ||
-        ![self.layer respondsToSelector:@selector(setNeedsDisplay)]) {
-        return;
-    }
-    ((void (*)(id, SEL))objc_msgSend)(self.layer, @selector(setNeedsDisplay));
-}
-
-- (void)setViewsNeedDisplay:(BOOL)needsDisplay {
-    [self setNeedsDisplay:needsDisplay];
-}
-- (void)setFocusRingType:(NSInteger)focusRingType {
-    // QNSView configures this AppKit-only enum while constructing a Cocoa
-    // window. iOS has no focus-ring renderer, but the typed value must still
-    // be accepted and observable without entering generic forwarding.
-    objc_setAssociatedObject(self, &MosaicViewFocusRingTypeKey,
-                             @(focusRingType), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-- (NSInteger)focusRingType {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicViewFocusRingTypeKey);
-    return value != nil ? value.integerValue : 0;
-}
-
-- (void)addTrackingArea:(NSTrackingArea*)trackingArea {
-    if (trackingArea == nil) return;
-    NSMutableArray* areas = objc_getAssociatedObject(self, &MosaicViewTrackingAreasKey);
-    if (areas == nil) {
-        areas = [NSMutableArray array];
-        objc_setAssociatedObject(self, &MosaicViewTrackingAreasKey, areas,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (![areas containsObject:trackingArea]) {
-        [areas addObject:trackingArea];
-    }
-}
-
-- (void)removeTrackingArea:(NSTrackingArea*)trackingArea {
-    NSMutableArray* areas = objc_getAssociatedObject(self, &MosaicViewTrackingAreasKey);
-    [areas removeObjectIdenticalTo:trackingArea];
-}
-
-- (NSArray<NSTrackingArea*>*)trackingAreas {
-    NSArray* areas = objc_getAssociatedObject(self, &MosaicViewTrackingAreasKey);
-    return areas != nil ? [areas copy] : @[];
-}
-
-- (void)registerForDraggedTypes:(NSArray*)types {
-    NSArray* normalized = [types isKindOfClass:NSArray.class] ? [types copy] : @[];
-    objc_setAssociatedObject(self, &MosaicViewDraggedTypesKey, normalized,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (NSArray*)registeredDraggedTypes {
-    NSArray* types = objc_getAssociatedObject(self, &MosaicViewDraggedTypesKey);
-    return types != nil ? [types copy] : @[];
-}
-
-- (void)setPostsFrameChangedNotifications:(BOOL)postsFrameChangedNotifications {
-    objc_setAssociatedObject(self, &MosaicViewPostsFrameChangedNotificationsKey,
-                             @(postsFrameChangedNotifications),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)postsFrameChangedNotifications {
-    NSNumber* value = objc_getAssociatedObject(
-        self, &MosaicViewPostsFrameChangedNotificationsKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)displayIfNeeded {
-    if (self.layer != nil && [self.layer respondsToSelector:@selector(displayIfNeeded)]) {
-        ((void (*)(id, SEL))objc_msgSend)(self.layer, @selector(displayIfNeeded));
-    }
-}
+- (void)setNeedsDisplay:(BOOL)needsDisplay { (void)needsDisplay; }
+- (void)displayIfNeeded {}
 - (void)interpretKeyEvents:(NSArray*)events {
     for (id event in events) {
         NSString* characters = [event respondsToSelector:@selector(characters)]
@@ -678,9 +526,6 @@ static void MosaicPublishUI(void) {
 @property(nonatomic, assign, getter=isVisible) BOOL visible;
 @property(nonatomic, assign, getter=isKeyWindow) BOOL keyWindow;
 @property(nonatomic, assign, getter=isMainWindow) BOOL mainWindow;
-@property(nonatomic, assign) NSWindowStyleMask styleMask;
-@property(nonatomic, strong) id screen;
-@property(nonatomic, strong) id colorSpace;
 - (instancetype)initWithContentRect:(CGRect)contentRect
                           styleMask:(NSWindowStyleMask)styleMask
                             backing:(NSBackingStoreType)backingStoreType
@@ -710,48 +555,7 @@ static void MosaicPublishUI(void) {
 - (CGRect)frameRectForContentRect:(CGRect)contentRect
                          styleMask:(NSWindowStyleMask)styleMask;
 - (CGRect)convertRectToBacking:(CGRect)rect;
-- (CGRect)convertRectToScreen:(CGRect)rect;
-- (CGRect)convertRectFromScreen:(CGRect)rect;
-- (BOOL)isMiniaturized;
-- (BOOL)isZoomed;
 - (void)orderOut:(id)sender;
-- (void)setVisible:(BOOL)visible;
-- (void)setIsVisible:(BOOL)visible;
-- (void)setViewsNeedDisplay:(BOOL)needsDisplay;
-- (void)setDelegate:(id)delegate;
-- (id)delegate;
-- (void)setRestorable:(BOOL)restorable;
-- (BOOL)isRestorable;
-- (void)setLevel:(NSInteger)level;
-- (NSInteger)level;
-- (void)setTabbingMode:(NSInteger)tabbingMode;
-- (NSInteger)tabbingMode;
-- (void)setHidesOnDeactivate:(BOOL)hidesOnDeactivate;
-- (BOOL)hidesOnDeactivate;
-- (void)setCollectionBehavior:(NSUInteger)collectionBehavior;
-- (NSUInteger)collectionBehavior;
-- (void)setTitlebarAppearsTransparent:(BOOL)transparent;
-- (BOOL)titlebarAppearsTransparent;
-- (void)setAlphaValue:(CGFloat)alphaValue;
-- (CGFloat)alphaValue;
-- (void)setContentMinSize:(CGSize)size;
-- (void)setContentMaxSize:(CGSize)size;
-- (void)setDocumentEdited:(BOOL)documentEdited;
-- (BOOL)isDocumentEdited;
-- (void)setExcludedFromWindowsMenu:(BOOL)excluded;
-- (BOOL)isExcludedFromWindowsMenu;
-- (void)setHasShadow:(BOOL)hasShadow;
-- (BOOL)hasShadow;
-- (void)setIgnoresMouseEvents:(BOOL)ignoresMouseEvents;
-- (BOOL)ignoresMouseEvents;
-- (void)setAcceptsMouseMovedEvents:(BOOL)acceptsMouseMovedEvents;
-- (BOOL)acceptsMouseMovedEvents;
-- (void)setResizeIncrements:(CGSize)size;
-- (void)setTitleWithRepresentedFilename:(NSString*)filename;
-- (id)standardWindowButton:(NSInteger)buttonType;
-- (void)invalidateCursorRectsForView:(NSView*)view;
-- (CGPoint)mouseLocationOutsideOfEventStream;
-- (void)close;
 @end
 
 @implementation NSWindow
@@ -767,11 +571,6 @@ static void MosaicPublishUI(void) {
         _contentRect = contentRect;
         _frame = contentRect;
         _contentView = [[NSView alloc] initWithFrame:contentRect];
-        Class screenClass = NSClassFromString(@"NSScreen");
-        _screen = screenClass != Nil
-            ? ((id (*)(id, SEL))objc_msgSend)(screenClass,
-                                               sel_registerName("mainScreen"))
-            : nil;
         _contentView.nextResponder = self;
         MosaicEventView = _contentView;
         MosaicEventWindow = self;
@@ -834,10 +633,6 @@ static void MosaicPublishUI(void) {
     MosaicViews = [NSMutableArray array];
     if (contentView != nil) {
         [MosaicViews addObject:[contentView mosaicDescription]];
-        // AppKit invalidates the newly attached content view. Qt's
-        // QCALayerBackingStore relies on that first display callback to send
-        // the initial expose event and flush its IOSurface front buffer.
-        [contentView setNeedsDisplay:YES];
     }
     MosaicPublishUI();
 }
@@ -874,22 +669,6 @@ static void MosaicPublishUI(void) {
     return rect;
 }
 
-- (CGRect)convertRectToScreen:(CGRect)rect { return rect; }
-- (CGRect)convertRectFromScreen:(CGRect)rect { return rect; }
-- (BOOL)isMiniaturized { return NO; }
-- (BOOL)isZoomed { return NO; }
-
-- (id)screen {
-    if (_screen != nil) {
-        return _screen;
-    }
-    Class screenClass = NSClassFromString(@"NSScreen");
-    return screenClass != Nil
-        ? ((id (*)(id, SEL))objc_msgSend)(screenClass,
-                                           sel_registerName("mainScreen"))
-        : nil;
-}
-
 - (void)center {}
 
 - (void)makeKeyAndOrderFront:(id)sender {
@@ -902,13 +681,6 @@ static void MosaicPublishUI(void) {
     self.keyWindow = YES;
     self.mainWindow = YES;
     MosaicPublishUI();
-    // Real AppKit emits these notifications after the window enters the
-    // ordered/visible state. Qt's QNSView listens to the order notification
-    // to request its first layer display; the iOS compatibility window has
-    // no AppKit compositor that would emit it for us.
-    MosaicPostWindowNotification(@"NSWindowDidBecomeKeyNotification", self);
-    MosaicPostWindowNotification(@"NSWindowDidBecomeMainNotification", self);
-    MosaicPostWindowNotification(@"NSWindowDidOrderOnScreenAndFinishAnimatingNotification", self);
 }
 
 - (void)makeKeyWindow {
@@ -939,189 +711,7 @@ static void MosaicPublishUI(void) {
     self.keyWindow = NO;
     self.mainWindow = NO;
     MosaicPublishUI();
-    MosaicPostWindowNotification(@"NSWindowDidResignKeyNotification", self);
-    MosaicPostWindowNotification(@"NSWindowDidOrderOffScreenNotification", self);
 }
-
-- (void)setVisible:(BOOL)visible {
-    _visible = visible;
-    if (MosaicWindowState != nil) {
-        MosaicWindowState[@"visible"] = @(visible);
-        MosaicPublishUI();
-    }
-}
-
-- (void)setIsVisible:(BOOL)visible {
-    [self setVisible:visible];
-}
-
-- (void)setViewsNeedDisplay:(BOOL)needsDisplay {
-    // Qt calls this on the Cocoa window from QCALayerBackingStore::flush,
-    // immediately before it swaps the completed IOSurface into the front
-    // slot. Preserve that caller frame so the layer surface can copy the
-    // completed raster even though the guest window is not attached to a
-    // host-owned on-screen Core Animation tree.
-    if (needsDisplay && self.contentView.layer != nil) {
-        MosaicCaptureQtBackingStoreFromAppKitCallback(
-            (CALayer*)self.contentView.layer,
-            __builtin_frame_address(1),
-            __builtin_return_address(0));
-    }
-    [self.contentView setNeedsDisplay:needsDisplay];
-}
-
-- (void)setDelegate:(id)delegate {
-    // QNSPanel assigns a Cocoa delegate while constructing modal Qt dialogs.
-    // Keep the association non-owning, matching AppKit's delegate contract;
-    // the iOS presenter does not need desktop window callbacks.
-    objc_setAssociatedObject(self, &MosaicWindowDelegateKey, delegate,
-                             OBJC_ASSOCIATION_ASSIGN);
-}
-
-- (id)delegate {
-    return objc_getAssociatedObject(self, &MosaicWindowDelegateKey);
-}
-
-- (void)setRestorable:(BOOL)restorable {
-    objc_setAssociatedObject(self, &MosaicWindowRestorableKey, @(restorable),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)isRestorable {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowRestorableKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setLevel:(NSInteger)level {
-    // Window levels have no UIKit equivalent in the guest surface, but Qt
-    // uses the value while creating panels. Keep the ABI and state coherent.
-    objc_setAssociatedObject(self, &MosaicWindowLevelKey, @(level),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (NSInteger)level {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowLevelKey);
-    return value != nil ? value.integerValue : 0;
-}
-
-- (void)setTabbingMode:(NSInteger)tabbingMode {
-    objc_setAssociatedObject(self, &MosaicWindowTabbingModeKey, @(tabbingMode),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (NSInteger)tabbingMode {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowTabbingModeKey);
-    return value != nil ? value.integerValue : 0;
-}
-
-- (void)setHidesOnDeactivate:(BOOL)hidesOnDeactivate {
-    objc_setAssociatedObject(self, &MosaicWindowHidesOnDeactivateKey,
-                             @(hidesOnDeactivate), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)hidesOnDeactivate {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowHidesOnDeactivateKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setCollectionBehavior:(NSUInteger)collectionBehavior {
-    objc_setAssociatedObject(self, &MosaicWindowCollectionBehaviorKey,
-                             @(collectionBehavior), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (NSUInteger)collectionBehavior {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowCollectionBehaviorKey);
-    return value != nil ? value.unsignedIntegerValue : 0;
-}
-
-- (void)setTitlebarAppearsTransparent:(BOOL)transparent {
-    objc_setAssociatedObject(self, &MosaicWindowTitlebarTransparentKey, @(transparent),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)titlebarAppearsTransparent {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowTitlebarTransparentKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setAlphaValue:(CGFloat)alphaValue {
-    objc_setAssociatedObject(self, &MosaicWindowAlphaValueKey, @(alphaValue),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (CGFloat)alphaValue {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowAlphaValueKey);
-    return value != nil ? value.doubleValue : 1.0;
-}
-
-- (void)setContentMinSize:(CGSize)size { (void)size; }
-- (void)setContentMaxSize:(CGSize)size { (void)size; }
-
-- (void)setDocumentEdited:(BOOL)documentEdited {
-    objc_setAssociatedObject(self, &MosaicWindowDocumentEditedKey, @(documentEdited),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)isDocumentEdited {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowDocumentEditedKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setExcludedFromWindowsMenu:(BOOL)excluded {
-    objc_setAssociatedObject(self, &MosaicWindowExcludedFromWindowsMenuKey, @(excluded),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)isExcludedFromWindowsMenu {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowExcludedFromWindowsMenuKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setHasShadow:(BOOL)hasShadow {
-    objc_setAssociatedObject(self, &MosaicWindowHasShadowKey, @(hasShadow),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)hasShadow {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowHasShadowKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setIgnoresMouseEvents:(BOOL)ignoresMouseEvents {
-    objc_setAssociatedObject(self, &MosaicWindowIgnoresMouseEventsKey, @(ignoresMouseEvents),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)ignoresMouseEvents {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowIgnoresMouseEventsKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setAcceptsMouseMovedEvents:(BOOL)acceptsMouseMovedEvents {
-    objc_setAssociatedObject(self, &MosaicWindowAcceptsMouseMovedEventsKey,
-                             @(acceptsMouseMovedEvents), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)acceptsMouseMovedEvents {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicWindowAcceptsMouseMovedEventsKey);
-    return value != nil ? value.boolValue : NO;
-}
-
-- (void)setResizeIncrements:(CGSize)size { (void)size; }
-- (void)setTitleWithRepresentedFilename:(NSString*)filename { self.title = filename; }
-- (id)standardWindowButton:(NSInteger)buttonType {
-    // Native title-bar buttons have no UIKit counterpart. Returning nil is
-    // the AppKit-compatible way to indicate that a requested standard
-    // button is unavailable, and keeps Qt's optional button customization
-    // path harmless on the iOS presenter.
-    (void)buttonType;
-    return nil;
-}
-- (void)invalidateCursorRectsForView:(NSView*)view { (void)view; }
-- (CGPoint)mouseLocationOutsideOfEventStream {
-    return [NSEvent mouseLocationOutsideOfEventStream];
-}
-- (void)close { [self orderOut:nil]; }
 @end
 
 // Chromium normally owns its top-level window through NSWindowController.
@@ -1178,12 +768,6 @@ static void MosaicPublishUI(void) {
 - (BOOL)isActive;
 - (void)setMenu:(NSMenu*)menu;
 - (NSMenu*)menu;
-- (void)setMainMenu:(NSMenu*)menu;
-- (NSMenu*)mainMenu;
-- (void)setWindowsMenu:(NSMenu*)menu;
-- (NSMenu*)windowsMenu;
-- (void)setServicesMenu:(NSMenu*)menu;
-- (NSMenu*)servicesMenu;
 - (void)setAppearance:(id)appearance;
 - (id)effectiveAppearance;
 - (void)setApplicationIconImage:(id)image;
@@ -1192,12 +776,6 @@ static void MosaicPublishUI(void) {
 - (NSEvent*)currentEvent;
 - (BOOL)isFullKeyboardAccessEnabled;
 - (void)terminate:(id)sender;
-- (id)beginModalSessionForWindow:(NSWindow*)window;
-- (NSInteger)runModalSession:(id)session;
-- (void)endModalSession:(id)session;
-- (NSInteger)runModalForWindow:(NSWindow*)window;
-- (void)stopModal;
-- (void)abortModal;
 @end
 
 
@@ -1288,54 +866,12 @@ static void MosaicPublishUI(void) {
 }
 - (BOOL)isRunning { return MosaicApplicationRunning; }
 - (BOOL)isActive { return _active; }
-- (id)beginModalSessionForWindow:(NSWindow*)window {
-    // Qt's Cocoa event dispatcher expects a non-null opaque session token.
-    // The compatibility window itself is stable for the lifetime of the
-    // nested event loop and is sufficient as that token.
-    if (window != nil) {
-        [window setVisible:YES];
-    }
-    return window ?: self;
-}
-- (NSInteger)runModalSession:(id)session {
-    (void)session;
-    // NSRunContinuesResponse. Qt owns the surrounding event loop; returning
-    // Continue lets it pump without entering a second recursive loop here.
-    return -1002;
-}
-- (void)endModalSession:(id)session { (void)session; }
-- (NSInteger)runModalForWindow:(NSWindow*)window {
-    id session = [self beginModalSessionForWindow:window];
-    (void)[self runModalSession:session];
-    return -1000; // NSRunStoppedResponse
-}
-- (void)stopModal { }
-- (void)abortModal { }
 - (void)setMenu:(NSMenu*)menu {
     objc_setAssociatedObject(self, &MosaicApplicationMenuKey, menu,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 - (NSMenu*)menu {
     return objc_getAssociatedObject(self, &MosaicApplicationMenuKey);
-}
-- (void)setMainMenu:(NSMenu*)menu { [self setMenu:menu]; }
-- (NSMenu*)mainMenu { return [self menu]; }
-- (void)setWindowsMenu:(NSMenu*)menu {
-    objc_setAssociatedObject(self, &MosaicApplicationWindowsMenuKey, menu,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-- (NSMenu*)windowsMenu {
-    return objc_getAssociatedObject(self, &MosaicApplicationWindowsMenuKey);
-}
-- (void)setServicesMenu:(NSMenu*)menu {
-    // Qt's Cocoa menu loader installs the services menu even though iOS has
-    // no equivalent system services registry. Preserve the typed AppKit ABI
-    // and retain the value so subsequent reads remain coherent.
-    objc_setAssociatedObject(self, &MosaicApplicationServicesMenuKey, menu,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-- (NSMenu*)servicesMenu {
-    return objc_getAssociatedObject(self, &MosaicApplicationServicesMenuKey);
 }
 - (void)setAppearance:(id)appearance { _appearance = appearance; }
 - (id)effectiveAppearance { return _appearance ?: [NSAppearance currentAppearance]; }
