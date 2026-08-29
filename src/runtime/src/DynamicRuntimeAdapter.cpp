@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
- * Changelog: 2026-08-29 — initial implementation.
+ * Changelog:
+ * - 2026-08-29: publish live invocation context and use component-wise root validation.
+ * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimeProviderABI.h>
@@ -14,7 +16,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
-#include <mutex>
 #include <thread>
 #include <utility>
 
@@ -29,8 +30,6 @@ using mosaic::process::ProcessIOStatus;
 using mosaic::process::ProcessSignal;
 using mosaic::process::ProcessStream;
 using mosaic::process::ProcessTransport;
-using mosaic::process::RuntimeCapabilities;
-using mosaic::process::RuntimeCapability;
 using mosaic::process::RuntimeDescriptor;
 using mosaic::process::RuntimeKind;
 using mosaic::process::RuntimeProcess;
@@ -45,6 +44,15 @@ RuntimeKind runtimeKind(RuntimePackageKind kind) {
         case RuntimePackageKind::Custom: return RuntimeKind::Custom;
     }
     return RuntimeKind::Custom;
+}
+
+bool pathWithin(const std::filesystem::path& root, const std::filesystem::path& child) {
+    auto left = root.begin();
+    auto right = child.begin();
+    for (; left != root.end(); ++left, ++right) {
+        if (right == child.end() || *left != *right) return false;
+    }
+    return true;
 }
 
 std::vector<std::string> makeEnvironment(const CommandEnvironment& environment) {
@@ -66,7 +74,7 @@ MosaicProviderSignalV1 toProviderSignal(ProcessSignal signal) {
 
 struct HostContext {
     std::shared_ptr<ProcessTransport> transport;
-    uint64_t lastResizeGeneration = 0;
+    std::atomic<void*>* invocationContext = nullptr;
 };
 
 size_t hostReadStdin(void* opaque, void* buffer, size_t capacity) {
@@ -115,6 +123,13 @@ int hostTerminalSize(void* opaque, uint16_t* columns, uint16_t* rows,
     return 0;
 }
 
+void hostSetInvocationContext(void* opaque, void* invocationContext) {
+    auto* context = static_cast<HostContext*>(opaque);
+    if (context != nullptr && context->invocationContext != nullptr) {
+        context->invocationContext->store(invocationContext, std::memory_order_release);
+    }
+}
+
 MosaicRuntimeHostV1 makeHost(HostContext& context) {
     return MosaicRuntimeHostV1{
         MOSAIC_RUNTIME_PROVIDER_ABI_V1,
@@ -124,6 +139,7 @@ MosaicRuntimeHostV1 makeHost(HostContext& context) {
         hostWriteOutput,
         hostTakeSignals,
         hostTerminalSize,
+        hostSetInvocationContext,
     };
 }
 
@@ -146,8 +162,7 @@ private:
     RuntimeProcessSpec spec_;
     std::shared_ptr<ProcessTransport> transport_;
     std::thread worker_;
-    std::mutex invocationMutex_;
-    void* invocationContext_ = nullptr;
+    std::atomic<void*> invocationContext_{nullptr};
     std::atomic<bool> started_{false};
 };
 
@@ -194,18 +209,10 @@ Status ProviderProcess::start(const std::shared_ptr<ProcessTransport>& transport
         MosaicRuntimeRequestV1 request{
             static_cast<int>(argv.size()), argv.data(), cwd.c_str(), envp.data(), spec_.terminal ? 1 : 0
         };
-        HostContext hostContext{transport_, 0};
+        HostContext hostContext{transport_, &invocationContext_};
         const auto host = makeHost(hostContext);
-        void* invocation = nullptr;
-        {
-            std::lock_guard<std::mutex> lock(invocationMutex_);
-            invocationContext_ = nullptr;
-        }
-        const int exitCode = provider_->provider->run(&request, &host, &invocation);
-        {
-            std::lock_guard<std::mutex> lock(invocationMutex_);
-            invocationContext_ = invocation;
-        }
+        const int exitCode = provider_->provider->run(&request, &host);
+        invocationContext_.store(nullptr, std::memory_order_release);
         transport_->complete(exitCode);
     });
     return Status::ok();
@@ -213,8 +220,8 @@ Status ProviderProcess::start(const std::shared_ptr<ProcessTransport>& transport
 
 void ProviderProcess::requestStop() {
     if (provider_ == nullptr || provider_->provider == nullptr || provider_->provider->request_stop == nullptr) return;
-    std::lock_guard<std::mutex> lock(invocationMutex_);
-    if (invocationContext_ != nullptr) provider_->provider->request_stop(invocationContext_);
+    void* invocation = invocationContext_.load(std::memory_order_acquire);
+    if (invocation != nullptr) provider_->provider->request_stop(invocation);
 }
 
 }  // namespace
@@ -231,14 +238,17 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
                                          std::shared_ptr<DynamicRuntimeAdapter>& out) {
     const auto validation = validateRuntimePackageManifest(manifest);
     if (!validation) return validation;
-    const auto root = std::filesystem::weakly_canonical(packageRoot);
-    const auto libraryPath = std::filesystem::weakly_canonical(root / artifact.entryLibrary);
-    if (libraryPath.empty() || libraryPath.string().rfind(root.string(), 0) != 0) {
+    std::error_code ec;
+    const auto root = std::filesystem::weakly_canonical(packageRoot, ec);
+    if (ec || root.empty()) return core::Status::error(core::StatusCode::NotFound, "runtime package root missing");
+    const auto libraryPath = std::filesystem::weakly_canonical(root / artifact.entryLibrary, ec);
+    if (ec || libraryPath.empty() || !pathWithin(root, libraryPath)) {
         return core::Status::error(core::StatusCode::IntegrityFailure, "provider entry escapes package root");
     }
     void* handle = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (handle == nullptr) {
-        return core::Status::error(core::StatusCode::NotFound, dlerror() != nullptr ? dlerror() : "dlopen failed");
+        const char* reason = dlerror();
+        return core::Status::error(core::StatusCode::NotFound, reason != nullptr ? reason : "dlopen failed");
     }
     auto query = reinterpret_cast<MosaicRuntimeProviderQueryV1>(dlsym(handle, artifact.providerSymbol.c_str()));
     if (query == nullptr) {
