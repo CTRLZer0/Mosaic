@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: lightweight NSApplication modal sessions used by Qt's Cocoa dispatcher.
  * Changelog:
+ * - 2026-08-29 — pump the runner input stream while Qt waits in modal loops.
  * - 2026-08-29 — implement application-modal QDialog/QMessageBox sessions.
  */
 
@@ -66,6 +67,10 @@ static id MosaicQtActiveModalWindow(id application, SEL selector) {
 - (void)stopModal;
 - (void)stopModalWithCode:(NSInteger)returnCode;
 - (void)abortModal;
+- (NSEvent*)mosaicQt_nextEventMatchingMask:(NSUInteger)mask
+                                  untilDate:(NSDate*)expiration
+                                     inMode:(NSString*)mode
+                                    dequeue:(BOOL)dequeue;
 @end
 
 @implementation NSApplication (MosaicQtCocoaModalSessionContract)
@@ -77,6 +82,17 @@ static id MosaicQtActiveModalWindow(id application, SEL selector) {
                         NSSelectorFromString(@"modalWindow"),
                         (IMP)MosaicQtActiveModalWindow,
                         "@@:");
+
+    // Qt's Cocoa dispatcher uses nextEventMatchingMask: as its blocking wait
+    // inside modal sessions. The legacy Mosaic facade returned nil immediately,
+    // which turns QDialog::exec() into a hot spin. Replace it with a bounded
+    // run-loop/input pump; host input is already delivered directly by
+    // MosaicPollInputEvents, so no synthetic NSEvent has to be returned here.
+    Method original = class_getInstanceMethod(self,
+        NSSelectorFromString(@"nextEventMatchingMask:untilDate:inMode:dequeue:"));
+    Method shim = class_getInstanceMethod(self,
+        @selector(mosaicQt_nextEventMatchingMask:untilDate:inMode:dequeue:));
+    if (original != NULL && shim != NULL) method_exchangeImplementations(original, shim);
 }
 
 - (void*)beginModalSessionForWindow:(NSWindow*)window {
@@ -134,5 +150,35 @@ static id MosaicQtActiveModalWindow(id application, SEL selector) {
 
 - (void)abortModal {
     MosaicQtStopTopModalSession(self, MosaicNSModalResponseAbort);
+}
+
+- (NSEvent*)mosaicQt_nextEventMatchingMask:(NSUInteger)mask
+                                  untilDate:(NSDate*)expiration
+                                     inMode:(NSString*)mode
+                                    dequeue:(BOOL)dequeue {
+    (void)mask;
+    (void)dequeue;
+
+    MosaicPollInputEvents();
+
+    // Never inherit Cocoa's potentially unbounded distant-future sleep: the
+    // Mosaic input transport is a file-backed stream and has no native event
+    // source to wake AppKit. Poll at 60 Hz at most, while still allowing CF/
+    // Foundation timers and dispatch-main work to advance.
+    NSTimeInterval wait = 1.0 / 60.0;
+    if (expiration != nil) {
+        NSTimeInterval requested = [expiration timeIntervalSinceNow];
+        if (requested <= 0) wait = 0;
+        else if (requested < wait) wait = requested;
+    }
+
+    if (wait > 0) {
+        NSString* runMode = mode.length > 0 ? mode : NSDefaultRunLoopMode;
+        [[NSRunLoop currentRunLoop] runMode:runMode
+                                 beforeDate:[NSDate dateWithTimeIntervalSinceNow:wait]];
+    }
+
+    MosaicPollInputEvents();
+    return nil;
 }
 @end
