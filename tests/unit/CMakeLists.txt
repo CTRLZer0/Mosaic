@@ -32,6 +32,10 @@ add_executable(mosaic_runtime_adapter_test runtime_adapter_test.cpp)
 target_link_libraries(mosaic_runtime_adapter_test PRIVATE mosaic::process)
 add_test(NAME runtime_adapter_contracts COMMAND mosaic_runtime_adapter_test)
 
+add_executable(mosaic_process_transport_test process_transport_test.cpp)
+target_link_libraries(mosaic_process_transport_test PRIVATE mosaic::process)
+add_test(NAME process_transport_contracts COMMAND mosaic_process_transport_test)
+
 add_executable(mosaic_userland_runtime_test userland_runtime_test.cpp)
 target_link_libraries(mosaic_userland_runtime_test PRIVATE mosaic::runtime)
 add_test(NAME userland_runtime_contracts COMMAND mosaic_userland_runtime_test)
