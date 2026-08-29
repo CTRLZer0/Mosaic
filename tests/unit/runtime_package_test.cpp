@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Manifest persistence, package policy, version selection and rollback contracts.
  * Changelog:
+ * - 2026-08-29: cover audience metadata and backwards-compatible all-audience default.
  * - 2026-08-29: cover category/dependency/bootstrap/auto-update metadata.
  * - 2026-08-29: cover canonical manifest persistence and package discovery.
  */
@@ -17,6 +18,7 @@
 #include <iostream>
 
 namespace fs = std::filesystem;
+using mosaic::runtime::RuntimePackageAudience;
 using mosaic::runtime::RuntimePackageCategory;
 using mosaic::runtime::RuntimePackageManifest;
 using mosaic::runtime::RuntimePackageStore;
@@ -33,14 +35,15 @@ void require(bool condition, const char* message) {
     }
 }
 
-std::string manifest(std::string_view version) {
+std::string manifest(std::string_view version, bool includeAudience = true) {
     return std::string(
         "schema=1\n"
         "id=org.mosaic.runtime.node\n"
         "kind=node\n"
-        "category=runtime\n"
+        "category=runtime\n") +
+        (includeAudience ? "audience=developer\n" : "") +
         "channel=lts\n"
-        "version=") + std::string(version) +
+        "version=" + std::string(version) +
         "\nprovider_abi=1\n"
         "minimum_mosaic_abi=1\n"
         "bootstrap=false\n"
@@ -64,6 +67,7 @@ int main() {
             "parse valid runtime manifest");
     require(parsed.packageID == "org.mosaic.runtime.node", "package id");
     require(parsed.category == RuntimePackageCategory::Runtime, "package category");
+    require(parsed.audience == RuntimePackageAudience::Developer, "package audience");
     require(!parsed.bootstrapRequired && !parsed.autoUpdate, "package install policy");
     require(parsed.dependencies == std::vector<std::string>{"org.mosaic.runtime.curl"},
             "package dependencies");
@@ -74,6 +78,12 @@ int main() {
     require(!selectRuntimeArtifact(parsed, "ios", "x86_64").has_value(),
             "do not fall back across architecture");
 
+    RuntimePackageManifest legacyAudience;
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0", false), legacyAudience)),
+            "parse package created before audience metadata");
+    require(legacyAudience.audience == RuntimePackageAudience::All,
+            "legacy package defaults to all audience");
+
     std::string canonical;
     require(static_cast<bool>(serializeRuntimePackageManifest(parsed, canonical)),
             "serialize canonical manifest");
@@ -82,8 +92,8 @@ int main() {
             "parse serialized manifest");
     require(roundTrip.packageID == parsed.packageID && roundTrip.version == parsed.version &&
                 roundTrip.commands == parsed.commands && roundTrip.dependencies == parsed.dependencies &&
-                roundTrip.category == parsed.category && roundTrip.artifacts.size() == 1 &&
-                roundTrip.artifacts[0].size == 1024,
+                roundTrip.category == parsed.category && roundTrip.audience == parsed.audience &&
+                roundTrip.artifacts.size() == 1 && roundTrip.artifacts[0].size == 1024,
             "manifest round trip retains package metadata");
 
     require(compareRuntimeVersions("24.20.0", "24.19.0") > 0, "numeric version ordering");
@@ -96,6 +106,13 @@ int main() {
     escaped.replace(at, std::string("entry=lib/NodeProvider.dylib").size(), "entry=../evil.dylib");
     require(!static_cast<bool>(parseRuntimePackageManifest(escaped, invalid)),
             "reject entry traversal");
+
+    std::string invalidAudience = manifest("24.20.0");
+    const auto audienceAt = invalidAudience.find("audience=developer");
+    invalidAudience.replace(audienceAt, std::string("audience=developer").size(),
+                            "audience=unknown");
+    require(!static_cast<bool>(parseRuntimePackageManifest(invalidAudience, invalid)),
+            "reject unknown onboarding audience");
 
     std::string selfDependency = manifest("24.20.0");
     const auto dependencyAt = selfDependency.find("depends=org.mosaic.runtime.curl");
@@ -126,7 +143,7 @@ int main() {
     RuntimePackageManifest active;
     require(static_cast<bool>(store.activeManifest(parsed.packageID, active)) &&
                 active.version == "24.20.0" && active.commands[3] == "npx" &&
-                active.dependencies == parsed.dependencies,
+                active.dependencies == parsed.dependencies && active.audience == parsed.audience,
             "active manifest reload after installation");
 
     RuntimePackageManifest second;
