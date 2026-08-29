@@ -23,6 +23,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
+    MosaicCompatibilityResourceSync.mm
     MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
@@ -158,13 +159,8 @@ if(MOSAIC_DEVELOPMENT_TEAM)
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS
             "${CMAKE_CURRENT_SOURCE_DIR}/MosaicMobile.entitlements")
 endif()
-# Apply ARC only to Objective-C/Objective-C++ sources. Swift sources are kept in
-# a separate list so Clang-only flags never leak into the Swift compiler.
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-# Preserve the existing JSONL implementation as the slow/control-plane writer.
-# MosaicInputTransport.mm owns the public symbol and routes hot input into the
-# mmap ring before falling back to this renamed implementation.
 set_source_files_properties(MosaicLaunch.mm PROPERTIES
     COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 target_compile_definitions(mosaic_mobile_host PRIVATE
