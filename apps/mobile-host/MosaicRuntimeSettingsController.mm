@@ -3,11 +3,11 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Catalog configuration, profile recommendations, package update/install and rollback UI.
+ * Module: Source management, profile recommendations, package install/update and rollback UI.
  * Changelog:
- * - 2026-08-29: expose editable usage profile and package summaries.
+ * - 2026-08-29: add user catalog sources with enable, interval and removal controls.
+ * - 2026-08-29: expose editable usage profile and package provenance.
  * - 2026-08-29: install compiler/toolchain dependencies through ToolchainManager.
- * - 2026-08-29: render and manage all packages from a catalog source.
  */
 #import "MosaicRuntimeSettingsController.h"
 #import "MosaicRuntimeUpdateService.h"
@@ -22,13 +22,27 @@ NS_ASSUME_NONNULL_BEGIN
 @implementation MOSAICRuntimeActionButton
 @end
 
-@interface MosaicRuntimeSettingsController () <UITextFieldDelegate>
+@interface MOSAICSourceActionButton : UIButton
+@property(nonatomic, copy) NSString* sourceIdentifier;
+@end
+@implementation MOSAICSourceActionButton
+@end
+
+@interface MOSAICSourceSwitch : UISwitch
+@property(nonatomic, copy) NSString* sourceIdentifier;
+@end
+@implementation MOSAICSourceSwitch
+@end
+
+@interface MosaicRuntimeSettingsController ()
 @property(nonatomic, strong) UISegmentedControl* profileControl;
-@property(nonatomic, strong) UITextField* sourceField;
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) UIButton* checkButton;
+@property(nonatomic, strong) UIButton* addSourceButton;
+@property(nonatomic, strong) UIStackView* sourceStack;
 @property(nonatomic, strong) UIStackView* runtimeStack;
 @property(nonatomic, strong) UIScrollView* scrollView;
+@property(nonatomic, assign) BOOL busy;
 @end
 
 @implementation MosaicRuntimeSettingsController
@@ -52,7 +66,7 @@ NS_ASSUME_NONNULL_BEGIN
     explanation.numberOfLines = 0;
     explanation.textColor = UIColor.secondaryLabelColor;
     explanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    explanation.text = @"Node.js, Python, Bun, Clang/LLVM, Rust e gli strumenti nativi vengono distribuiti come package versionati. Le dipendenze vengono risolte automaticamente; SHA-256, firma locale, attivazione atomica e rollback proteggono ogni aggiornamento.";
+    explanation.text = @"Mosaic può scoprire runtime, toolchain, SDK e utility da più sorgenti. Ogni package viene comunque verificato, preparato e firmato dal pipeline Mosaic prima dell'attivazione.";
 
     UILabel* profileLabel = [[UILabel alloc] init];
     profileLabel.text = @"Profilo consigli";
@@ -62,7 +76,7 @@ NS_ASSUME_NONNULL_BEGIN
     profileExplanation.numberOfLines = 0;
     profileExplanation.textColor = UIColor.secondaryLabelColor;
     profileExplanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    profileExplanation.text = @"Influenza solo l'ordine e i suggerimenti mostrati da Mosaic. Non installa, rimuove o limita alcun componente.";
+    profileExplanation.text = @"Influenza soltanto l'ordine e i suggerimenti. Non installa, rimuove o limita componenti.";
 
     self.profileControl = [[UISegmentedControl alloc] initWithItems:@[ @"Applicazioni", @"Sviluppo" ]];
     NSString* profile = [NSUserDefaults.standardUserDefaults stringForKey:MOSAICUsageProfileKey];
@@ -72,25 +86,33 @@ NS_ASSUME_NONNULL_BEGIN
     [self.profileControl addTarget:self action:@selector(profileChanged:)
                   forControlEvents:UIControlEventValueChanged];
 
-    self.sourceField = [[UITextField alloc] init];
-    self.sourceField.borderStyle = UITextBorderStyleRoundedRect;
-    self.sourceField.placeholder = @"https://…/toolchains.catalog";
-    self.sourceField.keyboardType = UIKeyboardTypeURL;
-    self.sourceField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.sourceField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.sourceField.clearButtonMode = UITextFieldViewModeWhileEditing;
-    self.sourceField.returnKeyType = UIReturnKeyDone;
-    self.sourceField.delegate = self;
-    self.sourceField.text = MosaicRuntimeUpdateService.sharedService.catalogSourceURL.absoluteString;
+    UILabel* sourcesLabel = [[UILabel alloc] init];
+    sourcesLabel.text = @"Sorgenti";
+    sourcesLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+
+    UILabel* sourcesExplanation = [[UILabel alloc] init];
+    sourcesExplanation.numberOfLines = 0;
+    sourcesExplanation.textColor = UIColor.secondaryLabelColor;
+    sourcesExplanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    sourcesExplanation.text = @"Puoi aggiungere cataloghi HTTPS di terze parti. La sorgente ufficiale mantiene la priorità sui propri package ID; le sorgenti aggiunte non possono sostituirli silenziosamente con una versione dal numero più alto.";
+
+    self.sourceStack = [[UIStackView alloc] init];
+    self.sourceStack.axis = UILayoutConstraintAxisVertical;
+    self.sourceStack.spacing = 10.0;
+
+    self.addSourceButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.addSourceButton setTitle:@"Aggiungi sorgente…" forState:UIControlStateNormal];
+    [self.addSourceButton addTarget:self action:@selector(addSource)
+                   forControlEvents:UIControlEventTouchUpInside];
 
     self.statusLabel = [[UILabel alloc] init];
     self.statusLabel.numberOfLines = 0;
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    self.statusLabel.text = @"curl viene mantenuto aggiornato automaticamente. Gli altri package sono installabili su richiesta o secondo la policy del catalogo.";
+    self.statusLabel.text = @"curl viene scaricato o aggiornato in background soltanto quando manca o quando è disponibile una release più recente.";
 
     self.checkButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.checkButton setTitle:@"Controlla catalogo" forState:UIControlStateNormal];
+    [self.checkButton setTitle:@"Controlla tutte le sorgenti ora" forState:UIControlStateNormal];
     [self.checkButton addTarget:self action:@selector(checkForUpdates)
                forControlEvents:UIControlEventTouchUpInside];
 
@@ -99,8 +121,10 @@ NS_ASSUME_NONNULL_BEGIN
     self.runtimeStack.spacing = 12.0;
 
     UIStackView* content = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, explanation, profileLabel, profileExplanation, self.profileControl,
-        self.sourceField, self.statusLabel, self.checkButton, self.runtimeStack
+        title, explanation,
+        profileLabel, profileExplanation, self.profileControl,
+        sourcesLabel, sourcesExplanation, self.sourceStack, self.addSourceButton,
+        self.statusLabel, self.checkButton, self.runtimeStack
     ]];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     content.axis = UILayoutConstraintAxisVertical;
@@ -121,8 +145,9 @@ NS_ASSUME_NONNULL_BEGIN
         [content.topAnchor constraintEqualToAnchor:contentGuide.topAnchor constant:24.0],
         [content.bottomAnchor constraintEqualToAnchor:contentGuide.bottomAnchor constant:-24.0],
         [content.widthAnchor constraintEqualToAnchor:frameGuide.widthAnchor constant:-48.0],
-        [self.sourceField.heightAnchor constraintGreaterThanOrEqualToConstant:44.0],
     ]];
+
+    [self reloadSources];
 }
 
 - (void)profileChanged:(UISegmentedControl*)control {
@@ -131,34 +156,234 @@ NS_ASSUME_NONNULL_BEGIN
     [NSUserDefaults.standardUserDefaults setObject:value forKey:MOSAICUsageProfileKey];
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField*)textField {
-    [textField resignFirstResponder];
-    [self persistSource];
-    return YES;
+- (NSString*)intervalText:(NSTimeInterval)interval {
+    NSInteger hours = MAX(1, (NSInteger)llround(interval / 3600.0));
+    if (hours >= 168) return @"ogni settimana";
+    if (hours >= 24 && hours % 24 == 0) {
+        NSInteger days = hours / 24;
+        return days == 1 ? @"ogni giorno" : [NSString stringWithFormat:@"ogni %ld giorni", (long)days];
+    }
+    return hours == 1 ? @"ogni ora" : [NSString stringWithFormat:@"ogni %ld ore", (long)hours];
 }
 
-- (void)persistSource {
-    NSString* text = [self.sourceField.text
-        stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    MosaicRuntimeUpdateService.sharedService.catalogSourceURL =
-        text.length > 0 ? [NSURL URLWithString:text] : nil;
+- (NSString*)sourceStateText:(MOSAICRuntimeSource*)source {
+    NSMutableArray<NSString*>* parts = [NSMutableArray arrayWithObject:[self intervalText:source.checkInterval]];
+    if (source.lastCheckedAt != nil) {
+        NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+        [parts addObject:[NSString stringWithFormat:@"ultimo controllo %@", [formatter stringFromDate:source.lastCheckedAt]]];
+    } else {
+        [parts addObject:@"mai controllata"];
+    }
+    if (source.lastError.length > 0) {
+        [parts addObject:[NSString stringWithFormat:@"errore: %@", source.lastError]];
+    }
+    return [parts componentsJoinedByString:@" • "];
+}
+
+- (UIView*)sourceRowForSource:(MOSAICRuntimeSource*)source {
+    UILabel* title = [[UILabel alloc] init];
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.text = source.isBuiltIn
+        ? [NSString stringWithFormat:@"%@ · ufficiale", source.displayName]
+        : source.displayName;
+
+    UILabel* url = [[UILabel alloc] init];
+    url.numberOfLines = 2;
+    url.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    url.textColor = UIColor.secondaryLabelColor;
+    url.text = source.catalogURL.absoluteString;
+
+    UILabel* state = [[UILabel alloc] init];
+    state.numberOfLines = 0;
+    state.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
+    state.textColor = source.lastError.length > 0 ? UIColor.systemOrangeColor : UIColor.tertiaryLabelColor;
+    state.text = [self sourceStateText:source];
+
+    MOSAICSourceSwitch* toggle = [[MOSAICSourceSwitch alloc] init];
+    toggle.sourceIdentifier = source.identifier;
+    toggle.on = source.isEnabled;
+    toggle.enabled = !source.isBuiltIn;
+    [toggle addTarget:self action:@selector(sourceEnabledChanged:)
+     forControlEvents:UIControlEventValueChanged];
+
+    MOSAICSourceActionButton* interval = [MOSAICSourceActionButton buttonWithType:UIButtonTypeSystem];
+    interval.sourceIdentifier = source.identifier;
+    [interval setTitle:@"Frequenza" forState:UIControlStateNormal];
+    [interval addTarget:self action:@selector(changeSourceInterval:)
+       forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView* controls = [[UIStackView alloc] initWithArrangedSubviews:@[ toggle, interval ]];
+    controls.axis = UILayoutConstraintAxisHorizontal;
+    controls.spacing = 14.0;
+    controls.alignment = UIStackViewAlignmentCenter;
+
+    if (!source.isBuiltIn) {
+        MOSAICSourceActionButton* remove = [MOSAICSourceActionButton buttonWithType:UIButtonTypeSystem];
+        remove.sourceIdentifier = source.identifier;
+        [remove setTitle:@"Rimuovi" forState:UIControlStateNormal];
+        [remove setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
+        [remove addTarget:self action:@selector(removeSource:)
+           forControlEvents:UIControlEventTouchUpInside];
+        [controls addArrangedSubview:remove];
+    }
+
+    UIStackView* row = [[UIStackView alloc] initWithArrangedSubviews:@[ title, url, state, controls ]];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.spacing = 5.0;
+    row.layoutMarginsRelativeArrangement = YES;
+    row.layoutMargins = UIEdgeInsetsMake(12.0, 14.0, 12.0, 14.0);
+    row.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    row.layer.cornerRadius = 12.0;
+    return row;
+}
+
+- (void)clearStack:(UIStackView*)stack {
+    for (UIView* view in [stack.arrangedSubviews copy]) {
+        [stack removeArrangedSubview:view];
+        [view removeFromSuperview];
+    }
+}
+
+- (void)reloadSources {
+    [self clearStack:self.sourceStack];
+    for (MOSAICRuntimeSource* source in MosaicRuntimeUpdateService.sharedService.sources) {
+        [self.sourceStack addArrangedSubview:[self sourceRowForSource:source]];
+    }
+}
+
+- (nullable MOSAICRuntimeSource*)sourceWithIdentifier:(NSString*)identifier {
+    for (MOSAICRuntimeSource* source in MosaicRuntimeUpdateService.sharedService.sources) {
+        if ([source.identifier isEqualToString:identifier]) return source;
+    }
+    return nil;
+}
+
+- (void)addSource {
+    if (self.busy) return;
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Aggiungi sorgente"
+        message:@"Inserisci un catalogo Mosaic compatibile. Sono accettati soltanto URL HTTPS."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"Nome sorgente";
+        field.autocapitalizationType = UITextAutocapitalizationTypeWords;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
+        field.placeholder = @"https://example.com/catalog.txt";
+        field.keyboardType = UIKeyboardTypeURL;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Aggiungi" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+        (void)action;
+        NSString* name = [alert.textFields.firstObject.text
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+        NSString* urlText = [alert.textFields.lastObject.text
+            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+        NSError* error = nil;
+        MOSAICRuntimeSource* source = [MosaicRuntimeUpdateService.sharedService
+            addSourceWithName:name
+                    catalogURL:[NSURL URLWithString:urlText]
+                 checkInterval:6.0 * 3600.0
+                         error:&error];
+        typeof(self) self = weakSelf;
+        if (self == nil) return;
+        if (source == nil) {
+            self.statusLabel.text = error.localizedDescription ?: @"Impossibile aggiungere la sorgente.";
+            return;
+        }
+        self.statusLabel.text = [NSString stringWithFormat:@"Sorgente %@ aggiunta. Il primo controllo verrà eseguito automaticamente oppure puoi avviarlo ora.", source.displayName];
+        [self reloadSources];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)sourceEnabledChanged:(MOSAICSourceSwitch*)toggle {
+    MOSAICRuntimeSource* source = [self sourceWithIdentifier:toggle.sourceIdentifier];
+    if (source == nil || source.isBuiltIn) return;
+    source.enabled = toggle.isOn;
+    NSError* error = nil;
+    if (![MosaicRuntimeUpdateService.sharedService updateSource:source error:&error]) {
+        toggle.on = !toggle.isOn;
+        self.statusLabel.text = error.localizedDescription ?: @"Impossibile aggiornare la sorgente.";
+    }
+    [self reloadSources];
+}
+
+- (void)changeSourceInterval:(MOSAICSourceActionButton*)button {
+    MOSAICRuntimeSource* source = [self sourceWithIdentifier:button.sourceIdentifier];
+    if (source == nil) return;
+
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:@"Frequenza controlli"
+        message:@"È un intervallo minimo. Quando Mosaic è in background, iOS può eseguire il controllo più tardi."
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSDictionary*>* choices = @[
+        @{ @"title": @"Ogni ora", @"seconds": @(3600.0) },
+        @{ @"title": @"Ogni 6 ore", @"seconds": @(6.0 * 3600.0) },
+        @{ @"title": @"Ogni 12 ore", @"seconds": @(12.0 * 3600.0) },
+        @{ @"title": @"Ogni giorno", @"seconds": @(24.0 * 3600.0) },
+        @{ @"title": @"Ogni settimana", @"seconds": @(7.0 * 24.0 * 3600.0) },
+    ];
+    __weak typeof(self) weakSelf = self;
+    for (NSDictionary* choice in choices) {
+        [sheet addAction:[UIAlertAction actionWithTitle:choice[@"title"]
+            style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+            (void)action;
+            typeof(self) self = weakSelf;
+            if (self == nil) return;
+            MOSAICRuntimeSource* fresh = [self sourceWithIdentifier:button.sourceIdentifier];
+            if (fresh == nil) return;
+            fresh.checkInterval = [choice[@"seconds"] doubleValue];
+            NSError* error = nil;
+            if (![MosaicRuntimeUpdateService.sharedService updateSource:fresh error:&error]) {
+                self.statusLabel.text = error.localizedDescription ?: @"Impossibile cambiare la frequenza.";
+            }
+            [self reloadSources];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    UIPopoverPresentationController* popover = sheet.popoverPresentationController;
+    if (popover != nil) {
+        popover.sourceView = button;
+        popover.sourceRect = button.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)removeSource:(MOSAICSourceActionButton*)button {
+    MOSAICRuntimeSource* source = [self sourceWithIdentifier:button.sourceIdentifier];
+    if (source == nil || source.isBuiltIn) return;
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Rimuovere la sorgente?"
+        message:@"I package già installati restano installati, ma non riceveranno più aggiornamenti da questa sorgente."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Rimuovi" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+        (void)action;
+        typeof(self) self = weakSelf;
+        if (self == nil) return;
+        NSError* error = nil;
+        if (![MosaicRuntimeUpdateService.sharedService removeSourceIdentifier:button.sourceIdentifier error:&error]) {
+            self.statusLabel.text = error.localizedDescription ?: @"Impossibile rimuovere la sorgente.";
+            return;
+        }
+        [self reloadSources];
+        [self clearStack:self.runtimeStack];
+        self.statusLabel.text = @"Sorgente rimossa. I package già installati sono rimasti intatti.";
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)setBusy:(BOOL)busy {
-    self.sourceField.enabled = !busy;
+    self.busy = busy;
+    self.profileControl.enabled = !busy;
     self.checkButton.enabled = !busy;
-    for (UIView* row in self.runtimeStack.arrangedSubviews) {
-        for (UIView* child in row.subviews) {
-            if ([child isKindOfClass:UIButton.class]) ((UIButton*)child).enabled = !busy;
-        }
-    }
-}
-
-- (void)clearRuntimeRows {
-    for (UIView* view in [self.runtimeStack.arrangedSubviews copy]) {
-        [self.runtimeStack removeArrangedSubview:view];
-        [view removeFromSuperview];
-    }
+    self.addSourceButton.enabled = !busy;
+    self.sourceStack.userInteractionEnabled = !busy;
+    self.runtimeStack.userInteractionEnabled = !busy;
 }
 
 - (UIView*)runtimeRowForInfo:(MOSAICRuntimeUpdateInfo*)info {
@@ -173,9 +398,14 @@ NS_ASSUME_NONNULL_BEGIN
     NSString* installed = info.installedVersion ?: @"non installato";
     NSString* versions = [NSString stringWithFormat:@"Installato: %@   Disponibile: %@",
                           installed, info.availableVersion];
-    detail.text = info.summary.length > 0
-        ? [NSString stringWithFormat:@"%@\n%@", info.summary, versions]
-        : versions;
+    NSString* provenance = info.sourceName.length > 0
+        ? [NSString stringWithFormat:@"Sorgente: %@", info.sourceName]
+        : @"";
+    NSMutableArray<NSString*>* lines = [NSMutableArray array];
+    if (info.summary.length > 0) [lines addObject:info.summary];
+    [lines addObject:versions];
+    if (provenance.length > 0) [lines addObject:provenance];
+    detail.text = [lines componentsJoinedByString:@"\n"];
 
     MOSAICRuntimeActionButton* install = [MOSAICRuntimeActionButton buttonWithType:UIButtonTypeSystem];
     install.runtimeInfo = info;
@@ -208,17 +438,20 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)checkForUpdates {
-    [self persistSource];
+    if (self.busy) return;
     [self setBusy:YES];
-    [self clearRuntimeRows];
-    self.statusLabel.text = @"Controllo catalogo, manifest e versioni…";
+    [self clearStack:self.runtimeStack];
+    self.statusLabel.textColor = UIColor.secondaryLabelColor;
+    self.statusLabel.text = @"Controllo sorgenti, manifest e versioni…";
     __weak typeof(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* updates, NSError* error) {
         typeof(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
-        if (error != nil) {
+        [self reloadSources];
+        if (error != nil && updates.count == 0) {
+            self.statusLabel.textColor = UIColor.systemOrangeColor;
             self.statusLabel.text = error.localizedDescription;
             return;
         }
@@ -227,13 +460,14 @@ NS_ASSUME_NONNULL_BEGIN
             if (info.isUpdateAvailable) ++available;
             [self.runtimeStack addArrangedSubview:[self runtimeRowForInfo:info]];
         }
+        self.statusLabel.textColor = UIColor.secondaryLabelColor;
         if (updates.count == 0) {
-            self.statusLabel.text = @"Il catalogo non contiene package compatibili con iOS arm64.";
+            self.statusLabel.text = @"Le sorgenti abilitate non contengono package compatibili con iOS arm64.";
         } else if (available == 0) {
             self.statusLabel.text = [NSString stringWithFormat:@"%lu package controllati: tutto aggiornato.",
                                      (unsigned long)updates.count];
         } else {
-            self.statusLabel.text = [NSString stringWithFormat:@"%lu package controllati, %lu installazioni/aggiornamenti disponibili.",
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu package controllati, %lu installazioni o aggiornamenti disponibili.",
                                      (unsigned long)updates.count, (unsigned long)available];
         }
     }];
@@ -241,8 +475,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)installRuntimeFromButton:(MOSAICRuntimeActionButton*)button {
     MOSAICRuntimeUpdateInfo* info = button.runtimeInfo;
-    if (info.packageID.length == 0) return;
+    if (self.busy || info.packageID.length == 0) return;
     [self setBusy:YES];
+    self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.text = [NSString stringWithFormat:@"Risoluzione dipendenze e installazione di %@ %@…",
                              info.displayName, info.availableVersion];
     __weak typeof(self) weakSelf = self;
@@ -251,6 +486,7 @@ NS_ASSUME_NONNULL_BEGIN
         if (self == nil) return;
         [self setBusy:NO];
         if (error != nil) {
+            self.statusLabel.textColor = UIColor.systemRedColor;
             self.statusLabel.text = error.localizedDescription;
             return;
         }
@@ -262,14 +498,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)rollbackRuntimeFromButton:(MOSAICRuntimeActionButton*)button {
     MOSAICRuntimeUpdateInfo* info = button.runtimeInfo;
-    if (info.packageID.length == 0) return;
+    if (self.busy || info.packageID.length == 0) return;
     NSError* error = nil;
     if (![MosaicRuntimeUpdateService.sharedService rollbackPackageID:info.packageID error:&error]) {
+        self.statusLabel.textColor = UIColor.systemRedColor;
         self.statusLabel.text = error.localizedDescription ?: @"Rollback package fallito.";
         return;
     }
     NSString* active = [MosaicRuntimeUpdateService.sharedService
         activeVersionForPackageID:info.packageID] ?: @"sconosciuta";
+    self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.text = [NSString stringWithFormat:@"%@ ripristinato alla versione %@.",
                              info.displayName, active];
     [self checkForUpdates];
