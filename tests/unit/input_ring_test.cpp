@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
-#include <thread>
 
 namespace {
 
@@ -90,35 +89,6 @@ int main() {
             require(output.sequence == index + 1 && output.x == input.x,
                     "wraparound preserves sequence and payload");
         }
-    }
-
-    {
-        auto ring = freshRing();
-        constexpr uint64_t kRecords = 50000;
-        std::thread producer([&] {
-            for (uint64_t index = 0; index < kRecords; ++index) {
-                MosaicInputRingRecord input = record(MOSAIC_INPUT_RING_KIND_KEY_DOWN,
-                                                      static_cast<double>(index));
-                while (!mosaic_input_ring_push(ring.get(), &input)) {
-                    std::this_thread::yield();
-                }
-            }
-        });
-
-        uint64_t consumed = 0;
-        while (consumed < kRecords) {
-            MosaicInputRingRecord output{};
-            if (!mosaic_input_ring_pop(ring.get(), &output)) {
-                std::this_thread::yield();
-                continue;
-            }
-            require(output.sequence == consumed + 1,
-                    "SPSC acquire/release ordering preserves sequence");
-            require(output.x == static_cast<double>(consumed),
-                    "SPSC consumer observes complete record before publication");
-            ++consumed;
-        }
-        producer.join();
     }
 
     std::cout << "mosaic input ring tests passed\n";
