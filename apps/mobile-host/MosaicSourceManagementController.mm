@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Shared source list, source editor, scheduling controls and health feedback.
  * Changelog:
+ * - 2026-08-29: harden the source editor layout for compact and split-view widths.
  * - 2026-08-29: replace alert-driven source editing with a reusable grouped management UI.
  */
 #import "MosaicSourceManagementController.h"
@@ -54,7 +55,6 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (!self) return nil;
 
-    self.selectionStyle = UITableViewCellSelectionStyleDefault;
     self.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
 
     self.iconBackground = [[UIView alloc] init];
@@ -69,35 +69,32 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     [self.iconBackground addSubview:self.sourceIcon];
 
     self.nameLabel = [[UILabel alloc] init];
-    self.nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     self.nameLabel.adjustsFontForContentSizeCategory = YES;
     self.nameLabel.numberOfLines = 1;
 
     self.badgeLabel = [[UILabel alloc] init];
-    self.badgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.badgeLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
     self.badgeLabel.textAlignment = NSTextAlignmentCenter;
     self.badgeLabel.layer.cornerRadius = 8.0;
     self.badgeLabel.layer.cornerCurve = kCACornerCurveContinuous;
     self.badgeLabel.layer.masksToBounds = YES;
     self.badgeLabel.hidden = YES;
+    [self.badgeLabel.heightAnchor constraintEqualToConstant:16.0].active = YES;
+    [self.badgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:58.0].active = YES;
 
     UIStackView* titleRow = [[UIStackView alloc] initWithArrangedSubviews:@[ self.nameLabel, self.badgeLabel ]];
-    titleRow.translatesAutoresizingMaskIntoConstraints = NO;
     titleRow.axis = UILayoutConstraintAxisHorizontal;
     titleRow.spacing = 7.0;
     titleRow.alignment = UIStackViewAlignmentCenter;
 
     self.urlLabel = [[UILabel alloc] init];
-    self.urlLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.urlLabel.font = [UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightRegular];
     self.urlLabel.textColor = UIColor.secondaryLabelColor;
     self.urlLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.urlLabel.numberOfLines = 1;
 
     self.stateLabel = [[UILabel alloc] init];
-    self.stateLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.stateLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     self.stateLabel.adjustsFontForContentSizeCategory = YES;
     self.stateLabel.textColor = UIColor.tertiaryLabelColor;
@@ -107,7 +104,6 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     labels.translatesAutoresizingMaskIntoConstraints = NO;
     labels.axis = UILayoutConstraintAxisVertical;
     labels.spacing = 3.0;
-    labels.alignment = UIStackViewAlignmentFill;
     [self.contentView addSubview:labels];
 
     self.toggle = [[MosaicSourceToggle alloc] init];
@@ -123,19 +119,14 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
         [self.sourceIcon.centerYAnchor constraintEqualToAnchor:self.iconBackground.centerYAnchor],
         [self.sourceIcon.widthAnchor constraintEqualToConstant:20.0],
         [self.sourceIcon.heightAnchor constraintEqualToConstant:20.0],
-
         [labels.leadingAnchor constraintEqualToAnchor:self.iconBackground.trailingAnchor constant:12.0],
         [labels.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:13.0],
         [labels.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-13.0],
         [labels.trailingAnchor constraintLessThanOrEqualToAnchor:self.toggle.leadingAnchor constant:-12.0],
-
         [self.toggle.trailingAnchor constraintEqualToAnchor:self.contentView.layoutMarginsGuide.trailingAnchor],
         [self.toggle.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-        [self.badgeLabel.heightAnchor constraintEqualToConstant:16.0],
-        [self.badgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:58.0],
         [self.contentView.heightAnchor constraintGreaterThanOrEqualToConstant:82.0],
     ]];
-
     return self;
 }
 
@@ -210,24 +201,31 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
     [self.view addSubview:scroll];
 
-    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"link.badge.plus"]];
-    icon.translatesAutoresizingMaskIntoConstraints = NO;
-    icon.contentMode = UIViewContentModeScaleAspectFit;
-    icon.tintColor = UIColor.systemBlueColor;
-    [icon.widthAnchor constraintEqualToConstant:42.0].active = YES;
-    [icon.heightAnchor constraintEqualToConstant:42.0].active = YES;
+    UIView* heroRow = [[UIView alloc] init];
+    [heroRow.heightAnchor constraintEqualToConstant:68.0].active = YES;
 
     UIView* iconShell = [[UIView alloc] init];
     iconShell.translatesAutoresizingMaskIntoConstraints = NO;
     iconShell.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.12];
     iconShell.layer.cornerRadius = 18.0;
     iconShell.layer.cornerCurve = kCACornerCurveContinuous;
+    [heroRow addSubview:iconShell];
+
+    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"link.badge.plus"]];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    icon.tintColor = UIColor.systemBlueColor;
     [iconShell addSubview:icon];
+
     [NSLayoutConstraint activateConstraints:@[
+        [iconShell.leadingAnchor constraintEqualToAnchor:heroRow.leadingAnchor],
+        [iconShell.topAnchor constraintEqualToAnchor:heroRow.topAnchor],
         [iconShell.widthAnchor constraintEqualToConstant:68.0],
         [iconShell.heightAnchor constraintEqualToConstant:68.0],
         [icon.centerXAnchor constraintEqualToAnchor:iconShell.centerXAnchor],
         [icon.centerYAnchor constraintEqualToAnchor:iconShell.centerYAnchor],
+        [icon.widthAnchor constraintEqualToConstant:42.0],
+        [icon.heightAnchor constraintEqualToConstant:42.0],
     ]];
 
     UILabel* title = [[UILabel alloc] init];
@@ -247,7 +245,6 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     self.nameField.autocapitalizationType = UITextAutocapitalizationTypeWords;
     self.nameField.returnKeyType = UIReturnKeyNext;
     self.nameField.delegate = self;
-    self.nameField.translatesAutoresizingMaskIntoConstraints = NO;
     [self.nameField.heightAnchor constraintEqualToConstant:52.0].active = YES;
     [self.nameField addTarget:self action:@selector(fieldsChanged) forControlEvents:UIControlEventEditingChanged];
 
@@ -259,12 +256,10 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     self.urlField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.urlField.returnKeyType = UIReturnKeyDone;
     self.urlField.delegate = self;
-    self.urlField.translatesAutoresizingMaskIntoConstraints = NO;
     [self.urlField.heightAnchor constraintEqualToConstant:52.0].active = YES;
     [self.urlField addTarget:self action:@selector(fieldsChanged) forControlEvents:UIControlEventEditingChanged];
 
     UIView* separator = [[UIView alloc] init];
-    separator.translatesAutoresizingMaskIntoConstraints = NO;
     separator.backgroundColor = UIColor.separatorColor;
     [separator.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale].active = YES;
 
@@ -302,7 +297,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
 
     UIStackView* content = [[UIStackView alloc] initWithArrangedSubviews:@[
-        iconShell, title, detail, fields, security, self.validationLabel, self.addButton, self.spinner
+        heroRow, title, detail, fields, security, self.validationLabel, self.addButton, self.spinner
     ]];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     content.axis = UILayoutConstraintAxisVertical;
@@ -348,15 +343,12 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 - (void)fieldsChanged {
     BOOL valid = [self trimmedText:self.nameField].length > 0 && [self hasValidHTTPSURL];
     self.addButton.enabled = valid;
-    if (self.validationLabel.hidden == NO && valid) self.validationLabel.hidden = YES;
+    if (!self.validationLabel.hidden && valid) self.validationLabel.hidden = YES;
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)textField {
-    if (textField == self.nameField) {
-        [self.urlField becomeFirstResponder];
-    } else {
-        [self addSource];
-    }
+    if (textField == self.nameField) [self.urlField becomeFirstResponder];
+    else [self addSource];
     return NO;
 }
 
@@ -438,8 +430,9 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     UIView* header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 150.0)];
     header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
 
-    UIImageView* icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"network.badge.shield.half.filled"]];
-    if (icon.image == nil) icon.image = [UIImage systemImageNamed:@"network"];
+    UIImage* headerImage = [UIImage systemImageNamed:@"network.badge.shield.half.filled"];
+    if (headerImage == nil) headerImage = [UIImage systemImageNamed:@"network"];
+    UIImageView* icon = [[UIImageView alloc] initWithImage:headerImage];
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     icon.tintColor = UIColor.systemBlueColor;
     icon.contentMode = UIViewContentModeScaleAspectFit;
@@ -566,7 +559,8 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 0) {
-        [self presentFrequencyForSource:self.sources[(NSUInteger)indexPath.row] sourceView:[tableView cellForRowAtIndexPath:indexPath]];
+        [self presentFrequencyForSource:self.sources[(NSUInteger)indexPath.row]
+                            sourceView:[tableView cellForRowAtIndexPath:indexPath]];
     } else if (indexPath.row == 0) {
         [self presentAddSource];
     } else {
@@ -576,6 +570,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (UISwipeActionsConfiguration*)tableView:(UITableView*)tableView
  trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
     if (indexPath.section != 0) return nil;
     MOSAICRuntimeSource* source = self.sources[(NSUInteger)indexPath.row];
     if (source.isBuiltIn) return nil;
@@ -625,9 +620,10 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     __weak typeof(self) weakSelf = self;
     for (NSDictionary* choice in choices) {
         NSTimeInterval interval = [choice[@"seconds"] doubleValue];
-        NSString* title = choice[@"title"];
-        if (fabs(source.checkInterval - interval) < 1.0) title = [title stringByAppendingString:@"  ✓"];
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+        NSString* actionTitle = choice[@"title"];
+        if (fabs(source.checkInterval - interval) < 1.0)
+            actionTitle = [actionTitle stringByAppendingString:@"  ✓"];
+        [sheet addAction:[UIAlertAction actionWithTitle:actionTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
             (void)action;
             typeof(self) self = weakSelf;
             if (self == nil) return;
@@ -635,9 +631,8 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
             if (fresh == nil) return;
             fresh.checkInterval = interval;
             NSError* error = nil;
-            if (![MosaicRuntimeUpdateService.sharedService updateSource:fresh error:&error]) {
+            if (![MosaicRuntimeUpdateService.sharedService updateSource:fresh error:&error])
                 [self presentError:error fallback:@"Impossibile cambiare la frequenza."];
-            }
             [self.tableView reloadData];
         }]];
     }
@@ -698,25 +693,23 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 - (void)checkAllSources {
     if (self.checking) return;
     self.checking = YES;
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, 2)]
-                  withRowAnimation:UITableViewRowAnimationNone];
+    [self.tableView reloadData];
     __weak typeof(self) weakSelf = self;
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* updates, NSError* error) {
-        (void)updates;
         typeof(self) self = weakSelf;
         if (self == nil) return;
         self.checking = NO;
         [self.tableView reloadData];
-        if (error != nil && updates.count == 0) {
+        if (error != nil && updates.count == 0)
             [self presentError:error fallback:@"Impossibile controllare le sorgenti."];
-        }
     }];
 }
 
 - (void)presentError:(nullable NSError*)error fallback:(NSString*)fallback {
+    NSString* message = error.localizedDescription ?: fallback;
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Sorgenti"
-        message:error.localizedDescription ?: fallback preferredStyle:UIAlertControllerStyleAlert];
+        message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
