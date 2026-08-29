@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Dependency-free manifest parser, serializer and compatibility validation.
  * Changelog:
+ * - 2026-08-29: allow '+' in command tokens such as clang++.
  * - 2026-08-29: add categories, dependency IDs, bootstrap and auto-update policy.
  * - 2026-08-29: add canonical manifest serialization and 64-bit artifact sizes.
  */
@@ -28,7 +29,7 @@ std::string trim(std::string_view value) {
 bool safeToken(std::string_view value) {
     if (value.empty()) return false;
     for (unsigned char c : value) {
-        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-')) return false;
+        if (!(std::isalnum(c) || c == '.' || c == '_' || c == '-' || c == '+')) return false;
     }
     return true;
 }
