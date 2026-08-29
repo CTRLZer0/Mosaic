@@ -7,18 +7,22 @@
  * Module: In-process POSIX-style command execution for macOS guests running
  *         where iOS cannot create ordinary child processes.
  * Changelog:
+ * - 2026-08-29: allow external in-process tools through ToolRegistry.
  * - 2026-08-27: initial bounded shell parser and virtual command set.
  */
 #pragma once
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 namespace mosaic::process {
+
+class ToolRegistry;
 
 struct CommandLimits {
     size_t maxCommandBytes = 64 * 1024;
@@ -42,10 +46,13 @@ struct CommandResult {
 };
 
 /// Executes a deliberately bounded shell-compatible subset entirely inside the
-/// Mosaic process. No host executable is launched for an unknown command.
+/// Mosaic process. Unknown host executables are never launched. Optional tools
+/// registered through ToolRegistry run in-process under the same environment,
+/// sandbox root and output limits as the built-in command set.
 class CommandRuntime {
 public:
-    explicit CommandRuntime(CommandLimits limits = {});
+    explicit CommandRuntime(CommandLimits limits = {},
+                            std::shared_ptr<ToolRegistry> toolRegistry = {});
 
     CommandResult run(std::string_view commandLine, CommandEnvironment& environment) const;
     CommandResult runArgv(const std::vector<std::string>& arguments,
@@ -56,8 +63,12 @@ public:
     std::vector<std::string> supportedCommands() const;
     const CommandLimits& limits() const { return limits_; }
 
+    void setToolRegistry(std::shared_ptr<ToolRegistry> toolRegistry);
+    std::shared_ptr<ToolRegistry> toolRegistry() const { return toolRegistry_; }
+
 private:
     CommandLimits limits_;
+    std::shared_ptr<ToolRegistry> toolRegistry_;
 };
 
 }  // namespace mosaic::process
