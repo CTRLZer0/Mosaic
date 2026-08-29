@@ -7,11 +7,14 @@
  * Module: Hosts shared in-process tools/runtimes and creates isolated persistent
  *         command sessions for terminals and agent harnesses.
  * Changelog:
+ * - 2026-08-29: bind host, sessions and long-lived processes to one runner generation.
  * - 2026-08-29: expose long-lived runtime processes from session snapshots.
  * - 2026-08-29: initial userland host and persistent session model.
  */
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -25,6 +28,19 @@
 #include <mosaic/process/ToolRegistry.h>
 
 namespace mosaic::runtime {
+
+class UserlandRuntimeLifetime;
+
+struct UserlandRuntimeIdentity {
+    size_t slotIndex = 0;
+    uint64_t generation = 0;
+    std::string appGroupIdentifier;
+
+    bool generationBound() const noexcept { return generation != 0; }
+    bool valid() const noexcept {
+        return !generationBound() || !appGroupIdentifier.empty();
+    }
+};
 
 struct UserlandSessionConfig {
     std::filesystem::path root;
@@ -42,8 +58,8 @@ public:
                                    std::string_view standardInput = {});
 
     /// Creates one long-lived embedded runtime invocation from the current
-    /// session cwd/environment snapshot. The returned process is not started;
-    /// callers attach a ProcessTransport and then call RuntimeProcess::start().
+    /// session cwd/environment snapshot. The returned process is generation-
+    /// bound and cannot start after its host lease has been invalidated.
     std::unique_ptr<process::RuntimeProcess> createProcess(
         std::vector<std::string> arguments,
         bool terminal = false,
@@ -51,6 +67,7 @@ public:
 
     bool supports(std::string_view command) const;
     std::vector<std::string> supportedCommands() const;
+    bool active() const;
 
     const process::CommandEnvironment& environment() const { return environment_; }
 
@@ -60,19 +77,31 @@ private:
     UserlandSession(process::CommandLimits limits,
                     std::shared_ptr<process::ToolRegistry> registry,
                     RuntimeAdapterMap runtimeAdapters,
+                    std::shared_ptr<UserlandRuntimeLifetime> lifetime,
                     UserlandSessionConfig config);
 
     process::CommandRuntime runtime_;
     process::CommandEnvironment environment_;
     RuntimeAdapterMap runtimeAdapters_;
+    std::shared_ptr<UserlandRuntimeLifetime> lifetime_;
 };
 
-/// One host is shared by a runner generation. Runtime/tool providers are shared
-/// and thread-safe; each created UserlandSession owns independent cwd/env state
-/// and an immutable snapshot of the runtime command/alias catalog.
+/// One host is shared by exactly one runner generation. Runtime/tool providers
+/// are shared and thread-safe; each UserlandSession owns independent cwd/env
+/// state and an immutable snapshot of the runtime command/alias catalog.
+///
+/// `invalidate()` is the lifecycle boundary used before runner-slot reuse. It
+/// atomically rejects future session work and requests stop on all long-lived
+/// runtime processes created by this generation.
 class UserlandRuntimeHost {
 public:
     explicit UserlandRuntimeHost(process::CommandLimits limits = {});
+    UserlandRuntimeHost(UserlandRuntimeIdentity identity,
+                        process::CommandLimits limits = {});
+    ~UserlandRuntimeHost();
+
+    UserlandRuntimeHost(const UserlandRuntimeHost&) = delete;
+    UserlandRuntimeHost& operator=(const UserlandRuntimeHost&) = delete;
 
     bool installRuntime(const std::shared_ptr<process::RuntimeAdapter>& adapter);
     bool installTool(std::string name,
@@ -81,12 +110,18 @@ public:
 
     std::unique_ptr<UserlandSession> createSession(UserlandSessionConfig config) const;
 
+    void invalidate();
+    bool active() const;
+    const UserlandRuntimeIdentity& identity() const noexcept { return identity_; }
+
     std::shared_ptr<process::ToolRegistry> toolRegistry() const { return registry_; }
     const process::CommandLimits& limits() const { return limits_; }
 
 private:
+    UserlandRuntimeIdentity identity_;
     process::CommandLimits limits_;
     std::shared_ptr<process::ToolRegistry> registry_;
+    std::shared_ptr<UserlandRuntimeLifetime> lifetime_;
     mutable std::mutex runtimeMutex_;
     RuntimeAdapterMap runtimeAdapters_;
 };
