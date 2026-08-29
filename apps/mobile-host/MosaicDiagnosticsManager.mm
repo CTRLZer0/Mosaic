@@ -6,6 +6,7 @@
  * Module: persistent host health events, main-thread stall detection and
  *         lightweight diagnostic breadcrumbs.
  * Changelog:
+ * - 2026-08-29: harden exception capture and watchdog state transitions.
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicDiagnosticsManager.h"
@@ -27,6 +28,7 @@ static NSUInteger const kMaximumEvents = 100;
 static NSUInteger const kMaximumBreadcrumbs = 64;
 
 static NSUncaughtExceptionHandler* gPreviousExceptionHandler = NULL;
+static void MOSAICDiagnosticsUncaughtExceptionHandler(NSException* exception);
 
 static NSString* MOSAICThermalStateName(NSProcessInfoThermalState state) {
     switch (state) {
@@ -60,6 +62,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 @property(nonatomic) dispatch_source_t heartbeatTimer;
 @property(nonatomic) dispatch_source_t watchdogTimer;
 @property(nonatomic) dispatch_queue_t watchdogQueue;
+- (void)recordUncaughtException:(NSException*)exception;
 @end
 
 @implementation MOSAICDiagnosticsManager
@@ -85,6 +88,12 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     return self;
 }
 
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (self.heartbeatTimer != nil) dispatch_source_cancel(self.heartbeatTimer);
+    if (self.watchdogTimer != nil) dispatch_source_cancel(self.watchdogTimer);
+}
+
 #pragma mark - Persistence
 
 - (NSURL*)diagnosticsDirectory {
@@ -108,7 +117,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
             if (![dictionary isKindOfClass:NSDictionary.class]) continue;
             MOSAICDiagnosticEvent* event = [[MOSAICDiagnosticEvent alloc] init];
             event.eventID = [dictionary[@"eventID"] isKindOfClass:NSString.class]
-                ? dictionary[@"eventID"] : NSUUID.UUID.UUIDString;
+                ? dictionary[@"eventID"] : NSUUID.UUID.UUIDString.lowercaseString;
             event.kind = [dictionary[@"kind"] isKindOfClass:NSString.class]
                 ? dictionary[@"kind"] : @"diagnostic";
             event.title = [dictionary[@"title"] isKindOfClass:NSString.class]
@@ -175,30 +184,20 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     gPreviousExceptionHandler = NSGetUncaughtExceptionHandler();
     NSSetUncaughtExceptionHandler(&MOSAICDiagnosticsUncaughtExceptionHandler);
 
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(memoryWarning:)
-                                               name:UIApplicationDidReceiveMemoryWarningNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(didEnterBackground:)
-                                               name:UIApplicationDidEnterBackgroundNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(willEnterForeground:)
-                                               name:UIApplicationWillEnterForegroundNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(thermalStateChanged:)
-                                               name:NSProcessInfoThermalStateDidChangeNotification
-                                             object:NSProcessInfo.processInfo];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(logSessionBegan:)
-                                               name:MOSAICLogSessionDidBeginNotification
-                                             object:nil];
-    [NSNotificationCenter.defaultCenter addObserver:self
-                                           selector:@selector(logSessionEnded:)
-                                               name:MOSAICLogSessionDidEndNotification
-                                             object:nil];
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(memoryWarning:)
+                   name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
+    [center addObserver:self selector:@selector(didEnterBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(willEnterForeground:)
+                   name:UIApplicationWillEnterForegroundNotification object:nil];
+    [center addObserver:self selector:@selector(thermalStateChanged:)
+                   name:NSProcessInfoThermalStateDidChangeNotification
+                 object:NSProcessInfo.processInfo];
+    [center addObserver:self selector:@selector(logSessionBegan:)
+                   name:MOSAICLogSessionDidBeginNotification object:nil];
+    [center addObserver:self selector:@selector(logSessionEnded:)
+                   name:MOSAICLogSessionDidEndNotification object:nil];
 
     self.heartbeatTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                  dispatch_get_main_queue());
@@ -216,10 +215,11 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
             recovered = self.hangActive;
             self.lastHeartbeatTimestamp = CFAbsoluteTimeGetCurrent();
             self.hangActive = NO;
+            if (recovered) self.lastMainThreadStallDuration = previousAge;
         }
         if (recovered) {
             [self recordBreadcrumb:[NSString stringWithFormat:
-                @"Main thread nuovamente responsivo dopo almeno %.1fs", previousAge]];
+                @"Main thread nuovamente responsiva dopo %.1fs", previousAge]];
         }
     });
     dispatch_resume(self.heartbeatTimer);
@@ -257,8 +257,8 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 
     NSString* detail = [NSString stringWithFormat:
         @"Il watchdog non ha ricevuto heartbeat dalla main thread per almeno %.1f secondi. "
-         "Questo indica un blocco della UI, una attesa sincrona o lavoro eccessivo sulla main thread; "
-         "non implica necessariamente un crash del processo.", age];
+         "Possibili cause: attesa sincrona, deadlock, I/O bloccante o lavoro eccessivo sulla main thread. "
+         "Il processo potrebbe essere ancora vivo.", age];
     [self recordEventKind:@"main-thread-stall"
                    title:@"Mosaic non rispondeva"
                   detail:detail
@@ -266,7 +266,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
                 duration:age];
 }
 
-#pragma mark - Inputs
+#pragma mark - Event recording
 
 - (void)recordBreadcrumb:(NSString*)breadcrumb {
     if (breadcrumb.length == 0) return;
@@ -278,8 +278,8 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
     @synchronized (self) {
         [self.mutableBreadcrumbs addObject:line];
         if (self.mutableBreadcrumbs.count > kMaximumBreadcrumbs) {
-            NSRange excess = NSMakeRange(0, self.mutableBreadcrumbs.count - kMaximumBreadcrumbs);
-            [self.mutableBreadcrumbs removeObjectsInRange:excess];
+            [self.mutableBreadcrumbs removeObjectsInRange:
+                NSMakeRange(0, self.mutableBreadcrumbs.count - kMaximumBreadcrumbs)];
         }
     }
 }
@@ -316,8 +316,9 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 - (void)memoryWarning:(NSNotification*)notification {
     (void)notification;
     uint64_t resident = MOSAICResidentMemoryBytes();
-    NSString* detail = [NSString stringWithFormat:@"iOS ha inviato un memory warning. RSS Mosaic: %.1f MiB.",
-                        (double)resident / (1024.0 * 1024.0)];
+    NSString* detail = [NSString stringWithFormat:
+        @"iOS ha inviato un memory warning. RSS Mosaic al momento della notifica: %.1f MiB.",
+        (double)resident / (1024.0 * 1024.0)];
     [self recordBreadcrumb:detail];
     [self recordEventKind:@"memory-pressure" title:@"Pressione memoria"
                    detail:detail severity:MOSAICDiagnosticSeverityWarning duration:0.0];
@@ -326,6 +327,7 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 - (void)didEnterBackground:(NSNotification*)notification {
     (void)notification;
     [self recordBreadcrumb:@"Mosaic è entrato in background"];
+    [MOSAICLogManager.sharedManager flushActiveSessions];
 }
 
 - (void)willEnterForeground:(NSNotification*)notification {
@@ -390,27 +392,29 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
 - (nullable NSURL*)exportDiagnosticsURL {
     NSMutableString* text = [NSMutableString string];
     uint64_t resident = MOSAICResidentMemoryBytes();
-    [text appendFormat:@"Mosaic Diagnostics\n==================\n"];
+    NSString* version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    NSString* build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?";
+
+    [text appendString:@"Mosaic Diagnostics\n==================\n"];
     [text appendFormat:@"Host run: %@\n", self.hostRunID];
-    [text appendFormat:@"Mosaic: %@ (%@)\n",
-        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?",
-        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"?"];
+    [text appendFormat:@"Mosaic: %@ (%@)\n", version, build];
     [text appendFormat:@"System: %@\n", UIDevice.currentDevice.systemVersion];
     [text appendFormat:@"Thermal: %@\n", MOSAICThermalStateName(NSProcessInfo.processInfo.thermalState)];
     [text appendFormat:@"Resident memory: %.1f MiB\n", (double)resident / (1024.0 * 1024.0)];
     [text appendFormat:@"Main thread heartbeat age: %.2fs\n", self.mainThreadHeartbeatAge];
-    [text appendFormat:@"Guest runs: %lu, crashes/interrupted: %ld, active: %ld\n\n",
+    [text appendFormat:@"Guest runs: %lu · interrupted: %ld · active: %ld\n\n",
         (unsigned long)MOSAICLogManager.sharedManager.sessions.count,
         (long)MOSAICLogManager.sharedManager.crashCount,
         (long)MOSAICLogManager.sharedManager.activeSessionCount];
 
     [text appendString:@"Recent breadcrumbs\n------------------\n"];
     for (NSString* breadcrumb in self.recentBreadcrumbs) [text appendFormat:@"%@\n", breadcrumb];
+
     [text appendString:@"\nDiagnostic events\n-----------------\n"];
     for (MOSAICDiagnosticEvent* event in self.events) {
-        [text appendFormat:@"%@ · %@ · %@\n%@\n",
-            event.detectedAt, event.kind, event.title, event.detail];
-        if (event.duration > 0.0) [text appendFormat:@"Duration observed: %.2fs\n", event.duration];
+        [text appendFormat:@"%@ · %@ · %@\n%@\n", event.detectedAt, event.kind,
+                           event.title, event.detail];
+        if (event.duration > 0.0) [text appendFormat:@"Observed duration: %.2fs\n", event.duration];
         [text appendString:@"Context:\n"];
         for (NSString* breadcrumb in event.breadcrumbs) [text appendFormat:@"  %@\n", breadcrumb];
         [text appendString:@"\n"];
@@ -420,8 +424,8 @@ static uint64_t MOSAICResidentMemoryBytes(void) {
         URLByAppendingPathComponent:[NSString stringWithFormat:@"mosaic-diagnostics-%@.txt",
                                       self.hostRunID]];
     NSError* error = nil;
-    if (![text writeToURL:output atomically:YES encoding:NSUTF8StringEncoding error:&error]) return nil;
-    return output;
+    return [text writeToURL:output atomically:YES encoding:NSUTF8StringEncoding error:&error]
+        ? output : nil;
 }
 
 @end
