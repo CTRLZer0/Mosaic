@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Multi-source catalog fetch, SHA-256 verification, ZIP staging,
- *         Mach-O patch/sign preparation, atomic activation and rollback.
+ *         payload validation, atomic activation and rollback.
  * Changelog:
+ * - 2026-08-29: install validated .mosaicpack payloads through the shared package store.
  * - 2026-08-29: add persisted multi-source catalogs with per-source periodic checks.
  * - 2026-08-29: use manifest display name/summary for all package kinds.
  * - 2026-08-29: support multi-runtime catalogs and require signed provider entry.
@@ -22,6 +23,7 @@
 #import "MosaicSigner.h"
 #import "MosaicZip.h"
 
+#include <mosaic/compatibility/SupportPack.h>
 #include <mosaic/runtime/RuntimePackage.h>
 #include <mosaic/runtime/RuntimePackageStore.h>
 
@@ -71,7 +73,7 @@ static const NSTimeInterval kDefaultCheckInterval = 6.0 * 60.0 * 60.0;
 
 static NSError* MosaicRuntimeUpdateError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runtime-update" code:code userInfo:@{
-        NSLocalizedDescriptionKey : message ?: @"Errore aggiornamento runtime."
+        NSLocalizedDescriptionKey : message ?: @"Errore aggiornamento package Mosaic."
     }];
 }
 
@@ -82,6 +84,116 @@ static NSTimeInterval MosaicValidatedInterval(NSTimeInterval value) {
 
 static BOOL MosaicValidHTTPSURL(NSURL* url) {
     return url != nil && [url.scheme.lowercaseString isEqualToString:@"https"] && url.host.length > 0;
+}
+
+static std::filesystem::path MosaicRuntimeStoreRoot(void) {
+    return std::filesystem::path(MOSAICRuntimePackageStoreRootURL().path.fileSystemRepresentation);
+}
+
+static NSURL* MosaicPublishedCompatibilityPackURL(NSString* packageID) {
+    NSString* filename = [packageID stringByAppendingPathExtension:@"mosaicpack"];
+    return [MOSAICCompatibilityPackActivationRootURL() URLByAppendingPathComponent:filename isDirectory:NO];
+}
+
+static BOOL MosaicValidateCompatibilityPackAtURL(NSURL* entryURL, NSError** error) {
+    if (entryURL == nil || !entryURL.isFileURL) {
+        if (error != nullptr) *error = MosaicRuntimeUpdateError(13, @"Entry compatibility pack non valida.");
+        return NO;
+    }
+    mosaic::compatibility::SupportPack pack;
+    mosaic::compatibility::SupportPackError packError = mosaic::compatibility::SupportPackError::None;
+    const std::filesystem::path path(entryURL.path.fileSystemRepresentation);
+    if (!mosaic::compatibility::SupportPack::load(path, pack, &packError)) {
+        if (error != nullptr) {
+            NSString* reason = [NSString stringWithUTF8String:
+                mosaic::compatibility::supportPackErrorName(packError)];
+            *error = MosaicRuntimeUpdateError(14,
+                [NSString stringWithFormat:@"Compatibility pack non valido (%@).", reason ?: @"unknown"]);
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL MosaicPublishCompatibilityPackAtURL(NSURL* entryURL, NSString* packageID,
+                                                NSError** error) {
+    if (!MosaicValidateCompatibilityPackAtURL(entryURL, error)) return NO;
+    NSURL* rootURL = MOSAICCompatibilityPackActivationRootURL();
+    if (![NSFileManager.defaultManager createDirectoryAtURL:rootURL
+                                withIntermediateDirectories:YES attributes:nil error:error]) {
+        return NO;
+    }
+    NSData* data = [NSData dataWithContentsOfURL:entryURL options:NSDataReadingMappedIfSafe error:error];
+    if (data.length == 0) {
+        if (error != nullptr && *error == nil)
+            *error = MosaicRuntimeUpdateError(15, @"Compatibility pack attivo vuoto.");
+        return NO;
+    }
+    return [data writeToURL:MosaicPublishedCompatibilityPackURL(packageID)
+                    options:NSDataWritingAtomic error:error];
+}
+
+static void MosaicRemovePublishedCompatibilityPack(NSString* packageID) {
+    [NSFileManager.defaultManager removeItemAtURL:MosaicPublishedCompatibilityPackURL(packageID)
+                                            error:nil];
+}
+
+static BOOL MosaicRefreshPublishedPackage(mosaic::runtime::RuntimePackageStore& store,
+                                          NSString* packageID, NSError** error) {
+    mosaic::runtime::RuntimePackageManifest active;
+    const auto manifestStatus = store.activeManifest(packageID.UTF8String ?: "", active);
+    if (!manifestStatus) {
+        MosaicRemovePublishedCompatibilityPack(packageID);
+        return YES;
+    }
+    if (active.payload != mosaic::runtime::RuntimePackagePayload::CompatibilityPack) {
+        MosaicRemovePublishedCompatibilityPack(packageID);
+        return YES;
+    }
+
+    const auto artifact = mosaic::runtime::selectRuntimeArtifact(active, "ios", "arm64");
+    if (!artifact.has_value()) {
+        if (error != nullptr) *error = MosaicRuntimeUpdateError(16,
+            @"Il compatibility pack attivo non contiene un artefatto iOS arm64.");
+        return NO;
+    }
+    const std::filesystem::path entry =
+        store.packageVersionRoot(active.packageID, active.version) / artifact->entryLibrary;
+    NSURL* entryURL = [NSURL fileURLWithFileSystemRepresentation:entry.c_str()
+                                               isDirectory:NO relativeToURL:nil];
+    return MosaicPublishCompatibilityPackAtURL(entryURL, packageID, error);
+}
+
+static void MosaicRebuildCompatibilityActivationView(void) {
+    mosaic::runtime::RuntimePackageStore store(MosaicRuntimeStoreRoot());
+    if (!store.prepare()) return;
+
+    NSMutableSet<NSString*>* expected = [NSMutableSet set];
+    for (const std::string& packageIDValue : store.packageIDs()) {
+        NSString* packageID = [NSString stringWithUTF8String:packageIDValue.c_str()];
+        mosaic::runtime::RuntimePackageManifest active;
+        if (!store.activeManifest(packageIDValue, active) ||
+            active.payload != mosaic::runtime::RuntimePackagePayload::CompatibilityPack) {
+            continue;
+        }
+        [expected addObject:[packageID stringByAppendingPathExtension:@"mosaicpack"]];
+        NSError* publishError = nil;
+        if (!MosaicRefreshPublishedPackage(store, packageID, &publishError)) {
+            NSLog(@"[MosaicCompatibility] failed to publish %@: %@", packageID,
+                  publishError.localizedDescription);
+        }
+    }
+
+    NSURL* rootURL = MOSAICCompatibilityPackActivationRootURL();
+    [NSFileManager.defaultManager createDirectoryAtURL:rootURL
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    NSArray<NSURL*>* current = [NSFileManager.defaultManager contentsOfDirectoryAtURL:rootURL
+        includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    for (NSURL* item in current) {
+        if (![item.pathExtension isEqualToString:@"mosaicpack"] ||
+            [expected containsObject:item.lastPathComponent]) continue;
+        [NSFileManager.defaultManager removeItemAtURL:item error:nil];
+    }
 }
 
 - (instancetype)initPrivate {
@@ -95,6 +207,7 @@ static BOOL MosaicValidHTTPSURL(NSURL* url) {
         _session = [NSURLSession sessionWithConfiguration:configuration];
         _mutableSources = [NSMutableArray array];
         [self loadSources];
+        MosaicRebuildCompatibilityActivationView();
     }
     return self;
 }
@@ -318,14 +431,6 @@ static BOOL MosaicValidHTTPSURL(NSURL* url) {
     }
 }
 
-static std::filesystem::path MosaicRuntimeStoreRoot(void) {
-    NSURL* applicationSupport = [NSFileManager.defaultManager
-        URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
-        appropriateForURL:nil create:YES error:nil];
-    return std::filesystem::path(
-        [applicationSupport.path stringByAppendingPathComponent:@"Mosaic/Runtimes"].fileSystemRepresentation);
-}
-
 static NSString* MosaicSHA256Hex(NSData* data) {
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
@@ -414,7 +519,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     const auto parseStatus = mosaic::runtime::parseRuntimePackageManifest(manifestText.UTF8String, manifest);
     if (!parseStatus) {
         if (error != nullptr) *error = MosaicRuntimeUpdateError(20,
-            [NSString stringWithUTF8String:parseStatus.message.c_str()] ?: @"Manifest runtime non valido.");
+            [NSString stringWithUTF8String:parseStatus.message.c_str()] ?: @"Manifest package non valido.");
         return nil;
     }
     const auto artifact = mosaic::runtime::selectRuntimeArtifact(manifest, "ios", "arm64");
@@ -424,7 +529,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     }
     NSURL* artifactURL = [NSURL URLWithString:[NSString stringWithUTF8String:artifact->url.c_str()]];
     if (!MosaicValidHTTPSURL(artifactURL)) {
-        if (error != nullptr) *error = MosaicRuntimeUpdateError(22, @"L'artefatto runtime deve usare HTTPS.");
+        if (error != nullptr) *error = MosaicRuntimeUpdateError(22, @"L'artefatto package deve usare HTTPS.");
         return nil;
     }
     MOSAICRuntimeUpdateInfo* info = [[MOSAICRuntimeUpdateInfo alloc] init];
@@ -451,6 +556,8 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     info.artifactSHA256 = [NSString stringWithUTF8String:artifact->sha256.c_str()];
     info.artifactEntry = [NSString stringWithUTF8String:artifact->entryLibrary.c_str()];
     info.artifactSize = artifact->size;
+    info.payloadKind = manifest.payload == mosaic::runtime::RuntimePackagePayload::CompatibilityPack
+        ? MOSAICRuntimePayloadKindCompatibilityPack : MOSAICRuntimePayloadKindNativeProvider;
     info.updateAvailable = info.installedVersion == nil ||
         mosaic::runtime::compareRuntimeVersions(info.availableVersion.UTF8String,
                                                 info.installedVersion.UTF8String) > 0;
@@ -468,17 +575,17 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
                 priority:(NSUInteger)priority
               completion:(void (^)(MOSAICRuntimeUpdateInfo* _Nullable, NSError* _Nullable))completion {
     if (!MosaicValidHTTPSURL(manifestURL)) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, MosaicRuntimeUpdateError(23, @"Il manifest runtime deve usare HTTPS.")); });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, MosaicRuntimeUpdateError(23, @"Il manifest package deve usare HTTPS.")); });
         return;
     }
     [[self.session dataTaskWithURL:manifestURL completionHandler:^(NSData* data, NSURLResponse* response, NSError* networkError) {
         if (networkError != nil || data.length == 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, networkError ?: MosaicRuntimeUpdateError(24, @"Manifest runtime vuoto.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, networkError ?: MosaicRuntimeUpdateError(24, @"Manifest package vuoto.")); });
             return;
         }
         NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
         if ([http isKindOfClass:NSHTTPURLResponse.class] && (http.statusCode < 200 || http.statusCode >= 300)) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, MosaicRuntimeUpdateError(25, @"La sorgente runtime ha restituito un errore HTTP.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, MosaicRuntimeUpdateError(25, @"La sorgente package ha restituito un errore HTTP.")); });
             return;
         }
         NSString* manifestText = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -489,7 +596,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
             info.sourceName = source.displayName;
             info.sourcePriority = priority;
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(info, parseError ?: (info == nil ? MosaicRuntimeUpdateError(26, @"Manifest runtime non UTF-8.") : nil)); });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(info, parseError ?: (info == nil ? MosaicRuntimeUpdateError(26, @"Manifest package non UTF-8.") : nil)); });
     }] resume];
 }
 
@@ -508,12 +615,12 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
         }
         [urls addObject:url];
         if (urls.count > kMaximumCatalogManifests) {
-            if (error != nullptr) *error = MosaicRuntimeUpdateError(28, @"Il catalogo runtime contiene troppi manifest.");
+            if (error != nullptr) *error = MosaicRuntimeUpdateError(28, @"Il catalogo contiene troppi manifest.");
             return @[];
         }
     }
     if (!sawCatalogSchema || urls.count == 0) {
-        if (error != nullptr) *error = MosaicRuntimeUpdateError(29, @"Catalogo runtime non valido o vuoto.");
+        if (error != nullptr) *error = MosaicRuntimeUpdateError(29, @"Catalogo package non valido o vuoto.");
         return @[];
     }
     return urls;
@@ -524,7 +631,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     NSURL* sourceURL = source.catalogURL;
     [[self.session dataTaskWithURL:sourceURL completionHandler:^(NSData* data, NSURLResponse* response, NSError* networkError) {
         if (networkError != nil || data.length == 0 || data.length > kMaximumCatalogBytes) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], networkError ?: MosaicRuntimeUpdateError(31, @"Catalogo runtime vuoto o troppo grande.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], networkError ?: MosaicRuntimeUpdateError(31, @"Catalogo package vuoto o troppo grande.")); });
             return;
         }
         NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
@@ -534,7 +641,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
         }
         NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (text.length == 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], MosaicRuntimeUpdateError(33, @"Catalogo runtime non UTF-8.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], MosaicRuntimeUpdateError(33, @"Catalogo package non UTF-8.")); });
             return;
         }
         if ([text rangeOfString:@"\nid="].location != NSNotFound || [text hasPrefix:@"id="]) {
@@ -568,8 +675,6 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
             }];
         }
         dispatch_group_notify(group, dispatch_get_main_queue(), ^{
-            // Duplicate IDs inside one source select its newest version. Source
-            // priority is applied later across repositories.
             NSMutableDictionary<NSString*, MOSAICRuntimeUpdateInfo*>* newest = [NSMutableDictionary dictionary];
             for (MOSAICRuntimeUpdateInfo* info in results) {
                 MOSAICRuntimeUpdateInfo* previous = newest[info.packageID];
@@ -583,8 +688,6 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
 
 - (NSArray<MOSAICRuntimeUpdateInfo*>*)mergeSourceResults:(NSArray<NSArray<MOSAICRuntimeUpdateInfo*>*>*)sourceResults {
     NSMutableDictionary<NSString*, MOSAICRuntimeUpdateInfo*>* selected = [NSMutableDictionary dictionary];
-    // Sources are traversed in configured priority order. Once a package ID is
-    // claimed, a lower-priority repository may not silently replace it.
     for (NSArray<MOSAICRuntimeUpdateInfo*>* results in sourceResults) {
         for (MOSAICRuntimeUpdateInfo* info in results) if (selected[info.packageID] == nil) selected[info.packageID] = info;
     }
@@ -636,7 +739,7 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
     NSMutableArray* enabled = [NSMutableArray array];
     for (MOSAICRuntimeSource* source in self.sources) if (source.isEnabled) [enabled addObject:source];
     if (enabled.count == 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], MosaicRuntimeUpdateError(30, @"Non ci sono sorgenti runtime abilitate.")); });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(@[], MosaicRuntimeUpdateError(30, @"Non ci sono sorgenti package abilitate.")); });
         return;
     }
     [self checkSources:enabled completion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSArray<NSError*>* errors) {
@@ -667,79 +770,96 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
 
 - (void)installUpdate:(MOSAICRuntimeUpdateInfo*)info completion:(void (^)(NSError* _Nullable))completion {
     if (info == nil || !MosaicValidHTTPSURL(info.artifactURL)) {
-        completion(MosaicRuntimeUpdateError(40, @"Artefatto runtime non valido."));
+        completion(MosaicRuntimeUpdateError(40, @"Artefatto package non valido."));
         return;
     }
     [[self.session downloadTaskWithURL:info.artifactURL completionHandler:^(NSURL* temporaryURL, NSURLResponse* response, NSError* networkError) {
         if (networkError != nil || temporaryURL == nil) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(networkError ?: MosaicRuntimeUpdateError(41, @"Download runtime fallito.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(networkError ?: MosaicRuntimeUpdateError(41, @"Download package fallito.")); });
             return;
         }
         NSHTTPURLResponse* http = (NSHTTPURLResponse*)response;
         if ([http isKindOfClass:NSHTTPURLResponse.class] && (http.statusCode < 200 || http.statusCode >= 300)) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(42, @"Download runtime: errore HTTP.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(42, @"Download package: errore HTTP.")); });
             return;
         }
         NSData* archiveData = [NSData dataWithContentsOfURL:temporaryURL options:NSDataReadingMappedIfSafe error:nil];
         if (archiveData.length == 0 || (info.artifactSize > 0 && archiveData.length != info.artifactSize)) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(43, @"Dimensione package runtime non valida.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(43, @"Dimensione package non valida.")); });
             return;
         }
         if ([MosaicSHA256Hex(archiveData) caseInsensitiveCompare:info.artifactSHA256] != NSOrderedSame) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(44, @"SHA-256 del package runtime non corrisponde al manifest.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(44, @"SHA-256 del package non corrisponde al manifest.")); });
             return;
         }
         mosaic::runtime::RuntimePackageManifest manifest;
         const auto parseStatus = mosaic::runtime::parseRuntimePackageManifest(info.manifestText.UTF8String, manifest);
         if (!parseStatus || manifest.packageID != (info.packageID.UTF8String ?: "") || manifest.version != (info.availableVersion.UTF8String ?: "")) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(45, @"Manifest runtime cambiato o non coerente con l'update selezionato.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(45, @"Manifest package cambiato o non coerente con l'update selezionato.")); });
             return;
         }
         const auto artifact = mosaic::runtime::selectRuntimeArtifact(manifest, "ios", "arm64");
         if (!artifact.has_value() || artifact->url != (info.artifactURL.absoluteString.UTF8String ?: "") || artifact->sha256 != (info.artifactSHA256.UTF8String ?: "")) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(46, @"Artefatto runtime non coerente col manifest verificato.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(46, @"Artefatto package non coerente col manifest verificato.")); });
             return;
         }
         mosaic::runtime::RuntimePackageStore store(MosaicRuntimeStoreRoot());
         const auto prepareStatus = store.prepare();
         if (!prepareStatus) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(47, @"Impossibile preparare lo store runtime.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(47, @"Impossibile preparare lo store package.")); });
             return;
         }
         const auto stagingPath = store.createStagingPath(manifest.packageID, manifest.version);
         if (stagingPath.empty()) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(48, @"Percorso staging runtime non valido.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(48, @"Percorso staging package non valido.")); });
             return;
         }
         NSURL* stagingURL = [NSURL fileURLWithFileSystemRepresentation:stagingPath.c_str() isDirectory:YES relativeToURL:nil];
         NSError* extractionError = nil;
         if ([MosaicZip extractArchiveAtURL:temporaryURL toDirectory:stagingURL error:&extractionError] == nil) {
             [NSFileManager.defaultManager removeItemAtURL:stagingURL error:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(extractionError ?: MosaicRuntimeUpdateError(49, @"Estrazione runtime fallita.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(extractionError ?: MosaicRuntimeUpdateError(49, @"Estrazione package fallita.")); });
             return;
         }
         NSString* entryRelative = [NSString stringWithUTF8String:artifact->entryLibrary.c_str()];
         NSURL* entryURL = [stagingURL URLByAppendingPathComponent:entryRelative];
         if (![NSFileManager.defaultManager fileExistsAtPath:entryURL.path]) {
             [NSFileManager.defaultManager removeItemAtURL:stagingURL error:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(50, @"Entry provider assente nel package runtime.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(50, @"Entry dichiarata assente nel package.")); });
             return;
         }
-        NSError* signingError = nil;
-        if (!MosaicSignRuntimeTree(stagingURL, info.packageID, entryRelative, &signingError)) {
+
+        NSError* payloadError = nil;
+        if (manifest.payload == mosaic::runtime::RuntimePackagePayload::CompatibilityPack) {
+            if (!MosaicValidateCompatibilityPackAtURL(entryURL, &payloadError)) {
+                [NSFileManager.defaultManager removeItemAtURL:stagingURL error:nil];
+                dispatch_async(dispatch_get_main_queue(), ^{ completion(payloadError); });
+                return;
+            }
+        } else if (!MosaicSignRuntimeTree(stagingURL, info.packageID, entryRelative, &payloadError)) {
             [NSFileManager.defaultManager removeItemAtURL:stagingURL error:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(signingError ?: MosaicRuntimeUpdateError(51, @"Firma runtime fallita.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(payloadError ?: MosaicRuntimeUpdateError(51, @"Firma runtime fallita.")); });
             return;
         }
+
         const auto installStatus = store.installVerified(manifest, stagingPath);
         if (!installStatus) {
             [NSFileManager.defaultManager removeItemAtURL:stagingURL error:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(52, [NSString stringWithUTF8String:installStatus.message.c_str()] ?: @"Installazione runtime fallita.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(52, [NSString stringWithUTF8String:installStatus.message.c_str()] ?: @"Installazione package fallita.")); });
             return;
         }
         const auto activationStatus = store.activate(manifest.packageID, manifest.version);
         if (!activationStatus) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(53, [NSString stringWithUTF8String:activationStatus.message.c_str()] ?: @"Attivazione runtime fallita.")); });
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(MosaicRuntimeUpdateError(53, [NSString stringWithUTF8String:activationStatus.message.c_str()] ?: @"Attivazione package fallita.")); });
+            return;
+        }
+
+        NSError* publishError = nil;
+        if (!MosaicRefreshPublishedPackage(store, info.packageID, &publishError)) {
+            (void)store.rollback(manifest.packageID);
+            NSError* restoreError = nil;
+            (void)MosaicRefreshPublishedPackage(store, info.packageID, &restoreError);
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(publishError ?: MosaicRuntimeUpdateError(54, @"Attivazione compatibility pack fallita.")); });
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{ completion(nil); });
@@ -749,9 +869,17 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
 - (BOOL)rollbackPackageID:(NSString*)packageID error:(NSError**)error {
     mosaic::runtime::RuntimePackageStore store(MosaicRuntimeStoreRoot());
     const auto status = store.rollback(packageID.UTF8String ?: "");
-    if (!status && error != nullptr) *error = MosaicRuntimeUpdateError(60,
-        [NSString stringWithUTF8String:status.message.c_str()] ?: @"Rollback runtime fallito.");
-    return static_cast<bool>(status);
+    if (!status) {
+        if (error != nullptr) *error = MosaicRuntimeUpdateError(60,
+            [NSString stringWithUTF8String:status.message.c_str()] ?: @"Rollback package fallito.");
+        return NO;
+    }
+    NSError* publishError = nil;
+    if (!MosaicRefreshPublishedPackage(store, packageID, &publishError)) {
+        if (error != nullptr) *error = publishError;
+        return NO;
+    }
+    return YES;
 }
 
 @end
