@@ -5,6 +5,7 @@
  *
  * Module: adaptive admission, heartbeat accounting and generation-bound LRU eviction.
  * Changelog:
+ * - 2026-08-29: preserve scene focus ownership while a reservation is still pending.
  * - 2026-08-29: track independent scene focus owners for correct multi-display LRU.
  * - 2026-08-29: initial implementation.
  */
@@ -55,8 +56,8 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
 @property(nonatomic, strong) dispatch_queue_t queue;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MOSAICRunnerResourceReservation*>* pending;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MOSAICRunnerResourceSession*>* sessions;
-/// ownerKey -> reservation token. Different UIWindowScenes may protect
-/// different sessions at the same time.
+/// ownerKey -> reservation token. A token may still be pending; ownership then
+/// transfers naturally when that exact reservation becomes a live session.
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSString*>* focusedTokensByOwner;
 @property(nonatomic, assign) MOSAICRunnerMemoryPressureState pressureState;
 @end
@@ -92,6 +93,12 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
         [NSNotificationCenter.defaultCenter
             postNotificationName:MOSAICRunnerResourceStateDidChangeNotification object:self];
     });
+}
+
+- (void)removeFocusOwnersForTokenLocked:(NSString*)token {
+    if (token.length == 0) return;
+    NSArray<NSString*>* owners = [self.focusedTokensByOwner allKeysForObject:token];
+    [self.focusedTokensByOwner removeObjectsForKeys:owners];
 }
 
 - (NSUInteger)hardwareGuestLimit {
@@ -180,6 +187,7 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     dispatch_async(self.queue, ^{
         if (self.pending[reservation.token] == nil) return;
         [self.pending removeObjectForKey:reservation.token];
+        [self removeFocusOwnersForTokenLocked:reservation.token];
         [self postStateChange];
     });
 }
@@ -247,12 +255,14 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     if (controller == nil) return;
     dispatch_async(self.queue, ^{
         MOSAICRunnerResourceReservation* pending = [self pendingReservationForControllerLocked:controller];
-        if (pending != nil) [self.pending removeObjectForKey:pending.token];
+        if (pending != nil) {
+            [self.pending removeObjectForKey:pending.token];
+            [self removeFocusOwnersForTokenLocked:pending.token];
+        }
         MOSAICRunnerResourceSession* session = [self sessionForControllerLocked:controller];
         if (session != nil) {
             NSString* token = session.reservation.token;
-            NSArray<NSString*>* owners = [self.focusedTokensByOwner allKeysForObject:token];
-            [self.focusedTokensByOwner removeObjectsForKeys:owners];
+            [self removeFocusOwnersForTokenLocked:token];
             [self.sessions removeObjectForKey:token];
         }
         [self evaluatePressureEvictionLocked:@"Il limite dinamico è diminuito dopo la terminazione di un guest."];
@@ -270,10 +280,15 @@ static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
             [self postStateChange];
             return;
         }
+
         MOSAICRunnerResourceSession* session = [self sessionForControllerLocked:controller];
-        if (session == nil) return;
-        session.lastFocusDate = NSDate.date;
-        self.focusedTokensByOwner[stableOwner] = session.reservation.token;
+        MOSAICRunnerResourceReservation* pending = session == nil
+            ? [self pendingReservationForControllerLocked:controller] : nil;
+        NSString* token = session != nil ? session.reservation.token : pending.token;
+        if (token.length == 0) return;
+
+        if (session != nil) session.lastFocusDate = NSDate.date;
+        self.focusedTokensByOwner[stableOwner] = token;
         [self postStateChange];
     });
 }
