@@ -5,6 +5,7 @@
  *
  * Module: observes generation-bound process-stop requests outside the guest UI run loop.
  * Changelog:
+ * - 2026-08-29: self-arm after trusted runner environment becomes available.
  * - 2026-08-29: make monitor idempotent and explicitly armable after trusted env setup.
  * - 2026-08-29: initial cold-runner termination monitor.
  */
@@ -16,7 +17,13 @@
 #include <unistd.h>
 
 static dispatch_source_t MosaicRunnerTerminationTimer;
+static dispatch_source_t MosaicRunnerTerminationBootstrapTimer;
 static NSObject* MosaicRunnerTerminationLock;
+
+static void MosaicEnsureTerminationLock(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ MosaicRunnerTerminationLock = [[NSObject alloc] init]; });
+}
 
 static NSString* MosaicTerminationEnvironmentString(const char* name) {
     const char* value = getenv(name);
@@ -31,14 +38,11 @@ static BOOL MosaicTerminationSafeKey(NSString* value) {
     return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
-/// Public inside MosaicAppKitCompat so the Swift runner can arm the monitor
-/// after it has overwritten transport environment values from signed slot
-/// identity. A constructor also calls this opportunistically, but an early
-/// dyld load with no environment does not permanently consume initialization.
+/// Public inside MosaicAppKitCompat so the runner may arm the monitor explicitly
+/// after trusted environment setup. It is also safe to call repeatedly: early
+/// framework loading simply returns until the exact slot/generation exists.
 void MosaicInstallRunnerTerminationMonitor(void) {
-    static dispatch_once_t lockOnce;
-    dispatch_once(&lockOnce, ^{ MosaicRunnerTerminationLock = [[NSObject alloc] init]; });
-
+    MosaicEnsureTerminationLock();
     @synchronized(MosaicRunnerTerminationLock) {
         if (MosaicRunnerTerminationTimer != nil) return;
         @autoreleasepool {
@@ -77,9 +81,9 @@ void MosaicInstallRunnerTerminationMonitor(void) {
                 DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
             if (timer == nil) return;
             dispatch_source_set_timer(timer,
-                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
-                (uint64_t)(200 * NSEC_PER_MSEC),
-                (uint64_t)(25 * NSEC_PER_MSEC));
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)),
+                (uint64_t)(150 * NSEC_PER_MSEC),
+                (uint64_t)(20 * NSEC_PER_MSEC));
             dispatch_source_set_event_handler(timer, ^{
                 @autoreleasepool {
                     NSData* payload = [NSData dataWithContentsOfURL:requestURL
@@ -116,12 +120,38 @@ void MosaicInstallRunnerTerminationMonitor(void) {
                 }
             });
             MosaicRunnerTerminationTimer = timer;
+            if (MosaicRunnerTerminationBootstrapTimer != nil) {
+                dispatch_source_cancel(MosaicRunnerTerminationBootstrapTimer);
+                MosaicRunnerTerminationBootstrapTimer = nil;
+            }
             dispatch_resume(timer);
         }
+    }
+}
+
+static void MosaicInstallTerminationBootstrap(void) {
+    MosaicEnsureTerminationLock();
+    @synchronized(MosaicRunnerTerminationLock) {
+        if (MosaicRunnerTerminationTimer != nil || MosaicRunnerTerminationBootstrapTimer != nil) return;
+        dispatch_queue_t queue = dispatch_queue_create(
+            "dev.mosaic.runner.termination-bootstrap", DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t bootstrap = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+        if (bootstrap == nil) return;
+        dispatch_source_set_timer(bootstrap,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)),
+            (uint64_t)(250 * NSEC_PER_MSEC),
+            (uint64_t)(50 * NSEC_PER_MSEC));
+        dispatch_source_set_event_handler(bootstrap, ^{
+            MosaicInstallRunnerTerminationMonitor();
+        });
+        MosaicRunnerTerminationBootstrapTimer = bootstrap;
+        dispatch_resume(bootstrap);
     }
 }
 
 __attribute__((constructor))
 static void MosaicRunnerTerminationMonitorConstructor(void) {
     MosaicInstallRunnerTerminationMonitor();
+    if (MosaicRunnerTerminationTimer == nil) MosaicInstallTerminationBootstrap();
 }
