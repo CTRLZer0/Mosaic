@@ -5,6 +5,7 @@
  *
  * Module: launches one guest and presents its framebuffer, input and host bridges.
  * Changelog:
+ * - 2026-08-29: expose authoritative post-running termination separately from launch acceptance.
  * - 2026-08-29: expose presentation snapshot for visual workspace switchers.
  * - 2026-08-29: expose normalized remote-input entry points for external-display controllers.
  * - 2026-08-28: expose bounded AppKit main-menu snapshot/action bridge.
@@ -28,9 +29,17 @@ NS_ASSUME_NONNULL_BEGIN
 /// Called on the main queue with each ordinary guest output line.
 @property(nonatomic, copy, nullable) void (^outputHandler)(NSString* line);
 
-/// Called on the main queue when the guest finishes (exit or error), with the
-/// launch outcome so callers can record the last launch.
+/// Called on the main queue with the initial launch outcome. `remainsRunning`
+/// may be YES; in that case this callback means the isolated runner accepted
+/// the guest and presentation can continue, not that the process terminated.
 @property(nonatomic, copy, nullable) void (^completionHandler)(MOSAICGuestLaunchResult*);
+
+/// Called on the main queue when a launch that previously returned
+/// `remainsRunning=YES` reaches an authoritative terminal response. Presenters
+/// use this to remove stale windows/surfaces and release focus ownership. It is
+/// intentionally distinct from completionHandler so launch acceptance and
+/// process death cannot be conflated.
+@property(nonatomic, copy, nullable) void (^terminationHandler)(MOSAICGuestLaunchResult*);
 
 /// Low-frequency visual snapshot used by Mosaic switchers/overview surfaces.
 /// Metal guests are copied directly from their IOSurface; non-Metal states may
