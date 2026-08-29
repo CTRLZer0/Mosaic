@@ -38,6 +38,8 @@ jobs:
             --artifact "$MOSAIC_CURL_PACKAGE" \
             --output .build/runtime-catalog/curl.manifest \
             --package-id org.mosaic.runtime.curl \
+            --name curl \
+            --summary "Network transfer utility used by Mosaic and command-line workflows." \
             --kind curl \
             --category utility \
             --audience all \
