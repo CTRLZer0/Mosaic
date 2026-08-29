@@ -6,6 +6,7 @@
  *
  * Module: Thread-safe registration and invocation of in-process userland tools.
  * Changelog:
+ * - 2026-08-29: add caller-runtime context while preserving legacy handlers.
  * - 2026-08-29: make grouped runtime/alias registration atomic under one lock.
  * - 2026-08-29: reject path-like names at registration and keep lookup normalization read-only.
  * - 2026-08-29: initial registry implementation.
@@ -21,14 +22,12 @@
 namespace mosaic::process {
 
 namespace {
-
 CommandResult toolFailure(std::string_view name, std::string_view reason) {
     CommandResult result;
     result.exitCode = 70;
     result.stderrText = std::string(name) + ": " + std::string(reason) + "\n";
     return result;
 }
-
 }  // namespace
 
 std::string ToolRegistry::normalizeName(std::string_view command) {
@@ -40,9 +39,7 @@ std::string ToolRegistry::normalizeName(std::string_view command) {
 bool ToolRegistry::validName(std::string_view name) {
     if (name.empty() || name.size() > 128) return false;
     for (const unsigned char ch : name) {
-        if (std::isalnum(ch) != 0 || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
-            continue;
-        }
+        if (std::isalnum(ch) != 0 || ch == '_' || ch == '-' || ch == '.' || ch == '+') continue;
         return false;
     }
     return true;
@@ -54,6 +51,18 @@ bool ToolRegistry::validRegistrationName(std::string_view name) {
 }
 
 bool ToolRegistry::registerTool(std::string name, Handler handler, std::string description) {
+    if (!handler) return false;
+    ContextHandler contextual = [handler = std::move(handler)](
+        const CommandRuntime*, const std::vector<std::string>& arguments,
+        CommandEnvironment& environment, std::string_view standardInput) {
+        return handler(arguments, environment, standardInput);
+    };
+    return registerContextTool(std::move(name), std::move(contextual), std::move(description));
+}
+
+bool ToolRegistry::registerContextTool(std::string name,
+                                       ContextHandler handler,
+                                       std::string description) {
     std::vector<Registration> registrations;
     registrations.push_back(Registration{
         std::move(name), std::move(handler), std::move(description)});
@@ -62,7 +71,6 @@ bool ToolRegistry::registerTool(std::string name, Handler handler, std::string d
 
 bool ToolRegistry::registerTools(std::vector<Registration> registrations) {
     if (registrations.empty()) return false;
-
     std::unordered_set<std::string> batchNames;
     batchNames.reserve(registrations.size());
     for (const auto& registration : registrations) {
@@ -99,9 +107,7 @@ std::vector<ToolRegistry::ToolInfo> ToolRegistry::tools() const {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         result.reserve(entries_.size());
-        for (const auto& [name, entry] : entries_) {
-            result.push_back(ToolInfo{name, entry.description});
-        }
+        for (const auto& [name, entry] : entries_) result.push_back(ToolInfo{name, entry.description});
     }
     std::sort(result.begin(), result.end(), [](const ToolInfo& lhs, const ToolInfo& rhs) {
         return lhs.name < rhs.name;
@@ -112,9 +118,10 @@ std::vector<ToolRegistry::ToolInfo> ToolRegistry::tools() const {
 CommandResult ToolRegistry::run(std::string_view command,
                                 const std::vector<std::string>& arguments,
                                 CommandEnvironment& environment,
-                                std::string_view standardInput) const {
+                                std::string_view standardInput,
+                                const CommandRuntime* callerRuntime) const {
     const std::string normalized = normalizeName(command);
-    Handler handler;
+    ContextHandler handler;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto iterator = entries_.find(normalized);
@@ -128,7 +135,7 @@ CommandResult ToolRegistry::run(std::string_view command,
     }
 
     try {
-        return handler(arguments, environment, standardInput);
+        return handler(callerRuntime, arguments, environment, standardInput);
     } catch (const std::exception& error) {
         return toolFailure(normalized, std::string("tool failed: ") + error.what());
     } catch (...) {
