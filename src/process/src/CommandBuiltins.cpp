@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: builtin dispatch and command-scoped environment assignments.
  * Changelog:
+ * - 2026-08-29: preserve caller-runtime context for registered child-capable tools.
  * - 2026-08-29: resolve installed PATH scripts after builtins/runtime providers.
  * - 2026-08-29: dispatch unknown builtins through the registered tool layer.
  * - 2026-08-27: initial dispatcher; execute `command` instead of resolving it only.
@@ -78,7 +79,7 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
         result.has_value()) return *result;
 
     if (const auto tools = runtime.toolRegistry(); tools != nullptr && tools->supports(name)) {
-        return tools->run(name, argv, environment, standardInput);
+        return tools->run(name, argv, environment, standardInput, &runtime);
     }
 
     if (auto result = runPathExecutable(runtime, argv, environment, standardInput);
