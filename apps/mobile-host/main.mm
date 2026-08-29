@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: initialize the official toolchain source before onboarding.
  * - 2026-08-29: register toolchain BG refresh from application launch lifecycle.
  * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
  * - 2026-08-29: preserve diagnostics startup while adding profile-aware toolchain onboarding.
@@ -55,6 +56,9 @@
     // Apple requires every permitted BGTask identifier to be registered before
     // the application launch sequence completes.
     [MosaicToolchainRefreshScheduler registerScheduler];
+    // This is metadata-only initialization: it migrates/creates the built-in
+    // source before onboarding can query the catalog. No network I/O occurs.
+    (void)MosaicToolchainManager.sharedManager;
     return YES;
 }
 
