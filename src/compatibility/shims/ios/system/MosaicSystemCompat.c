@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-08-29 — attach the native socket/network policy compatibility surface.
  * - 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
  */
 
@@ -134,3 +135,8 @@ __attribute__((used, visibility("default")))
 int pclose(FILE* stream) {
     return mosaic_command_pclose(stream);
 }
+
+// Kept as a private implementation include so MosaicSys remains a single
+// explicit XcodeGen source entry. The network surface forwards native sockets
+// and only interposes policy-sensitive address boundaries.
+#include "MosaicNetworkCompat.c"

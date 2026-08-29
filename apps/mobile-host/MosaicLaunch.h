@@ -5,6 +5,8 @@
  *
  * Module: preparation, staging and execution-request transport.
  * Changelog:
+ * - 2026-08-29: expose generation-bound process termination control.
+ * - 2026-08-29: document the mmap input data plane and JSON control fallback.
  * - 2026-08-27: make AOT preparation part of the launch pipeline.
  */
 #import <Foundation/Foundation.h>
@@ -17,8 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, copy) NSString* message;
 @property(nonatomic, assign) NSTimeInterval duration;
-/// UUID of the shared input stream consumed by the runner while this guest is
-/// alive. It is nil when preparation fails before the extension starts.
+/// Generation-bound input/transport key consumed by the isolated runner while
+/// this guest is alive. It is nil when preparation fails before the extension starts.
 @property(nonatomic, copy, nullable) NSString* inputKey;
 /// YES when the runner remains alive after the initial launch result. The
 /// caller must keep the run session open until the termination callback.
@@ -29,19 +31,27 @@ typedef void (^MOSAICGuestTerminationHandler)(MOSAICGuestLaunchResult* result);
 
 /// Launches a guest bundle without any debugger: extracts the Mach-O from the
 /// AOT image, converts it to a signed dylib (with the host's certificate) and
-/// dlopens it, jumping to its LC_MAIN entry point. The prepared dylib is
-/// cached at Contents/Resources/Mosaic/main.dylib. Executes synchronously.
-/// `outputHandler` (optional) is invoked on an arbitrary queue with lines the
-/// guest writes to stdout/stderr.
+/// starts it inside a generation-bound AOT runner slot. Executes synchronously
+/// until launch acceptance or an immediate terminal result. `outputHandler`
+/// is invoked on an arbitrary queue with stdout/stderr lines.
 FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuest(
     NSString* bundlePath, NSArray<NSString*>* arguments,
     void (^_Nullable outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler _Nullable terminationHandler);
 
-/// Appends one normalized input event to the active guest's shared stream.
-/// Events are JSON lines so short taps and key presses are not lost between
-/// two framebuffer polls. Returns NO when the key/path or serialization is
-/// invalid.
+/// Requests a controlled process-level stop for the exact generation encoded
+/// by `inputKey`. The request is written inside that slot's app-group and the
+/// runner publishes an authoritative terminal response before exiting. This is
+/// intentionally stronger than closing/minimizing presentation and is used by
+/// explicit Close and memory-pressure eviction.
+FOUNDATION_EXPORT BOOL MOSAICRequestGuestTermination(
+    NSString* inputKey, NSString* _Nullable reason);
+
+/// Routes one normalized event to the active guest input session.
+/// High-frequency pointer, scroll and key events use the persistent mmap ring
+/// when available; rare control messages and degraded transport failures use
+/// the bounded JSONL compatibility channel. Returns NO only when neither path
+/// can accept the event.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEvent(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 

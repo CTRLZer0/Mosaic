@@ -397,12 +397,10 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
         [self presentViewController:picker animated:YES completion:nil];
     } else if (indexPath.row == MOSAICWallpaperRowRemove &&
                self.appearance.hasCustomWallpaper && !self.wallpaperOperationInFlight) {
-        __block NSError* error = nil;
+        NSError* error = nil;
         [self performLocalAppearanceMutation:^{
-            NSError* __autoreleasing localError = nil;
-            if (![self.appearance clearWallpaper:&localError]) {
+            if (![self.appearance clearWallpaper:&error]) {
                 // Presented below after mutation suppression is released.
-                error = localError;
             }
         } reload:YES];
         if (error != nil) {

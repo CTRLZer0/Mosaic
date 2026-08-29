@@ -25,8 +25,6 @@ static size_t MosaicMetalWidth;
 static size_t MosaicMetalHeight;
 static NSUInteger MosaicMetalSurfaceIndex;
 static BOOL MosaicMetalSurfaceLogged;
-static BOOL MosaicMetalLayerCaptureInstalled;
-static BOOL MosaicMetalCommandBufferCaptureInstalled;
 
 static NSString* MosaicMetalKey(void) {
     const char* rawKey = getenv("MOSAIC_GUEST_FRAME_KEY");
@@ -77,7 +75,7 @@ static BOOL MosaicPrepareSurfaces(size_t width, size_t height) {
                                     height:height
                                  mipmapped:NO];
     descriptor.storageMode = MTLStorageModeShared;
-    descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    descriptor.usage = MTLTextureUsageShaderRead;
     for (NSUInteger index = 0; index < 2; ++index) {
         MosaicMetalSurfaces[index] = MosaicCreateSurface(width, height);
         if (MosaicMetalSurfaces[index] == NULL) {
@@ -111,132 +109,71 @@ static void MosaicPublishMetalSurface(IOSurfaceID surfaceID,
     }
 }
 
-static BOOL MosaicEncodeDrawableCopy(id commandBuffer, id drawable) {
-    if (drawable == nil || ![drawable respondsToSelector:@selector(texture)]) {
-        return NO;
-    }
-    id<MTLTexture> source = [drawable texture];
-    if (source == nil || source.pixelFormat != MTLPixelFormatBGRA8Unorm ||
-        source.width == 0 || source.height == 0) {
-        return NO;
-    }
-
-    if (!MosaicPrepareSurfaces(source.width, source.height) || commandBuffer == nil) {
-        return NO;
-    }
-    MosaicMetalSurfaceIndex = (MosaicMetalSurfaceIndex + 1) % 2;
-    const NSUInteger index = MosaicMetalSurfaceIndex;
-    id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
-    if (blit == nil) {
-        return NO;
-    }
-    [blit copyFromTexture:source
-              sourceSlice:0
-              sourceLevel:0
-             sourceOrigin:MTLOriginMake(0, 0, 0)
-               sourceSize:MTLSizeMake(source.width, source.height, 1)
-                toTexture:MosaicMetalTextures[index]
-         destinationSlice:0
-         destinationLevel:0
-        destinationOrigin:MTLOriginMake(0, 0, 0)];
-    [blit endEncoding];
-    const IOSurfaceID surfaceID = IOSurfaceGetID(MosaicMetalSurfaces[index]);
-    const size_t width = MosaicMetalWidth;
-    const size_t height = MosaicMetalHeight;
-    [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
-        if (completedBuffer.status == MTLCommandBufferStatusCompleted) {
-            MosaicPublishMetalSurface(surfaceID, width, height);
-        }
-    }];
-    return YES;
-}
-
 static void MosaicCaptureDrawable(id drawable) {
     if (drawable == nil || ![drawable respondsToSelector:@selector(texture)]) {
         return;
     }
     id<MTLTexture> source = [drawable texture];
-    if (source == nil || source.width == 0 || source.height == 0 ||
-        MosaicMetalCommandQueue == nil) {
+    if (source == nil || source.pixelFormat != MTLPixelFormatBGRA8Unorm ||
+        source.width == 0 || source.height == 0) {
         return;
     }
+
     @synchronized (MosaicMetalSurfaceLock) {
-        id<MTLCommandBuffer> commandBuffer = [MosaicMetalCommandQueue commandBuffer];
-        if (MosaicEncodeDrawableCopy(commandBuffer, drawable)) {
-            [commandBuffer commit];
+        if (!MosaicPrepareSurfaces(source.width, source.height)) {
+            return;
         }
+        MosaicMetalSurfaceIndex = (MosaicMetalSurfaceIndex + 1) % 2;
+        const NSUInteger index = MosaicMetalSurfaceIndex;
+        id<MTLCommandBuffer> commandBuffer = [MosaicMetalCommandQueue commandBuffer];
+        if (commandBuffer == nil) {
+            return;
+        }
+        id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+        [blit copyFromTexture:source
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(source.width, source.height, 1)
+                    toTexture:MosaicMetalTextures[index]
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        const IOSurfaceID surfaceID = IOSurfaceGetID(MosaicMetalSurfaces[index]);
+        const size_t width = MosaicMetalWidth;
+        const size_t height = MosaicMetalHeight;
+        [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completedBuffer) {
+            if (completedBuffer.status == MTLCommandBufferStatusCompleted) {
+                MosaicPublishMetalSurface(surfaceID, width, height);
+            }
+        }];
+        [commandBuffer commit];
     }
 }
 
 typedef void (*MosaicMetalPresentFunction)(id, SEL, id);
 static MosaicMetalPresentFunction MosaicOriginalPresentDrawable;
-static MosaicMetalPresentFunction MosaicOriginalCommandBufferPresentDrawable;
 
 static void MosaicPresentDrawable(id layer, SEL selector, id drawable) {
     MosaicOriginalPresentDrawable(layer, selector, drawable);
     MosaicCaptureDrawable(drawable);
 }
 
-static void MosaicPresentDrawableOnCommandBuffer(id commandBuffer,
-                                                 SEL selector,
-                                                 id drawable) {
-    MosaicOriginalCommandBufferPresentDrawable(commandBuffer, selector, drawable);
-    // Qt encodes its scene and presentation on this same command buffer. The
-    // copy is appended after presentDrawable:, so it observes the completed
-    // guest rendering and is committed by Qt's original caller.
-    @synchronized (MosaicMetalSurfaceLock) {
-        MosaicEncodeDrawableCopy(commandBuffer, drawable);
-    }
-}
-
 static void MosaicInstallMetalCapture(void) {
     Class layerClass = NSClassFromString(@"CAMetalLayer");
     Method presentMethod = layerClass != Nil
         ? class_getInstanceMethod(layerClass, @selector(presentDrawable:)) : NULL;
-    if (!MosaicMetalLayerCaptureInstalled && presentMethod != NULL) {
-        MosaicOriginalPresentDrawable =
-            (MosaicMetalPresentFunction)method_getImplementation(presentMethod);
-        method_setImplementation(presentMethod, (IMP)MosaicPresentDrawable);
-        MosaicMetalLayerCaptureInstalled = YES;
-    }
-
-    if (MosaicMetalDevice == nil) {
-        MosaicMetalDevice = MTLCreateSystemDefaultDevice();
-    }
-    if (MosaicMetalDevice == nil || MosaicMetalCommandBufferCaptureInstalled) {
+    if (presentMethod == NULL) {
         return;
     }
-    id<MTLCommandQueue> queue = [MosaicMetalDevice newCommandQueue];
-    id<MTLCommandBuffer> commandBuffer = [queue commandBuffer];
-    Class commandBufferClass = commandBuffer != nil
-        ? object_getClass(commandBuffer) : Nil;
-    Method commandPresentMethod = commandBufferClass != Nil
-        ? class_getInstanceMethod(commandBufferClass, @selector(presentDrawable:)) : NULL;
-    if (commandPresentMethod == NULL) {
-        return;
-    }
-    MosaicOriginalCommandBufferPresentDrawable =
-        (MosaicMetalPresentFunction)method_getImplementation(commandPresentMethod);
-    method_setImplementation(commandPresentMethod,
-                             (IMP)MosaicPresentDrawableOnCommandBuffer);
-    MosaicMetalCommandBufferCaptureInstalled = YES;
-    fprintf(stderr, "[MosaicMetal] command-buffer capture active class=%s\n",
-            class_getName(commandBufferClass));
-    fflush(stderr);
-}
-
-void MosaicEnsureMetalCapture(void) {
-    if (MosaicMetalSurfaceLock == nil) {
-        MosaicMetalSurfaceLock = [NSObject new];
-    }
-    @synchronized (MosaicMetalSurfaceLock) {
-        MosaicInstallMetalCapture();
-    }
+    MosaicOriginalPresentDrawable =
+        (MosaicMetalPresentFunction)method_getImplementation(presentMethod);
+    method_setImplementation(presentMethod, (IMP)MosaicPresentDrawable);
 }
 
 __attribute__((constructor))
 static void MosaicMetalSurfaceInitialize(void) {
     MosaicMetalSurfaceLock = [NSObject new];
-    // CAMetalLayer is often registered only after Qt loads QCocoa. The real
-    // installation is retried from MosaicTrackGuestLayer at that point.
+    MosaicInstallMetalCapture();
 }

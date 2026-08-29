@@ -6,7 +6,6 @@
  * Module: optional AppKit classes used by desktop frameworks and Qt plugins.
  * Changelog:
  * - 2026-08-28 — extract optional classes from the AppKit compatibility facade.
- * - 2026-08-28 — implement the color-space ABI required by Qt Cocoa palettes.
  * - 2026-08-28 — add view and graphics-context identities used by Qt styles.
  * - 2026-08-28 — add the cell hierarchy required by the macOS Qt style plugin.
  * - 2026-08-28 — add the combo-box identity required by the macOS Qt style plugin.
@@ -21,21 +20,6 @@
 #import <objc/message.h>
 
 #include <math.h>
-
-static char kTrackingAreaRectKey;
-static char kTrackingAreaOptionsKey;
-static char kTrackingAreaOwnerKey;
-static char kTrackingAreaUserInfoKey;
-
-// AppKit's NSEdgeInsets and UIKit's UIEdgeInsets have the same four-CGFloat
-// ABI. Keep this shim independent from UIKit so its AppKit class stubs do not
-// collide with UIKit declarations such as NSShadow.
-typedef struct {
-    CGFloat top;
-    CGFloat left;
-    CGFloat bottom;
-    CGFloat right;
-} MosaicEdgeInsets;
 
 @interface NSResponder : MOSAICAppKitStub
 @end
@@ -118,107 +102,6 @@ MOSAIC_APPKIT_STUB(NSAnimationContext)
 MOSAIC_APPKIT_STUB(NSBezierPath)
 MOSAIC_APPKIT_STUB(NSBitmapImageRep)
 MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
-
-typedef NSInteger NSColorSpaceModel;
-enum {
-    NSColorSpaceModelGray = 0,
-    NSColorSpaceModelRGB = 1,
-    NSColorSpaceModelCMYK = 2,
-};
-
-// Qt compares NSColor's colorSpace object by identity before reading its
-// components.  A real, stable color-space object is therefore required here;
-// forwarding genericRGBColorSpace to the zero-return fallback makes Qt take a
-// less constrained path and leaves it with an invalid AppKit contract.
-@interface NSColorSpace : MOSAICAppKitStub {
-    NSString* _name;
-    NSColorSpaceModel _model;
-    NSUInteger _numberOfComponents;
-    CGColorSpaceRef _cgColorSpace;
-}
-+ (instancetype)spaceWithName:(NSString*)name
-                         model:(NSColorSpaceModel)model
-              numberOfComponents:(NSUInteger)numberOfComponents;
-+ (instancetype)genericRGBColorSpace;
-+ (instancetype)deviceRGBColorSpace;
-+ (instancetype)genericCMYKColorSpace;
-+ (instancetype)deviceCMYKColorSpace;
-- (NSUInteger)numberOfComponents;
-- (NSUInteger)numberOfColorComponents;
-- (NSColorSpaceModel)colorSpaceModel;
-- (NSString*)colorSpaceName;
-- (CGColorSpaceRef)CGColorSpace;
-- (NSData*)ICCProfileData;
-@end
-
-@implementation NSColorSpace
-+ (instancetype)spaceWithName:(NSString*)name
-                         model:(NSColorSpaceModel)model
-              numberOfComponents:(NSUInteger)numberOfComponents {
-    NSColorSpace* space = [[self alloc] init];
-    space->_name = [name copy];
-    space->_model = model;
-    space->_numberOfComponents = numberOfComponents;
-    if (model == NSColorSpaceModelCMYK) {
-        space->_cgColorSpace = CGColorSpaceCreateDeviceCMYK();
-    } else {
-        // Device color spaces on iOS intentionally have no ICC payload. Qt's
-        // QCocoaScreen asks for ICCProfileData during screen enumeration, so
-        // use the named sRGB space when available to provide a parseable
-        // profile while retaining the device-RGB fallback for older systems.
-        space->_cgColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        if (space->_cgColorSpace == NULL) {
-            space->_cgColorSpace = CGColorSpaceCreateDeviceRGB();
-        }
-    }
-    return space;
-}
-
-+ (instancetype)genericRGBColorSpace {
-    static NSColorSpace* space;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        space = [self spaceWithName:NSGenericRGBColorSpace
-                              model:NSColorSpaceModelRGB
-                   numberOfComponents:4];
-    });
-    return space;
-}
-
-+ (instancetype)deviceRGBColorSpace {
-    return [self genericRGBColorSpace];
-}
-
-+ (instancetype)genericCMYKColorSpace {
-    static NSColorSpace* space;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        space = [self spaceWithName:NSGenericCMYKColorSpace
-                              model:NSColorSpaceModelCMYK
-                   numberOfComponents:5];
-    });
-    return space;
-}
-
-+ (instancetype)deviceCMYKColorSpace {
-    return [self genericCMYKColorSpace];
-}
-
-- (NSUInteger)numberOfComponents { return _numberOfComponents; }
-- (NSUInteger)numberOfColorComponents {
-    return _numberOfComponents > 0 ? _numberOfComponents - 1 : 0;
-}
-- (NSColorSpaceModel)colorSpaceModel { return _model; }
-- (NSString*)colorSpaceName { return _name; }
-- (CGColorSpaceRef)CGColorSpace { return _cgColorSpace; }
-- (NSData*)ICCProfileData {
-    if (_cgColorSpace == NULL) {
-        return nil;
-    }
-    return CFBridgingRelease(CGColorSpaceCopyICCData(_cgColorSpace));
-}
-@end
-
 // Qt's Cocoa theme queries these colors while the platform plugin is being
 // constructed. Returning real color objects keeps that initialization path
 // valid on iOS and gives later CGColor queries a stable value.
@@ -281,11 +164,8 @@ enum {
 - (CGFloat)greenComponent;
 - (CGFloat)blueComponent;
 - (CGFloat)alphaComponent;
-- (NSInteger)type;
-- (NSColorSpaceModel)colorSpaceModel;
-- (NSColorSpace*)colorSpace;
-- (NSUInteger)numberOfComponents;
-- (void)getComponents:(CGFloat*)components;
+- (NSInteger)colorSpaceModel;
+- (id)colorSpace;
 - (CGColorRef)CGColor;
 - (instancetype)colorUsingType:(NSInteger)type;
 - (instancetype)blendedColorWithFraction:(CGFloat)fraction ofColor:(NSColor*)color;
@@ -297,31 +177,6 @@ enum {
 @end
 
 @implementation NSColor
-
-// AppKit's semantic color factories return objects whose lifetime is managed
-// by the caller.  Some Qt palette paths retain only the converted QColor and
-// keep the original NSColor pointer across an appearance notification.  The
-// iOS bridge has no native NSColor catalog to own those objects, so keep every
-// bridge-created color alive for the lifetime of the guest.  This also makes
-// the compatibility object safe when a queued CoreFoundation notification
-// revisits a palette after the creating autorelease pool has drained.
-static NSMutableArray* MosaicColorKeepAlive;
-static NSObject* MosaicColorKeepAliveLock;
-
-static void MosaicKeepColorAlive(NSColor* color) {
-    if (color == nil) {
-        return;
-    }
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        MosaicColorKeepAliveLock = [NSObject new];
-        MosaicColorKeepAlive = [NSMutableArray array];
-    });
-    @synchronized (MosaicColorKeepAliveLock) {
-        [MosaicColorKeepAlive addObject:color];
-    }
-}
-
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
                                   green:(CGFloat)green
                                    blue:(CGFloat)blue
@@ -331,30 +186,7 @@ static void MosaicKeepColorAlive(NSColor* color) {
     color->_green = fmax(0.0, fmin(1.0, green));
     color->_blue = fmax(0.0, fmin(1.0, blue));
     color->_alpha = fmax(0.0, fmin(1.0, alpha));
-    MosaicKeepColorAlive(color);
     return color;
-}
-
-+ (instancetype)colorWithSRGBRed:(CGFloat)red
-                             green:(CGFloat)green
-                              blue:(CGFloat)blue
-                             alpha:(CGFloat)alpha {
-    return [self colorWithCalibratedRed:red green:green blue:blue alpha:alpha];
-}
-
-+ (instancetype)colorWithDeviceRed:(CGFloat)red
-                               green:(CGFloat)green
-                                blue:(CGFloat)blue
-                               alpha:(CGFloat)alpha {
-    return [self colorWithCalibratedRed:red green:green blue:blue alpha:alpha];
-}
-
-+ (instancetype)colorWithCalibratedWhite:(CGFloat)white alpha:(CGFloat)alpha {
-    return [self colorWithCalibratedRed:white green:white blue:white alpha:alpha];
-}
-
-+ (instancetype)colorWithDeviceWhite:(CGFloat)white alpha:(CGFloat)alpha {
-    return [self colorWithCalibratedWhite:white alpha:alpha];
 }
 
 + (instancetype)colorWithDeviceCyan:(CGFloat)cyan
@@ -420,17 +252,8 @@ static void MosaicKeepColorAlive(NSColor* color) {
 - (CGFloat)greenComponent { return _green; }
 - (CGFloat)blueComponent { return _blue; }
 - (CGFloat)alphaComponent { return _alpha; }
-- (NSInteger)type { return 0; }
-- (NSColorSpaceModel)colorSpaceModel { return NSColorSpaceModelRGB; }
-- (NSColorSpace*)colorSpace { return [NSColorSpace genericRGBColorSpace]; }
-- (NSUInteger)numberOfComponents { return 4; }
-- (void)getComponents:(CGFloat*)components {
-    if (components == NULL) return;
-    components[0] = _red;
-    components[1] = _green;
-    components[2] = _blue;
-    components[3] = _alpha;
-}
+- (NSInteger)colorSpaceModel { return 1; }
+- (id)colorSpace { return self; }
 - (NSString*)colorSpaceName { return NSGenericRGBColorSpace; }
 - (void)getRed:(CGFloat*)red green:(CGFloat*)green blue:(CGFloat*)blue alpha:(CGFloat*)alpha {
     if (red != NULL) *red = _red;
@@ -476,34 +299,9 @@ static void MosaicKeepColorAlive(NSColor* color) {
 - (void)setStroke {}
 @end
 MOSAIC_APPKIT_STUB(NSColorSampler)
+MOSAIC_APPKIT_STUB(NSColorSpace)
 MOSAIC_APPKIT_VIEW_STUB(NSControl)
-@interface NSCursor : MOSAICAppKitStub
-+ (instancetype)arrowCursor;
-+ (instancetype)currentCursor;
-- (void)set;
-- (void)push;
-- (void)pop;
-@end
-
-@implementation NSCursor
-+ (instancetype)arrowCursor {
-    return [[self alloc] init];
-}
-
-+ (instancetype)currentCursor {
-    static NSCursor* cursor;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        cursor = [[self alloc] init];
-    });
-    return cursor;
-}
-
-- (void)set {}
-- (void)push {}
-- (void)pop {}
-@end
-
+MOSAIC_APPKIT_STUB(NSCursor)
 MOSAIC_APPKIT_STUB(NSCustomTouchBarItem)
 MOSAIC_APPKIT_STUB(NSDraggingItem)
 MOSAIC_APPKIT_STUB(NSFont)
@@ -630,7 +428,6 @@ MOSAIC_APPKIT_STUB(NSSavePanel)
 @property(nonatomic, readonly, copy) NSDictionary* deviceDescription;
 @property(nonatomic, readonly, copy) NSString* localizedName;
 @property(nonatomic, readonly, strong) id colorSpace;
-- (MosaicEdgeInsets)safeAreaInsets;
 + (NSArray<NSScreen*>*)screens;
 + (NSScreen*)mainScreen;
 @end
@@ -682,7 +479,6 @@ MOSAIC_APPKIT_STUB(NSSavePanel)
         _backingScaleFactor = scale > 0 ? scale : 1.0;
         _depth = 32;
         _localizedName = @"Mosaic Display";
-        _colorSpace = [NSColorSpace genericRGBColorSpace];
         _deviceDescription = @{
             @"NSScreenNumber": @((NSUInteger)1),
             @"NSDeviceColorSpaceName": @"NSDeviceRGBColorSpace",
@@ -690,7 +486,6 @@ MOSAIC_APPKIT_STUB(NSSavePanel)
     }
     return self;
 }
-- (MosaicEdgeInsets)safeAreaInsets { return (MosaicEdgeInsets){0, 0, 0, 0}; }
 @end
 
 MOSAIC_APPKIT_STUB(NSScroller)
@@ -706,61 +501,7 @@ MOSAIC_APPKIT_STUB(NSThemeFrame)
 MOSAIC_APPKIT_STUB(NSTitlebarAccessoryViewController)
 MOSAIC_APPKIT_STUB(NSToolbar)
 MOSAIC_APPKIT_STUB(NSTouchBar)
-@interface NSTrackingArea : MOSAICAppKitStub
-- (instancetype)initWithRect:(CGRect)rect
-                      options:(NSUInteger)options
-                        owner:(id)owner
-                     userInfo:(id)userInfo;
-- (CGRect)rect;
-- (NSUInteger)options;
-- (id)owner;
-- (id)userInfo;
-@end
-
-@implementation NSTrackingArea
-- (instancetype)initWithRect:(CGRect)rect
-                      options:(NSUInteger)options
-                        owner:(id)owner
-                     userInfo:(id)userInfo {
-    self = [super init];
-    if (self != nil) {
-        NSValue* rectValue = [NSValue value:&rect withObjCType:@encode(CGRect)];
-        objc_setAssociatedObject(self, &kTrackingAreaRectKey,
-                                 rectValue,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, &kTrackingAreaOptionsKey, @(options),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, &kTrackingAreaOwnerKey, owner,
-                                 OBJC_ASSOCIATION_ASSIGN);
-        objc_setAssociatedObject(self, &kTrackingAreaUserInfoKey, userInfo,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return self;
-}
-
-- (CGRect)rect {
-    NSValue* value = objc_getAssociatedObject(self, &kTrackingAreaRectKey);
-    CGRect rect = CGRectZero;
-    if (value != nil) {
-        [value getValue:&rect];
-    }
-    return rect;
-}
-
-- (NSUInteger)options {
-    NSNumber* value = objc_getAssociatedObject(self, &kTrackingAreaOptionsKey);
-    return value != nil ? value.unsignedIntegerValue : 0;
-}
-
-- (id)owner {
-    return objc_getAssociatedObject(self, &kTrackingAreaOwnerKey);
-}
-
-- (id)userInfo {
-    return objc_getAssociatedObject(self, &kTrackingAreaUserInfoKey);
-}
-@end
-
+MOSAIC_APPKIT_STUB(NSTrackingArea)
 @interface NSViewController : NSResponder @end
 @implementation NSViewController @end
 MOSAIC_APPKIT_VIEW_STUB(NSVisualEffectView)

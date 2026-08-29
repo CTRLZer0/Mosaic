@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
+ * - 2026-08-29 — merge Qt/IOSurface capture contracts with slot-aware transport helpers.
+ * - 2026-08-28 — centralize runner app-group selection for slot-aware transport migration.
+ * - 2026-08-28 — add host-facing main-menu snapshot/action bridge.
  * - 2026-08-28 — introduce the private contract used by split AppKit surfaces.
  * - 2026-08-28 — centralize event types and cross-surface input state.
  */
@@ -98,9 +101,21 @@ extern NSView* MosaicEventView;
 extern NSWindow* MosaicEventWindow;
 void MosaicPollInputEvents(void);
 
+/// Runtime-selected application-group identifier. Strict runner slots set
+/// MOSAIC_RUNNER_APP_GROUP; the fallback exists only for legacy/dev builds.
+NSString* MosaicRunnerApplicationGroupIdentifier(void);
+NSURL* _Nullable MosaicRunnerContainerURL(void);
+
+/// Emits the current NSApplication main menu as a bounded JSON snapshot on the
+/// runner output stream. The host uses this to render native desktop menu chrome.
+void MosaicPublishMainMenuSnapshot(void);
+/// Executes one menu item selected by the host. `path` is an array of item
+/// indices from the root NSMenu to the target NSMenuItem.
+void MosaicPerformMainMenuActionPath(NSArray<NSNumber*>* path);
+
 // The AppKit view surface owns guest-created layers. The layer surface uses
-// this contract to capture raster backing-store contents without depending on
-// a particular Qt or Cocoa implementation detail.
+// this contract to capture raster and IOSurface backing-store contents without
+// depending on a particular Qt or Cocoa implementation detail.
 void MosaicTrackGuestLayer(CALayer* layer);
 BOOL MosaicIsGuestLayer(CALayer* layer);
 void MosaicRegisterCreatedIOSurface(IOSurfaceRef surface);

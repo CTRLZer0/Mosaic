@@ -5,6 +5,7 @@
  *
  * Module: safe import, persistence and lifecycle metadata for guest bundles.
  * Changelog:
+ * - 2026-08-29: make shared VFS storage authoritative for Applications and AppData.
  * - 2026-08-27: accept DMG sources through the disk-image backend and report progress.
  * - 2026-08-28: classify unsupported executable architectures before grouping apps.
  */
@@ -13,6 +14,7 @@
 #import "MosaicDiskImage.h"
 #import "MosaicRuntime.h"
 #import "MosaicZip.h"
+#import "../../src/platform/ios/MosaicSharedVFSStorage.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -135,6 +137,15 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         manager = [[MOSAICLibraryManager alloc] init];
+        // A File Provider extension cannot access the host's private Documents
+        // container. Migrate once into a dedicated app group and make that
+        // shared VFS authoritative. The migration is copy-only; legacy source
+        // data remains available as a rollback path.
+        NSError* migrationError = nil;
+        (void)MOSAICMigrateLegacyVFSIfNeeded(manager.documentsDirectory, &migrationError);
+        if (migrationError != nil) {
+            NSLog(@"[MosaicVFS] legacy migration unavailable: %@", migrationError.localizedDescription);
+        }
         [manager reload];
     });
     return manager;
@@ -225,6 +236,16 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 }
 
 - (NSURL*)applicationsDirectory {
+    NSError* layoutError = nil;
+    if (MOSAICEnsureSharedVFSLayout(&layoutError)) {
+        NSURL* shared = MOSAICSharedVFSApplicationsURL();
+        if (shared != nil && [NSFileManager.defaultManager isWritableFileAtPath:shared.path]) {
+            return shared;
+        }
+    }
+    // Unsigned developer/simulator-style environments may not have the app
+    // group provisioned. Preserve the historical private fallback rather than
+    // making the library unusable.
     return MOSAICWritableApplicationsDirectory(self.documentsDirectory);
 }
 
@@ -237,8 +258,11 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 }
 
 - (NSURL*)appDataDirectoryForEntry:(MOSAICLibraryEntry*)entry create:(BOOL)create {
-    NSURL* root = [self.documentsDirectory URLByAppendingPathComponent:@"AppData"
-                                                               isDirectory:YES];
+    NSURL* root = nil;
+    if (MOSAICEnsureSharedVFSLayout(nil)) root = MOSAICSharedVFSAppDataURL();
+    if (root == nil) {
+        root = [self.documentsDirectory URLByAppendingPathComponent:@"AppData" isDirectory:YES];
+    }
     NSURL* directory = [root URLByAppendingPathComponent:entry.entryID
                                             isDirectory:YES];
     if (create) {
@@ -558,6 +582,9 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     } @finally {
         if (scoped) {
             [url stopAccessingSecurityScopedResource];
+        }
+        if (temporaryRoot != nil) {
+            [NSFileManager.defaultManager removeItemAtURL:temporaryRoot error:nil];
         }
     }
 }

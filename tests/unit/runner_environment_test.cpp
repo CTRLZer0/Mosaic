@@ -30,6 +30,7 @@ int main() {
     RunnerEnvironmentConfig config;
     config.lease = lease;
     config.sandboxMode = SandboxMode::Strict;
+    config.networkAccess = NetworkAccess::LocalNetwork;
     config.guestBundlePath = "/private/mosaic/slots/0/Guest.app";
     config.dataRoot = "/private/mosaic/slots/0/Data";
     config.cacheRoot = "/private/mosaic/slots/0/Caches";
@@ -47,6 +48,8 @@ int main() {
             "runner receives its exact lease generation");
     require(environment["MOSAIC_SANDBOX_ENABLED"] == "1",
             "strict sandbox is explicitly enabled");
+    require(environment["MOSAIC_NETWORK_ACCESS"] == "local",
+            "network capability is immutable runner state");
     require(environment["MOSAIC_GUEST_BUNDLE_PATH"] == config.guestBundlePath,
             "guest bundle boundary is precomputed at launch");
 
@@ -56,9 +59,11 @@ int main() {
 
     config.guestBundlePath = "/private/mosaic/slots/0/Guest.app";
     config.sandboxMode = SandboxMode::Disabled;
+    config.networkAccess = NetworkAccess::Internet;
     require(static_cast<bool>(buildRunnerEnvironment(config, environment)) &&
-                environment["MOSAIC_SANDBOX_ENABLED"] == "0",
-            "developer opt-out remains explicit in the runner contract");
+                environment["MOSAIC_SANDBOX_ENABLED"] == "0" &&
+                environment["MOSAIC_NETWORK_ACCESS"] == "internet",
+            "developer opt-out and network policy remain explicit in the runner contract");
 
     std::cout << "mosaic runner environment tests passed\n";
     return 0;

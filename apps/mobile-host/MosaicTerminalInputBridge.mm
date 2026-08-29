@@ -7,10 +7,11 @@
  * Module: Renders Terminal.app's test-only serialized controls and forwards
  *         software-keyboard submissions through the normal guest input stream.
  * Changelog:
+ * - 2026-08-29: route terminal key commits through the fixed-layout typed transport.
  * - 2026-08-28: initial terminal input/output bridge.
  */
 #import "MosaicGuestConsoleController.h"
-#import "MosaicLaunch.h"
+#import "MosaicInputTransport.h"
 
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -51,6 +52,16 @@ static void MosaicConstrainTerminalView(UIView* view, UIView* canvas,
         [view.heightAnchor constraintEqualToAnchor:canvas.heightAnchor
                                         multiplier:MAX(0.01, height)],
     ]];
+}
+
+static void MosaicTerminalSendKey(NSString* inputKey,
+                                  MOSAICGuestInputKind kind,
+                                  uint32_t keyCode,
+                                  NSString* characters) {
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.keyCode = keyCode;
+    (void)MOSAICSendGuestTypedInputEvent(inputKey, &event, characters ?: @"");
 }
 
 @implementation MosaicGuestConsoleController (MosaicTerminalInputBridge)
@@ -151,42 +162,10 @@ static void MosaicConstrainTerminalView(UIView* view, UIView* canvas,
         return;
     }
 
-    NSDictionary* textDown = @{
-        @"kind" : @"keyDown",
-        @"keyCode" : @0,
-        @"characters" : command,
-        @"charactersIgnoringModifiers" : command,
-        @"modifiers" : @0,
-        @"repeat" : @NO,
-    };
-    NSDictionary* textUp = @{
-        @"kind" : @"keyUp",
-        @"keyCode" : @0,
-        @"characters" : command,
-        @"charactersIgnoringModifiers" : command,
-        @"modifiers" : @0,
-        @"repeat" : @NO,
-    };
-    NSDictionary* enterDown = @{
-        @"kind" : @"keyDown",
-        @"keyCode" : @36,
-        @"characters" : @"\r",
-        @"charactersIgnoringModifiers" : @"\r",
-        @"modifiers" : @0,
-        @"repeat" : @NO,
-    };
-    NSDictionary* enterUp = @{
-        @"kind" : @"keyUp",
-        @"keyCode" : @36,
-        @"characters" : @"\r",
-        @"charactersIgnoringModifiers" : @"\r",
-        @"modifiers" : @0,
-        @"repeat" : @NO,
-    };
-    (void)MOSAICSendGuestInputEvent(inputKey, textDown);
-    (void)MOSAICSendGuestInputEvent(inputKey, textUp);
-    (void)MOSAICSendGuestInputEvent(inputKey, enterDown);
-    (void)MOSAICSendGuestInputEvent(inputKey, enterUp);
+    MosaicTerminalSendKey(inputKey, MOSAICGuestInputKindKeyDown, 0, command);
+    MosaicTerminalSendKey(inputKey, MOSAICGuestInputKindKeyUp, 0, command);
+    MosaicTerminalSendKey(inputKey, MOSAICGuestInputKindKeyDown, 36, @"\r");
+    MosaicTerminalSendKey(inputKey, MOSAICGuestInputKindKeyUp, 36, @"\r");
 
     sender.text = @"";
     [sender becomeFirstResponder];

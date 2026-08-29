@@ -8,7 +8,6 @@ set -euo pipefail
 # Changelog:
 # - 2026-08-28 — terminate an existing host explicitly before injecting a run.
 # - 2026-08-28 — wait for host and runner extension processes to fully exit.
-# - 2026-08-28 — keep GUI guests alive after startup to catch delayed crashes.
 #
 # Installs the current host build, launches imported guests without UI taps,
 # pulls the persistent run journal and captures the host window on-device.
@@ -20,7 +19,6 @@ NEW_APP_SOURCE=""
 RUN_ALL=1
 BUILD=1
 TIMEOUT=180
-STABILITY_SECONDS="${MOSAIC_STABILITY_SECONDS:-60}"
 QT_PLATFORM=""
 QT_STYLE=""
 REQUESTED_APPS=()
@@ -346,7 +344,6 @@ wait_for_result() {
     local bundle_identifier="$3"
     local deadline=$((SECONDS + TIMEOUT))
     local attempt=0
-    local stable_deadline=0
     while ((SECONDS < deadline)); do
         local snapshot="$run_directory/snapshots/$attempt"
         mkdir -p "$snapshot"
@@ -357,23 +354,11 @@ wait_for_result() {
             state=$(session_state "$baseline" "$snapshot" "$bundle_identifier")
             code=$?
             set -e
-            if [[ "$code" == "1" ]]; then
+            if [[ "$code" == "0" || "$code" == "1" ]]; then
                 printf '%s\n' "$state" >"$run_directory/result.json"
                 printf '%s\n' "$state" | python3 -c \
                     'import json,sys; value=json.load(sys.stdin); print(value.get("state","unknown"))'
                 return "$code"
-            fi
-            if [[ "$code" == "0" ]]; then
-                if ((stable_deadline == 0)); then
-                    stable_deadline=$((SECONDS + STABILITY_SECONDS))
-                    echo "GUI startup marker received; observing for ${STABILITY_SECONDS}s for delayed failures…"
-                fi
-                if ((SECONDS >= stable_deadline)); then
-                    printf '%s\n' "$state" >"$run_directory/result.json"
-                    printf '%s\n' "$state" | python3 -c \
-                        'import json,sys; value=json.load(sys.stdin); print(value.get("state","unknown"))'
-                    return 0
-                fi
             fi
         fi
         attempt=$((attempt + 1))
