@@ -20,8 +20,13 @@ static id MosaicQtColorMake(id colorClass, CGFloat red, CGFloat green,
                             CGFloat blue, CGFloat alpha) {
     SEL selector = sel_registerName("colorWithCalibratedRed:green:blue:alpha:");
     if (colorClass == Nil || ![colorClass respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
+    id value = ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
         colorClass, selector, red, green, blue, alpha);
+    if (getenv("MOSAIC_DIAGNOSTICS") != NULL && value != nil) {
+        fprintf(stderr, "[MosaicQtColors] make class=%s value=%s %p\n",
+                class_getName(colorClass), class_getName(object_getClass(value)), value);
+    }
+    return value;
 }
 
 static id MosaicQtColorBlack(id self, SEL _cmd) {
@@ -155,6 +160,8 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
 @implementation MOSAICQtPaletteCompatibilityInstaller
 + (void)load {
     Class colorClass = NSClassFromString(@"NSColor");
+    fprintf(stderr, "[MosaicQtColors] installer load NSColor=%p\n", colorClass);
+    fflush(stderr);
     if (colorClass == Nil) return;
 
     /*
@@ -197,5 +204,17 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     }
 
     MosaicQtValidatePaletteColorContracts(colorClass);
+    if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
+        const char* selectors[] = {"windowBackgroundColor", "controlTextColor",
+                                   "alternatingContentBackgroundColors"};
+        for (NSUInteger index = 0; index < sizeof(selectors) / sizeof(selectors[0]); ++index) {
+            SEL selector = sel_registerName(selectors[index]);
+            id value = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
+            fprintf(stderr, "[MosaicQtColors] contract +[%s %s] -> %s %p\n",
+                    class_getName(colorClass), selectors[index],
+                    value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
+        }
+        fflush(stderr);
+    }
 }
 @end

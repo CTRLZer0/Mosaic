@@ -133,8 +133,11 @@ NS_ASSUME_NONNULL_BEGIN
         control.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
         control.titleLabel.text = entry.name;
         control.accessibilityLabel = entry.name;
+        // A plain UIControl sends touch-up-inside for a finger tap.  Primary
+        // action is useful for keyboard/pointer activation, but relying on it
+        // alone makes icons appear inert on iPad touch input.
         [control addTarget:self action:@selector(iconTapped:)
-          forControlEvents:UIControlEventPrimaryActionTriggered];
+          forControlEvents:UIControlEventTouchUpInside | UIControlEventPrimaryActionTriggered];
         [self addSubview:control];
         [controls addObject:control];
     }

@@ -35,6 +35,8 @@ typedef int MosaicGLsizei;
 typedef unsigned int MosaicGLbitfield;
 typedef void MosaicGLvoid;
 
+@class NSOpenGLContext;
+
 static EAGLContext* MosaicEAGLContext;
 static MosaicGLuint MosaicFramebuffer;
 static MosaicGLuint MosaicColorTexture;
@@ -58,6 +60,7 @@ static BOOL MosaicLoggedFrameSkip = NO;
 static BOOL MosaicLoggedFramePublish = NO;
 static BOOL MosaicLoggedThermalThrottle = NO;
 static NSString* MosaicFramePath(void);
+static NSOpenGLContext* MosaicCurrentOpenGLContext;
 
 static void MosaicLogOpenGLState(const char* message) {
     fprintf(stderr, "[MosaicOpenGL] %s\n", message);
@@ -401,32 +404,89 @@ void MosaicOpenGLContextSetValues(void* context, const MosaicGLint* values,
 typedef unsigned int MOSAIC_GLuint;
 @interface NSOpenGLPixelFormat : MOSAICAppKitStub
 - (instancetype)initWithAttributes:(const MOSAIC_GLuint*)attributes;
+- (NSInteger)numberOfVirtualScreens;
+- (void)getValues:(MosaicGLint*)values
+     forAttribute:(MOSAIC_GLuint)attribute
+ forVirtualScreen:(NSInteger)screen;
 @end
 @implementation NSOpenGLPixelFormat
 - (instancetype)initWithAttributes:(const MOSAIC_GLuint*)attributes {
     (void)attributes;
     return [super init];
 }
+- (NSInteger)numberOfVirtualScreens {
+    return 1;
+}
+- (void)getValues:(MosaicGLint*)values
+     forAttribute:(MOSAIC_GLuint)attribute
+ forVirtualScreen:(NSInteger)screen {
+    (void)screen;
+    if (values == NULL) return;
+    // Match the capabilities exposed by the EAGL-backed target. These values
+    // are consumed by Qt's QCocoa surface-format negotiation before it
+    // adopts the compatibility context.
+    switch (attribute) {
+        case 5:  // NSOpenGLPFADoubleBuffer
+        case 73: // NSOpenGLPFAAccelerated
+            *values = 1;
+            break;
+        case 8:  // NSOpenGLPFAColorSize
+            *values = 32;
+            break;
+        case 11: // NSOpenGLPFAAlphaSize
+            *values = 8;
+            break;
+        case 12: // NSOpenGLPFADepthSize
+            *values = 24;
+            break;
+        case 13: // NSOpenGLPFAStencilSize
+            *values = 8;
+            break;
+        default:
+            *values = 0;
+            break;
+    }
+}
 @end
 
 @interface NSOpenGLContext : MOSAICAppKitStub
+{
+    NSOpenGLPixelFormat* _pixelFormat;
+}
++ (instancetype)currentContext;
++ (void)clearCurrentContext;
 - (instancetype)initWithFormat:(NSOpenGLPixelFormat*)format shareContext:(id)share;
+- (NSOpenGLPixelFormat*)pixelFormat;
 - (void)setView:(id)view;
 - (void)makeCurrentContext;
 - (void)update;
 - (void)flushBuffer;
+- (void)getValues:(MosaicGLint*)values forParameter:(NSInteger)parameter;
 - (void)setValues:(const MOSAIC_GLuint*)values forParameter:(NSInteger)parameter;
 @end
 @implementation NSOpenGLContext
++ (instancetype)currentContext {
+    return MosaicCurrentOpenGLContext;
+}
++ (void)clearCurrentContext {
+    MosaicCurrentOpenGLContext = nil;
+}
 - (instancetype)initWithFormat:(NSOpenGLPixelFormat*)format shareContext:(id)share {
-    (void)format;
     (void)share;
-    return [super init];
+    self = [super init];
+    if (self != nil) {
+        _pixelFormat = format ?: [[NSOpenGLPixelFormat alloc] initWithAttributes:NULL];
+    }
+    return self;
+}
+- (NSOpenGLPixelFormat*)pixelFormat {
+    return _pixelFormat;
 }
 - (void)setView:(id)view {
     (void)view;
 }
 - (void)makeCurrentContext {
+    MosaicCurrentOpenGLContext = self;
     MosaicOpenGLContextMakeCurrent((__bridge void*)self);
 }
 - (void)update {
@@ -434,6 +494,12 @@ typedef unsigned int MOSAIC_GLuint;
 }
 - (void)flushBuffer {
     MosaicOpenGLContextFlush((__bridge void*)self);
+}
+- (void)getValues:(MosaicGLint*)values forParameter:(NSInteger)parameter {
+    if (values == NULL) return;
+    // NSOpenGLCPSwapInterval is 222; report a synchronized swap interval so
+    // Qt does not busy-loop while the EAGL surface is being published.
+    *values = parameter == 222 ? 1 : 0;
 }
 - (void)setValues:(const MOSAIC_GLuint*)values forParameter:(NSInteger)parameter {
     MosaicOpenGLContextSetValues((__bridge void*)self, (const MosaicGLint*)values, parameter);

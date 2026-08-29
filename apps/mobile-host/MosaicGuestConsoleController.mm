@@ -258,10 +258,28 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
 @property(nonatomic, assign) CGSize guestLogicalSize;
 @property(nonatomic, assign) BOOL guestPointerSequenceActive;
+// Metal guests can emit a drawable for every display refresh.  Keep only the
+// newest surface and pace presentation on the host main queue so a busy Qt
+// renderer cannot starve Mosaic's desktop event loop.
+@property(nonatomic, assign) uint32_t pendingMetalSurfaceID;
+@property(nonatomic, assign) NSUInteger pendingMetalSurfaceWidth;
+@property(nonatomic, assign) NSUInteger pendingMetalSurfaceHeight;
+@property(nonatomic, copy, nullable) NSString* pendingMetalInputKey;
+@property(nonatomic, assign) BOOL metalSurfacePresentationScheduled;
+@property(nonatomic, assign) CFTimeInterval metalSurfaceNextPresentationTime;
+// Cocoa/AppKit guests can publish many window snapshots while constructing a
+// complex UI. Keep only the newest snapshot and pace UIKit application so a
+// burst of __MOSAIC_UI__ records cannot monopolize Mosaic's main queue.
+@property(nonatomic, copy, nullable) NSDictionary* pendingGuestState;
+@property(nonatomic, assign) BOOL guestStatePresentationScheduled;
+@property(nonatomic, assign) CFTimeInterval guestStateNextPresentationTime;
+- (void)enqueueGuestState:(NSDictionary*)state;
+- (void)flushPendingGuestState;
 - (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
+- (void)flushPendingMetalSurface;
 - (void)sendGuestMouseEvent:(MOSAICGuestInputKind)kind point:(CGPoint)point
                     buttons:(NSUInteger)buttons button:(NSInteger)button;
 - (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
@@ -502,7 +520,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
             NSData* data = [[line substringFromIndex:marker.length] dataUsingEncoding:NSUTF8StringEncoding];
             NSDictionary* state = data != nil ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
             if ([state isKindOfClass:NSDictionary.class]) {
-                dispatch_async(dispatch_get_main_queue(), ^{ [self presentGuestState:state]; });
+                [self enqueueGuestState:state];
             }
             continue;
         }
@@ -573,12 +591,107 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     }
 }
 
+- (void)enqueueGuestState:(NSDictionary*)state {
+    if (![state isKindOfClass:NSDictionary.class] || ![state[@"visible"] boolValue]) return;
+
+    BOOL schedule = NO;
+    CFTimeInterval delay = 0.0;
+    @synchronized (self) {
+        self.pendingGuestState = [state copy];
+        if (!self.guestStatePresentationScheduled) {
+            self.guestStatePresentationScheduled = YES;
+            schedule = YES;
+            delay = MAX(0.0, self.guestStateNextPresentationTime - CACurrentMediaTime());
+        }
+    }
+    if (!schedule) return;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                  (int64_t)(delay * (NSTimeInterval)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self flushPendingGuestState];
+    });
+}
+
+- (void)flushPendingGuestState {
+    NSAssert(NSThread.isMainThread, @"Guest state flush must run on the main thread");
+    NSDictionary* state = nil;
+    @synchronized (self) {
+        state = [self.pendingGuestState copy];
+        self.pendingGuestState = nil;
+    }
+    if (state != nil) {
+        [self presentGuestState:state];
+        self.guestStateNextPresentationTime = CACurrentMediaTime() + (1.0 / 30.0);
+    }
+
+    BOOL schedule = NO;
+    CFTimeInterval delay = 0.0;
+    @synchronized (self) {
+        if (self.pendingGuestState != nil) {
+            schedule = YES;
+            delay = MAX(0.0, self.guestStateNextPresentationTime - CACurrentMediaTime());
+        } else {
+            self.guestStatePresentationScheduled = NO;
+        }
+    }
+    if (schedule) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                      (int64_t)(delay * (NSTimeInterval)NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self flushPendingGuestState];
+        });
+    }
+}
+
 - (void)presentGuestMetalSurfaceWithID:(uint32_t)surfaceID
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey {
     if (surfaceID == 0 || width == 0 || height == 0) return;
-    dispatch_async(dispatch_get_main_queue(), ^{
+
+    BOOL schedule = NO;
+    CFTimeInterval delay = 0.0;
+    @synchronized (self) {
+        self.pendingMetalSurfaceID = surfaceID;
+        self.pendingMetalSurfaceWidth = width;
+        self.pendingMetalSurfaceHeight = height;
+        if (inputKey.length > 0) self.pendingMetalInputKey = inputKey;
+        if (!self.metalSurfacePresentationScheduled) {
+            self.metalSurfacePresentationScheduled = YES;
+            schedule = YES;
+            delay = MAX(0.0, self.metalSurfaceNextPresentationTime -
+                        CACurrentMediaTime());
+        }
+    }
+    if (!schedule) return;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                  (int64_t)(delay * (NSTimeInterval)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self flushPendingMetalSurface];
+    });
+}
+
+- (void)flushPendingMetalSurface {
+    NSAssert(NSThread.isMainThread, @"Metal surface flush must run on the main thread");
+
+    uint32_t surfaceID = 0;
+    NSUInteger width = 0;
+    NSUInteger height = 0;
+    NSString* inputKey = nil;
+    @synchronized (self) {
+        surfaceID = self.pendingMetalSurfaceID;
+        width = self.pendingMetalSurfaceWidth;
+        height = self.pendingMetalSurfaceHeight;
+        inputKey = [self.pendingMetalInputKey copy];
+        self.pendingMetalSurfaceID = 0;
+        self.pendingMetalSurfaceWidth = 0;
+        self.pendingMetalSurfaceHeight = 0;
+        self.pendingMetalInputKey = nil;
+    }
+
+    if (surfaceID != 0 && width > 0 && height > 0) {
         self.consoleView.hidden = YES;
         self.guestSurfaceView.hidden = NO;
         [self.navigationController setNavigationBarHidden:YES animated:NO];
@@ -589,9 +702,31 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         self.guestImageView.hidden = NO;
         self.guestMetalView.hidden = NO;
         [self.guestMetalView presentIOSurfaceWithID:surfaceID width:width height:height];
-        [self.guestImageView becomeFirstResponder];
+        if (!self.guestImageView.isFirstResponder) [self.guestImageView becomeFirstResponder];
         [self.activityView stopAnimating];
-    });
+        // Keep the host renderer bounded even if FreeCAD emits faster than the
+        // display can present.  The next flush will use the newest pending ID.
+        self.metalSurfaceNextPresentationTime = CACurrentMediaTime() + (1.0 / 30.0);
+    }
+
+    BOOL schedule = NO;
+    CFTimeInterval delay = 0.0;
+    @synchronized (self) {
+        if (self.pendingMetalSurfaceID != 0) {
+            schedule = YES;
+            delay = MAX(0.0, self.metalSurfaceNextPresentationTime -
+                        CACurrentMediaTime());
+        } else {
+            self.metalSurfacePresentationScheduled = NO;
+        }
+    }
+    if (schedule) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                      (int64_t)(delay * (NSTimeInterval)NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self flushPendingMetalSurface];
+        });
+    }
 }
 
 - (void)presentGuestFrameAtPath:(NSString*)path {
@@ -611,7 +746,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         self.guestImageView.hidden = NO;
         NSString* inputKey = path.lastPathComponent.stringByDeletingPathExtension;
         if (inputKey.length > 0) self.guestInputKey = inputKey;
-        [self.guestImageView becomeFirstResponder];
+        if (!self.guestImageView.isFirstResponder) [self.guestImageView becomeFirstResponder];
         [self.activityView stopAnimating];
     });
 }

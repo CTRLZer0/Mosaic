@@ -18,8 +18,10 @@
 #import "MosaicAppKitCompatPrivate.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <math.h>
+#include <stdio.h>
 
 @interface NSResponder : MOSAICAppKitStub
 @end
@@ -192,6 +194,12 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 @end
 
 @implementation NSColor
++ (void)load {
+    fprintf(stderr, "[MosaicQtColors] NSColor +load class=%p name=%s\n",
+            self, class_getName(self));
+    fflush(stderr);
+}
+
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
                                   green:(CGFloat)green
                                    blue:(CGFloat)blue

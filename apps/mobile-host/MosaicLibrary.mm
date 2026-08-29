@@ -770,7 +770,11 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         ? [[entry.name substringToIndex:1] uppercaseString] : @"?";
     CGFloat size = 120.0;
     UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.opaque = YES;
+    // Keep the corners transparent. The customization list renders this
+    // fallback directly in a table-cell image view (without the desktop
+    // grid's clipping layer), so an opaque canvas would expose a square
+    // background around the rounded monogram.
+    format.opaque = NO;
     format.scale = 3.0;
     UIGraphicsImageRenderer* renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:format];
