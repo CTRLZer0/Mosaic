@@ -5,6 +5,7 @@
  *
  * Module: scene-local guest focus and authoritative terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: bind LRU protection to an exact desktop scene owner.
  * - 2026-08-29: remove duplicate launch accounting wrapper from scene presentation.
  * - 2026-08-29: make Close request exact process termination instead of presentation-only minimize.
  * - 2026-08-29: centralize launch/termination resource accounting in the embedded guest controller.
@@ -38,9 +39,28 @@ NS_ASSUME_NONNULL_BEGIN
 @interface MosaicSceneDesktopExperienceController ()
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* sceneFocusedGuestController;
 @property(nonatomic, copy, nullable) NSString* sceneFocusedEntryID;
+@property(nonatomic, copy, nullable) NSString* runnerFocusOwnerKey;
 @end
 
 @implementation MosaicSceneDesktopExperienceController
+
+- (NSString*)mosaicRunnerFocusOwnerKey {
+    if (self.runnerFocusOwnerKey.length > 0) return self.runnerFocusOwnerKey;
+    NSString* sceneID = self.view.window.windowScene.session.persistentIdentifier;
+    if (sceneID.length > 0) {
+        self.runnerFocusOwnerKey = [@"desktop.scene." stringByAppendingString:sceneID];
+    } else {
+        self.runnerFocusOwnerKey = [@"desktop.controller." stringByAppendingString:NSUUID.UUID.UUIDString.lowercaseString];
+    }
+    return self.runnerFocusOwnerKey;
+}
+
+- (void)dealloc {
+    NSString* owner = self.runnerFocusOwnerKey;
+    if (owner.length > 0) {
+        [MOSAICRunnerResourceManager.sharedManager noteFocusForGuestController:nil ownerKey:owner];
+    }
+}
 
 - (void)publishFocusedGuest:(nullable MosaicGuestConsoleController*)controller
                     entryID:(nullable NSString*)entryID {
@@ -53,7 +73,8 @@ NS_ASSUME_NONNULL_BEGIN
 
     self.sceneFocusedGuestController = controller;
     self.sceneFocusedEntryID = normalizedEntryID;
-    [MOSAICRunnerResourceManager.sharedManager noteFocusForGuestController:controller];
+    [MOSAICRunnerResourceManager.sharedManager
+        noteFocusForGuestController:controller ownerKey:[self mosaicRunnerFocusOwnerKey]];
 
     MosaicDesktopFocusedGuestHandler handler = self.focusedGuestDidChangeHandler;
     if (handler != nil) handler(controller, normalizedEntryID);
