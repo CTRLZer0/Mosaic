@@ -6,6 +6,7 @@
  * Module: normalized external-controller input and low-frequency visual
  * snapshots routed through existing guest presentation/transport primitives.
  * Changelog:
+ * - 2026-08-29: route remote pointer/scroll/key input through fixed-layout typed records.
  * - 2026-08-29: map normalized remote input directly into guest logical space.
  * - 2026-08-29: capture Metal guests directly from their attached IOSurface.
  * - 2026-08-29: initial external-display remote input bridge.
@@ -14,6 +15,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 
+#import "MosaicInputTransport.h"
 #import "MosaicMetalSurfaceView.h"
 
 #include <mosaic/runtime/InputGeometry.h>
@@ -24,10 +26,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (MosaicMetalSurfaceView*)guestMetalView;
 - (CGSize)guestLogicalSize;
 - (NSString*)guestInputKey;
-- (void)sendGuestKeyEvent:(NSString*)kind keyCode:(NSUInteger)keyCode
+- (void)sendGuestKeyEvent:(MOSAICGuestInputKind)kind keyCode:(NSUInteger)keyCode
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat;
 @end
+
+static MOSAICGuestInputKind MOSAICRemoteInputKindFromPhase(NSString* phase) {
+    if ([phase isEqualToString:@"mouseMove"]) return MOSAICGuestInputKindMouseMove;
+    if ([phase isEqualToString:@"mouseDown"]) return MOSAICGuestInputKindMouseDown;
+    if ([phase isEqualToString:@"mouseUp"]) return MOSAICGuestInputKindMouseUp;
+    if ([phase isEqualToString:@"keyDown"]) return MOSAICGuestInputKindKeyDown;
+    if ([phase isEqualToString:@"keyUp"]) return MOSAICGuestInputKindKeyUp;
+    if ([phase isEqualToString:@"flagsChanged"]) return MOSAICGuestInputKindFlagsChanged;
+    return MOSAICGuestInputKindInvalid;
+}
 
 @implementation MosaicGuestConsoleController (RemoteInput)
 
@@ -68,17 +80,21 @@ static BOOL MOSAICMapRemotePoint(CGPoint normalizedPoint, CGSize logicalSize, CG
                          buttons:(NSUInteger)buttons
                           button:(NSInteger)button {
     NSString* inputKey = [self guestInputKey];
-    if (phase.length == 0 || inputKey.length == 0) return;
+    MOSAICGuestInputKind kind = MOSAICRemoteInputKindFromPhase(phase);
+    if (inputKey.length == 0 ||
+        (kind != MOSAICGuestInputKindMouseMove &&
+         kind != MOSAICGuestInputKindMouseDown &&
+         kind != MOSAICGuestInputKindMouseUp)) return;
+
     CGPoint logical = CGPointZero;
     if (!MOSAICMapRemotePoint(normalizedPoint, [self guestLogicalSize], &logical)) return;
-    MOSAICSendGuestInputEvent(inputKey, @{
-        @"kind": phase,
-        @"x": @(logical.x),
-        @"y": @(logical.y),
-        @"buttons": @(buttons),
-        @"button": @(button),
-        @"modifiers": @0,
-    });
+    MOSAICGuestInputEvent event = {};
+    event.kind = kind;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.buttons = (uint32_t)buttons;
+    event.button = (int32_t)button;
+    (void)MOSAICSendGuestTypedInputEvent(inputKey, &event, nil);
 }
 
 - (void)sendRemoteScrollAtNormalizedPoint:(CGPoint)normalizedPoint
@@ -88,14 +104,13 @@ static BOOL MOSAICMapRemotePoint(CGPoint normalizedPoint, CGSize logicalSize, CG
     if (inputKey.length == 0) return;
     CGPoint logical = CGPointZero;
     if (!MOSAICMapRemotePoint(normalizedPoint, [self guestLogicalSize], &logical)) return;
-    MOSAICSendGuestInputEvent(inputKey, @{
-        @"kind": @"scroll",
-        @"x": @(logical.x),
-        @"y": @(logical.y),
-        @"deltaX": @(deltaX),
-        @"deltaY": @(deltaY),
-        @"modifiers": @0,
-    });
+    MOSAICGuestInputEvent event = {};
+    event.kind = MOSAICGuestInputKindScroll;
+    event.x = logical.x;
+    event.y = logical.y;
+    event.deltaX = deltaX;
+    event.deltaY = deltaY;
+    (void)MOSAICSendGuestTypedInputEvent(inputKey, &event, nil);
 }
 
 - (void)sendRemoteKeyPhase:(NSString*)phase
@@ -103,8 +118,11 @@ static BOOL MOSAICMapRemotePoint(CGPoint normalizedPoint, CGSize logicalSize, CG
                 characters:(NSString*)characters
                  modifiers:(NSUInteger)modifiers
                   isRepeat:(BOOL)isRepeat {
-    if (phase.length == 0) return;
-    [self sendGuestKeyEvent:phase
+    MOSAICGuestInputKind kind = MOSAICRemoteInputKindFromPhase(phase);
+    if (kind != MOSAICGuestInputKindKeyDown &&
+        kind != MOSAICGuestInputKindKeyUp &&
+        kind != MOSAICGuestInputKindFlagsChanged) return;
+    [self sendGuestKeyEvent:kind
                     keyCode:keyCode
                  characters:characters ?: @""
                   modifiers:modifiers
