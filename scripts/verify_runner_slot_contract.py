@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
+# - 2026-08-29 — verify scene-owned LRU focus and phone presenter wiring.
 # - 2026-08-29 — verify adaptive cold-runner admission and exact termination controls.
 # - 2026-08-29 — initial platform-neutral isolation regression verifier.
 
@@ -18,6 +20,7 @@ import sys
 SLOT_COUNT = 4
 EXTENSION_PREFIX = "dev.mosaic.Mobile.MosaicAOT.Slot"
 GROUP_PREFIX = "group.dev.mosaic.runner.slot"
+VFS_GROUP = "group.dev.mosaic.vfs"
 LEGACY_GROUP = "group.dev.mosaic.shared"
 
 
@@ -49,15 +52,18 @@ def require(text: str, needle: str, owner: Path) -> None:
 
 
 def verify_entitlements(root: Path) -> None:
-    expected_groups = {f"{GROUP_PREFIX}{slot}" for slot in range(SLOT_COUNT)}
+    runner_groups = {f"{GROUP_PREFIX}{slot}" for slot in range(SLOT_COUNT)}
+    expected_host_groups = runner_groups | {VFS_GROUP}
     host_path = root / "apps/mobile-host/MosaicMobile.entitlements"
     host = read_plist(host_path)
     host_groups = set(host.get("com.apple.security.application-groups", []))
-    if host_groups != expected_groups:
+    if host_groups != expected_host_groups:
         fail(
-            f"{host_path}: host groups must be exactly {sorted(expected_groups)}, "
+            f"{host_path}: host groups must be exactly {sorted(expected_host_groups)}, "
             f"got {sorted(host_groups)}"
         )
+    if LEGACY_GROUP in host_groups:
+        fail(f"{host_path}: legacy shared app-group is forbidden")
 
     for slot in range(SLOT_COUNT):
         path = root / f"ios/MosaicAOT/MosaicAOTSlot{slot}.entitlements"
@@ -70,6 +76,8 @@ def verify_entitlements(root: Path) -> None:
         expected_group = f"{GROUP_PREFIX}{slot}"
         if groups != [expected_group]:
             fail(f"{path}: slot must expose only {expected_group!r}, got {groups!r}")
+        if VFS_GROUP in groups:
+            fail(f"{path}: runner slots must not receive the File Provider VFS group")
         if LEGACY_GROUP in groups:
             fail(f"{path}: legacy shared app-group is forbidden")
 
@@ -95,6 +103,7 @@ def verify_build_packaging(root: Path) -> None:
     require(text, "RUNNER_SLOTS=(0 1 2 3)", path)
     require(text, 'MosaicAOTSlot${slot}', path)
     require(text, 'ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements', path)
+    require(text, 'require_profile_group "$runner_profile"', path)
     require(text, 'codesign --verify --deep --strict', path)
     if 'cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOT.appex"' in text:
         fail(f"{path}: legacy MosaicAOT.appex packaging path is forbidden")
@@ -139,8 +148,8 @@ def verify_runner_identity(root: Path) -> None:
     require(handler_text, '"runnerGeneration": generation', handler)
     require(handler_text, "_exit(0)", handler)
     require(handler_text, "_exit(1)", handler)
-    if LEGACY_GROUP in handler_text:
-        fail(f"{handler}: runner must never fall back to the legacy shared group")
+    if LEGACY_GROUP in handler_text or VFS_GROUP in handler_text:
+        fail(f"{handler}: runner must never gain legacy/VFS group routing")
 
 
 def verify_desktop_gate(root: Path) -> None:
@@ -161,8 +170,13 @@ def verify_cold_resource_management(root: Path) -> None:
         "MosaicGuestConsoleController+Lifecycle.mm",
         "MosaicDesktopController+GuestLifecycle.mm",
         "MosaicPhoneController+GuestLifecycle.mm",
+        "MosaicScenePhoneExperienceController.mm",
     ):
         require(cmake_text, source, cmake)
+
+    manager_header = root / "apps/mobile-host/MosaicRunnerResourceManager.h"
+    manager_header_text = read_text(manager_header)
+    require(manager_header_text, "ownerKey:(NSString*)ownerKey", manager_header)
 
     manager = root / "apps/mobile-host/MosaicRunnerResourceManager.mm"
     manager_text = read_text(manager)
@@ -172,6 +186,8 @@ def verify_cold_resource_management(root: Path) -> None:
     require(manager_text, "MOSAICRequestGuestTermination", manager)
     require(manager_text, "leastRecentlyUsedSessionLocked", manager)
     require(manager_text, "MOSAICRunnerMemoryPressureStateCritical", manager)
+    require(manager_text, "focusedTokensByOwner", manager)
+    require(manager_text, "pendingReservationForControllerLocked", manager)
     if "prewarm" in manager_text.lower() or "keepwarm" in manager_text.lower():
         fail(f"{manager}: default resource manager must not create a warm-pool dependency")
 
@@ -197,6 +213,20 @@ def verify_cold_resource_management(root: Path) -> None:
     desktop_text = read_text(desktop)
     require(desktop_text, "requestGuestProcessTerminationWithReason", desktop)
     require(desktop_text, "mosaicRemoveTerminalGuestForEntryID", desktop)
+    require(desktop_text, "desktop.scene.", desktop)
+    require(desktop_text, "ownerKey:[self mosaicRunnerFocusOwnerKey]", desktop)
+
+    phone = root / "apps/mobile-host/MosaicScenePhoneExperienceController.mm"
+    phone_text = read_text(phone)
+    require(phone_text, "phone.scene.", phone)
+    require(phone_text, "pendingReplacementEntry", phone)
+    require(phone_text, "requestGuestProcessTerminationWithReason", phone)
+    require(phone_text, "MOSAICGuestDidTerminateNotification", phone)
+
+    main = root / "apps/mobile-host/main.mm"
+    main_text = read_text(main)
+    require(main_text, "MosaicScenePhoneExperienceController", main)
+    require(main_text, "MosaicSceneDesktopExperienceController", main)
 
     perf = root / "apps/mobile-host/MosaicPerformanceCenterController.mm"
     perf_text = read_text(perf)
@@ -229,7 +259,7 @@ def main() -> int:
 
     print(
         "runner-slot contract: OK — 4 cold isolated identities, generation-bound transport, "
-        "adaptive admission and authoritative recycle"
+        "scene-aware adaptive admission and authoritative recycle"
     )
     return 0
 
