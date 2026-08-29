@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: builtin dispatch and command-scoped environment assignments.
  * Changelog:
+ * - 2026-08-29: resolve installed PATH scripts after builtins/runtime providers.
  * - 2026-08-29: dispatch unknown builtins through the registered tool layer.
  * - 2026-08-27: initial dispatcher; execute `command` instead of resolving it only.
  */
@@ -44,10 +45,18 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
         if (argv[1] == "-v" || argv[1] == "-V") {
             if (argv.size() != 3) return failure(kUsageError, "command: expected one name after -v/-V");
             CommandResult result;
-            if (!runtime.supports(argv[2])) {
+            std::string pathError;
+            const auto executable = resolveExecutable(environment, argv[2], pathError);
+            if (!runtime.supports(argv[2]) && !executable.has_value()) {
                 result.exitCode = 1;
             } else if (argv[1] == "-V") {
-                result.stdoutText = commandName(argv[2]) + " is a Mosaic builtin or registered tool\n";
+                if (executable.has_value() && !runtime.supports(argv[2])) {
+                    result.stdoutText = commandName(argv[2]) + " is " + guestPathFor(environment, *executable) + "\n";
+                } else {
+                    result.stdoutText = commandName(argv[2]) + " is a Mosaic builtin or registered tool\n";
+                }
+            } else if (executable.has_value() && !runtime.supports(argv[2])) {
+                result.stdoutText = guestPathFor(environment, *executable) + "\n";
             } else {
                 result.stdoutText = "/usr/bin/" + commandName(argv[2]) + "\n";
             }
@@ -71,6 +80,9 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
     if (const auto tools = runtime.toolRegistry(); tools != nullptr && tools->supports(name)) {
         return tools->run(name, argv, environment, standardInput);
     }
+
+    if (auto result = runPathExecutable(runtime, argv, environment, standardInput);
+        result.has_value()) return *result;
 
     return failure(kNotFound, name + ": command not found");
 }
