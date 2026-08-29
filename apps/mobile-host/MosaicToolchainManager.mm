@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
  * Changelog:
+ * - 2026-08-29: check only due sources during automatic synchronization.
  * - 2026-08-29: add de-duplicated batch installs for selectable onboarding.
  * - 2026-08-29: initial manager.
  */
@@ -43,11 +44,9 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
-        if (service.catalogSourceURL == nil) {
-            NSString* source = [NSString stringWithUTF8String:MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL];
-            service.catalogSourceURL = [NSURL URLWithString:source];
-        }
+        NSString* source = [NSString stringWithUTF8String:MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL];
+        [MosaicRuntimeUpdateService.sharedService ensureBuiltInSourceWithName:@"Mosaic Official"
+                                                                  catalogURL:[NSURL URLWithString:source]];
     }
     return self;
 }
@@ -73,7 +72,7 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     }
     if (byID[packageID] == nil) {
         if (error != nullptr) *error = ToolchainError(1,
-            [NSString stringWithFormat:@"Package %@ non presente nel catalogo.", packageID]);
+            [NSString stringWithFormat:@"Package %@ non presente nelle sorgenti abilitate.", packageID]);
         return nil;
     }
 
@@ -93,7 +92,7 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
         MOSAICRuntimeUpdateInfo* info = byID[currentID];
         if (info == nil) {
             graphError = ToolchainError(3,
-                [NSString stringWithFormat:@"Dipendenza %@ assente dal catalogo.", currentID]);
+                [NSString stringWithFormat:@"Dipendenza %@ assente dalle sorgenti abilitate.", currentID]);
             return NO;
         }
         [visiting addObject:currentID];
@@ -123,23 +122,14 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 - (void)installOrder:(NSArray<MOSAICRuntimeUpdateInfo*>*)order
                 index:(NSUInteger)index
            completion:(void (^)(NSError* _Nullable))completion {
-    if (index >= order.count) {
-        completion(nil);
-        return;
-    }
+    if (index >= order.count) { completion(nil); return; }
     MOSAICRuntimeUpdateInfo* info = order[index];
-    // The version comparison happens before any artifact download. An ACTIVE
-    // package at the catalog version is never re-downloaded, extracted, signed
-    // or reactivated.
     if (!info.isUpdateAvailable && info.installedVersion.length > 0) {
         [self installOrder:order index:index + 1 completion:completion];
         return;
     }
     [MosaicRuntimeUpdateService.sharedService installUpdate:info completion:^(NSError* error) {
-        if (error != nil) {
-            completion(error);
-            return;
-        }
+        if (error != nil) { completion(error); return; }
         [self installOrder:order index:index + 1 completion:completion];
     }];
 }
@@ -151,17 +141,10 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 
 - (void)installPackageIDs:(NSArray<NSString*>*)packageIDs
                completion:(void (^)(NSError* _Nullable))completion {
-    if (packageIDs.count == 0) {
-        completion(nil);
-        return;
-    }
+    if (packageIDs.count == 0) { completion(nil); return; }
     [MosaicRuntimeUpdateService.sharedService
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
-        if (error != nil) {
-            completion(error);
-            return;
-        }
-
+        if (error != nil) { completion(error); return; }
         NSMutableArray<MOSAICRuntimeUpdateInfo*>* combined = [NSMutableArray array];
         NSMutableSet<NSString*>* seen = [NSMutableSet set];
         for (NSString* packageID in packageIDs) {
@@ -189,26 +172,22 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 - (void)synchronizeAutomaticPackagesWithCompletion:
     (void (^)(NSArray<NSError*>* errors))completion {
     [MosaicRuntimeUpdateService.sharedService
-        checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* catalogError) {
-        if (catalogError != nil) {
-            completion(@[ catalogError ]);
+        checkDueSourcesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSArray<NSError*>* sourceErrors) {
+        if (infos.count == 0) {
+            completion(sourceErrors ?: @[]);
             return;
         }
-        NSMutableOrderedSet<NSString*>* targets =
-            [NSMutableOrderedSet orderedSetWithObject:MOSAICBootstrapCurlPackageID];
+        NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSet];
         for (MOSAICRuntimeUpdateInfo* info in infos) {
             mosaic::runtime::RuntimePackageManifest manifest;
             if ([self manifestForInfo:info storage:manifest] != nullptr && manifest.autoUpdate)
                 [targets addObject:info.packageID];
         }
 
-        NSMutableArray<NSError*>* errors = [NSMutableArray array];
+        NSMutableArray<NSError*>* errors = [sourceErrors mutableCopy] ?: [NSMutableArray array];
         __block void (^installNext)(NSUInteger);
         installNext = ^(NSUInteger index) {
-            if (index >= targets.count) {
-                completion(errors);
-                return;
-            }
+            if (index >= targets.count) { completion(errors); return; }
             NSString* packageID = targets[index];
             NSError* graphError = nil;
             NSArray<MOSAICRuntimeUpdateInfo*>* order =
