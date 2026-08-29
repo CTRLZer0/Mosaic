@@ -22,9 +22,12 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicCertificate.mm
     MosaicLaunch.mm
     MosaicRunnerTransport.mm
+    MosaicRunnerControl.mm
+    MosaicRunnerResourceManager.mm
     MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
     MosaicRemoteInputRouter.mm
@@ -52,6 +55,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopWindowView.mm
     MosaicDesktopWindowView+WorkspaceState.mm
     MosaicDesktopGuestLaunchCoordinator.mm
+    MosaicDesktopController+GuestLifecycle.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
     MosaicCommandPaletteController.mm
@@ -73,6 +77,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicExternalDisplayCoordinator.mm
     MosaicPhoneExternalControlController.mm
     MosaicPhoneController.mm
+    MosaicPhoneController+GuestLifecycle.mm
     MosaicPhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
