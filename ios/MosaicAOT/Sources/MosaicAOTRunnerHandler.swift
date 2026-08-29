@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
  * - 2026-08-28 — pass the process environment to guest main entry points.
@@ -18,6 +19,9 @@ import Foundation
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
+private let mosaicMaxGuestArgumentCount = 256
+private let mosaicMaxGuestArgumentLength = 16 * 1024
+private let mosaicMaxGuestArgumentBytes = 128 * 1024
 
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     let fd = mosaicCrashLogFD
@@ -141,6 +145,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let startedAt = Date()
 
         do {
+            let guestArguments = try validatedGuestArguments(request: request)
             // The app-group is host-sanitized after confirmed termination, but
             // the extension also has a private container invisible to the host.
             // Purge it before every accepted generation so cached guest images,
@@ -252,23 +257,19 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     let glfwGetError = dlsym(handle, "glfwGetError").map {
                         unsafeBitCast($0, to: GuestGLFWGetError.self)
                     }
-                    let argument = strdup(executableURL.path)
-                    defer { free(argument) }
-                    let diagnosticFlags = [
-                        "--single-process",
-                        "--no-sandbox",
-                        "--enable-logging=stderr",
-                        "--disable-breakpad",
-                        "--js-flags=--max-old-space-size=512",
-                    ]
-                    var arguments: [UnsafeMutablePointer<CChar>?] = [argument]
-                    defer {
-                        for flag in arguments.dropFirst() {
-                            free(flag)
+
+                    let argumentStrings = [executableURL.path] + guestArguments
+                    var arguments: [UnsafeMutablePointer<CChar>?] = []
+                    arguments.reserveCapacity(argumentStrings.count + 1)
+                    for value in argumentStrings {
+                        guard let duplicated = strdup(value) else {
+                            for argument in arguments { free(argument) }
+                            throw self.runnerError("Memoria insufficiente durante la preparazione di argv.")
                         }
+                        arguments.append(duplicated)
                     }
-                    for flag in diagnosticFlags {
-                        arguments.append(strdup(flag))
+                    defer {
+                        for argument in arguments { free(argument) }
                     }
                     arguments.append(nil)
                     try self.writeProgress(
@@ -277,8 +278,9 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         startedAt: startedAt,
                         to: responseURL
                     )
+                    let argc = Int32(argumentStrings.count)
                     let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                        entry(1, buffer.baseAddress, environ)
+                        entry(argc, buffer.baseAddress, environ)
                     }
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
@@ -331,6 +333,32 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             fflush(nil)
             _exit(1)
         }
+    }
+
+    private func validatedGuestArguments(request: [AnyHashable: Any]) throws -> [String] {
+        guard let rawArguments = request["guestArguments"] else { return [] }
+        guard let arguments = rawArguments as? [String] else {
+            throw runnerError("guestArguments deve essere un array di stringhe.")
+        }
+        guard arguments.count <= mosaicMaxGuestArgumentCount else {
+            throw runnerError("Troppi argomenti guest (massimo \(mosaicMaxGuestArgumentCount)).")
+        }
+
+        var totalBytes = 0
+        for argument in arguments {
+            let bytes = argument.utf8.count
+            guard !argument.utf8.contains(0) else {
+                throw runnerError("Un argomento guest contiene un byte NUL.")
+            }
+            guard bytes <= mosaicMaxGuestArgumentLength else {
+                throw runnerError("Un argomento guest supera il limite di \(mosaicMaxGuestArgumentLength) byte.")
+            }
+            guard totalBytes <= mosaicMaxGuestArgumentBytes - bytes else {
+                throw runnerError("Gli argomenti guest superano il limite complessivo di \(mosaicMaxGuestArgumentBytes) byte.")
+            }
+            totalBytes += bytes
+        }
+        return arguments
     }
 
     private func resetPrivateGenerationRoot(generation: UInt64) throws {
