@@ -5,6 +5,7 @@
  *
  * Module: Objective-C bridge from mobile lifecycle code to RunnerSlotPool.
  * Changelog:
+ * - 2026-08-29: distinguish confirmed termination sanitization from ambiguous quarantine.
  * - 2026-08-28: initial generation-bound lease and sanitization contract.
  */
 #import <Foundation/Foundation.h>
@@ -35,11 +36,17 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable MOSAICRunnerLease*)acquireLeaseForAppKey:(NSString*)appKey
                                                error:(NSError* _Nullable * _Nullable)error;
 
-/// Releases a lease and asynchronously wipes the corresponding slot app-group.
-/// Completion runs on the main queue. The slot becomes Ready only after the
-/// exact lease generation has been sanitized successfully.
+/// Called only after runner termination is confirmed. Releases the generation,
+/// wipes the corresponding slot app-group and marks that exact generation clean.
+/// Completion runs on the main queue; reuse is impossible before sanitization.
 - (void)releaseLease:(MOSAICRunnerLease*)lease
           completion:(void (^_Nullable)(NSError* _Nullable error))completion;
+
+/// Called when the host lost authoritative termination state after a request
+/// may have started (for example an extension timeout). The lease transitions
+/// to NeedsSanitization but its app-group is deliberately NOT wiped or marked
+/// clean: a process that may still be alive must never race a new generation.
+- (void)quarantineLease:(MOSAICRunnerLease*)lease;
 
 /// Verifies that the host can resolve every configured slot app-group and that
 /// an embedded extension with the expected bundle identifier exists.
