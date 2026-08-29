@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: classify compiler/toolchain packages as custom runtime adapters.
  * - 2026-08-29: inject host root/cwd as non-persistent runtime capabilities.
  * - 2026-08-29: expose session-scoped external command broker to providers.
  * - 2026-08-29: publish live invocation context and use component-wise root validation.
@@ -43,7 +44,11 @@ RuntimeKind runtimeKind(RuntimePackageKind kind) {
         case RuntimePackageKind::Python: return RuntimeKind::Python;
         case RuntimePackageKind::Bun: return RuntimeKind::Bun;
         case RuntimePackageKind::Curl:
-        case RuntimePackageKind::Custom: return RuntimeKind::Custom;
+        case RuntimePackageKind::Clang:
+        case RuntimePackageKind::Rustup:
+        case RuntimePackageKind::GenericTool:
+        case RuntimePackageKind::Custom:
+            return RuntimeKind::Custom;
     }
     return RuntimeKind::Custom;
 }
