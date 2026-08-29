@@ -5,6 +5,7 @@
  *
  * Module: noninteractive external scene + phone companion controller.
  * Changelog:
+ * - 2026-08-29: propagate authoritative guest termination to the phone shell.
  * - 2026-08-29: bind remote controls to scene-local focused guest ownership.
  * - 2026-08-29: remove process-global launch/focus inference from external display routing.
  * - 2026-08-29: support legacy external scenes and scene accessories.
@@ -17,8 +18,11 @@
 #include <math.h>
 
 #import "MosaicDesktopExperienceController.h"
+#import "MosaicDesktopGuestLaunchCoordinator.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
+#import "MosaicPhoneController.h"
+#import "MosaicPhoneController+GuestLifecycle.h"
 #import "MosaicPhoneExternalControlController.h"
 #import "MosaicRemoteInputRouter.h"
 #import "MosaicSceneDesktopExperienceController.h"
@@ -44,8 +48,29 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 + (instancetype)sharedCoordinator {
     static MosaicExternalDisplayCoordinator* coordinator;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ coordinator = [[self alloc] init]; });
+    dispatch_once(&onceToken, ^{
+        coordinator = [[self alloc] init];
+        [NSNotificationCenter.defaultCenter addObserver:coordinator
+                                               selector:@selector(guestDidTerminate:)
+                                                   name:MOSAICGuestDidTerminateNotification
+                                                 object:nil];
+    });
     return coordinator;
+}
+
+- (void)guestDidTerminate:(NSNotification*)notification {
+    MosaicGuestConsoleController* controller =
+        [notification.object isKindOfClass:MosaicGuestConsoleController.class]
+            ? (MosaicGuestConsoleController*)notification.object : nil;
+    if (controller == nil) return;
+
+    if (self.externalGuestController == controller) {
+        [MosaicRemoteInputRouter.sharedRouter clearActiveGuestControllerIfMatches:controller];
+        self.externalGuestController = nil;
+    }
+    if ([self.primaryController isKindOfClass:MosaicPhoneController.class]) {
+        [(MosaicPhoneController*)self.primaryController mosaicHandleTerminalGuestController:controller];
+    }
 }
 
 - (BOOL)isConnected { return self.externalWindow != nil && self.desktopController != nil; }
