@@ -100,6 +100,7 @@ jobs:
             -arch arm64 \
             -miphoneos-version-min=17.4 \
             ios/MosaicFileProvider/Sources/MosaicFileProviderExtension.m \
+            ios/MosaicFileProvider/Sources/MosaicFileProviderSafeExtension.m \
             src/platform/ios/MosaicSharedVFSStorage.m
 
   tooling:
