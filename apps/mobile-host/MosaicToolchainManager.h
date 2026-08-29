@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency resolution and automatic package updates.
- * Changelog: 2026-08-29 — initial manager.
+ * Changelog:
+ * - 2026-08-29: add one-pass batch installation for onboarding selections.
+ * - 2026-08-29: initial manager.
  */
 #import <Foundation/Foundation.h>
 
@@ -17,12 +19,14 @@ FOUNDATION_EXPORT NSString* const MOSAICBootstrapCurlPackageID;
 
 @property(nonatomic, readonly, getter=isBootstrapComplete) BOOL bootstrapComplete;
 
-/// Ensures curl exists before the first normal Mosaic session. curl is always
-/// checked for updates, independent of catalog auto-update policy.
+/// Legacy convenience for callers that explicitly want to ensure the bootstrap
+/// package exists. Normal app startup uses synchronizeAutomaticPackages... and
+/// never blocks presentation on curl/network state.
 - (void)ensureBootstrapWithCompletion:(void (^)(NSError* _Nullable error))completion;
 
 /// Applies updates for packages whose manifests opt into auto_update=true,
-/// plus curl. Failures are reported but never uninstall the active version.
+/// plus curl. ACTIVE versions are left untouched when the catalog does not
+/// advertise a newer release.
 - (void)synchronizeAutomaticPackagesWithCompletion:
     (void (^)(NSArray<NSError*>* errors))completion;
 
@@ -30,6 +34,12 @@ FOUNDATION_EXPORT NSString* const MOSAICBootstrapCurlPackageID;
 /// dependency order. Cycles and missing catalog dependencies fail closed.
 - (void)installPackageID:(NSString*)packageID
               completion:(void (^)(NSError* _Nullable error))completion;
+
+/// Resolves all selected packages against one catalog snapshot, de-duplicates
+/// shared dependencies and installs the resulting graph exactly once. Used by
+/// first-run onboarding and multi-select toolchain management.
+- (void)installPackageIDs:(NSArray<NSString*>*)packageIDs
+               completion:(void (^)(NSError* _Nullable error))completion;
 @end
 
 NS_ASSUME_NONNULL_END
