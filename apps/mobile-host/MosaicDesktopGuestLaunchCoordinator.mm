@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: gate concurrent guests on strict slot packaging instead of a static flag.
  * - 2026-08-29: publish preparation failures for cross-scene state cleanup.
  * - 2026-08-29: enforce the legacy single-guest gate across every presenter.
  * - 2026-08-29: publish the prepared controller to the weak remote-input router.
@@ -16,6 +17,7 @@
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
 #import "MosaicRemoteInputRouter.h"
+#import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -74,10 +76,11 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 }
 
 - (BOOL)supportsConcurrentIsolatedGuests {
-    // The lease allocator exists, but MosaicLaunch still consumes the legacy
-    // shared runner identity/app-group. Keep this false until launch, input and
-    // frame paths consume the generation-bound lease end-to-end.
-    return NO;
+    // Concurrency is a runtime packaging capability, not a UI feature flag.
+    // MosaicLaunch, input, frames and lifecycle are generation-bound; keep the
+    // multi-guest path closed unless the installed host can resolve all four
+    // distinct appex identities and all four private runner app-groups.
+    return MOSAICRunnerSlotCoordinator.sharedCoordinator.isStrictSlotPackagingAvailable;
 }
 
 - (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
@@ -89,12 +92,12 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         return;
     }
 
-    // Global gate: a second scene cannot bypass the single legacy runner by
-    // using a different presenter. The weak router observes, but never owns,
-    // the live guest controller.
+    // Fail closed on development/legacy packages that do not contain the four
+    // independently entitled runner identities. A second scene must not bypass
+    // this check through a different presenter.
     if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
         MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
-            7, @"Un guest Mosaic è già attivo. Il secondo guest verrà abilitato solo con runner slot isolati."), completion);
+            7, @"Un guest Mosaic è già attivo. Questa build non contiene ancora tutte le runner slot isolate richieste per avviare un secondo guest."), completion);
         return;
     }
 
@@ -142,7 +145,7 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 
         dispatch_async(dispatch_get_main_queue(), ^{
             // Re-check after asynchronous preparation to close the race between
-            // two scenes preparing applications concurrently.
+            // two scenes when strict slot packaging is unavailable.
             if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
                 MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
                     7, @"Un altro guest ha acquisito il runner durante la preparazione."), completion);
