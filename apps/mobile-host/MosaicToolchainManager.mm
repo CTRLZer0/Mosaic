@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
  * Changelog:
+ * - 2026-08-29: pin installed packages to source IDs for automatic update provenance.
  * - 2026-08-29: reserve org.mosaic.* for the built-in source and clean legacy duplicates.
  * - 2026-08-29: auto-update third-party packages only after explicit installation.
  * - 2026-08-29: force a catalog check while mandatory curl bootstrap is missing.
@@ -24,6 +25,7 @@
 NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
 static NSString* const kMosaicOfficialSourceIdentifier = @"dev.mosaic.source.official";
 static NSString* const kMosaicReservedPackagePrefix = @"org.mosaic.";
+static NSString* const kMosaicPackageSourceBindingsKey = @"MosaicToolchainPackageSourceBindingsV1";
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -80,6 +82,38 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 
 - (BOOL)isTrustedPackageInfo:(MOSAICRuntimeUpdateInfo*)info {
     if (![info.packageID hasPrefix:kMosaicReservedPackagePrefix]) return YES;
+    return [info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier];
+}
+
+- (nullable NSString*)boundSourceForPackageID:(NSString*)packageID {
+    if (packageID.length == 0) return nil;
+    @synchronized(self) {
+        NSDictionary* bindings = [NSUserDefaults.standardUserDefaults
+            dictionaryForKey:kMosaicPackageSourceBindingsKey];
+        NSString* value = [bindings[packageID] isKindOfClass:NSString.class] ? bindings[packageID] : nil;
+        return value.length > 0 ? value : nil;
+    }
+}
+
+- (void)bindPackageInfoToSource:(MOSAICRuntimeUpdateInfo*)info {
+    if (info.packageID.length == 0 || info.sourceIdentifier.length == 0) return;
+    @synchronized(self) {
+        NSDictionary* stored = [NSUserDefaults.standardUserDefaults
+            dictionaryForKey:kMosaicPackageSourceBindingsKey];
+        NSMutableDictionary* bindings = stored != nil ? [stored mutableCopy] : [NSMutableDictionary dictionary];
+        bindings[info.packageID] = info.sourceIdentifier;
+        [NSUserDefaults.standardUserDefaults setObject:bindings forKey:kMosaicPackageSourceBindingsKey];
+    }
+}
+
+- (BOOL)sourceBindingAllowsAutomaticUpdate:(MOSAICRuntimeUpdateInfo*)info {
+    if (info.installedVersion.length == 0) return NO;
+    NSString* bound = [self boundSourceForPackageID:info.packageID];
+    if (bound.length > 0) return [bound isEqualToString:info.sourceIdentifier];
+
+    // Packages installed before source pinning have no provenance metadata.
+    // Only the built-in source may adopt those automatically; third-party
+    // packages require one explicit user-driven install/update to establish a pin.
     return [info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier];
 }
 
@@ -155,6 +189,7 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     }
     [MosaicRuntimeUpdateService.sharedService installUpdate:info completion:^(NSError* error) {
         if (error != nil) { completion(error); return; }
+        [self bindPackageInfoToSource:info];
         [self installOrder:order index:index + 1 completion:completion];
     }];
 }
@@ -194,6 +229,34 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     [self installPackageID:MOSAICBootstrapCurlPackageID completion:completion];
 }
 
+- (BOOL)automaticOrderIsSafe:(NSArray<MOSAICRuntimeUpdateInfo*>*)order error:(NSError**)error {
+    for (MOSAICRuntimeUpdateInfo* info in order) {
+        if (![self isTrustedPackageInfo:info]) {
+            if (error != nullptr) *error = ToolchainError(8, @"Dipendenza automatica da namespace non attendibile.");
+            return NO;
+        }
+
+        if (info.installedVersion.length > 0) {
+            if (![self sourceBindingAllowsAutomaticUpdate:info]) {
+                if (error != nullptr) *error = ToolchainError(9,
+                    [NSString stringWithFormat:@"%@ è installato da una sorgente diversa; richiede conferma manuale.", info.packageID]);
+                return NO;
+            }
+            continue;
+        }
+
+        // Automatic updates must not silently introduce a missing executable
+        // dependency from a third-party source. A user-driven install can
+        // approve it and establish the source pin.
+        if (![info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier]) {
+            if (error != nullptr) *error = ToolchainError(10,
+                [NSString stringWithFormat:@"Nuova dipendenza %@ da sorgente terza: installazione manuale richiesta.", info.packageID]);
+            return NO;
+        }
+    }
+    return YES;
+}
+
 - (void)installAutomaticPackagesFromInfos:(NSArray<MOSAICRuntimeUpdateInfo*>*)infos
                              sourceErrors:(NSArray<NSError*>*)sourceErrors
                                completion:(void (^)(NSArray<NSError*>*))completion {
@@ -208,15 +271,15 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
         mosaic::runtime::RuntimePackageManifest manifest;
         if ([self manifestForInfo:info storage:manifest] == nullptr || !manifest.autoUpdate) continue;
 
-        const BOOL alreadyInstalled = info.installedVersion.length > 0;
+        const BOOL alreadyInstalledFromThisSource = [self sourceBindingAllowsAutomaticUpdate:info];
         const BOOL trustedBootstrap = manifest.bootstrapRequired &&
             [info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier];
 
         // A third-party source can advertise updates, but it cannot cause a
         // never-requested executable package to appear just by setting
         // auto_update=true. Once a user installs that package explicitly,
-        // normal automatic updates are allowed while the source stays enabled.
-        if (alreadyInstalled || trustedBootstrap) [targets addObject:info.packageID];
+        // normal automatic updates are allowed only from the pinned source.
+        if (alreadyInstalledFromThisSource || trustedBootstrap) [targets addObject:info.packageID];
     }
 
     NSMutableArray<NSError*>* errors = [sourceErrors mutableCopy] ?: [NSMutableArray array];
@@ -229,6 +292,12 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
             [self resolveInstallOrderForPackageID:packageID infos:infos error:&graphError];
         if (order == nil) {
             if (graphError != nil) [errors addObject:graphError];
+            installNext(index + 1);
+            return;
+        }
+        NSError* safetyError = nil;
+        if (![self automaticOrderIsSafe:order error:&safetyError]) {
+            if (safetyError != nil) [errors addObject:safetyError];
             installNext(index + 1);
             return;
         }
