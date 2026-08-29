@@ -102,7 +102,54 @@ mkdir -p "$OUT_APP/PlugIns"
 rm -rf "$OUT_APP/PlugIns/MosaicTerminalProcess.appex"
 cp -R "$EXTENSION_TMP" "$OUT_APP/PlugIns/MosaicTerminalProcess.appex"
 
-# Re-sign only the outer host after adding the already signed nested extension.
+# Build a tiny macOS-arm64 guest that exercises the existing Mosaic runner
+# exactly as a terminal-native executable would. It is intentionally a resource,
+# not another iOS executable: MOSAICLaunchGuest performs the normal patch/sign
+# pipeline for every benchmark generation.
+PROBE_APP="$OUT_APP/Mosaic/Experiments/LegacyProcessProbe.app"
+PROBE_CONTENTS="$PROBE_APP/Contents"
+PROBE_MACOS="$PROBE_CONTENTS/MacOS"
+rm -rf "$PROBE_APP"
+mkdir -p "$PROBE_MACOS"
+cat > /tmp/mosaic_legacy_process_probe.c <<'EOF'
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+EOF
+MACOS_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+xcrun --sdk macosx clang \
+    -arch arm64 \
+    -isysroot "$MACOS_SDK" \
+    -mmacosx-version-min=13.0 \
+    -Wl,-export_dynamic \
+    /tmp/mosaic_legacy_process_probe.c \
+    -o "$PROBE_MACOS/LegacyProcessProbe"
+cat > "$PROBE_CONTENTS/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>LegacyProcessProbe</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.mosaic.experiment.LegacyProcessProbe</string>
+    <key>CFBundleName</key>
+    <string>LegacyProcessProbe</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+</dict>
+</plist>
+EOF
+plutil -lint "$PROBE_CONTENTS/Info.plist" > /dev/null
+
+# Re-sign only the outer host after adding the already signed nested extension
+# and the immutable legacy benchmark guest resource.
 xattr -cr "$OUT_APP"
 codesign --force --sign "$IDENTITY" \
     --entitlements apps/mobile-host/MosaicMobile.entitlements \
