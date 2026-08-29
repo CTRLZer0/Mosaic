@@ -62,6 +62,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)persistDesktopSession;
 @end
 
+@interface MosaicSceneDesktopExperienceController (NativeFullscreenTouchReveal)
+- (BOOL)mosaic_revealFullscreenChromeForTouch;
+@end
+
 @interface MosaicSceneDesktopExperienceController ()
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* sceneFocusedGuestController;
 @property(nonatomic, copy, nullable) NSString* sceneFocusedEntryID;
@@ -83,6 +87,19 @@ NS_ASSUME_NONNULL_BEGIN
         if (self == nil) return;
         if (direction == 0) return;
         [self.workspaceCoordinator cycleSpaceByOffset:direction];
+    };
+
+    // A downward three-finger gesture normally maps to Show Desktop. When a
+    // dedicated fullscreen window owns the current Space, let the scene use
+    // that gesture to reveal its enlarged, touch-friendly toolbar instead.
+    self.fullscreenGestureCoordinator.verticalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        if (direction > 0) {
+            [self.workspaceCoordinator presentMissionControl];
+        } else if (![self mosaic_revealFullscreenChromeForTouch]) {
+            [self.workspaceCoordinator showDesktop];
+        }
     };
 }
 
