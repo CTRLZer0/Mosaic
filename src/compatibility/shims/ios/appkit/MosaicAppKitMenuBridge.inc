@@ -7,6 +7,7 @@
  * Included privately by MosaicAppKitInput.m so the existing AppKit target does
  * not require a parallel build-graph source declaration.
  * Changelog:
+ * - 2026-08-29: derive the transport app-group from the slot appex identity before request setup.
  * - 2026-08-29: compile the low-latency input consumer in the same transport unit.
  * - 2026-08-28: make transport app-group slot-selectable and persist bounded menu snapshots.
  * - 2026-08-28: initial implementation.
@@ -23,12 +24,32 @@ static const NSUInteger kMosaicMenuMaximumDepth = 8;
 static const NSUInteger kMosaicMenuMaximumItems = 256;
 static const NSUInteger kMosaicMenuMaximumSnapshotBytes = 256 * 1024;
 
+static NSString* MosaicRunnerBundleDerivedApplicationGroup(void) {
+    static NSString* derived;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString* bundleIdentifier = NSBundle.mainBundle.bundleIdentifier ?: @"";
+        static NSString* const prefix = @"dev.mosaic.Mobile.MosaicAOT.Slot";
+        if (![bundleIdentifier hasPrefix:prefix]) return;
+        NSString* suffix = [bundleIdentifier substringFromIndex:prefix.length];
+        NSScanner* scanner = [NSScanner scannerWithString:suffix];
+        NSInteger slot = -1;
+        if (![scanner scanInteger:&slot] || !scanner.isAtEnd || slot < 0 || slot > 3) return;
+        derived = [NSString stringWithFormat:@"group.dev.mosaic.runner.slot%ld", (long)slot];
+    });
+    return derived;
+}
+
 NSString* MosaicRunnerApplicationGroupIdentifier(void) {
     const char* configured = getenv("MOSAIC_RUNNER_APP_GROUP");
     if (configured != NULL && configured[0] != '\0') {
         NSString* identifier = [NSString stringWithUTF8String:configured];
         if (identifier.length > 0) return identifier;
     }
+    NSString* derived = MosaicRunnerBundleDerivedApplicationGroup();
+    if (derived.length > 0) return derived;
+    // Compatibility only for the un-slotted development runner. Strict mobile
+    // packaging embeds Slot0...Slot3 and therefore never reaches this branch.
     return @"group.dev.mosaic.shared";
 }
 
@@ -207,9 +228,6 @@ void MosaicPerformMainMenuActionPath(NSArray<NSNumber*>* path) {
     }
 }
 
-// The AppKit framework is enumerated explicitly in ios/MosaicAOT/project.yml.
-// Compile the private hot-input companion here so the transport remains one
-// translation unit without duplicating source lists in CMake and XcodeGen.
 #import "MosaicAppKitFastInput.inc"
 
 NS_ASSUME_NONNULL_END
