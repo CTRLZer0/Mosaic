@@ -5,6 +5,7 @@
  *
  * Module: non-destructive verbosity filtering and bounded run-log previews.
  * Changelog:
+ * - 2026-08-29: cache classifier token tables and recognize common structured log levels.
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicLogFiltering.h"
@@ -22,52 +23,84 @@ static BOOL MOSAICLineContainsAny(NSString* lower, NSArray<NSString*>* needles) 
     return NO;
 }
 
+static NSArray<NSString*>* MOSAICErrorTokens(void) {
+    static NSArray<NSString*>* tokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tokens = @[
+            @"[fatal]", @"<fault>", @"<error>", @" fatal:", @"fatal ",
+            @"[error]", @" error:", @"error ", @"exception", @"assertion failed",
+            @"assert failed", @"panic", @"segfault", @"segmentation fault", @"abort",
+            @"crash", @"failed", @"failure", @"unhandled", @"uncaught", @"errno=",
+            @"error="
+        ];
+    });
+    return tokens;
+}
+
+static NSArray<NSString*>* MOSAICWarningTokens(void) {
+    static NSArray<NSString*>* tokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tokens = @[
+            @"[warn]", @"[warning]", @"<warning>", @" warning:", @"warning ",
+            @"deprecated", @"fallback", @"timed out", @"timeout", @"retrying", @"retry "
+        ];
+    });
+    return tokens;
+}
+
+static NSArray<NSString*>* MOSAICTraceTokens(void) {
+    static NSArray<NSString*>* tokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tokens = @[ @"[trace]", @"<trace>", @" trace:", @"[verbose]", @" verbose:", @"[spam]" ];
+    });
+    return tokens;
+}
+
+static NSArray<NSString*>* MOSAICDebugTokens(void) {
+    static NSArray<NSString*>* tokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        tokens = @[ @"[debug]", @"<debug>", @" debug:", @"[dbg]", @" dbg:" ];
+    });
+    return tokens;
+}
+
 static MOSAICLogSeverity MOSAICClassifyLogLine(NSString* line, BOOL* explicitSeverity) {
     NSString* lower = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
     if (explicitSeverity != NULL) *explicitSeverity = NO;
     if (lower.length == 0) return MOSAICLogSeverityInfo;
 
-    NSArray<NSString*>* errorTokens = @[
-        @"[fatal]", @" fatal:", @"fatal ", @"[error]", @" error:", @"error ",
-        @"exception", @"assertion failed", @"assert failed", @"panic", @"segfault",
-        @"segmentation fault", @"abort", @"crash", @"failed", @"failure",
-        @"unhandled", @"uncaught", @"errno=", @"error="
-    ];
-    if ([lower hasPrefix:@"fatal"] || [lower hasPrefix:@"error"] ||
-        MOSAICLineContainsAny(lower, errorTokens)) {
+    BOOL harmlessZeroError = [lower containsString:@"error=0"] || [lower containsString:@"errno=0"];
+    if ([lower hasPrefix:@"fatal"] || [lower hasPrefix:@"error"] || [lower hasPrefix:@"e/"] ||
+        (!harmlessZeroError && MOSAICLineContainsAny(lower, MOSAICErrorTokens()))) {
         if (explicitSeverity != NULL) *explicitSeverity = YES;
         return MOSAICLogSeverityError;
     }
 
-    NSArray<NSString*>* warningTokens = @[
-        @"[warn]", @"[warning]", @" warning:", @"warning ", @"deprecated",
-        @"fallback", @"timed out", @"timeout", @"retrying", @"retry "
-    ];
-    if ([lower hasPrefix:@"warn"] || MOSAICLineContainsAny(lower, warningTokens)) {
+    if ([lower hasPrefix:@"warn"] || [lower hasPrefix:@"w/"] ||
+        MOSAICLineContainsAny(lower, MOSAICWarningTokens())) {
         if (explicitSeverity != NULL) *explicitSeverity = YES;
         return MOSAICLogSeverityWarning;
     }
 
-    NSArray<NSString*>* traceTokens = @[
-        @"[trace]", @" trace:", @"[verbose]", @" verbose:", @"[spam]"
-    ];
     if ([lower hasPrefix:@"trace"] || [lower hasPrefix:@"verbose"] ||
-        MOSAICLineContainsAny(lower, traceTokens)) {
+        MOSAICLineContainsAny(lower, MOSAICTraceTokens())) {
         if (explicitSeverity != NULL) *explicitSeverity = YES;
         return MOSAICLogSeverityTrace;
     }
 
-    NSArray<NSString*>* debugTokens = @[
-        @"[debug]", @" debug:", @"[dbg]", @" dbg:"
-    ];
-    if ([lower hasPrefix:@"debug"] || [lower hasPrefix:@"dbg"] ||
-        MOSAICLineContainsAny(lower, debugTokens)) {
+    if ([lower hasPrefix:@"debug"] || [lower hasPrefix:@"dbg"] || [lower hasPrefix:@"d/"] ||
+        MOSAICLineContainsAny(lower, MOSAICDebugTokens())) {
         if (explicitSeverity != NULL) *explicitSeverity = YES;
         return MOSAICLogSeverityDebug;
     }
 
-    if ([lower hasPrefix:@"info"] || [lower containsString:@"[info]"] ||
-        [lower containsString:@" info:"]) {
+    if ([lower hasPrefix:@"info"] || [lower hasPrefix:@"i/"] ||
+        [lower containsString:@"[info]"] || [lower containsString:@"<info>"] ||
+        [lower containsString:@"<notice>"] || [lower containsString:@" info:"]) {
         if (explicitSeverity != NULL) *explicitSeverity = YES;
     }
     return MOSAICLogSeverityInfo;
@@ -82,7 +115,7 @@ static BOOL MOSAICLooksLikeContinuation(NSString* line) {
     return [lower hasPrefix:@"at "] || [lower hasPrefix:@"#"] ||
            [lower hasPrefix:@"0x"] || [lower hasPrefix:@"caused by:"] ||
            [lower hasPrefix:@"reason:"] || [lower hasPrefix:@"stack:"] ||
-           [lower hasPrefix:@"backtrace:"];
+           [lower hasPrefix:@"backtrace:"] || [lower hasPrefix:@"thread "];
 }
 
 static MOSAICLogSeverity MOSAICMinimumSeverityForFilter(MOSAICLogVerbosityFilter filter) {
@@ -163,14 +196,15 @@ NSString* MOSAICFilterLogText(NSString* text,
 
         BOOL explicitSeverity = NO;
         MOSAICLogSeverity severity = MOSAICClassifyLogLine(line, &explicitSeverity);
-        if (!explicitSeverity && inheritedWasExplicit && MOSAICLooksLikeContinuation(line)) {
+        BOOL continuation = MOSAICLooksLikeContinuation(line);
+        if (!explicitSeverity && inheritedWasExplicit && continuation) {
             severity = inheritedSeverity;
             explicitSeverity = YES;
         }
         if (explicitSeverity) {
             inheritedSeverity = severity;
             inheritedWasExplicit = YES;
-        } else if (!MOSAICLooksLikeContinuation(line)) {
+        } else if (!continuation) {
             inheritedSeverity = MOSAICLogSeverityInfo;
             inheritedWasExplicit = NO;
         }
