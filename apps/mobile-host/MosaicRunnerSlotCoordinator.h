@@ -5,6 +5,7 @@
  *
  * Module: Objective-C bridge from mobile lifecycle code to RunnerSlotPool.
  * Changelog:
+ * - 2026-08-30: expose immutable runner health snapshots for Device Lab.
  * - 2026-08-29: distinguish confirmed termination sanitization from ambiguous quarantine.
  * - 2026-08-28: initial generation-bound lease and sanitization contract.
  */
@@ -51,6 +52,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// Verifies that the host can resolve every configured slot app-group and that
 /// an embedded extension with the expected bundle identifier exists.
 - (BOOL)isStrictSlotPackagingAvailable;
+
+/// Immutable, serialization-friendly state used by diagnostics/Device Lab.
+/// Each dictionary contains index, generation, state, appKey, extension/group
+/// identifiers and whether that concrete packaged identity is accessible.
+- (NSArray<NSDictionary<NSString*, id>*>*)diagnosticSnapshot;
 
 @end
 
