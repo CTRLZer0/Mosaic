@@ -5,9 +5,9 @@
  *
  * Module: noninteractive external scene + phone companion controller.
  * Changelog:
- * - 2026-08-29: clear external launch ownership on explicit AOT/preflight failure.
- * - 2026-08-29: track external guest input ownership separately from phone guests.
- * - 2026-08-29: support legacy external scenes and iOS 27 scene accessories.
+ * - 2026-08-29: bind remote controls to scene-local focused guest ownership.
+ * - 2026-08-29: remove process-global launch/focus inference from external display routing.
+ * - 2026-08-29: support legacy external scenes and scene accessories.
  */
 #import "MosaicExternalDisplayCoordinator.h"
 
@@ -17,11 +17,11 @@
 #include <math.h>
 
 #import "MosaicDesktopExperienceController.h"
-#import "MosaicDesktopGuestLaunchCoordinator.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
 #import "MosaicPhoneExternalControlController.h"
 #import "MosaicRemoteInputRouter.h"
+#import "MosaicSceneDesktopExperienceController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -37,8 +37,6 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 @property(nonatomic, strong, nullable) UIButton* controllerButton;
 @property(nonatomic, strong, nullable) id sceneAccessoryRegistration;
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* externalGuestController;
-@property(nonatomic, assign) BOOL expectingExternalGuest;
-@property(nonatomic, copy, nullable) NSString* expectedExternalEntryID;
 @end
 
 @implementation MosaicExternalDisplayCoordinator
@@ -46,15 +44,7 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 + (instancetype)sharedCoordinator {
     static MosaicExternalDisplayCoordinator* coordinator;
     static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        coordinator = [[self alloc] init];
-        [NSNotificationCenter.defaultCenter addObserver:coordinator
-                                               selector:@selector(remoteInputTargetChanged:)
-                                                   name:MOSAICRemoteInputTargetDidChangeNotification object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:coordinator
-                                               selector:@selector(guestPreparationFailed:)
-                                                   name:MOSAICGuestPreparationDidFailNotification object:nil];
-    });
+    dispatch_once(&onceToken, ^{ coordinator = [[self alloc] init]; });
     return coordinator;
 }
 
@@ -62,7 +52,7 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 
 - (BOOL)hasExternalGuestInputTarget {
     MosaicGuestConsoleController* current = MosaicRemoteInputRouter.sharedRouter.activeGuestController;
-    return current != nil && current == self.externalGuestController;
+    return self.externalGuestController != nil && current == self.externalGuestController;
 }
 
 - (void)installForPrimaryController:(UIViewController*)controller {
@@ -123,14 +113,40 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
                                                                          accessory);
 }
 
+- (void)externalDesktopFocusedGuest:(nullable MosaicGuestConsoleController*)controller
+                            entryID:(nullable NSString*)entryID {
+    (void)entryID;
+    NSAssert(NSThread.isMainThread, @"External desktop focus is main-thread owned.");
+    MosaicGuestConsoleController* previous = self.externalGuestController;
+    self.externalGuestController = controller;
+
+    MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
+    if (controller != nil) {
+        router.activeGuestController = controller;
+    } else if (previous != nil) {
+        [router clearActiveGuestControllerIfMatches:previous];
+    }
+}
+
 - (void)attachExternalWindowScene:(UIWindowScene*)windowScene {
     if (windowScene == nil || self.externalWindow.windowScene == windowScene) return;
+
+    MosaicGuestConsoleController* previous = self.externalGuestController;
+    [MosaicRemoteInputRouter.sharedRouter clearActiveGuestControllerIfMatches:previous];
+    self.externalGuestController = nil;
+    self.desktopController.focusedGuestDidChangeHandler = nil;
     self.externalWindow.hidden = YES;
     self.externalWindow.rootViewController = nil;
-    [self clearExpectedExternalGuest];
-    self.externalGuestController = nil;
 
-    MosaicDesktopExperienceController* desktop = [[MosaicDesktopExperienceController alloc] init];
+    MosaicSceneDesktopExperienceController* desktop =
+        [[MosaicSceneDesktopExperienceController alloc] init];
+    __weak __typeof__(self) weakSelf = self;
+    desktop.focusedGuestDidChangeHandler = ^(MosaicGuestConsoleController* controller,
+                                             NSString* entryID) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) [self externalDesktopFocusedGuest:controller entryID:entryID];
+    };
+
     UIWindow* window = [[UIWindow alloc] initWithWindowScene:windowScene];
     window.rootViewController = desktop;
     window.backgroundColor = UIColor.blackColor;
@@ -145,12 +161,16 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 - (void)detachExternalWindowScene:(UIWindowScene*)windowScene {
     if (self.externalWindow == nil) return;
     if (windowScene != nil && self.externalWindow.windowScene != windowScene) return;
+
+    self.desktopController.focusedGuestDidChangeHandler = nil;
+    MosaicGuestConsoleController* previous = self.externalGuestController;
+    self.externalGuestController = nil;
+    [MosaicRemoteInputRouter.sharedRouter clearActiveGuestControllerIfMatches:previous];
+
     self.externalWindow.hidden = YES;
     self.externalWindow.rootViewController = nil;
     self.externalWindow = nil;
     self.desktopController = nil;
-    self.externalGuestController = nil;
-    [self clearExpectedExternalGuest];
     self.controllerButton.hidden = YES;
     [NSNotificationCenter.defaultCenter
         postNotificationName:MOSAICExternalDisplayDidDisconnectNotification object:self];
@@ -158,45 +178,15 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
 
 - (BOOL)launchEntryOnExternalDisplay:(MOSAICLibraryEntry*)entry {
     if (entry == nil || self.desktopController == nil) return NO;
-    MosaicRemoteInputRouter* router = MosaicRemoteInputRouter.sharedRouter;
-    if (router.hasActiveGuest && !self.hasExternalGuestInputTarget) return NO;
-    if (self.hasExternalGuestInputTarget || self.expectingExternalGuest) return NO;
-
     NSString* encoded = [entry.entryID stringByAddingPercentEncodingWithAllowedCharacters:
         NSCharacterSet.URLPathAllowedCharacterSet] ?: entry.entryID;
     NSURL* launchURL = [NSURL URLWithString:[NSString stringWithFormat:@"mosaic://launch/%@", encoded]];
     if (launchURL == nil) return NO;
-    self.expectingExternalGuest = YES;
-    self.expectedExternalEntryID = entry.entryID;
-    BOOL accepted = [self.desktopController handleMosaicLaunchURL:launchURL];
-    if (!accepted) [self clearExpectedExternalGuest];
-    return accepted;
-}
 
-- (void)clearExpectedExternalGuest {
-    self.expectingExternalGuest = NO;
-    self.expectedExternalEntryID = nil;
-}
-
-- (void)guestPreparationFailed:(NSNotification*)notification {
-    if (!self.expectingExternalGuest) return;
-    MOSAICLibraryEntry* entry = [notification.object isKindOfClass:MOSAICLibraryEntry.class]
-        ? (MOSAICLibraryEntry*)notification.object : nil;
-    if (entry == nil || ![entry.entryID isEqualToString:self.expectedExternalEntryID]) return;
-    [self clearExpectedExternalGuest];
-}
-
-- (void)remoteInputTargetChanged:(NSNotification*)notification {
-    (void)notification;
-    MosaicGuestConsoleController* current = MosaicRemoteInputRouter.sharedRouter.activeGuestController;
-    if (self.expectingExternalGuest && current != nil) {
-        self.externalGuestController = current;
-        [self clearExpectedExternalGuest];
-        return;
-    }
-    if (self.externalGuestController != nil && current != self.externalGuestController) {
-        self.externalGuestController = nil;
-    }
+    // The desktop launch coordinator/resource manager owns admission. This call
+    // only routes intent to the external scene; it must never infer capacity
+    // from whichever guest currently owns the phone's remote-input focus.
+    return [self.desktopController handleMosaicLaunchURL:launchURL];
 }
 
 - (nullable UIImage*)snapshotExternalDesktop {
