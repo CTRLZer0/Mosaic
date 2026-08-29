@@ -1,10 +1,11 @@
 #!/bin/bash
-# Mosaic — mobile host and AOT packaging
+# Mosaic — mobile host, AOT runners and File Provider packaging
 # Copyright (C) 2026 Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: builds, packages, signs, and installs the mobile host and runner slots.
+# Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-29 — require, sign and embed the VFS File Provider extension.
 # - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
 # - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
 
@@ -16,6 +17,8 @@ IDENTITY="${MOSAIC_SIGN_IDENTITY:-SIGNING_IDENTITY}"
 DEVICE="${1:-}"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 RUNNER_SLOTS=(0 1 2 3)
+VFS_GROUP="group.dev.mosaic.vfs"
+FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
 
 cd "$ROOT"
 
@@ -84,6 +87,22 @@ else
     done
 fi
 
+# Mosaic Drive is a separate, cold, nonreplicated File Provider. It receives
+# only group.dev.mosaic.vfs and cannot see any runner group or the host's
+# private Documents container.
+(cd ios/MosaicFileProvider && xcodegen generate --spec project.yml > /dev/null)
+if [ "${MOSAIC_SKIP_FILE_PROVIDER_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_FILE_PROVIDER_BUILD=1: riuso MosaicFileProvider.appex già compilata."
+else
+    xcodebuild -project ios/MosaicFileProvider/MosaicFileProvider.xcodeproj \
+        -target MosaicFileProvider \
+        -configuration Debug \
+        -sdk iphoneos \
+        CODE_SIGNING_ALLOWED=NO \
+        SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
+        OBJROOT="$(pwd)/ios/MosaicFileProvider/.build/obj" build
+fi
+
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
         [ -f "$f" ] || continue
@@ -99,9 +118,24 @@ latest_profile() {
     return 1
 }
 
+require_profile_group() {
+    local profile="$1" group="$2" label="$3"
+    security cms -D -i "$profile" 2>/dev/null > /tmp/mosaic-profile-groups.plist || {
+        echo "$label: provisioning profile non decodificabile." >&2
+        exit 1
+    }
+    if ! /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.security.application-groups' \
+        /tmp/mosaic-profile-groups.plist 2>/dev/null | grep -Fq "$group"; then
+        echo "$label: il provisioning profile non contiene l'app-group $group." >&2
+        exit 1
+    fi
+}
+
 OUT_APP="/tmp/MosaicMobile.app"
 RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
-rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT"
+FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
+FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
+rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 mkdir -p "$RUNNER_TMP_ROOT"
 if [ ! -d build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app ]; then
     echo "Prodotto host assente: eseguire prima una build di mosaic_mobile_host." >&2
@@ -117,7 +151,12 @@ for slot in "${RUNNER_SLOTS[@]}"; do
     fi
     cp -R "$source_appex" "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
 done
-xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT"
+if [ ! -d "$FILE_PROVIDER_SOURCE" ]; then
+    echo "Prodotto File Provider assente: $FILE_PROVIDER_SOURCE" >&2
+    exit 1
+fi
+cp -R "$FILE_PROVIDER_SOURCE" "$FILE_PROVIDER_TMP"
+xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -261,6 +300,7 @@ for slot in "${RUNNER_SLOTS[@]}"; do
 
     bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
     runner_profile=$(latest_profile "$bundle_id")
+    require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
     cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
 
     if [ -d "$APPEX_OUT/Frameworks" ]; then
@@ -282,16 +322,39 @@ for slot in "${RUNNER_SLOTS[@]}"; do
     cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex"
 done
 
+FILE_PROVIDER_PROFILE=$(latest_profile "$FILE_PROVIDER_BUNDLE_ID")
+require_profile_group "$FILE_PROVIDER_PROFILE" "$VFS_GROUP" "Mosaic File Provider"
+cp "$FILE_PROVIDER_PROFILE" "$FILE_PROVIDER_TMP/embedded.mobileprovision"
+xattr -cr "$FILE_PROVIDER_TMP"
+codesign --force --sign "$IDENTITY" \
+    --entitlements ios/MosaicFileProvider/MosaicFileProvider.entitlements \
+    --timestamp=none --generate-entitlement-der "$FILE_PROVIDER_TMP"
+actual_provider_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$FILE_PROVIDER_TMP/Info.plist")
+if [ "$actual_provider_identifier" != "$FILE_PROVIDER_BUNDLE_ID" ]; then
+    echo "File Provider: CFBundleIdentifier inatteso ($actual_provider_identifier)." >&2
+    exit 1
+fi
+codesign --verify --strict --verbose=2 "$FILE_PROVIDER_TMP"
+cp -R "$FILE_PROVIDER_TMP" "$OUT_APP/PlugIns/MosaicFileProvider.appex"
+
 # Packaging is all-or-nothing: never ship a build that advertises safe
-# concurrency but silently lacks one runner identity.
+# concurrency or Mosaic Drive but silently lacks an extension identity.
 for slot in "${RUNNER_SLOTS[@]}"; do
     if [ ! -d "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex" ]; then
         echo "Runner Slot${slot} non incorporato: packaging isolato incompleto." >&2
         exit 1
     fi
 done
+if [ ! -d "$OUT_APP/PlugIns/MosaicFileProvider.appex" ]; then
+    echo "MosaicFileProvider.appex non incorporata: Mosaic Drive incompleto." >&2
+    exit 1
+fi
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
+for slot in "${RUNNER_SLOTS[@]}"; do
+    require_profile_group "$HOST_PROFILE" "group.dev.mosaic.runner.slot${slot}" "Mosaic host"
+done
+require_profile_group "$HOST_PROFILE" "$VFS_GROUP" "Mosaic host"
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
 xattr -cr "$OUT_APP"
 codesign --force --sign "$IDENTITY" \
@@ -299,7 +362,7 @@ codesign --force --sign "$IDENTITY" \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP (4 runner AOT Slot0…Slot3 isolati)"
+echo "Bundle firmato: $OUT_APP (4 runner AOT isolati + Mosaic Drive File Provider)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
