@@ -3,21 +3,33 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: allocation-free C path checks used by libSystem interposers.
+ * Module: low-overhead C path checks used by libSystem interposers.
  * Changelog:
+ * - 2026-08-29: canonicalize executable/load boundaries to close symlink escapes.
+ * - 2026-08-29: deny unconstrained @rpath dlopen by default; keep an explicit compatibility opt-in.
  * - 2026-08-28: initial strict-by-default dynamic-load and exec policy.
  */
 #ifndef MOSAIC_SANDBOX_FAST_PATH_H
 #define MOSAIC_SANDBOX_FAST_PATH_H
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-static inline int mosaicSandboxFastPathDisabled(void) {
-    const char* value = getenv("MOSAIC_SANDBOX_ENABLED");
+static inline int mosaicSandboxFastPathFalseValue(const char* value) {
     return value != NULL &&
            (strcmp(value, "0") == 0 || strcmp(value, "false") == 0 ||
-            strcmp(value, "off") == 0);
+            strcmp(value, "off") == 0 || strcmp(value, "no") == 0);
+}
+
+static inline int mosaicSandboxFastPathTrueValue(const char* value) {
+    return value != NULL &&
+           (strcmp(value, "1") == 0 || strcmp(value, "true") == 0 ||
+            strcmp(value, "on") == 0 || strcmp(value, "yes") == 0);
+}
+
+static inline int mosaicSandboxFastPathDisabled(void) {
+    return mosaicSandboxFastPathFalseValue(getenv("MOSAIC_SANDBOX_ENABLED"));
 }
 
 static inline int mosaicSandboxFastPathHasTraversal(const char* path) {
@@ -37,10 +49,8 @@ static inline int mosaicSandboxFastPathHasTraversal(const char* path) {
 static inline int mosaicSandboxFastPathWithin(const char* path, const char* root) {
     if (path == NULL || root == NULL || path[0] == '\0' || root[0] == '\0') return 0;
     // iOS commonly exposes the same container through both `/var/...` and
-    // its canonical `/private/var/...` spelling. Environment values supplied
-    // by Foundation use the former while libc/execve can report the latter;
-    // compare the normalized spellings so the boundary does not reject a
-    // path that is still inside the exact same guest container.
+    // `/private/var/...`. This lexical helper is still useful as a cheap first
+    // rejection; security-sensitive absolute paths are canonicalized below.
     if (strncmp(path, "/private/", 9) == 0) path += 8;
     if (strncmp(root, "/private/", 9) == 0) root += 8;
     const size_t rootLength = strlen(root);
@@ -49,40 +59,72 @@ static inline int mosaicSandboxFastPathWithin(const char* path, const char* root
     return path[rootLength] == '\0' || path[rootLength] == '/';
 }
 
-static inline int mosaicSandboxFastPathIsDyldRelative(const char* path) {
+static inline int mosaicSandboxFastPathCanonicalWithin(const char* path, const char* root) {
+    if (path == NULL || root == NULL || path[0] != '/' || root[0] != '/') return 0;
+    if (mosaicSandboxFastPathHasTraversal(path) ||
+        !mosaicSandboxFastPathWithin(path, root)) {
+        return 0;
+    }
+
+    // `dlopen` and `execve` are cold operations compared with normal guest I/O,
+    // so paying for realpath here is preferable to accepting a symlink planted
+    // inside an otherwise trusted bundle that resolves into another container.
+    char canonicalPath[PATH_MAX];
+    char canonicalRoot[PATH_MAX];
+    if (realpath(path, canonicalPath) == NULL ||
+        realpath(root, canonicalRoot) == NULL) {
+        return 0; // fail closed when an absolute target cannot be resolved
+    }
+    return mosaicSandboxFastPathWithin(canonicalPath, canonicalRoot);
+}
+
+static inline int mosaicSandboxFastPathIsLoaderRelative(const char* path) {
     return path != NULL &&
-           (strncmp(path, "@rpath/", 7) == 0 ||
-            strncmp(path, "@loader_path/", 13) == 0 ||
+           (strncmp(path, "@loader_path/", 13) == 0 ||
             strncmp(path, "@executable_path/", 17) == 0);
 }
 
+static inline int mosaicSandboxFastPathIsRPathRelative(const char* path) {
+    return path != NULL && strncmp(path, "@rpath/", 7) == 0;
+}
+
+static inline int mosaicSandboxFastPathAllowsRPathCompatibility(void) {
+    // @rpath resolution follows LC_RPATH entries controlled by the guest image.
+    // Strict mode therefore rejects explicit @rpath dlopen calls unless the user
+    // opted into compatibility. Normal Mach-O dependency resolution is unaffected.
+    return mosaicSandboxFastPathTrueValue(getenv("MOSAIC_SANDBOX_ALLOW_RPATH_DLOPEN"));
+}
+
 static inline int mosaicSandboxFastPathSystemReadable(const char* path) {
-    return mosaicSandboxFastPathWithin(path, "/System/Library") ||
-           mosaicSandboxFastPathWithin(path, "/usr/lib");
+    return mosaicSandboxFastPathCanonicalWithin(path, "/System/Library") ||
+           mosaicSandboxFastPathCanonicalWithin(path, "/usr/lib");
 }
 
 static inline int mosaicSandboxFastPathGuestExecutable(const char* path) {
     if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
     const char* bundleRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
-    if (mosaicSandboxFastPathWithin(path, bundleRoot)) return 1;
+    if (mosaicSandboxFastPathCanonicalWithin(path, bundleRoot)) return 1;
 
     // Optional immutable runtime root for Mosaic-owned helper images. It is
     // deliberately separate from guest data/cache roots: writable guest data
     // must never become executable merely because it lives in the container.
     const char* runtimeRoot = getenv("MOSAIC_SANDBOX_RUNTIME_ROOT");
-    return mosaicSandboxFastPathWithin(path, runtimeRoot);
+    return mosaicSandboxFastPathCanonicalWithin(path, runtimeRoot);
 }
 
 static inline int mosaicSandboxFastPathRunnerFramework(const char* path) {
     if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
     const char* frameworksRoot = getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH");
-    return mosaicSandboxFastPathWithin(path, frameworksRoot);
+    return mosaicSandboxFastPathCanonicalWithin(path, frameworksRoot);
 }
 
 static inline int mosaicSandboxFastPathAllowsDynamicLoad(const char* path) {
     if (mosaicSandboxFastPathDisabled() || path == NULL) return 1;
     if (mosaicSandboxFastPathHasTraversal(path)) return 0;
-    if (mosaicSandboxFastPathIsDyldRelative(path)) return 1;
+    if (mosaicSandboxFastPathIsLoaderRelative(path)) return 1;
+    if (mosaicSandboxFastPathIsRPathRelative(path)) {
+        return mosaicSandboxFastPathAllowsRPathCompatibility();
+    }
     if (path[0] != '/') return 0;
     return mosaicSandboxFastPathGuestExecutable(path) ||
            mosaicSandboxFastPathRunnerFramework(path) ||
