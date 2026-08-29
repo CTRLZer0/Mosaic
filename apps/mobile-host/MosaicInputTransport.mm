@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: coalesce each idle period to one retry-safe fast-input doorbell.
  * - 2026-08-29: replace periodic fast-input drain wakeups with an armed Darwin doorbell.
  * - 2026-08-29: resolve binary and JSON input lanes from generation-bound slot keys.
  * - 2026-08-29: protect ring create/map paths with no-follow openat directory traversal.
@@ -38,8 +39,6 @@ static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
 
-// Keep the old writer available only for legacy/non-slot input keys while
-// existing development bundles transition to strict slot packaging.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
     NSString* inputKey, NSDictionary<NSString*, id>* event);
 
@@ -109,12 +108,10 @@ static NSString* MosaicFastInputNotificationName(NSString* inputKey) {
         ? [kMosaicFastInputNotifyPrefix stringByAppendingString:safeKey] : nil;
 }
 
-static void MosaicPostFastInputWake(NSString* inputKey) {
+static BOOL MosaicPostFastInputWake(NSString* inputKey) {
     NSString* name = MosaicFastInputNotificationName(inputKey);
-    if (name.length == 0) return;
-    // The notification is only a doorbell. The mmap ring remains the sole
-    // source of truth, so duplicate/spurious notifications are harmless.
-    (void)notify_post(name.UTF8String);
+    if (name.length == 0) return NO;
+    return notify_post(name.UTF8String) == NOTIFY_STATUS_OK;
 }
 
 static NSString* MosaicInputAppGroup(NSString* inputKey) {
@@ -216,12 +213,9 @@ static BOOL MosaicPrepareRingFileDescriptorAt(int directoryFD, const char* filen
     if (directoryFD < 0 || filename == NULL || filename[0] == '\0' ||
         outputFD == NULL || outputRing == NULL) return NO;
 
-    if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) {
-        return YES;
-    }
+    if (MosaicCreateFreshRingFileAt(directoryFD, filename, outputFD, outputRing)) return YES;
 
-    int fd = openat(directoryFD, filename,
-                    O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    int fd = openat(directoryFD, filename, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return NO;
     struct stat attributes;
     const size_t length = mosaic_input_ring_bytes();
@@ -342,9 +336,7 @@ static BOOL MosaicWriteInputTextSidecarLocked(NSString* appGroupIdentifier,
     if (appGroupIdentifier.length == 0 || safeInputKey.length == 0 ||
         utf8.length <= MOSAIC_INPUT_RING_CHARACTER_BYTES ||
         utf8.length > kMosaicInputTextSidecarMaximumBytes || record == NULL ||
-        outputSessionFD == NULL || outputFilename == NULL) {
-        return NO;
-    }
+        outputSessionFD == NULL || outputFilename == NULL) return NO;
 
     int sessionFD = MosaicOpenInputTextSessionDirectory(appGroupIdentifier, safeInputKey);
     if (sessionFD < 0) return NO;
@@ -409,16 +401,12 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     MOSAICGuestInputEvent normalized = MosaicSanitizeTypedEvent(event);
-    if (normalized.kind == MOSAICGuestInputKindInvalid) {
-        return MOSAICFastInputResultUnsupported;
-    }
+    if (normalized.kind == MOSAICGuestInputKindInvalid) return MOSAICFastInputResultUnsupported;
 
     NSString* text = characters ?: @"";
     NSData* utf8 = MosaicInputKindCarriesText(normalized.kind) ? MosaicUTF8InputData(text) : nil;
     if (text.length > 0 && utf8 == nil) return MOSAICFastInputResultUnsupported;
-    if (utf8.length > kMosaicInputTextSidecarMaximumBytes) {
-        return MOSAICFastInputResultUnsupported;
-    }
+    if (utf8.length > kMosaicInputTextSidecarMaximumBytes) return MOSAICFastInputResultUnsupported;
 
     MosaicInputRingRecord record = {};
     record.kind = normalized.kind;
@@ -454,8 +442,11 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
 
     const int sent = mosaic_input_ring_push(mapping.ring, &record);
-    const BOOL shouldWake = sent && mosaic_input_ring_consumer_needs_wakeup(mapping.ring);
-    NSString* wakeInputKey = shouldWake ? mapping.inputKey : nil;
+    if (sent && mosaic_input_ring_claim_consumer_wakeup(mapping.ring)) {
+        if (!MosaicPostFastInputWake(mapping.inputKey)) {
+            mosaic_input_ring_retry_consumer_wakeup(mapping.ring);
+        }
+    }
     if (sidecarDirectoryFD >= 0) {
         if (!sent && sidecarFilename.length > 0) {
             unlinkat(sidecarDirectoryFD, sidecarFilename.UTF8String, 0);
@@ -464,7 +455,6 @@ MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     }
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
-    if (shouldWake) MosaicPostFastInputWake(wakeInputKey);
     if (sent) return MOSAICFastInputResultSent;
     if (mosaic_input_ring_kind_is_coalescible(normalized.kind)) {
         return MOSAICFastInputResultDroppedCoalescible;
@@ -486,19 +476,15 @@ static NSDictionary<NSString*, id>* MosaicLegacyPayloadForTypedEvent(
         case MOSAICGuestInputKindMouseUp:
             return @{
                 @"kind": kind,
-                @"x": @(event.x),
-                @"y": @(event.y),
-                @"buttons": @(event.buttons),
-                @"button": @(event.button),
+                @"x": @(event.x), @"y": @(event.y),
+                @"buttons": @(event.buttons), @"button": @(event.button),
                 @"modifiers": @(event.modifiers),
             };
         case MOSAICGuestInputKindScroll:
             return @{
                 @"kind": kind,
-                @"x": @(event.x),
-                @"y": @(event.y),
-                @"deltaX": @(event.deltaX),
-                @"deltaY": @(event.deltaY),
+                @"x": @(event.x), @"y": @(event.y),
+                @"deltaX": @(event.deltaX), @"deltaY": @(event.deltaY),
                 @"modifiers": @(event.modifiers),
             };
         case MOSAICGuestInputKindKeyDown:
@@ -566,9 +552,7 @@ BOOL MOSAICSendGuestTypedInputEvent(NSString* inputKey,
     MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
         appGroup, inputKey, event, characters);
     if (fast == MOSAICFastInputResultSent ||
-        fast == MOSAICFastInputResultDroppedCoalescible) {
-        return YES;
-    }
+        fast == MOSAICFastInputResultDroppedCoalescible) return YES;
 
     NSDictionary<NSString*, id>* fallback = MosaicLegacyPayloadForTypedEvent(event, characters);
     if (fallback == nil) return NO;
@@ -618,9 +602,7 @@ BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
         MOSAICFastInputResult fast = MOSAICSendGuestFastInputRecord(
             appGroup, inputKey, &typed, characters);
         if (fast == MOSAICFastInputResultSent ||
-            fast == MOSAICFastInputResultDroppedCoalescible) {
-            return YES;
-        }
+            fast == MOSAICFastInputResultDroppedCoalescible) return YES;
     }
 
     if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {
