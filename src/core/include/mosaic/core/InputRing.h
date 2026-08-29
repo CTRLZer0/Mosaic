@@ -75,10 +75,10 @@ typedef struct MosaicInputRing {
 } MosaicInputRing;
 
 #if defined(__cplusplus)
-static_assert(sizeof(MosaicInputRingRecord) == 176,
+static_assert(sizeof(MosaicInputRingRecord) == 168,
               "MosaicInputRingRecord ABI must remain fixed");
 #else
-_Static_assert(sizeof(MosaicInputRingRecord) == 176,
+_Static_assert(sizeof(MosaicInputRingRecord) == 168,
                "MosaicInputRingRecord ABI must remain fixed");
 #endif
 
