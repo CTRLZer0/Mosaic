@@ -79,6 +79,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicPhoneController.mm
     MosaicPhoneController+GuestLifecycle.mm
     MosaicPhoneExperienceController.mm
+    MosaicScenePhoneExperienceController.mm
     MosaicStoreClient.mm
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
