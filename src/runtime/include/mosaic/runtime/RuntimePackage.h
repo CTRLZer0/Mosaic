@@ -7,6 +7,7 @@
  * Module: Versioned package metadata used to install and activate Node.js,
  *         CPython, Bun and native tools without hard-coding versions in Mosaic.
  * Changelog:
+ * - 2026-08-29: persist canonical package manifests for restart-safe activation.
  * - 2026-08-29: initial package/update contract.
  */
 #pragma once
@@ -54,6 +55,12 @@ struct RuntimePackageManifest {
 /// any language runtime or JSON library is available.
 core::Status parseRuntimePackageManifest(std::string_view text,
                                          RuntimePackageManifest& out);
+
+/// Serializes a validated manifest to Mosaic's canonical stable form. Stores
+/// persist this exact metadata beside each installed version so ACTIVE runtime
+/// discovery survives process/app restarts without consulting the network.
+core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manifest,
+                                              std::string& out);
 
 /// Strict numeric dotted-version comparison. Pre-release suffixes sort below
 /// the corresponding stable release. Returns -1, 0 or 1.
