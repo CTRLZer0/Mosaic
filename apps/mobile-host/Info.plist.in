@@ -87,7 +87,11 @@
     <key>MinimumOSVersion</key>
     <string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Mosaic uses the local network only when a guest application you run requests LAN services.</string>
+    <string>Mosaic uses the local network for guest LAN services and, when you explicitly enable Device Lab, to connect securely to Mosaic Compatibility Studio.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_mosaiclab._tcp</string>
+    </array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
         <string>dev.mosaic.Mobile.toolchain-refresh</string>
