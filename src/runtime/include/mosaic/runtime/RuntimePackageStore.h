@@ -6,6 +6,7 @@
  *
  * Module: Staging, atomic activation and rollback for updateable runtimes.
  * Changelog:
+ * - 2026-08-29: enumerate installed package identities for automatic bootstrap.
  * - 2026-08-29: persist/read manifests beside installed versions.
  * - 2026-08-29: initial implementation contract.
  */
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 #include <mosaic/runtime/RuntimePackage.h>
@@ -37,6 +39,7 @@ public:
     core::Status activate(std::string_view packageID, std::string_view version);
     core::Status rollback(std::string_view packageID);
 
+    std::vector<std::string> packageIDs() const;
     std::optional<std::string> activeVersion(std::string_view packageID) const;
     std::optional<std::string> previousVersion(std::string_view packageID) const;
     core::Status manifestForVersion(std::string_view packageID,
