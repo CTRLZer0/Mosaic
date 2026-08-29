@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Best-effort BGAppRefresh execution and rescheduling for toolchain sources.
  * Changelog:
+ * - 2026-08-29: reschedule when persistent source preferences change.
  * - 2026-08-29: add minimum retry spacing and suppress deprecated-submit warnings.
  * - 2026-08-29: initial scheduler.
  */
@@ -55,6 +56,14 @@ static const NSTimeInterval kMinimumBackgroundRetryDelay = 15.0 * 60.0;
             NSLog(@"[MosaicToolchains] BGAppRefresh registration rejected for %@",
                   MOSAICToolchainRefreshTaskIdentifier);
         }
+
+        [NSNotificationCenter.defaultCenter
+            addObserverForName:NSUserDefaultsDidChangeNotification
+                        object:NSUserDefaults.standardUserDefaults
+                         queue:NSOperationQueue.mainQueue
+                    usingBlock:^(__unused NSNotification* notification) {
+            [self scheduleNextRefresh];
+        }];
     });
 }
 
