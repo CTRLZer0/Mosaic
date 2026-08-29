@@ -17,9 +17,11 @@ NS_ASSUME_NONNULL_BEGIN
 static NSString* const kMosaicReduceMotionKey = @"MOSAICReduceMotion";
 
 @interface MosaicDesktopController (DockVisibilityPrivate)
-@property(nonatomic, strong) MosaicDesktopDockView* dockView;
-@property(nonatomic, assign) BOOL dockVisible;
-@property(nonatomic, assign) NSUInteger dockVisibilityGeneration;
+- (MosaicDesktopDockView*)dockView;
+- (BOOL)dockVisible;
+- (void)setDockVisible:(BOOL)visible;
+- (NSUInteger)dockVisibilityGeneration;
+- (void)setDockVisibilityGeneration:(NSUInteger)generation;
 - (CGAffineTransform)hiddenDockTransform;
 - (void)layoutDesktopIconGrid;
 @end
@@ -27,15 +29,16 @@ static NSString* const kMosaicReduceMotionKey = @"MOSAICReduceMotion";
 @implementation MosaicDesktopController (DockVisibility)
 
 - (void)desktopDockDidRequestHide:(MosaicDesktopDockView*)dock {
-    if (dock == nil || dock != self.dockView || !self.dockVisible) return;
+    MosaicDesktopDockView* liveDock = [self dockView];
+    if (dock == nil || dock != liveDock || ![self dockVisible]) return;
 
-    self.dockVisibilityGeneration += 1;
-    self.dockVisible = NO;
+    [self setDockVisibilityGeneration:[self dockVisibilityGeneration] + 1];
+    [self setDockVisible:NO];
     BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:kMosaicReduceMotionKey];
     void (^changes)(void) = ^{
-        self.dockView.transform = [self hiddenDockTransform];
-        self.dockView.alpha = 0.0;
-        self.dockView.userInteractionEnabled = NO;
+        liveDock.transform = [self hiddenDockTransform];
+        liveDock.alpha = 0.0;
+        liveDock.userInteractionEnabled = NO;
         [self layoutDesktopIconGrid];
         [self.view layoutIfNeeded];
     };
