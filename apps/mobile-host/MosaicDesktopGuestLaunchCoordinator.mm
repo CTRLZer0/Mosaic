@@ -5,10 +5,10 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: track live/prepared guests weakly instead of abusing remote-input focus.
  * - 2026-08-29: gate concurrent guests on strict slot packaging instead of a static flag.
  * - 2026-08-29: publish preparation failures for cross-scene state cleanup.
  * - 2026-08-29: enforce the legacy single-guest gate across every presenter.
- * - 2026-08-29: publish the prepared controller to the weak remote-input router.
  * - 2026-08-28: expose isolated-concurrency capability separately from windowing.
  * - 2026-08-28: ensure embedded guests receive an appearance transition after attachment.
  */
@@ -16,7 +16,6 @@
 
 #import "MosaicGuestConsoleController.h"
 #import "MosaicLibrary.h"
-#import "MosaicRemoteInputRouter.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
@@ -66,6 +65,10 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 }
 @end
 
+@interface MosaicDesktopGuestLaunchCoordinator ()
+@property(nonatomic, strong) NSHashTable<MosaicGuestConsoleController*>* preparedControllers;
+@end
+
 @implementation MosaicDesktopGuestLaunchCoordinator
 
 + (instancetype)sharedCoordinator {
@@ -73,6 +76,19 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{ coordinator = [[self alloc] init]; });
     return coordinator;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _preparedControllers = [NSHashTable weakObjectsHashTable];
+    }
+    return self;
+}
+
+- (BOOL)hasPreparedGuest {
+    NSAssert(NSThread.isMainThread, @"Guest presenter registry is main-thread owned.");
+    return self.preparedControllers.allObjects.count > 0;
 }
 
 - (BOOL)supportsConcurrentIsolatedGuests {
@@ -93,9 +109,10 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
     }
 
     // Fail closed on development/legacy packages that do not contain the four
-    // independently entitled runner identities. A second scene must not bypass
-    // this check through a different presenter.
-    if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
+    // independently entitled runner identities. This registry tracks actual
+    // presenter-owned controllers, not whichever guest happens to own remote
+    // phone input at this instant.
+    if (!self.supportsConcurrentIsolatedGuests && [self hasPreparedGuest]) {
         MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
             7, @"Un guest Mosaic è già attivo. Questa build non contiene ancora tutte le runner slot isolate richieste per avviare un secondo guest."), completion);
         return;
@@ -146,7 +163,7 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         dispatch_async(dispatch_get_main_queue(), ^{
             // Re-check after asynchronous preparation to close the race between
             // two scenes when strict slot packaging is unavailable.
-            if (!self.supportsConcurrentIsolatedGuests && MosaicRemoteInputRouter.sharedRouter.hasActiveGuest) {
+            if (!self.supportsConcurrentIsolatedGuests && [self hasPreparedGuest]) {
                 MOSAICFinishGuestPreparation(entry, nil, MOSAICDesktopLaunchError(
                     7, @"Un altro guest ha acquisito il runner durante la preparazione."), completion);
                 return;
@@ -156,7 +173,7 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
                            appName:entry.name
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
-            MosaicRemoteInputRouter.sharedRouter.activeGuestController = controller;
+            [self.preparedControllers addObject:controller];
             MOSAICFinishGuestPreparation(entry, controller, nil, completion);
         });
     });
