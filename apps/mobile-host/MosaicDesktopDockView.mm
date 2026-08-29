@@ -5,6 +5,9 @@
  *
  * Module: Liquid-Glass-capable dock with pinned and live application state.
  * Changelog:
+ * - 2026-08-29: add Store as a first-class system application.
+ * - 2026-08-29: add app context menus for reopen, hide, terminate and pinning.
+ * - 2026-08-29: add direct dock-hide action and shaped context previews.
  * - 2026-08-29: add first-class Files and Terminal system-app launchers.
  * - 2026-08-28: show user-pinned applications plus unpinned running sessions.
  * - 2026-08-28: prefer Liquid Glass when the host SDK/runtime exposes it.
@@ -114,12 +117,13 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 
 @end
 
-@interface MosaicDesktopDockView ()
+@interface MosaicDesktopDockView () <UIContextMenuInteractionDelegate>
 @property(nonatomic, strong) UIVisualEffectView* materialView;
 @property(nonatomic, strong) UIStackView* stackView;
 @property(nonatomic, strong) UIButton* libraryButton;
 @property(nonatomic, strong) UIButton* filesButton;
 @property(nonatomic, strong) UIButton* terminalButton;
+@property(nonatomic, strong) UIButton* storeButton;
 @property(nonatomic, strong) UIButton* settingsButton;
 @property(nonatomic, strong) UIButton* edgeButton;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* states;
@@ -161,6 +165,9 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     self.terminalButton = [self chromeButtonWithImage:@"terminal.fill"
                                          accessibility:@"Terminale Mosaic"
                                                 action:@selector(terminalTapped)];
+    self.storeButton = [self chromeButtonWithImage:@"bag.fill"
+                                      accessibility:@"Store Mosaic"
+                                             action:@selector(storeTapped)];
     self.settingsButton = [self chromeButtonWithImage:@"gearshape.fill"
                                          accessibility:@"Impostazioni Mosaic"
                                                 action:@selector(settingsTapped)];
@@ -274,6 +281,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
         ? (MOSAICDockApplicationState)state.integerValue : MOSAICDockApplicationStateIdle;
     [button addTarget:self action:@selector(applicationTapped:)
      forControlEvents:UIControlEventPrimaryActionTriggered];
+    [button addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
     [self.stackView addArrangedSubview:button];
 }
 
@@ -286,6 +294,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     [self.stackView addArrangedSubview:self.libraryButton];
     [self.stackView addArrangedSubview:self.filesButton];
     [self.stackView addArrangedSubview:self.terminalButton];
+    [self.stackView addArrangedSubview:self.storeButton];
     [self.stackView addArrangedSubview:[self separatorForCurrentAxis]];
 
     NSArray<MOSAICLibraryEntry*>* pinned = MOSAICDesktopLayoutStore.sharedStore.pinnedDockEntries;
@@ -338,6 +347,102 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     }
 }
 
+#pragma mark - App context menus
+
+- (UIContextMenuConfiguration*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+                       configurationForMenuAtLocation:(CGPoint)location {
+    (void)location;
+    MosaicDockApplicationButton* button = [interaction.view isKindOfClass:MosaicDockApplicationButton.class]
+        ? (MosaicDockApplicationButton*)interaction.view : nil;
+    MOSAICLibraryEntry* entry = button.entry;
+    if (entry == nil) return nil;
+
+    __weak __typeof__(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:entry.entryID
+                                                   previewProvider:nil
+                                                    actionProvider:^UIMenu* _Nullable(NSArray<UIMenuElement*>* suggested) {
+        (void)suggested;
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return nil;
+
+        NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
+        NSString* openTitle = button.applicationState == MOSAICDockApplicationStateMinimized
+            ? @"Mostra" : @"Apri";
+        [actions addObject:[UIAction actionWithTitle:openTitle
+                                               image:[UIImage systemImageNamed:@"arrow.up.forward.app"]
+                                          identifier:nil
+                                             handler:^(__kindof UIAction* action) {
+            (void)action;
+            [self.delegate desktopDock:self didActivateEntry:entry];
+        }]];
+
+        if (button.applicationState != MOSAICDockApplicationStateIdle) {
+            if (button.applicationState != MOSAICDockApplicationStateMinimized &&
+                [self.delegate respondsToSelector:@selector(desktopDock:didRequestMinimizeEntry:)]) {
+                [actions addObject:[UIAction actionWithTitle:@"Nascondi"
+                                                       image:[UIImage systemImageNamed:@"minus.rectangle"]
+                                                  identifier:nil
+                                                     handler:^(__kindof UIAction* action) {
+                    (void)action;
+                    [self.delegate desktopDock:self didRequestMinimizeEntry:entry];
+                }]];
+            }
+
+            if ([self.delegate respondsToSelector:@selector(desktopDock:didRequestTerminateEntry:)]) {
+                UIAction* terminate = [UIAction actionWithTitle:@"Termina"
+                                                         image:[UIImage systemImageNamed:@"xmark.circle"]
+                                                    identifier:nil
+                                                       handler:^(__kindof UIAction* action) {
+                    (void)action;
+                    [self.delegate desktopDock:self didRequestTerminateEntry:entry];
+                }];
+                terminate.attributes = UIMenuElementAttributesDestructive;
+                [actions addObject:terminate];
+            }
+        }
+
+        MOSAICDesktopLayoutStore* layout = MOSAICDesktopLayoutStore.sharedStore;
+        BOOL pinned = [layout isEntryPinnedToDock:entry];
+        [actions addObject:[UIAction actionWithTitle:pinned ? @"Rimuovi dal Dock" : @"Fissa nel Dock"
+                                               image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"]
+                                          identifier:nil
+                                             handler:^(__kindof UIAction* action) {
+            (void)action;
+            [layout setEntry:entry pinnedToDock:!pinned];
+        }]];
+
+        if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestHide:)]) {
+            [actions addObject:[UIAction actionWithTitle:@"Nascondi Dock"
+                                                   image:[UIImage systemImageNamed:@"dock.rectangle"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [self.delegate desktopDockDidRequestHide:self];
+            }]];
+        }
+        return [UIMenu menuWithTitle:entry.name ?: @"" children:actions];
+    }];
+}
+
+- (UITargetedPreview*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+    previewForHighlightingMenuWithConfiguration:(UIContextMenuConfiguration*)configuration {
+    (void)configuration;
+    MosaicDockApplicationButton* button = [interaction.view isKindOfClass:MosaicDockApplicationButton.class]
+        ? (MosaicDockApplicationButton*)interaction.view : nil;
+    if (button == nil) return nil;
+    UIPreviewParameters* parameters = [[UIPreviewParameters alloc] init];
+    parameters.backgroundColor = UIColor.clearColor;
+    parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:button.iconView.bounds cornerRadius:13.0];
+    return [[UITargetedPreview alloc] initWithView:button.iconView parameters:parameters];
+}
+
+- (UITargetedPreview*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+    previewForDismissingMenuWithConfiguration:(UIContextMenuConfiguration*)configuration {
+    return [self contextMenuInteraction:interaction previewForHighlightingMenuWithConfiguration:configuration];
+}
+
+#pragma mark - Actions
+
 - (void)applicationTapped:(MosaicDockApplicationButton*)sender {
     if (sender.entry != nil) [self.delegate desktopDock:self didActivateEntry:sender.entry];
 }
@@ -349,6 +454,10 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 - (void)terminalTapped {
     if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestTerminal:)])
         [self.delegate desktopDockDidRequestTerminal:self];
+}
+- (void)storeTapped {
+    if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestStore:)])
+        [self.delegate desktopDockDidRequestStore:self];
 }
 - (void)settingsTapped { [self.delegate desktopDockDidRequestSettings:self]; }
 - (void)edgeTapped { [self.delegate desktopDockDidRequestEdgeChange:self]; }
