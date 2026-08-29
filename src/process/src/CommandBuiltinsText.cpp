@@ -4,13 +4,16 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: bounded text-processing commands used by the virtual CLI runtime.
- * Changelog: 2026-08-27 — initial grep/head/tail/sort/uniq/wc compatibility set.
+ * Changelog:
+ * - 2026-08-29: support grep -E/-F and combined installer flags.
+ * - 2026-08-27: initial grep/head/tail/sort/uniq/wc compatibility set.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include "CommandRuntimeInternal.h"
 
 #include <algorithm>
 #include <cctype>
+#include <regex>
 #include <sstream>
 
 namespace mosaic::process::detail {
@@ -69,30 +72,53 @@ std::optional<CommandResult> runTextBuiltin(const CommandRuntime& runtime,
         bool lineNumbers = false;
         bool invert = false;
         bool quiet = false;
+        bool extendedRegex = false;
+        bool fixedStrings = false;
         size_t index = 1;
         for (; index < argv.size() && argv[index].size() > 1 && argv[index][0] == '-'; ++index) {
+            if (argv[index] == "--") { ++index; break; }
             const std::string& option = argv[index];
             for (size_t flag = 1; flag < option.size(); ++flag) {
                 if (option[flag] == 'i') ignoreCase = true;
                 else if (option[flag] == 'n') lineNumbers = true;
                 else if (option[flag] == 'v') invert = true;
                 else if (option[flag] == 'q') quiet = true;
+                else if (option[flag] == 'E') extendedRegex = true;
+                else if (option[flag] == 'F') fixedStrings = true;
                 else return failure(kUsageError, "grep: unsupported option");
             }
         }
+        if (extendedRegex && fixedStrings) return failure(kUsageError, "grep: -E and -F are mutually exclusive");
         if (index >= argv.size()) return failure(kUsageError, "grep: missing pattern");
         std::string pattern = argv[index++];
         std::string error;
         const auto input = loadTextInput(runtime, environment, argv, index, standardInput, error);
         if (!input.has_value()) return failure(1, "grep: " + error);
-        if (ignoreCase) pattern = lowercase(std::move(pattern));
+
+        std::optional<std::regex> expression;
+        if (extendedRegex) {
+            try {
+                auto flags = std::regex_constants::extended;
+                if (ignoreCase) flags |= std::regex_constants::icase;
+                expression.emplace(pattern, flags);
+            } catch (const std::regex_error& regexError) {
+                return failure(2, std::string("grep: invalid regular expression: ") + regexError.what());
+            }
+        } else if (ignoreCase) {
+            pattern = lowercase(std::move(pattern));
+        }
 
         CommandResult result;
         bool matchedAny = false;
         const auto lines = logicalLines(*input);
         for (size_t lineIndex = 0; lineIndex < lines.size(); ++lineIndex) {
-            const std::string compared = ignoreCase ? lowercase(lines[lineIndex]) : lines[lineIndex];
-            bool matches = compared.find(pattern) != std::string::npos;
+            bool matches = false;
+            if (expression.has_value()) {
+                matches = std::regex_search(lines[lineIndex], *expression);
+            } else {
+                const std::string compared = ignoreCase ? lowercase(lines[lineIndex]) : lines[lineIndex];
+                matches = compared.find(pattern) != std::string::npos;
+            }
             if (invert) matches = !matches;
             if (!matches) continue;
             matchedAny = true;
