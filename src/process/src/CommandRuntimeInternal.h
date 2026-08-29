@@ -127,6 +127,11 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
                                              CommandEnvironment& environment,
                                              std::string_view standardInput,
                                              const std::string& name);
+std::optional<CommandResult> runArchiveBuiltin(const CommandRuntime& runtime,
+                                               const std::vector<std::string>& argv,
+                                               CommandEnvironment& environment,
+                                               std::string_view standardInput,
+                                               const std::string& name);
 
 CommandResult runBuiltin(const CommandRuntime& runtime,
                          const std::vector<std::string>& argv,
