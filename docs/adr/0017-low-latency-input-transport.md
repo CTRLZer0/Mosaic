@@ -41,6 +41,8 @@ This deliberately avoids separate input policies for iPhone, iPad, external-disp
 
 If mmap/app-group setup is unavailable, the event falls back to JSON. A coalescible event is considered intentionally dropped only when a valid mapped ring is under backpressure.
 
+The binary record carries up to 96 bytes of UTF-8 key/text data. A larger `insertText:` payload, such as a paste or IME commit, is never truncated or split at an arbitrary UTF-8 boundary: the fast path rejects it and the public router sends the complete payload through JSON instead.
+
 ### Guest wakeup
 
 The AppKit compatibility process does not continuously poll for ring creation.
@@ -48,6 +50,8 @@ The AppKit compatibility process does not continuously poll for ring creation.
 Before the ring exists it watches the shared input directory using a vnode dispatch source. Creation/extension of the ring wakes the guest, which maps and validates it. A short delayed retry closes the `ftruncate` versus metadata-publication race.
 
 After attachment, an `NSTimer` in `NSRunLoopCommonModes` drains the ring at 120 Hz. This wakes the AppKit run loop independently of the legacy 50 ms JSON/control polling interval without forcing the entire application loop to spin at a higher frequency.
+
+The runner sets `MOSAIC_GUEST_FRAME_KEY` before compatibility frameworks are loaded, so the AppKit transport constructor resolves the same per-request key used by the host ring producer.
 
 ### Drain behavior
 
@@ -64,6 +68,7 @@ The existing JSONL channel remains for:
 - menu snapshot requests;
 - menu actions;
 - unsupported/rare control records;
+- oversized text input that cannot fit losslessly in a fixed binary record;
 - degraded fallback when the fast transport cannot be established.
 
 Keeping the control plane readable is useful for diagnostics and does not affect pointer hot paths.
@@ -72,7 +77,7 @@ Keeping the control plane readable is useful for diagnostics and does not affect
 
 The current branch still uses the legacy `group.dev.mosaic.shared` runner namespace. The fast ring does **not** change that fact and does not enable concurrent guests.
 
-When runner-slot transport becomes generation-bound end-to-end, each ring must move into the lease-specific application-group/endpoint namespace. The ring ABI itself is intentionally independent of that namespace choice.
+When runner-slot transport becomes generation-bound end-to-end, each ring must move into the lease-specific application-group/endpoint namespace. The ring ABI itself is intentionally independent of that namespace choice. The AppKit attach point must also move from the current process-global legacy group to the active lease descriptor before concurrent runners are enabled.
 
 ## Validation
 
@@ -86,6 +91,8 @@ When runner-slot transport becomes generation-bound end-to-end, each ring must m
 - absolute full-ring rejection without unread overwrite;
 - wraparound across multiple ring capacities.
 
+The shared ring header is valid as both C11 and C++20 and has been compile-smoked with `-Wall -Wextra -Werror -pedantic`.
+
 End-to-end device validation must additionally measure physical HID/touch-to-`NSEvent` latency and verify long drags, rapid button transitions and sustained scroll bursts.
 
 ## Consequences
@@ -94,5 +101,6 @@ End-to-end device validation must additionally measure physical HID/touch-to-`NS
 - the normal AppKit 50 ms control-poll cadence no longer determines pointer latency;
 - geometry from ADR 0016 remains unchanged and independently testable;
 - backpressure behavior is explicit and bounded;
+- large text commits remain lossless through the fallback path;
 - the legacy JSON transport remains available as a fail-safe and control channel;
 - slot-aware transport remains a separate isolation prerequisite rather than being implied by this optimization.
