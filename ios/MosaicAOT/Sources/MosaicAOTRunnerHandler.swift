@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
  * - 2026-08-28 — pass the process environment to guest main entry points.
  * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
@@ -14,14 +15,8 @@
 import Darwin
 import Foundation
 
-// The signal handler only reads this descriptor and writes a static record.
-// Keep it outside the handler closure because @convention(c) closures cannot
-// capture Swift state.
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
-// Chromium uses `brk #0` for CHECK/NOTREACHED failures in static
-// initializers. Capture SIGTRAP as well as the usual fatal signals so the
-// runner log contains the failing phase instead of only a lost heartbeat.
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
 
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
@@ -146,6 +141,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let startedAt = Date()
 
         do {
+            // The app-group is host-sanitized after confirmed termination, but
+            // the extension also has a private container invisible to the host.
+            // Purge it before every accepted generation so cached guest images,
+            // files and marker state can never cross application leases.
+            try resetPrivateGenerationRoot(generation: generation)
             try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
@@ -166,10 +166,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 to: responseURL
             )
             let runGuest: () throws -> Int32 = {
-                // Apply app-provided variables first. Transport identity and
-                // executable/frame paths below are trusted runner state and are
-                // intentionally re-applied afterwards so the guest cannot
-                // redirect IPC into another slot via its own environment.
                 if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
                     for (key, value) in guestEnvironment {
                         setenv(key, value, 1)
@@ -310,6 +306,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.completeRequest(returningItems: nil)
+            // A completed extension request is not guaranteed to destroy the
+            // PlugInKit process. Force process teardown after publishing the
+            // terminal state: the next generation must start with a fresh heap,
+            // dyld namespace, Objective-C registry and compatibility globals.
+            fflush(nil)
+            _exit(0)
         } catch {
             try? writeResponse([
                 "state": "error",
@@ -319,7 +321,24 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.cancelRequest(withError: error)
+            fflush(nil)
+            _exit(1)
         }
+    }
+
+    private func resetPrivateGenerationRoot(generation: UInt64) throws {
+        let fileManager = FileManager.default
+        let root = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Documents/MosaicRunner", isDirectory: true)
+        if fileManager.fileExists(atPath: root.path) {
+            try fileManager.removeItem(at: root)
+        }
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        try String(generation).write(
+            to: root.appendingPathComponent("generation"),
+            atomically: true,
+            encoding: .utf8
+        )
     }
 
     private func prepareOutput(at url: URL) throws {
