@@ -36,6 +36,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicInputTransport.mm
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
+    MosaicGuestConsoleController+LiveConsole.mm
     MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
@@ -43,6 +44,9 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
     MosaicLogManager.mm
+    MosaicLogFiltering.mm
+    MosaicDiagnosticsManager.mm
+    MosaicDiagnosticsController.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
     MosaicLogOverviewController.mm
@@ -67,6 +71,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopWindowView+MacChrome.mm
     MosaicDesktopGuestLaunchCoordinator.mm
     MosaicDesktopController+GuestLifecycle.mm
+    MosaicDesktopSystemWindowLifecycle.mm
     MosaicDesktopController+DockVisibility.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
@@ -138,6 +143,9 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+# Preserve the existing JSONL implementation as the slow/control-plane writer.
+# MosaicInputTransport.mm owns the public symbol and routes hot input into the
+# mmap ring before falling back to this renamed implementation.
 set_source_files_properties(MosaicLaunch.mm PROPERTIES
     COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 target_compile_definitions(mosaic_mobile_host PRIVATE
