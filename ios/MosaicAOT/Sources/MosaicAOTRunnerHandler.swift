@@ -192,6 +192,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
                 setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
+                // Compatibility providers are signed inside this runner
+                // extension. Expose their immutable directory to the C
+                // sandbox fast path so the guest can load the shims without
+                // widening access to arbitrary container paths.
+                let runnerFrameworksPath = Bundle.main.bundleURL
+                    .appendingPathComponent("Frameworks", isDirectory: true).path
+                setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
 
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
                 let guestWorkingDirectory = executableURL.deletingLastPathComponent().path

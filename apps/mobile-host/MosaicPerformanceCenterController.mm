@@ -70,13 +70,13 @@ NS_ASSUME_NONNULL_BEGIN
     return 5;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+- (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) return @"Runner AOT";
     return self.entries[(NSUInteger)section - 1].name;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+- (NSString* _Nullable)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section != 0) return nil;
     return @"Le appex non occupano RAM quando sono cold. Mosaic avvia un runner solo per un guest reale e ricicla la slot dopo terminazione autorevole + sanitizzazione.";

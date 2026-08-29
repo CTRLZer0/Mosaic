@@ -62,7 +62,7 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 
 @implementation MosaicEmbeddedGuestController
 
-- (void)didMoveToParentViewController:(UIViewController*)parent {
+- (void)didMoveToParentViewController:(UIViewController* _Nullable)parent {
     [super didMoveToParentViewController:parent];
     if (parent == nil) return;
 

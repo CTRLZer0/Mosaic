@@ -36,7 +36,7 @@ static NSString* const kAccountKeychainService = @"dev.mosaic.accounts";
     return self;
 }
 
-- (id)copyWithZone:(NSZone*)zone {
+- (id)copyWithZone:(NSZone* _Nullable)zone {
     MOSAICAccountProviderDescriptor* copy = [[[self class] allocWithZone:zone] init];
     copy.identifier = self.identifier;
     copy.displayName = self.displayName;
@@ -64,7 +64,7 @@ static NSString* const kAccountKeychainService = @"dev.mosaic.accounts";
     return self;
 }
 
-- (id)copyWithZone:(NSZone*)zone {
+- (id)copyWithZone:(NSZone* _Nullable)zone {
     MOSAICAccountSnapshot* copy = [[[self class] allocWithZone:zone] init];
     copy.providerIdentifier = self.providerIdentifier;
     copy.providerDisplayName = self.providerDisplayName;
@@ -280,8 +280,8 @@ static NSString* const kAccountKeychainService = @"dev.mosaic.accounts";
 
 - (void)connectProvider:(NSString*)providerIdentifier
           fromPresenter:(UIViewController*)presenter
-             completion:(void (^)(MOSAICAccountSnapshot* _Nullable,
-                                  NSError* _Nullable))completion {
+             completion:(void (^_Nullable)(MOSAICAccountSnapshot* _Nullable,
+                                            NSError* _Nullable))completion {
     id<MOSAICAccountProviderAdapter> adapter = [self adapterForProvider:providerIdentifier];
     if (adapter == nil) {
         NSError* error = [NSError errorWithDomain:@"dev.mosaic.account" code:404
@@ -319,7 +319,7 @@ static NSString* const kAccountKeychainService = @"dev.mosaic.accounts";
 }
 
 - (void)disconnectProvider:(NSString*)providerIdentifier
-                completion:(void (^)(NSError* _Nullable))completion {
+                completion:(void (^_Nullable)(NSError* _Nullable))completion {
     id<MOSAICAccountProviderAdapter> adapter = [self adapterForProvider:providerIdentifier];
     if (adapter == nil) {
         if (completion) completion(nil);

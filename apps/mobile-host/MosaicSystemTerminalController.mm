@@ -143,7 +143,7 @@ NS_ASSUME_NONNULL_BEGIN
     [self.inputField becomeFirstResponder];
 }
 
-- (NSArray<UIKeyCommand*>*)keyCommands {
+- (NSArray<UIKeyCommand*>* _Nullable)keyCommands {
     return @[
         [UIKeyCommand keyCommandWithInput:@"k" modifierFlags:UIKeyModifierCommand
                                    action:@selector(clearTranscript)],

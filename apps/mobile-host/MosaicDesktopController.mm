@@ -155,9 +155,25 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     if (self.libraryWindowVisible && CGRectIsEmpty(self.libraryWindow.frame)) {
         self.libraryWindow.frame = [self initialLibraryFrame];
     }
-    for (MosaicDesktopWindowView* window in self.guestWindows.allValues) {
-        if (!window.isZoomed && !window.isMinimized) [window clampToDesktopBounds:self.view.bounds];
+
+    // The menu bar and the optional guest menu strip are part of the desktop
+    // chrome, not usable window space. Clamp every desktop window against the
+    // effective work area on every layout pass so restored frames, rotation,
+    // split-view changes and late menu-strip insertion cannot hide a title bar
+    // beneath the chrome. Iterating the view hierarchy also covers system
+    // windows (Files/Terminal) that are not in the guest dictionary.
+    CGRect workArea = [self desktopWorkArea];
+    for (UIView* view in self.view.subviews) {
+        if (![view isKindOfClass:MosaicDesktopWindowView.class]) continue;
+        MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)view;
+        if (window.isMinimized || window.isHidden) continue;
+        if (window.isZoomed) {
+            window.frame = workArea;
+        } else {
+            [window clampToDesktopBounds:workArea];
+        }
     }
+    [self keepChromeAboveWindows];
 }
 
 #pragma mark - Construction

@@ -106,7 +106,7 @@ static NSString* const kRouteDeveloper = @"developer";
     content.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
     cell.contentConfiguration = content;
     cell.accessories = self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact
-        ? @[ [UICellAccessory disclosureIndicatorAccessory] ] : @[];
+        ? @[ [[UICellAccessoryDisclosureIndicator alloc] init] ] : @[];
     return cell;
 }
 
@@ -143,8 +143,16 @@ static NSString* const kRouteDeveloper = @"developer";
         self.cachedDetails[route] = detail;
     }
 
-    if (self.splitViewController == nil ||
-        self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact) {
+    UISplitViewController* split = self.splitViewController;
+    // A compact trait does not necessarily mean that the split is collapsed
+    // (Stage Manager and external displays can report compact traits while
+    // still showing two columns). Pushing into the primary navigation stack
+    // in that state duplicates the detail page in both columns and leaves the
+    // sidebar apparently stuck on “Generale”. Use the split's actual collapsed
+    // state instead of the trait class.
+    BOOL hasVisibleSecondary = split != nil && !split.isCollapsed &&
+        [split viewControllerForColumn:UISplitViewControllerColumnSecondary] != nil;
+    if (!hasVisibleSecondary) {
         if (detail.navigationController == self.navigationController &&
             [self.navigationController.viewControllers containsObject:detail]) {
             [self.navigationController popToViewController:detail animated:YES];
@@ -154,9 +162,20 @@ static NSString* const kRouteDeveloper = @"developer";
         return;
     }
 
-    UINavigationController* navigation = [[UINavigationController alloc]
-        initWithRootViewController:detail];
-    [self showDetailViewController:navigation sender:self];
+    UINavigationController* navigation =
+        (UINavigationController*)[split viewControllerForColumn:UISplitViewControllerColumnSecondary];
+    if ([navigation isKindOfClass:UINavigationController.class]) {
+        // Keep one stable secondary navigation controller. Replacing its
+        // stack avoids UIKit's adaptive append behavior and guarantees that a
+        // newly selected category fills the entire detail column.
+        [navigation setViewControllers:@[ detail ] animated:NO];
+        [split showColumn:UISplitViewControllerColumnSecondary];
+    } else {
+        UINavigationController* replacement = [[UINavigationController alloc]
+            initWithRootViewController:detail];
+        [split setViewController:replacement forColumn:UISplitViewControllerColumnSecondary];
+        [split showColumn:UISplitViewControllerColumnSecondary];
+    }
 }
 
 @end

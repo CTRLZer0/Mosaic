@@ -51,13 +51,13 @@ NS_ASSUME_NONNULL_BEGIN
     return (NSInteger)MOSAICLibraryManager.sharedManager.apps.count;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+- (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     (void)section;
     return @"Applicazioni";
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+- (NSString* _Nullable)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     (void)section;
     return @"Desktop e Dock sono indipendenti: un'app può essere visibile sul desktop, fissata nel Dock, in entrambi o in nessuno dei due.";

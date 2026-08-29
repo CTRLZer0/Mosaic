@@ -36,6 +36,13 @@ static inline int mosaicSandboxFastPathHasTraversal(const char* path) {
 
 static inline int mosaicSandboxFastPathWithin(const char* path, const char* root) {
     if (path == NULL || root == NULL || path[0] == '\0' || root[0] == '\0') return 0;
+    // iOS commonly exposes the same container through both `/var/...` and
+    // its canonical `/private/var/...` spelling. Environment values supplied
+    // by Foundation use the former while libc/execve can report the latter;
+    // compare the normalized spellings so the boundary does not reject a
+    // path that is still inside the exact same guest container.
+    if (strncmp(path, "/private/", 9) == 0) path += 8;
+    if (strncmp(root, "/private/", 9) == 0) root += 8;
     const size_t rootLength = strlen(root);
     if (strncmp(path, root, rootLength) != 0) return 0;
     if (rootLength == 1 && root[0] == '/') return 1;
@@ -66,12 +73,19 @@ static inline int mosaicSandboxFastPathGuestExecutable(const char* path) {
     return mosaicSandboxFastPathWithin(path, runtimeRoot);
 }
 
+static inline int mosaicSandboxFastPathRunnerFramework(const char* path) {
+    if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
+    const char* frameworksRoot = getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH");
+    return mosaicSandboxFastPathWithin(path, frameworksRoot);
+}
+
 static inline int mosaicSandboxFastPathAllowsDynamicLoad(const char* path) {
     if (mosaicSandboxFastPathDisabled() || path == NULL) return 1;
     if (mosaicSandboxFastPathHasTraversal(path)) return 0;
     if (mosaicSandboxFastPathIsDyldRelative(path)) return 1;
     if (path[0] != '/') return 0;
     return mosaicSandboxFastPathGuestExecutable(path) ||
+           mosaicSandboxFastPathRunnerFramework(path) ||
            mosaicSandboxFastPathSystemReadable(path);
 }
 

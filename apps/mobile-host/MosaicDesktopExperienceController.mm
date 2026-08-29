@@ -48,6 +48,8 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* activeMenuGuestController;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, NSString*>* pendingLaunchActivities;
 @property(nonatomic, assign) BOOL attemptedSessionRestore;
+- (void)setGuestMenuItems:(NSArray<NSDictionary*>*)items
+                controller:(MosaicGuestConsoleController* _Nullable)controller;
 @end
 
 @implementation MosaicDesktopExperienceController
@@ -329,7 +331,7 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 }
 
 - (void)setGuestMenuItems:(NSArray<NSDictionary*>*)items
-                controller:(MosaicGuestConsoleController*)controller {
+                controller:(MosaicGuestConsoleController* _Nullable)controller {
     for (UIView* view in self.guestMenuStack.arrangedSubviews.copy) {
         [self.guestMenuStack removeArrangedSubview:view];
         [view removeFromSuperview];
@@ -378,7 +380,7 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 
 #pragma mark - Command palette / keyboard workflow
 
-- (NSArray<UIKeyCommand*>*)keyCommands {
+- (NSArray<UIKeyCommand*>* _Nullable)keyCommands {
     return @[
         [UIKeyCommand keyCommandWithInput:@" " modifierFlags:UIKeyModifierCommand
                                    action:@selector(showCommandPalette:)],

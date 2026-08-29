@@ -282,7 +282,9 @@ static void Set##Name(id self, SEL _cmd, NSInteger value) { \
 } \
 static NSInteger Name(id self, SEL _cmd) { return MosaicInteger(self, _cmd, &key, Default); }
 
-MOSAIC_INTEGER_ACCESSORS(Style, kStyleKey, 0)
+// `Style` is a global typedef in Apple's MacTypes.h; keep the generated
+// accessor name distinct while preserving the AppKit selector spelling.
+MOSAIC_INTEGER_ACCESSORS(ProgressStyle, kStyleKey, 0)
 MOSAIC_INTEGER_ACCESSORS(ControlSize, kControlSizeKey, 0)
 MOSAIC_INTEGER_ACCESSORS(NumberOfTickMarks, kNumberOfTickMarksKey, 0)
 MOSAIC_INTEGER_ACCESSORS(DividerStyle, kDividerStyleKey, 0)
@@ -340,8 +342,8 @@ static void InstallProgressIndicator(Class cls) {
     MosaicInstall(cls, "startAnimation:", (IMP)StartAnimation, "v@:@");
     MosaicInstall(cls, "stopAnimation:", (IMP)StopAnimation, "v@:@");
     MosaicInstall(cls, "isAnimating", (IMP)IsAnimating, "B@:");
-    MosaicInstall(cls, "setStyle:", (IMP)SetStyle, "v@:q");
-    MosaicInstall(cls, "style", (IMP)Style, "q@:");
+    MosaicInstall(cls, "setStyle:", (IMP)SetProgressStyle, "v@:q");
+    MosaicInstall(cls, "style", (IMP)ProgressStyle, "q@:");
     MosaicInstall(cls, "setControlSize:", (IMP)SetControlSize, "v@:q");
     MosaicInstall(cls, "controlSize", (IMP)ControlSize, "q@:");
     MosaicInstall(cls, "setMinValue:", (IMP)SetMinValue, "v@:d");

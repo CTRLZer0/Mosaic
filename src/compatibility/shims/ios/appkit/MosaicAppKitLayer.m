@@ -94,6 +94,69 @@ static BOOL MosaicIsHiddenOrHasHiddenAncestor(id view, SEL selector) {
         ((BOOL (*)(id, SEL))objc_msgSend)(superview, hiddenAncestorSelector);
 }
 
+// QNSView configures an AppKit focus-ring style during modal/dialog window
+// creation. iOS has no focus-ring rendering, but the selector must still be
+// present on the concrete Qt view class or Cocoa raises an exception before
+// the guest can finish constructing its first window.
+static void MosaicSetFocusRingType(id view, SEL selector, NSInteger type) {
+    (void)view;
+    (void)selector;
+    (void)type;
+}
+
+// Qt's QNSView also asks its native view for the owning NSWindow while
+// finalising a backing-store update. The compatibility view is not an AppKit
+// NSView subclass, so provide the single guest window tracked by the bridge.
+static id MosaicQNSViewWindow(id view, SEL selector) {
+    (void)view;
+    (void)selector;
+    return MosaicEventWindow;
+}
+
+static void MosaicQNSViewAddTrackingArea(id view, SEL selector, id area) {
+    (void)view;
+    (void)selector;
+    (void)area;
+}
+
+static void MosaicQNSViewRemoveTrackingArea(id view, SEL selector, id area) {
+    (void)view;
+    (void)selector;
+    (void)area;
+}
+
+static void MosaicQNSViewUpdateTrackingAreas(id view, SEL selector) {
+    (void)view;
+    (void)selector;
+}
+
+static id MosaicQNSViewTrackingAreas(id view, SEL selector) {
+    (void)view;
+    (void)selector;
+    return @[];
+}
+
+static void MosaicQNSViewRegisterForDraggedTypes(id view, SEL selector, id types) {
+    (void)view;
+    (void)selector;
+    (void)types;
+}
+
+static void MosaicQNSViewUnregisterDraggedTypes(id view, SEL selector) {
+    (void)view;
+    (void)selector;
+}
+
+static void MosaicQNSViewSetDraggingSourceOperationMask(id view,
+                                                        SEL selector,
+                                                        NSUInteger mask,
+                                                        BOOL local) {
+    (void)view;
+    (void)selector;
+    (void)mask;
+    (void)local;
+}
+
 static void MosaicInstallHiddenAncestorSelector(id object) {
     if (object == nil) {
         return;
@@ -106,6 +169,52 @@ static void MosaicInstallHiddenAncestorSelector(id object) {
                     sel_registerName("isHiddenOrHasHiddenAncestor"),
                     (IMP)MosaicIsHiddenOrHasHiddenAncestor,
                     "c@:");
+    class_addMethod(cls,
+                    sel_registerName("setFocusRingType:"),
+                    (IMP)MosaicSetFocusRingType,
+                    "v@:q");
+    class_addMethod(cls,
+                    sel_registerName("window"),
+                    (IMP)MosaicQNSViewWindow,
+                    "@@:");
+    class_addMethod(cls,
+                    sel_registerName("addTrackingArea:"),
+                    (IMP)MosaicQNSViewAddTrackingArea,
+                    "v@:@");
+    class_addMethod(cls,
+                    sel_registerName("removeTrackingArea:"),
+                    (IMP)MosaicQNSViewRemoveTrackingArea,
+                    "v@:@");
+    class_addMethod(cls,
+                    sel_registerName("updateTrackingAreas"),
+                    (IMP)MosaicQNSViewUpdateTrackingAreas,
+                    "v@:");
+    class_addMethod(cls,
+                    sel_registerName("trackingAreas"),
+                    (IMP)MosaicQNSViewTrackingAreas,
+                    "@@:");
+    class_addMethod(cls,
+                    sel_registerName("registerForDraggedTypes:"),
+                    (IMP)MosaicQNSViewRegisterForDraggedTypes,
+                    "v@:@");
+    class_addMethod(cls,
+                    sel_registerName("unregisterDraggedTypes"),
+                    (IMP)MosaicQNSViewUnregisterDraggedTypes,
+                    "v@:");
+    class_addMethod(cls,
+                    sel_registerName("setDraggingSourceOperationMask:forLocal:"),
+                    (IMP)MosaicQNSViewSetDraggingSourceOperationMask,
+                    "v@:@c");
+}
+
+static void MosaicInstallFocusRingSelectorForClass(Class cls) {
+    if (cls == Nil) {
+        return;
+    }
+    class_addMethod(cls,
+                    sel_registerName("setFocusRingType:"),
+                    (IMP)MosaicSetFocusRingType,
+                    "v@:q");
 }
 
 static void MosaicRequestAllGuestLayerDisplays(void) {
@@ -799,6 +908,59 @@ static void MosaicSetViewsNeedDisplay(id window, SEL selector, BOOL needsDisplay
     }
 }
 
+static id MosaicWindowScreen(id window, SEL selector) {
+    (void)window;
+    (void)selector;
+    Class screenClass = NSClassFromString(@"NSScreen");
+    SEL mainScreenSelector = sel_registerName("mainScreen");
+    return screenClass != Nil && [screenClass respondsToSelector:mainScreenSelector]
+        ? ((id (*)(id, SEL))objc_msgSend)(screenClass, mainScreenSelector)
+        : nil;
+}
+
+static char MosaicWindowDelegateAssociationKey;
+
+static void MosaicWindowSetDelegate(id window, SEL selector, id delegate) {
+    (void)selector;
+    if (window != nil) {
+        objc_setAssociatedObject(window,
+                                 &MosaicWindowDelegateAssociationKey,
+                                 delegate,
+                                 OBJC_ASSOCIATION_ASSIGN);
+    }
+}
+
+static id MosaicWindowDelegate(id window, SEL selector) {
+    (void)selector;
+    return window != nil
+        ? objc_getAssociatedObject(window, &MosaicWindowDelegateAssociationKey)
+        : nil;
+}
+
+static void MosaicWindowSetBoolProperty(id window, SEL selector, BOOL value) {
+    (void)window;
+    (void)selector;
+    (void)value;
+}
+
+static BOOL MosaicWindowBoolProperty(id window, SEL selector) {
+    (void)window;
+    (void)selector;
+    return NO;
+}
+
+static void MosaicWindowSetIntegerProperty(id window, SEL selector, NSInteger value) {
+    (void)window;
+    (void)selector;
+    (void)value;
+}
+
+static void MosaicWindowSetUnsignedProperty(id window, SEL selector, NSUInteger value) {
+    (void)window;
+    (void)selector;
+    (void)value;
+}
+
 static void MosaicInstallWindowFlushCapture(id window) {
     if (window == nil) {
         return;
@@ -807,6 +969,72 @@ static void MosaicInstallWindowFlushCapture(id window) {
     if (windowClass == Nil) {
         return;
     }
+    // Qt's QCocoaWindow queries the native panel's screen during geometry
+    // recreation. The iOS bridge has one synthetic NSScreen, so expose that
+    // identity on private QNSPanel/QNSWindow classes when they are registered.
+    class_addMethod(windowClass,
+                    sel_registerName("screen"),
+                    (IMP)MosaicWindowScreen,
+                    "@@:");
+    class_addMethod(windowClass,
+                    sel_registerName("setDelegate:"),
+                    (IMP)MosaicWindowSetDelegate,
+                    "v@:@");
+    class_addMethod(windowClass,
+                    sel_registerName("delegate"),
+                    (IMP)MosaicWindowDelegate,
+                    "@@:");
+    // These persistence/appearance toggles are part of AppKit's NSWindow
+    // contract and are touched by Qt's QNSPanel setup. They have no UIKit
+    // equivalent, but accepting them keeps the guest window lifecycle alive.
+    const SEL boolSetters[] = {
+        sel_registerName("setRestorable:"),
+        sel_registerName("setReleasedWhenClosed:"),
+        sel_registerName("setHidesOnDeactivate:"),
+        sel_registerName("setFloatingPanel:"),
+        sel_registerName("setBecomesKeyOnlyIfNeeded:"),
+        sel_registerName("setHasShadow:"),
+        sel_registerName("setOpaque:"),
+        sel_registerName("setMovable:"),
+        sel_registerName("setMovableByWindowBackground:"),
+    };
+    for (NSUInteger index = 0; index < sizeof(boolSetters) / sizeof(boolSetters[0]); ++index) {
+        class_addMethod(windowClass, boolSetters[index], (IMP)MosaicWindowSetBoolProperty, "v@:c");
+    }
+    const SEL boolGetters[] = {
+        sel_registerName("isRestorable"),
+        sel_registerName("isReleasedWhenClosed"),
+        sel_registerName("hidesOnDeactivate"),
+        sel_registerName("isFloatingPanel"),
+        sel_registerName("becomesKeyOnlyIfNeeded"),
+        sel_registerName("hasShadow"),
+        sel_registerName("isOpaque"),
+        sel_registerName("isMovable"),
+        sel_registerName("isMovableByWindowBackground"),
+    };
+    for (NSUInteger index = 0; index < sizeof(boolGetters) / sizeof(boolGetters[0]); ++index) {
+        class_addMethod(windowClass, boolGetters[index], (IMP)MosaicWindowBoolProperty, "c@:");
+    }
+    class_addMethod(windowClass,
+                    sel_registerName("setLevel:"),
+                    (IMP)MosaicWindowSetIntegerProperty,
+                    "v@:q");
+    class_addMethod(windowClass,
+                    sel_registerName("setStyleMask:"),
+                    (IMP)MosaicWindowSetUnsignedProperty,
+                    "v@:Q");
+    class_addMethod(windowClass,
+                    sel_registerName("setCollectionBehavior:"),
+                    (IMP)MosaicWindowSetUnsignedProperty,
+                    "v@:Q");
+    class_addMethod(windowClass,
+                    sel_registerName("setTabbingMode:"),
+                    (IMP)MosaicWindowSetIntegerProperty,
+                    "v@:q");
+    class_addMethod(windowClass,
+                    sel_registerName("setTabbingIdentifier:"),
+                    (IMP)MosaicWindowSetDelegate,
+                    "v@:@");
     MosaicWindowPresentationHook* presentationHook =
         MosaicWindowPresentationHookForClass(windowClass);
     if (presentationHook == NULL && MosaicWindowPresentationHookCount < 8) {
@@ -882,6 +1110,15 @@ static void MosaicInstallLayerCapture(void) {
                         @selector(setViewsNeedDisplay:),
                         (IMP)MosaicSetViewsNeedDisplay,
                         "v@:c");
+    // QNSView is a private Qt class that is created after this constructor
+    // runs, so looking it up once above is racy. Install the harmless
+    // focus-ring setter on NSObject as a fallback; concrete Qt classes inherit
+    // it automatically while retaining any more specific implementation.
+    class_addMethod(NSObject.class,
+                    sel_registerName("setFocusRingType:"),
+                    (IMP)MosaicSetFocusRingType,
+                    "v@:q");
+    MosaicInstallFocusRingSelectorForClass(NSClassFromString(@"QNSView"));
 }
 
 __attribute__((constructor))
