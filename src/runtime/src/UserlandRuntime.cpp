@@ -6,6 +6,7 @@
  *
  * Module: Shared runtime/tool installation plus per-session cwd/environment state.
  * Changelog:
+ * - 2026-08-29: serialize runtime install/catalog snapshots and refresh stale aliases.
  * - 2026-08-29: add session-scoped long-lived runtime process creation.
  * - 2026-08-29: initial userland host/session implementation.
  */
@@ -79,6 +80,10 @@ bool UserlandRuntimeHost::installRuntime(
     const std::shared_ptr<process::RuntimeAdapter>& adapter) {
     if (adapter == nullptr) return false;
     const process::RuntimeDescriptor descriptor = adapter->descriptor();
+
+    // Keep catalog snapshots from observing the half-installed state where the
+    // synchronous tool aliases exist but the long-lived runtime catalog does not.
+    std::lock_guard<std::mutex> lock(runtimeMutex_);
     if (!process::registerRuntimeAdapter(*registry_, adapter)) return false;
 
     std::vector<std::string> names;
@@ -87,11 +92,7 @@ bool UserlandRuntimeHost::installRuntime(
     names.insert(names.end(), descriptor.aliases.begin(), descriptor.aliases.end());
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
-
-    std::lock_guard<std::mutex> lock(runtimeMutex_);
-    for (const auto& name : names) {
-        runtimeAdapters_.emplace(name, adapter);
-    }
+    for (const auto& name : names) runtimeAdapters_[name] = adapter;
     return true;
 }
 
