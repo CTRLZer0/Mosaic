@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: identity, platform information and shell predicate commands.
  * Changelog:
+ * - 2026-08-30: expose opt-in AppExtensionProcess benchmark through a weak host bridge.
  * - 2026-08-29: support POSIX installer `date +%s` epoch output.
  * - 2026-08-27: initial uname/id/date/test compatibility set.
  */
@@ -12,12 +13,20 @@
 #include "CommandRuntimeInternal.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <grp.h>
 #include <iomanip>
 #include <pwd.h>
 #include <sstream>
 #include <unistd.h>
+
+#if defined(__APPLE__)
+extern "C" bool MOSAICExperimentalExtensionProcessAvailable(void)
+    __attribute__((weak_import));
+extern "C" char* MOSAICExperimentalExtensionProcessBenchmark(int32_t warmIterations)
+    __attribute__((weak_import));
+#endif
 
 namespace mosaic::process::detail {
 
@@ -42,6 +51,41 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
                                               const std::string& name) {
     (void)runtime;
     (void)standardInput;
+    if (name == "mosaic-procbench") {
+        int iterations = 32;
+        if (argv.size() > 2) {
+            return failure(kUsageError, "mosaic-procbench: expected optional warm-iteration count");
+        }
+        if (argv.size() == 2) {
+            const auto parsed = parseInteger(argv[1]);
+            if (!parsed.has_value() || *parsed < 1 || *parsed > 1000) {
+                return failure(kUsageError, "mosaic-procbench: iterations must be between 1 and 1000");
+            }
+            iterations = static_cast<int>(*parsed);
+        }
+#if defined(__APPLE__)
+        if (MOSAICExperimentalExtensionProcessAvailable == nullptr ||
+            MOSAICExperimentalExtensionProcessBenchmark == nullptr ||
+            !MOSAICExperimentalExtensionProcessAvailable()) {
+            return failure(69,
+                "mosaic-procbench: ExtensionFoundation backend unavailable; "
+                "requires an experimental iOS 26 build");
+        }
+        char* report = MOSAICExperimentalExtensionProcessBenchmark(iterations);
+        if (report == nullptr) {
+            return failure(kIoError, "mosaic-procbench: benchmark returned no report");
+        }
+        CommandResult result;
+        result.stdoutText.assign(report);
+        std::free(report);
+        if (result.stdoutText.find(" benchmark failed:") != std::string::npos) {
+            result.exitCode = 1;
+        }
+        return result;
+#else
+        return failure(69, "mosaic-procbench: ExtensionFoundation is available only on Apple platforms");
+#endif
+    }
     if (name == "uname") {
 #if defined(__aarch64__) || defined(__arm64__)
         constexpr std::string_view architecture = "arm64";
