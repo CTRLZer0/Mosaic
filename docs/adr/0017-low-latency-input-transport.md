@@ -27,7 +27,7 @@ The ring is:
 - versioned and guarded by a magic commit marker;
 - keyed by the existing guest input/session key.
 
-The host opens, sizes and maps a ring once per guest input key. After that, a pointer/scroll/key event does not reopen the transport file or serialize JSON.
+The host opens, sizes and maps a ring once per guest input key. After that, a pointer/scroll/key event does not reopen the transport file or serialize JSON. Multiple UIKit/remote-input callers are serialized by a small host-side unfair lock before entering the single-producer ring, preserving the SPSC memory model.
 
 The ring reserves 128 entries for critical transitions. Coalescible `mouseMove` and scroll traffic starts dropping before those reserved entries are consumed. A motion burst therefore cannot fill the entire queue and immediately strand a pending button/key transition.
 
