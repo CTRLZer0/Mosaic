@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
- * - 2026-08-29: require curl bootstrap on first launch and auto-sync tool packages.
+ * - 2026-08-29: make curl bootstrap/update silent and non-blocking at startup.
  * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
  * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
@@ -30,12 +30,12 @@
 #import "MosaicPhoneController.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
-#import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
 @property(nonatomic, assign) BOOL automationScheduled;
+@property(nonatomic, assign) BOOL toolchainSyncScheduled;
 @end
 
 @implementation MosaicMobileSceneDelegate
@@ -117,35 +117,25 @@
     return [[MosaicSceneDesktopExperienceController alloc] init];
 }
 
-- (void)startToolchainBootstrapIfNeededFrom:(UIViewController*)hostController {
-    MosaicToolchainManager* manager = MosaicToolchainManager.sharedManager;
-    if (manager.isBootstrapComplete) {
-        // Never block an already configured Mosaic installation on the network.
-        // The active curl version remains available while updates are atomic.
-        [manager synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
+- (void)scheduleBackgroundToolchainSync {
+    if (self.toolchainSyncScheduled) return;
+    self.toolchainSyncScheduled = YES;
+
+    // Startup must never wait for the runtime catalog. Let the first frame and
+    // normal app lifecycle finish, then perform only metadata/version checks.
+    // installOrder() skips any ACTIVE package whose available version is not
+    // newer, so curl is downloaded only when missing or when a new release is
+    // actually published.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [MosaicToolchainManager.sharedManager
+            synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
             if (errors.count > 0) {
-                NSLog(@"[MosaicToolchains] automatic update completed with %lu error(s)",
+                NSLog(@"[MosaicToolchains] background sync completed with %lu error(s)",
                       (unsigned long)errors.count);
             }
         }];
-        return;
-    }
-
-    MosaicStartupSetupController* setup = [[MosaicStartupSetupController alloc] init];
-    setup.modalPresentationStyle = UIModalPresentationFullScreen;
-    __weak MosaicStartupSetupController* weakSetup = setup;
-    setup.completionHandler = ^{
-        MosaicStartupSetupController* strongSetup = weakSetup;
-        [strongSetup dismissViewControllerAnimated:YES completion:^{
-            [manager synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
-                if (errors.count > 0) {
-                    NSLog(@"[MosaicToolchains] post-bootstrap sync has %lu error(s)",
-                          (unsigned long)errors.count);
-                }
-            }];
-        }];
-    };
-    [hostController presentViewController:setup animated:NO completion:nil];
+    });
 }
 
 - (void)scene:(UIScene*)scene
@@ -165,7 +155,7 @@
         [MosaicExternalDisplayCoordinator.sharedCoordinator installForPrimaryController:hostController];
     }
 
-    [self startToolchainBootstrapIfNeededFrom:hostController];
+    [self scheduleBackgroundToolchainSync];
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
 }
