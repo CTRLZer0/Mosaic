@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: make the private transport include self-contained for C declarations.
  * - 2026-08-29: use standard C zero initialization in the Objective-C transport unit.
  * - 2026-08-29: dispatch binary records directly into NSEvent without JSON containers.
  * - 2026-08-29: harden ring-creation wakeup against ftruncate/initialization races.
@@ -19,6 +20,7 @@
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdio.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
