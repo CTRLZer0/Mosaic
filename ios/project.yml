@@ -15,6 +15,7 @@ targets:
     platform: iOS
     sources:
       - path: Mosaic
+      - path: ../apple/MosaicShared
     info:
       path: Mosaic/Info.plist
       properties:
