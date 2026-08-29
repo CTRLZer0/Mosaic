@@ -37,7 +37,23 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
                                          const std::string& name) {
     if (name == "sh" || name == "bash" || name == "zsh") {
         if (argv.size() == 3 && argv[1] == "-c") return runtime.run(argv[2], environment);
-        return failure(kUsageError, name + ": only -c <command> is supported");
+        if (argv.size() == 1 && !standardInput.empty()) {
+            // Enables the conventional installer form `curl ... | sh` while
+            // keeping execution inside the bounded Mosaic shell/parser.
+            if (standardInput.size() > runtime.limits().maxCommandBytes) {
+                return failure(kLimitError, name + ": script exceeds configured command limit");
+            }
+            return runtime.run(standardInput, environment);
+        }
+        if (argv.size() == 2) {
+            std::string error;
+            const auto scriptPath = resolvePath(environment, argv[1], false, error);
+            if (!scriptPath.has_value()) return failure(1, name + ": " + error);
+            const auto script = readFileBounded(*scriptPath, runtime.limits().maxCommandBytes, error);
+            if (!script.has_value()) return failure(1, name + ": " + error);
+            return runtime.run(*script, environment);
+        }
+        return failure(kUsageError, name + ": expected -c <command>, script path, or stdin script");
     }
     if (name == "true") return CommandResult{};
     if (name == "false") { CommandResult result; result.exitCode = 1; return result; }
@@ -99,6 +115,7 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
             return failure(1, "cd: " + (error.empty() ? target + ": not a directory" : error));
         }
         environment.cwd = *resolved;
+        environment.variables["PWD"] = guestPathFor(environment, *resolved);
         return CommandResult{};
     }
     if (name == "env" || name == "printenv") {
@@ -152,14 +169,23 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
         if (argv.size() < 2) return failure(kUsageError, name + ": missing command name");
         CommandResult result;
         for (size_t index = 1; index < argv.size(); ++index) {
-            if (!runtime.supports(argv[index])) {
+            std::string pathError;
+            const auto executable = resolveExecutable(environment, argv[index], pathError);
+            if (!runtime.supports(argv[index]) && !executable.has_value()) {
                 result.exitCode = 1;
                 if (name == "type") result.stderrText += argv[index] + ": not found\n";
                 continue;
             }
             const std::string bare = commandName(argv[index]);
-            if (name == "type") result.stdoutText += bare + " is a Mosaic builtin\n";
-            else result.stdoutText += "/usr/bin/" + bare + "\n";
+            if (executable.has_value() && !runtime.supports(argv[index])) {
+                const std::string guest = guestPathFor(environment, *executable);
+                if (name == "type") result.stdoutText += bare + " is " + guest + "\n";
+                else result.stdoutText += guest + "\n";
+            } else if (name == "type") {
+                result.stdoutText += bare + " is a Mosaic builtin or registered tool\n";
+            } else {
+                result.stdoutText += "/usr/bin/" + bare + "\n";
+            }
         }
         return result;
     }
