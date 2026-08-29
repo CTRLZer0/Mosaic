@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — require edge-triggered fast input and forbid periodic drain timers.
 # - 2026-08-29 — require kernel liveness leases and forbid periodic runner watchdogs/heartbeats.
 # - 2026-08-29 — forbid runner startup/active polling regressions.
 # - 2026-08-29 — forbid permanent get-task-allow and require bounded transport keys.
@@ -154,6 +155,51 @@ def verify_host_transport(root: Path) -> None:
     require(input_text, "MosaicAppendJSONEvent(appGroup, inputKey", input_transport)
 
 
+def verify_fast_input_wakeup(root: Path) -> None:
+    abi = root / "src/core/include/mosaic/core/InputRing.h"
+    abi_text = read_text(abi)
+    require(abi_text, "#define MOSAIC_INPUT_RING_VERSION 3u", abi)
+    require(abi_text, "consumer_ready", abi)
+    require(abi_text, "consumer_waiting", abi)
+    require(abi_text, "MOSAIC_INPUT_RING_WAKE_ARMED", abi)
+    require(abi_text, "MOSAIC_INPUT_RING_WAKE_POSTED", abi)
+    require(abi_text, "mosaic_input_ring_prepare_consumer_sleep", abi)
+    require(abi_text, "mosaic_input_ring_claim_consumer_wakeup", abi)
+    require(abi_text, "mosaic_input_ring_retry_consumer_wakeup", abi)
+    require(abi_text, "mosaic_input_ring_consumer_did_wake", abi)
+
+    producer = root / "apps/mobile-host/MosaicInputTransport.mm"
+    producer_text = read_text(producer)
+    require(producer_text, "notify_post", producer)
+    require(producer_text, "mosaic_input_ring_consumer_is_ready", producer)
+    require(producer_text, "mosaic_input_ring_claim_consumer_wakeup", producer)
+    require(producer_text, "mosaic_input_ring_retry_consumer_wakeup", producer)
+
+    consumer = root / "src/compatibility/shims/ios/appkit/MosaicAppKitFastInput.inc"
+    consumer_text = read_text(consumer)
+    require(consumer_text, "notify_register_dispatch", consumer)
+    require(consumer_text, "mosaic_input_ring_set_consumer_ready", consumer)
+    require(consumer_text, "mosaic_input_ring_consumer_did_wake", consumer)
+    require(consumer_text, "mosaic_input_ring_prepare_consumer_sleep", consumer)
+    require(consumer_text, "MosaicFastInputScheduleDrain", consumer)
+    for forbidden in (
+        "NSTimer",
+        "timerWithTimeInterval",
+        "kMosaicFastInputActiveInterval",
+        "kMosaicFastInputIdleInterval",
+        "adaptive 120/30 Hz drain",
+    ):
+        if forbidden in consumer_text:
+            fail(f"{consumer}: periodic fast-input drain must not be reintroduced")
+
+    tests = root / "tests/unit/input_ring_test.cpp"
+    tests_text = read_text(tests)
+    require(tests_text, "MOSAIC_INPUT_RING_VERSION == 3u", tests)
+    require(tests_text, "mosaic_input_ring_prepare_consumer_sleep", tests)
+    require(tests_text, "mosaic_input_ring_claim_consumer_wakeup", tests)
+    require(tests_text, "mosaic_input_ring_retry_consumer_wakeup", tests)
+
+
 def verify_runner_identity(root: Path) -> None:
     identity = root / "ios/MosaicAOT/Sources/MosaicRunnerSlotIdentity.swift"
     identity_text = read_text(identity)
@@ -282,6 +328,7 @@ def main() -> int:
         verify_xcodegen,
         verify_build_packaging,
         verify_host_transport,
+        verify_fast_input_wakeup,
         verify_runner_identity,
         verify_desktop_gate,
         verify_cold_resource_management,
@@ -295,7 +342,7 @@ def main() -> int:
 
     print(
         "runner-slot contract: OK — 4 cold isolated identities, generation-bound transport, "
-        "scene-aware adaptive admission and authoritative recycle"
+        "edge-triggered fast input and authoritative recycle"
     )
     return 0
 
