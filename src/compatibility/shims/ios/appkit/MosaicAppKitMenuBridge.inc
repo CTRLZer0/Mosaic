@@ -7,6 +7,7 @@
  * Included privately by MosaicAppKitInput.m so the existing AppKit target does
  * not require a parallel build-graph source declaration.
  * Changelog:
+ * - 2026-08-29: compile the low-latency input consumer in the same transport unit.
  * - 2026-08-28: make transport app-group slot-selectable and persist bounded menu snapshots.
  * - 2026-08-28: initial implementation.
  */
@@ -205,5 +206,10 @@ void MosaicPerformMainMenuActionPath(NSArray<NSNumber*>* path) {
         ((Send)objc_msgSend)(item, performSelector);
     }
 }
+
+// The AppKit framework is enumerated explicitly in ios/MosaicAOT/project.yml.
+// Compile the private hot-input companion here so the transport remains one
+// translation unit without duplicating source lists in CMake and XcodeGen.
+#import "MosaicAppKitFastInput.inc"
 
 NS_ASSUME_NONNULL_END
