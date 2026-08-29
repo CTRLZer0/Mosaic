@@ -59,6 +59,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopController+GuestLifecycle.mm
     MosaicFullscreenGestureCoordinator.mm
     MosaicWorkspaceCoordinator.mm
+    MosaicWorkspaceCoordinator+FullscreenSpaces.mm
     MosaicCommandPaletteController.mm
     MosaicActivityCenter.mm
     MosaicCompatibilityDoctor.mm
