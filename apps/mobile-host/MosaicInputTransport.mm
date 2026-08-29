@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer and typed routing for high-frequency guest input.
  * Changelog:
+ * - 2026-08-29: harden stale-ring migration without recreating genuinely new mappings.
  * - 2026-08-29: recreate stale ring inodes so ABI upgrades wake guest attach watchers.
  * - 2026-08-29: preserve FIFO ordering for large text with bounded ring-referenced sidecars.
  * - 2026-08-29: make attached-ring lookup allocation-free on pointer/scroll hot paths.
@@ -138,6 +139,28 @@ static uint32_t MosaicInputKindFromString(NSString* kind) {
     return MOSAICGuestInputKindInvalid;
 }
 
+static BOOL MosaicCreateFreshRingFile(NSURL* ringURL, size_t length,
+                                      int* outputFD, MosaicInputRing** outputRing) {
+    if (ringURL == nil || outputFD == NULL || outputRing == NULL) return NO;
+    int fd = open(ringURL.fileSystemRepresentation,
+                  O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0 || ftruncate(fd, (off_t)length) != 0) {
+        if (fd >= 0) close(fd);
+        return NO;
+    }
+    void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        unlink(ringURL.fileSystemRepresentation);
+        return NO;
+    }
+    MosaicInputRing* ring = (MosaicInputRing*)address;
+    mosaic_input_ring_initialize(ring);
+    *outputFD = fd;
+    *outputRing = ring;
+    return YES;
+}
+
 static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
                                             MosaicInputRing** outputRing) {
     if (ringURL == nil || outputFD == NULL || outputRing == NULL) return NO;
@@ -146,9 +169,12 @@ static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
     if (fd < 0) return NO;
 
     struct stat attributes;
-    if (fstat(fd, &attributes) != 0 ||
-        ((uint64_t)attributes.st_size != (uint64_t)length &&
-         ftruncate(fd, (off_t)length) != 0)) {
+    if (fstat(fd, &attributes) != 0 || attributes.st_size < 0) {
+        close(fd);
+        return NO;
+    }
+    const BOOL hadExpectedSize = (uint64_t)attributes.st_size == (uint64_t)length;
+    if (!hadExpectedSize && ftruncate(fd, (off_t)length) != 0) {
         close(fd);
         return NO;
     }
@@ -161,27 +187,21 @@ static BOOL MosaicPrepareRingFileDescriptor(NSURL* ringURL, int* outputFD,
 
     MosaicInputRing* ring = (MosaicInputRing*)address;
     if (!mosaic_input_ring_is_valid(ring)) {
-        // A stale ABI must change inode, not only mmap bytes. The guest may
-        // already be watching the directory after rejecting an older ring;
-        // unlink+recreate provides a visible namespace event and guarantees old
-        // counters/records cannot be mistaken for the new session ABI.
-        munmap(address, length);
-        close(fd);
-        if (unlink(ringURL.fileSystemRepresentation) != 0 && errno != ENOENT) return NO;
-        fd = open(ringURL.fileSystemRepresentation,
-                  O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (fd < 0 || ftruncate(fd, (off_t)length) != 0) {
-            if (fd >= 0) close(fd);
-            return NO;
-        }
-        address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (address == MAP_FAILED) {
+        if (!hadExpectedSize) {
+            // New or previously truncated files have no valid prior ABI. They
+            // can be initialized in place; the existing attach retry closes the
+            // tiny create-vs-metadata publication race.
+            mosaic_input_ring_initialize(ring);
+        } else {
+            // A same-sized but incompatible ring is from an older ABI. Change
+            // inode rather than only mmap bytes: a guest may already be waiting
+            // after rejecting that version and directory namespace replacement
+            // gives it an observable wakeup while also discarding stale state.
+            munmap(address, length);
             close(fd);
-            unlink(ringURL.fileSystemRepresentation);
-            return NO;
+            if (unlink(ringURL.fileSystemRepresentation) != 0) return NO;
+            return MosaicCreateFreshRingFile(ringURL, length, outputFD, outputRing);
         }
-        ring = (MosaicInputRing*)address;
-        mosaic_input_ring_initialize(ring);
     }
 
     *outputFD = fd;
