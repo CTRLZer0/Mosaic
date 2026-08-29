@@ -75,6 +75,7 @@ if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(tools/mosaic-aot)
     add_subdirectory(tools/mosaic-signer-test)
     add_subdirectory(tools/mosaic-compat)
+    add_subdirectory(tools/mosaic-objc-oracle)
 endif()
 
 if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
