@@ -50,14 +50,15 @@ NS_ASSUME_NONNULL_BEGIN
     }
 
     if (priceLabel != nil) {
-        // The discovery grid used tintColor for both foreground semantics and
-        // system fill inheritance on some appearances, which could render the
-        // entire acquisition pill blue. Match the compact App Store treatment:
-        // blue text on a neutral adaptive pill, while the detail page retains
-        // its intentionally prominent filled acquisition button.
-        priceLabel.textColor = UIColor.systemBlueColor;
-        priceLabel.backgroundColor = UIColor.systemGray5Color;
+        // Keep the compact acquisition action high-contrast. On iPad glass and
+        // compact presentations, adaptive fills can inherit the host tint and
+        // make the whole pill appear blue with no readable label.
+        priceLabel.textColor = UIColor.whiteColor;
+        priceLabel.backgroundColor = UIColor.systemBlueColor;
         priceLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        priceLabel.adjustsFontForContentSizeCategory = YES;
+        priceLabel.numberOfLines = 1;
+        priceLabel.lineBreakMode = NSLineBreakByClipping;
         priceLabel.layer.cornerRadius = 13.0;
         priceLabel.layer.cornerCurve = kCACornerCurveContinuous;
         priceLabel.layer.masksToBounds = YES;

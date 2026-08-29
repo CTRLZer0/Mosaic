@@ -78,9 +78,15 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
     self.priceLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.priceLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.priceLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
-    self.priceLabel.textColor = UIColor.tintColor;
-    self.priceLabel.backgroundColor = UIColor.tertiarySystemFillColor;
+    self.priceLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    self.priceLabel.adjustsFontForContentSizeCategory = YES;
+    self.priceLabel.numberOfLines = 1;
+    self.priceLabel.lineBreakMode = NSLineBreakByClipping;
+    // Keep the acquisition action readable in every appearance. Dynamic fill
+    // colors can inherit the host tint on iPad glass/compact presentations,
+    // making the whole pill look like an unlabelled blue block.
+    self.priceLabel.textColor = UIColor.whiteColor;
+    self.priceLabel.backgroundColor = UIColor.systemBlueColor;
     self.priceLabel.textAlignment = NSTextAlignmentCenter;
     self.priceLabel.layer.cornerRadius = 13;
     self.priceLabel.layer.masksToBounds = YES;
