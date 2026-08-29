@@ -6,16 +6,27 @@
  *
  * Module: Public execution API and bounded pipeline orchestration.
  * Changelog:
+ * - 2026-08-29: carry isolated native executable launcher through command dispatch.
+ * - 2026-08-29: expose environment-aware PATH command lookup.
+ * - 2026-08-29: expose registered userland tools through the command runtime.
  * - 2026-08-27: initial in-process command runtime.
  */
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ExecutableLauncher.h>
+#include <mosaic/process/ToolRegistry.h>
 #include "CommandRuntimeInternal.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace mosaic::process {
 
-CommandRuntime::CommandRuntime(CommandLimits limits) : limits_(limits) {
+CommandRuntime::CommandRuntime(CommandLimits limits,
+                               std::shared_ptr<ToolRegistry> toolRegistry,
+                               std::shared_ptr<ExecutableLauncher> executableLauncher)
+    : limits_(limits),
+      toolRegistry_(std::move(toolRegistry)),
+      executableLauncher_(std::move(executableLauncher)) {
     limits_.maxCommandBytes = std::max<size_t>(1, limits_.maxCommandBytes);
     limits_.maxInputBytes = std::max<size_t>(1, limits_.maxInputBytes);
     limits_.maxOutputBytes = std::max<size_t>(1, limits_.maxOutputBytes);
@@ -24,11 +35,27 @@ CommandRuntime::CommandRuntime(CommandLimits limits) : limits_(limits) {
 }
 
 bool CommandRuntime::supports(std::string_view command) const {
-    return detail::isSupportedName(command);
+    if (detail::isSupportedName(command)) return true;
+    return toolRegistry_ != nullptr && toolRegistry_->supports(command);
+}
+
+bool CommandRuntime::supports(std::string_view command,
+                              CommandEnvironment& environment) const {
+    if (supports(command)) return true;
+    std::string error;
+    return detail::resolveExecutable(environment, command, error).has_value();
 }
 
 std::vector<std::string> CommandRuntime::supportedCommands() const {
-    return detail::allSupportedCommands();
+    std::vector<std::string> commands = detail::allSupportedCommands();
+    if (toolRegistry_ != nullptr) {
+        const auto tools = toolRegistry_->tools();
+        commands.reserve(commands.size() + tools.size());
+        for (const auto& tool : tools) commands.push_back(tool.name);
+        std::sort(commands.begin(), commands.end());
+        commands.erase(std::unique(commands.begin(), commands.end()), commands.end());
+    }
+    return commands;
 }
 
 CommandResult CommandRuntime::runArgv(const std::vector<std::string>& arguments,

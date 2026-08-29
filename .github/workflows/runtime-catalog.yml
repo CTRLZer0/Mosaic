@@ -1,0 +1,78 @@
+name: Runtime Catalog
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mosaic-runtime-catalog
+  cancel-in-progress: false
+
+jobs:
+  curl-bootstrap:
+    name: Publish latest curl bootstrap
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build latest upstream curl package
+        id: curl
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/build_curl_runtime_ios.sh | tee /tmp/mosaic-curl.env
+          grep '^MOSAIC_CURL_' /tmp/mosaic-curl.env >> "$GITHUB_ENV"
+
+      - name: Download existing catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p .build/runtime-catalog
+          gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
+
+      - name: Generate signed-package metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build/runtime-catalog
+          asset="$(basename "$MOSAIC_CURL_PACKAGE")"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-catalog"
+          python3 scripts/runtime_publish.py \
+            --artifact "$MOSAIC_CURL_PACKAGE" \
+            --output .build/runtime-catalog/curl.manifest \
+            --package-id org.mosaic.runtime.curl \
+            --name curl \
+            --summary "Network transfer utility used by Mosaic and command-line workflows." \
+            --kind curl \
+            --category utility \
+            --audience all \
+            --channel stable \
+            --version "$MOSAIC_CURL_VERSION" \
+            --commands curl \
+            --bootstrap \
+            --auto-update \
+            --url "$base/$asset" \
+            --entry lib/CurlProvider.dylib \
+            --catalog .build/runtime-catalog/catalog.txt \
+            --manifest-url "$base/curl.manifest"
+
+      - name: Publish stable runtime-catalog release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view runtime-catalog >/dev/null 2>&1; then
+            gh release create runtime-catalog --title "Mosaic Runtime Catalog" \
+              --notes "Machine-managed runtime/toolchain catalog used by Mosaic bootstrap."
+          fi
+          gh release upload runtime-catalog \
+            "$MOSAIC_CURL_PACKAGE" \
+            .build/runtime-catalog/curl.manifest \
+            .build/runtime-catalog/catalog.txt \
+            --clobber

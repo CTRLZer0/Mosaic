@@ -3,9 +3,12 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: process adapter for system(), popen() and pclose() interposition.
- * Changelog: 2026-08-27 — initial synchronous read-only process bridge; isolate each child environment.
+ * Module: process adapter for libc process interposition and session brokers.
+ * Changelog:
+ * - 2026-08-29: add thread-local current broker for spawn/exec child dispatch.
+ * - 2026-08-27: initial synchronous system/popen/pclose bridge.
  */
+#include <mosaic/process/CommandBroker.h>
 #include <mosaic/process/CommandRuntime.h>
 #include <mosaic/process/CommandRuntimeC.h>
 
@@ -31,6 +34,8 @@ struct BridgeState {
     CommandRuntime runtime;
     std::unordered_map<FILE*, int> streams;
 };
+
+thread_local const MosaicCommandBrokerV1* currentBroker = nullptr;
 
 std::filesystem::path safeCurrentPath() {
     std::error_code error;
@@ -71,9 +76,8 @@ CommandEnvironment childEnvironment() {
         for (char** item = nativeEnvironment; *item != nullptr; ++item) {
             const std::string entry(*item);
             const size_t separator = entry.find('=');
-            if (separator != std::string::npos) {
+            if (separator != std::string::npos)
                 environment.variables.emplace(entry.substr(0, separator), entry.substr(separator + 1));
-            }
         }
     }
 
@@ -99,8 +103,6 @@ CommandEnvironment childEnvironment() {
     if (!error) environment.cwd = canonicalCwd;
     if (!pathContains(environment.root, environment.cwd)) environment.cwd = environment.root;
 
-    // Values visible to the virtual shell use guest paths, never the private
-    // absolute container paths used internally by the bridge.
     environment.variables["HOME"] = "/";
     environment.variables["PWD"] = virtualPath(environment.root, environment.cwd);
     environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -124,6 +126,27 @@ int encodeWaitStatus(int exitCode) {
 
 }  // namespace
 }  // namespace mosaic::process
+
+extern "C" const MosaicCommandBrokerV1* mosaic_command_broker_set_current(
+    const MosaicCommandBrokerV1* broker) {
+    const MosaicCommandBrokerV1* previous = mosaic::process::currentBroker;
+    mosaic::process::currentBroker = broker;
+    return previous;
+}
+
+extern "C" const MosaicCommandBrokerV1* mosaic_command_broker_current(void) {
+    return mosaic::process::currentBroker;
+}
+
+extern "C" int mosaic_command_broker_run_current(const MosaicBrokerRequest* request) {
+    const MosaicCommandBrokerV1* broker = mosaic::process::currentBroker;
+    if (broker == nullptr || broker->abi_version != MOSAIC_COMMAND_BROKER_ABI_V1 ||
+        broker->run == nullptr || request == nullptr) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return broker->run(broker->context, request);
+}
 
 extern "C" int mosaic_command_system(const char* command) {
     if (command == nullptr) return 1;

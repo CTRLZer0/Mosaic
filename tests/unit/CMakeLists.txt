@@ -28,6 +28,38 @@ add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
 
+add_executable(mosaic_installed_command_test installed_command_test.cpp)
+target_link_libraries(mosaic_installed_command_test PRIVATE mosaic::process)
+add_test(NAME installed_command_contracts COMMAND mosaic_installed_command_test)
+
+add_executable(mosaic_runtime_adapter_test runtime_adapter_test.cpp)
+target_link_libraries(mosaic_runtime_adapter_test PRIVATE mosaic::process)
+add_test(NAME runtime_adapter_contracts COMMAND mosaic_runtime_adapter_test)
+
+add_executable(mosaic_process_transport_test process_transport_test.cpp)
+target_link_libraries(mosaic_process_transport_test PRIVATE mosaic::process)
+add_test(NAME process_transport_contracts COMMAND mosaic_process_transport_test)
+
+add_executable(mosaic_userland_runtime_test userland_runtime_test.cpp)
+target_link_libraries(mosaic_userland_runtime_test PRIVATE mosaic::runtime)
+add_test(NAME userland_runtime_contracts COMMAND mosaic_userland_runtime_test)
+
+add_executable(mosaic_userland_environment_test userland_environment_test.cpp)
+target_link_libraries(mosaic_userland_environment_test PRIVATE mosaic::runtime)
+add_test(NAME userland_environment_contracts COMMAND mosaic_userland_environment_test)
+
+add_executable(mosaic_runtime_process_test runtime_process_test.cpp)
+target_link_libraries(mosaic_runtime_process_test PRIVATE mosaic::runtime)
+add_test(NAME runtime_process_contracts COMMAND mosaic_runtime_process_test)
+
+add_executable(mosaic_runtime_package_test runtime_package_test.cpp)
+target_link_libraries(mosaic_runtime_package_test PRIVATE mosaic::runtime)
+add_test(NAME runtime_package_contracts COMMAND mosaic_runtime_package_test)
+
+add_executable(mosaic_runtime_io_ring_test runtime_io_ring_test.cpp)
+target_link_libraries(mosaic_runtime_io_ring_test PRIVATE mosaic::core)
+add_test(NAME runtime_io_ring_contracts COMMAND mosaic_runtime_io_ring_test)
+
 add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
 target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
 add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
