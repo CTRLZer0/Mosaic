@@ -4,9 +4,12 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: builtin dispatch and command-scoped environment assignments.
- * Changelog: 2026-08-27 — initial dispatcher; execute `command` instead of resolving it only.
+ * Changelog:
+ * - 2026-08-29: dispatch unknown builtins through the registered tool layer.
+ * - 2026-08-27: initial dispatcher; execute `command` instead of resolving it only.
  */
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/process/ToolRegistry.h>
 #include "CommandRuntimeInternal.h"
 
 namespace mosaic::process::detail {
@@ -44,7 +47,7 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
             if (!runtime.supports(argv[2])) {
                 result.exitCode = 1;
             } else if (argv[1] == "-V") {
-                result.stdoutText = commandName(argv[2]) + " is a Mosaic builtin\n";
+                result.stdoutText = commandName(argv[2]) + " is a Mosaic builtin or registered tool\n";
             } else {
                 result.stdoutText = "/usr/bin/" + commandName(argv[2]) + "\n";
             }
@@ -64,6 +67,11 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
         result.has_value()) return *result;
     if (auto result = runWriteBuiltin(runtime, argv, environment, standardInput, name);
         result.has_value()) return *result;
+
+    if (const auto tools = runtime.toolRegistry(); tools != nullptr && tools->supports(name)) {
+        return tools->run(name, argv, environment, standardInput);
+    }
+
     return failure(kNotFound, name + ": command not found");
 }
 
