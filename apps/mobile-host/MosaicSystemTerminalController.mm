@@ -5,11 +5,13 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: replace the bottom command field with native inline terminal editing.
  * - 2026-08-29: confine the shell root to the curated writable /Files mount.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicSystemTerminalController.h"
 
+#import "MosaicTerminalPreferences.h"
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
@@ -19,16 +21,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@interface MosaicSystemTerminalController () <UITextFieldDelegate> {
+static constexpr NSUInteger kTerminalSoftLimitBytes = 2 * 1024 * 1024;
+static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
+
+@interface MosaicSystemTerminalController () <UITextViewDelegate> {
     std::unique_ptr<mosaic::process::CommandRuntime> _runtime;
     mosaic::process::CommandEnvironment _environment;
 }
-@property(nonatomic, strong) UITextView* transcriptView;
-@property(nonatomic, strong) UITextField* inputField;
-@property(nonatomic, strong) UILabel* promptLabel;
+@property(nonatomic, strong) UITextView* terminalView;
 @property(nonatomic, strong) dispatch_queue_t executionQueue;
 @property(nonatomic, strong) NSMutableArray<NSString*>* history;
 @property(nonatomic, assign) NSInteger historyIndex;
+@property(nonatomic, assign) NSUInteger currentInputStart;
+@property(nonatomic, assign) BOOL commandRunning;
 @end
 
 @implementation MosaicSystemTerminalController
@@ -39,6 +44,8 @@ NS_ASSUME_NONNULL_BEGIN
     self.executionQueue = dispatch_queue_create("dev.mosaic.system-terminal", DISPATCH_QUEUE_SERIAL);
     self.history = [NSMutableArray array];
     self.historyIndex = -1;
+    self.currentInputStart = 0;
+    self.commandRunning = NO;
 
     mosaic::process::CommandLimits limits;
     limits.maxCommandBytes = 64 * 1024;
@@ -63,84 +70,58 @@ NS_ASSUME_NONNULL_BEGIN
     _environment.variables["MOSAIC_VFS"] = "1";
     _environment.variables["MOSAIC_VFS_MOUNT"] = "/Files";
 
-    self.transcriptView = [[UITextView alloc] initWithFrame:CGRectZero];
-    self.transcriptView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.transcriptView.backgroundColor = [UIColor colorWithWhite:0.025 alpha:1.0];
-    self.transcriptView.textColor = [UIColor colorWithRed:0.82 green:0.92 blue:0.84 alpha:1.0];
-    self.transcriptView.tintColor = UIColor.systemGreenColor;
-    self.transcriptView.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightRegular];
-    self.transcriptView.editable = NO;
-    self.transcriptView.selectable = YES;
-    self.transcriptView.alwaysBounceVertical = YES;
-    self.transcriptView.textContainerInset = UIEdgeInsetsMake(14.0, 14.0, 14.0, 14.0);
-    [self.view addSubview:self.transcriptView];
+    self.terminalView = [[UITextView alloc] initWithFrame:CGRectZero];
+    self.terminalView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.terminalView.backgroundColor = [UIColor colorWithWhite:0.075 alpha:1.0];
+    self.terminalView.textColor = UIColor.whiteColor;
+    self.terminalView.tintColor = UIColor.whiteColor;
+    self.terminalView.font = [UIFont monospacedSystemFontOfSize:15.0
+                                                        weight:UIFontWeightRegular];
+    self.terminalView.editable = YES;
+    self.terminalView.selectable = YES;
+    self.terminalView.alwaysBounceVertical = YES;
+    self.terminalView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    self.terminalView.textContainerInset = UIEdgeInsetsMake(18.0, 20.0, 18.0, 20.0);
+    self.terminalView.textContainer.lineFragmentPadding = 0.0;
+    self.terminalView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.terminalView.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.terminalView.spellCheckingType = UITextSpellCheckingTypeNo;
+    self.terminalView.smartQuotesType = UITextSmartQuotesTypeNo;
+    self.terminalView.smartDashesType = UITextSmartDashesTypeNo;
+    self.terminalView.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    self.terminalView.returnKeyType = UIReturnKeyDefault;
+    self.terminalView.delegate = self;
+    self.terminalView.typingAttributes = @{
+        NSFontAttributeName: self.terminalView.font,
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+    };
+    [self.view addSubview:self.terminalView];
 
-    UIVisualEffectView* inputBar = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
-    inputBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:inputBar];
-
-    self.promptLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.promptLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.promptLabel.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    self.promptLabel.textColor = UIColor.systemGreenColor;
-    [inputBar.contentView addSubview:self.promptLabel];
-
-    self.inputField = [[UITextField alloc] initWithFrame:CGRectZero];
-    self.inputField.translatesAutoresizingMaskIntoConstraints = NO;
-    self.inputField.font = [UIFont monospacedSystemFontOfSize:13.0 weight:UIFontWeightRegular];
-    self.inputField.textColor = UIColor.labelColor;
-    self.inputField.tintColor = UIColor.systemGreenColor;
-    self.inputField.backgroundColor = UIColor.clearColor;
-    self.inputField.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.inputField.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.inputField.smartQuotesType = UITextSmartQuotesTypeNo;
-    self.inputField.smartDashesType = UITextSmartDashesTypeNo;
-    self.inputField.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
-    self.inputField.returnKeyType = UIReturnKeySend;
-    self.inputField.delegate = self;
-    self.inputField.placeholder = @"command";
-    [inputBar.contentView addSubview:self.inputField];
-
-    UIButton* clearButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    clearButton.translatesAutoresizingMaskIntoConstraints = NO;
-    UIButtonConfiguration* clearConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    clearConfiguration.image = [UIImage systemImageNamed:@"trash"];
-    clearConfiguration.baseForegroundColor = UIColor.secondaryLabelColor;
-    clearButton.configuration = clearConfiguration;
-    clearButton.accessibilityLabel = @"Pulisci terminale";
-    [clearButton addTarget:self action:@selector(clearTranscript)
-          forControlEvents:UIControlEventPrimaryActionTriggered];
-    [inputBar.contentView addSubview:clearButton];
-
+    NSLayoutConstraint* bottomConstraint = nil;
+    if (@available(iOS 15.0, *)) {
+        UIKeyboardLayoutGuide* keyboardGuide = self.view.keyboardLayoutGuide;
+        keyboardGuide.followsUndockedKeyboard = YES;
+        bottomConstraint = [self.terminalView.bottomAnchor
+            constraintEqualToAnchor:keyboardGuide.topAnchor];
+    } else {
+        bottomConstraint = [self.terminalView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+    }
     [NSLayoutConstraint activateConstraints:@[
-        [inputBar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [inputBar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [inputBar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [inputBar.heightAnchor constraintEqualToConstant:48.0],
-        [self.transcriptView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.transcriptView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.transcriptView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [self.transcriptView.bottomAnchor constraintEqualToAnchor:inputBar.topAnchor],
-        [self.promptLabel.leadingAnchor constraintEqualToAnchor:inputBar.contentView.leadingAnchor constant:12.0],
-        [self.promptLabel.centerYAnchor constraintEqualToAnchor:inputBar.contentView.centerYAnchor],
-        [self.promptLabel.widthAnchor constraintLessThanOrEqualToConstant:250.0],
-        [self.inputField.leadingAnchor constraintEqualToAnchor:self.promptLabel.trailingAnchor constant:8.0],
-        [self.inputField.centerYAnchor constraintEqualToAnchor:inputBar.contentView.centerYAnchor],
-        [clearButton.leadingAnchor constraintEqualToAnchor:self.inputField.trailingAnchor constant:6.0],
-        [clearButton.trailingAnchor constraintEqualToAnchor:inputBar.contentView.trailingAnchor constant:-8.0],
-        [clearButton.centerYAnchor constraintEqualToAnchor:inputBar.contentView.centerYAnchor],
-        [clearButton.widthAnchor constraintEqualToConstant:34.0],
-        [clearButton.heightAnchor constraintEqualToConstant:34.0],
+        [self.terminalView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.terminalView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.terminalView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        bottomConstraint,
     ]];
 
-    [self appendText:@"Mosaic Native Terminal\nBounded in-process shell · /Files VFS mount · no iOS host shell\nType 'help' to list commands.\n\n"];
-    [self refreshPrompt];
+    // Keep the shell visually close to a normal desktop terminal: output,
+    // prompt, caret and typed command all live in the same text surface.
+    [self appendRawText:@"Mosaic Terminal\n\n"];
+    [self appendPrompt];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    [self.inputField becomeFirstResponder];
+    [self focusInput];
 }
 
 - (NSArray<UIKeyCommand*>* _Nullable)keyCommands {
@@ -158,28 +139,55 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)canBecomeFirstResponder { return YES; }
 
-- (void)focusInput { [self.inputField becomeFirstResponder]; }
+- (void)focusInput {
+    self.terminalView.selectedRange = NSMakeRange(self.terminalView.text.length, 0);
+    [self.terminalView becomeFirstResponder];
+    [self scrollToBottom];
+}
+
+- (NSString*)currentCommand {
+    NSUInteger length = self.terminalView.text.length;
+    if (self.currentInputStart > length) return @"";
+    return [self.terminalView.text substringFromIndex:self.currentInputStart];
+}
+
+- (void)replaceCurrentCommand:(NSString*)command {
+    if (self.commandRunning) return;
+    NSUInteger length = self.terminalView.text.length;
+    if (self.currentInputStart > length) self.currentInputStart = length;
+    NSRange range = NSMakeRange(self.currentInputStart, length - self.currentInputStart);
+    [self.terminalView.textStorage replaceCharactersInRange:range withString:command ?: @""];
+    self.terminalView.selectedRange = NSMakeRange(self.terminalView.text.length, 0);
+    [self scrollToBottom];
+}
 
 - (void)historyPrevious {
-    if (self.history.count == 0) return;
+    if (self.commandRunning || self.history.count == 0) return;
     if (self.historyIndex < 0) self.historyIndex = (NSInteger)self.history.count - 1;
     else self.historyIndex = MAX(0, self.historyIndex - 1);
-    self.inputField.text = self.history[(NSUInteger)self.historyIndex];
+    [self replaceCurrentCommand:self.history[(NSUInteger)self.historyIndex]];
 }
 
 - (void)historyNext {
-    if (self.history.count == 0 || self.historyIndex < 0) return;
+    if (self.commandRunning || self.history.count == 0 || self.historyIndex < 0) return;
     self.historyIndex += 1;
     if (self.historyIndex >= (NSInteger)self.history.count) {
         self.historyIndex = -1;
-        self.inputField.text = @"";
+        [self replaceCurrentCommand:@""];
         return;
     }
-    self.inputField.text = self.history[(NSUInteger)self.historyIndex];
+    [self replaceCurrentCommand:self.history[(NSUInteger)self.historyIndex]];
 }
 
 - (void)clearTranscript {
-    self.transcriptView.text = @"";
+    NSString* command = self.commandRunning ? @"" : [self currentCommand];
+    self.terminalView.text = @"";
+    self.currentInputStart = 0;
+    if (!self.commandRunning) {
+        [self appendPrompt];
+        [self appendRawText:command];
+    }
+    [self focusInput];
 }
 
 - (NSString*)guestPWD {
@@ -194,37 +202,73 @@ NS_ASSUME_NONNULL_BEGIN
     return [NSString stringWithUTF8String:guest.c_str()] ?: @"/Files";
 }
 
-- (void)refreshPrompt {
-    self.promptLabel.text = [NSString stringWithFormat:@"mosaic:%@ %%", [self guestPWD]];
+- (NSString*)promptPWD {
+    NSString* pwd = [self guestPWD];
+    if ([pwd isEqualToString:@"/Files"]) return @"~";
+    if ([pwd hasPrefix:@"/Files/"]) {
+        return [@"~" stringByAppendingString:[pwd substringFromIndex:@"/Files".length]];
+    }
+    return pwd;
 }
 
-- (void)appendText:(NSString*)text {
+- (void)appendPrompt {
+    NSString* prompt = [NSString stringWithFormat:@"%@@mosaic %@ %% ",
+        MOSAICTerminalUsername(), [self promptPWD]];
+    [self appendRawText:prompt];
+    self.currentInputStart = self.terminalView.text.length;
+    self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+    [self scrollToBottom];
+}
+
+- (void)trimTerminalBufferIfNeeded {
+    NSUInteger length = self.terminalView.text.length;
+    if (length <= kTerminalSoftLimitBytes) return;
+
+    NSUInteger desiredCut = length - kTerminalRetainedBytes;
+    NSUInteger safeCut = MIN(desiredCut, self.currentInputStart);
+    if (safeCut == 0) return;
+
+    [self.terminalView.textStorage deleteCharactersInRange:NSMakeRange(0, safeCut)];
+    self.currentInputStart -= safeCut;
+}
+
+- (void)appendRawText:(NSString*)text {
     if (text.length == 0) return;
-    NSString* existing = self.transcriptView.text ?: @"";
-    if (existing.length > 2 * 1024 * 1024) {
-        existing = [existing substringFromIndex:existing.length - 1024 * 1024];
-    }
-    self.transcriptView.text = [existing stringByAppendingString:text];
-    if (self.transcriptView.text.length > 0) {
-        [self.transcriptView scrollRangeToVisible:NSMakeRange(self.transcriptView.text.length, 0)];
-    }
+    [self trimTerminalBufferIfNeeded];
+    NSDictionary<NSAttributedStringKey, id>* attributes = @{
+        NSFontAttributeName: self.terminalView.font,
+        NSForegroundColorAttributeName: UIColor.whiteColor,
+    };
+    NSAttributedString* fragment = [[NSAttributedString alloc] initWithString:text
+                                                                   attributes:attributes];
+    [self.terminalView.textStorage appendAttributedString:fragment];
+    [self scrollToBottom];
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField*)textField {
-    NSString* command = [textField.text
+- (void)scrollToBottom {
+    if (self.terminalView.text.length == 0) return;
+    [self.terminalView scrollRangeToVisible:NSMakeRange(self.terminalView.text.length, 0)];
+}
+
+- (void)submitCurrentCommand {
+    if (self.commandRunning) return;
+
+    NSString* command = [[self currentCommand]
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    textField.text = @"";
-    if (command.length == 0) return NO;
+    [self appendRawText:@"\n"];
+    self.currentInputStart = self.terminalView.text.length;
+
+    if (command.length == 0) {
+        [self appendPrompt];
+        return;
+    }
 
     if (self.history.count == 0 || ![self.history.lastObject isEqualToString:command]) {
         [self.history addObject:command];
         if (self.history.count > 256) [self.history removeObjectAtIndex:0];
     }
     self.historyIndex = -1;
-
-    NSString* prompt = self.promptLabel.text ?: @"mosaic:/Files %";
-    [self appendText:[NSString stringWithFormat:@"%@ %@\n", prompt, command]];
-    textField.enabled = NO;
+    self.commandRunning = YES;
 
     std::string nativeCommand(command.UTF8String ?: "");
     __weak __typeof__(self) weakSelf = self;
@@ -240,17 +284,44 @@ NS_ASSUME_NONNULL_BEGIN
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) self = weakSelf;
             if (self == nil) return;
-            if (stdoutText.length > 0) [self appendText:stdoutText];
-            if (stderrText.length > 0) [self appendText:stderrText];
+            if (stdoutText.length > 0) [self appendRawText:stdoutText];
+            if (stderrText.length > 0) [self appendRawText:stderrText];
             if (exitCode != 0) {
-                [self appendText:[NSString stringWithFormat:@"[exit %d]\n", exitCode]];
+                if (self.terminalView.text.length > 0 && ![self.terminalView.text hasSuffix:@"\n"]) {
+                    [self appendRawText:@"\n"];
+                }
+                [self appendRawText:[NSString stringWithFormat:@"[exit %d]\n", exitCode]];
             }
-            [self refreshPrompt];
-            self.inputField.enabled = YES;
-            [self.inputField becomeFirstResponder];
+            self.commandRunning = NO;
+            [self appendPrompt];
+            [self focusInput];
         });
     });
-    return NO;
+}
+
+#pragma mark - UITextViewDelegate
+
+- (BOOL)textView:(UITextView*)textView
+ shouldChangeTextInRange:(NSRange)range
+ replacementText:(NSString*)text {
+    if (textView != self.terminalView || self.commandRunning) return NO;
+
+    NSUInteger end = textView.text.length;
+    if (range.location < self.currentInputStart || NSMaxRange(range) < self.currentInputStart) {
+        textView.selectedRange = NSMakeRange(end, 0);
+        return NO;
+    }
+
+    NSRange newline = [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet];
+    if (newline.location != NSNotFound) {
+        NSString* prefix = [text substringToIndex:newline.location];
+        if (prefix.length > 0) {
+            [textView.textStorage replaceCharactersInRange:range withString:prefix];
+        }
+        [self submitCurrentCommand];
+        return NO;
+    }
+    return YES;
 }
 
 @end

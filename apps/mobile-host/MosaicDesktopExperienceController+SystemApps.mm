@@ -3,14 +3,17 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: first-class Files and Terminal windows inside Spaces/Mission Control.
+ * Module: first-class Files, Terminal and Store windows inside Spaces/Mission Control.
  * Changelog:
+ * - 2026-08-29: embed Store in its own navigation controller so search/account chrome remains visible.
+ * - 2026-08-29: promote Store to a first-class desktop system application.
  * - 2026-08-29: initial integration.
  */
 #import "MosaicDesktopExperienceController.h"
 
 #import "MosaicDesktopDockView.h"
 #import "MosaicDesktopWindowView.h"
+#import "MosaicStoreController.h"
 #import "MosaicSystemFilesController.h"
 #import "MosaicSystemTerminalController.h"
 #import "MosaicWorkspaceCoordinator.h"
@@ -19,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kMosaicFilesWindowIdentifier = @"mosaic.system.files";
 static NSString* const kMosaicTerminalWindowIdentifier = @"mosaic.system.terminal";
+static NSString* const kMosaicStoreWindowIdentifier = @"mosaic.system.store";
 
 @interface MosaicDesktopExperienceController (MosaicSystemAppsPrivate)
 @property(nonatomic, strong) MosaicWorkspaceCoordinator* workspaceCoordinator;
@@ -122,6 +126,22 @@ static NSString* const kMosaicTerminalWindowIdentifier = @"mosaic.system.termina
                                              size:CGSizeMake(760.0, 500.0)];
 }
 
+- (void)openMosaicStore {
+    MosaicDesktopWindowView* existing = [self desktopWindowWithIdentifier:kMosaicStoreWindowIdentifier];
+    if (existing != nil) {
+        [self mosaic_restoreSystemWindow:existing];
+        return;
+    }
+    MosaicStoreController* store = [[MosaicStoreController alloc] init];
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:store];
+    navigation.navigationBar.prefersLargeTitles = NO;
+    [self mosaic_createSystemWindowWithIdentifier:kMosaicStoreWindowIdentifier
+                                            title:@"Store"
+                                           symbol:@"bag.fill"
+                                       controller:navigation
+                                             size:CGSizeMake(980.0, 660.0)];
+}
+
 #pragma mark - Dock system apps
 
 - (void)desktopDockDidRequestFiles:(MosaicDesktopDockView*)dock {
@@ -132,6 +152,11 @@ static NSString* const kMosaicTerminalWindowIdentifier = @"mosaic.system.termina
 - (void)desktopDockDidRequestTerminal:(MosaicDesktopDockView*)dock {
     (void)dock;
     [self openMosaicTerminal];
+}
+
+- (void)desktopDockDidRequestStore:(MosaicDesktopDockView*)dock {
+    (void)dock;
+    [self openMosaicStore];
 }
 
 @end

@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-29: keep category navigation in the primary column of expanded split settings.
  * - 2026-08-29: expose the phone Home editor only on iPhone.
  * - 2026-08-29: push details on compact phone navigation instead of requiring a split view.
  * - 2026-08-28: route logs through a dedicated lightweight overview.
@@ -80,6 +81,27 @@ static NSString* const kRouteDeveloper = @"developer";
     self.categories = categories;
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+
+    // The primary column of a UISplitViewController commonly receives a
+    // compact horizontal size class even while the split itself is expanded.
+    // Do not use the sidebar's trait collection to decide navigation mode: it
+    // would push the selected page into the sidebar and duplicate the detail.
+    if (![self usesStackNavigation] &&
+        self.collectionView.indexPathsForSelectedItems.count == 0 &&
+        self.categories.count > 0) {
+        [self.collectionView selectItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]
+                                          animated:NO
+                                    scrollPosition:UICollectionViewScrollPositionNone];
+    }
+}
+
+- (BOOL)usesStackNavigation {
+    UISplitViewController* split = self.splitViewController;
+    return split == nil || split.isCollapsed;
+}
+
 - (NSInteger)numberOfSectionsInCollectionView:(UICollectionView*)collectionView {
     (void)collectionView;
     return 1;
@@ -105,7 +127,7 @@ static NSString* const kRouteDeveloper = @"developer";
     content.imageProperties.tintColor = UIColor.secondaryLabelColor;
     content.imageProperties.reservedLayoutSize = CGSizeMake(24, 24);
     cell.contentConfiguration = content;
-    cell.accessories = self.traitCollection.horizontalSizeClass == UIUserInterfaceSizeClassCompact
+    cell.accessories = [self usesStackNavigation]
         ? @[ [[UICellAccessoryDisclosureIndicator alloc] init] ] : @[];
     return cell;
 }
