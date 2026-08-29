@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — verify bounded guest argv propagation and forbid generic no-sandbox flags.
 # - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
 # - 2026-08-29 — verify scene-owned LRU focus and phone presenter wiring.
 # - 2026-08-29 — verify adaptive cold-runner admission and exact termination controls.
@@ -122,6 +123,11 @@ def verify_host_transport(root: Path) -> None:
     require(launch_text, "MOSAICRunnerTransportKey(lease.slotIndex, lease.generation)", launch)
     require(launch_text, '@"runnerSlot" : @(lease.slotIndex)', launch)
     require(launch_text, '@"runnerGeneration" : @(lease.generation)', launch)
+    require(launch_text, "ValidatedGuestArguments(arguments, &error)", launch)
+    require(launch_text, '@"guestArguments" : guestArguments ?: @[]', launch)
+    require(launch_text, "validatedArguments, startedAt", launch)
+    require(launch_text, "kMaxGuestArgumentCount = 256", launch)
+    require(launch_text, "kMaxGuestArgumentBytes = 128 * 1024", launch)
     require(launch_text, "QuarantineRunnerLease", launch)
     require(launch_text, "RecycleRunnerLease", launch)
 
@@ -143,11 +149,22 @@ def verify_runner_identity(root: Path) -> None:
     handler_text = read_text(handler)
     require(handler_text, "MosaicRunnerSlotIdentity.current()", handler)
     require(handler_text, "identity.validate(request: request)", handler)
+    require(handler_text, "validatedGuestArguments(request: request)", handler)
+    require(handler_text, 'request["guestArguments"]', handler)
+    require(handler_text, "mosaicMaxGuestArgumentCount = 256", handler)
+    require(handler_text, "mosaicMaxGuestArgumentBytes = 128 * 1024", handler)
+    require(handler_text, "let argumentStrings = [executableURL.path] + guestArguments", handler)
+    require(handler_text, "let argc = Int32(argumentStrings.count)", handler)
+    require(handler_text, "entry(argc, buffer.baseAddress, environ)", handler)
     require(handler_text, 'setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)', handler)
     require(handler_text, '"runnerSlot": identity.slotIndex', handler)
     require(handler_text, '"runnerGeneration": generation', handler)
     require(handler_text, "_exit(0)", handler)
     require(handler_text, "_exit(1)", handler)
+    if "--no-sandbox" in handler_text or "diagnosticFlags" in handler_text:
+        fail(f"{handler}: generic Chromium/no-sandbox argv injection is forbidden")
+    if "entry(1, buffer.baseAddress, environ)" in handler_text:
+        fail(f"{handler}: guest argc must reflect the validated argv vector")
     if LEGACY_GROUP in handler_text or VFS_GROUP in handler_text:
         fail(f"{handler}: runner must never gain legacy/VFS group routing")
 
@@ -259,7 +276,7 @@ def main() -> int:
 
     print(
         "runner-slot contract: OK — 4 cold isolated identities, generation-bound transport, "
-        "scene-aware adaptive admission and authoritative recycle"
+        "bounded argv, scene-aware adaptive admission and authoritative recycle"
     )
     return 0
 
