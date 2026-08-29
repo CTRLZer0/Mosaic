@@ -3,11 +3,14 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Session environment snapshots and ProcessTransport attachment.
- * Changelog: 2026-08-29 — initial interactive runtime process coverage.
+ * Module: Session snapshots, interactive transport and generation-bound teardown.
+ * Changelog:
+ * - 2026-08-29: cover runner-generation invalidation and process stop propagation.
+ * - 2026-08-29: initial interactive runtime process coverage.
  */
 #include <mosaic/runtime/UserlandRuntime.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -30,6 +33,7 @@ using mosaic::process::RuntimeProcess;
 using mosaic::process::RuntimeProcessSpec;
 using mosaic::process::TerminalSize;
 using mosaic::runtime::UserlandRuntimeHost;
+using mosaic::runtime::UserlandRuntimeIdentity;
 using mosaic::runtime::UserlandSessionConfig;
 
 namespace {
@@ -41,9 +45,14 @@ void require(bool condition, const char* message) {
     }
 }
 
+struct MockRuntimeState {
+    std::atomic<int> stopRequests{0};
+};
+
 class MockInteractiveProcess final : public RuntimeProcess {
 public:
-    explicit MockInteractiveProcess(RuntimeProcessSpec spec) : spec_(std::move(spec)) {}
+    MockInteractiveProcess(RuntimeProcessSpec spec, std::shared_ptr<MockRuntimeState> state)
+        : spec_(std::move(spec)), state_(std::move(state)) {}
 
     Status start(const std::shared_ptr<ProcessTransport>& transport) override {
         if (transport == nullptr) {
@@ -69,17 +78,21 @@ public:
         return Status::ok();
     }
 
-    void requestStop() override { stopRequested_ = true; }
-
-    bool stopRequested() const { return stopRequested_; }
+    void requestStop() override {
+        state_->stopRequests.fetch_add(1, std::memory_order_relaxed);
+    }
 
 private:
     RuntimeProcessSpec spec_;
-    bool stopRequested_ = false;
+    std::shared_ptr<MockRuntimeState> state_;
 };
 
 class MockRuntime final : public RuntimeAdapter {
 public:
+    explicit MockRuntime(std::shared_ptr<MockRuntimeState> state =
+                             std::make_shared<MockRuntimeState>())
+        : state_(std::move(state)) {}
+
     RuntimeDescriptor descriptor() const override {
         RuntimeDescriptor descriptor;
         descriptor.kind = RuntimeKind::NodeJS;
@@ -101,14 +114,25 @@ public:
     }
 
     std::unique_ptr<RuntimeProcess> createProcess(RuntimeProcessSpec spec) override {
-        return std::make_unique<MockInteractiveProcess>(std::move(spec));
+        return std::make_unique<MockInteractiveProcess>(std::move(spec), state_);
     }
+
+private:
+    std::shared_ptr<MockRuntimeState> state_;
 };
 
 std::string flattenOutput(const std::shared_ptr<ProcessTransport>& transport) {
     std::string output;
     for (const auto& chunk : transport->takeOutput(4096)) output += chunk.data;
     return output;
+}
+
+UserlandSessionConfig makeConfig(const fs::path& root) {
+    UserlandSessionConfig config;
+    config.root = root;
+    config.cwd = root;
+    config.environment = {{"HOME", "/"}, {"USER", "mosaic"}};
+    return config;
 }
 
 }  // namespace
@@ -122,12 +146,7 @@ int main() {
 
     UserlandRuntimeHost host;
     require(host.installRuntime(std::make_shared<MockRuntime>()), "install interactive runtime");
-
-    UserlandSessionConfig config;
-    config.root = root;
-    config.cwd = root;
-    config.environment = {{"HOME", "/"}, {"USER", "mosaic"}};
-    auto session = host.createSession(config);
+    auto session = host.createSession(makeConfig(root));
     require(session != nullptr, "create session");
 
     auto result = session->run("cd workspace; export TOKEN=session-value");
@@ -149,8 +168,6 @@ int main() {
     require(flattenOutput(transport) == "node:workspace:session-value:hello\n",
             "runtime inherits cwd, environment and stdin snapshot");
 
-    // Child/runtime-local state is copied from the shell session. Creating a
-    // process must not consume or mutate the persistent shell cwd/environment.
     result = session->run("pwd; echo $TOKEN");
     require(result.exitCode == 0 && result.stdoutText == "/workspace\nsession-value\n",
             "runtime process cannot mutate parent shell state");
@@ -162,6 +179,56 @@ int main() {
     require(session->createProcess({}) == nullptr, "empty argv rejected");
     require(session->createProcess({"node"}, true, TerminalSize{0, 24, 0, 0}) == nullptr,
             "invalid terminal dimensions rejected");
+
+    auto generationState = std::make_shared<MockRuntimeState>();
+    UserlandRuntimeIdentity identity;
+    identity.slotIndex = 2;
+    identity.generation = 41;
+    identity.appGroupIdentifier = "group.dev.mosaic.runner.slot2";
+    UserlandRuntimeHost generationHost(identity);
+    require(generationHost.active(), "valid runner generation starts active");
+    require(generationHost.identity().slotIndex == 2 &&
+                generationHost.identity().generation == 41,
+            "runner identity retained");
+    require(generationHost.installRuntime(std::make_shared<MockRuntime>(generationState)),
+            "install runtime into generation-bound host");
+    auto generationSession = generationHost.createSession(makeConfig(root));
+    require(generationSession != nullptr && generationSession->active(),
+            "generation session active");
+    auto staleProcess = generationSession->createProcess({"node", "agent.js"});
+    require(staleProcess != nullptr, "create process before generation teardown");
+
+    generationHost.invalidate();
+    generationHost.invalidate();
+    require(!generationHost.active() && !generationSession->active(),
+            "host invalidation reaches existing sessions");
+    require(generationState->stopRequests.load(std::memory_order_relaxed) == 1,
+            "generation teardown requests stop exactly once");
+    result = generationSession->run("echo stale");
+    require(result.exitCode == 125, "stale session commands rejected");
+    require(generationSession->supportedCommands().empty(),
+            "stale session exposes no command catalog");
+    require(generationSession->createProcess({"node", "late.js"}) == nullptr,
+            "stale generation cannot create another process");
+    require(generationHost.createSession(makeConfig(root)) == nullptr,
+            "invalidated host cannot create sessions");
+    require(!generationHost.installTool("late", [](const auto&, auto&, auto) {
+                return CommandResult{};
+            }),
+            "invalidated host rejects new tools");
+
+    auto staleTransport = std::make_shared<ProcessTransport>();
+    const Status staleStatus = staleProcess->start(staleTransport);
+    require(!static_cast<bool>(staleStatus) &&
+                staleStatus.code == mosaic::core::StatusCode::IntegrityFailure,
+            "process from an expired generation cannot start");
+
+    UserlandRuntimeIdentity malformedIdentity;
+    malformedIdentity.slotIndex = 1;
+    malformedIdentity.generation = 7;
+    UserlandRuntimeHost malformedHost(malformedIdentity);
+    require(!malformedHost.active(),
+            "generation-bound host without app-group identity fails closed");
 
     fs::remove_all(root, error);
     std::cout << "long-lived runtime process tests passed\n";
