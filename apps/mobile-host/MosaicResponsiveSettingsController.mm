@@ -5,6 +5,7 @@
  *
  * Module: category-local settings models that avoid repository-wide work on appearance.
  * Changelog:
+ * - 2026-08-29: add a local terminal username preference, defaulting to admin.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicResponsiveSettingsController.h"
@@ -13,6 +14,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicOptionPickerController.h"
 #import "MosaicSettingsController.h"
+#import "MosaicTerminalPreferences.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -84,6 +86,7 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
         case MOSAICResponsiveSettingsModeGeneral: {
             NSInteger tap = [defaults integerForKey:kTapActionKey];
             NSString* certificate = MOSAICCertificateDescription() ?: @"Nessuno";
+            NSString* terminalUsername = MOSAICTerminalUsername();
             self.sections = @[
                 @[
                     @{ @"title": @"Tocco su un'app", @"value": tap == 1 ? @"Mostra dettagli" : @"Apri subito",
@@ -94,6 +97,10 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
                        @"default": @YES, @"kind": @(MOSAICResponsiveRowKindSwitch) },
                     @{ @"title": @"Modifica desktop", @"kind": @(MOSAICResponsiveRowKindAction),
                        @"action": @"edit" },
+                ],
+                @[
+                    @{ @"title": @"Nome utente terminale", @"value": terminalUsername,
+                       @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"terminalUsername" },
                 ],
                 @[
                     @{ @"title": @"Certificato di firma", @"value": certificate,
@@ -195,7 +202,7 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     if (section != self.sections.count - 1) return nil;
     switch (self.mode) {
         case MOSAICResponsiveSettingsModeGeneral:
-            return @"Queste preferenze aggiornano solo il desktop e non eseguono scansioni della libreria.";
+            return @"Il nome del terminale è solo un'identità locale dell'interfaccia e non modifica account o permessi.";
         case MOSAICResponsiveSettingsModeExecution:
             return @"Mosaic usa il percorso AOT ARM64; la preparazione può essere anticipata in background.";
         case MOSAICResponsiveSettingsModeCompatibility:
@@ -274,6 +281,8 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
         [self pushPickerWithTitle:@"Tocco su un'app"
                           options:@[ @"Apri subito", @"Mostra dettagli" ]
                               key:kTapActionKey boolSecond:NO];
+    } else if ([action isEqualToString:@"terminalUsername"]) {
+        [self presentTerminalUsernameEditor];
     } else if ([action isEqualToString:@"preference"]) {
         [self pushPickerWithTitle:@"Preferenza"
                           options:@[ @"Prestazioni", @"Compatibilità" ]
@@ -293,6 +302,42 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     } else if ([action isEqualToString:@"clearAOT"]) {
         [self confirmClearAOTCache];
     }
+}
+
+- (void)presentTerminalUsernameEditor {
+    UIAlertController* alert = [UIAlertController
+        alertControllerWithTitle:@"Nome utente terminale"
+                         message:@"Usato solo nel prompt del terminale. Sono ammessi lettere, numeri, punto, trattino e underscore."
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
+        textField.text = MOSAICTerminalUsername();
+        textField.placeholder = @"admin";
+        textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.smartQuotesType = UITextSmartQuotesTypeNo;
+        textField.smartDashesType = UITextSmartDashesTypeNo;
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+
+    __weak __typeof__(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Ripristina admin"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction* action) {
+        (void)action;
+        MOSAICSetTerminalUsername(@"admin");
+        [weakSelf rebuildLocalModel];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Salva"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction* action) {
+        (void)action;
+        MOSAICSetTerminalUsername(alert.textFields.firstObject.text);
+        [weakSelf rebuildLocalModel];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)pushPickerWithTitle:(NSString*)title
