@@ -3,14 +3,17 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Same-volume staging, atomic pointer updates and rollback.
- * Changelog: 2026-08-29 — initial implementation.
+ * Module: Same-volume staging, persisted manifests, atomic activation and rollback.
+ * Changelog:
+ * - 2026-08-29: persist/read canonical manifests for restart-safe runtime discovery.
+ * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/RuntimePackageStore.h>
 
 #include <cctype>
 #include <fstream>
 #include <random>
+#include <sstream>
 
 namespace mosaic::runtime {
 namespace {
@@ -70,6 +73,22 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
     const auto staged = std::filesystem::weakly_canonical(stagingDirectory, ec);
     if (ec || staged.parent_path() != stagingRoot || !std::filesystem::is_directory(staged, ec) || ec) {
         return Status::error(StatusCode::IntegrityFailure, "runtime staging directory is outside package store");
+    }
+
+    std::string manifestText;
+    const auto serialization = serializeRuntimePackageManifest(manifest, manifestText);
+    if (!serialization) return serialization;
+    const auto manifestPath = staged / "mosaic.runtime.manifest";
+    {
+        std::ofstream manifestFile(manifestPath, std::ios::binary | std::ios::trunc);
+        if (!manifestFile || !manifestFile.write(manifestText.data(),
+                                                  static_cast<std::streamsize>(manifestText.size()))) {
+            return Status::error(StatusCode::InternalError, "cannot persist runtime package manifest");
+        }
+        manifestFile.flush();
+        if (!manifestFile) {
+            return Status::error(StatusCode::InternalError, "cannot flush runtime package manifest");
+        }
     }
 
     const auto destination = packageVersionRoot(manifest.packageID, manifest.version);
@@ -132,12 +151,44 @@ std::optional<std::string> RuntimePackageStore::previousVersion(std::string_view
     return readPointer(root_ / std::string(packageID) / "PREVIOUS");
 }
 
+Status RuntimePackageStore::manifestForVersion(std::string_view packageID,
+                                               std::string_view version,
+                                               RuntimePackageManifest& out) const {
+    const auto versionRoot = packageVersionRoot(packageID, version);
+    if (versionRoot.empty()) return Status::error(StatusCode::InvalidFormat, "invalid runtime package/version");
+    std::ifstream stream(versionRoot / "mosaic.runtime.manifest", std::ios::binary);
+    if (!stream) return Status::error(StatusCode::NotFound, "installed runtime manifest is missing");
+    std::ostringstream buffer;
+    buffer << stream.rdbuf();
+    if (!stream.good() && !stream.eof()) {
+        return Status::error(StatusCode::InternalError, "cannot read installed runtime manifest");
+    }
+    RuntimePackageManifest parsed;
+    const auto status = parseRuntimePackageManifest(buffer.str(), parsed);
+    if (!status) return status;
+    if (parsed.packageID != packageID || parsed.version != version) {
+        return Status::error(StatusCode::IntegrityFailure, "installed runtime manifest identity mismatch");
+    }
+    out = std::move(parsed);
+    return Status::ok();
+}
+
+Status RuntimePackageStore::activeManifest(std::string_view packageID,
+                                           RuntimePackageManifest& out) const {
+    const auto version = activeVersion(packageID);
+    if (!version) return Status::error(StatusCode::NotFound, "runtime package has no active version");
+    return manifestForVersion(packageID, *version, out);
+}
+
 Status RuntimePackageStore::activate(std::string_view packageID, std::string_view version) {
     const auto versionRoot = packageVersionRoot(packageID, version);
     std::error_code ec;
     if (versionRoot.empty() || !std::filesystem::is_directory(versionRoot, ec) || ec) {
         return Status::error(StatusCode::NotFound, "runtime version is not installed");
     }
+    RuntimePackageManifest manifest;
+    const auto manifestStatus = manifestForVersion(packageID, version, manifest);
+    if (!manifestStatus) return manifestStatus;
     const auto packageRoot = root_ / std::string(packageID);
     const auto current = activeVersion(packageID);
     if (current && *current != version) {
