@@ -6,6 +6,7 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
+ * - 2026-08-29: define ordered text-sidecar metadata without changing record size.
  * - 2026-08-29: publish ring validity with an acquire/release magic commit marker.
  * - 2026-08-29: initial bounded binary input transport contract.
  */
@@ -24,6 +25,8 @@ extern "C" {
 #define MOSAIC_INPUT_RING_CAPACITY 4096u
 #define MOSAIC_INPUT_RING_CRITICAL_RESERVE 128u
 #define MOSAIC_INPUT_RING_CHARACTER_BYTES 96u
+
+#define MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR 0x01u
 
 typedef enum MosaicInputRingKind {
     MOSAIC_INPUT_RING_KIND_INVALID = 0,
@@ -45,11 +48,14 @@ typedef struct MosaicInputRingRecord {
     uint32_t key_code;
     uint32_t character_length;
     uint8_t is_repeat;
-    uint8_t reserved0[7];
+    uint8_t flags;
+    uint8_t reserved0[6];
     double x;
     double y;
     double delta_x;
     double delta_y;
+    /* Inline UTF-8 bytes normally. With TEXT_SIDECAR set, these bytes contain
+     * the UTF-8 sidecar token instead; character_length is then token length. */
     char characters[MOSAIC_INPUT_RING_CHARACTER_BYTES];
 } MosaicInputRingRecord;
 
@@ -67,6 +73,14 @@ typedef struct MosaicInputRing {
     uint8_t consumer_padding[56];
     MosaicInputRingRecord records[MOSAIC_INPUT_RING_CAPACITY];
 } MosaicInputRing;
+
+#if defined(__cplusplus)
+static_assert(sizeof(MosaicInputRingRecord) == 176,
+              "MosaicInputRingRecord ABI must remain fixed");
+#else
+_Static_assert(sizeof(MosaicInputRingRecord) == 176,
+               "MosaicInputRingRecord ABI must remain fixed");
+#endif
 
 static inline size_t mosaic_input_ring_bytes(void) {
     return sizeof(MosaicInputRing);
