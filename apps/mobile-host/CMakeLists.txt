@@ -69,6 +69,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDesktopController.mm
     MosaicDesktopExperienceController.mm
     MosaicDesktopExperienceController+SystemApps.mm
+    MosaicSceneDesktopExperienceController.mm
     MosaicExternalDisplayCoordinator.mm
     MosaicPhoneExternalControlController.mm
     MosaicPhoneController.mm
