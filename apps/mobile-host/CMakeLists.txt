@@ -25,6 +25,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicRuntimeUpdateService.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
+    MosaicToolchainRefreshScheduler.mm
     MosaicStartupSetupController.mm
     MosaicMachO.mm
     MosaicSigner.mm
@@ -152,6 +153,7 @@ target_compile_definitions(mosaic_mobile_host PRIVATE
     MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_BACKGROUND_TASKS_FRAMEWORK BackgroundTasks REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
@@ -169,6 +171,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::runtime
     mosaic::store
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_BACKGROUND_TASKS_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_METAL_FRAMEWORK}"
