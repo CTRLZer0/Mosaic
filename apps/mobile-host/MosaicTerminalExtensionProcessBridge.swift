@@ -7,6 +7,7 @@
  * Module: Defines Mosaic's terminal extension point and exposes a tiny C ABI
  *         for measuring AppExtensionProcess discovery, acquisition and XPC.
  * Changelog:
+ * - 2026-08-30: make XPC continuation completion race-safe under Swift 6.
  * - 2026-08-30: initial iOS 26 terminal process benchmark backend.
  */
 import Darwin
@@ -50,6 +51,26 @@ private func monotonicMilliseconds() -> Double {
     Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000.0
 }
 
+private final class MosaicPingContinuationGate: @unchecked Sendable {
+    typealias Value = (milliseconds: Double, pid: Int32)
+
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Error>?
+
+    init(_ continuation: CheckedContinuation<Value, Error>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ result: Result<Value, Error>) {
+        let target: CheckedContinuation<Value, Error>?
+        lock.lock()
+        target = continuation
+        continuation = nil
+        lock.unlock()
+        target?.resume(with: result)
+    }
+}
+
 @available(iOS 26.0, *)
 private func ping(
     connection: NSXPCConnection,
@@ -57,28 +78,19 @@ private func ping(
 ) async throws -> (milliseconds: Double, pid: Int32) {
     let started = monotonicMilliseconds()
     return try await withCheckedThrowingContinuation { continuation in
-        let gate = NSLock()
-        var completed = false
-        func finish(_ result: Result<(Double, Int32), Error>) {
-            gate.lock()
-            defer { gate.unlock() }
-            guard !completed else { return }
-            completed = true
-            continuation.resume(with: result)
-        }
-
+        let gate = MosaicPingContinuationGate(continuation)
         guard let proxy = connection.remoteObjectProxyWithErrorHandler({ error in
-            finish(.failure(error))
+            gate.finish(.failure(error))
         }) as? MosaicTerminalProcessXPC else {
-            finish(.failure(MosaicTerminalProcessError.proxyUnavailable))
+            gate.finish(.failure(MosaicTerminalProcessError.proxyUnavailable))
             return
         }
         proxy.ping(NSNumber(value: nonce)) { echoed, pidValue in
             guard echoed.uint64Value == nonce else {
-                finish(.failure(MosaicTerminalProcessError.invalidReply))
+                gate.finish(.failure(MosaicTerminalProcessError.invalidReply))
                 return
             }
-            finish(.success((monotonicMilliseconds() - started, pidValue.int32Value)))
+            gate.finish(.success((monotonicMilliseconds() - started, pidValue.int32Value)))
         }
     }
 }
