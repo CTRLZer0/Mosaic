@@ -41,6 +41,7 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
 
 @interface MosaicSceneDesktopExperienceController (NativeFullscreenPrivate)
 - (void)mosaic_nativeViewDidLoad;
+- (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
 - (void)mosaic_nativeDesktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
 - (void)mosaic_nativeDesktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window;
 - (void)mosaic_nativeDesktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;

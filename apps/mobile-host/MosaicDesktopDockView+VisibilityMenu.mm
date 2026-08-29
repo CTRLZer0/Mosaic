@@ -23,7 +23,7 @@ static const void* kMosaicDockBackgroundMenuDelegateKey =
 
 @implementation MosaicDockBackgroundMenuDelegate
 
-- (UIContextMenuConfiguration*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+- (UIContextMenuConfiguration* _Nullable)contextMenuInteraction:(UIContextMenuInteraction*)interaction
                        configurationForMenuAtLocation:(CGPoint)location {
     (void)interaction;
     (void)location;

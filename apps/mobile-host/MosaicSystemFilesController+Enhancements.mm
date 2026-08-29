@@ -361,7 +361,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
 
 #pragma mark - Empty-space context menu
 
-- (UIContextMenuConfiguration*)contextMenuInteraction:(UIContextMenuInteraction*)interaction
+- (UIContextMenuConfiguration* _Nullable)contextMenuInteraction:(UIContextMenuInteraction*)interaction
                        configurationForMenuAtLocation:(CGPoint)location {
     if (interaction.view != self.collectionView) return nil;
     if ([self.collectionView indexPathForItemAtPoint:location] != nil) return nil;
