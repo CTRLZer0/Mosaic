@@ -7,6 +7,7 @@
  * Module: Hosts shared in-process tools/runtimes and creates isolated persistent
  *         command sessions for terminals and agent harnesses.
  * Changelog:
+ * - 2026-08-29: share generation-bound native executable launcher with sessions.
  * - 2026-08-29: add persistent HOME/PATH/environment-backed sessions.
  * - 2026-08-29: bind host, sessions and long-lived processes to one runner generation.
  * - 2026-08-29: expose long-lived runtime processes from session snapshots.
@@ -28,6 +29,8 @@
 #include <mosaic/process/RuntimeAdapter.h>
 #include <mosaic/process/ToolRegistry.h>
 
+namespace mosaic::process { class ExecutableLauncher; }
+
 namespace mosaic::runtime {
 
 class UserlandRuntimeLifetime;
@@ -39,9 +42,7 @@ struct UserlandRuntimeIdentity {
     std::string appGroupIdentifier;
 
     bool generationBound() const noexcept { return generation != 0; }
-    bool valid() const noexcept {
-        return !generationBound() || !appGroupIdentifier.empty();
-    }
+    bool valid() const noexcept { return !generationBound() || !appGroupIdentifier.empty(); }
 };
 
 struct UserlandSessionConfig {
@@ -58,7 +59,6 @@ public:
     process::CommandResult run(std::string_view commandLine);
     process::CommandResult runArgv(const std::vector<std::string>& arguments,
                                    std::string_view standardInput = {});
-
     std::unique_ptr<process::RuntimeProcess> createProcess(
         std::vector<std::string> arguments,
         bool terminal = false,
@@ -67,14 +67,13 @@ public:
     bool supports(std::string_view command) const;
     std::vector<std::string> supportedCommands() const;
     bool active() const;
-
     const process::CommandEnvironment& environment() const { return environment_; }
 
 private:
     friend class UserlandRuntimeHost;
-
     UserlandSession(process::CommandLimits limits,
                     std::shared_ptr<process::ToolRegistry> registry,
+                    std::shared_ptr<process::ExecutableLauncher> executableLauncher,
                     RuntimeAdapterMap runtimeAdapters,
                     std::shared_ptr<UserlandRuntimeLifetime> lifetime,
                     UserlandSessionConfig config,
@@ -102,12 +101,9 @@ public:
     bool installTool(std::string name,
                      process::ToolRegistry::Handler handler,
                      std::string description = {});
+    void setExecutableLauncher(std::shared_ptr<process::ExecutableLauncher> launcher);
 
     std::unique_ptr<UserlandSession> createSession(UserlandSessionConfig config) const;
-
-    /// Creates/loads a desktop-style persistent userland rooted at `root`.
-    /// HOME, PATH, XDG directories, npm prefix and Python user base are prepared
-    /// automatically and user exports persist across terminal/session restarts.
     std::unique_ptr<UserlandSession> createPersistentSession(
         std::filesystem::path root,
         std::string userName = "admin") const;
@@ -115,7 +111,6 @@ public:
     void invalidate();
     bool active() const;
     const UserlandRuntimeIdentity& identity() const noexcept { return identity_; }
-
     std::shared_ptr<process::ToolRegistry> toolRegistry() const { return registry_; }
     const process::CommandLimits& limits() const { return limits_; }
 
@@ -130,6 +125,7 @@ private:
     std::shared_ptr<UserlandRuntimeLifetime> lifetime_;
     mutable std::mutex runtimeMutex_;
     RuntimeAdapterMap runtimeAdapters_;
+    std::shared_ptr<process::ExecutableLauncher> executableLauncher_;
 };
 
 }  // namespace mosaic::runtime
