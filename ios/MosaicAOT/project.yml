@@ -359,7 +359,6 @@ targets:
       properties:
         application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot0
         com.apple.developer.team-identifier: TEAMID0000
-        get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot0
   MosaicAOTSlot1:
@@ -372,7 +371,6 @@ targets:
       properties:
         application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot1
         com.apple.developer.team-identifier: TEAMID0000
-        get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot1
   MosaicAOTSlot2:
@@ -385,7 +383,6 @@ targets:
       properties:
         application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot2
         com.apple.developer.team-identifier: TEAMID0000
-        get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot2
   MosaicAOTSlot3:
@@ -398,6 +395,5 @@ targets:
       properties:
         application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot3
         com.apple.developer.team-identifier: TEAMID0000
-        get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot3

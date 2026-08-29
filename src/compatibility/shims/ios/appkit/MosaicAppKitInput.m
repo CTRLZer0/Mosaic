@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-29 — make input wakeup event-driven, keep a persistent descriptor, and bound flood work.
  * - 2026-08-29 — install generation-bound termination monitor outside the guest UI run loop.
  * - 2026-08-29 — reject non-finite pointer payloads and keep coordinates strictly inside logical bounds.
  * - 2026-08-28 — compile the private menu bridge in this transport unit and select runner app groups dynamically.
@@ -14,6 +15,7 @@
 
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
 #import "MosaicAppKitMenuBridge.inc"
@@ -29,6 +31,21 @@ static NSUInteger MosaicInputOffset = 0;
 static NSMutableData* MosaicInputRemainder;
 static BOOL MosaicLoggedInput = NO;
 static CGPoint MosaicLastEventLocation = {0.0, 0.0};
+
+// The host writes an append-only stream. Keep one descriptor and let a vnode
+// source tell the guest loop when work exists instead of open/fstat/close on
+// every Qt/GLFW event-loop iteration.
+static int MosaicInputFD = -1;
+static dispatch_source_t MosaicInputSource;
+static BOOL MosaicInputDirty = YES;
+static BOOL MosaicInputNeedsReopen = NO;
+static CFAbsoluteTime MosaicInputNextOpenAttempt = 0;
+static NSString* MosaicOpenedInputPath;
+
+static const NSUInteger MosaicInputMaxLineBytes = 16 * 1024;
+static const NSUInteger MosaicInputMaxRemainderBytes = 128 * 1024;
+static const NSUInteger MosaicInputMaxEventsPerPoll = 256;
+static const size_t MosaicInputReadBudget = 64 * 1024;
 
 static void MosaicLogInputState(const char* message) {
     fprintf(stderr, "[MosaicInput] %s\n", message);
@@ -60,6 +77,70 @@ static NSString* MosaicInputPath(void) {
         @"MosaicRunner/input" isDirectory:YES];
     return [[directoryURL URLByAppendingPathComponent:MosaicSafeGuestKey()]
         URLByAppendingPathExtension:@"jsonl"].path;
+}
+
+static void MosaicCloseInputStream(void) {
+    if (MosaicInputSource != nil) {
+        dispatch_source_cancel(MosaicInputSource);
+        MosaicInputSource = nil;
+    }
+    if (MosaicInputFD >= 0) {
+        close(MosaicInputFD);
+        MosaicInputFD = -1;
+    }
+    MosaicOpenedInputPath = nil;
+    MosaicInputNeedsReopen = NO;
+}
+
+static BOOL MosaicEnsureInputStream(NSString* path) {
+    if (path.length == 0) return NO;
+
+    if (MosaicInputNeedsReopen ||
+        (MosaicOpenedInputPath != nil && ![MosaicOpenedInputPath isEqualToString:path])) {
+        MosaicCloseInputStream();
+        MosaicInputOffset = 0;
+        [MosaicInputRemainder setLength:0];
+    }
+    if (MosaicInputFD >= 0) return YES;
+
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now < MosaicInputNextOpenAttempt) return NO;
+
+    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        // Input files are created lazily by the host. Avoid sixty failed open()
+        // calls per second while a guest is idle or before its first event.
+        MosaicInputNextOpenAttempt = now + 0.5;
+        return NO;
+    }
+
+    MosaicInputFD = fd;
+    MosaicOpenedInputPath = [path copy];
+    MosaicInputDirty = YES;
+    MosaicInputNextOpenAttempt = 0;
+
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE,
+                                                       (uintptr_t)fd,
+                                                       DISPATCH_VNODE_WRITE |
+                                                       DISPATCH_VNODE_EXTEND |
+                                                       DISPATCH_VNODE_DELETE |
+                                                       DISPATCH_VNODE_RENAME |
+                                                       DISPATCH_VNODE_REVOKE,
+                                                       dispatch_get_main_queue());
+    if (source != nil) {
+        MosaicInputSource = source;
+        dispatch_source_set_event_handler(source, ^{
+            unsigned long flags = dispatch_source_get_data(source);
+            MosaicInputDirty = YES;
+            if ((flags & (DISPATCH_VNODE_DELETE |
+                          DISPATCH_VNODE_RENAME |
+                          DISPATCH_VNODE_REVOKE)) != 0) {
+                MosaicInputNeedsReopen = YES;
+            }
+        });
+        dispatch_resume(source);
+    }
+    return YES;
 }
 
 @implementation NSEvent
@@ -240,7 +321,7 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
     ((EventMessage)objc_msgSend)(MosaicEventView, selector, event);
     if (!MosaicLoggedInput) {
         MosaicLoggedInput = YES;
-        MosaicLogInputState("input event stream attached to GLFWContentView");
+        MosaicLogInputState("input event stream attached to guest view");
     }
 }
 
@@ -248,12 +329,17 @@ void MosaicPollInputEvents(void) {
     NSString* path = MosaicInputPath();
     if (path.length == 0) return;
     if (MosaicInputRemainder == nil) MosaicInputRemainder = [NSMutableData data];
+    if (!MosaicEnsureInputStream(path)) return;
 
-    int fd = open(path.fileSystemRepresentation, O_RDONLY);
-    if (fd < 0) return;
+    // With a vnode source installed, the overwhelmingly common idle path ends
+    // here without touching the filesystem. If dispatch sources are unavailable,
+    // keep compatibility by reading each poll from the persistent descriptor.
+    if (MosaicInputSource != nil && !MosaicInputDirty) return;
+    MosaicInputDirty = NO;
+
     struct stat attributes;
-    if (fstat(fd, &attributes) != 0 || attributes.st_size < 0) {
-        close(fd);
+    if (fstat(MosaicInputFD, &attributes) != 0 || attributes.st_size < 0) {
+        MosaicInputNeedsReopen = YES;
         return;
     }
     const uint64_t fileSize = (uint64_t)attributes.st_size;
@@ -261,40 +347,53 @@ void MosaicPollInputEvents(void) {
         MosaicInputOffset = 0;
         [MosaicInputRemainder setLength:0];
     }
+
     if ((uint64_t)MosaicInputOffset < fileSize &&
-        lseek(fd, (off_t)MosaicInputOffset, SEEK_SET) != (off_t)-1) {
+        lseek(MosaicInputFD, (off_t)MosaicInputOffset, SEEK_SET) != (off_t)-1) {
         uint8_t chunk[16 * 1024];
-        size_t budget = 256 * 1024;
+        size_t budget = MosaicInputReadBudget;
         while (budget > 0) {
             const size_t requested = MIN(sizeof(chunk), budget);
-            const ssize_t count = read(fd, chunk, requested);
+            const ssize_t count = read(MosaicInputFD, chunk, requested);
             if (count <= 0) break;
             [MosaicInputRemainder appendBytes:chunk length:(NSUInteger)count];
             MosaicInputOffset += (NSUInteger)count;
             budget -= (size_t)count;
         }
+        if (budget == 0 && (uint64_t)MosaicInputOffset < fileSize) {
+            MosaicInputDirty = YES; // yield, then continue a large backlog next tick
+        }
     }
-    close(fd);
 
     const uint8_t* bytes = (const uint8_t*)MosaicInputRemainder.bytes;
     NSUInteger length = MosaicInputRemainder.length;
     NSUInteger lineStart = 0;
     NSUInteger consumed = 0;
+    NSUInteger eventCount = 0;
     for (NSUInteger index = 0; index < length; ++index) {
         if (bytes[index] != '\n') continue;
+        if (eventCount >= MosaicInputMaxEventsPerPoll) {
+            MosaicInputDirty = YES;
+            break;
+        }
+
         NSRange range = NSMakeRange(lineStart, index - lineStart);
-        NSData* lineData = [MosaicInputRemainder subdataWithRange:range];
-        if (lineData.length > 0) {
+        if (range.length > 0 && range.length <= MosaicInputMaxLineBytes) {
+            NSData* lineData = [MosaicInputRemainder subdataWithRange:range];
             NSDictionary* payload = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:nil];
             if ([payload isKindOfClass:NSDictionary.class]) MosaicSendInputEventToView(payload);
+        } else if (range.length > MosaicInputMaxLineBytes) {
+            MosaicLogInputState("discarded oversized input event");
         }
+        eventCount += 1;
         consumed = index + 1;
         lineStart = index + 1;
     }
     if (consumed > 0) {
         [MosaicInputRemainder replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
     }
-    if (MosaicInputRemainder.length > 64 * 1024) {
+    if (MosaicInputRemainder.length > MosaicInputMaxRemainderBytes) {
         [MosaicInputRemainder setLength:0];
+        MosaicLogInputState("discarded oversized input backlog");
     }
 }
