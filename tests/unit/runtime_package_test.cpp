@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Manifest persistence, package policy, version selection and rollback contracts.
  * Changelog:
+ * - 2026-08-29: cover data-only compatibility-pack payloads and provider defaults.
  * - 2026-08-29: cover display name/summary persistence.
  * - 2026-08-29: cover audience metadata and backwards-compatible all-audience default.
  * - 2026-08-29: cover category/dependency/bootstrap/auto-update metadata.
@@ -22,6 +23,7 @@ namespace fs = std::filesystem;
 using mosaic::runtime::RuntimePackageAudience;
 using mosaic::runtime::RuntimePackageCategory;
 using mosaic::runtime::RuntimePackageManifest;
+using mosaic::runtime::RuntimePackagePayload;
 using mosaic::runtime::RuntimePackageStore;
 using mosaic::runtime::compareRuntimeVersions;
 using mosaic::runtime::parseRuntimePackageManifest;
@@ -64,6 +66,33 @@ std::string manifest(std::string_view version, bool includeAudience = true,
         "symbol=mosaic_runtime_provider_v1\n"
         "size=1024\n";
 }
+
+std::string supportManifest(std::string_view version) {
+    return std::string(
+        "schema=1\n"
+        "id=org.mosaic.compat.qt-appkit\n"
+        "name=Qt AppKit Compatibility\n"
+        "summary=Hot-loadable AppKit and Qt compatibility metadata.\n"
+        "kind=custom\n"
+        "category=utility\n"
+        "payload=compatibility-pack\n"
+        "audience=all\n"
+        "channel=stable\n"
+        "version=") + std::string(version) +
+        "\nprovider_abi=1\n"
+        "minimum_mosaic_abi=2\n"
+        "bootstrap=false\n"
+        "auto_update=true\n"
+        "depends=\n"
+        "commands=\n"
+        "[[artifact]]\n"
+        "platform=ios\n"
+        "arch=arm64\n"
+        "url=https://runtime.example/qt-appkit.zip\n"
+        "sha256=abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\n"
+        "entry=Compatibility/qt-appkit.mosaicpack\n"
+        "size=4096\n";
+}
 }  // namespace
 
 int main() {
@@ -75,6 +104,8 @@ int main() {
                 parsed.summary == "JavaScript runtime with npm and npx.",
             "package display metadata");
     require(parsed.category == RuntimePackageCategory::Runtime, "package category");
+    require(parsed.payload == RuntimePackagePayload::NativeProvider,
+            "legacy provider manifest defaults to executable payload");
     require(parsed.audience == RuntimePackageAudience::Developer, "package audience");
     require(!parsed.bootstrapRequired && !parsed.autoUpdate, "package install policy");
     require(parsed.dependencies == std::vector<std::string>{"org.mosaic.runtime.curl"},
@@ -85,6 +116,31 @@ int main() {
             "select exact platform artifact");
     require(!selectRuntimeArtifact(parsed, "ios", "x86_64").has_value(),
             "do not fall back across architecture");
+
+    RuntimePackageManifest support;
+    require(static_cast<bool>(parseRuntimePackageManifest(supportManifest("1.0.0"), support)),
+            "parse data-only compatibility package");
+    require(support.payload == RuntimePackagePayload::CompatibilityPack,
+            "compatibility payload identity");
+    require(support.commands.empty(), "compatibility payload requires no executable commands");
+    require(support.artifacts.size() == 1 &&
+                support.artifacts[0].entryLibrary == "Compatibility/qt-appkit.mosaicpack",
+            "compatibility payload keeps mosaicpack entry");
+
+    std::string invalidSupportEntry = supportManifest("1.0.0");
+    const auto supportEntryAt = invalidSupportEntry.find("entry=Compatibility/qt-appkit.mosaicpack");
+    invalidSupportEntry.replace(supportEntryAt,
+                                std::string("entry=Compatibility/qt-appkit.mosaicpack").size(),
+                                "entry=Compatibility/qt-appkit.dylib");
+    RuntimePackageManifest invalid;
+    require(!static_cast<bool>(parseRuntimePackageManifest(invalidSupportEntry, invalid)),
+            "compatibility payload rejects executable-looking entry");
+
+    std::string bootstrapSupport = supportManifest("1.0.0");
+    const auto bootstrapAt = bootstrapSupport.find("bootstrap=false");
+    bootstrapSupport.replace(bootstrapAt, std::string("bootstrap=false").size(), "bootstrap=true");
+    require(!static_cast<bool>(parseRuntimePackageManifest(bootstrapSupport, invalid)),
+            "compatibility payload cannot satisfy executable bootstrap");
 
     RuntimePackageManifest legacyAudience;
     require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0", false, false), legacyAudience)),
@@ -103,15 +159,20 @@ int main() {
     require(roundTrip.packageID == parsed.packageID && roundTrip.version == parsed.version &&
                 roundTrip.displayName == parsed.displayName && roundTrip.summary == parsed.summary &&
                 roundTrip.commands == parsed.commands && roundTrip.dependencies == parsed.dependencies &&
-                roundTrip.category == parsed.category && roundTrip.audience == parsed.audience &&
-                roundTrip.artifacts.size() == 1 && roundTrip.artifacts[0].size == 1024,
+                roundTrip.category == parsed.category && roundTrip.payload == parsed.payload &&
+                roundTrip.audience == parsed.audience && roundTrip.artifacts.size() == 1 &&
+                roundTrip.artifacts[0].size == 1024,
             "manifest round trip retains package metadata");
+
+    std::string supportCanonical;
+    require(static_cast<bool>(serializeRuntimePackageManifest(support, supportCanonical)) &&
+                supportCanonical.find("payload=compatibility-pack") != std::string::npos,
+            "canonical support manifest persists payload type");
 
     require(compareRuntimeVersions("24.20.0", "24.19.0") > 0, "numeric version ordering");
     require(compareRuntimeVersions("26.8.1", "24.20.0") > 0, "major version ordering");
     require(compareRuntimeVersions("1.4.0-rc1", "1.4.0") < 0, "prerelease below stable");
 
-    RuntimePackageManifest invalid;
     std::string escaped = manifest("24.20.0");
     const auto at = escaped.find("entry=lib/NodeProvider.dylib");
     escaped.replace(at, std::string("entry=lib/NodeProvider.dylib").size(), "entry=../evil.dylib");
@@ -163,7 +224,8 @@ int main() {
     require(static_cast<bool>(store.activeManifest(parsed.packageID, active)) &&
                 active.version == "24.20.0" && active.commands[3] == "npx" &&
                 active.dependencies == parsed.dependencies && active.audience == parsed.audience &&
-                active.displayName == parsed.displayName,
+                active.displayName == parsed.displayName &&
+                active.payload == RuntimePackagePayload::NativeProvider,
             "active manifest reload after installation");
 
     RuntimePackageManifest second;
