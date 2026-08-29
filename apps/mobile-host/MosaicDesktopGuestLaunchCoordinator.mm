@@ -5,6 +5,7 @@
  *
  * Module: asynchronous AOT preflight and embedded guest-controller creation.
  * Changelog:
+ * - 2026-08-29: feed runner heartbeat telemetry into adaptive resource policy.
  * - 2026-08-29: reserve adaptive runner capacity before asynchronous AOT preparation.
  * - 2026-08-29: track live/prepared guests weakly instead of abusing remote-input focus.
  * - 2026-08-29: gate concurrent guests on strict slot packaging instead of a static flag.
@@ -49,6 +50,10 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
     else dispatch_async(dispatch_get_main_queue(), finish);
 }
 
+@interface MosaicGuestConsoleController (MosaicRunnerResourcePrivate)
+- (void)handleRunnerOutput:(NSString*)output logSessionID:(NSString*)logSessionID;
+@end
+
 @interface MosaicEmbeddedGuestController : MosaicGuestConsoleController
 @end
 
@@ -63,6 +68,16 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
         [self beginAppearanceTransition:YES animated:NO];
         [self endAppearanceTransition];
     });
+}
+
+- (void)handleRunnerOutput:(NSString*)output logSessionID:(NSString*)logSessionID {
+    for (NSString* line in [output componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if (line.length > 0) {
+            [MOSAICRunnerResourceManager.sharedManager noteRunnerOutputLine:line
+                                                         fromGuestController:self];
+        }
+    }
+    [super handleRunnerOutput:output logSessionID:logSessionID];
 }
 @end
 
