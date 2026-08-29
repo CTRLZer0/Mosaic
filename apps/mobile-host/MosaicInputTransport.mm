@@ -5,6 +5,7 @@
  *
  * Module: persistent mmap producer for high-frequency guest input events.
  * Changelog:
+ * - 2026-08-29: distinguish ring backpressure from transport unavailability.
  * - 2026-08-29: route the public input entry point through fast-path/fallback dispatch.
  * - 2026-08-29: initial bounded SPSC producer with JSON fallback semantics.
  */
@@ -206,7 +207,11 @@ MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
 
     os_unfair_lock_lock(&MosaicInputRingLock);
     MOSAICInputRingMapping* mapping = MosaicFastInputMappingLocked(appGroupIdentifier, safeKey);
-    const int sent = mapping != nil ? mosaic_input_ring_push(mapping.ring, &record) : 0;
+    if (mapping == nil) {
+        os_unfair_lock_unlock(&MosaicInputRingLock);
+        return MOSAICFastInputResultUnavailable;
+    }
+    const int sent = mosaic_input_ring_push(mapping.ring, &record);
     os_unfair_lock_unlock(&MosaicInputRingLock);
 
     if (sent) return MOSAICFastInputResultSent;
