@@ -18,6 +18,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicDiskImage.mm
     MosaicLibrary.mm
     MosaicRuntime.mm
+    MosaicRuntimeUpdateService.mm
+    MosaicRuntimeSettingsController.mm
     MosaicMachO.mm
     MosaicSigner.mm
     MosaicCertificate.mm
@@ -106,12 +108,12 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
-set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
+set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
 set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
-set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
+set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources/CompatibilityProfiles)
 
 set_target_properties(mosaic_mobile_host PROPERTIES
