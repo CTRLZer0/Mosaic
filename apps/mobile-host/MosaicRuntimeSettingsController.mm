@@ -3,13 +3,15 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Catalog configuration, package update/install and rollback UI.
+ * Module: Catalog configuration, profile recommendations, package update/install and rollback UI.
  * Changelog:
+ * - 2026-08-29: expose editable usage profile and package summaries.
  * - 2026-08-29: install compiler/toolchain dependencies through ToolchainManager.
  * - 2026-08-29: render and manage all packages from a catalog source.
  */
 #import "MosaicRuntimeSettingsController.h"
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -21,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface MosaicRuntimeSettingsController () <UITextFieldDelegate>
+@property(nonatomic, strong) UISegmentedControl* profileControl;
 @property(nonatomic, strong) UITextField* sourceField;
 @property(nonatomic, strong) UILabel* statusLabel;
 @property(nonatomic, strong) UIButton* checkButton;
@@ -51,6 +54,24 @@ NS_ASSUME_NONNULL_BEGIN
     explanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
     explanation.text = @"Node.js, Python, Bun, Clang/LLVM, Rust e gli strumenti nativi vengono distribuiti come package versionati. Le dipendenze vengono risolte automaticamente; SHA-256, firma locale, attivazione atomica e rollback proteggono ogni aggiornamento.";
 
+    UILabel* profileLabel = [[UILabel alloc] init];
+    profileLabel.text = @"Profilo consigli";
+    profileLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+
+    UILabel* profileExplanation = [[UILabel alloc] init];
+    profileExplanation.numberOfLines = 0;
+    profileExplanation.textColor = UIColor.secondaryLabelColor;
+    profileExplanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    profileExplanation.text = @"Influenza solo l'ordine e i suggerimenti mostrati da Mosaic. Non installa, rimuove o limita alcun componente.";
+
+    self.profileControl = [[UISegmentedControl alloc] initWithItems:@[ @"Applicazioni", @"Sviluppo" ]];
+    NSString* profile = [NSUserDefaults.standardUserDefaults stringForKey:MOSAICUsageProfileKey];
+    if ([profile isEqualToString:MOSAICUsageProfileEndUser]) self.profileControl.selectedSegmentIndex = 0;
+    else if ([profile isEqualToString:MOSAICUsageProfileDeveloper]) self.profileControl.selectedSegmentIndex = 1;
+    else self.profileControl.selectedSegmentIndex = UISegmentedControlNoSegment;
+    [self.profileControl addTarget:self action:@selector(profileChanged:)
+                  forControlEvents:UIControlEventValueChanged];
+
     self.sourceField = [[UITextField alloc] init];
     self.sourceField.borderStyle = UITextBorderStyleRoundedRect;
     self.sourceField.placeholder = @"https://…/toolchains.catalog";
@@ -78,7 +99,8 @@ NS_ASSUME_NONNULL_BEGIN
     self.runtimeStack.spacing = 12.0;
 
     UIStackView* content = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, explanation, self.sourceField, self.statusLabel, self.checkButton, self.runtimeStack
+        title, explanation, profileLabel, profileExplanation, self.profileControl,
+        self.sourceField, self.statusLabel, self.checkButton, self.runtimeStack
     ]];
     content.translatesAutoresizingMaskIntoConstraints = NO;
     content.axis = UILayoutConstraintAxisVertical;
@@ -101,6 +123,12 @@ NS_ASSUME_NONNULL_BEGIN
         [content.widthAnchor constraintEqualToAnchor:frameGuide.widthAnchor constant:-48.0],
         [self.sourceField.heightAnchor constraintGreaterThanOrEqualToConstant:44.0],
     ]];
+}
+
+- (void)profileChanged:(UISegmentedControl*)control {
+    NSString* value = control.selectedSegmentIndex == 1
+        ? MOSAICUsageProfileDeveloper : MOSAICUsageProfileEndUser;
+    [NSUserDefaults.standardUserDefaults setObject:value forKey:MOSAICUsageProfileKey];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField*)textField {
@@ -143,8 +171,11 @@ NS_ASSUME_NONNULL_BEGIN
     detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     detail.textColor = UIColor.secondaryLabelColor;
     NSString* installed = info.installedVersion ?: @"non installato";
-    detail.text = [NSString stringWithFormat:@"Installato: %@   Disponibile: %@",
-                   installed, info.availableVersion];
+    NSString* versions = [NSString stringWithFormat:@"Installato: %@   Disponibile: %@",
+                          installed, info.availableVersion];
+    detail.text = info.summary.length > 0
+        ? [NSString stringWithFormat:@"%@\n%@", info.summary, versions]
+        : versions;
 
     MOSAICRuntimeActionButton* install = [MOSAICRuntimeActionButton buttonWithType:UIButtonTypeSystem];
     install.runtimeInfo = info;
