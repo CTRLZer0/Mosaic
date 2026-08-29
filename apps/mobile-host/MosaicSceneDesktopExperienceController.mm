@@ -6,6 +6,7 @@
  * Module: scene-local guest focus, dedicated fullscreen Spaces and authoritative
  *         terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-29: fall back safely when the workspace has reached its Space limit.
  * - 2026-08-29: remove dedicated fullscreen Spaces on both zoom exit and process termination.
  * - 2026-08-29: move fullscreen guests into dedicated Spaces and page them with three fingers.
  * - 2026-08-29: add Dock reopen/minimize/terminate lifecycle routing.
@@ -188,8 +189,16 @@ NS_ASSUME_NONNULL_BEGIN
     NSString* windowKey = window.windowIdentifier.length > 0
         ? window.windowIdentifier : window.representedEntryID;
     if (enteringFullscreen) {
+        NSInteger previousCount = self.workspaceCoordinator.spaceCount;
         self.fullscreenReturnSpaces[windowKey] = @(originSpace);
         [self.workspaceCoordinator addSpace];
+        if (self.workspaceCoordinator.spaceCount == previousCount) {
+            // Space capacity is exhausted. Keep the normal zoomed presentation
+            // in-place, but do not record it as a dedicated Space or tear down
+            // an unrelated desktop when the user restores the window.
+            [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
+            return;
+        }
         [self.workspaceCoordinator moveWindow:window
                                   toSpaceIndex:self.workspaceCoordinator.currentSpaceIndex];
         [self.workspaceCoordinator applyCurrentSpaceVisibility];
