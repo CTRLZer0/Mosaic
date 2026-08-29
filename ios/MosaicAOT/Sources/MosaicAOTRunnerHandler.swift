@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
- * - 2026-08-29 — keep a low-rate liveness heartbeat while gating expensive memory probes behind diagnostics.
+ * - 2026-08-29 — replace periodic heartbeats with a process-lifetime kernel file lock.
  * - 2026-08-29 — make fatal-signal logging async-signal-safe and remove steady-state fsync overhead.
  * - 2026-08-29 — make verbose Qt/guest diagnostics explicit opt-in and canonicalize staged source roots.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
@@ -54,60 +54,6 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     _exit(128 + signal)
 }
 
-private final class MainThreadProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var tickCount = 0
-    private var stopped = false
-
-    var count: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return tickCount
-    }
-
-    func arm(period: TimeInterval) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + period) { [weak self] in
-            guard let self else { return }
-            guard !self.isStopped() else { return }
-            self.lock.lock()
-            self.tickCount += 1
-            self.lock.unlock()
-            self.arm(period: period)
-        }
-    }
-
-    private func isStopped() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return stopped
-    }
-
-    func stop() {
-        lock.lock()
-        stopped = true
-        lock.unlock()
-    }
-}
-
-private func mosaicResidentMemoryMB() -> UInt64 {
-    var info = mach_task_basic_info()
-    var count = mach_msg_type_number_t(
-        MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size
-    )
-    let result = withUnsafeMutablePointer(to: &info) { pointer in
-        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            task_info(
-                mach_task_self_,
-                task_flavor_t(MACH_TASK_BASIC_INFO),
-                $0,
-                &count
-            )
-        }
-    }
-    guard result == KERN_SUCCESS else { return 0 }
-    return UInt64(info.resident_size) / (1024 * 1024)
-}
-
 final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     private var loadedCompatibilityBundles: [Bundle] = []
 
@@ -145,6 +91,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let startedAt = Date()
 
         do {
+            // The lock is intentionally held until _exit. Darwin releases flock
+            // ownership on process death, so the host can sleep in the kernel
+            // instead of periodically probing a heartbeat file or log stream.
+            let livenessFD = try acquireLivenessLease(groupURL: groupURL, requestID: requestID)
+            _ = livenessFD
+
             // The app-group is host-sanitized after confirmed termination, but
             // the extension also has a private container invisible to the host.
             // Purge it before every accepted generation so cached guest images,
@@ -318,6 +270,28 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         }
     }
 
+    private func acquireLivenessLease(groupURL: URL, requestID: String) throws -> Int32 {
+        let requestDirectory = groupURL
+            .appendingPathComponent("MosaicRunner/requests", isDirectory: true)
+            .appendingPathComponent(requestID, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: requestDirectory,
+            withIntermediateDirectories: true
+        )
+        let lockURL = requestDirectory.appendingPathComponent("liveness.lock")
+        let fd = open(lockURL.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw runnerError("Impossibile creare la lease di liveness del runner.")
+        }
+        guard Darwin.flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let code = errno
+            close(fd)
+            let detail = strerror(code).map { String(cString: $0) } ?? "errore sconosciuto"
+            throw runnerError("Lease di liveness già occupata o non acquisibile: \(detail).")
+        }
+        return fd
+    }
+
     private func resetPrivateGenerationRoot(generation: UInt64) throws {
         let fileManager = FileManager.default
         let root = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
@@ -387,38 +361,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         try? output.write(contentsOf: Data("[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n".utf8))
         outputLock.unlock()
 
-        let diagnostics = mosaicDiagnosticsEnabled()
-        let mainProbe: MainThreadProbe? = diagnostics ? MainThreadProbe() : nil
-        mainProbe?.arm(period: 5.0)
-        defer { mainProbe?.stop() }
-
-        // The host currently treats log growth as an authoritative liveness
-        // signal and quarantines a slot after 20 seconds of silence. Keep that
-        // contract with a low-rate, allocation-light heartbeat. Expensive RSS
-        // and available-memory sampling is diagnostics-only.
-        let startedTick = Date()
-        let heartbeat = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-        heartbeat.schedule(deadline: .now() + 15.0,
-                           repeating: 15.0,
-                           leeway: .seconds(2))
-        heartbeat.setEventHandler {
-            let elapsed = Int(Date().timeIntervalSince(startedTick))
-            let line: String
-            if diagnostics {
-                let availableMB = os_proc_available_memory() / (1024 * 1024)
-                let residentMB = mosaicResidentMemoryMB()
-                line = "[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe?.count ?? 0)\n"
-            } else {
-                line = "[MosaicRunner] heartbeat t=\(elapsed)s\n"
-            }
-            outputLock.lock()
-            try? output.write(contentsOf: Data(line.utf8))
-            outputLock.unlock()
-        }
-        heartbeat.resume()
-
         defer {
-            heartbeat.cancel()
             fflush(nil)
             dup2(savedStdout, STDOUT_FILENO)
             dup2(savedStderr, STDERR_FILENO)
@@ -528,7 +471,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw error
         }
 
-        try fileManager.setAttributes(
+        try FileManager.default.setAttributes(
             [.posixPermissions: 0o755],
             ofItemAtPath: destinationExecutable.path
         )
