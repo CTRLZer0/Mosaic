@@ -6,6 +6,8 @@
  *
  * Module: iOS 26 AppExtensionProcess target used only to benchmark a future
  *         terminal process backend. It intentionally exposes a tiny ping ABI.
+ * Changelog:
+ * - 2026-08-30: isolate ExtensionFoundation connection configuration on MainActor.
  */
 import Darwin
 import ExtensionFoundation
@@ -16,7 +18,8 @@ private protocol MosaicTerminalProcessXPC {
     func ping(_ nonce: NSNumber, withReply reply: @escaping (NSNumber, NSNumber) -> Void)
 }
 
-private final class MosaicTerminalProcessService: NSObject, MosaicTerminalProcessXPC {
+private final class MosaicTerminalProcessService:
+    NSObject, MosaicTerminalProcessXPC, @unchecked Sendable {
     static let shared = MosaicTerminalProcessService()
 
     func ping(_ nonce: NSNumber, withReply reply: @escaping (NSNumber, NSNumber) -> Void) {
@@ -34,6 +37,7 @@ struct MosaicTerminalProcessExtension: AppExtension {
         )
     }
 
+    @MainActor
     var configuration: ConnectionHandler {
         ConnectionHandler(onConnection: { connection in
             connection.exportedInterface = NSXPCInterface(with: MosaicTerminalProcessXPC.self)
