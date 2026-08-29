@@ -6,6 +6,7 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
+ * - 2026-08-29: coalesce each idle period to a single cross-process doorbell.
  * - 2026-08-29: keep edge wakeups armed until the consumer actually runs.
  * - 2026-08-29: bump ABI to v3 for race-free edge-triggered consumer wakeups.
  * - 2026-08-29: bump ABI to v2 for ordered text-sidecar semantics.
@@ -30,6 +31,10 @@ extern "C" {
 #define MOSAIC_INPUT_RING_CHARACTER_BYTES 96u
 
 #define MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR 0x01u
+
+#define MOSAIC_INPUT_RING_WAKE_ACTIVE 0u
+#define MOSAIC_INPUT_RING_WAKE_ARMED 1u
+#define MOSAIC_INPUT_RING_WAKE_POSTED 2u
 
 typedef enum MosaicInputRingKind {
     MOSAIC_INPUT_RING_KIND_INVALID = 0,
@@ -65,8 +70,9 @@ typedef struct MosaicInputRingRecord {
 /* Keep producer and consumer counters on separate cache lines. The ring is
  * SPSC: exactly one logical host producer and one guest-main-thread consumer.
  * consumer_ready prevents the host from selecting the mmap path before the
- * guest has installed its wakeup receiver. consumer_waiting is the atomic
- * sleep/wakeup handshake used to close the empty-ring lost-wakeup race. */
+ * guest has installed its wakeup receiver. consumer_waiting uses the ACTIVE /
+ * ARMED / POSTED states above to close lost-wakeup races and coalesce every
+ * sleep period to one cross-process notification. */
 typedef struct MosaicInputRing {
     uint32_t magic;
     uint32_t version;
@@ -113,7 +119,8 @@ static inline void mosaic_input_ring_initialize(MosaicInputRing* ring) {
     __atomic_store_n(&ring->read_index, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&ring->dropped_records, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&ring->consumer_ready, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&ring->consumer_waiting, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                     __ATOMIC_RELAXED);
     // Commit metadata last. A consumer that observes the magic with acquire
     // semantics also observes the fully initialized header and zeroed slots.
     __atomic_store_n(&ring->magic, MOSAIC_INPUT_RING_MAGIC, __ATOMIC_RELEASE);
@@ -131,7 +138,10 @@ static inline int mosaic_input_ring_consumer_is_ready(const MosaicInputRing* rin
 
 static inline void mosaic_input_ring_set_consumer_ready(MosaicInputRing* ring, int ready) {
     if (!mosaic_input_ring_is_valid(ring)) return;
-    if (!ready) __atomic_store_n(&ring->consumer_waiting, 0u, __ATOMIC_RELEASE);
+    if (!ready) {
+        __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                         __ATOMIC_RELEASE);
+    }
     __atomic_store_n(&ring->consumer_ready, ready ? 1u : 0u, __ATOMIC_RELEASE);
 }
 
@@ -183,31 +193,46 @@ static inline uint64_t mosaic_input_ring_pending(const MosaicInputRing* ring) {
 
 /* Arms the consumer for sleep only after it has drained the ring. The second
  * pending check is mandatory: if the producer publishes between the first
- * empty observation and this arm, the consumer clears the flag and keeps
+ * empty observation and this arm, the consumer clears the state and keeps
  * draining instead of sleeping through an event. */
 static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring) ||
         !mosaic_input_ring_consumer_is_ready(ring)) return 0;
-    __atomic_store_n(&ring->consumer_waiting, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ARMED,
+                     __ATOMIC_RELEASE);
     if (mosaic_input_ring_pending(ring) != 0u) {
-        __atomic_store_n(&ring->consumer_waiting, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                         __ATOMIC_RELEASE);
         return 0;
     }
     return 1;
 }
 
-/* The producer treats this bit as a level-triggered doorbell request. It is
- * intentionally not cleared by the producer: if notify_post fails, the next
- * input record retries the wake. The consumer clears it only when it actually
- * executes or when it detects work during the arm/recheck handshake. */
-static inline int mosaic_input_ring_consumer_needs_wakeup(const MosaicInputRing* ring) {
+/* A single producer claims the ARMED -> POSTED transition after publishing a
+ * record. Only the winner posts the cross-process doorbell; later records see
+ * POSTED and add no notify syscall while the first wake is in flight. */
+static inline int mosaic_input_ring_claim_consumer_wakeup(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0;
-    return __atomic_load_n(&ring->consumer_waiting, __ATOMIC_ACQUIRE) != 0u;
+    uint32_t expected = MOSAIC_INPUT_RING_WAKE_ARMED;
+    return __atomic_compare_exchange_n(
+        &ring->consumer_waiting, &expected, MOSAIC_INPUT_RING_WAKE_POSTED,
+        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+/* If notify_post itself fails, return POSTED to ARMED so a later input record
+ * retries the doorbell rather than leaving a sleeping consumer stranded. */
+static inline void mosaic_input_ring_retry_consumer_wakeup(MosaicInputRing* ring) {
+    if (!mosaic_input_ring_is_valid(ring)) return;
+    uint32_t expected = MOSAIC_INPUT_RING_WAKE_POSTED;
+    (void)__atomic_compare_exchange_n(
+        &ring->consumer_waiting, &expected, MOSAIC_INPUT_RING_WAKE_ARMED,
+        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 static inline void mosaic_input_ring_consumer_did_wake(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return;
-    __atomic_store_n(&ring->consumer_waiting, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
+                     __ATOMIC_RELEASE);
 }
 
 #ifdef __cplusplus
