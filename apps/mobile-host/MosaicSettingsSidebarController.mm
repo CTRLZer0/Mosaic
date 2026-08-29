@@ -5,7 +5,8 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
- * - 2026-08-29: expose the updateable runtime manager as a dedicated category.
+ * - 2026-08-29: preserve diagnostics and add updateable runtime/toolchain routing.
+ * - 2026-08-29: add Mosaic host diagnostics and hang-report routing.
  * - 2026-08-29: route Library to the dedicated per-app maintenance browser.
  * - 2026-08-29: keep category navigation in the primary column of expanded split settings.
  * - 2026-08-29: expose the phone Home editor only on iPhone.
@@ -17,6 +18,7 @@
 
 #import "MosaicAccountController.h"
 #import "MosaicAppearanceSettingsController.h"
+#import "MosaicDiagnosticsController.h"
 #import "MosaicLibrarySettingsController.h"
 #import "MosaicLogOverviewController.h"
 #import "MosaicPhoneHomeEditorController.h"
@@ -36,6 +38,7 @@ static NSString* const kRouteRuntime = @"runtime";
 static NSString* const kRouteCompatibility = @"compatibility";
 static NSString* const kRouteStorage = @"storage";
 static NSString* const kRouteLogs = @"logs";
+static NSString* const kRouteDiagnostics = @"diagnostics";
 static NSString* const kRouteDeveloper = @"developer";
 
 @interface MosaicSettingsSidebarController ()
@@ -82,6 +85,7 @@ static NSString* const kRouteDeveloper = @"developer";
         @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield", @"route" : kRouteCompatibility },
         @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive", @"route" : kRouteStorage },
         @{ @"title" : @"Log", @"icon" : @"doc.text", @"route" : kRouteLogs },
+        @{ @"title" : @"Diagnostica", @"icon" : @"stethoscope", @"route" : kRouteDiagnostics },
         @{ @"title" : @"Sviluppatore", @"icon" : @"hammer", @"route" : kRouteDeveloper },
     ]];
     self.categories = categories;
@@ -161,6 +165,7 @@ static NSString* const kRouteDeveloper = @"developer";
         return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeDeveloper];
     }
     if ([route isEqualToString:kRouteLogs]) return [[MosaicLogOverviewController alloc] init];
+    if ([route isEqualToString:kRouteDiagnostics]) return [[MosaicDiagnosticsController alloc] init];
     return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeGeneral];
 }
 
