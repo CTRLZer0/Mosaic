@@ -21,11 +21,10 @@ struct ContentView: View {
             List {
                 Section("Runtime Mosaic") {
                     HStack {
-                        Label(
+                        MosaicStatusBadge(
                             pairingInstalled ? "Pairing configurato" : "Pairing mancante",
-                            systemImage: pairingInstalled ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                            status: pairingInstalled ? .ready : .warning
                         )
-                        .foregroundStyle(pairingInstalled ? Color.green : Color.orange)
                         Spacer()
                         Button("Configura") {
                             showingImporter = true
