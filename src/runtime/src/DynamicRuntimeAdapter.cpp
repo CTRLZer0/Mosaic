@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-29: drain synchronous provider output while running and preserve bounded stdin.
  * - 2026-08-29: attach caller-runtime brokers to synchronous provider invocations.
  * - 2026-08-29: classify compiler/toolchain packages as custom runtime adapters.
  * - 2026-08-29: inject host root/cwd as non-persistent runtime capabilities.
@@ -17,6 +18,7 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -34,6 +36,7 @@ using mosaic::process::ProcessIOStatus;
 using mosaic::process::ProcessSignal;
 using mosaic::process::ProcessStream;
 using mosaic::process::ProcessTransport;
+using mosaic::process::ProcessTransportLimits;
 using mosaic::process::RuntimeDescriptor;
 using mosaic::process::RuntimeKind;
 using mosaic::process::RuntimeProcess;
@@ -334,8 +337,16 @@ CommandResult DynamicRuntimeAdapter::invokeInternal(
         result.stderrText = "runtime provider could not create process\n";
         return result;
     }
-    auto transport = std::make_shared<ProcessTransport>();
-    if (!standardInput.empty()) transport->writeStdin(standardInput);
+
+    ProcessTransportLimits transportLimits;
+    transportLimits.maxStdinBytes = std::max(transportLimits.maxStdinBytes, standardInput.size());
+    auto transport = std::make_shared<ProcessTransport>(transportLimits);
+    if (!standardInput.empty() &&
+        transport->writeStdin(standardInput) != ProcessIOStatus::Accepted) {
+        result.exitCode = 75;
+        result.stderrText = "runtime provider stdin exceeds transport capacity\n";
+        return result;
+    }
     transport->closeStdin();
     const auto status = process->start(transport);
     if (!status) {
@@ -343,11 +354,23 @@ CommandResult DynamicRuntimeAdapter::invokeInternal(
         result.stderrText = status.message + "\n";
         return result;
     }
-    while (!transport->completed()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    for (const auto& chunk : transport->takeOutput(static_cast<size_t>(-1))) {
-        if (chunk.stream == ProcessStream::Stderr) result.stderrText += chunk.data;
-        else result.stdoutText += chunk.data;
+
+    auto drainOutput = [&] {
+        for (const auto& chunk : transport->takeOutput(static_cast<size_t>(-1))) {
+            if (chunk.stream == ProcessStream::Stderr) result.stderrText += chunk.data;
+            else result.stdoutText += chunk.data;
+        }
+    };
+
+    // Providers must observe real backpressure: if we wait for completion before
+    // reading, a producer that fills ProcessTransport's bounded output queue can
+    // never reach complete(). Drain continuously and perform one final pass after
+    // the terminal state to preserve every queued byte.
+    while (!transport->completed()) {
+        drainOutput();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
+    drainOutput();
     result.exitCode = transport->exitCode().value_or(126);
     return result;
 }
