@@ -6,6 +6,7 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
+ * - 2026-08-29: bump ABI to v2 for ordered text-sidecar semantics.
  * - 2026-08-29: define ordered text-sidecar metadata without changing record size.
  * - 2026-08-29: publish ring validity with an acquire/release magic commit marker.
  * - 2026-08-29: initial bounded binary input transport contract.
@@ -21,7 +22,7 @@ extern "C" {
 #endif
 
 #define MOSAIC_INPUT_RING_MAGIC 0x4D495231u /* MIR1 */
-#define MOSAIC_INPUT_RING_VERSION 1u
+#define MOSAIC_INPUT_RING_VERSION 2u
 #define MOSAIC_INPUT_RING_CAPACITY 4096u
 #define MOSAIC_INPUT_RING_CRITICAL_RESERVE 128u
 #define MOSAIC_INPUT_RING_CHARACTER_BYTES 96u
