@@ -5,6 +5,7 @@
  *
  * Module: generation-bound runner leases, packaging checks and slot sanitization.
  * Changelog:
+ * - 2026-08-29: quarantine ambiguous terminations without sanitizing/reusing the slot.
  * - 2026-08-28: fix packaging probe generation construction.
  * - 2026-08-28: initial implementation.
  */
@@ -142,6 +143,8 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         }
         MOSAICRunnerLease* candidate = [self objectFromLease:native appKey:appKey];
         if (![self leasePackagingAccessible:candidate]) {
+            // No extension request was started, therefore this speculative
+            // lease has no guest-controlled state and can return to Ready.
             (void)_pool->release(native);
             (void)_pool->markSanitized(native);
             failure = MOSAICRunnerSlotError(3,
@@ -211,6 +214,25 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion != nil) completion(finalError);
         });
+    });
+}
+
+- (void)quarantineLease:(MOSAICRunnerLease*)lease {
+    if (lease == nil || lease.generation == 0) return;
+    MOSAICRunnerLease* immutableLease = [lease copy];
+    dispatch_async(self.queue, ^{
+        const mosaic::process::RunnerSlotLease native = [self nativeLease:immutableLease];
+        // release() moves Leased -> NeedsSanitization. Deliberately do not wipe
+        // the group and do not call markSanitized(): host timeout/cancellation
+        // does not prove PlugInKit terminated the process, so any reuse could
+        // race a still-live guest in the same OS sandbox identity.
+        const mosaic::core::Status quarantined = _pool->release(native);
+        if (!quarantined) {
+            NSLog(@"[MosaicRunner] unable to quarantine slot %lu generation %llu: %s",
+                  (unsigned long)immutableLease.slotIndex,
+                  (unsigned long long)immutableLease.generation,
+                  quarantined.message.c_str());
+        }
     });
 }
 
