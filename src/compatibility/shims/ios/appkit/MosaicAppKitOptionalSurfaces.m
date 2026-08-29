@@ -209,6 +209,9 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
     color->_green = fmax(0.0, fmin(1.0, green));
     color->_blue = fmax(0.0, fmin(1.0, blue));
     color->_alpha = fmax(0.0, fmin(1.0, alpha));
+    fprintf(stderr, "[MosaicQtColors] calibrated class=%s value=%p\n",
+            class_getName(self), color);
+    fflush(stderr);
     return color;
 }
 
@@ -261,8 +264,13 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 + (instancetype)unemphasizedSelectedTextColor { return [self blackColor]; }
 + (instancetype)selectedMenuItemTextColor { return [self whiteColor]; }
 + (NSArray*)alternatingContentBackgroundColors {
-    return @[[self whiteColor],
-             [self colorWithCalibratedRed:0.96 green:0.96 blue:0.96 alpha:1]];
+    NSArray* colors = @[[self whiteColor],
+                        [self colorWithCalibratedRed:0.96 green:0.96 blue:0.96 alpha:1]];
+    fprintf(stderr, "[MosaicQtColors] alternating class=%s valueClass=%s count=%lu\n",
+            class_getName(self), class_getName(object_getClass(colors)),
+            (unsigned long)colors.count);
+    fflush(stderr);
+    return colors;
 }
 + (instancetype)selectedContentBackgroundColor { return [self selectedControlColor]; }
 + (instancetype)alternateSelectedControlTextColor { return [self whiteColor]; }
