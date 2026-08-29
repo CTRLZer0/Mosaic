@@ -3,8 +3,9 @@
 # Copyright (C) 2026 Mosaic contributors.
 # License: GNU Affero General Public License v3.0
 # SPDX-License-Identifier: AGPL-3.0-only
-# Module: validates static identities/entitlements and generation-bound wiring.
+# Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — verify adaptive cold-runner admission and exact termination controls.
 # - 2026-08-29 — initial platform-neutral isolation regression verifier.
 
 from __future__ import annotations
@@ -146,8 +147,62 @@ def verify_desktop_gate(root: Path) -> None:
     path = root / "apps/mobile-host/MosaicDesktopGuestLaunchCoordinator.mm"
     text = read_text(path)
     require(text, "isStrictSlotPackagingAvailable", path)
+    require(text, "reserveGuestForAppKey", path)
     if "return NO;" in text[text.find("- (BOOL)supportsConcurrentIsolatedGuests"):text.find("- (void)prepareControllerForEntry")]:
         fail(f"{path}: concurrent capability must not be hard-coded off")
+
+
+def verify_cold_resource_management(root: Path) -> None:
+    cmake = root / "apps/mobile-host/CMakeLists.txt"
+    cmake_text = read_text(cmake)
+    for source in (
+        "MosaicRunnerControl.mm",
+        "MosaicRunnerResourceManager.mm",
+        "MosaicGuestConsoleController+Lifecycle.mm",
+        "MosaicDesktopController+GuestLifecycle.mm",
+        "MosaicPhoneController+GuestLifecycle.mm",
+    ):
+        require(cmake_text, source, cmake)
+
+    manager = root / "apps/mobile-host/MosaicRunnerResourceManager.mm"
+    manager_text = read_text(manager)
+    require(manager_text, "NSProcessInfo.processInfo.physicalMemory", manager)
+    require(manager_text, "UIApplicationDidReceiveMemoryWarningNotification", manager)
+    require(manager_text, "self.sessions.count + self.pending.count", manager)
+    require(manager_text, "MOSAICRequestGuestTermination", manager)
+    require(manager_text, "leastRecentlyUsedSessionLocked", manager)
+    require(manager_text, "MOSAICRunnerMemoryPressureStateCritical", manager)
+    if "prewarm" in manager_text.lower() or "keepwarm" in manager_text.lower():
+        fail(f"{manager}: default resource manager must not create a warm-pool dependency")
+
+    control = root / "apps/mobile-host/MosaicRunnerControl.mm"
+    control_text = read_text(control)
+    require(control_text, "MOSAICRunnerTransportKeyParse(inputKey", control)
+    require(control_text, 'openat(requestFD, "terminate.request"', control)
+    require(control_text, "O_NOFOLLOW", control)
+
+    monitor = root / "src/compatibility/shims/ios/appkit/MosaicRunnerTerminationMonitor.m"
+    monitor_text = read_text(monitor)
+    require(monitor_text, "MOSAIC_RUNNER_GENERATION", monitor)
+    require(monitor_text, 'group.dev.mosaic.runner.slot%llu', monitor)
+    require(monitor_text, '@"runnerGeneration" : @(generation)', monitor)
+    require(monitor_text, '@"state" : @"terminated"', monitor)
+    require(monitor_text, "_exit(0)", monitor)
+    require(monitor_text, "MosaicRunnerTerminationBootstrapTimer", monitor)
+
+    appkit_input = root / "src/compatibility/shims/ios/appkit/MosaicAppKitInput.m"
+    require(read_text(appkit_input), '#import "MosaicRunnerTerminationMonitor.m"', appkit_input)
+
+    desktop = root / "apps/mobile-host/MosaicSceneDesktopExperienceController.mm"
+    desktop_text = read_text(desktop)
+    require(desktop_text, "requestGuestProcessTerminationWithReason", desktop)
+    require(desktop_text, "mosaicRemoveTerminalGuestForEntryID", desktop)
+
+    perf = root / "apps/mobile-host/MosaicPerformanceCenterController.mm"
+    perf_text = read_text(perf)
+    require(perf_text, "MOSAICRunnerResourceStateDidChangeNotification", perf)
+    require(perf_text, "sessionSnapshots", perf)
+    require(perf_text, '@"Runner cold"', perf)
 
 
 def main() -> int:
@@ -163,6 +218,7 @@ def main() -> int:
         verify_host_transport,
         verify_runner_identity,
         verify_desktop_gate,
+        verify_cold_resource_management,
     )
     try:
         for check in checks:
@@ -171,7 +227,10 @@ def main() -> int:
         print(f"runner-slot contract: FAIL: {exc}", file=sys.stderr)
         return 1
 
-    print("runner-slot contract: OK — 4 isolated identities, generation-bound transport, fail-closed lifecycle")
+    print(
+        "runner-slot contract: OK — 4 cold isolated identities, generation-bound transport, "
+        "adaptive admission and authoritative recycle"
+    )
     return 0
 
 
