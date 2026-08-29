@@ -5,11 +5,13 @@
  *
  * Module: writes bounded process-control requests into an exact runner lease.
  * Changelog:
+ * - 2026-08-29: make the iOS compilation boundary explicit.
  * - 2026-08-29: initial controlled termination request.
  */
 #import "MosaicLaunch.h"
 
 #import <Foundation/Foundation.h>
+#import <TargetConditionals.h>
 
 #include <errno.h>
 #include <fcntl.h>
