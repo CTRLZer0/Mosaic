@@ -5,6 +5,7 @@
  *
  * Module: observes generation-bound process-stop requests outside the guest UI run loop.
  * Changelog:
+ * - 2026-08-29: make monitor idempotent and explicitly armable after trusted env setup.
  * - 2026-08-29: initial cold-runner termination monitor.
  */
 #import <Foundation/Foundation.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 static dispatch_source_t MosaicRunnerTerminationTimer;
+static NSObject* MosaicRunnerTerminationLock;
 
 static NSString* MosaicTerminationEnvironmentString(const char* name) {
     const char* value = getenv(name);
@@ -29,77 +31,97 @@ static BOOL MosaicTerminationSafeKey(NSString* value) {
     return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
-__attribute__((constructor))
-static void MosaicInstallRunnerTerminationMonitor(void) {
-    @autoreleasepool {
-        NSString* appGroup = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_APP_GROUP");
-        NSString* inputKey = MosaicTerminationEnvironmentString("MOSAIC_GUEST_FRAME_KEY");
-        NSString* slotText = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_SLOT");
-        NSString* generationText = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_GENERATION");
-        if (appGroup.length == 0 || !MosaicTerminationSafeKey(inputKey) ||
-            slotText.length == 0 || generationText.length == 0) return;
+/// Public inside MosaicAppKitCompat so the Swift runner can arm the monitor
+/// after it has overwritten transport environment values from signed slot
+/// identity. A constructor also calls this opportunistically, but an early
+/// dyld load with no environment does not permanently consume initialization.
+void MosaicInstallRunnerTerminationMonitor(void) {
+    static dispatch_once_t lockOnce;
+    dispatch_once(&lockOnce, ^{ MosaicRunnerTerminationLock = [[NSObject alloc] init]; });
 
-        char* slotEnd = NULL;
-        char* generationEnd = NULL;
-        unsigned long long slot = strtoull(slotText.UTF8String, &slotEnd, 10);
-        unsigned long long generation = strtoull(generationText.UTF8String, &generationEnd, 10);
-        if (slotEnd == NULL || *slotEnd != '\0' || generationEnd == NULL || *generationEnd != '\0' ||
-            slot > 3 || generation == 0) return;
+    @synchronized(MosaicRunnerTerminationLock) {
+        if (MosaicRunnerTerminationTimer != nil) return;
+        @autoreleasepool {
+            NSString* appGroup = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_APP_GROUP");
+            NSString* inputKey = MosaicTerminationEnvironmentString("MOSAIC_GUEST_FRAME_KEY");
+            NSString* slotText = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_SLOT");
+            NSString* generationText = MosaicTerminationEnvironmentString("MOSAIC_RUNNER_GENERATION");
+            if (appGroup.length == 0 || !MosaicTerminationSafeKey(inputKey) ||
+                slotText.length == 0 || generationText.length == 0) return;
 
-        NSURL* groupURL = [NSFileManager.defaultManager
-            containerURLForSecurityApplicationGroupIdentifier:appGroup];
-        if (groupURL == nil) return;
-        NSURL* requestURL = [[[[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests"
-                                                        isDirectory:YES]
-            URLByAppendingPathComponent:inputKey isDirectory:YES]
-            URLByAppendingPathComponent:@"terminate.request"] standardizedURL];
-        NSURL* responseURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/responses"
-                                                         isDirectory:YES]
-            URLByAppendingPathComponent:inputKey] URLByAppendingPathExtension:@"plist"];
+            char* slotEnd = NULL;
+            char* generationEnd = NULL;
+            unsigned long long slot = strtoull(slotText.UTF8String, &slotEnd, 10);
+            unsigned long long generation = strtoull(generationText.UTF8String, &generationEnd, 10);
+            if (slotEnd == NULL || *slotEnd != '\0' || generationEnd == NULL || *generationEnd != '\0' ||
+                slot > 3 || generation == 0) return;
 
-        dispatch_queue_t queue = dispatch_queue_create(
-            "dev.mosaic.runner.termination-monitor", DISPATCH_QUEUE_SERIAL);
-        MosaicRunnerTerminationTimer = dispatch_source_create(
-            DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
-        if (MosaicRunnerTerminationTimer == nil) return;
-        dispatch_source_set_timer(MosaicRunnerTerminationTimer,
-            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
-            (uint64_t)(200 * NSEC_PER_MSEC),
-            (uint64_t)(25 * NSEC_PER_MSEC));
-        dispatch_source_set_event_handler(MosaicRunnerTerminationTimer, ^{
-            @autoreleasepool {
-                NSData* payload = [NSData dataWithContentsOfURL:requestURL
-                                                        options:NSDataReadingMappedIfSafe error:nil];
-                if (payload == nil) return;
-                if (payload.length > 4096) payload = [payload subdataWithRange:NSMakeRange(0, 4096)];
-                NSString* reason = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
-                if (reason.length == 0) reason = @"Terminazione richiesta da Mosaic.";
+            NSString* expectedGroup = [NSString stringWithFormat:@"group.dev.mosaic.runner.slot%llu", slot];
+            NSString* expectedPrefix = [NSString stringWithFormat:@"s%llu-g%llu-", slot, generation];
+            if (![appGroup isEqualToString:expectedGroup] || ![inputKey hasPrefix:expectedPrefix]) return;
 
-                NSDictionary* terminal = @{
-                    @"state" : @"terminated",
-                    @"title" : @"Guest terminato da Mosaic",
-                    @"message" : reason,
-                    @"duration" : @0.0,
-                    @"runnerSlot" : @(slot),
-                    @"runnerGeneration" : @(generation),
-                };
-                NSError* error = nil;
-                NSData* response = [NSPropertyListSerialization
-                    dataWithPropertyList:terminal
-                                  format:NSPropertyListBinaryFormat_v1_0
-                                 options:0 error:&error];
-                if (response == nil) return;
-                [NSFileManager.defaultManager createDirectoryAtURL:responseURL.URLByDeletingLastPathComponent
-                                       withIntermediateDirectories:YES attributes:nil error:nil];
-                if (![response writeToURL:responseURL options:NSDataWritingAtomic error:&error]) return;
+            NSURL* groupURL = [NSFileManager.defaultManager
+                containerURLForSecurityApplicationGroupIdentifier:appGroup];
+            if (groupURL == nil) return;
+            NSURL* requestURL = [[[[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests"
+                                                            isDirectory:YES]
+                URLByAppendingPathComponent:inputKey isDirectory:YES]
+                URLByAppendingPathComponent:@"terminate.request"] standardizedURL];
+            NSURL* responseURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/responses"
+                                                             isDirectory:YES]
+                URLByAppendingPathComponent:inputKey] URLByAppendingPathExtension:@"plist"];
 
-                fprintf(stderr,
-                    "[MosaicRunner] controlled termination Slot%llu generation %llu: %s\n",
-                    slot, generation, reason.UTF8String ?: "requested");
-                fflush(NULL);
-                _exit(0);
-            }
-        });
-        dispatch_resume(MosaicRunnerTerminationTimer);
+            dispatch_queue_t queue = dispatch_queue_create(
+                "dev.mosaic.runner.termination-monitor", DISPATCH_QUEUE_SERIAL);
+            dispatch_source_t timer = dispatch_source_create(
+                DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+            if (timer == nil) return;
+            dispatch_source_set_timer(timer,
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200 * NSEC_PER_MSEC)),
+                (uint64_t)(200 * NSEC_PER_MSEC),
+                (uint64_t)(25 * NSEC_PER_MSEC));
+            dispatch_source_set_event_handler(timer, ^{
+                @autoreleasepool {
+                    NSData* payload = [NSData dataWithContentsOfURL:requestURL
+                                                            options:NSDataReadingMappedIfSafe error:nil];
+                    if (payload == nil) return;
+                    if (payload.length > 4096) payload = [payload subdataWithRange:NSMakeRange(0, 4096)];
+                    NSString* reason = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
+                    if (reason.length == 0) reason = @"Terminazione richiesta da Mosaic.";
+
+                    NSDictionary* terminal = @{
+                        @"state" : @"terminated",
+                        @"title" : @"Guest terminato da Mosaic",
+                        @"message" : reason,
+                        @"duration" : @0.0,
+                        @"runnerSlot" : @(slot),
+                        @"runnerGeneration" : @(generation),
+                    };
+                    NSError* error = nil;
+                    NSData* response = [NSPropertyListSerialization
+                        dataWithPropertyList:terminal
+                                      format:NSPropertyListBinaryFormat_v1_0
+                                     options:0 error:&error];
+                    if (response == nil) return;
+                    [NSFileManager.defaultManager
+                        createDirectoryAtURL:responseURL.URLByDeletingLastPathComponent
+                  withIntermediateDirectories:YES attributes:nil error:nil];
+                    if (![response writeToURL:responseURL options:NSDataWritingAtomic error:&error]) return;
+
+                    fprintf(stderr,
+                        "[MosaicRunner] controlled termination Slot%llu generation %llu: %s\n",
+                        slot, generation, reason.UTF8String ?: "requested");
+                    fflush(NULL);
+                    _exit(0);
+                }
+            });
+            MosaicRunnerTerminationTimer = timer;
+            dispatch_resume(timer);
+        }
     }
+}
+
+__attribute__((constructor))
+static void MosaicRunnerTerminationMonitorConstructor(void) {
+    MosaicInstallRunnerTerminationMonitor();
 }
