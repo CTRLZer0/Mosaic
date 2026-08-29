@@ -5,6 +5,7 @@
  *
  * Module: first-class Files, Terminal and Store windows inside Spaces/Mission Control.
  * Changelog:
+ * - 2026-08-29: embed Store in its own navigation controller so search/account chrome remains visible.
  * - 2026-08-29: promote Store to a first-class desktop system application.
  * - 2026-08-29: initial integration.
  */
@@ -132,10 +133,12 @@ static NSString* const kMosaicStoreWindowIdentifier = @"mosaic.system.store";
         return;
     }
     MosaicStoreController* store = [[MosaicStoreController alloc] init];
+    UINavigationController* navigation = [[UINavigationController alloc] initWithRootViewController:store];
+    navigation.navigationBar.prefersLargeTitles = NO;
     [self mosaic_createSystemWindowWithIdentifier:kMosaicStoreWindowIdentifier
                                             title:@"Store"
                                            symbol:@"bag.fill"
-                                       controller:store
+                                       controller:navigation
                                              size:CGSizeMake(980.0, 660.0)];
 }
 
