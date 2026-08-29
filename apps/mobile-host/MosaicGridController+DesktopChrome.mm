@@ -6,11 +6,14 @@
  * Module: keeps desktop-only controls out of the launcher window and gives
  *         context-menu previews the actual rounded application-icon silhouette.
  * Changelog:
+ * - 2026-08-29: keep Store/Settings available on phone while removing them from desktop launcher.
  * - 2026-08-29: remove Store/Settings toolbar shortcuts and shape app previews.
  */
 #import "MosaicGridController.h"
 
 #import <objc/runtime.h>
+
+#import "MosaicDesktopController.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -39,14 +42,24 @@ static const void* kMosaicGridContextIndexPathKey = &kMosaicGridContextIndexPath
     });
 }
 
+- (BOOL)mosaic_isEmbeddedInDesktop {
+    UIViewController* controller = self.parentViewController;
+    while (controller != nil) {
+        if ([controller isKindOfClass:MosaicDesktopController.class]) return YES;
+        controller = controller.parentViewController;
+    }
+    return NO;
+}
+
 - (void)mosaic_buildNavigationItems {
     // After swizzling this selector calls MosaicGridController's original
-    // implementation, preserving import and edit-mode behavior.
+    // implementation, preserving import/edit behavior and the phone UI.
     [self mosaic_buildNavigationItems];
+    if (![self mosaic_isEmbeddedInDesktop]) return;
 
     // The Store is now a first-class desktop application in the Dock and
     // Settings belongs to desktop chrome. Keep only the import (+) action in
-    // the launcher window itself.
+    // the desktop launcher window itself.
     UIBarButtonItem* importButton = self.navigationItem.rightBarButtonItems.firstObject;
     self.navigationItem.rightBarButtonItems = importButton != nil ? @[ importButton ] : @[];
 }
