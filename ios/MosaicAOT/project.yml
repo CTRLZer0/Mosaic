@@ -9,6 +9,73 @@ settings:
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
+
+targetTemplates:
+  MosaicAOTRunner:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - target: MosaicSys
+        embed: true
+      - target: MosaicIOKitShim
+        embed: true
+      - target: MosaicAudioShim
+        embed: true
+      - target: MosaicCoreMediaIOShim
+        embed: true
+      - target: MosaicCoreFoundationShim
+        embed: true
+      - target: MosaicCoreGraphicsShim
+        embed: true
+      - target: MosaicUmbrellaShim
+        embed: true
+      - target: MosaicHIToolboxShim
+        embed: true
+      - target: MosaicAppKitCompat
+        embed: true
+      - target: MosaicMacOSCompat
+        embed: true
+      - target: MosaicCarbonCompat
+        embed: true
+      - target: MosaicCFNetworkCompat
+        embed: true
+      - target: MosaicCoreVideoCompat
+        embed: true
+      - target: MosaicMetalCompat
+        embed: true
+    settings:
+      base:
+        ENABLE_DEBUG_DYLIB: NO
+        SWIFT_STRICT_CONCURRENCY: minimal
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: MosaicAOT Runner
+        NSLocalNetworkUsageDescription: Mosaic uses the local network only when the active guest requests LAN services.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicAOTRunnerHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+
 targets:
   MosaicSys:
     type: framework
@@ -49,9 +116,6 @@ targets:
         optional: true
     settings:
       base:
-        # Identità dyld DISTINTA dal vero IOKit: il guest viene riscritto su
-        # @rpath/MI.framework/MI, così il lookup non collide mai con
-        # /System/Library/Frameworks/IOKit.framework (già caricato dal sistema).
         PRODUCT_NAME: MI
         LD_DYLIB_INSTALL_NAME: "@rpath/MI.framework/MI"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicIOKitShim
@@ -68,10 +132,6 @@ targets:
         optional: true
     settings:
       base:
-        # AudioUnit su iOS non esiste come framework separato: l'API vive in
-        # AudioToolbox. Lo shim re-esporta AudioToolbox con identità dyld
-        # distinta (@rpath/MH.framework/MH) per i guest che linkano forte
-        # /System/Library/Frameworks/AudioUnit.framework/AudioUnit.
         PRODUCT_NAME: MH
         LD_DYLIB_INSTALL_NAME: "@rpath/MH.framework/MH"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAudioShim
@@ -88,9 +148,6 @@ targets:
         optional: true
     settings:
       base:
-        # CoreMediaIO (cattura video macOS) non esiste su iOS: shim di stub
-        # CMIO inerti con identità dyld distinta (@rpath/MQ.framework/MQ),
-        # stesso pattern di MI/IOKit e MH/AudioUnit.
         PRODUCT_NAME: MQ
         LD_DYLIB_INSTALL_NAME: "@rpath/MQ.framework/MQ"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreMediaIOShim
@@ -107,10 +164,6 @@ targets:
         optional: true
     settings:
       base:
-        # CoreFoundation è nativo su iOS, ma alcuni simboli dati macOS-only
-        # (NSURLQuarantinePropertiesKey) mancano. Questo shim ri-esporta il
-        # vero CoreFoundation (identità distinta @rpath/MS.framework/MS) e
-        # aggiunge i simboli mancanti.
         PRODUCT_NAME: MS
         LD_DYLIB_INSTALL_NAME: "@rpath/MS.framework/MS"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreFoundationShim
@@ -128,10 +181,6 @@ targets:
         optional: true
     settings:
       base:
-        # CoreGraphics è nativo su iOS ma privo della famiglia display
-        # macOS (CGDisplay*, CGWindow*, CGEvent*). Questo shim ri-esporta il
-        # vero CoreGraphics (identità distinta @rpath/MT.framework/MT) e
-        # aggiunge gli stub display mancanti.
         PRODUCT_NAME: MT
         LD_DYLIB_INSTALL_NAME: "@rpath/MT.framework/MT"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreGraphicsShim
@@ -180,18 +229,9 @@ targets:
         optional: true
     settings:
       base:
-        # HIToolbox non esiste su iOS, ma GLFW lo cerca a runtime con
-        # CFBundleGetBundleWithIdentifier("com.apple.HIToolbox") e risolve i
-        # simboli TIS tramite CFBundleGetFunctionPointerForName. Questo shim
-        # (identità dyld MHIT, bundle identifier com.apple.HIToolbox) viene
-        # pre-caricato dal runner: il lookup per identificatore trova il
-        # bundle e i puntatori TIS risolvono, così glfwInit non fallisce.
         PRODUCT_NAME: MHIT
         LD_DYLIB_INSTALL_NAME: "@rpath/MHIT.framework/MHIT"
         PRODUCT_BUNDLE_IDENTIFIER: com.apple.HIToolbox
-        # HIToolbox viene cercato da GLFW con CFBundleGetBundleWithIdentifier:
-        # serve un Info.plist valido (CFBundleIdentifier = com.apple.HIToolbox)
-        # perché il bundle sia registrato e trovabile per identificatore.
         GENERATE_INFOPLIST_FILE: YES
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
@@ -209,9 +249,6 @@ targets:
         optional: true
     settings:
       base:
-        # Re-export native iOS frameworks and add compatibility symbols. The
-        # packaging step creates thin aliases MU…NX because dyld rejects
-        # duplicate load commands for one install name.
         PRODUCT_NAME: MZ
         LD_DYLIB_INSTALL_NAME: "@rpath/MZ.framework/MZ"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicUmbrellaShim
@@ -311,76 +348,56 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork
-  MosaicAOT:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: Sources
-    dependencies:
-      - target: MosaicSys
-        embed: true
-      - target: MosaicIOKitShim
-        embed: true
-      - target: MosaicAudioShim
-        embed: true
-      - target: MosaicCoreMediaIOShim
-        embed: true
-      - target: MosaicCoreFoundationShim
-        embed: true
-      - target: MosaicCoreGraphicsShim
-        embed: true
-      - target: MosaicUmbrellaShim
-        embed: true
-      - target: MosaicHIToolboxShim
-        embed: true
-      - target: MosaicAppKitCompat
-        embed: true
-      - target: MosaicMacOSCompat
-        embed: true
-      - target: MosaicCarbonCompat
-        embed: true
-      - target: MosaicCFNetworkCompat
-        embed: true
-      - target: MosaicCoreVideoCompat
-        embed: true
-      - target: MosaicMetalCompat
-        embed: true
+
+  MosaicAOTSlot0:
+    templates: [MosaicAOTRunner]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT
-        ENABLE_DEBUG_DYLIB: NO
-        SWIFT_STRICT_CONCURRENCY: minimal
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot0
     entitlements:
-      path: MosaicAOT.entitlements
+      path: MosaicAOTSlot0.entitlements
       properties:
-        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT
+        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot0
         com.apple.developer.team-identifier: TEAMID0000
         get-task-allow: true
         com.apple.security.application-groups:
-          - group.dev.mosaic.shared
-    info:
-      path: Sources/Info.plist
+          - group.dev.mosaic.runner.slot0
+  MosaicAOTSlot1:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot1
+    entitlements:
+      path: MosaicAOTSlot1.entitlements
       properties:
-        CFBundleDisplayName: MosaicAOT
-        NSLocalNetworkUsageDescription: Mosaic uses the local network only when the active guest requests LAN services.
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.ar.viewer
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicAOTRunnerHandler
-          NSExtensionContextClass: NSExtensionContext
-          NSExtensionContextHostClass: NSExtensionContext
-          NSExtensionAttributes:
-            NSExtensionActivationRule: FALSEPREDICATE
-        XPCService:
-          ServiceType: Application
-          _MultipleInstances: true
-          _ProcessType: App
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
+        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot1
+        com.apple.developer.team-identifier: TEAMID0000
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot1
+  MosaicAOTSlot2:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot2
+    entitlements:
+      path: MosaicAOTSlot2.entitlements
+      properties:
+        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot2
+        com.apple.developer.team-identifier: TEAMID0000
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot2
+  MosaicAOTSlot3:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot3
+    entitlements:
+      path: MosaicAOTSlot3.entitlements
+      properties:
+        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot3
+        com.apple.developer.team-identifier: TEAMID0000
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot3
