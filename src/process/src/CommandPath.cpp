@@ -6,13 +6,16 @@
  *
  * Module: Resolves installed userland commands inside the sandbox root and
  *         dispatches shebang scripts back through Mosaic's runtime broker.
- * Changelog: 2026-08-29 — initial PATH/shebang execution support.
+ * Changelog:
+ * - 2026-08-29: handle env -S and avoid feeding shebang comments to shell parser.
+ * - 2026-08-29: initial PATH/shebang execution support.
  */
 #include <mosaic/process/CommandRuntime.h>
 #include "CommandRuntimeInternal.h"
 
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <system_error>
 
@@ -46,9 +49,9 @@ std::vector<std::string> shebangWords(std::string_view line) {
     line.remove_prefix(2);
     while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
     std::vector<std::string> words;
-    std::istringstream stream(std::string(line));
+    std::istringstream input{std::string(line)};
     std::string word;
-    while (stream >> word) words.push_back(std::move(word));
+    while (input >> word) words.push_back(std::move(word));
     return words;
 }
 
@@ -105,18 +108,19 @@ std::optional<CommandResult> runPathExecutable(const CommandRuntime& runtime,
     std::string interpreterName = commandName(shebang.front());
     if (interpreterName == "env") {
         if (shebang.size() < 2) return failure(126, commandName(argv.front()) + ": invalid env shebang");
-        interpreterName = commandName(shebang[1]);
-        shebangArg = 2;
+        shebangArg = 1;
+        if (shebang[shebangArg] == "-S") ++shebangArg;
+        if (shebangArg >= shebang.size()) return failure(126, commandName(argv.front()) + ": invalid env shebang");
+        interpreterName = commandName(shebang[shebangArg++]);
     }
     interpreter.push_back(interpreterName);
     for (size_t index = shebangArg; index < shebang.size(); ++index) interpreter.push_back(shebang[index]);
 
     if (interpreterName == "sh" || interpreterName == "bash" || interpreterName == "zsh") {
-        std::string script((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-        script.insert(0, firstLine + "\n");
-        // The shell subset executes the installed script inside the current
-        // environment. Positional parameters are intentionally not synthesized
-        // yet; installers generally use stdin/variables rather than argv here.
+        // Skip the shebang itself: Mosaic's bounded shell does not treat '#'
+        // as a syntax token, and the interpreter has already consumed it.
+        const std::string script((std::istreambuf_iterator<char>(stream)),
+                                 std::istreambuf_iterator<char>());
         return runtime.run(script, environment);
     }
 
