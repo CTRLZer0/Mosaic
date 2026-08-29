@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
  * Changelog:
+ * - 2026-08-29: require curl, POSIX tools and POSIX shell for bootstrap completion.
  * - 2026-08-29: pin installed packages to source IDs for automatic update provenance.
  * - 2026-08-29: reserve org.mosaic.* for the built-in source and clean legacy duplicates.
  * - 2026-08-29: auto-update third-party packages only after explicit installation.
- * - 2026-08-29: force a catalog check while mandatory curl bootstrap is missing.
+ * - 2026-08-29: force a catalog check while mandatory bootstrap infrastructure is missing.
  * - 2026-08-29: check only due sources during automatic synchronization.
  * - 2026-08-29: add de-duplicated batch installs for selectable onboarding.
  */
@@ -23,6 +24,8 @@
 #endif
 
 NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
+NSString* const MOSAICBootstrapPOSIXToolsPackageID = @"org.mosaic.runtime.posix-tools";
+NSString* const MOSAICBootstrapPOSIXShellPackageID = @"org.mosaic.runtime.posix-shell";
 static NSString* const kMosaicOfficialSourceIdentifier = @"dev.mosaic.source.official";
 static NSString* const kMosaicReservedPackagePrefix = @"org.mosaic.";
 static NSString* const kMosaicPackageSourceBindingsKey = @"MosaicToolchainPackageSourceBindingsV1";
@@ -33,6 +36,14 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.toolchains" code:code userInfo:@{
         NSLocalizedDescriptionKey : message ?: @"Errore toolchain Mosaic."
     }];
+}
+
+static NSArray<NSString*>* MosaicBootstrapPackageIDs(void) {
+    return @[
+        MOSAICBootstrapCurlPackageID,
+        MOSAICBootstrapPOSIXToolsPackageID,
+        MOSAICBootstrapPOSIXShellPackageID,
+    ];
 }
 
 @interface MosaicToolchainManager ()
@@ -69,8 +80,11 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 }
 
 - (BOOL)isBootstrapComplete {
-    return [MosaicRuntimeUpdateService.sharedService
-        activeVersionForPackageID:MOSAICBootstrapCurlPackageID].length > 0;
+    MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
+    for (NSString* packageID in MosaicBootstrapPackageIDs()) {
+        if ([service activeVersionForPackageID:packageID].length == 0) return NO;
+    }
+    return YES;
 }
 
 - (nullable mosaic::runtime::RuntimePackageManifest*)manifestForInfo:
@@ -226,7 +240,7 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 }
 
 - (void)ensureBootstrapWithCompletion:(void (^)(NSError* _Nullable))completion {
-    [self installPackageID:MOSAICBootstrapCurlPackageID completion:completion];
+    [self installPackageIDs:MosaicBootstrapPackageIDs() completion:completion];
 }
 
 - (BOOL)automaticOrderIsSafe:(NSArray<MOSAICRuntimeUpdateInfo*>*)order error:(NSError**)error {
@@ -313,9 +327,10 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     (void (^)(NSArray<NSError*>* errors))completion {
     MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
 
-    // curl is mandatory infrastructure but remains non-blocking. If it is
-    // missing (including after an interrupted first install), bypass the
-    // periodic interval once so Mosaic can retry immediately in background.
+    // The complete bootstrap set is mandatory infrastructure but remains
+    // non-blocking. If any member is missing (including after an interrupted
+    // first install), bypass the periodic interval once so the official source
+    // can repair curl + POSIX tools + the shell immediately in background.
     if (!self.isBootstrapComplete) {
         [service checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
             NSArray<NSError*>* errors = error != nil ? @[ error ] : @[];
