@@ -7,6 +7,7 @@
  * Module: Versioned package metadata used to install runtimes, compilers,
  *         package managers, SDKs and native tools without hard-coded versions.
  * Changelog:
+ * - 2026-08-29: add audience metadata for profile-aware onboarding.
  * - 2026-08-29: advance Mosaic package ABI to v2 for provider command broker support.
  * - 2026-08-29: generalize packages with category, dependencies and install policy.
  * - 2026-08-29: persist canonical package manifests for restart-safe activation.
@@ -48,6 +49,10 @@ enum class RuntimePackageCategory : uint8_t {
     SDK,
 };
 
+/// Used only for discovery/recommendation. It never changes permissions or
+/// prevents a package from being installed manually from Toolchains settings.
+enum class RuntimePackageAudience : uint8_t { All, Developer, EndUser };
+
 enum class RuntimeUpdateChannel : uint8_t { Stable, LTS, Preview };
 
 struct RuntimePackageArtifact {
@@ -65,6 +70,7 @@ struct RuntimePackageManifest {
     std::string packageID;
     RuntimePackageKind kind = RuntimePackageKind::Custom;
     RuntimePackageCategory category = RuntimePackageCategory::Runtime;
+    RuntimePackageAudience audience = RuntimePackageAudience::All;
     RuntimeUpdateChannel channel = RuntimeUpdateChannel::Stable;
     std::string version;
     uint32_t providerABIVersion = 1;
