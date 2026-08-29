@@ -22,10 +22,10 @@ static id MosaicQtColorMake(id colorClass, CGFloat red, CGFloat green,
     if (colorClass == Nil || ![colorClass respondsToSelector:selector]) return nil;
     id value = ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
         colorClass, selector, red, green, blue, alpha);
-    if (getenv("MOSAIC_DIAGNOSTICS") != NULL && value != nil) {
-        fprintf(stderr, "[MosaicQtColors] make class=%s value=%s %p\n",
-                class_getName(colorClass), class_getName(object_getClass(value)), value);
-    }
+    fprintf(stderr, "[MosaicQtColors] make class=%s value=%s %p\n",
+            class_getName(colorClass),
+            value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
+    fflush(stderr);
     return value;
 }
 
@@ -204,17 +204,15 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     }
 
     MosaicQtValidatePaletteColorContracts(colorClass);
-    if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
-        const char* selectors[] = {"windowBackgroundColor", "controlTextColor",
-                                   "alternatingContentBackgroundColors"};
-        for (NSUInteger index = 0; index < sizeof(selectors) / sizeof(selectors[0]); ++index) {
-            SEL selector = sel_registerName(selectors[index]);
-            id value = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
-            fprintf(stderr, "[MosaicQtColors] contract +[%s %s] -> %s %p\n",
-                    class_getName(colorClass), selectors[index],
-                    value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
-        }
-        fflush(stderr);
+    const char* selectors[] = {"windowBackgroundColor", "controlTextColor",
+                               "alternatingContentBackgroundColors"};
+    for (NSUInteger index = 0; index < sizeof(selectors) / sizeof(selectors[0]); ++index) {
+        SEL selector = sel_registerName(selectors[index]);
+        id value = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
+        fprintf(stderr, "[MosaicQtColors] contract +[%s %s] -> %s %p\n",
+                class_getName(colorClass), selectors[index],
+                value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
     }
+    fflush(stderr);
 }
 @end
