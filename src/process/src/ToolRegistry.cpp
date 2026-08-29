@@ -6,6 +6,7 @@
  *
  * Module: Thread-safe registration and invocation of in-process userland tools.
  * Changelog:
+ * - 2026-08-29: reject path-like names at registration and keep lookup normalization read-only.
  * - 2026-08-29: initial registry implementation.
  */
 #include <mosaic/process/ToolRegistry.h>
@@ -46,7 +47,7 @@ bool ToolRegistry::validName(std::string_view name) {
 }
 
 bool ToolRegistry::registerTool(std::string name, Handler handler, std::string description) {
-    name = normalizeName(name);
+    if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) return false;
     if (!validName(name) || !handler) return false;
 
     std::lock_guard<std::mutex> lock(mutex_);
