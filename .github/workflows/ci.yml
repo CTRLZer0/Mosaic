@@ -102,6 +102,17 @@ jobs:
             ios/MosaicFileProvider/Sources/MosaicFileProviderExtension.m \
             ios/MosaicFileProvider/Sources/MosaicFileProviderSafeExtension.m \
             src/platform/ios/MosaicSharedVFSStorage.m
+      - name: AppKit Qt window contract iPhoneOS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            -Isrc/compatibility/shims/ios/appkit \
+            src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
 
   tooling:
     runs-on: ubuntu-latest
