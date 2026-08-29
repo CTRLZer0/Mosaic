@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: adapt the ring drain from 120 Hz active to 30 Hz idle.
  * - 2026-08-29: protect ring mmap/attach/watcher paths with no-follow openat traversal.
  * - 2026-08-29: traverse text sidecars through no-follow openat directory FDs.
  * - 2026-08-29: consume bounded large-text sidecars in FIFO ring order.
@@ -29,6 +30,9 @@
 #include <unistd.h>
 
 static const NSUInteger kMosaicFastInputTextSidecarMaximumBytes = 1024 * 1024;
+static const NSTimeInterval kMosaicFastInputActiveInterval = 1.0 / 120.0;
+static const NSTimeInterval kMosaicFastInputIdleInterval = 1.0 / 30.0;
+static const NSUInteger kMosaicFastInputTicksBeforeIdle = 30;
 
 static MosaicInputRing* MosaicFastInputRing = NULL;
 static size_t MosaicFastInputRingLength = 0;
@@ -36,6 +40,8 @@ static NSTimer* MosaicFastInputTimer;
 static dispatch_source_t MosaicFastInputDirectorySource;
 static BOOL MosaicFastInputRetryScheduled = NO;
 static BOOL MosaicFastInputLogged = NO;
+static BOOL MosaicFastInputUsingIdleRate = NO;
+static NSUInteger MosaicFastInputEmptyTicks = 0;
 
 static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
     if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
@@ -330,11 +336,12 @@ static void MosaicFastInputFlushPending(MosaicInputRingRecord* move,
     }
 }
 
-static void MosaicFastInputDrain(void) {
+static NSUInteger MosaicFastInputDrain(void) {
     if (MosaicFastInputRing == NULL || !mosaic_input_ring_is_valid(MosaicFastInputRing)) {
-        return;
+        return 0;
     }
 
+    NSUInteger consumed = 0;
     @autoreleasepool {
         static const NSUInteger kMaximumRecordsPerTick = 256;
         MosaicInputRingRecord pendingMove = {0};
@@ -345,6 +352,7 @@ static void MosaicFastInputDrain(void) {
         for (NSUInteger index = 0; index < kMaximumRecordsPerTick; ++index) {
             MosaicInputRingRecord record = {0};
             if (!mosaic_input_ring_pop(MosaicFastInputRing, &record)) break;
+            consumed += 1;
 
             if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE) {
                 if (hasScroll) {
@@ -386,19 +394,53 @@ static void MosaicFastInputDrain(void) {
         }
         MosaicFastInputFlushPending(&pendingMove, &hasMove, &pendingScroll, &hasScroll);
     }
+    return consumed;
+}
+
+static void MosaicFastInputInstallTimer(NSTimeInterval interval);
+
+static void MosaicFastInputTick(void) {
+    const NSUInteger consumed = MosaicFastInputDrain();
+    if (consumed > 0 || mosaic_input_ring_pending(MosaicFastInputRing) > 0) {
+        MosaicFastInputEmptyTicks = 0;
+        if (MosaicFastInputUsingIdleRate) {
+            MosaicFastInputUsingIdleRate = NO;
+            MosaicFastInputInstallTimer(kMosaicFastInputActiveInterval);
+        }
+        return;
+    }
+
+    if (MosaicFastInputEmptyTicks < NSUIntegerMax) MosaicFastInputEmptyTicks += 1;
+    if (!MosaicFastInputUsingIdleRate &&
+        MosaicFastInputEmptyTicks >= kMosaicFastInputTicksBeforeIdle) {
+        MosaicFastInputUsingIdleRate = YES;
+        MosaicFastInputInstallTimer(kMosaicFastInputIdleInterval);
+    }
+}
+
+static void MosaicFastInputInstallTimer(NSTimeInterval interval) {
+    [MosaicFastInputTimer invalidate];
+    MosaicFastInputTimer = [NSTimer timerWithTimeInterval:interval
+                                                  repeats:YES
+                                                    block:^(__unused NSTimer* timer) {
+        MosaicFastInputTick();
+    }];
+    // Give Core Foundation meaningful coalescing room in idle mode. During
+    // active pointer input tolerance remains tiny so drag/scroll latency stays
+    // equivalent to the previous fixed 120 Hz loop.
+    MosaicFastInputTimer.tolerance = MosaicFastInputUsingIdleRate
+        ? interval * 0.35 : interval * 0.05;
+    [NSRunLoop.mainRunLoop addTimer:MosaicFastInputTimer forMode:NSRunLoopCommonModes];
 }
 
 static void MosaicFastInputStartTimer(void) {
-    if (MosaicFastInputTimer != nil) return;
-    MosaicFastInputTimer = [NSTimer timerWithTimeInterval:(1.0 / 120.0)
-                                                  repeats:YES
-                                                    block:^(__unused NSTimer* timer) {
-        MosaicFastInputDrain();
-    }];
-    [NSRunLoop.mainRunLoop addTimer:MosaicFastInputTimer forMode:NSRunLoopCommonModes];
+    if (MosaicFastInputTimer != nil && MosaicFastInputTimer.isValid) return;
+    MosaicFastInputUsingIdleRate = NO;
+    MosaicFastInputEmptyTicks = 0;
+    MosaicFastInputInstallTimer(kMosaicFastInputActiveInterval);
     if (!MosaicFastInputLogged) {
         MosaicFastInputLogged = YES;
-        fprintf(stderr, "[MosaicInput] mmap fast-input ring attached (120 Hz drain)\n");
+        fprintf(stderr, "[MosaicInput] mmap fast-input ring attached (adaptive 120/30 Hz drain)\n");
         fflush(stderr);
     }
 }
