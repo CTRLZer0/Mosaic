@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — require kernel liveness leases and forbid periodic runner watchdogs/heartbeats.
 # - 2026-08-29 — forbid runner startup/active polling regressions.
 # - 2026-08-29 — forbid permanent get-task-allow and require bounded transport keys.
 # - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
@@ -133,10 +134,19 @@ def verify_host_transport(root: Path) -> None:
     require(launch_text, "WaitForEventDrivenRunnerStartup", launch)
     require(launch_text, "StartEventDrivenRunnerSupervision", launch)
     require(launch_text, "DISPATCH_SOURCE_TYPE_VNODE", launch)
+    require(launch_text, '@"liveness.lock"', launch)
+    require(launch_text, "flock(livenessFD, LOCK_EX)", launch)
     if "[NSThread sleepForTimeInterval:0.05]" in launch_text:
         fail(f"{launch}: 20 Hz startup polling must not be reintroduced")
     if "[NSThread sleepForTimeInterval:0.25]" in launch_text:
         fail(f"{launch}: 4 Hz active-runner polling must not be reintroduced")
+    for forbidden in (
+        "__block dispatch_source_t watchdog",
+        "lastGrowth",
+        "heartbeat assente oltre",
+    ):
+        if forbidden in launch_text:
+            fail(f"{launch}: periodic active-runner liveness watchdog must not be reintroduced")
 
     input_transport = root / "apps/mobile-host/MosaicInputTransport.mm"
     input_text = read_text(input_transport)
@@ -161,8 +171,19 @@ def verify_runner_identity(root: Path) -> None:
     require(handler_text, 'setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)', handler)
     require(handler_text, '"runnerSlot": identity.slotIndex', handler)
     require(handler_text, '"runnerGeneration": generation', handler)
+    require(handler_text, "acquireLivenessLease", handler)
+    require(handler_text, 'appendingPathComponent("liveness.lock")', handler)
+    require(handler_text, "Darwin.flock(fd, LOCK_EX | LOCK_NB)", handler)
+    require(handler_text, "O_NOFOLLOW", handler)
     require(handler_text, "_exit(0)", handler)
     require(handler_text, "_exit(1)", handler)
+    for forbidden in (
+        "DispatchSource.makeTimerSource",
+        "[MosaicRunner] heartbeat",
+        "MainThreadProbe",
+    ):
+        if forbidden in handler_text:
+            fail(f"{handler}: periodic runner liveness wakeups must not be reintroduced")
     if LEGACY_GROUP in handler_text or VFS_GROUP in handler_text:
         fail(f"{handler}: runner must never gain legacy/VFS group routing")
 
