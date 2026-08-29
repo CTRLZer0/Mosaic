@@ -6,6 +6,7 @@
  *
  * Module: Public execution API and bounded pipeline orchestration.
  * Changelog:
+ * - 2026-08-29: expose environment-aware PATH command lookup.
  * - 2026-08-29: expose registered userland tools through the command runtime.
  * - 2026-08-27: initial in-process command runtime.
  */
@@ -31,6 +32,13 @@ CommandRuntime::CommandRuntime(CommandLimits limits,
 bool CommandRuntime::supports(std::string_view command) const {
     if (detail::isSupportedName(command)) return true;
     return toolRegistry_ != nullptr && toolRegistry_->supports(command);
+}
+
+bool CommandRuntime::supports(std::string_view command,
+                              CommandEnvironment& environment) const {
+    if (supports(command)) return true;
+    std::string error;
+    return detail::resolveExecutable(environment, command, error).has_value();
 }
 
 std::vector<std::string> CommandRuntime::supportedCommands() const {
