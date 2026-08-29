@@ -1,7 +1,11 @@
 /*
- * Mosaic — asynchronous library/storage settings.
+ * Mosaic — aggregate storage settings.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: global storage metrics and AOT-cache maintenance. The Library enum
+ * value remains as a compatibility route and forwards to the dedicated
+ * MosaicLibrarySettingsController.
  */
 #import <UIKit/UIKit.h>
 
