@@ -82,6 +82,26 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     [self refreshPresentation];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+
+    // UITableView does not automatically resize a tableHeaderView that was
+    // created before the split-view secondary column received its final
+    // width.  The old one-point frame made the logo/name/version labels
+    // collapse behind the Settings sidebar whenever the primary column was
+    // visible. Keep the header synchronized with the actual detail column.
+    UIView* header = self.tableView.tableHeaderView;
+    CGFloat width = self.tableView.bounds.size.width;
+    if (header == nil || width <= 0.0 ||
+        fabs(header.frame.size.width - width) < 0.5) {
+        return;
+    }
+    CGRect frame = header.frame;
+    frame.size.width = width;
+    header.frame = frame;
+    self.tableView.tableHeaderView = header;
+}
+
 - (void)buildHeader {
     UIView* header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 126.0)];
     header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
