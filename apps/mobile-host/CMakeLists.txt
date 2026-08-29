@@ -63,6 +63,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicBuiltInAccountProviders.mm
     MosaicAccountController.mm
     MosaicRunnerSlotCoordinator.mm
+    MosaicDeviceLabBridge.mm
+    MosaicDeviceLabSettingsController.mm
     MosaicDesktopAppearance.mm
     MosaicDefaultWallpaperView.mm
     MosaicDesktopLayoutStore.mm
@@ -116,7 +118,16 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicHomeShortcut.mm
     MosaicShortcutController.mm)
 
-add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
+set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES
+    ../../apple/MosaicShared/DeviceLabModels.swift
+    ../../apple/MosaicShared/DeviceLabProtocol.swift
+    ../../apple/MosaicShared/DeviceLabNetworking.swift
+    ../../apple/MosaicShared/DeviceLabSession.swift
+    MosaicDeviceLabService.swift)
+
+add_executable(mosaic_mobile_host MACOSX_BUNDLE
+    ${MOSAIC_MOBILE_HOST_SOURCES}
+    ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES})
 
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
@@ -132,7 +143,10 @@ set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicMobile-Info.plist"
-    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+    XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
+    XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER
+        "${CMAKE_CURRENT_SOURCE_DIR}/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
@@ -143,6 +157,8 @@ if(MOSAIC_DEVELOPMENT_TEAM)
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS
             "${CMAKE_CURRENT_SOURCE_DIR}/MosaicMobile.entitlements")
 endif()
+# Apply ARC only to Objective-C/Objective-C++ sources. Swift sources are kept in
+# a separate list so Clang-only flags never leak into the Swift compiler.
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 # Preserve the existing JSONL implementation as the slow/control-plane writer.
@@ -160,6 +176,7 @@ find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK Network REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
@@ -178,6 +195,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_METAL_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
@@ -187,5 +205,5 @@ if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
 endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
-    -Wno-gnu-conditional-omitted-operand
-    -Wno-unused-parameter)
+    $<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand>
+    $<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-Wno-unused-parameter>)
