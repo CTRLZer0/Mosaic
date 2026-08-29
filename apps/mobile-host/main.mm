@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: present profile-aware first-run toolchain onboarding independently from curl sync.
  * - 2026-08-29: make curl bootstrap/update silent and non-blocking at startup.
  * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
@@ -30,12 +31,14 @@
 #import "MosaicPhoneController.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
+#import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
 @property(nonatomic, assign) BOOL automationScheduled;
 @property(nonatomic, assign) BOOL toolchainSyncScheduled;
+@property(nonatomic, assign) BOOL onboardingScheduled;
 @end
 
 @implementation MosaicMobileSceneDelegate
@@ -57,7 +60,7 @@
         unichar character = [runID characterAtIndex:index];
         if ([allowed characterIsMember:character]) [safeRunID appendFormat:@"%C", character];
     }
-    if (safeRunID.length == 0) safeRunID = [NSUUID.UUID.UUIDString mutableCopy];
+    if (safeRunID.length == 0) safeRunID = NSUUID.UUID.UUIDString.mutableCopy;
 
     CGFloat scale = MAX(1.0, self.mainWindow.screen.scale);
     UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat defaultFormat];
@@ -121,11 +124,9 @@
     if (self.toolchainSyncScheduled) return;
     self.toolchainSyncScheduled = YES;
 
-    // Startup must never wait for the runtime catalog. Let the first frame and
-    // normal app lifecycle finish, then perform only metadata/version checks.
-    // installOrder() skips any ACTIVE package whose available version is not
-    // newer, so curl is downloaded only when missing or when a new release is
-    // actually published.
+    // curl and future auto-managed infrastructure packages are checked after
+    // normal UI startup. ACTIVE packages are only downloaded when missing or
+    // when the catalog advertises a strictly newer version.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         [MosaicToolchainManager.sharedManager
@@ -135,6 +136,25 @@
                       (unsigned long)errors.count);
             }
         }];
+    });
+}
+
+- (void)presentOnboardingIfNeededFrom:(UIViewController*)hostController {
+    if (self.onboardingScheduled || ![MosaicStartupSetupController shouldPresentOnboarding]) return;
+    self.onboardingScheduled = YES;
+    MosaicStartupSetupController* setup = [[MosaicStartupSetupController alloc] init];
+    setup.modalPresentationStyle = UIModalPresentationFullScreen;
+    __weak MosaicStartupSetupController* weakSetup = setup;
+    setup.completionHandler = ^{
+        MosaicStartupSetupController* strongSetup = weakSetup;
+        [strongSetup dismissViewControllerAnimated:YES completion:nil];
+    };
+    // Present after the root controller has completed its first layout. This is
+    // independent from the background curl check and does not wait for network.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (hostController.presentedViewController == nil) {
+            [hostController presentViewController:setup animated:NO completion:nil];
+        }
     });
 }
 
@@ -156,6 +176,7 @@
     }
 
     [self scheduleBackgroundToolchainSync];
+    [self presentOnboardingIfNeededFrom:hostController];
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
 }
