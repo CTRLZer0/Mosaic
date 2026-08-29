@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency resolution and automatic package updates.
  * Changelog:
+ * - 2026-08-29: expose catalog-independent signed-app bootstrap repair.
  * - 2026-08-29: define curl, POSIX tools and POSIX shell as bootstrap infrastructure.
  * - 2026-08-29: add one-pass batch installation for onboarding selections.
  * - 2026-08-29: initial manager.
@@ -24,6 +25,13 @@ FOUNDATION_EXPORT NSString* const MOSAICBootstrapPOSIXShellPackageID;
 /// never blocks presentation on this state; missing components trigger a full
 /// official-source refresh in the background.
 @property(nonatomic, readonly, getter=isBootstrapComplete) BOOL bootstrapComplete;
+
+/// Repairs the minimum runtime baseline from archives embedded in Mosaic's
+/// signed application bundle. Equal/newer ACTIVE versions are preserved. This
+/// is synchronous because Terminal uses it as a first-command barrier; callers
+/// must execute it away from the main thread. Missing resources are reported as
+/// errors rather than weakening the package-store verification path.
+- (NSArray<NSError*>*)ensureBundledBootstrapInstalled;
 
 /// Legacy convenience for callers that explicitly want to ensure all bootstrap
 /// packages exist. Normal app startup uses synchronizeAutomaticPackages... and
