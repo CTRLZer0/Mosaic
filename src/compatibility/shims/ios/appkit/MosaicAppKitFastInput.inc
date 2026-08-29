@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-08-29: consume bounded large-text sidecars in FIFO ring order.
  * - 2026-08-29: make the private transport include self-contained for C declarations.
  * - 2026-08-29: use standard C zero initialization in the Objective-C transport unit.
  * - 2026-08-29: dispatch binary records directly into NSEvent without JSON containers.
@@ -24,6 +25,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static const NSUInteger kMosaicFastInputTextSidecarMaximumBytes = 1024 * 1024;
 
 static MosaicInputRing* MosaicFastInputRing = NULL;
 static size_t MosaicFastInputRingLength = 0;
@@ -62,7 +65,7 @@ static BOOL MosaicFastInputTryMap(void) {
 
     NSURL* ringURL = MosaicFastInputRingURL();
     if (ringURL == nil) return NO;
-    int fd = open(ringURL.fileSystemRepresentation, O_RDWR);
+    int fd = open(ringURL.fileSystemRepresentation, O_RDWR | O_CLOEXEC);
     if (fd < 0) return NO;
 
     struct stat attributes;
@@ -87,8 +90,89 @@ static BOOL MosaicFastInputTryMap(void) {
     return YES;
 }
 
+static BOOL MosaicFastInputSidecarTokenIsSafe(NSString* token) {
+    if (token.length == 0 || token.length > MOSAIC_INPUT_RING_CHARACTER_BYTES) return NO;
+    static NSCharacterSet* allowed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        allowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    });
+    for (NSUInteger index = 0; index < token.length; ++index) {
+        if (![allowed characterIsMember:[token characterAtIndex:index]]) return NO;
+    }
+    return YES;
+}
+
+static NSString* MosaicFastInputReadTextSidecar(const MosaicInputRingRecord* record) {
+    if (record == NULL || record->character_length == 0 ||
+        record->character_length > MOSAIC_INPUT_RING_CHARACTER_BYTES) {
+        return @"";
+    }
+
+    NSString* token = [[NSString alloc] initWithBytes:record->characters
+                                               length:(NSUInteger)record->character_length
+                                             encoding:NSUTF8StringEncoding];
+    if (!MosaicFastInputSidecarTokenIsSafe(token)) {
+        fprintf(stderr, "[MosaicInput] rejected invalid text-sidecar token\n");
+        return @"";
+    }
+
+    NSURL* container = MosaicRunnerContainerURL();
+    if (container == nil) return @"";
+    NSURL* directory = [[[container URLByAppendingPathComponent:@"MosaicRunner/input-text"
+                                                     isDirectory:YES]
+        URLByAppendingPathComponent:MosaicMenuSafeGuestKey() isDirectory:YES] copy];
+    NSURL* fileURL = [[directory URLByAppendingPathComponent:token]
+        URLByAppendingPathExtension:@"utf8"];
+
+    int fd = open(fileURL.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        fprintf(stderr, "[MosaicInput] ordered text sidecar missing\n");
+        return @"";
+    }
+
+    struct stat attributes;
+    if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+        attributes.st_size <= 0 ||
+        (uint64_t)attributes.st_size > (uint64_t)kMosaicFastInputTextSidecarMaximumBytes) {
+        close(fd);
+        unlink(fileURL.fileSystemRepresentation);
+        fprintf(stderr, "[MosaicInput] rejected invalid text-sidecar file\n");
+        return @"";
+    }
+
+    const NSUInteger length = (NSUInteger)attributes.st_size;
+    NSMutableData* data = [NSMutableData dataWithLength:length];
+    uint8_t* bytes = (uint8_t*)data.mutableBytes;
+    NSUInteger offset = 0;
+    while (offset < length) {
+        ssize_t count = read(fd, bytes + offset, length - offset);
+        if (count <= 0) break;
+        offset += (NSUInteger)count;
+    }
+    close(fd);
+    // The token is single-use and session-scoped. Remove it after the read even
+    // if decoding fails so a malformed payload cannot accumulate indefinitely.
+    unlink(fileURL.fileSystemRepresentation);
+    if (offset != length) {
+        fprintf(stderr, "[MosaicInput] truncated text-sidecar read\n");
+        return @"";
+    }
+
+    NSString* value = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (value == nil) {
+        fprintf(stderr, "[MosaicInput] invalid UTF-8 in text sidecar\n");
+        return @"";
+    }
+    return value;
+}
+
 static NSString* MosaicFastInputCharacters(const MosaicInputRingRecord* record) {
     if (record == NULL || record->character_length == 0) return @"";
+    if ((record->flags & MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR) != 0) {
+        return MosaicFastInputReadTextSidecar(record);
+    }
     const NSUInteger byteLength = MIN((NSUInteger)record->character_length,
                                       (NSUInteger)MOSAIC_INPUT_RING_CHARACTER_BYTES);
     NSString* value = [[NSString alloc] initWithBytes:record->characters
@@ -304,7 +388,7 @@ static void MosaicFastInputAttachOrWatch(void) {
     if (directory == nil) return;
     [NSFileManager.defaultManager createDirectoryAtURL:directory
                            withIntermediateDirectories:YES attributes:nil error:nil];
-    int directoryFD = open(directory.fileSystemRepresentation, O_EVTONLY);
+    int directoryFD = open(directory.fileSystemRepresentation, O_EVTONLY | O_CLOEXEC);
     if (directoryFD < 0) return;
 
     dispatch_source_t source = dispatch_source_create(
