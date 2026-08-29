@@ -5,21 +5,18 @@
  *
  * Module: requests bounded NSMenu snapshots and sends selected menu actions.
  * Changelog:
+ * - 2026-08-29: resolve menu snapshots from the generation-bound slot group.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicGuestConsoleController.h"
 
 #import "MosaicLaunch.h"
+#import "MosaicRunnerTransport.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
-static NSString* const kMosaicLegacyRunnerGroup = @"group.dev.mosaic.shared";
 static NSUInteger const kMosaicMenuMaximumSnapshotBytes = 256 * 1024;
 
-/// The storage itself remains private to MosaicGuestConsoleController. This
-/// companion implementation redeclares the existing Objective-C accessor so it
-/// can reuse the controller's generation-keyed transport without KVC/runtime
-/// ivar access.
 @interface MosaicGuestConsoleController ()
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
 @end
@@ -28,8 +25,10 @@ static NSUInteger const kMosaicMenuMaximumSnapshotBytes = 256 * 1024;
 
 - (NSURL*)mosaic_menuSnapshotURLForInputKey:(NSString*)inputKey {
     if (inputKey.length == 0) return nil;
+    NSString* appGroup = MOSAICRunnerAppGroupForInputKey(inputKey);
+    if (appGroup.length == 0) return nil;
     NSURL* group = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:kMosaicLegacyRunnerGroup];
+        containerURLForSecurityApplicationGroupIdentifier:appGroup];
     if (group == nil) return nil;
     NSURL* directory = [group URLByAppendingPathComponent:@"MosaicRunner/menu" isDirectory:YES];
     return [[directory URLByAppendingPathComponent:inputKey]
@@ -83,9 +82,9 @@ static NSUInteger const kMosaicMenuMaximumSnapshotBytes = 256 * 1024;
         dispatch_async(dispatch_get_main_queue(), ^{ completion(@[]); });
         return;
     }
-    // A guest key is a per-launch UUID, therefore any file at this path belongs
-    // to this exact session. Reusing an existing snapshot is valid while the
-    // fresh request is being processed and avoids visible menu-bar flicker.
+    // The generation-bound key makes this path unique to one exact lease.
+    // Reusing the existing snapshot while the fresh request is processed avoids
+    // visible menu-bar flicker without crossing guest generations.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         [self mosaic_pollMenuSnapshotAtURL:snapshotURL attempt:0 completion:completion];
     });
