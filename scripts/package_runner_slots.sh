@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: post-processes, provisions and signs the four OS-isolated AOT runners.
 # Changelog:
+# - 2026-08-29 — keep packaging portable to the stock macOS BSD toolchain.
 # - 2026-08-29 — initial four-slot fail-closed packaging pipeline.
 
 set -euo pipefail
@@ -24,19 +25,19 @@ mkdir -p "$WORK_ROOT" "$OUT_APP/PlugIns"
 
 latest_profile() {
     local bundle_id="$1"
-    local profile tmp
-    tmp="$(mktemp /tmp/mosaic-runner-profile.XXXXXX.plist)"
-    trap 'rm -f "$tmp"' RETURN
+    local profile tmp app_id
+    tmp="$(mktemp /tmp/mosaic-runner-profile.XXXXXX)"
     for profile in "$PROFILES_DIR"/*.mobileprovision; do
         [ -f "$profile" ] || continue
         security cms -D -i "$profile" 2>/dev/null > "$tmp" || continue
-        local app_id
         app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$tmp" 2>/dev/null || true)
         if [ "$app_id" = "$TEAM.$bundle_id" ]; then
+            rm -f "$tmp"
             printf '%s\n' "$profile"
             return 0
         fi
     done
+    rm -f "$tmp"
     echo "Nessun profilo per $bundle_id: genera i profili Slot0…Slot3 con -allowProvisioningUpdates." >&2
     return 1
 }
@@ -124,10 +125,10 @@ prepare_aliases() {
 
 sign_frameworks() {
     local appex="$1" framework
-    while IFS= read -r -d '' framework; do
+    for framework in "$appex"/Frameworks/*.framework; do
+        [ -d "$framework" ] || continue
         codesign --force --sign "$IDENTITY" --timestamp=none "$framework"
-    done < <(find "$appex/Frameworks" -mindepth 1 -maxdepth 1 -type d \
-        -name '*.framework' -print0 | sort -z)
+    done
 }
 
 verify_slot_entitlements() {
