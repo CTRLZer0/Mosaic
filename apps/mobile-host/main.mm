@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: require curl bootstrap on first launch and auto-sync tool packages.
  * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
  * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
@@ -29,6 +30,8 @@
 #import "MosaicPhoneController.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
+#import "MosaicStartupSetupController.h"
+#import "MosaicToolchainManager.h"
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -87,13 +90,8 @@
                    dispatch_get_main_queue(), ^{
         [hostController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
     });
-    // The first guest expose is asynchronous: wait until the runner has had
-    // enough time to publish its first backing-store/IOSurface frame instead
-    // of capturing the initial black placeholder.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [self captureAutomationScreenshot];
-    });
+                   dispatch_get_main_queue(), ^{ [self captureAutomationScreenshot]; });
 }
 
 - (void)routeURLContexts:(NSSet<UIOpenURLContext*>*)contexts
@@ -114,10 +112,40 @@
 }
 
 - (UIViewController<MosaicMobileHostController>*)hostControllerForWindowScene:(UIWindowScene*)windowScene {
-    if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+    if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone)
         return [[MosaicScenePhoneExperienceController alloc] init];
-    }
     return [[MosaicSceneDesktopExperienceController alloc] init];
+}
+
+- (void)startToolchainBootstrapIfNeededFrom:(UIViewController*)hostController {
+    MosaicToolchainManager* manager = MosaicToolchainManager.sharedManager;
+    if (manager.isBootstrapComplete) {
+        // Never block an already configured Mosaic installation on the network.
+        // The active curl version remains available while updates are atomic.
+        [manager synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
+            if (errors.count > 0) {
+                NSLog(@"[MosaicToolchains] automatic update completed with %lu error(s)",
+                      (unsigned long)errors.count);
+            }
+        }];
+        return;
+    }
+
+    MosaicStartupSetupController* setup = [[MosaicStartupSetupController alloc] init];
+    setup.modalPresentationStyle = UIModalPresentationFullScreen;
+    __weak MosaicStartupSetupController* weakSetup = setup;
+    setup.completionHandler = ^{
+        MosaicStartupSetupController* strongSetup = weakSetup;
+        [strongSetup dismissViewControllerAnimated:YES completion:^{
+            [manager synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
+                if (errors.count > 0) {
+                    NSLog(@"[MosaicToolchains] post-bootstrap sync has %lu error(s)",
+                          (unsigned long)errors.count);
+                }
+            }];
+        }];
+    };
+    [hostController presentViewController:setup animated:NO completion:nil];
 }
 
 - (void)scene:(UIScene*)scene
@@ -134,10 +162,10 @@
     [self.mainWindow makeKeyAndVisible];
 
     if ([hostController isKindOfClass:MosaicPhoneController.class]) {
-        [MosaicExternalDisplayCoordinator.sharedCoordinator
-            installForPrimaryController:hostController];
+        [MosaicExternalDisplayCoordinator.sharedCoordinator installForPrimaryController:hostController];
     }
 
+    [self startToolchainBootstrapIfNeededFrom:hostController];
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
 }
