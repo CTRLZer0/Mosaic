@@ -113,6 +113,18 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
+      - name: Native CLI runner iPhoneOS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            -Iapps/mobile-host \
+            -Isrc/process/include \
+            apps/mobile-host/MosaicRunnerExecutableLauncher.mm
 
   tooling:
     runs-on: ubuntu-latest
