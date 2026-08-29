@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-29: expose the updateable runtime manager as a dedicated category.
  * - 2026-08-29: route Library to the dedicated per-app maintenance browser.
  * - 2026-08-29: keep category navigation in the primary column of expanded split settings.
  * - 2026-08-29: expose the phone Home editor only on iPhone.
@@ -20,6 +21,7 @@
 #import "MosaicLogOverviewController.h"
 #import "MosaicPhoneHomeEditorController.h"
 #import "MosaicResponsiveSettingsController.h"
+#import "MosaicRuntimeSettingsController.h"
 #import "MosaicStorageSettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -30,6 +32,7 @@ static NSString* const kRouteAppearance = @"appearance";
 static NSString* const kRoutePhoneHome = @"phone-home";
 static NSString* const kRouteLibrary = @"library";
 static NSString* const kRouteExecution = @"execution";
+static NSString* const kRouteRuntime = @"runtime";
 static NSString* const kRouteCompatibility = @"compatibility";
 static NSString* const kRouteStorage = @"storage";
 static NSString* const kRouteLogs = @"logs";
@@ -75,6 +78,7 @@ static NSString* const kRouteDeveloper = @"developer";
     [categories addObjectsFromArray:@[
         @{ @"title" : @"Libreria", @"icon" : @"square.grid.2x2", @"route" : kRouteLibrary },
         @{ @"title" : @"Esecuzione", @"icon" : @"cpu", @"route" : kRouteExecution },
+        @{ @"title" : @"Runtime", @"icon" : @"shippingbox", @"route" : kRouteRuntime },
         @{ @"title" : @"Compatibilità", @"icon" : @"checkmark.shield", @"route" : kRouteCompatibility },
         @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive", @"route" : kRouteStorage },
         @{ @"title" : @"Log", @"icon" : @"doc.text", @"route" : kRouteLogs },
@@ -140,6 +144,9 @@ static NSString* const kRouteDeveloper = @"developer";
     if ([route isEqualToString:kRoutePhoneHome]) return [[MosaicPhoneHomeEditorController alloc] init];
     if ([route isEqualToString:kRouteLibrary]) {
         return [[MosaicLibrarySettingsController alloc] init];
+    }
+    if ([route isEqualToString:kRouteRuntime]) {
+        return [[MosaicRuntimeSettingsController alloc] init];
     }
     if ([route isEqualToString:kRouteStorage]) {
         return [[MosaicStorageSettingsController alloc] initWithMode:MOSAICStorageSettingsModeStorage];
