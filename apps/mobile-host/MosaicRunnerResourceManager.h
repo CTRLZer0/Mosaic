@@ -5,6 +5,7 @@
  *
  * Module: cold-runner admission, memory-pressure accounting and LRU eviction.
  * Changelog:
+ * - 2026-08-29: make LRU focus ownership scene-aware.
  * - 2026-08-29: initial adaptive four-slot resource policy.
  */
 #import <Foundation/Foundation.h>
@@ -52,8 +53,15 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICRunnerResourceStateDidChangeNot
    didStartWithInputKey:(NSString*)inputKey;
 - (void)guestControllerDidTerminate:(MosaicGuestConsoleController*)controller;
 
-/// Focus is the LRU authority. Only actual guest focus, not preparation order,
-/// protects a session from pressure eviction.
+/// Focus is the LRU authority. `ownerKey` must identify the presentation scene
+/// (for example one UIWindowScene session). Multiple independent scenes may
+/// protect different guests simultaneously. Passing nil clears only that
+/// owner's focus, never another scene's ownership.
+- (void)noteFocusForGuestController:(nullable MosaicGuestConsoleController*)controller
+                            ownerKey:(NSString*)ownerKey;
+
+/// Compatibility entry point for callers that do not yet own a scene token.
+/// It uses one process-local legacy owner and must not be used by multi-scene UI.
 - (void)noteFocusForGuestController:(nullable MosaicGuestConsoleController*)controller;
 
 /// Consumes the runner's low-frequency heartbeat (`rss=…MB avail=…MB`).
