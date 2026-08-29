@@ -5,9 +5,11 @@
  *
  * Module: persistent mmap producer for high-frequency guest input events.
  * Changelog:
+ * - 2026-08-29: route the public input entry point through fast-path/fallback dispatch.
  * - 2026-08-29: initial bounded SPSC producer with JSON fallback semantics.
  */
 #import "MosaicInputTransport.h"
+#import "MosaicLaunch.h"
 
 #include <mosaic/core/InputRing.h>
 
@@ -20,7 +22,18 @@
 #include <unistd.h>
 
 static NSString* const kMosaicInputRingDirectory = @"MosaicRunner/input";
+// This follows the current legacy runner transport. When runner-slot leases
+// become end-to-end, the caller-visible input key will resolve its lease group
+// instead of using this shared compatibility namespace.
+static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
+
+// MosaicLaunch.mm is compiled with its legacy JSON writer symbol renamed to
+// this internal entry point. The public symbol below remains the only call
+// surface for UI code and decides between the binary hot path and JSON control
+// plane without duplicating routing policy across presenters.
+FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
+    NSString* inputKey, NSDictionary<NSString*, id>* event);
 
 @interface MOSAICInputRingMapping : NSObject
 @property(nonatomic, assign) int fd;
@@ -201,4 +214,15 @@ MOSAICFastInputResult MOSAICSendGuestFastInputEvent(
         return MOSAICFastInputResultDroppedCoalescible;
     }
     return MOSAICFastInputResultUnavailable;
+}
+
+BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
+                               NSDictionary<NSString*, id>* event) {
+    MOSAICFastInputResult fast = MOSAICSendGuestFastInputEvent(
+        kMosaicLegacyRunnerAppGroup, inputKey, event);
+    if (fast == MOSAICFastInputResultSent ||
+        fast == MOSAICFastInputResultDroppedCoalescible) {
+        return YES;
+    }
+    return MOSAICSendGuestInputEventLegacy(inputKey, event);
 }
