@@ -6,7 +6,9 @@
  *
  * Module: Runs packaged macOS ARM64 command-line tools transformed and signed
  *         by Mosaic, allowing compilers and toolchains without bespoke adapters.
- * Changelog: 2026-08-29 — initial provider.
+ * Changelog:
+ * - 2026-08-29: expose per-command executable identity to nested tool discovery.
+ * - 2026-08-29: initial provider.
  */
 #include <mosaic/runtime/RuntimeProviderABI.h>
 #include "../common/MosaicProviderStdio.h"
@@ -17,6 +19,7 @@
 
 #include <atomic>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -83,6 +86,25 @@ ToolMain findEntry(void* handle, const std::filesystem::path& payload) {
     return nullptr;
 }
 
+class EnvironmentRestore {
+public:
+    EnvironmentRestore(const char* key, std::string value) : key_(key) {
+        if (const char* previous = getenv(key); previous != nullptr) {
+            hadValue_ = true;
+            previous_ = previous;
+        }
+        setenv(key_, value.c_str(), 1);
+    }
+    ~EnvironmentRestore() {
+        if (hadValue_) setenv(key_, previous_.c_str(), 1);
+        else unsetenv(key_);
+    }
+private:
+    const char* key_;
+    bool hadValue_ = false;
+    std::string previous_;
+};
+
 int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* host) {
     if (request == nullptr || request->argc <= 0 || request->argv == nullptr ||
         host == nullptr || host->abi_version != MOSAIC_RUNTIME_PROVIDER_ABI_V1) return 126;
@@ -97,8 +119,10 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
     const std::filesystem::path payload = root / "bin" / command;
     std::error_code ec;
     const auto canonicalRoot = std::filesystem::weakly_canonical(root, ec);
+    const auto canonicalBin = std::filesystem::weakly_canonical(canonicalRoot / "bin", ec);
     const auto canonicalPayload = std::filesystem::weakly_canonical(payload, ec);
-    if (command.empty() || ec || canonicalRoot.empty() || canonicalPayload.parent_path() != canonicalRoot / "bin") {
+    if (command.empty() || ec || canonicalRoot.empty() || canonicalBin.empty() ||
+        canonicalPayload.parent_path() != canonicalBin) {
         host->set_invocation_context(host->context, nullptr);
         activeInvocation.store(nullptr);
         return 127;
@@ -116,12 +140,12 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         return 126;
     }
 
-    // Expose package resources using ordinary Unix conventions. clang finds
-    // ../lib/clang relative to argv[0]; Cargo/rustc can discover sibling tools.
-    setenv("MOSAIC_TOOL_PACKAGE_ROOT", canonicalRoot.c_str(), 1);
-    std::string packageBin = (canonicalRoot / "bin").string();
+    const std::string packageBin = canonicalBin.string();
     const char* currentPath = getenv("PATH");
-    setenv("PATH", (packageBin + ":" + (currentPath != nullptr ? currentPath : "")).c_str(), 1);
+    EnvironmentRestore executableIdentity("MOSAIC_GUEST_EXECUTABLE_PATH", canonicalPayload.string());
+    EnvironmentRestore packageIdentity("MOSAIC_TOOL_PACKAGE_ROOT", canonicalRoot.string());
+    EnvironmentRestore pathScope("PATH", packageBin + ":" +
+        (currentPath != nullptr ? currentPath : ""));
 
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
