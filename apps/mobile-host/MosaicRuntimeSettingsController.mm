@@ -1,15 +1,16 @@
 /*
- * Mosaic — runtime settings implementation.
+ * Mosaic — runtime and toolchain settings implementation.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: Runtime catalog configuration, per-package update/install and rollback UI.
+ * Module: Catalog configuration, package update/install and rollback UI.
  * Changelog:
- * - 2026-08-29: render and manage all runtimes from a catalog source.
- * - 2026-08-29: initial controller.
+ * - 2026-08-29: install compiler/toolchain dependencies through ToolchainManager.
+ * - 2026-08-29: render and manage all packages from a catalog source.
  */
 #import "MosaicRuntimeSettingsController.h"
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicToolchainManager.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -31,7 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Runtime";
+    self.title = @"Runtime e Toolchain";
     self.view.backgroundColor = UIColor.systemBackgroundColor;
 
     self.scrollView = [[UIScrollView alloc] init];
@@ -40,7 +41,7 @@ NS_ASSUME_NONNULL_BEGIN
     [self.view addSubview:self.scrollView];
 
     UILabel* title = [[UILabel alloc] init];
-    title.text = @"Runtime aggiornabili";
+    title.text = @"Runtime, compilatori e strumenti";
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     title.adjustsFontForContentSizeCategory = YES;
 
@@ -48,11 +49,11 @@ NS_ASSUME_NONNULL_BEGIN
     explanation.numberOfLines = 0;
     explanation.textColor = UIColor.secondaryLabelColor;
     explanation.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    explanation.text = @"Node.js, Python, Bun e gli strumenti nativi vengono distribuiti come package versionati. Un catalogo può aggiornarli indipendentemente da Mosaic, con verifica SHA-256, firma locale e rollback.";
+    explanation.text = @"Node.js, Python, Bun, Clang/LLVM, Rust e gli strumenti nativi vengono distribuiti come package versionati. Le dipendenze vengono risolte automaticamente; SHA-256, firma locale, attivazione atomica e rollback proteggono ogni aggiornamento.";
 
     self.sourceField = [[UITextField alloc] init];
     self.sourceField.borderStyle = UITextBorderStyleRoundedRect;
-    self.sourceField.placeholder = @"https://…/runtime.catalog";
+    self.sourceField.placeholder = @"https://…/toolchains.catalog";
     self.sourceField.keyboardType = UIKeyboardTypeURL;
     self.sourceField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.sourceField.autocorrectionType = UITextAutocorrectionTypeNo;
@@ -65,10 +66,10 @@ NS_ASSUME_NONNULL_BEGIN
     self.statusLabel.numberOfLines = 0;
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
     self.statusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-    self.statusLabel.text = @"Nessun controllo eseguito.";
+    self.statusLabel.text = @"curl viene mantenuto aggiornato automaticamente. Gli altri package sono installabili su richiesta o secondo la policy del catalogo.";
 
     self.checkButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    [self.checkButton setTitle:@"Controlla aggiornamenti" forState:UIControlStateNormal];
+    [self.checkButton setTitle:@"Controlla catalogo" forState:UIControlStateNormal];
     [self.checkButton addTarget:self action:@selector(checkForUpdates)
                forControlEvents:UIControlEventTouchUpInside];
 
@@ -111,8 +112,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)persistSource {
     NSString* text = [self.sourceField.text
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSURL* url = text.length > 0 ? [NSURL URLWithString:text] : nil;
-    MosaicRuntimeUpdateService.sharedService.catalogSourceURL = url;
+    MosaicRuntimeUpdateService.sharedService.catalogSourceURL =
+        text.length > 0 ? [NSURL URLWithString:text] : nil;
 }
 
 - (void)setBusy:(BOOL)busy {
@@ -147,7 +148,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     MOSAICRuntimeActionButton* install = [MOSAICRuntimeActionButton buttonWithType:UIButtonTypeSystem];
     install.runtimeInfo = info;
-    [install setTitle:info.isUpdateAvailable ? @"Installa" : @"Aggiornato"
+    [install setTitle:info.isUpdateAvailable ? @"Installa / Aggiorna" : @"Aggiornato"
               forState:UIControlStateNormal];
     install.enabled = info.isUpdateAvailable;
     [install addTarget:self action:@selector(installRuntimeFromButton:)
@@ -196,12 +197,12 @@ NS_ASSUME_NONNULL_BEGIN
             [self.runtimeStack addArrangedSubview:[self runtimeRowForInfo:info]];
         }
         if (updates.count == 0) {
-            self.statusLabel.text = @"Il catalogo non contiene runtime compatibili con iOS arm64.";
+            self.statusLabel.text = @"Il catalogo non contiene package compatibili con iOS arm64.";
         } else if (available == 0) {
-            self.statusLabel.text = [NSString stringWithFormat:@"%lu runtime controllati: tutto aggiornato.",
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu package controllati: tutto aggiornato.",
                                      (unsigned long)updates.count];
         } else {
-            self.statusLabel.text = [NSString stringWithFormat:@"%lu runtime controllati, %lu aggiornamenti disponibili.",
+            self.statusLabel.text = [NSString stringWithFormat:@"%lu package controllati, %lu installazioni/aggiornamenti disponibili.",
                                      (unsigned long)updates.count, (unsigned long)available];
         }
     }];
@@ -209,12 +210,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)installRuntimeFromButton:(MOSAICRuntimeActionButton*)button {
     MOSAICRuntimeUpdateInfo* info = button.runtimeInfo;
-    if (info == nil) return;
+    if (info.packageID.length == 0) return;
     [self setBusy:YES];
-    self.statusLabel.text = [NSString stringWithFormat:@"Download, verifica, preparazione e attivazione di %@ %@…",
+    self.statusLabel.text = [NSString stringWithFormat:@"Risoluzione dipendenze e installazione di %@ %@…",
                              info.displayName, info.availableVersion];
     __weak typeof(self) weakSelf = self;
-    [MosaicRuntimeUpdateService.sharedService installUpdate:info completion:^(NSError* error) {
+    [MosaicToolchainManager.sharedManager installPackageID:info.packageID completion:^(NSError* error) {
         typeof(self) self = weakSelf;
         if (self == nil) return;
         [self setBusy:NO];
@@ -222,7 +223,7 @@ NS_ASSUME_NONNULL_BEGIN
             self.statusLabel.text = error.localizedDescription;
             return;
         }
-        self.statusLabel.text = [NSString stringWithFormat:@"%@ %@ installato e attivato.",
+        self.statusLabel.text = [NSString stringWithFormat:@"%@ %@ e dipendenze attivati.",
                                  info.displayName, info.availableVersion];
         [self checkForUpdates];
     }];
@@ -233,7 +234,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (info.packageID.length == 0) return;
     NSError* error = nil;
     if (![MosaicRuntimeUpdateService.sharedService rollbackPackageID:info.packageID error:&error]) {
-        self.statusLabel.text = error.localizedDescription ?: @"Rollback runtime fallito.";
+        self.statusLabel.text = error.localizedDescription ?: @"Rollback package fallito.";
         return;
     }
     NSString* active = [MosaicRuntimeUpdateService.sharedService
