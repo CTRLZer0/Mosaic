@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-29: start persistent Mosaic host diagnostics before UIApplicationMain.
  * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
  * - 2026-08-29: use the scene-owned desktop lifecycle presenter on iPad.
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
+#import "MosaicDiagnosticsManager.h"
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
@@ -154,6 +156,7 @@
 int main(int argc, char* argv[]) {
     @autoreleasepool {
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
+        [MOSAICDiagnosticsManager.sharedManager startMonitoring];
         MOSAICRegisterBuiltInAccountProviders();
         NSString* delegateClassName = NSStringFromClass(MosaicMobileSceneDelegate.class);
         return UIApplicationMain(argc, argv, nil, delegateClassName);
