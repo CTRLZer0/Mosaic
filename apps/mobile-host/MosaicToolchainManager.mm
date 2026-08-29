@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Bootstrap, dependency graph resolution and automatic updates.
  * Changelog:
+ * - 2026-08-29: reserve org.mosaic.* for the built-in source and clean legacy duplicates.
  * - 2026-08-29: auto-update third-party packages only after explicit installation.
  * - 2026-08-29: force a catalog check while mandatory curl bootstrap is missing.
  * - 2026-08-29: check only due sources during automatic synchronization.
@@ -22,6 +23,7 @@
 
 NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
 static NSString* const kMosaicOfficialSourceIdentifier = @"dev.mosaic.source.official";
+static NSString* const kMosaicReservedPackagePrefix = @"org.mosaic.";
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -46,9 +48,20 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
         NSString* source = [NSString stringWithUTF8String:MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL];
-        [MosaicRuntimeUpdateService.sharedService ensureBuiltInSourceWithName:@"Mosaic Official"
-                                                                  catalogURL:[NSURL URLWithString:source]];
+        NSURL* officialURL = [NSURL URLWithString:source];
+
+        // The pre-multi-source build persisted the default catalog as an
+        // ordinary user source. Remove that exact migrated duplicate before
+        // creating the immutable official entry.
+        for (MOSAICRuntimeSource* existing in service.sources) {
+            if (!existing.isBuiltIn &&
+                [existing.catalogURL.absoluteString isEqualToString:officialURL.absoluteString]) {
+                [service removeSourceIdentifier:existing.identifier error:nil];
+            }
+        }
+        [service ensureBuiltInSourceWithName:@"Mosaic Official" catalogURL:officialURL];
     }
     return self;
 }
@@ -63,6 +76,11 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     if (info.manifestText.length == 0) return nullptr;
     const auto status = mosaic::runtime::parseRuntimePackageManifest(info.manifestText.UTF8String, storage);
     return status ? &storage : nullptr;
+}
+
+- (BOOL)isTrustedPackageInfo:(MOSAICRuntimeUpdateInfo*)info {
+    if (![info.packageID hasPrefix:kMosaicReservedPackagePrefix]) return YES;
+    return [info.sourceIdentifier isEqualToString:kMosaicOfficialSourceIdentifier];
 }
 
 - (nullable NSArray<MOSAICRuntimeUpdateInfo*>*)resolveInstallOrderForPackageID:(NSString*)packageID
@@ -95,6 +113,11 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
         if (info == nil) {
             graphError = ToolchainError(3,
                 [NSString stringWithFormat:@"Dipendenza %@ assente dalle sorgenti abilitate.", currentID]);
+            return NO;
+        }
+        if (![self isTrustedPackageInfo:info]) {
+            graphError = ToolchainError(7,
+                [NSString stringWithFormat:@"%@ usa il namespace riservato org.mosaic.* da una sorgente non ufficiale.", currentID]);
             return NO;
         }
         [visiting addObject:currentID];
@@ -181,6 +204,7 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
 
     NSMutableOrderedSet<NSString*>* targets = [NSMutableOrderedSet orderedSet];
     for (MOSAICRuntimeUpdateInfo* info in infos) {
+        if (![self isTrustedPackageInfo:info]) continue;
         mosaic::runtime::RuntimePackageManifest manifest;
         if ([self manifestForInfo:info storage:manifest] == nullptr || !manifest.autoUpdate) continue;
 
