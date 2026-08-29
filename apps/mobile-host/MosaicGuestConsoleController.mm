@@ -690,9 +690,31 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     if (path.length == 0) {
         return;
     }
+    // The frame producer runs in the AOT extension.  Its absolute sandbox
+    // path contains the extension container UUID, while this host process
+    // has a different container UUID even though both processes share the
+    // same application-group directory.  Prefer the reported path for
+    // diagnostics, then resolve the basename through our own app-group URL.
     NSData* data = [NSData dataWithContentsOfFile:path];
+    NSString* resolvedPath = path;
+    if (data.length == 0) {
+        NSURL* groupURL = [NSFileManager.defaultManager
+            containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.shared"];
+        NSString* basename = path.lastPathComponent;
+        if (groupURL != nil && basename.length > 0) {
+            NSURL* sharedFrameURL = [[groupURL URLByAppendingPathComponent:
+                @"MosaicRunner/frames" isDirectory:YES]
+                URLByAppendingPathComponent:basename];
+            resolvedPath = sharedFrameURL.path;
+            data = [NSData dataWithContentsOfURL:sharedFrameURL];
+        }
+    }
     UIImage* image = data.length > 0 ? [UIImage imageWithData:data scale:1.0] : nil;
     if (image == nil) {
+        [MOSAICLogManager.sharedManager appendLine:
+            [NSString stringWithFormat:@"[MosaicHost] frame non leggibile: %@ (risolto %@)",
+             path, resolvedPath]
+            toSession:self.logSessionID];
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{

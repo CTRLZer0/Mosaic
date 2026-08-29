@@ -16,10 +16,28 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kMosaicAccountButtonIdentifier = @"dev.mosaic.desktop.account";
 
+static UIView* MosaicFindViewWithAccessibilityIdentifier(UIView* root,
+                                                         NSString* identifier) {
+    if (root == nil || identifier.length == 0) {
+        return nil;
+    }
+    if ([root.accessibilityIdentifier isEqualToString:identifier]) {
+        return root;
+    }
+    for (UIView* child in root.subviews) {
+        UIView* match = MosaicFindViewWithAccessibilityIdentifier(child, identifier);
+        if (match != nil) {
+            return match;
+        }
+    }
+    return nil;
+}
+
 @implementation MosaicDesktopController (Account)
 
 - (void)installMosaicAccountButton {
-    if ([self.view viewWithAccessibilityIdentifier:kMosaicAccountButtonIdentifier] != nil) {
+    if (MosaicFindViewWithAccessibilityIdentifier(self.view,
+                                                 kMosaicAccountButtonIdentifier) != nil) {
         return;
     }
 

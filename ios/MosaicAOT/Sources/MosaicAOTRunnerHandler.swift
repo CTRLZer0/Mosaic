@@ -218,6 +218,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
                 setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
+                // Compatibility providers are immutable, signed images owned
+                // by this runner extension rather than guest executables.
+                // Keep them inside the strict executable policy without
+                // widening the guest bundle root to the host application.
+                setenv("MOSAIC_SANDBOX_RUNTIME_ROOT", Bundle.main.bundleURL.path, 1)
 
                 // Le app macOS cercano spesso asset relativi all'eseguibile.
                 // MemDBG, per esempio, distribuisce manifest e repository in

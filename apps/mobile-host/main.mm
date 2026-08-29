@@ -94,7 +94,11 @@
         [desktopController runAutomationForBundleIdentifier:bundleIdentifier
                                                  importPath:importPath];
     });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+    // The first guest expose is asynchronous: the runner must render and
+    // publish its backing-store frame before the host surface can be sampled.
+    // Capture after that hand-off rather than recording the initial black
+    // placeholder shown while the guest is still starting.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self captureAutomationScreenshot];
     });

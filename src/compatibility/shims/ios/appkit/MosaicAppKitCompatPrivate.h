@@ -13,6 +13,7 @@
 #define MOSAIC_APPKIT_COMPAT_PRIVATE_H
 
 #import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceRef.h>
 #include <objc/runtime.h>
 
 typedef NSString* NSColorSpaceName;
@@ -102,10 +103,16 @@ void MosaicPollInputEvents(void);
 // a particular Qt or Cocoa implementation detail.
 void MosaicTrackGuestLayer(CALayer* layer);
 BOOL MosaicIsGuestLayer(CALayer* layer);
+void MosaicRegisterCreatedIOSurface(IOSurfaceRef surface);
+void MosaicEnsureMetalCapture(void);
+void MosaicCaptureQtBackingStoreFromAppKitCallback(CALayer* layer,
+                                                   void* callerFrame,
+                                                   void* returnAddress);
 
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector);
 
 extern NSString* const NSGenericRGBColorSpace;
+extern NSString* const NSGenericCMYKColorSpace;
 extern NSString* const NSAppearanceNameAqua;
 
 #endif

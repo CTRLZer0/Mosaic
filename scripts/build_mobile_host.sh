@@ -17,7 +17,9 @@ PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 
 cd "$ROOT"
 
-if [ ! -d build-ios ]; then
+if [ "${MOSAIC_SKIP_CMAKE:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_CMAKE=1: riuso il progetto Xcode host già configurato."
+elif [ ! -d build-ios ]; then
     cmake -B build-ios -G Xcode \
         -DCMAKE_SYSTEM_NAME=iOS \
         -DCMAKE_OSX_SYSROOT=iphoneos \
