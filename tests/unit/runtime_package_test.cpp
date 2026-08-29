@@ -1,0 +1,118 @@
+/*
+ * Mosaic — runtime package/update tests.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: Manifest validation, version selection and atomic rollback contracts.
+ * Changelog: 2026-08-29 — initial coverage.
+ */
+#include <mosaic/runtime/RuntimePackage.h>
+#include <mosaic/runtime/RuntimePackageStore.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+
+namespace fs = std::filesystem;
+using mosaic::runtime::RuntimePackageManifest;
+using mosaic::runtime::RuntimePackageStore;
+using mosaic::runtime::compareRuntimeVersions;
+using mosaic::runtime::parseRuntimePackageManifest;
+using mosaic::runtime::selectRuntimeArtifact;
+
+namespace {
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "runtime-package test failed: " << message << '\n';
+        std::abort();
+    }
+}
+
+std::string manifest(std::string_view version) {
+    return std::string(
+        "schema=1\n"
+        "id=org.mosaic.runtime.node\n"
+        "kind=node\n"
+        "channel=lts\n"
+        "version=") + std::string(version) +
+        "\nprovider_abi=1\n"
+        "minimum_mosaic_abi=1\n"
+        "commands=node,nodejs,npm,npx\n"
+        "[[artifact]]\n"
+        "platform=ios\n"
+        "arch=arm64\n"
+        "url=https://runtime.example/node.pkg\n"
+        "sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        "entry=lib/NodeProvider.dylib\n"
+        "symbol=mosaic_runtime_provider_v1\n"
+        "size=1024\n";
+}
+}  // namespace
+
+int main() {
+    RuntimePackageManifest parsed;
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.20.0"), parsed)),
+            "parse valid runtime manifest");
+    require(parsed.packageID == "org.mosaic.runtime.node", "package id");
+    require(parsed.commands.size() == 4 && parsed.commands[2] == "npm", "command aliases");
+    const auto artifact = selectRuntimeArtifact(parsed, "ios", "arm64");
+    require(artifact.has_value() && artifact->entryLibrary == "lib/NodeProvider.dylib",
+            "select exact platform artifact");
+    require(!selectRuntimeArtifact(parsed, "ios", "x86_64").has_value(),
+            "do not fall back across architecture");
+
+    require(compareRuntimeVersions("24.20.0", "24.19.0") > 0, "numeric version ordering");
+    require(compareRuntimeVersions("26.8.1", "24.20.0") > 0, "major version ordering");
+    require(compareRuntimeVersions("1.4.0-rc1", "1.4.0") < 0, "prerelease below stable");
+
+    RuntimePackageManifest invalid;
+    std::string escaped = manifest("24.20.0");
+    const auto at = escaped.find("entry=lib/NodeProvider.dylib");
+    escaped.replace(at, std::string("entry=lib/NodeProvider.dylib").size(), "entry=../evil.dylib");
+    require(!static_cast<bool>(parseRuntimePackageManifest(escaped, invalid)),
+            "reject entry traversal");
+
+    const fs::path root = fs::temp_directory_path() / "mosaic-runtime-package-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    RuntimePackageStore store(root);
+    require(static_cast<bool>(store.prepare()), "prepare package store");
+
+    auto stage = store.createStagingPath(parsed.packageID, parsed.version);
+    fs::create_directories(stage / "lib", ec);
+    require(!ec, "create first staging directory");
+    std::ofstream(stage / "lib/NodeProvider.dylib") << "verified-test-provider";
+    require(static_cast<bool>(store.installVerified(parsed, stage)), "finalize verified v1");
+    require(static_cast<bool>(store.activate(parsed.packageID, parsed.version)), "activate v1");
+    require(store.activeVersion(parsed.packageID) == std::optional<std::string>("24.20.0"),
+            "active pointer v1");
+
+    RuntimePackageManifest second;
+    require(static_cast<bool>(parseRuntimePackageManifest(manifest("24.21.0"), second)),
+            "parse second version");
+    stage = store.createStagingPath(second.packageID, second.version);
+    fs::create_directories(stage / "lib", ec);
+    require(!ec, "create second staging directory");
+    std::ofstream(stage / "lib/NodeProvider.dylib") << "verified-test-provider-v2";
+    require(static_cast<bool>(store.installVerified(second, stage)), "finalize verified v2");
+    require(static_cast<bool>(store.activate(second.packageID, second.version)), "activate v2");
+    require(store.activeVersion(second.packageID) == std::optional<std::string>("24.21.0"),
+            "active pointer v2");
+    require(store.previousVersion(second.packageID) == std::optional<std::string>("24.20.0"),
+            "previous pointer retained");
+    require(static_cast<bool>(store.rollback(second.packageID)), "rollback succeeds");
+    require(store.activeVersion(second.packageID) == std::optional<std::string>("24.20.0"),
+            "rollback restores previous version");
+
+    // A path outside .staging must never be accepted even if it looks like a
+    // valid runtime tree.
+    const fs::path foreign = root / "foreign";
+    fs::create_directories(foreign, ec);
+    require(!static_cast<bool>(store.installVerified(second, foreign)),
+            "reject foreign staging roots");
+
+    fs::remove_all(root, ec);
+    std::cout << "runtime package/update tests passed\n";
+    return 0;
+}
