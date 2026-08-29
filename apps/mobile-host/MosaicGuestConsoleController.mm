@@ -28,9 +28,6 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
     return [touch locationInView:view];
 }
 
-/// UIKit view layered over the streamed framebuffer. It translates direct
-/// touch, trackpad pointer and hardware-keyboard callbacks into the typed
-/// normalized event protocol consumed by the AOT AppKit bridge.
 @interface MosaicGuestInputView : UIImageView <UIKeyInput>
 @property(nonatomic, copy, nullable) MosaicGuestMouseHandler mouseHandler;
 @property(nonatomic, copy, nullable) MosaicGuestKeyHandler keyHandler;
@@ -56,9 +53,6 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
             initWithTarget:self action:@selector(mosaic_pan:)];
         pan.minimumNumberOfTouches = 2;
         pan.maximumNumberOfTouches = 2;
-        // Keep single-finger touch callbacks alive. When a second finger
-        // promotes the gesture to a pan, mosaic_pan: closes the provisional
-        // click explicitly before emitting scroll deltas.
         pan.cancelsTouchesInView = NO;
         [self addGestureRecognizer:pan];
     }
@@ -95,12 +89,7 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 }
 
 - (BOOL)canBecomeFirstResponder { return YES; }
-- (UIView* _Nullable)inputView {
-    // Keep the view first responder so a hardware keyboard/trackpad can feed
-    // pressesBegan: and insertText:, but never summon the software keyboard
-    // over a guest window on touch.
-    return [[UIView alloc] initWithFrame:CGRectZero];
-}
+- (UIView* _Nullable)inputView { return [[UIView alloc] initWithFrame:CGRectZero]; }
 - (UIView* _Nullable)inputAccessoryView { return nil; }
 - (BOOL)hasText { return NO; }
 
@@ -160,11 +149,6 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
     if (self.suppressMouseSequence || self.activeTouch == nil ||
         ![touches containsObject:self.activeTouch] || self.mouseHandler == nil) return;
-
-    // UIKit can deliver several hardware samples in one callback. Replaying a
-    // bounded tail of those coalesced samples preserves fine pointer paths and
-    // handwriting-like drags without relying on predicted positions that may
-    // overshoot the guest cursor.
     NSArray<UITouch*>* samples = event != nil ? [event coalescedTouchesForTouch:self.activeTouch] : nil;
     if (samples.count == 0) samples = @[ self.activeTouch ];
     const NSUInteger start = samples.count > 8 ? samples.count - 8 : 0;
@@ -209,7 +193,7 @@ static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
         case 0x1E: return 18; case 0x1F: return 19; case 0x20: return 20;
         case 0x21: return 21; case 0x22: return 23; case 0x23: return 22;
         case 0x24: return 26; case 0x25: return 28; case 0x26: return 25;
-        case 0x27: return 29; case 0x28: return 28; case 0x29: return 53;
+        case 0x27: return 29; case 0x28: return 36; case 0x29: return 53;
         case 0x2A: return 51; case 0x2B: return 48; case 0x2C: return 49;
         case 0x2D: return 27; case 0x2E: return 24; case 0x2F: return 33;
         case 0x30: return 30; case 0x31: return 42; case 0x33: return 41;
@@ -435,9 +419,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
             [strongSelf appendLine:footer];
-            if (strongSelf.terminationHandler != nil) {
-                strongSelf.terminationHandler(terminal);
-            }
+            if (strongSelf.terminationHandler != nil) strongSelf.terminationHandler(terminal);
         });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -644,7 +626,6 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     const BOOL isUp = kind == MOSAICGuestInputKindMouseUp;
     const BOOL isMove = kind == MOSAICGuestInputKindMouseMove;
     if (!isDown && !isUp && !isMove) return;
-
     if (isUp && !self.guestPointerSequenceActive) return;
     if (isMove && buttons != 0 && !self.guestPointerSequenceActive) return;
     const BOOL clampOutside = isUp || (isMove && buttons != 0 && self.guestPointerSequenceActive) ||
@@ -653,7 +634,6 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     CGPoint logical = CGPointZero;
     if (![self convertGuestPoint:point clampOutside:clampOutside toLogical:&logical]) return;
     if (isDown) self.guestPointerSequenceActive = YES;
-
     MOSAICGuestInputEvent event = {};
     event.kind = kind;
     event.x = logical.x;
@@ -668,8 +648,6 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                              deltaY:(CGFloat)deltaY {
     if (self.guestInputKey.length == 0) return;
     CGPoint logical = CGPointZero;
-    // Scrolling is a continuous gesture. Clamp it to the closest content edge
-    // so a small excursion into a letterbox strip does not abruptly stop it.
     if (![self convertGuestPoint:point clampOutside:YES toLogical:&logical]) return;
     MOSAICGuestInputEvent event = {};
     event.kind = MOSAICGuestInputKindScroll;
@@ -684,8 +662,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                characters:(NSString*)characters modifiers:(NSUInteger)modifiers
                  isRepeat:(BOOL)isRepeat {
     if (self.guestInputKey.length == 0) return;
-    if (kind != MOSAICGuestInputKindKeyDown &&
-        kind != MOSAICGuestInputKindKeyUp &&
+    if (kind != MOSAICGuestInputKindKeyDown && kind != MOSAICGuestInputKindKeyUp &&
         kind != MOSAICGuestInputKindFlagsChanged) return;
     MOSAICGuestInputEvent event = {};
     event.kind = kind;
@@ -696,6 +673,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 }
 
 - (void)guestButtonTapped:(UIButton*)sender {
+    (void)sender;
     UIImpactFeedbackGenerator* feedback = [[UIImpactFeedbackGenerator alloc]
         initWithStyle:UIImpactFeedbackStyleLight];
     [feedback impactOccurred];
