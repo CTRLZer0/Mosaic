@@ -7,6 +7,7 @@
  * Module: C ABI between the Mosaic core and independently updateable runtime
  *         packages. Packages may wrap Node.js, CPython, Bun or native tools.
  * Changelog:
+ * - 2026-08-29: append optional external-command broker to host ABI.
  * - 2026-08-29: let providers publish active invocation context for live stop.
  * - 2026-08-29: ABI v1.
  */
@@ -20,6 +21,8 @@ extern "C" {
 #endif
 
 #define MOSAIC_RUNTIME_PROVIDER_ABI_V1 1u
+
+struct MosaicCommandBrokerV1;
 
 typedef enum MosaicProviderStreamV1 {
     MOSAIC_PROVIDER_STDOUT_V1 = 1,
@@ -45,6 +48,11 @@ typedef struct MosaicRuntimeHostV1 {
                          uint16_t* pixel_width, uint16_t* pixel_height,
                          uint64_t* generation);
     void (*set_invocation_context)(void* context, void* invocation_context);
+
+    /// Optional tail extension. Providers must NULL-check before use. Older
+    /// ABI-v1 providers compiled before this field remain binary compatible
+    /// because they only read the original prefix of MosaicRuntimeHostV1.
+    const struct MosaicCommandBrokerV1* command_broker;
 } MosaicRuntimeHostV1;
 
 typedef struct MosaicRuntimeRequestV1 {
@@ -61,15 +69,9 @@ typedef struct MosaicRuntimeProviderV1 {
     const char* runtime_version;
     uint64_t capabilities;
 
-    /// Executes one runtime invocation. Implementations must return normally;
-    /// they must not exit(), abort(), mutate Mosaic-owned memory or retain
-    /// request pointers after this call returns. Long-lived providers should
-    /// call host->set_invocation_context() as soon as a stoppable runtime
-    /// instance exists and clear it before destroying that instance.
     int (*run)(const MosaicRuntimeRequestV1* request,
                const MosaicRuntimeHostV1* host);
 
-    /// Requests cooperative shutdown of an active invocation. May be NULL.
     void (*request_stop)(void* invocation_context);
 } MosaicRuntimeProviderV1;
 
