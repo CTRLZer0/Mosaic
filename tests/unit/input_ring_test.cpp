@@ -6,6 +6,7 @@
 #include <mosaic/core/InputRing.h>
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <memory>
 
@@ -22,6 +23,10 @@ std::unique_ptr<MosaicInputRing> freshRing() {
     auto ring = std::make_unique<MosaicInputRing>();
     mosaic_input_ring_initialize(ring.get());
     require(mosaic_input_ring_is_valid(ring.get()), "initialized ring validates");
+    require(ring->version == MOSAIC_INPUT_RING_VERSION,
+            "initialized ring publishes current ABI version");
+    require(ring->record_size == sizeof(MosaicInputRingRecord),
+            "initialized ring publishes exact record size");
     return ring;
 }
 
@@ -35,6 +40,11 @@ MosaicInputRingRecord record(uint32_t kind, double x = 0.0) {
 }  // namespace
 
 int main() {
+    static_assert(MOSAIC_INPUT_RING_VERSION == 2u,
+                  "sidecar metadata requires ring ABI v2");
+    static_assert(sizeof(MosaicInputRingRecord) == 168,
+                  "input ring record ABI changed unexpectedly");
+
     {
         auto ring = freshRing();
         MosaicInputRingRecord input = record(MOSAIC_INPUT_RING_KIND_MOUSE_DOWN, 42.5);
@@ -48,6 +58,30 @@ int main() {
                     output.buttons == 1 && output.x == 42.5,
                 "record payload and monotonic sequence survive transport");
         require(mosaic_input_ring_pending(ring.get()) == 0, "pop advances consumer");
+    }
+
+    {
+        auto ring = freshRing();
+        MosaicInputRingRecord input = record(MOSAIC_INPUT_RING_KIND_KEY_DOWN);
+        constexpr char token[] = "46a4e134-6105-4cd4-b81e-dfaad15f1440";
+        input.flags = MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR;
+        input.character_length = static_cast<uint32_t>(sizeof(token) - 1);
+        std::memcpy(input.characters, token, sizeof(token) - 1);
+        input.key_code = 36;
+
+        require(mosaic_input_ring_push(ring.get(), &input) == 1,
+                "sidecar reference publishes as an ordinary critical record");
+        MosaicInputRingRecord output{};
+        require(mosaic_input_ring_pop(ring.get(), &output) == 1,
+                "sidecar reference remains FIFO-readable");
+        require((output.flags & MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR) != 0,
+                "sidecar flag survives cross-process record copy");
+        require(output.character_length == sizeof(token) - 1,
+                "sidecar token length survives transport");
+        require(std::memcmp(output.characters, token, sizeof(token) - 1) == 0,
+                "sidecar token bytes survive transport");
+        require(output.key_code == 36 && output.sequence == 1,
+                "sidecar metadata does not disturb key payload or sequence");
     }
 
     {
