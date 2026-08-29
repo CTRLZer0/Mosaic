@@ -1,0 +1,255 @@
+/*
+ * Mosaic — log filtering utilities.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: non-destructive verbosity filtering and bounded run-log previews.
+ * Changelog:
+ * - 2026-08-29: initial implementation.
+ */
+#import "MosaicLogFiltering.h"
+
+#import "MosaicLogManager.h"
+
+NS_ASSUME_NONNULL_BEGIN
+
+NSString* const MOSAICLogVerbosityPreferenceKey = @"MOSAICLogVerbosityFilter";
+
+static BOOL MOSAICLineContainsAny(NSString* lower, NSArray<NSString*>* needles) {
+    for (NSString* needle in needles) {
+        if ([lower containsString:needle]) return YES;
+    }
+    return NO;
+}
+
+static MOSAICLogSeverity MOSAICClassifyLogLine(NSString* line, BOOL* explicitSeverity) {
+    NSString* lower = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    if (explicitSeverity != NULL) *explicitSeverity = NO;
+    if (lower.length == 0) return MOSAICLogSeverityInfo;
+
+    NSArray<NSString*>* errorTokens = @[
+        @"[fatal]", @" fatal:", @"fatal ", @"[error]", @" error:", @"error ",
+        @"exception", @"assertion failed", @"assert failed", @"panic", @"segfault",
+        @"segmentation fault", @"abort", @"crash", @"failed", @"failure",
+        @"unhandled", @"uncaught", @"errno=", @"error="
+    ];
+    if ([lower hasPrefix:@"fatal"] || [lower hasPrefix:@"error"] ||
+        MOSAICLineContainsAny(lower, errorTokens)) {
+        if (explicitSeverity != NULL) *explicitSeverity = YES;
+        return MOSAICLogSeverityError;
+    }
+
+    NSArray<NSString*>* warningTokens = @[
+        @"[warn]", @"[warning]", @" warning:", @"warning ", @"deprecated",
+        @"fallback", @"timed out", @"timeout", @"retrying", @"retry "
+    ];
+    if ([lower hasPrefix:@"warn"] || MOSAICLineContainsAny(lower, warningTokens)) {
+        if (explicitSeverity != NULL) *explicitSeverity = YES;
+        return MOSAICLogSeverityWarning;
+    }
+
+    NSArray<NSString*>* traceTokens = @[
+        @"[trace]", @" trace:", @"[verbose]", @" verbose:", @"[spam]"
+    ];
+    if ([lower hasPrefix:@"trace"] || [lower hasPrefix:@"verbose"] ||
+        MOSAICLineContainsAny(lower, traceTokens)) {
+        if (explicitSeverity != NULL) *explicitSeverity = YES;
+        return MOSAICLogSeverityTrace;
+    }
+
+    NSArray<NSString*>* debugTokens = @[
+        @"[debug]", @" debug:", @"[dbg]", @" dbg:"
+    ];
+    if ([lower hasPrefix:@"debug"] || [lower hasPrefix:@"dbg"] ||
+        MOSAICLineContainsAny(lower, debugTokens)) {
+        if (explicitSeverity != NULL) *explicitSeverity = YES;
+        return MOSAICLogSeverityDebug;
+    }
+
+    if ([lower hasPrefix:@"info"] || [lower containsString:@"[info]"] ||
+        [lower containsString:@" info:"]) {
+        if (explicitSeverity != NULL) *explicitSeverity = YES;
+    }
+    return MOSAICLogSeverityInfo;
+}
+
+static BOOL MOSAICLooksLikeContinuation(NSString* line) {
+    if (line.length == 0) return NO;
+    unichar first = [line characterAtIndex:0];
+    if ([[NSCharacterSet whitespaceCharacterSet] characterIsMember:first]) return YES;
+    NSString* trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSString* lower = trimmed.lowercaseString;
+    return [lower hasPrefix:@"at "] || [lower hasPrefix:@"#"] ||
+           [lower hasPrefix:@"0x"] || [lower hasPrefix:@"caused by:"] ||
+           [lower hasPrefix:@"reason:"] || [lower hasPrefix:@"stack:"] ||
+           [lower hasPrefix:@"backtrace:"];
+}
+
+static MOSAICLogSeverity MOSAICMinimumSeverityForFilter(MOSAICLogVerbosityFilter filter) {
+    switch (filter) {
+        case MOSAICLogVerbosityFilterAll: return MOSAICLogSeverityTrace;
+        case MOSAICLogVerbosityFilterDebug: return MOSAICLogSeverityDebug;
+        case MOSAICLogVerbosityFilterInfo: return MOSAICLogSeverityInfo;
+        case MOSAICLogVerbosityFilterWarning: return MOSAICLogSeverityWarning;
+        case MOSAICLogVerbosityFilterError: return MOSAICLogSeverityError;
+    }
+    return MOSAICLogSeverityInfo;
+}
+
+MOSAICLogVerbosityFilter MOSAICStoredLogVerbosityFilter(void) {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults objectForKey:MOSAICLogVerbosityPreferenceKey] == nil) {
+        return MOSAICLogVerbosityFilterInfo;
+    }
+    NSInteger value = [defaults integerForKey:MOSAICLogVerbosityPreferenceKey];
+    return (MOSAICLogVerbosityFilter)MIN(MAX(value, MOSAICLogVerbosityFilterAll),
+                                         MOSAICLogVerbosityFilterError);
+}
+
+void MOSAICStoreLogVerbosityFilter(MOSAICLogVerbosityFilter filter) {
+    NSInteger value = MIN(MAX((NSInteger)filter, MOSAICLogVerbosityFilterAll),
+                          MOSAICLogVerbosityFilterError);
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:MOSAICLogVerbosityPreferenceKey];
+}
+
+NSString* MOSAICLogVerbosityFilterTitle(MOSAICLogVerbosityFilter filter) {
+    switch (filter) {
+        case MOSAICLogVerbosityFilterAll: return @"Tutto (Trace+)";
+        case MOSAICLogVerbosityFilterDebug: return @"Debug e superiore";
+        case MOSAICLogVerbosityFilterInfo: return @"Informazioni e superiore";
+        case MOSAICLogVerbosityFilterWarning: return @"Avvisi ed errori";
+        case MOSAICLogVerbosityFilterError: return @"Solo errori";
+    }
+    return @"Informazioni e superiore";
+}
+
+NSString* MOSAICLogVerbosityFilterShortTitle(MOSAICLogVerbosityFilter filter) {
+    switch (filter) {
+        case MOSAICLogVerbosityFilterAll: return @"Tutto";
+        case MOSAICLogVerbosityFilterDebug: return @"Debug+";
+        case MOSAICLogVerbosityFilterInfo: return @"Info+";
+        case MOSAICLogVerbosityFilterWarning: return @"Avvisi+";
+        case MOSAICLogVerbosityFilterError: return @"Errori";
+    }
+    return @"Info+";
+}
+
+MOSAICLogSeverity MOSAICLogSeverityForLine(NSString* line) {
+    return MOSAICClassifyLogLine(line ?: @"", NULL);
+}
+
+NSString* MOSAICFilterLogText(NSString* text,
+                              MOSAICLogVerbosityFilter filter,
+                              NSUInteger* visibleLineCount,
+                              NSUInteger* totalLineCount) {
+    NSArray<NSString*>* lines = [(text ?: @"") componentsSeparatedByCharactersInSet:
+        NSCharacterSet.newlineCharacterSet];
+    NSMutableArray<NSString*>* visible = [NSMutableArray arrayWithCapacity:lines.count];
+    MOSAICLogSeverity minimum = MOSAICMinimumSeverityForFilter(filter);
+    MOSAICLogSeverity inheritedSeverity = MOSAICLogSeverityInfo;
+    BOOL inheritedWasExplicit = NO;
+    BOOL previousLineVisible = NO;
+    NSUInteger nonEmptyTotal = 0;
+    NSUInteger nonEmptyVisible = 0;
+
+    for (NSString* line in lines) {
+        if (line.length == 0) {
+            if (previousLineVisible && visible.count > 0 && ![visible.lastObject isEqualToString:@""]) {
+                [visible addObject:@""];
+            }
+            continue;
+        }
+        nonEmptyTotal += 1;
+
+        BOOL explicitSeverity = NO;
+        MOSAICLogSeverity severity = MOSAICClassifyLogLine(line, &explicitSeverity);
+        if (!explicitSeverity && inheritedWasExplicit && MOSAICLooksLikeContinuation(line)) {
+            severity = inheritedSeverity;
+            explicitSeverity = YES;
+        }
+        if (explicitSeverity) {
+            inheritedSeverity = severity;
+            inheritedWasExplicit = YES;
+        } else if (!MOSAICLooksLikeContinuation(line)) {
+            inheritedSeverity = MOSAICLogSeverityInfo;
+            inheritedWasExplicit = NO;
+        }
+
+        BOOL include = severity >= minimum;
+        previousLineVisible = include;
+        if (!include) continue;
+        [visible addObject:line];
+        nonEmptyVisible += 1;
+    }
+
+    while ([visible.lastObject isEqualToString:@""]) [visible removeLastObject];
+    if (visibleLineCount != NULL) *visibleLineCount = nonEmptyVisible;
+    if (totalLineCount != NULL) *totalLineCount = nonEmptyTotal;
+    if (visible.count == 0) return @"";
+    return [visible componentsJoinedByString:@"\n"];
+}
+
+static NSURL* MOSAICLogURLForSession(MOSAICLogSession* session) {
+    NSString* fileName = session.logFileName.length > 0
+        ? session.logFileName
+        : [NSString stringWithFormat:@"%@.log", session.logID ?: @""];
+    return [MOSAICLogManager.sharedManager.logsDirectory URLByAppendingPathComponent:fileName];
+}
+
+unsigned long long MOSAICLogFileSize(MOSAICLogSession* session) {
+    if (session == nil) return 0;
+    NSDictionary<NSFileAttributeKey, id>* attributes =
+        [NSFileManager.defaultManager attributesOfItemAtPath:MOSAICLogURLForSession(session).path
+                                                       error:nil];
+    return [attributes[NSFileSize] unsignedLongLongValue];
+}
+
+NSString* MOSAICLoadLogPreview(MOSAICLogSession* session,
+                               NSUInteger maximumBytes,
+                               BOOL* truncated,
+                               unsigned long long* fileSize) {
+    if (truncated != NULL) *truncated = NO;
+    if (fileSize != NULL) *fileSize = 0;
+    if (session == nil || maximumBytes == 0) return @"";
+
+    NSURL* url = MOSAICLogURLForSession(session);
+    unsigned long long size = MOSAICLogFileSize(session);
+    if (fileSize != NULL) *fileSize = size;
+    if (size == 0) return @"";
+
+    unsigned long long offset = size > maximumBytes ? size - maximumBytes : 0;
+    if (truncated != NULL) *truncated = offset > 0;
+
+    NSFileHandle* handle = [NSFileHandle fileHandleForReadingFromURL:url error:nil];
+    if (handle == nil) return @"";
+    @try {
+        [handle seekToFileOffset:offset];
+    } @catch (__unused NSException* exception) {
+        [handle closeFile];
+        return @"";
+    }
+    NSData* data = [handle readDataToEndOfFile];
+    [handle closeFile];
+    if (data.length == 0) return @"";
+
+    NSString* decoded = nil;
+    NSUInteger maximumPrefixSkip = MIN((NSUInteger)4, data.length);
+    for (NSUInteger skip = 0; skip < maximumPrefixSkip && decoded == nil; ++skip) {
+        NSData* candidate = skip == 0 ? data
+            : [data subdataWithRange:NSMakeRange(skip, data.length - skip)];
+        decoded = [[NSString alloc] initWithData:candidate encoding:NSUTF8StringEncoding];
+    }
+    if (decoded == nil) {
+        decoded = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] ?: @"";
+    }
+
+    if (offset > 0) {
+        NSRange newline = [decoded rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet];
+        if (newline.location != NSNotFound && NSMaxRange(newline) < decoded.length) {
+            decoded = [decoded substringFromIndex:NSMaxRange(newline)];
+        }
+    }
+    return decoded ?: @"";
+}
+
+NS_ASSUME_NONNULL_END
