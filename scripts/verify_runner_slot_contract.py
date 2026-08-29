@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: validates static identities, generation-bound wiring and cold-runner policy.
 # Changelog:
+# - 2026-08-29 — forbid permanent get-task-allow and require bounded transport keys.
 # - 2026-08-29 — accept only the dedicated VFS group in addition to runner groups.
 # - 2026-08-29 — verify scene-owned LRU focus and phone presenter wiring.
 # - 2026-08-29 — verify adaptive cold-runner admission and exact termination controls.
@@ -80,6 +81,8 @@ def verify_entitlements(root: Path) -> None:
             fail(f"{path}: runner slots must not receive the File Provider VFS group")
         if LEGACY_GROUP in groups:
             fail(f"{path}: legacy shared app-group is forbidden")
+        if entitlements.get("get-task-allow") is True:
+            fail(f"{path}: get-task-allow must not be permanently enabled on guest runners")
 
 
 def verify_xcodegen(root: Path) -> None:
@@ -87,6 +90,8 @@ def verify_xcodegen(root: Path) -> None:
     text = read_text(path)
     if LEGACY_GROUP in text:
         fail(f"{path}: legacy shared app-group is forbidden")
+    if "get-task-allow" in text:
+        fail(f"{path}: XcodeGen must not regenerate get-task-allow for runner slots")
     if "\n  MosaicAOT:\n" in text:
         fail(f"{path}: legacy single-runner target must not be packaged")
 
@@ -137,6 +142,8 @@ def verify_runner_identity(root: Path) -> None:
     require(identity_text, "static let slotCount = 4", identity)
     require(identity_text, f'static let extensionPrefix = "{EXTENSION_PREFIX}"', identity)
     require(identity_text, f'static let groupPrefix = "{GROUP_PREFIX}"', identity)
+    require(identity_text, "static let maximumTransportKeyLength = 160", identity)
+    require(identity_text, "key.count <= maximumTransportKeyLength", identity)
     require(identity_text, 'let prefix = "s\\(expectedSlot)-g\\(generation)-"', identity)
 
     handler = root / "ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift"
