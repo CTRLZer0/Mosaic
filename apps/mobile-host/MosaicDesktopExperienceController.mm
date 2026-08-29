@@ -13,6 +13,7 @@
 #import "MosaicActivityCenter.h"
 #import "MosaicCommandPaletteController.h"
 #import "MosaicDesktopGuestLaunchCoordinator.h"
+#import "MosaicDesktopDockView.h"
 #import "MosaicDesktopWindowView.h"
 #import "MosaicFullscreenGestureCoordinator.h"
 #import "MosaicGuestConsoleController.h"
@@ -439,6 +440,11 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 - (void)showDesktopCommand:(id)sender { (void)sender; [self.workspaceCoordinator showDesktop]; }
 - (void)previousSpaceCommand:(id)sender { (void)sender; [self.workspaceCoordinator cycleSpaceByOffset:-1]; }
 - (void)nextSpaceCommand:(id)sender { (void)sender; [self.workspaceCoordinator cycleSpaceByOffset:1]; }
+
+- (void)desktopDockDidRequestSpaces:(MosaicDesktopDockView*)dock {
+    (void)dock;
+    [self.workspaceCoordinator presentMissionControl];
+}
 
 - (void)presentActivityCenter {
     MosaicActivityCenterController* controller = [[MosaicActivityCenterController alloc] init];

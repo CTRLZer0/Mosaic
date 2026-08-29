@@ -35,6 +35,14 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
     }
 }
 
+static CGRect MOSAICFullscreenFrameForView(UIView* view) {
+    if (view == nil || CGRectIsEmpty(view.bounds)) return CGRectZero;
+    // Never place Mosaic's synthetic title bar underneath iPadOS status
+    // chrome. This keeps the reveal/tap target below the native clock,
+    // Wi-Fi and battery indicators while preserving the full safe display.
+    return UIEdgeInsetsInsetRect(view.bounds, view.safeAreaInsets);
+}
+
 @interface MosaicDesktopWindowView (MosaicNativeFullscreenPresentation)
 - (void)mosaic_setFullscreenPresentation:(BOOL)fullscreen;
 @end
@@ -144,7 +152,7 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
             continue;
         }
         [window mosaic_setFullscreenPresentation:YES];
-        window.frame = self.view.bounds;
+        window.frame = MOSAICFullscreenFrameForView(self.view);
     }
 }
 
@@ -270,7 +278,7 @@ static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
 
         if (dedicated) {
             [window mosaic_setFullscreenPresentation:YES];
-            window.frame = self.view.bounds;
+            window.frame = MOSAICFullscreenFrameForView(self.view);
             [workspace applyCurrentSpaceVisibility];
             [workspace persistWindowState];
             [self mosaic_updateChromeForCurrentSpace];
