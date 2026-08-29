@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: prevents VFS sandbox, packaging and read-only boundary regressions.
 # Changelog:
+# - 2026-08-29 — verify the principal placeholder implementation uses Apple's URL/item contract.
 # - 2026-08-29 — initial Mosaic Drive contract verifier.
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import sys
 
 VFS_GROUP = "group.dev.mosaic.vfs"
 PROVIDER_BUNDLE = "dev.mosaic.Mobile.FileProvider"
+PROVIDER_PRINCIPAL = "MosaicFileProviderSafeExtension"
 
 
 def fail(message: str) -> None:
@@ -69,8 +71,8 @@ def verify_info(root: Path) -> None:
         fail(f"{path}: document group must be {VFS_GROUP}")
     if extension.get("NSExtensionFileProviderSupportsEnumeration") is not True:
         fail(f"{path}: enumeration support must be declared")
-    if extension.get("NSExtensionPrincipalClass") != "MosaicFileProviderExtension":
-        fail(f"{path}: unexpected principal class")
+    if extension.get("NSExtensionPrincipalClass") != PROVIDER_PRINCIPAL:
+        fail(f"{path}: principal class must be {PROVIDER_PRINCIPAL}")
 
 
 def verify_xcodegen(root: Path) -> None:
@@ -80,6 +82,7 @@ def verify_xcodegen(root: Path) -> None:
     require(path, body, f"PRODUCT_BUNDLE_IDENTIFIER: {PROVIDER_BUNDLE}")
     require(path, body, "CODE_SIGN_ENTITLEMENTS: MosaicFileProvider.entitlements")
     require(path, body, "../../src/platform/ios/MosaicSharedVFSStorage.m")
+    require(path, body, "APPLICATION_EXTENSION_API_ONLY: YES")
     require(path, body, "-framework FileProvider")
 
 
@@ -127,7 +130,6 @@ def verify_provider_boundaries(root: Path) -> None:
         "NSFileProviderItemCapabilitiesAllowsReading",
         "NSFileProviderItemCapabilitiesAllowsAddingSubItems",
         "startProvidingItemAtURL",
-        "providePlaceholderAtURL",
         "stopProvidingItemAtURL",
         "createDirectoryWithName",
         "deleteItemWithIdentifier",
@@ -140,6 +142,15 @@ def verify_provider_boundaries(root: Path) -> None:
         fail(f"{path}: provider must not discover the host/private iOS filesystem")
     if "AllowsAll" in body:
         fail(f"{path}: blanket File Provider capabilities are forbidden")
+
+    placeholder = root / "ios/MosaicFileProvider/Sources/MosaicFileProviderSafeExtension.m"
+    placeholder_body = text(placeholder)
+    require(placeholder, placeholder_body, "MosaicFileProviderSafeExtension")
+    require(placeholder, placeholder_body, "placeholderURLForURL:url")
+    require(placeholder, placeholder_body, "writePlaceholderAtURL:placeholderURL")
+    require(placeholder, placeholder_body, "withMetadata:item")
+    if "withMetadata:[self placeholderMetadataForItem" in placeholder_body:
+        fail(f"{placeholder}: hand-built placeholder metadata is forbidden for the principal implementation")
 
 
 def verify_packaging(root: Path) -> None:
@@ -177,7 +188,7 @@ def main() -> int:
     except RuntimeError as exc:
         print(f"file-provider contract: FAIL: {exc}", file=sys.stderr)
         return 1
-    print("file-provider contract: OK — isolated VFS group, stable IDs, read-only Applications, packaged appex")
+    print("file-provider contract: OK — isolated VFS group, stable IDs, Apple placeholder contract, read-only Applications, packaged appex")
     return 0
 
 
