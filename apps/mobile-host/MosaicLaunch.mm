@@ -5,6 +5,7 @@
  *
  * Module: preparation, staging and execution-request transport.
  * Changelog:
+ * - 2026-08-29: replace periodic liveness watchdog with a process-lifetime kernel lock.
  * - 2026-08-29: replace startup polling with vnode-driven state/output observation.
  * - 2026-08-29: replace active-runner 4 Hz polling with vnode-driven supervision.
  * - 2026-08-29: bind iOS signing, staging, transport and lifecycle to runner-slot leases.
@@ -17,6 +18,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
+#import <sys/file.h>
 #import <sys/stat.h>
 #import <TargetConditionals.h>
 #import <fcntl.h>
@@ -584,31 +586,42 @@ static void StartEventDrivenRunnerSupervision(
     MOSAICRunnerLease* tailLease = [lease copy];
     dispatch_queue_t queue = dispatch_queue_create(
         "dev.mosaic.runner.supervision", DISPATCH_QUEUE_SERIAL);
+    NSURL* livenessURL = [requestDirectory URLByAppendingPathComponent:@"liveness.lock"];
 
     int outputFD = open(outputURL.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     int responseFD = open(responseDirectory.fileSystemRepresentation,
                           O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-    if (outputFD < 0 || responseFD < 0) {
+    int livenessFD = open(livenessURL.fileSystemRepresentation, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (outputFD < 0 || responseFD < 0 || livenessFD < 0) {
         if (outputFD >= 0) close(outputFD);
         if (responseFD >= 0) close(responseFD);
-        QuarantineRunnerLease(tailLease, outputHandler, @"impossibile armare supervisione event-driven");
+        if (livenessFD >= 0) close(livenessFD);
+        QuarantineRunnerLease(tailLease, outputHandler,
+                              @"impossibile armare la supervisione event-driven");
         return;
     }
     if (outputOffset > 0) (void)lseek(outputFD, (off_t)outputOffset, SEEK_SET);
 
     __block dispatch_source_t outputSource = nil;
     __block dispatch_source_t responseSource = nil;
-    __block dispatch_source_t watchdog = nil;
     __block BOOL finalized = NO;
-    __block NSDate* lastGrowth = [NSDate date];
+    __block BOOL sawFatalSignal = NO;
+    __block NSDictionary* pendingTerminalState = nil;
+    __block BOOL pendingIdentityMatches = NO;
+    __block NSString* pendingTitle = nil;
+    __block NSString* pendingMessage = nil;
 
     void (^finish)(BOOL, NSString*, NSString*, NSDictionary*) =
     ^(BOOL identityMatches, NSString* title, NSString* message, NSDictionary* state) {
         if (finalized) return;
         finalized = YES;
-        if (outputSource != nil) dispatch_source_cancel(outputSource);
-        if (responseSource != nil) dispatch_source_cancel(responseSource);
-        if (watchdog != nil) dispatch_source_cancel(watchdog);
+
+        dispatch_source_t outputToCancel = outputSource;
+        dispatch_source_t responseToCancel = responseSource;
+        outputSource = nil;
+        responseSource = nil;
+        if (outputToCancel != nil) dispatch_source_cancel(outputToCancel);
+        if (responseToCancel != nil) dispatch_source_cancel(responseToCancel);
 
         MOSAICGuestLaunchResult* terminal = [[MOSAICGuestLaunchResult alloc] init];
         terminal.inputKey = requestID;
@@ -631,7 +644,7 @@ static void StartEventDrivenRunnerSupervision(
         [NSFileManager.defaultManager removeItemAtURL:requestDirectory error:nil];
         if (identityMatches) RecycleRunnerLease(tailLease, outputHandler);
         else QuarantineRunnerLease(tailLease, outputHandler,
-                                   @"risposta terminale con identità non valida");
+                                   @"terminazione runner non autorevole");
     };
 
     void (^drainOutput)(void) = ^{
@@ -643,8 +656,9 @@ static void StartEventDrivenRunnerSupervision(
             [aggregate appendBytes:bytes length:(NSUInteger)count];
         }
         if (aggregate.length == 0) return;
-        lastGrowth = [NSDate date];
         NSString* text = [[NSString alloc] initWithData:aggregate encoding:NSUTF8StringEncoding];
+        if ([text rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound)
+            sawFatalSignal = YES;
         if (outputHandler != nil && text.length > 0)
             outputHandler([text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]);
     };
@@ -657,11 +671,12 @@ static void StartEventDrivenRunnerSupervision(
         BOOL identityMatches = terminalSlot != nil && terminalGeneration != nil &&
             terminalSlot.unsignedIntegerValue == tailLease.slotIndex &&
             terminalGeneration.unsignedLongLongValue == tailLease.generation;
-        NSString* title = identityMatches ? (state[@"title"] ?: @"Guest terminato")
-                                          : @"Risposta runner scartata";
-        NSString* message = identityMatches ? (state[@"message"] ?: @"")
+        pendingTerminalState = state;
+        pendingIdentityMatches = identityMatches;
+        pendingTitle = identityMatches ? (state[@"title"] ?: @"Guest terminato")
+                                       : @"Risposta runner scartata";
+        pendingMessage = identityMatches ? (state[@"message"] ?: @"")
             : @"Slot/generation della risposta terminale non corrispondono alla lease.";
-        finish(identityMatches, title, message, state);
     };
 
     outputSource = dispatch_source_create(
@@ -672,12 +687,23 @@ static void StartEventDrivenRunnerSupervision(
         DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)responseFD,
         DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_RENAME |
             DISPATCH_VNODE_DELETE, queue);
-    watchdog = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
 
-    if (outputSource == nil || responseSource == nil || watchdog == nil) {
-        if (outputSource != nil) dispatch_source_cancel(outputSource); else close(outputFD);
-        if (responseSource != nil) dispatch_source_cancel(responseSource); else close(responseFD);
-        if (watchdog != nil) dispatch_source_cancel(watchdog);
+    if (outputSource == nil || responseSource == nil) {
+        if (outputSource != nil) {
+            dispatch_source_set_cancel_handler(outputSource, ^{ close(outputFD); });
+            dispatch_source_cancel(outputSource);
+            dispatch_resume(outputSource);
+        } else {
+            close(outputFD);
+        }
+        if (responseSource != nil) {
+            dispatch_source_set_cancel_handler(responseSource, ^{ close(responseFD); });
+            dispatch_source_cancel(responseSource);
+            dispatch_resume(responseSource);
+        } else {
+            close(responseFD);
+        }
+        close(livenessFD);
         QuarantineRunnerLease(tailLease, outputHandler, @"supervisore vnode non disponibile");
         return;
     }
@@ -691,31 +717,49 @@ static void StartEventDrivenRunnerSupervision(
     });
     dispatch_source_set_cancel_handler(responseSource, ^{ close(responseFD); });
 
-    dispatch_source_set_timer(
-        watchdog,
-        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)),
-        (uint64_t)(30 * NSEC_PER_SEC),
-        (uint64_t)(5 * NSEC_PER_SEC));
-    dispatch_source_set_event_handler(watchdog, ^{
-        if (finalized) return;
+    dispatch_resume(outputSource);
+    dispatch_resume(responseSource);
+    dispatch_async(queue, ^{
+        drainOutput();
         consumeResponse();
-        if (finalized) return;
-        if (-[lastGrowth timeIntervalSinceNow] > 45.0) {
+    });
+
+    // flock() sleeps in the kernel until the runner process releases its
+    // process-lifetime lease. There is no timer, heartbeat or periodic I/O.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        int lockResult = -1;
+        do {
+            lockResult = flock(livenessFD, LOCK_EX);
+        } while (lockResult != 0 && errno == EINTR);
+        if (lockResult == 0) (void)flock(livenessFD, LOCK_UN);
+        close(livenessFD);
+
+        dispatch_async(queue, ^{
+            if (finalized) return;
+            drainOutput();
+            consumeResponse();
+            if (pendingTerminalState != nil) {
+                finish(pendingIdentityMatches, pendingTitle, pendingMessage,
+                       pendingTerminalState);
+                return;
+            }
+
             NSDictionary* state = @{
                 @"state" : @"lost",
                 @"duration" : @([[NSDate date] timeIntervalSinceDate:startedAt])
             };
-            finish(NO, @"Supervisione runner persa",
-                   @"Heartbeat assente oltre la finestra di tolleranza; slot in quarantena.", state);
-        }
-    });
-
-    dispatch_resume(outputSource);
-    dispatch_resume(responseSource);
-    dispatch_resume(watchdog);
-    dispatch_async(queue, ^{
-        drainOutput();
-        consumeResponse();
+            if (sawFatalSignal) {
+                finish(NO, @"Guest crash rilevato",
+                       @"Il processo runner è terminato dopo un segnale fatale senza produrre una risposta terminale autorevole.",
+                       state);
+            } else {
+                finish(NO, @"Runner terminato senza stato",
+                       lockResult == 0
+                           ? @"La lease kernel di liveness è stata rilasciata senza una risposta terminale autorevole."
+                           : @"La supervisione della lease kernel è terminata con un errore.",
+                       state);
+            }
+        });
     });
 }
 
