@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-29 — install generation-bound termination monitor outside the guest UI run loop.
  * - 2026-08-29 — reject non-finite pointer payloads and keep coordinates strictly inside logical bounds.
  * - 2026-08-28 — compile the private menu bridge in this transport unit and select runner app groups dynamically.
  * - 2026-08-28 — route host menu snapshots/actions over the existing bounded input stream.
@@ -16,6 +17,7 @@
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
 #import "MosaicAppKitMenuBridge.inc"
+#import "MosaicRunnerTerminationMonitor.m"
 
 #include <fcntl.h>
 #include <math.h>
