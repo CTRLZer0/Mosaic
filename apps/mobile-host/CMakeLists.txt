@@ -65,7 +65,10 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicCompatibilityDoctorPickerController.mm
     MosaicPerformanceCenterController.mm
     MosaicVirtualFileSystem.mm
+    MosaicVirtualFileSystem+Creation.mm
+    MosaicVFSDestinationPickerController.mm
     MosaicSystemFilesController.mm
+    MosaicSystemFilesController+Enhancements.mm
     MosaicPhoneFilesController.mm
     MosaicPhoneHomeStore.mm
     MosaicPhoneHomeEditorController.mm
@@ -85,6 +88,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicStoreAppDetailController.mm
     MosaicStoreController.mm
     MosaicGridController.mm
+    MosaicGridController+DesktopChrome.mm
     MosaicGridController+ShortcutRouting.mm
     MosaicHomeShortcut.mm
     MosaicShortcutController.mm)
