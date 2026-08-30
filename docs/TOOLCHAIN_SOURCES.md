@@ -2,6 +2,27 @@
 
 Mosaic can discover installable runtimes, compilers, SDKs and command-line tools from multiple HTTPS catalog sources.
 
+The terminal exposes the same catalog-backed package manager used by Settings:
+
+```sh
+mosaic install curl
+mosaic install node python
+mosaic list
+mosaic update
+```
+
+Names are resolved against package IDs, display names and exported commands, so
+`curl` does not require knowing its internal reverse-DNS ID. If a package is
+already ACTIVE, `mosaic install` is an offline-safe no-op. Additional catalogs
+can be added from Settings; their manifests use the same dependency, hash and
+atomic activation rules as the official source.
+
+Homebrew formula metadata and bottles target macOS (for example, Homebrew's
+API publishes `arm64_*` macOS bottle URLs), so those binaries cannot be copied
+directly to iPadOS. A Homebrew-derived package must be republished as a Mosaic
+iOS/arm64 provider with a signed manifest and artifact; Mosaic rejects a plain
+Homebrew bottle instead of installing an incompatible executable.
+
 A source is **discovery metadata plus executable packages**. Adding a third-party source therefore establishes trust in that publisher. Mosaic still validates package structure, artifact size and SHA-256, patches/signs supported Mach-O images locally, activates versions atomically and keeps rollback state, but those checks do not make untrusted program logic safe.
 
 ## Catalog
