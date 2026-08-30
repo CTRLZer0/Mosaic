@@ -6,15 +6,18 @@
  *
  * Module: portable backend capabilities and deterministic guest-API routing.
  * Changelog:
+ * - 2026-08-30: expose deterministic ranked fallback chains and quarantine masks.
  * - 2026-08-30: add Dawn/WebGPU and per-guest-API backend ranking.
  * - 2026-08-30: add multi-backend capability descriptions and selection.
  * - 2026-08-27: expose the real host Metal device capability.
  */
 #include <mosaic/graphics/GraphicsBridge.h>
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <utility>
 
 namespace mosaic::graphics {
 namespace {
@@ -223,6 +226,8 @@ std::vector<BackendInfo> GraphicsBridge::enumerateBackends() {
 
 bool GraphicsBridge::backendSatisfies(Backend backend,
                                       const BackendRequirements& requirements) {
+    if ((requirements.excludedBackends & graphicsBackendMask(backend)) != 0) return false;
+
     const BackendInfo info = backendInfo(backend);
     if (!info.available) return false;
     if (backend == Backend::Headless && !requirements.allowHeadless) return false;
@@ -241,21 +246,41 @@ bool GraphicsBridge::backendSatisfies(Backend backend,
     return true;
 }
 
-std::optional<Backend> GraphicsBridge::selectBackend(
+std::vector<Backend> GraphicsBridge::rankBackends(
     const BackendRequirements& requirements) const {
-    if (backendSatisfies(backend_, requirements)) return backend_;
+    struct Candidate {
+        Backend backend;
+        int score;
+    };
 
-    std::optional<Backend> selected;
-    int selectedScore = std::numeric_limits<int>::min();
+    std::vector<Candidate> candidates;
+    candidates.reserve(kGraphicsBackendCount);
     for (const auto& info : enumerateBackends()) {
         if (!backendSatisfies(info.backend, requirements)) continue;
-        const int score = selectionScore(info, requirements);
-        if (!selected.has_value() || score > selectedScore) {
-            selected = info.backend;
-            selectedScore = score;
-        }
+        int score = selectionScore(info, requirements);
+        // User/process preference is advisory but deterministic. Give it enough
+        // weight to win whenever the backend actually satisfies the contract.
+        if (info.backend == backend_) score += 1000;
+        candidates.push_back({info.backend, score});
     }
-    return selected;
+
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const Candidate& left, const Candidate& right) {
+                         if (left.score != right.score) return left.score > right.score;
+                         return static_cast<uint32_t>(left.backend) <
+                                static_cast<uint32_t>(right.backend);
+                     });
+
+    std::vector<Backend> result;
+    result.reserve(candidates.size());
+    for (const auto& candidate : candidates) result.push_back(candidate.backend);
+    return result;
+}
+
+std::optional<Backend> GraphicsBridge::selectBackend(
+    const BackendRequirements& requirements) const {
+    const auto ranked = rankBackends(requirements);
+    return ranked.empty() ? std::nullopt : std::optional<Backend>(ranked.front());
 }
 
 std::string_view GraphicsBridge::backendName(Backend backend) noexcept {
