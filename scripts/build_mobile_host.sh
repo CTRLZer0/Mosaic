@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-30 — prepare locked MWG ABI inputs and stage validated optional GPU providers.
 # - 2026-08-29 — require, sign and embed the VFS File Provider extension.
 # - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
 # - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
@@ -19,8 +20,38 @@ PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 RUNNER_SLOTS=(0 1 2 3)
 VFS_GROUP="group.dev.mosaic.vfs"
 FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
+GRAPHICS_DEPS_ROOT="$ROOT/.build/graphics-deps"
+GRAPHICS_PROVIDER_ARGS=()
+
+if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
+fi
+if [ -n "${MOSAIC_MOLTENVK_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "moltenvk=$MOSAIC_MOLTENVK_PROVIDER")
+fi
+if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "dawn=$MOSAIC_DAWN_PROVIDER")
+fi
 
 cd "$ROOT"
+
+if [ "${MOSAIC_BOOTSTRAP_GRAPHICS_DEPS:-0}" = "1" ]; then
+    python3 "$ROOT/tools/bootstrap_graphics_dependencies.py" \
+        --root "$GRAPHICS_DEPS_ROOT" \
+        --only webgpu_headers \
+        --only vulkan_headers \
+        --only volk
+fi
+
+# Generated ABI files must exist before XcodeGen resolves optional source paths.
+# Preparation itself is strictly offline and re-verifies the bootstrapped Git SHA.
+if [ -f "$GRAPHICS_DEPS_ROOT/state.json" ] &&
+   [ -f "$GRAPHICS_DEPS_ROOT/webgpu_headers/webgpu.h" ]; then
+    python3 "$ROOT/tools/prepare_graphics_facades.py" \
+        --root "$ROOT" \
+        --dependency-state "$GRAPHICS_DEPS_ROOT/state.json" \
+        --webgpu
+fi
 
 if [ ! -d build-ios ]; then
     cmake -B build-ios -G Xcode \
@@ -156,6 +187,17 @@ if [ ! -d "$FILE_PROVIDER_SOURCE" ]; then
     exit 1
 fi
 cp -R "$FILE_PROVIDER_SOURCE" "$FILE_PROVIDER_TMP"
+
+if [ "${#GRAPHICS_PROVIDER_ARGS[@]}" -gt 0 ]; then
+    GRAPHICS_RUNNER_ARGS=()
+    for slot in "${RUNNER_SLOTS[@]}"; do
+        GRAPHICS_RUNNER_ARGS+=(--runner "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex")
+    done
+    python3 "$ROOT/tools/stage_graphics_providers.py" \
+        "${GRAPHICS_PROVIDER_ARGS[@]}" \
+        "${GRAPHICS_RUNNER_ARGS[@]}"
+fi
+
 xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
