@@ -1,10 +1,14 @@
 /*
- * Mosaic — AppKit OpenGL compatibility surface
+ * Mosaic — AppKit OpenGL compatibility backend
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: EAGL-backed OpenGL context, framebuffer readback, and frame publication.
+ * Module: per-NSOpenGLContext EAGL backend, realized framebuffer capabilities,
+ * readback and generation-scoped frame publication.
  * Changelog:
+ * - 2026-08-30 — replace process-global GL state with per-context EAGL/share-group backends.
+ * - 2026-08-30 — back advertised depth24/stencil8 capabilities with a real packed attachment.
+ * - 2026-08-30 — resize context framebuffers from the bound Cocoa view instead of one global size.
  * - 2026-08-29 — publish framebuffer images through the active runner-slot container.
  * - 2026-08-28 — extract the OpenGL surface from the AppKit core facade.
  */
@@ -13,158 +17,180 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <OpenGLES/EAGL.h>
 #import <ImageIO/ImageIO.h>
-#import <QuartzCore/CAMetalLayer.h>
-#import <objc/message.h>
+#import <objc/runtime.h>
 #import "MosaicAppKitCompatPrivate.h"
 
 #include <dlfcn.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-// GLFW exposes an NSOpenGLContext to the guest, while iOS only offers EAGL.
-// Keep a small off-screen OpenGL ES target behind that object. The
-// compatibility framework exports the state hooks below; MosaicMacOSCompat's
-// gl* entry points forward into the same target and flushBuffer publishes an
-// atomic PNG in the active runner-slot app-group container for the host UI.
 typedef unsigned int MosaicGLenum;
 typedef unsigned int MosaicGLuint;
 typedef int MosaicGLint;
 typedef int MosaicGLsizei;
-typedef unsigned int MosaicGLbitfield;
 typedef void MosaicGLvoid;
 
-@class NSOpenGLContext;
+static const MosaicGLenum kMosaicGLFramebuffer = 0x8D40;
+static const MosaicGLenum kMosaicGLRenderbuffer = 0x8D41;
+static const MosaicGLenum kMosaicGLColorAttachment0 = 0x8CE0;
+static const MosaicGLenum kMosaicGLDepthAttachment = 0x8D00;
+static const MosaicGLenum kMosaicGLStencilAttachment = 0x8D20;
+static const MosaicGLenum kMosaicGLFramebufferComplete = 0x8CD5;
+static const MosaicGLenum kMosaicGLTexture2D = 0x0DE1;
+static const MosaicGLenum kMosaicGLRGBA = 0x1908;
+static const MosaicGLenum kMosaicGLUnsignedByte = 0x1401;
+static const MosaicGLenum kMosaicGLDepth24Stencil8 = 0x88F0;
 
-static EAGLContext* MosaicEAGLContext;
-static MosaicGLuint MosaicFramebuffer;
-static MosaicGLuint MosaicColorTexture;
-static int MosaicFramebufferWidth = 1400;
-static int MosaicFramebufferHeight = 900;
-static BOOL MosaicFramebufferReady = NO;
-static CFAbsoluteTime MosaicLastFrameTime = 0;
-static const CFTimeInterval MosaicFrameInterval = 1.0 / 12.0;
-static uint8_t* MosaicReadbackPixels;
-static uint8_t* MosaicReadbackFlipRow;
-static size_t MosaicReadbackCapacity;
-static size_t MosaicReadbackRowCapacity;
+static const int kMosaicDefaultFramebufferWidth = 1400;
+static const int kMosaicDefaultFramebufferHeight = 900;
+static const int kMosaicMaximumFramebufferExtent = 8192;
+static const CFTimeInterval kMosaicFrameInterval = 1.0 / 12.0;
+static NSString* const kMosaicCurrentBackendThreadKey =
+    @"dev.mosaic.appkit.currentOpenGLBackend";
+
+static char kMosaicOpenGLBackendKey;
+static char kMosaicOpenGLShareContextKey;
+
+static volatile int32_t MosaicFrameEncodeBusy = 0;
 static uint8_t* MosaicEncodePixels;
 static size_t MosaicEncodeCapacity;
-static volatile int32_t MosaicFrameEncodeBusy = 0;
-static uint64_t MosaicLastPixelHash;
-static BOOL MosaicLastPixelHashValid = NO;
-static BOOL MosaicLoggedContextState = NO;
-static BOOL MosaicLoggedFlush = NO;
-static BOOL MosaicLoggedFrameSkip = NO;
 static BOOL MosaicLoggedFramePublish = NO;
 static BOOL MosaicLoggedThermalThrottle = NO;
-static NSString* MosaicFramePath(void);
-static NSOpenGLContext* MosaicCurrentOpenGLContext;
 
 static void MosaicLogOpenGLState(const char* message) {
     fprintf(stderr, "[MosaicOpenGL] %s\n", message);
     fflush(stderr);
 }
 
-static void MosaicEncodeAndPublishFrame(const uint8_t* pixels, size_t byteCount,
-                                        size_t rowBytes) {
-    if (pixels == NULL || byteCount == 0) {
-        return;
-    }
-    if (MosaicReadbackRowCapacity < rowBytes) {
-        uint8_t* row = (uint8_t*)realloc(MosaicReadbackFlipRow, rowBytes);
-        if (row != NULL) {
-            MosaicReadbackFlipRow = row;
-            MosaicReadbackRowCapacity = rowBytes;
-        }
-    }
-    if (MosaicReadbackFlipRow != NULL) {
-        for (int y = 0; y < MosaicFramebufferHeight / 2; ++y) {
-            uint8_t* top = (uint8_t*)pixels + (size_t)y * rowBytes;
-            uint8_t* bottom = (uint8_t*)pixels +
-                (size_t)(MosaicFramebufferHeight - y - 1) * rowBytes;
-            memcpy(MosaicReadbackFlipRow, top, rowBytes);
-            memcpy(top, bottom, rowBytes);
-            memcpy(bottom, MosaicReadbackFlipRow, rowBytes);
-        }
-    }
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels,
-                                                               byteCount, NULL);
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    CGImageRef image = provider != NULL && colorSpace != NULL
-        ? CGImageCreate(MosaicFramebufferWidth, MosaicFramebufferHeight, 8, 32, rowBytes,
-                        colorSpace, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
-                        provider, NULL, false, kCGRenderingIntentDefault)
-        : NULL;
-    NSMutableData* png = [NSMutableData data];
-    CGImageDestinationRef destination = image != NULL
-        ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png,
-                                            CFSTR("public.png"), 1, NULL)
-        : NULL;
-    if (destination != NULL) {
-        CGImageDestinationAddImage(destination, image, NULL);
-        if (CGImageDestinationFinalize(destination)) {
-            NSString* path = MosaicFramePath();
-            NSData* pngData = [png copy];
-            if ([pngData writeToFile:path atomically:YES]) {
-                if (!MosaicLoggedFramePublish) {
-                    MosaicLoggedFramePublish = YES;
-                    char message[512];
-                    snprintf(message, sizeof(message), "frame PNG published: %s",
-                             path.fileSystemRepresentation);
-                    MosaicLogOpenGLState(message);
-                }
-                fprintf(stdout, "__MOSAIC_FRAME__%s\n", path.fileSystemRepresentation);
-                fflush(stdout);
-            } else if (!MosaicLoggedFramePublish) {
-                MosaicLoggedFramePublish = YES;
-                MosaicLogOpenGLState("frame PNG write failed");
-            }
-        } else if (!MosaicLoggedFramePublish) {
-            MosaicLoggedFramePublish = YES;
-            MosaicLogOpenGLState("frame PNG encoding failed");
-        }
-        CFRelease(destination);
-    } else if (!MosaicLoggedFramePublish) {
-        MosaicLoggedFramePublish = YES;
-        MosaicLogOpenGLState("frame PNG destination creation failed");
-    }
-    if (image != NULL) CFRelease(image);
-    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
-    if (provider != NULL) CGDataProviderRelease(provider);
-}
-
 __attribute__((visibility("default")))
 void* MosaicOpenGLESResolve(const char* name) {
     static void* handle;
-    if (handle == NULL) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         handle = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES",
-                       RTLD_LAZY | RTLD_LOCAL);
-    }
+                        RTLD_LAZY | RTLD_LOCAL);
+    });
     return handle == NULL || name == NULL ? NULL : dlsym(handle, name);
 }
 
-static void MosaicSetCurrentOpenGLTarget(void) {
-    if (MosaicEAGLContext == nil) {
-        MosaicEAGLContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
-        if (MosaicEAGLContext == nil) {
-            MosaicEAGLContext = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
-        }
-        if (MosaicEAGLContext == nil && !MosaicLoggedContextState) {
-            MosaicLoggedContextState = YES;
-            MosaicLogOpenGLState("EAGLContext creation failed for OpenGLES 3 and 2");
-        }
+@interface MOSAICOpenGLBackendState : NSObject {
+@public
+    uint8_t* readbackPixels;
+    size_t readbackCapacity;
+    uint64_t lastPixelHash;
+    BOOL lastPixelHashValid;
+}
+@property(nonatomic, strong) EAGLContext* eaglContext;
+@property(nonatomic, assign) MosaicGLuint framebuffer;
+@property(nonatomic, assign) MosaicGLuint colorTexture;
+@property(nonatomic, assign) MosaicGLuint depthStencilRenderbuffer;
+@property(nonatomic, assign) int width;
+@property(nonatomic, assign) int height;
+@property(nonatomic, assign) BOOL framebufferReady;
+@property(nonatomic, assign) BOOL hasDepthStencil;
+@property(nonatomic, assign) CFAbsoluteTime lastFrameTime;
+@property(nonatomic, assign) BOOL loggedContextState;
+@property(nonatomic, assign) BOOL loggedFrameSkip;
+@property(nonatomic, assign) BOOL loggedFlush;
+@end
+
+@implementation MOSAICOpenGLBackendState
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _width = kMosaicDefaultFramebufferWidth;
+        _height = kMosaicDefaultFramebufferHeight;
     }
-    if (MosaicEAGLContext != nil) {
-        [EAGLContext setCurrentContext:MosaicEAGLContext];
-    }
+    return self;
 }
 
-static void MosaicCreateFramebufferIfNeeded(void) {
-    if (MosaicFramebufferReady || MosaicEAGLContext == nil) {
-        return;
+- (void)dealloc {
+    readbackPixels = NULL;
+    readbackCapacity = 0;
+}
+@end
+
+static MOSAICOpenGLBackendState* MosaicCurrentBackend(void) {
+    id value = NSThread.currentThread.threadDictionary[kMosaicCurrentBackendThreadKey];
+    return [value isKindOfClass:MOSAICOpenGLBackendState.class]
+        ? (MOSAICOpenGLBackendState*)value : nil;
+}
+
+static EAGLRenderingAPI MosaicRenderingAPIForSharedBackend(MOSAICOpenGLBackendState* shared) {
+    if (shared.eaglContext != nil) return shared.eaglContext.API;
+    return kEAGLRenderingAPIOpenGLES3;
+}
+
+static MOSAICOpenGLBackendState* MosaicBackendForContext(id context, BOOL create) {
+    if (context == nil) return nil;
+    MOSAICOpenGLBackendState* backend =
+        objc_getAssociatedObject(context, &kMosaicOpenGLBackendKey);
+    if (backend != nil || !create) return backend;
+
+    @synchronized (context) {
+        backend = objc_getAssociatedObject(context, &kMosaicOpenGLBackendKey);
+        if (backend != nil) return backend;
+
+        id shareContext = objc_getAssociatedObject(context, &kMosaicOpenGLShareContextKey);
+        MOSAICOpenGLBackendState* sharedBackend =
+            shareContext != nil ? MosaicBackendForContext(shareContext, YES) : nil;
+        backend = [[MOSAICOpenGLBackendState alloc] init];
+
+        EAGLRenderingAPI api = MosaicRenderingAPIForSharedBackend(sharedBackend);
+        if (sharedBackend.eaglContext != nil) {
+            backend.eaglContext = [[EAGLContext alloc]
+                initWithAPI:api sharegroup:sharedBackend.eaglContext.sharegroup];
+        } else {
+            backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
+            if (backend.eaglContext == nil && api != kEAGLRenderingAPIOpenGLES2) {
+                api = kEAGLRenderingAPIOpenGLES2;
+                backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
+            }
+        }
+
+        if (backend.eaglContext == nil) {
+            MosaicLogOpenGLState("EAGLContext creation failed for compatibility context");
+            return nil;
+        }
+        objc_setAssociatedObject(context, &kMosaicOpenGLBackendKey, backend,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        MosaicSemanticBindHostObject(context, backend.eaglContext);
     }
+    return backend;
+}
+
+static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend) {
+    if (backend == nil || backend.eaglContext == nil) return;
+    EAGLContext* previous = EAGLContext.currentContext;
+    [EAGLContext setCurrentContext:backend.eaglContext];
+
+    typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
+    DeleteProc deleteFramebuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteFramebuffers");
+    DeleteProc deleteTextures = (DeleteProc)MosaicOpenGLESResolve("glDeleteTextures");
+    DeleteProc deleteRenderbuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
+    if (backend.framebuffer != 0 && deleteFramebuffers != NULL)
+        deleteFramebuffers(1, &_framebuffer);
+    if (backend.colorTexture != 0 && deleteTextures != NULL)
+        deleteTextures(1, &_colorTexture);
+    if (backend.depthStencilRenderbuffer != 0 && deleteRenderbuffers != NULL)
+        deleteRenderbuffers(1, &_depthStencilRenderbuffer);
+
+    backend.framebuffer = 0;
+    backend.colorTexture = 0;
+    backend.depthStencilRenderbuffer = 0;
+    backend.framebufferReady = NO;
+    backend.hasDepthStencil = NO;
+    if (previous != backend.eaglContext) [EAGLContext setCurrentContext:previous];
+}
+
+static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
+    if (backend == nil || backend.eaglContext == nil) return NO;
+    if (backend.framebufferReady) return YES;
+    if (![EAGLContext setCurrentContext:backend.eaglContext]) return NO;
+
     typedef void (*GenProc)(MosaicGLsizei, MosaicGLuint*);
     typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
     typedef void (*TexParamProc)(MosaicGLenum, MosaicGLenum, MosaicGLint);
@@ -173,7 +199,12 @@ static void MosaicCreateFramebufferIfNeeded(void) {
                                  MosaicGLenum, MosaicGLenum, const MosaicGLvoid*);
     typedef void (*FramebufferTextureProc)(MosaicGLenum, MosaicGLenum,
                                            MosaicGLenum, MosaicGLuint, MosaicGLint);
+    typedef void (*RenderbufferStorageProc)(MosaicGLenum, MosaicGLenum,
+                                            MosaicGLsizei, MosaicGLsizei);
+    typedef void (*FramebufferRenderbufferProc)(MosaicGLenum, MosaicGLenum,
+                                                MosaicGLenum, MosaicGLuint);
     typedef MosaicGLenum (*CheckFramebufferProc)(MosaicGLenum);
+
     GenProc genFramebuffers = (GenProc)MosaicOpenGLESResolve("glGenFramebuffers");
     BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
     GenProc genTextures = (GenProc)MosaicOpenGLESResolve("glGenTextures");
@@ -182,88 +213,102 @@ static void MosaicCreateFramebufferIfNeeded(void) {
     TexImageProc texImage2D = (TexImageProc)MosaicOpenGLESResolve("glTexImage2D");
     FramebufferTextureProc framebufferTexture2D =
         (FramebufferTextureProc)MosaicOpenGLESResolve("glFramebufferTexture2D");
+    GenProc genRenderbuffers = (GenProc)MosaicOpenGLESResolve("glGenRenderbuffers");
+    BindProc bindRenderbuffer = (BindProc)MosaicOpenGLESResolve("glBindRenderbuffer");
+    RenderbufferStorageProc renderbufferStorage =
+        (RenderbufferStorageProc)MosaicOpenGLESResolve("glRenderbufferStorage");
+    FramebufferRenderbufferProc framebufferRenderbuffer =
+        (FramebufferRenderbufferProc)MosaicOpenGLESResolve("glFramebufferRenderbuffer");
     CheckFramebufferProc checkFramebuffer =
         (CheckFramebufferProc)MosaicOpenGLESResolve("glCheckFramebufferStatus");
+
     if (genFramebuffers == NULL || bindFramebuffer == NULL || genTextures == NULL ||
         bindTexture == NULL || texParameteri == NULL || texImage2D == NULL ||
-        framebufferTexture2D == NULL) {
-        if (!MosaicLoggedFrameSkip) {
-            MosaicLoggedFrameSkip = YES;
-            MosaicLogOpenGLState("OpenGLES framebuffer entry points unavailable");
+        framebufferTexture2D == NULL || checkFramebuffer == NULL) {
+        if (!backend.loggedFrameSkip) {
+            backend.loggedFrameSkip = YES;
+            MosaicLogOpenGLState("required GLES framebuffer entry points unavailable");
         }
-        return;
+        return NO;
     }
 
-    genFramebuffers(1, &MosaicFramebuffer);
-    bindFramebuffer(0x8D40, MosaicFramebuffer);
-    genTextures(1, &MosaicColorTexture);
-    bindTexture(0x0DE1, MosaicColorTexture);
-    texParameteri(0x0DE1, 0x2801, 0x2601);
-    texParameteri(0x0DE1, 0x2800, 0x2601);
-    texImage2D(0x0DE1, 0, 0x1908, MosaicFramebufferWidth,
-               MosaicFramebufferHeight, 0, 0x1908, 0x1401, NULL);
-    framebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, MosaicColorTexture, 0);
-    const MosaicGLenum status = checkFramebuffer != NULL ? checkFramebuffer(0x8D40) : 0x8CD5;
-    MosaicFramebufferReady = status == 0x8CD5;
-    if (!MosaicLoggedContextState) {
-        MosaicLoggedContextState = YES;
-        char message[128];
-        snprintf(message, sizeof(message), "EAGL framebuffer %s (status=0x%04x)",
-                 MosaicFramebufferReady ? "ready" : "incomplete", status);
+    genFramebuffers(1, &backend->_framebuffer);
+    bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
+    genTextures(1, &backend->_colorTexture);
+    bindTexture(kMosaicGLTexture2D, backend.colorTexture);
+    texParameteri(kMosaicGLTexture2D, 0x2801, 0x2601);
+    texParameteri(kMosaicGLTexture2D, 0x2800, 0x2601);
+    texImage2D(kMosaicGLTexture2D, 0, kMosaicGLRGBA,
+               backend.width, backend.height, 0,
+               kMosaicGLRGBA, kMosaicGLUnsignedByte, NULL);
+    framebufferTexture2D(kMosaicGLFramebuffer, kMosaicGLColorAttachment0,
+                         kMosaicGLTexture2D, backend.colorTexture, 0);
+
+    if (genRenderbuffers != NULL && bindRenderbuffer != NULL &&
+        renderbufferStorage != NULL && framebufferRenderbuffer != NULL) {
+        genRenderbuffers(1, &backend->_depthStencilRenderbuffer);
+        bindRenderbuffer(kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+        renderbufferStorage(kMosaicGLRenderbuffer, kMosaicGLDepth24Stencil8,
+                            backend.width, backend.height);
+        framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLDepthAttachment,
+                                kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+        framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLStencilAttachment,
+                                kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+    }
+
+    const MosaicGLenum status = checkFramebuffer(kMosaicGLFramebuffer);
+    backend.framebufferReady = status == kMosaicGLFramebufferComplete;
+    backend.hasDepthStencil = backend.framebufferReady && backend.depthStencilRenderbuffer != 0;
+    if (!backend.framebufferReady && backend.depthStencilRenderbuffer != 0) {
+        // A GLES2 implementation without packed depth/stencil support is still
+        // allowed to expose a truthful color-only target; do not claim 24/8 in
+        // the pixel format in that case.
+        if (framebufferRenderbuffer != NULL) {
+            framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLDepthAttachment,
+                                    kMosaicGLRenderbuffer, 0);
+            framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLStencilAttachment,
+                                    kMosaicGLRenderbuffer, 0);
+        }
+        typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
+        DeleteProc deleteRenderbuffers =
+            (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
+        if (deleteRenderbuffers != NULL)
+            deleteRenderbuffers(1, &backend->_depthStencilRenderbuffer);
+        backend.depthStencilRenderbuffer = 0;
+        status = checkFramebuffer(kMosaicGLFramebuffer);
+        backend.framebufferReady = status == kMosaicGLFramebufferComplete;
+        backend.hasDepthStencil = NO;
+    }
+
+    if (!backend.loggedContextState) {
+        backend.loggedContextState = YES;
+        char message[192];
+        snprintf(message, sizeof(message),
+                 "context=%p EAGL API=%lu framebuffer %s %dx%d depthStencil=%s status=0x%04x",
+                 (__bridge void*)backend.eaglContext,
+                 (unsigned long)backend.eaglContext.API,
+                 backend.framebufferReady ? "ready" : "incomplete",
+                 backend.width, backend.height,
+                 backend.hasDepthStencil ? "24/8" : "none",
+                 status);
         MosaicLogOpenGLState(message);
     }
-}
-
-__attribute__((visibility("default")))
-void MosaicOpenGLContextMakeCurrent(void* context) {
-    (void)context;
-    MosaicSetCurrentOpenGLTarget();
-    MosaicCreateFramebufferIfNeeded();
-    if (!MosaicFramebufferReady && !MosaicLoggedFrameSkip) {
-        MosaicLoggedFrameSkip = YES;
-        MosaicLogOpenGLState("makeCurrentContext has no drawable framebuffer");
-    }
-    if (!MosaicFramebufferReady) {
-        return;
-    }
-    typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
-    typedef void (*ViewportProc)(MosaicGLint, MosaicGLint, MosaicGLsizei, MosaicGLsizei);
-    BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
-    ViewportProc viewport = (ViewportProc)MosaicOpenGLESResolve("glViewport");
-    if (bindFramebuffer != NULL) {
-        bindFramebuffer(0x8D40, MosaicFramebuffer);
-    }
-    if (viewport != NULL) {
-        viewport(0, 0, MosaicFramebufferWidth, MosaicFramebufferHeight);
-    }
-}
-
-__attribute__((visibility("default")))
-unsigned int MosaicOpenGLDefaultFramebuffer(void) {
-    return MosaicFramebuffer;
+    return backend.framebufferReady;
 }
 
 static NSString* MosaicFramePath(void) {
     const char* rawKey = getenv("MOSAIC_GUEST_FRAME_KEY");
     NSString* key = [NSString stringWithUTF8String:rawKey ?: ""];
-    if (key.length == 0) {
-        key = [NSString stringWithFormat:@"pid-%d", getpid()];
-    }
+    if (key.length == 0) key = [NSString stringWithFormat:@"pid-%d", getpid()];
     NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
         @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
     NSMutableString* safe = [NSMutableString string];
     for (NSUInteger index = 0; index < key.length; ++index) {
         unichar character = [key characterAtIndex:index];
-        if ([allowed characterIsMember:character]) {
-            [safe appendFormat:@"%C", character];
-        }
+        if ([allowed characterIsMember:character]) [safe appendFormat:@"%C", character];
     }
     NSURL* groupURL = MosaicRunnerContainerURL();
     if (groupURL == nil) {
-        if (!MosaicLoggedFramePublish) {
-            MosaicLoggedFramePublish = YES;
-            MosaicLogOpenGLState("runner app-group unavailable; using extension temporary directory");
-        }
         return [NSTemporaryDirectory() stringByAppendingPathComponent:
             [NSString stringWithFormat:@"mosaic-%@.png", safe]];
     }
@@ -275,40 +320,89 @@ static NSString* MosaicFramePath(void) {
         [NSString stringWithFormat:@"%@.png", safe]];
 }
 
-static void MosaicPublishFramebuffer(void) {
+static void MosaicEncodeAndPublishFrame(const uint8_t* source,
+                                        size_t byteCount,
+                                        size_t rowBytes,
+                                        int width,
+                                        int height) {
+    if (source == NULL || byteCount == 0 || width <= 0 || height <= 0) return;
+    uint8_t* pixels = (uint8_t*)malloc(byteCount);
+    uint8_t* row = (uint8_t*)malloc(rowBytes);
+    if (pixels == NULL || row == NULL) {
+        free(pixels);
+        free(row);
+        return;
+    }
+    memcpy(pixels, source, byteCount);
+    for (int y = 0; y < height / 2; ++y) {
+        uint8_t* top = pixels + (size_t)y * rowBytes;
+        uint8_t* bottom = pixels + (size_t)(height - y - 1) * rowBytes;
+        memcpy(row, top, rowBytes);
+        memcpy(top, bottom, rowBytes);
+        memcpy(bottom, row, rowBytes);
+    }
+    free(row);
+
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount,
+        [](void*, const void* data, size_t) { free((void*)data); });
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGImageRef image = provider != NULL && colorSpace != NULL
+        ? CGImageCreate(width, height, 8, 32, rowBytes, colorSpace,
+                        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
+                        provider, NULL, false, kCGRenderingIntentDefault)
+        : NULL;
+    NSMutableData* png = [NSMutableData data];
+    CGImageDestinationRef destination = image != NULL
+        ? CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png,
+                                            CFSTR("public.png"), 1, NULL)
+        : NULL;
+    if (destination != NULL) {
+        CGImageDestinationAddImage(destination, image, NULL);
+        if (CGImageDestinationFinalize(destination)) {
+            NSString* path = MosaicFramePath();
+            if ([png writeToFile:path atomically:YES]) {
+                if (!MosaicLoggedFramePublish) {
+                    MosaicLoggedFramePublish = YES;
+                    char message[512];
+                    snprintf(message, sizeof(message), "frame PNG published: %s",
+                             path.fileSystemRepresentation);
+                    MosaicLogOpenGLState(message);
+                }
+                fprintf(stdout, "__MOSAIC_FRAME__%s\n", path.fileSystemRepresentation);
+                fflush(stdout);
+            }
+        }
+        CFRelease(destination);
+    }
+    if (image != NULL) CFRelease(image);
+    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+    if (provider != NULL) CGDataProviderRelease(provider);
+    else free(pixels);
+}
+
+static void MosaicPublishFramebuffer(MOSAICOpenGLBackendState* backend) {
     MosaicPollInputEvents();
-    if (!MosaicFramebufferReady || MosaicEAGLContext == nil) {
-        if (!MosaicLoggedFrameSkip) {
-            MosaicLoggedFrameSkip = YES;
-            MosaicLogOpenGLState("flush skipped: drawable framebuffer is not ready");
+    if (backend == nil || !backend.framebufferReady || backend.eaglContext == nil) {
+        if (backend != nil && !backend.loggedFrameSkip) {
+            backend.loggedFrameSkip = YES;
+            MosaicLogOpenGLState("flush skipped: context drawable is not ready");
         }
         return;
     }
+
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    CFTimeInterval frameInterval = MosaicFrameInterval;
+    CFTimeInterval frameInterval = kMosaicFrameInterval;
     if (@available(iOS 11.0, *)) {
         NSProcessInfoThermalState thermalState = NSProcessInfo.processInfo.thermalState;
-        if (thermalState == NSProcessInfoThermalStateSerious) {
-            frameInterval = 1.0 / 8.0;
-        } else if (thermalState == NSProcessInfoThermalStateCritical) {
-            frameInterval = 1.0 / 4.0;
-        }
-        if (frameInterval != MosaicFrameInterval && !MosaicLoggedThermalThrottle) {
+        if (thermalState == NSProcessInfoThermalStateSerious) frameInterval = 1.0 / 8.0;
+        else if (thermalState == NSProcessInfoThermalStateCritical) frameInterval = 1.0 / 4.0;
+        if (frameInterval != kMosaicFrameInterval && !MosaicLoggedThermalThrottle) {
             MosaicLoggedThermalThrottle = YES;
             MosaicLogOpenGLState("thermal state elevated; frame stream throttled");
         }
     }
-    if (MosaicLastFrameTime > 0.0) {
-        CFTimeInterval remaining = frameInterval - (now - MosaicLastFrameTime);
-        if (remaining > 0.0) {
-            usleep((useconds_t)(remaining * 1000000.0));
-            now = CFAbsoluteTimeGetCurrent();
-        }
-    }
-    if (MosaicLastFrameTime > 0.0 && now - MosaicLastFrameTime < frameInterval) {
-        return;
-    }
-    MosaicLastFrameTime = now;
+    if (backend.lastFrameTime > 0.0 && now - backend.lastFrameTime < frameInterval) return;
+    backend.lastFrameTime = now;
 
     typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
     typedef void (*ReadPixelsProc)(MosaicGLint, MosaicGLint, MosaicGLsizei,
@@ -316,192 +410,148 @@ static void MosaicPublishFramebuffer(void) {
                                    MosaicGLvoid*);
     BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
     ReadPixelsProc readPixels = (ReadPixelsProc)MosaicOpenGLESResolve("glReadPixels");
-    if (bindFramebuffer == NULL || readPixels == NULL) {
-        if (!MosaicLoggedFrameSkip) {
-            MosaicLoggedFrameSkip = YES;
-            MosaicLogOpenGLState("flush skipped: glBindFramebuffer/glReadPixels unavailable");
-        }
-        return;
+    if (bindFramebuffer == NULL || readPixels == NULL) return;
+    [EAGLContext setCurrentContext:backend.eaglContext];
+    bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
+
+    const size_t rowBytes = (size_t)backend.width * 4;
+    if (rowBytes == 0 || (size_t)backend.height > SIZE_MAX / rowBytes) return;
+    const size_t byteCount = rowBytes * (size_t)backend.height;
+    if (backend->readbackCapacity < byteCount) {
+        uint8_t* grown = (uint8_t*)realloc(backend->readbackPixels, byteCount);
+        if (grown == NULL) return;
+        backend->readbackPixels = grown;
+        backend->readbackCapacity = byteCount;
     }
-    [EAGLContext setCurrentContext:MosaicEAGLContext];
-    bindFramebuffer(0x8D40, MosaicFramebuffer);
-    const size_t rowBytes = (size_t)MosaicFramebufferWidth * 4;
-    const size_t byteCount = rowBytes * (size_t)MosaicFramebufferHeight;
-    if (MosaicReadbackCapacity < byteCount) {
-        uint8_t* pixels = (uint8_t*)realloc(MosaicReadbackPixels, byteCount);
-        if (pixels != NULL) {
-            MosaicReadbackPixels = pixels;
-            MosaicReadbackCapacity = byteCount;
-        }
-    }
-    if (MosaicReadbackPixels == NULL) {
-        if (!MosaicLoggedFrameSkip) {
-            MosaicLoggedFrameSkip = YES;
-            MosaicLogOpenGLState("flush skipped: framebuffer readback allocation failed");
-        }
-        return;
-    }
-    readPixels(0, 0, MosaicFramebufferWidth, MosaicFramebufferHeight,
-               0x1908, 0x1401, MosaicReadbackPixels);
+    readPixels(0, 0, backend.width, backend.height,
+               kMosaicGLRGBA, kMosaicGLUnsignedByte, backend->readbackPixels);
+
     uint64_t pixelHash = 1469598103934665603ULL;
     for (size_t index = 0; index < byteCount; index += 16) {
-        pixelHash ^= MosaicReadbackPixels[index];
+        pixelHash ^= backend->readbackPixels[index];
         pixelHash *= 1099511628211ULL;
     }
-    if (MosaicLastPixelHashValid && pixelHash == MosaicLastPixelHash) {
-        return;
-    }
-    if (!__sync_bool_compare_and_swap(&MosaicFrameEncodeBusy, 0, 1)) {
-        return;
-    }
+    if (backend->lastPixelHashValid && pixelHash == backend->lastPixelHash) return;
+    backend->lastPixelHash = pixelHash;
+    backend->lastPixelHashValid = YES;
+
+    if (!__sync_bool_compare_and_swap(&MosaicFrameEncodeBusy, 0, 1)) return;
     if (MosaicEncodeCapacity < byteCount) {
-        uint8_t* pixels = (uint8_t*)realloc(MosaicEncodePixels, byteCount);
-        if (pixels != NULL) {
-            MosaicEncodePixels = pixels;
-            MosaicEncodeCapacity = byteCount;
+        uint8_t* grown = (uint8_t*)realloc(MosaicEncodePixels, byteCount);
+        if (grown == NULL) {
+            __sync_lock_release(&MosaicFrameEncodeBusy);
+            return;
         }
+        MosaicEncodePixels = grown;
+        MosaicEncodeCapacity = byteCount;
     }
-    if (MosaicEncodePixels == NULL || MosaicEncodeCapacity < byteCount) {
-        __sync_lock_release(&MosaicFrameEncodeBusy);
-        if (!MosaicLoggedFrameSkip) {
-            MosaicLoggedFrameSkip = YES;
-            MosaicLogOpenGLState("flush skipped: asynchronous frame allocation failed");
-        }
-        return;
-    }
-    MosaicLastPixelHash = pixelHash;
-    MosaicLastPixelHashValid = YES;
-    memcpy(MosaicEncodePixels, MosaicReadbackPixels, byteCount);
+    memcpy(MosaicEncodePixels, backend->readbackPixels, byteCount);
+    const int width = backend.width;
+    const int height = backend.height;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        MosaicEncodeAndPublishFrame(MosaicEncodePixels, byteCount, rowBytes);
+        MosaicEncodeAndPublishFrame(MosaicEncodePixels, byteCount, rowBytes, width, height);
         __sync_lock_release(&MosaicFrameEncodeBusy);
     });
 }
 
 __attribute__((visibility("default")))
-void MosaicOpenGLContextFlush(void* context) {
-    (void)context;
-    if (!MosaicLoggedFlush) {
-        MosaicLoggedFlush = YES;
+void MosaicOpenGLContextConfigure(void* contextPointer, void* shareContextPointer) {
+    id context = (__bridge id)contextPointer;
+    id shareContext = (__bridge id)shareContextPointer;
+    if (context == nil) return;
+    objc_setAssociatedObject(context, &kMosaicOpenGLShareContextKey, shareContext,
+                             OBJC_ASSOCIATION_ASSIGN);
+}
+
+__attribute__((visibility("default")))
+void MosaicOpenGLContextSetDrawableSize(void* contextPointer, double width, double height) {
+    id context = (__bridge id)contextPointer;
+    if (context == nil || !isfinite(width) || !isfinite(height) ||
+        width < 1.0 || height < 1.0) return;
+    const int newWidth = (int)MIN((double)kMosaicMaximumFramebufferExtent, ceil(width));
+    const int newHeight = (int)MIN((double)kMosaicMaximumFramebufferExtent, ceil(height));
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
+    if (backend == nil || (backend.width == newWidth && backend.height == newHeight)) return;
+    MosaicDeleteFramebufferObjects(backend);
+    backend.width = newWidth;
+    backend.height = newHeight;
+    backend->lastPixelHashValid = NO;
+}
+
+__attribute__((visibility("default")))
+void MosaicOpenGLContextMakeCurrent(void* contextPointer) {
+    id context = (__bridge id)contextPointer;
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
+    if (backend == nil || ![EAGLContext setCurrentContext:backend.eaglContext]) return;
+    NSThread.currentThread.threadDictionary[kMosaicCurrentBackendThreadKey] = backend;
+    if (!MosaicCreateFramebufferIfNeeded(backend)) return;
+
+    typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
+    typedef void (*ViewportProc)(MosaicGLint, MosaicGLint, MosaicGLsizei, MosaicGLsizei);
+    BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
+    ViewportProc viewport = (ViewportProc)MosaicOpenGLESResolve("glViewport");
+    if (bindFramebuffer != NULL) bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
+    if (viewport != NULL) viewport(0, 0, backend.width, backend.height);
+}
+
+__attribute__((visibility("default")))
+void MosaicOpenGLContextClearCurrentTarget(void) {
+    [NSThread.currentThread.threadDictionary removeObjectForKey:kMosaicCurrentBackendThreadKey];
+    [EAGLContext setCurrentContext:nil];
+}
+
+__attribute__((visibility("default")))
+unsigned int MosaicOpenGLDefaultFramebuffer(void) {
+    MOSAICOpenGLBackendState* backend = MosaicCurrentBackend();
+    return backend != nil && backend.framebufferReady ? backend.framebuffer : 0;
+}
+
+__attribute__((visibility("default")))
+BOOL MosaicOpenGLContextHasDepthStencil(void* contextPointer) {
+    id context = (__bridge id)contextPointer;
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
+    if (backend == nil) return NO;
+    if (!backend.framebufferReady) {
+        EAGLContext* previous = EAGLContext.currentContext;
+        MosaicCreateFramebufferIfNeeded(backend);
+        if (previous != backend.eaglContext) [EAGLContext setCurrentContext:previous];
+    }
+    return backend.hasDepthStencil;
+}
+
+__attribute__((visibility("default")))
+void MosaicOpenGLContextFlush(void* contextPointer) {
+    id context = (__bridge id)contextPointer;
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, NO);
+    if (backend == nil) return;
+    if (!backend.loggedFlush) {
+        backend.loggedFlush = YES;
         MosaicLogOpenGLState("NSOpenGLContext flushBuffer received");
     }
-    MosaicPublishFramebuffer();
+    MosaicOpenGLContextMakeCurrent(contextPointer);
+    MosaicPublishFramebuffer(backend);
 }
 
 __attribute__((visibility("default")))
-void MosaicOpenGLContextUpdate(void* context) {
-    MosaicOpenGLContextMakeCurrent(context);
+void MosaicOpenGLContextUpdate(void* contextPointer) {
+    MosaicOpenGLContextMakeCurrent(contextPointer);
 }
 
 __attribute__((visibility("default")))
-void MosaicOpenGLContextSetValues(void* context, const MosaicGLint* values,
+void MosaicOpenGLContextSetValues(void* contextPointer, const MosaicGLint* values,
                                   NSInteger parameter) {
-    (void)context;
+    (void)contextPointer;
     (void)values;
     (void)parameter;
+    // Parameter state is owned by the NSOpenGLContext semantic surface. The
+    // GLES backend only receives values that require a concrete host action.
 }
 
-typedef unsigned int MOSAIC_GLuint;
-@interface NSOpenGLPixelFormat : MOSAICAppKitStub
-- (instancetype)initWithAttributes:(const MOSAIC_GLuint*)attributes;
-- (NSInteger)numberOfVirtualScreens;
-- (void)getValues:(MosaicGLint*)values
-     forAttribute:(MOSAIC_GLuint)attribute
- forVirtualScreen:(NSInteger)screen;
-@end
-@implementation NSOpenGLPixelFormat
-- (instancetype)initWithAttributes:(const MOSAIC_GLuint*)attributes {
-    (void)attributes;
-    return [super init];
-}
-- (NSInteger)numberOfVirtualScreens {
-    return 1;
-}
-- (void)getValues:(MosaicGLint*)values
-     forAttribute:(MOSAIC_GLuint)attribute
- forVirtualScreen:(NSInteger)screen {
-    (void)screen;
-    if (values == NULL) return;
-    // Match the capabilities exposed by the EAGL-backed target. These values
-    // are consumed by Qt's QCocoa surface-format negotiation before it
-    // adopts the compatibility context.
-    switch (attribute) {
-        case 5:  // NSOpenGLPFADoubleBuffer
-        case 73: // NSOpenGLPFAAccelerated
-            *values = 1;
-            break;
-        case 8:  // NSOpenGLPFAColorSize
-            *values = 32;
-            break;
-        case 11: // NSOpenGLPFAAlphaSize
-            *values = 8;
-            break;
-        case 12: // NSOpenGLPFADepthSize
-            *values = 24;
-            break;
-        case 13: // NSOpenGLPFAStencilSize
-            *values = 8;
-            break;
-        default:
-            *values = 0;
-            break;
-    }
-}
-@end
+// Class identities only. Their behavioral surface is installed centrally by
+// MosaicAppKitQtOpenGL.inc so there is exactly one source of Objective-C
+// semantics instead of a second set of fallback implementations here.
+@interface NSOpenGLPixelFormat : MOSAICAppKitStub @end
+@implementation NSOpenGLPixelFormat @end
 
-@interface NSOpenGLContext : MOSAICAppKitStub
-{
-    NSOpenGLPixelFormat* _pixelFormat;
-}
-+ (instancetype)currentContext;
-+ (void)clearCurrentContext;
-- (instancetype)initWithFormat:(NSOpenGLPixelFormat*)format shareContext:(id)share;
-- (NSOpenGLPixelFormat*)pixelFormat;
-- (void)setView:(id)view;
-- (void)makeCurrentContext;
-- (void)update;
-- (void)flushBuffer;
-- (void)getValues:(MosaicGLint*)values forParameter:(NSInteger)parameter;
-- (void)setValues:(const MOSAIC_GLuint*)values forParameter:(NSInteger)parameter;
-@end
-@implementation NSOpenGLContext
-+ (instancetype)currentContext {
-    return MosaicCurrentOpenGLContext;
-}
-+ (void)clearCurrentContext {
-    MosaicCurrentOpenGLContext = nil;
-}
-- (instancetype)initWithFormat:(NSOpenGLPixelFormat*)format shareContext:(id)share {
-    (void)share;
-    self = [super init];
-    if (self != nil) {
-        _pixelFormat = format ?: [[NSOpenGLPixelFormat alloc] initWithAttributes:NULL];
-    }
-    return self;
-}
-- (NSOpenGLPixelFormat*)pixelFormat {
-    return _pixelFormat;
-}
-- (void)setView:(id)view {
-    (void)view;
-}
-- (void)makeCurrentContext {
-    MosaicCurrentOpenGLContext = self;
-    MosaicOpenGLContextMakeCurrent((__bridge void*)self);
-}
-- (void)update {
-    MosaicOpenGLContextUpdate((__bridge void*)self);
-}
-- (void)flushBuffer {
-    MosaicOpenGLContextFlush((__bridge void*)self);
-}
-- (void)getValues:(MosaicGLint*)values forParameter:(NSInteger)parameter {
-    if (values == NULL) return;
-    // NSOpenGLCPSwapInterval is 222; report a synchronized swap interval so
-    // Qt does not busy-loop while the EAGL surface is being published.
-    *values = parameter == 222 ? 1 : 0;
-}
-- (void)setValues:(const MOSAIC_GLuint*)values forParameter:(NSInteger)parameter {
-    MosaicOpenGLContextSetValues((__bridge void*)self, (const MosaicGLint*)values, parameter);
-}
-@end
+@interface NSOpenGLContext : MOSAICAppKitStub @end
+@implementation NSOpenGLContext @end
