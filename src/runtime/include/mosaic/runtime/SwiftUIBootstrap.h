@@ -7,6 +7,7 @@
  * Module: determines whether a SwiftUI guest can reuse Mosaic's existing
  * presentation, scene, input and lifecycle backends without a parallel stack.
  * Changelog:
+ * - 2026-08-30: validate SwiftUI/AppKit facade availability through ShimRegistry.
  * - 2026-08-30: initial shared-backend SwiftUI bootstrap policy.
  */
 #pragma once
@@ -15,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include <mosaic/compatibility/ShimRegistry.h>
 #include <mosaic/compatibility/SwiftRuntimeInspector.h>
 
 namespace mosaic::runtime {
@@ -73,6 +75,14 @@ class SwiftUIBootstrapPlanner {
 public:
     SwiftUIBootstrapPlan plan(
         const compatibility::SwiftRuntimeProfile& profile,
+        const SwiftUIBootstrapCapabilities& capabilities = {}) const;
+
+    /// Registry-aware path used by product/runtime callers. This validates the
+    /// same PR #19 shim route that Mach-O rewriting consumes, so bootstrap and
+    /// dependency patching cannot silently drift into separate policy stores.
+    SwiftUIBootstrapPlan plan(
+        const compatibility::SwiftRuntimeProfile& profile,
+        const compatibility::ShimRegistry& registry,
         const SwiftUIBootstrapCapabilities& capabilities = {}) const;
 };
 

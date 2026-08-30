@@ -7,6 +7,7 @@
  * Module: fail-closed policy for routing SwiftUI guests through existing
  * Mosaic backends instead of creating a second presentation/runtime stack.
  * Changelog:
+ * - 2026-08-30: bind facade readiness to the shared ShimRegistry route.
  * - 2026-08-30: initial shared-backend SwiftUI bootstrap policy.
  */
 #include <mosaic/runtime/SwiftUIBootstrap.h>
@@ -20,6 +21,16 @@ void block(SwiftUIBootstrapPlan& plan, std::string message) {
     plan.ready = false;
     plan.disposition = SwiftUIBootstrapDisposition::Unsupported;
     plan.blockers.push_back(std::move(message));
+}
+
+bool matureRoute(const compatibility::ShimDescriptor* descriptor) {
+    if (descriptor == nullptr || descriptor->runtimeInstallName.empty()) return false;
+    if (descriptor->maturity != compatibility::ShimMaturity::Implemented &&
+        descriptor->maturity != compatibility::ShimMaturity::FunctionalSubset) {
+        return false;
+    }
+    return descriptor->implementation == compatibility::ShimImplementation::NativeAugmented ||
+           descriptor->implementation == compatibility::ShimImplementation::MosaicReimplementation;
 }
 
 }  // namespace
@@ -68,6 +79,30 @@ SwiftUIBootstrapPlan SwiftUIBootstrapPlanner::plan(
                           framework);
     }
 
+    return result;
+}
+
+SwiftUIBootstrapPlan SwiftUIBootstrapPlanner::plan(
+    const compatibility::SwiftRuntimeProfile& profile,
+    const compatibility::ShimRegistry& registry,
+    const SwiftUIBootstrapCapabilities& capabilities) const {
+    auto result = plan(profile, capabilities);
+    if (!profile.usesSwiftUI) return result;
+
+    const auto* swiftUI = registry.resolve("SwiftUI");
+    if (!matureRoute(swiftUI) ||
+        swiftUI->implementation != compatibility::ShimImplementation::NativeAugmented) {
+        block(result,
+              "shared ShimRegistry has no mature NativeAugmented SwiftUI facade route");
+    }
+
+    if (profile.usesAppKitInterop) {
+        const auto* appKit = registry.resolve("AppKit");
+        if (!matureRoute(appKit)) {
+            block(result,
+                  "shared ShimRegistry has no mature AppKit interoperability route");
+        }
+    }
     return result;
 }
 
