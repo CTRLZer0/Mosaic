@@ -7,6 +7,7 @@
  * Module: Multi-source runtime/toolchain/compatibility catalog discovery,
  *         install/update and rollback.
  * Changelog:
+ * - 2026-08-29: install signed-app bootstrap archives without requiring the remote catalog.
  * - 2026-08-29: expose compatibility-pack payload identity and activation root.
  * - 2026-08-29: expose the canonical package-store root to runtime consumers.
  * - 2026-08-29: add persistent user sources, per-source schedules and provenance.
@@ -109,6 +110,16 @@ typedef NS_ENUM(NSUInteger, MOSAICRuntimePayloadKind) {
                                     NSError* _Nullable error))completion;
 - (void)installUpdate:(MOSAICRuntimeUpdateInfo*)info
            completion:(void (^)(NSError* _Nullable error))completion;
+
+/// Installs one bootstrap package shipped inside the signed Mosaic application.
+/// The archive is still checked against the canonical manifest SHA-256/size and
+/// follows the same Mach-O patch/sign, package-store install and atomic ACTIVE
+/// transition used by network updates. Existing equal/newer ACTIVE versions are
+/// left untouched. This API is synchronous and must be called off the main thread.
+- (BOOL)installBundledBootstrapArchiveAtURL:(NSURL*)archiveURL
+                                manifestURL:(NSURL*)manifestURL
+                                      error:(NSError**)error;
+
 - (BOOL)rollbackPackageID:(NSString*)packageID error:(NSError**)error;
 - (nullable NSString*)activeVersionForPackageID:(NSString*)packageID;
 @end
