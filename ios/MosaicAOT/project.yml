@@ -304,6 +304,7 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGL.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGLSurface.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitLayer.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitData.m
