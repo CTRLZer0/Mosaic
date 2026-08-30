@@ -14,6 +14,8 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
+set(MOSAIC_QT_QPA_PACKAGE_DIR "" CACHE PATH
+    "Optional directory produced by tools/mosaic-qt-qpa/build_matrix.py")
 
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
@@ -33,6 +35,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicQtQPAStaging.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
@@ -143,6 +146,26 @@ set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
 set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources/CompatibilityProfiles)
 
+# QPA facades are optional build artifacts. Embed every exact-minor facade that
+# exists in the package; missing families remain fail-closed at runtime.
+set(MOSAIC_QT_QPA_RESOURCES)
+if(MOSAIC_QT_QPA_PACKAGE_DIR)
+    foreach(_family IN ITEMS 6.8 6.9 6.10 6.11)
+        set(_facade "${MOSAIC_QT_QPA_PACKAGE_DIR}/MosaicQtQPA/${_family}/platforms/libqmosaic.dylib")
+        if(EXISTS "${_facade}")
+            list(APPEND MOSAIC_QT_QPA_RESOURCES "${_facade}")
+            set_source_files_properties("${_facade}" PROPERTIES
+                MACOSX_PACKAGE_LOCATION "Resources/MosaicQtQPA/${_family}/platforms")
+        endif()
+    endforeach()
+    set(_manifest "${MOSAIC_QT_QPA_PACKAGE_DIR}/MosaicQtQPA/manifest.json")
+    if(EXISTS "${_manifest}")
+        list(APPEND MOSAIC_QT_QPA_RESOURCES "${_manifest}")
+        set_source_files_properties("${_manifest}" PROPERTIES
+            MACOSX_PACKAGE_LOCATION "Resources/MosaicQtQPA")
+    endif()
+endif()
+
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/MosaicMobile-Info.plist"
@@ -152,6 +175,9 @@ set_target_properties(mosaic_mobile_host PROPERTIES
         "${CMAKE_CURRENT_SOURCE_DIR}/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
+if(MOSAIC_QT_QPA_RESOURCES)
+    target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_QT_QPA_RESOURCES})
+endif()
 if(MOSAIC_DEVELOPMENT_TEAM)
     set_target_properties(mosaic_mobile_host PROPERTIES
         XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic
