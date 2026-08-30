@@ -12,8 +12,13 @@ endif()
 configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
-    "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
+    "https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
+
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    message(FATAL_ERROR
+        "MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS requires the Xcode generator")
+endif()
 
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
@@ -23,10 +28,12 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
+    MosaicRuntimeBundledBootstrap.mm
     MosaicCompatibilityResourceSync.mm
     MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
+    MosaicToolchainBundledBootstrap.mm
     MosaicToolchainRefreshScheduler.mm
     MosaicStartupSetupController.mm
     MosaicMachO.mm
@@ -39,6 +46,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLocalGuestExecution.mm
     MosaicLegacyInputTransport.mm
     MosaicQtQPAStaging.mm
+    MosaicRunnerExecutableLauncher.mm
+    MosaicLegacyRunnerBenchmark.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
@@ -140,6 +149,15 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_SOURCES}
     ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES})
 
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    target_sources(mosaic_mobile_host PRIVATE MosaicTerminalExtensionProcessBridge.swift)
+    target_compile_definitions(mosaic_mobile_host PRIVATE
+        MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=1)
+    set_target_properties(mosaic_mobile_host PROPERTIES
+        XCODE_ATTRIBUTE_EX_ENABLE_EXTENSION_POINT_GENERATION YES
+        XCODE_ATTRIBUTE_SWIFT_STRICT_CONCURRENCY "minimal")
+endif()
+
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
@@ -187,9 +205,6 @@ add_custom_command(
 add_custom_target(mosaic_qt_qpa_facades DEPENDS "${MOSAIC_QT_QPA_MANIFEST}")
 add_dependencies(mosaic_mobile_host mosaic_qt_qpa_facades)
 
-# The generated facade package is copied after linking so CMake does not need
-# its dynamic family list at configure time. The enclosing Mosaic.app is signed
-# only after this step by the normal mobile packaging path.
 add_custom_command(TARGET mosaic_mobile_host POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory
         "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources"
@@ -220,6 +235,10 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+# Preserve the JSONL implementation as the slow/control-plane writer while the
+# hot path uses the mmap transport owned by MosaicInputTransport.mm.
+set_source_files_properties(MosaicLaunch.mm PROPERTIES
+    COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 target_compile_definitions(mosaic_mobile_host PRIVATE
     MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
@@ -234,6 +253,9 @@ find_library(MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK Network REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    find_library(MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK ExtensionFoundation REQUIRED)
+endif()
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
@@ -258,7 +280,10 @@ if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
 endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    target_link_libraries(mosaic_mobile_host PRIVATE
+        "${MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK}")
+endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
-    $<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand>
-    $<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:-Wno-unused-parameter>)
+    "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")
