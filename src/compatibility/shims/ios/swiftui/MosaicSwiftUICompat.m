@@ -8,6 +8,7 @@
  * activates Mosaic's existing presentation path and exposes verified lifecycle
  * boundaries without introducing a parallel transport/runtime stack.
  * Changelog:
+ * - 2026-08-30: retain bridge exports under dead-strip and fail closed on scene-id exhaustion.
  * - 2026-08-30: route versioned scene create/update/close through one runner callback.
  * - 2026-08-30: make lifecycle handoff explicit: managed >0, fallback 0, reject <0.
  * - 2026-08-30: interpose SwiftUI.App.main with the exact Swift calling ABI.
@@ -109,6 +110,25 @@ static BOOL MosaicSwiftUIValidSceneFlags(uint32_t flags) {
     return (flags & ~supported) == 0;
 }
 
+static uint64_t MosaicSwiftUIAllocateSceneInstanceID(void) {
+    uint64_t current = atomic_load_explicit(
+        &MosaicSwiftUINextSceneInstanceID, memory_order_relaxed);
+    while (current != 0 && current != UINT64_MAX) {
+        const uint64_t next = current + 1;
+        if (atomic_compare_exchange_weak_explicit(
+                &MosaicSwiftUINextSceneInstanceID,
+                &current,
+                next,
+                memory_order_relaxed,
+                memory_order_relaxed)) {
+            return current;
+        }
+    }
+    // UINT64_MAX is deliberately sticky: after exhaustion the process remains
+    // fail-closed instead of wrapping and aliasing a live/previous scene id.
+    return 0;
+}
+
 static MosaicRunnerSwiftUISceneBridgeV1 MosaicResolveRunnerSceneBridge(void) {
     return (MosaicRunnerSwiftUISceneBridgeV1)dlsym(
         RTLD_DEFAULT, "MosaicRunnerHandleSwiftUISceneV1");
@@ -136,10 +156,11 @@ static MosaicSwiftUIAppMainFunction* MosaicResolveHostSwiftUIAppMain(void) {
     return MosaicSwiftUIOriginalMain;
 }
 
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 void MosaicSwiftUICompatAnchor(void) {
 }
 
+__attribute__((used))
 uint32_t MosaicSwiftUIPrepareGuest(void) {
     @autoreleasepool {
         @synchronized (NSProcessInfo.processInfo) {
@@ -183,10 +204,12 @@ uint32_t MosaicSwiftUIPrepareGuest(void) {
     }
 }
 
+__attribute__((used))
 const MosaicSwiftUICompatStateV1* MosaicSwiftUICompatGetStateV1(void) {
     return &MosaicSwiftUIState;
 }
 
+__attribute__((used))
 uint64_t MosaicSwiftUICreateSceneV1(
     MosaicSwiftUISceneKindV1 kind,
     uint32_t flags,
@@ -208,9 +231,8 @@ uint64_t MosaicSwiftUICreateSceneV1(
     MosaicRunnerSwiftUISceneBridgeV1 bridge = MosaicResolveRunnerSceneBridge();
     if (bridge == NULL) return 0;
 
-    uint64_t instanceID = atomic_fetch_add_explicit(
-        &MosaicSwiftUINextSceneInstanceID, 1, memory_order_relaxed);
-    if (instanceID == 0 || instanceID == UINT64_MAX) return 0;
+    const uint64_t instanceID = MosaicSwiftUIAllocateSceneInstanceID();
+    if (instanceID == 0) return 0;
 
     const int result = bridge(
         MOSAIC_SWIFTUI_SCENE_ACTION_CREATE_V1,
@@ -218,7 +240,7 @@ uint64_t MosaicSwiftUICreateSceneV1(
         kind,
         flags,
         semanticID,
-        title ?: "",
+        title != NULL ? title : "",
         x,
         y,
         width,
@@ -226,6 +248,7 @@ uint64_t MosaicSwiftUICreateSceneV1(
     return result > 0 ? instanceID : 0;
 }
 
+__attribute__((used))
 int32_t MosaicSwiftUIUpdateSceneV1(
     uint64_t instanceID,
     uint32_t flags,
@@ -252,6 +275,7 @@ int32_t MosaicSwiftUIUpdateSceneV1(
         height) > 0 ? 1 : 0;
 }
 
+__attribute__((used))
 int32_t MosaicSwiftUICloseSceneV1(uint64_t instanceID) {
     if (instanceID == 0) return 0;
     MosaicRunnerSwiftUISceneBridgeV1 bridge = MosaicResolveRunnerSceneBridge();
@@ -277,7 +301,7 @@ int32_t MosaicSwiftUICloseSceneV1(uint64_t instanceID) {
  * The swift_context annotation is required: treating this as a normal C
  * function loses the swiftself register used by the MainActor entry path.
  */
-__attribute__((visibility("default")))
+__attribute__((visibility("default"), used))
 void __attribute__((swiftcall)) MosaicSwiftUIAppMainInterposer(
     const void* appMetadata,
     const void* appWitnessTable,
