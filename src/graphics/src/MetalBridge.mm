@@ -6,7 +6,9 @@
  *
  * Module: native Metal/OpenGLES/CoreGraphics probing plus optional ANGLE,
  * MoltenVK and Dawn framework discovery without hard runtime dependencies.
+ * Also exposes Apple presentation-transport availability to the portable policy.
  * Changelog:
+ * - 2026-08-30: add MetalLayer/IOSurface/DirectLayer presentation probes.
  * - 2026-08-30: require complete minimum provider entry-point sets before selection.
  * - 2026-08-30: add optional Dawn/WebGPU framework probing.
  * - 2026-08-30: add runtime probing and symbol resolution for Apple backends.
@@ -16,6 +18,7 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/graphics/GraphicsBridge.h>
+#include <mosaic/graphics/PresentationBridge.h>
 
 #include <dlfcn.h>
 #include <initializer_list>
@@ -61,6 +64,18 @@ void* openGLESHandle() {
 
 void* coreGraphicsHandle() {
     static void* handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+                                 RTLD_LAZY | RTLD_LOCAL);
+    return handle;
+}
+
+void* quartzCoreHandle() {
+    static void* handle = dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+                                 RTLD_LAZY | RTLD_LOCAL);
+    return handle;
+}
+
+void* ioSurfaceHandle() {
+    static void* handle = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface",
                                  RTLD_LAZY | RTLD_LOCAL);
     return handle;
 }
@@ -206,6 +221,25 @@ void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view sym
             return nullptr;
     }
     return nullptr;
+}
+
+bool PresentationBridge::nativeMetalLayerAvailable() {
+    return GraphicsBridge::nativeMetalAvailable() &&
+           quartzCoreHandle() != nullptr &&
+           NSClassFromString(@"CAMetalLayer") != Nil;
+}
+
+bool PresentationBridge::nativeIOSurfaceAvailable() {
+    return GraphicsBridge::nativeMetalAvailable() && hasSymbols(ioSurfaceHandle(), {
+        "IOSurfaceCreate",
+        "IOSurfaceGetID",
+        "IOSurfaceGetWidth",
+        "IOSurfaceGetHeight",
+    });
+}
+
+bool PresentationBridge::nativeDirectLayerAvailable() {
+    return quartzCoreHandle() != nullptr && NSClassFromString(@"CALayer") != Nil;
 }
 
 }  // namespace mosaic::graphics
