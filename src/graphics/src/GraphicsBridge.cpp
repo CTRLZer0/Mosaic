@@ -6,6 +6,7 @@
  *
  * Module: portable backend capabilities and deterministic guest-API routing.
  * Changelog:
+ * - 2026-08-30: gate backend selection on guest-ABI/runtime readiness.
  * - 2026-08-30: expose deterministic ranked fallback chains and quarantine masks.
  * - 2026-08-30: add Dawn/WebGPU and per-guest-API backend ranking.
  * - 2026-08-30: add multi-backend capability descriptions and selection.
@@ -118,6 +119,10 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .externalMemory = false,
                 .nativeHostAPI = false,
                 .translationLayer = true,
+                // Discovery is implemented, but the version-pinned webgpu.h
+                // guest facade is deliberately not exposed yet. Never route a
+                // guest into a provider whose ABI Mosaic cannot honor.
+                .guestRuntimeReady = false,
             };
     }
     return {};
@@ -229,7 +234,7 @@ bool GraphicsBridge::backendSatisfies(Backend backend,
     if ((requirements.excludedBackends & graphicsBackendMask(backend)) != 0) return false;
 
     const BackendInfo info = backendInfo(backend);
-    if (!info.available) return false;
+    if (!info.available || !info.capabilities.guestRuntimeReady) return false;
     if (backend == Backend::Headless && !requirements.allowHeadless) return false;
     if (info.capabilities.translationLayer && !requirements.allowTranslation) return false;
     if (info.capabilities.software && !requirements.allowSoftware) return false;
