@@ -7,6 +7,7 @@
  * Module: native Metal/OpenGLES/CoreGraphics probing plus optional ANGLE,
  * MoltenVK and Dawn framework discovery without hard runtime dependencies.
  * Changelog:
+ * - 2026-08-30: require complete minimum provider entry-point sets before selection.
  * - 2026-08-30: add optional Dawn/WebGPU framework probing.
  * - 2026-08-30: add runtime probing and symbol resolution for Apple backends.
  * - 2026-08-27: use Apple's native GPU device when available.
@@ -17,6 +18,7 @@
 #include <mosaic/graphics/GraphicsBridge.h>
 
 #include <dlfcn.h>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 
@@ -69,7 +71,9 @@ void* angleHandle() {
     std::call_once(once, [] {
         // If another component has already loaded ANGLE, keep its global
         // symbols authoritative and do not open a second image.
-        if (dlsym(RTLD_DEFAULT, "eglGetDisplay") != nullptr) {
+        if (dlsym(RTLD_DEFAULT, "eglInitialize") != nullptr &&
+            (dlsym(RTLD_DEFAULT, "eglGetPlatformDisplayEXT") != nullptr ||
+             dlsym(RTLD_DEFAULT, "eglGetDisplay") != nullptr)) {
             handle = RTLD_DEFAULT;
             return;
         }
@@ -117,6 +121,14 @@ void* symbolFromHandle(void* handle, std::string_view symbol) {
     return dlsym(handle, owned.c_str());
 }
 
+bool hasSymbols(void* handle, std::initializer_list<std::string_view> symbols) {
+    if (handle == nullptr) return false;
+    for (const auto symbol : symbols) {
+        if (symbolFromHandle(handle, symbol) == nullptr) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 void* GraphicsBridge::forwardMetalDevice() {
@@ -125,33 +137,54 @@ void* GraphicsBridge::forwardMetalDevice() {
 }
 
 bool GraphicsBridge::nativeMetalAvailable() {
-    return MTLCreateSystemDefaultDevice() != nil;
+    return metalHandle() != nullptr && MTLCreateSystemDefaultDevice() != nil;
 }
 
 bool GraphicsBridge::nativeOpenGLESAvailable() {
+    void* handle = openGLESHandle();
     Class eaglContext = NSClassFromString(@"EAGLContext");
-    return eaglContext != Nil && openGLESHandle() != nullptr &&
-           symbolFromHandle(openGLESHandle(), "glGetString") != nullptr;
+    return eaglContext != Nil &&
+           hasSymbols(handle, {"glGetString", "glBindFramebuffer", "glViewport", "glReadPixels"});
 }
 
 bool GraphicsBridge::nativeCoreGraphicsAvailable() {
-    return coreGraphicsHandle() != nullptr &&
-           symbolFromHandle(coreGraphicsHandle(), "CGColorSpaceCreateDeviceRGB") != nullptr;
+    return hasSymbols(coreGraphicsHandle(), {
+        "CGColorSpaceCreateDeviceRGB",
+        "CGBitmapContextCreate",
+        "CGContextDrawImage",
+    });
 }
 
 bool GraphicsBridge::angleAvailable() {
     void* handle = angleHandle();
-    return handle != nullptr &&
-           symbolFromHandle(handle, "eglGetDisplay") != nullptr &&
-           symbolFromHandle(handle, "eglInitialize") != nullptr;
+    if (handle == nullptr) return false;
+    const bool hasDisplayFactory =
+        symbolFromHandle(handle, "eglGetPlatformDisplayEXT") != nullptr ||
+        symbolFromHandle(handle, "eglGetDisplay") != nullptr;
+    return hasDisplayFactory && hasSymbols(handle, {
+        "eglInitialize",
+        "eglBindAPI",
+        "eglChooseConfig",
+        "eglCreateContext",
+        "eglCreatePbufferSurface",
+        "eglMakeCurrent",
+        "eglDestroySurface",
+        "eglDestroyContext",
+        "eglGetProcAddress",
+    });
 }
 
 bool GraphicsBridge::moltenVKAvailable() {
-    return symbolFromHandle(moltenVKHandle(), "vkGetInstanceProcAddr") != nullptr;
+    // The Mosaic Vulkan facade dispatches everything through GIPA/GDPA and
+    // does not require MoltenVK to export every Vulkan command globally.
+    return hasSymbols(moltenVKHandle(), {"vkGetInstanceProcAddr"});
 }
 
 bool GraphicsBridge::dawnAvailable() {
-    return symbolFromHandle(dawnHandle(), "wgpuCreateInstance") != nullptr;
+    // This is discovery only. GraphicsBridge::backendSatisfies additionally
+    // requires guestRuntimeReady, which remains false until the pinned webgpu.h
+    // forwarding facade is present.
+    return hasSymbols(dawnHandle(), {"wgpuCreateInstance"});
 }
 
 void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view symbol) {
