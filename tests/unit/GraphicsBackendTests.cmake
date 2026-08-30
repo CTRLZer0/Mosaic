@@ -7,6 +7,11 @@ add_executable(mosaic_graphics_backend_test
 target_link_libraries(mosaic_graphics_backend_test PRIVATE mosaic::graphics)
 add_test(NAME graphics_backend_contracts COMMAND mosaic_graphics_backend_test)
 
+add_executable(mosaic_graphics_routing_test
+    "${CMAKE_CURRENT_LIST_DIR}/graphics_routing_test.cpp")
+target_link_libraries(mosaic_graphics_routing_test PRIVATE mosaic::compatibility)
+add_test(NAME graphics_routing_contracts COMMAND mosaic_graphics_routing_test)
+
 find_package(Threads REQUIRED)
 add_executable(mosaic_vulkan_loader_test
     "${CMAKE_CURRENT_LIST_DIR}/vulkan_loader_test.cpp"
