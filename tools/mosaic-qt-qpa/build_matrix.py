@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build exact-minor Mosaic Qt QPA facades from preinstalled Qt SDKs.
+"""Build exact-minor Mosaic Qt QPA facades from local Qt SDKs.
 
-This tool never downloads Qt. Each --qt-prefix entry is FAMILY=PATH, for
-example --qt-prefix 6.5=/opt/Qt/6.5.3/macos. CMake verifies that the selected
-SDK actually belongs to the requested private-ABI family.
+The tool never downloads Qt. Explicit --qt-prefix FAMILY=PATH entries have
+priority. --discover scans conventional Qt Online Installer/Homebrew locations
+and selects the newest installed patch for each supported minor family.
 """
 
 from __future__ import annotations
@@ -13,11 +13,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 SUPPORTED = ("6.5", "6.6", "6.7", "6.8", "6.9", "6.10", "6.11")
+_VERSION_PATTERN = re.compile(r"PACKAGE_VERSION\s+\"([0-9]+(?:\.[0-9]+){1,2})\"")
 
 
 def parse_prefix(value: str) -> tuple[str, Path]:
@@ -46,6 +48,82 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def version_tuple(version: str) -> tuple[int, int, int]:
+    parts = [int(part) for part in version.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def qt_version_for_prefix(prefix: Path) -> str | None:
+    version_file = prefix / "lib/cmake/Qt6/Qt6ConfigVersion.cmake"
+    try:
+        text = version_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    match = _VERSION_PATTERN.search(text)
+    if match:
+        return match.group(1)
+
+    for executable in (prefix / "bin/qmake", prefix / "bin/qmake6", prefix / "bin/qtpaths6"):
+        if not executable.is_file():
+            continue
+        command = [str(executable), "-query", "QT_VERSION"] if "qmake" in executable.name else [str(executable), "--qt-version"]
+        try:
+            value = subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", value):
+            return value
+    return None
+
+
+def discovered_qt_prefixes() -> dict[str, Path]:
+    configs: set[Path] = set()
+    home = Path.home()
+    patterns = [
+        home / "Qt/*/macos/lib/cmake/Qt6/Qt6Config.cmake",
+        home / "Qt/*/clang_64/lib/cmake/Qt6/Qt6Config.cmake",
+        Path("/opt/homebrew/Cellar/qt/*/lib/cmake/Qt6/Qt6Config.cmake"),
+        Path("/usr/local/Cellar/qt/*/lib/cmake/Qt6/Qt6Config.cmake"),
+    ]
+    for cellar in (Path("/opt/homebrew/Cellar"), Path("/usr/local/Cellar")):
+        if cellar.is_dir():
+            for formula in cellar.glob("qt@*"):
+                patterns.append(formula / "*/lib/cmake/Qt6/Qt6Config.cmake")
+
+    roots = [Path(value).expanduser() for value in os.environ.get("MOSAIC_QT_SDK_ROOTS", "").split(os.pathsep) if value]
+    for root in roots:
+        patterns.append(root / "*/lib/cmake/Qt6/Qt6Config.cmake")
+        patterns.append(root / "*/macos/lib/cmake/Qt6/Qt6Config.cmake")
+        patterns.append(root / "*/clang_64/lib/cmake/Qt6/Qt6Config.cmake")
+
+    import glob
+    for pattern in patterns:
+        for raw in glob.glob(str(pattern)):
+            configs.add(Path(raw).resolve())
+
+    selected: dict[str, tuple[tuple[int, int, int], Path]] = {}
+    for config in sorted(configs):
+        suffix = Path("lib/cmake/Qt6/Qt6Config.cmake")
+        try:
+            prefix = config.parents[len(suffix.parts) - 1]
+        except IndexError:
+            continue
+        version = qt_version_for_prefix(prefix)
+        if version is None:
+            continue
+        parts = version_tuple(version)
+        family = f"{parts[0]}.{parts[1]}"
+        if family not in SUPPORTED:
+            continue
+        current = selected.get(family)
+        if current is None or parts > current[0]:
+            selected[family] = (parts, prefix)
+
+    return {family: value[1] for family, value in selected.items()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -56,6 +134,11 @@ def main() -> int:
         metavar="FAMILY=PATH",
         help="exact Qt SDK prefix; repeat for each family",
     )
+    parser.add_argument(
+        "--discover",
+        action="store_true",
+        help="discover local Qt Online Installer/Homebrew SDKs without downloading anything",
+    )
     parser.add_argument("--build-root", type=Path, default=Path("build/qt-qpa"))
     parser.add_argument("--output", type=Path, default=Path("build/qt-qpa-package"))
     parser.add_argument("--generator", default="Ninja")
@@ -63,14 +146,19 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true")
     args = parser.parse_args()
 
-    if not args.qt_prefix:
-        parser.error("at least one --qt-prefix FAMILY=PATH is required")
-
     prefixes: dict[str, Path] = {}
+    if args.discover:
+        prefixes.update(discovered_qt_prefixes())
+        for family, prefix in sorted(prefixes.items()):
+            print(f"[MosaicQtQPA] discovered Qt {family}: {prefix}")
+
     for family, prefix in args.qt_prefix:
-        if family in prefixes:
-            parser.error(f"duplicate Qt family: {family}")
         prefixes[family] = prefix
+
+    if not prefixes:
+        parser.error(
+            "no Qt SDKs available; pass --qt-prefix FAMILY=PATH or install a supported Qt SDK and use --discover"
+        )
 
     source = Path(__file__).resolve().parent
     repository = source.parents[1]
@@ -94,6 +182,7 @@ def main() -> int:
             "cmake", "-S", str(source), "-B", str(build),
             "-G", args.generator,
             f"-DCMAKE_PREFIX_PATH={prefix}",
+            "-DCMAKE_OSX_ARCHITECTURES=arm64",
             f"-DCMAKE_BUILD_TYPE={args.configuration}",
             f"-DMOSAIC_QT_QPA_EXPECTED_FAMILY={family}",
         ])
