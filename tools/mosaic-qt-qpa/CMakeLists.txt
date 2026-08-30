@@ -40,6 +40,7 @@ endif()
 add_library(qmosaic MODULE
     MosaicQtQPA.mm
     MosaicQtInputPump.mm
+    MosaicQtClipboardSync.mm
     metadata.json)
 
 set_target_properties(qmosaic PROPERTIES
