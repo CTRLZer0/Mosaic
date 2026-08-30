@@ -78,6 +78,8 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicStorageSettingsController.mm
     MosaicLibrarySettingsController.mm
     MosaicAppearanceSettingsController.mm
+    MosaicPerformanceHUD.mm
+    MosaicPerformanceSettingsController.mm
     MosaicAccountService.mm
     MosaicBuiltInAccountProviders.mm
     MosaicAccountController.mm
