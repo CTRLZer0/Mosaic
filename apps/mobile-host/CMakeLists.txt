@@ -52,6 +52,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
     MosaicGuestConsoleController+QtBridge.mm
+    MosaicGuestConsoleController+QtWindows.mm
     MosaicRemoteInputRouter.mm
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
@@ -156,7 +157,7 @@ set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
 # exists in the package; missing families remain fail-closed at runtime.
 set(MOSAIC_QT_QPA_RESOURCES)
 if(MOSAIC_QT_QPA_PACKAGE_DIR)
-    foreach(_family IN ITEMS 6.8 6.9 6.10 6.11)
+    foreach(_family IN ITEMS 6.5 6.6 6.7 6.8 6.9 6.10 6.11)
         set(_facade "${MOSAIC_QT_QPA_PACKAGE_DIR}/MosaicQtQPA/${_family}/platforms/libqmosaic.dylib")
         if(EXISTS "${_facade}")
             list(APPEND MOSAIC_QT_QPA_RESOURCES "${_facade}")
