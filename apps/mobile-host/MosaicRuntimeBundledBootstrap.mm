@@ -7,6 +7,8 @@
  * Module: Installs trusted baseline runtime archives shipped in the signed app
  *         through the normal verified RuntimePackageStore activation path.
  * Changelog:
+ * - 2026-08-30: keep native runtime providers loadable by the host and repair
+ *                older active packages that were patched as guest images.
  * - 2026-08-29: initial catalog-independent bootstrap installer.
  */
 #import "MosaicRuntimeUpdateService.h"
@@ -19,6 +21,7 @@
 #import "MosaicSigner.h"
 #import "MosaicZip.h"
 
+#include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimePackage.h>
 #include <mosaic/runtime/RuntimePackageStore.h>
 
@@ -104,8 +107,15 @@ BOOL SignRuntimeTree(NSURL* rootURL, NSString* packageID,
                 continue;
             }
 
+            // Runtime providers are native Mosaic plug-ins loaded by the host,
+            // not guest applications executed by an AOT runner. Patching the
+            // provider rewrites Foundation/Security/libSystem to runner-only
+            // compatibility frameworks that are not in the host app's rpath,
+            // making dlopen fail and hiding the shell command behind exit 126.
             NSData* patched = nil;
-            if (info.filetype == MH_EXECUTE) {
+            if (isRequiredEntry) {
+                patched = image;
+            } else if (info.filetype == MH_EXECUTE) {
                 patched = MOSAICPatchGuestMachO(image, fileURL.lastPathComponent, &imageError);
             } else if (info.filetype == MH_DYLIB || info.filetype == MH_BUNDLE) {
                 patched = MOSAICPatchGuestDylib(image, &imageError);
@@ -211,11 +221,36 @@ BOOL SignRuntimeTree(NSURL* rootURL, NSString* packageID,
     }
 
     // A signed application may contain an older baseline than a package that
-    // was already updated from the catalog. Never downgrade or re-sign it.
+    // was already updated from the catalog. Never downgrade it. If the
+    // bundled version is already active, validate that its provider can be
+    // loaded before treating it as complete. This repairs installations made
+    // by builds that incorrectly patched the native provider as a guest image.
     const auto activeVersion = store.activeVersion(manifest.packageID);
-    if (activeVersion.has_value() &&
-        mosaic::runtime::compareRuntimeVersions(*activeVersion, manifest.version) >= 0) {
-        return YES;
+    BOOL repairExisting = NO;
+    if (activeVersion.has_value()) {
+        const int versionComparison =
+            mosaic::runtime::compareRuntimeVersions(*activeVersion, manifest.version);
+        if (versionComparison > 0) return YES;
+        if (versionComparison == 0) {
+            mosaic::runtime::RuntimePackageManifest activeManifest;
+            const auto activeManifestStatus = store.activeManifest(manifest.packageID, activeManifest);
+            const auto activeArtifact = activeManifestStatus
+                ? mosaic::runtime::selectRuntimeArtifact(activeManifest, "ios", "arm64")
+                : std::nullopt;
+            std::shared_ptr<mosaic::runtime::DynamicRuntimeAdapter> adapter;
+            const auto loadStatus = activeArtifact.has_value()
+                ? mosaic::runtime::DynamicRuntimeAdapter::load(
+                    activeManifest, *activeArtifact,
+                    store.packageVersionRoot(manifest.packageID, *activeVersion), adapter)
+                : mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                               "active bootstrap artifact unavailable");
+            if (loadStatus) return YES;
+            repairExisting = YES;
+            NSLog(@"[MosaicBootstrap] riparazione %@ %@: %s",
+                  [NSString stringWithUTF8String:manifest.packageID.c_str()],
+                  [NSString stringWithUTF8String:manifest.version.c_str()],
+                  loadStatus.message.c_str());
+        }
     }
 
     NSData* archiveData = [NSData dataWithContentsOfURL:archiveURL
@@ -281,7 +316,7 @@ BOOL SignRuntimeTree(NSURL* rootURL, NSString* packageID,
         return NO;
     }
 
-    const auto installStatus = store.installVerified(manifest, stagingPath);
+    const auto installStatus = store.installVerified(manifest, stagingPath, repairExisting);
     if (!installStatus) {
         [fileManager removeItemAtURL:stagingURL error:nil];
         if (error != nullptr) *error = BundledBootstrapError(20,
