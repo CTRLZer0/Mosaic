@@ -7,14 +7,16 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: apply per-API process policy and expose ranked recovery chains.
  * - 2026-08-30: expose allocation-free inventory and centralize process preference parsing.
  * - 2026-08-30: add Dawn/WebGPU, automatic preference and stricter input validation.
  * - 2026-08-30: initial implementation.
  */
+#include <mosaic/graphics/BackendPolicy.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 
-#include <cstdlib>
+#include <algorithm>
 #include <optional>
 #include <string_view>
 
@@ -44,6 +46,7 @@ static BackendRequirements typedRequirements(
     GraphicsAPI api) noexcept {
     BackendRequirements typed;
     typed.guestAPI = api;
+    typed.excludedBackends = requirements.excludedBackends;
     typed.presentation = requirements.presentation != 0;
     typed.offscreen = requirements.offscreen != 0;
     typed.compute = requirements.compute != 0;
@@ -53,6 +56,12 @@ static BackendRequirements typedRequirements(
     typed.allowSoftware = requirements.allowSoftware != 0;
     typed.allowHeadless = requirements.allowHeadless != 0;
     return typed;
+}
+
+static uint32_t rawPreference(std::optional<Backend> backend) noexcept {
+    return backend.has_value()
+        ? static_cast<uint32_t>(*backend)
+        : MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
 }
 
 }  // namespace mosaic::graphics
@@ -104,15 +113,20 @@ int MOSAICGraphicsBackendFromName(const char* name, uint32_t* backend) {
 }
 
 uint32_t MOSAICGraphicsBackendProcessPreference(void) {
-    const char* value = std::getenv("MOSAIC_GRAPHICS_BACKEND");
-    if (value == nullptr || value[0] == '\0' ||
-        std::string_view(value) == "auto" || std::string_view(value) == "automatic") {
-        return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
-    }
-    const auto parsed = mosaic::graphics::GraphicsBridge::backendFromName(value);
-    return parsed.has_value()
-        ? static_cast<uint32_t>(*parsed)
-        : MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
+    return mosaic::graphics::rawPreference(
+        policy.preferenceFor(mosaic::graphics::GraphicsAPI::Unknown));
+}
+
+uint32_t MOSAICGraphicsBackendProcessPreferenceForAPI(uint32_t guestAPI) {
+    const auto api = mosaic::graphics::apiFromRaw(guestAPI);
+    if (!api.has_value()) return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
+    return mosaic::graphics::rawPreference(policy.preferenceFor(*api));
+}
+
+uint32_t MOSAICGraphicsBackendProcessExclusionMask(void) {
+    return mosaic::graphics::BackendPolicy::fromEnvironment().excludedBackends();
 }
 
 int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* requirements,
@@ -139,9 +153,41 @@ int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* require
 int MOSAICGraphicsSelectBackendForProcess(
     const MOSAICGraphicsBackendRequirements* requirements,
     uint32_t* selectedBackend) {
-    return MOSAICGraphicsSelectBackend(requirements,
-                                       MOSAICGraphicsBackendProcessPreference(),
-                                       selectedBackend);
+    if (requirements == nullptr || selectedBackend == nullptr) return 0;
+    const auto api = mosaic::graphics::apiFromRaw(requirements->guestAPI);
+    if (!api.has_value()) return 0;
+
+    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
+    auto bridge = policy.makeBridge(*api);
+    const auto effective = policy.apply(
+        mosaic::graphics::typedRequirements(*requirements, *api));
+    const auto selected = bridge.selectBackend(effective);
+    if (!selected.has_value()) return 0;
+    *selectedBackend = static_cast<uint32_t>(*selected);
+    return 1;
+}
+
+int MOSAICGraphicsRankBackendsForProcess(
+    const MOSAICGraphicsBackendRequirements* requirements,
+    uint32_t* backends,
+    uint32_t capacity,
+    uint32_t* count) {
+    if (requirements == nullptr || count == nullptr) return 0;
+    const auto api = mosaic::graphics::apiFromRaw(requirements->guestAPI);
+    if (!api.has_value()) return 0;
+
+    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
+    auto bridge = policy.makeBridge(*api);
+    const auto ranked = bridge.rankBackends(policy.apply(
+        mosaic::graphics::typedRequirements(*requirements, *api)));
+    *count = static_cast<uint32_t>(ranked.size());
+    if (backends == nullptr || capacity == 0) return 1;
+
+    const uint32_t toWrite = std::min(capacity, *count);
+    for (uint32_t index = 0; index < toWrite; ++index) {
+        backends[index] = static_cast<uint32_t>(ranked[index]);
+    }
+    return 1;
 }
 
 void* MOSAICGraphicsResolveBackendSymbol(uint32_t backend, const char* symbol) {
