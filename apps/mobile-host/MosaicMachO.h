@@ -49,15 +49,22 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestMachO(NSData* machO,
                                                           NSString* dylibName,
                                                           NSError** error);
 
+/// Converts a packaged command-line executable into a dylib that is loaded by
+/// the Mosaic host process. Unlike guest app conversion, system dependencies
+/// remain linked to the native iOS libraries instead of MSys.framework.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchHostToolMachO(NSData* machO,
+                                                             NSString* dylibName,
+                                                             NSError** error);
+
 /// Rewrites an existing guest dylib/framework for iOS without changing its
 /// Mach-O type or install name. This is used for the dependency graph of
 /// complex bundles (Chromium, ANGLE, embedded frameworks).
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestDylib(NSData* machO,
                                                           NSError** error);
 
-/// Adds or updates the LC_CODE_SIGNATURE load command (dataoff = codeLimit,
-/// datasize = signatureSpace) and grows the __LINKEDIT segment so it covers the
-/// signature area, returning the image padded to codeLimit + Align16(signatureSpace).
+/// Adds or updates the LC_CODE_SIGNATURE load command (dataoff = an aligned
+/// codeLimit, datasize = signatureSpace) and grows the __LINKEDIT segment so it
+/// covers the signature area, returning the image padded through that offset.
 /// Call this BEFORE computing the code hashes: the header (including the command's
 /// dataoff/datasize) is part of the hashed code pages, so it must be final first
 /// (same order as ZSign's ReallocCodeSignSpace -> Sign).
@@ -65,7 +72,7 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICPrepareCodeSignature(NSData* machO,
                                                                uint32_t signatureSpace,
                                                                NSError** error);
 
-/// Copies `blob` at info.codeLimit of an image prepared with
+/// Copies `blob` at the prepared image's aligned code-signature offset of an image prepared with
 /// MOSAICPrepareCodeSignature and returns the final signed image. `blob.length`
 /// must not exceed the reserved signatureSpace.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICWriteCodeSignature(NSData* preparedImage,

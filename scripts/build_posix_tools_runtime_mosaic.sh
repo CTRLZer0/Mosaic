@@ -11,7 +11,12 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOYBOX_VERSION="${MOSAIC_TOYBOX_VERSION:-0.8.14}"
 AWK_REF="${MOSAIC_ONETRUEAWK_REF:-5739fd79bcfc75ba7526773d0cf634521f8aca3c}"
 AWK_VERSION_DATE="${MOSAIC_ONETRUEAWK_VERSION_DATE:-20260426}"
-VERSION="${MOSAIC_POSIX_TOOLS_VERSION:-${TOYBOX_VERSION}.${AWK_VERSION_DATE}}"
+PACKAGE_REVISION="${MOSAIC_POSIX_TOOLS_REVISION:-8}"
+[[ "$PACKAGE_REVISION" =~ ^[0-9]+$ ]] || {
+  echo "MOSAIC_POSIX_TOOLS_REVISION must be numeric" >&2
+  exit 1
+}
+VERSION="${MOSAIC_POSIX_TOOLS_VERSION:-${TOYBOX_VERSION}.${AWK_VERSION_DATE}.${PACKAGE_REVISION}}"
 WORK="${MOSAIC_RUNTIME_WORK:-$ROOT/.build/runtime-posix-tools}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
 TREE="$WORK/tree"
@@ -29,6 +34,7 @@ mkdir -p "$WORK" "$TREE/bin" "$TREE/share/licenses/toybox" "$TREE/share/licenses
 git clone --depth 1 --branch "$TOYBOX_VERSION" https://github.com/landley/toybox.git "$WORK/toybox"
 (
   cd "$WORK/toybox"
+  patch -p1 < "$ROOT/patches/toybox-embedded-return.patch"
   # Upstream maintains this miniconfig specifically for commands known to build
   # natively on macOS. use.sh first creates its hermetic prerequisites and then
   # builds the selected multicall binary on the ARM64 host.
@@ -42,7 +48,7 @@ file "$TOYBOX" | grep -q 'arm64' || { echo "toybox is not ARM64" >&2; exit 1; }
 # materialized as a regular Mach-O because ZIP symlink semantics and iOS signing
 # are more deterministic that way. ZIP compression deduplicates most bytes.
 TOYBOX_COMMANDS=(
-  find fold sed sha256sum sleep kill flock tar xargs grep cut tr
+  find fold sed sha256sum sleep kill flock tar xargs grep cut tr mktemp
   head tail sort uniq wc tee cksum md5sum sha1sum timeout
 )
 for command in "${TOYBOX_COMMANDS[@]}"; do

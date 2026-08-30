@@ -477,14 +477,15 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
                 continue;
             }
             NSError* patchError = nil; NSData* patched = nil;
+            const BOOL isNativeImage =
+                info.filetype == MH_DYLIB || info.filetype == MH_BUNDLE;
             // The manifest entry is a native Mosaic runtime provider loaded by
             // the host. Keep its Foundation/Security/libSystem install names
             // native; compatibility rewrites target guest images in AOT
             // runners and make host-side dlopen fail when those runner-only
             // frameworks are not in the host rpath.
-            if (isRequiredEntry) patched = image;
+            if (isNativeImage) patched = image;
             else if (info.filetype == MH_EXECUTE) patched = MOSAICPatchGuestMachO(image, fileURL.lastPathComponent, &patchError);
-            else if (info.filetype == MH_DYLIB || info.filetype == MH_BUNDLE) patched = MOSAICPatchGuestDylib(image, &patchError);
             else {
                 if (isRequiredEntry && error != nullptr) *error = MosaicRuntimeUpdateError(9, @"Tipo Mach-O dell'entry provider non caricabile.");
                 if (isRequiredEntry) return NO;
@@ -495,7 +496,11 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
                 return NO;
             }
             NSString* signingIdentifier = [NSString stringWithFormat:@"%@.%lu", packageID, (unsigned long)signedCount];
-            NSData* signedImage = MOSAICSignGuestMachO(patched, identity, signingIdentifier, &patchError);
+            // Runtime providers execute patched package commands in the host
+            // process. Sign every resulting dylib for that process; attaching
+            // runner entitlements makes host-side dlopen fail AMFI validation.
+            NSData* signedImage = MOSAICSignNativeMachO(
+                patched, identity, signingIdentifier, &patchError);
             if (signedImage == nil || ![signedImage writeToURL:fileURL options:NSDataWritingAtomic error:&patchError]) {
                 if (error != nullptr) *error = patchError ?: MosaicRuntimeUpdateError(11, @"Firma Mach-O runtime fallita.");
                 return NO;

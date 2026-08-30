@@ -1,7 +1,10 @@
 #import "MosaicMachO.h"
 
 #import <mach-o/fat.h>
+#import <mach-o/fixup-chains.h>
 #import <mach-o/loader.h>
+#import <mach-o/nlist.h>
+#import <TargetConditionals.h>
 
 #include <mosaic/compatibility/ShimRegistry.h>
 
@@ -51,7 +54,154 @@ static uint32_t Align16(uint64_t value) {
 }
 
 static uint32_t AlignPage(uint64_t value) {
-    return (uint32_t)((value + 4095) & ~4095ull);
+    // arm64 iOS devices use 16 KiB VM pages. `__LINKEDIT.vmsize` must be
+    // aligned to that same page size or AMFI reports the embedded signature as
+    // invalid when dyld loads a provider from app data. Keep the 4 KiB value
+    // for macOS/unit-test tooling.
+#if TARGET_OS_IOS && defined(__arm64__)
+    const uint64_t pageSize = 16384;
+#else
+    const uint64_t pageSize = 4096;
+#endif
+    return (uint32_t)((value + pageSize - 1) & ~(pageSize - 1));
+}
+
+static void NormalizeDarwinExtendedSymbol(char* symbol, size_t capacity) {
+    if (symbol == nullptr || capacity == 0) return;
+    char* terminator = (char*)memchr(symbol, '\0', capacity);
+    if (terminator == nullptr) return;
+    static const char suffix[] = "$DARWIN_EXTSN";
+    const size_t symbolLength = (size_t)(terminator - symbol);
+    const size_t suffixLength = sizeof(suffix) - 1;
+    if (symbolLength >= suffixLength &&
+        memcmp(symbol + symbolLength - suffixLength, suffix, suffixLength) == 0) {
+        symbol[symbolLength - suffixLength] = '\0';
+    }
+}
+
+static BOOL NormalizeHostToolImports(NSMutableData* image, NSError** error) {
+    if (image.length < sizeof(struct mach_header_64)) {
+        if (error != nullptr) {
+            *error = MachOError(@"Immagine host tool troncata.");
+        }
+        return NO;
+    }
+
+    uint8_t* bytes = (uint8_t*)image.mutableBytes;
+    struct mach_header_64* header = (struct mach_header_64*)bytes;
+    uint8_t* cursor = bytes + sizeof(*header);
+    struct symtab_command* symtab = nullptr;
+    struct linkedit_data_command* chainedFixups = nullptr;
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        const uint64_t offset = (uint64_t)(cursor - bytes);
+        if (offset + sizeof(struct load_command) > image.length) break;
+        struct load_command* command = (struct load_command*)cursor;
+        if (command->cmdsize < sizeof(struct load_command) ||
+            offset + command->cmdsize > image.length) break;
+        if (command->cmd == LC_SYMTAB && command->cmdsize >= sizeof(struct symtab_command)) {
+            symtab = (struct symtab_command*)command;
+        } else if (command->cmd == LC_DYLD_CHAINED_FIXUPS &&
+                   command->cmdsize >= sizeof(struct linkedit_data_command)) {
+            chainedFixups = (struct linkedit_data_command*)command;
+        }
+        cursor += command->cmdsize;
+    }
+    if (symtab == nullptr) {
+        if (error != nullptr) {
+            *error = MachOError(@"LC_SYMTAB mancante nell'host tool.");
+        }
+        return NO;
+    }
+
+    const uint64_t symbolsEnd = (uint64_t)symtab->symoff +
+        (uint64_t)symtab->nsyms * sizeof(struct nlist_64);
+    const uint64_t stringsEnd = (uint64_t)symtab->stroff + symtab->strsize;
+    if (symbolsEnd > image.length || stringsEnd > image.length) {
+        if (error != nullptr) {
+            *error = MachOError(@"Tabella simboli non valida nell'host tool.");
+        }
+        return NO;
+    }
+
+    struct nlist_64* symbols = (struct nlist_64*)(bytes + symtab->symoff);
+    char* strings = (char*)(bytes + symtab->stroff);
+    for (uint32_t index = 0; index < symtab->nsyms; ++index) {
+        const uint32_t stringOffset = symbols[index].n_un.n_strx;
+        if (stringOffset == 0 || stringOffset >= symtab->strsize) continue;
+        NormalizeDarwinExtendedSymbol(strings + stringOffset,
+                                      symtab->strsize - stringOffset);
+    }
+
+    // Modern ld emits imported names a second time in chained-fixup metadata.
+    // dyld binds from this pool rather than LC_SYMTAB, so both representations
+    // must be normalized together.
+    if (chainedFixups != nullptr) {
+        const uint64_t payloadEnd = (uint64_t)chainedFixups->dataoff +
+            chainedFixups->datasize;
+        if (payloadEnd > image.length ||
+            chainedFixups->datasize < sizeof(struct dyld_chained_fixups_header)) {
+            if (error != nullptr) {
+                *error = MachOError(@"LC_DYLD_CHAINED_FIXUPS non valido nell'host tool.");
+            }
+            return NO;
+        }
+        uint8_t* payload = bytes + chainedFixups->dataoff;
+        struct dyld_chained_fixups_header* fixups =
+            (struct dyld_chained_fixups_header*)payload;
+        if (fixups->symbols_format != 0 ||
+            fixups->imports_offset >= chainedFixups->datasize ||
+            fixups->symbols_offset >= chainedFixups->datasize) {
+            if (error != nullptr) {
+                *error = MachOError(@"Formato chained-fixup non supportato nell'host tool.");
+            }
+            return NO;
+        }
+
+        size_t importSize = 0;
+        switch (fixups->imports_format) {
+            case DYLD_CHAINED_IMPORT:
+                importSize = sizeof(struct dyld_chained_import);
+                break;
+            case DYLD_CHAINED_IMPORT_ADDEND:
+                importSize = sizeof(struct dyld_chained_import_addend);
+                break;
+            case DYLD_CHAINED_IMPORT_ADDEND64:
+                importSize = sizeof(struct dyld_chained_import_addend64);
+                break;
+            default:
+                if (error != nullptr) {
+                    *error = MachOError(@"Tabella import chained-fixup non supportata.");
+                }
+                return NO;
+        }
+        const uint64_t importsEnd = (uint64_t)fixups->imports_offset +
+            (uint64_t)fixups->imports_count * importSize;
+        if (importsEnd > chainedFixups->datasize) {
+            if (error != nullptr) {
+                *error = MachOError(@"Tabella import chained-fixup troncata.");
+            }
+            return NO;
+        }
+
+        char* chainedStrings = (char*)payload + fixups->symbols_offset;
+        const size_t chainedStringsSize = chainedFixups->datasize - fixups->symbols_offset;
+        for (uint32_t index = 0; index < fixups->imports_count; ++index) {
+            const uint8_t* importEntry = payload + fixups->imports_offset + index * importSize;
+            uint32_t nameOffset = 0;
+            if (fixups->imports_format == DYLD_CHAINED_IMPORT) {
+                nameOffset = ((const struct dyld_chained_import*)importEntry)->name_offset;
+            } else if (fixups->imports_format == DYLD_CHAINED_IMPORT_ADDEND) {
+                nameOffset = ((const struct dyld_chained_import_addend*)importEntry)->name_offset;
+            } else {
+                nameOffset = ((const struct dyld_chained_import_addend64*)importEntry)->name_offset;
+            }
+            if (nameOffset < chainedStringsSize) {
+                NormalizeDarwinExtendedSymbol(chainedStrings + nameOffset,
+                                              chainedStringsSize - nameOffset);
+            }
+        }
+    }
+    return YES;
 }
 
 static BOOL IsMachO64Magic(uint32_t magic) {
@@ -331,7 +481,9 @@ NSData* MOSAICExtractMachOFromAOT(NSString* aotPath, NSError** error) {
 }
 
 static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
-                               BOOL convertExecutable, NSError** error) {
+                               BOOL convertExecutable,
+                               BOOL rewriteGuestDependencies,
+                               NSError** error) {
     NSError* parseError = nil;
     MOSAICMachOInfo* info = MOSAICParseMachO(machO, &parseError);
     if (info == nil) {
@@ -396,9 +548,11 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
         versionMin->cmd = kLCVersionMinIPhoneOS;
     }
 
-    // Framework selection is data-driven by the shared compatibility registry;
-    // this file only mutates the guest image according to that decision.
-    if (!RewriteGuestDependencies(header, error)) {
+    // Guest applications use Mosaic's compatibility frameworks. Command-line
+    // tools loaded directly by the iOS host must retain their native system
+    // dependencies: rewriting libSystem to MSys would require an LC_RPATH that
+    // these compact binaries generally have no header space to add.
+    if (rewriteGuestDependencies && !RewriteGuestDependencies(header, error)) {
         return nil;
     }
 
@@ -467,11 +621,19 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
 }
 
 NSData* MOSAICPatchGuestMachO(NSData* machO, NSString* dylibName, NSError** error) {
-    return PatchGuestImage(machO, dylibName, YES, error);
+    return PatchGuestImage(machO, dylibName, YES, YES, error);
+}
+
+NSData* MOSAICPatchHostToolMachO(NSData* machO, NSString* dylibName, NSError** error) {
+    NSData* patched = PatchGuestImage(machO, dylibName, YES, NO, error);
+    if (patched == nil) return nil;
+    NSMutableData* normalized = [patched mutableCopy];
+    if (!NormalizeHostToolImports(normalized, error)) return nil;
+    return normalized;
 }
 
 NSData* MOSAICPatchGuestDylib(NSData* machO, NSError** error) {
-    return PatchGuestImage(machO, @"", NO, error);
+    return PatchGuestImage(machO, @"", NO, YES, error);
 }
 
 NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
@@ -491,8 +653,13 @@ NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
         return nil;
     }
 
+    // Apple places the code-signature blob at a 16-byte file offset. macOS
+    // tooling tolerates an unaligned dataoff, but AMFI rejects a dynamically
+    // loaded iOS image with errno=1 even when every hash verifies. Preserve
+    // the padding as part of the signed code region.
+    const uint32_t dataOffset = Align16(info.codeLimit);
     const uint32_t reservedSize = Align16(signatureSpace);
-    const uint64_t newLength = info.codeLimit + reservedSize;
+    const uint64_t newLength = (uint64_t)dataOffset + reservedSize;
     if (newLength > UINT32_MAX) {
         if (error != nullptr) {
             *error = MachOError(@"Immagine firmata troppo grande.");
@@ -518,7 +685,6 @@ NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
     }
 
     // Add the LC_CODE_SIGNATURE load command (or update the existing one).
-    uint32_t dataOffset = (uint32_t)info.codeLimit;
     if (info.hasCodeSignature && info.codeSignatureCommandOffset != 0) {
         struct linkedit_data_command* cs =
             (struct linkedit_data_command*)(bytes + info.codeSignatureCommandOffset);

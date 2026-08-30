@@ -7,6 +7,8 @@
  * Module: Runs packaged macOS ARM64 command-line tools transformed and signed
  *         by Mosaic, allowing compilers and toolchains without bespoke adapters.
  * Changelog:
+ * - 2026-08-30: return from packaged tools that call libc exit instead of
+ *               terminating the Mosaic host process.
  * - 2026-08-29: expose per-command executable identity to nested tool discovery.
  * - 2026-08-29: initial provider.
  */
@@ -159,7 +161,15 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
     argv.clear();
     for (auto& value : storage) argv.push_back(value.data());
     argv.push_back(nullptr);
-    const int result = entry(static_cast<int>(storage.size()), argv.data());
+    struct ToolCall {
+        ToolMain entry;
+        int argc;
+        char** argv;
+    } call{entry, static_cast<int>(storage.size()), argv.data()};
+    const int result = runCatchingProcessExit([](void* context) -> int {
+        auto* tool = static_cast<ToolCall*>(context);
+        return tool->entry(tool->argc, tool->argv);
+    }, &call);
     stdio.stop();
     host->set_invocation_context(host->context, nullptr);
     activeInvocation.store(nullptr);
@@ -169,7 +179,6 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
 void stopTool(void* context) {
     auto* state = static_cast<InvocationState*>(context);
     if (state != nullptr) state->stopRequested.store(true);
-    raise(SIGTERM);
 }
 
 const MosaicRuntimeProviderV1 provider{

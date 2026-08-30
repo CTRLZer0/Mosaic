@@ -5,6 +5,8 @@
 //
 // Module: mvdan/sh interpreter with external execution delegated to Mosaic.
 // Changelog:
+// - 2026-08-30: derive host/guest boundaries from the invocation environment so
+//               nested sh commands retain the caller's VFS root.
 // - 2026-08-29: route command -v through Mosaic and normalize host/guest cwd boundaries.
 package main
 
@@ -88,7 +90,12 @@ type shellWriters struct {
     stderr io.Writer
 }
 
-func guestRoot() string {
+func guestRoot(env expand.Environ) string {
+    if env != nil {
+        if root := env.Get("MOSAIC_CLI_ROOT").String(); root != "" {
+            return filepath.Clean(root)
+        }
+    }
     root := os.Getenv("MOSAIC_CLI_ROOT")
     if root == "" {
         return "/"
@@ -107,8 +114,8 @@ func pathInside(root, child string) (string, bool) {
 // The C++ provider must chdir to a real directory because mvdan's Runner.Dir
 // validates it through the host filesystem. Convert that host directory back
 // into a guest path whenever it crosses the Mosaic command broker boundary.
-func hostDirToGuest(dir string) (string, error) {
-    root := guestRoot()
+func hostDirToGuest(env expand.Environ, dir string) (string, error) {
+    root := guestRoot(env)
     clean := filepath.Clean(dir)
     if root != "/" {
         if rel, ok := pathInside(root, clean); ok {
@@ -126,12 +133,12 @@ func hostDirToGuest(dir string) (string, error) {
     return "", os.ErrPermission
 }
 
-func guestToHost(dir, path string) (string, error) {
+func guestToHost(env expand.Environ, dir, path string) (string, error) {
     if path == "/dev/null" {
         return path, nil
     }
-    root := guestRoot()
-    guestDir, err := hostDirToGuest(dir)
+    root := guestRoot(env)
+    guestDir, err := hostDirToGuest(env, dir)
     if err != nil {
         return "", err
     }
@@ -236,7 +243,7 @@ func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFu
             envValues := environmentPairs(hc.Env)
             envp, freeEnv := cStrings(envValues)
             defer freeEnv()
-            guestCwd, err := hostDirToGuest(hc.Dir)
+            guestCwd, err := hostDirToGuest(hc.Env, hc.Dir)
             if err != nil {
                 return err
             }
@@ -272,7 +279,7 @@ func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFu
 
 func openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (io.ReadWriteCloser, error) {
     hc := interp.HandlerCtx(ctx)
-    host, err := guestToHost(hc.Dir, path)
+    host, err := guestToHost(hc.Env, hc.Dir, path)
     if err != nil {
         return nil, &os.PathError{Op: "open", Path: path, Err: err}
     }
@@ -285,7 +292,7 @@ func openHandler(ctx context.Context, path string, flag int, perm os.FileMode) (
 
 func readDirHandler(ctx context.Context, path string) ([]fs.DirEntry, error) {
     hc := interp.HandlerCtx(ctx)
-    host, err := guestToHost(hc.Dir, path)
+    host, err := guestToHost(hc.Env, hc.Dir, path)
     if err != nil {
         return nil, &os.PathError{Op: "readdir", Path: path, Err: err}
     }
@@ -298,7 +305,7 @@ func readDirHandler(ctx context.Context, path string) ([]fs.DirEntry, error) {
 
 func statHandler(ctx context.Context, path string, follow bool) (fs.FileInfo, error) {
     hc := interp.HandlerCtx(ctx)
-    host, err := guestToHost(hc.Dir, path)
+    host, err := guestToHost(hc.Env, hc.Dir, path)
     if err != nil {
         return nil, &os.PathError{Op: "stat", Path: path, Err: err}
     }

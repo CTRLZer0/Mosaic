@@ -13,6 +13,7 @@
  * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
  * - 2026-08-29: preserve diagnostics startup while adding profile-aware toolchain onboarding.
  * - 2026-08-29: make curl/bootstrap catalog checks silent and non-blocking.
+ * - 2026-08-30: arm in-process libc exit interposers before UIApplicationMain.
  * - 2026-08-29: start persistent Mosaic host diagnostics before UIApplicationMain.
  * - 2026-08-29: preserve delayed automation capture after guest first-expose hand-off.
  * - 2026-08-29: use scene-owned runner lifecycle presenters on both iPhone and iPad.
@@ -34,6 +35,7 @@
 #import "MosaicBuiltInAccountProviders.h"
 #import "MosaicCompatibilityResourceSync.h"
 #import "MosaicDiagnosticsManager.h"
+#import "MosaicEmbeddedExit.h"
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
@@ -41,6 +43,7 @@
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
+#import "MosaicSystemTerminalController.h"
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
@@ -69,6 +72,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
 @property(nonatomic, assign) BOOL automationScheduled;
 @property(nonatomic, assign) BOOL toolchainSyncInFlight;
 @property(nonatomic, assign) BOOL onboardingScheduled;
+@property(nonatomic, strong) MosaicSystemTerminalController* terminalAutomationController;
 @end
 
 @implementation MosaicMobileSceneDelegate
@@ -78,6 +82,24 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     (void)application;
     (void)launchOptions;
     [MosaicToolchainRefreshScheduler registerScheduler];
+    mosaic_embedded_exit_install();
+    NSURL* documents = [NSFileManager.defaultManager
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* automation = [documents URLByAppendingPathComponent:@"Automation" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:automation
+                           withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL* faultLog = [automation URLByAppendingPathComponent:@"command-fault.log"];
+    if (faultLog.path.length > 0) {
+        setenv("MOSAIC_COMMAND_FAULT_LOG", faultLog.path.fileSystemRepresentation, 1);
+    }
+    // Native runtime providers are embedded and signed with the host bundle.
+    // iOS rejects dlopen of downloaded dylibs from Application Support, so the
+    // runtime adapter uses this signed bundle location as its execution path.
+    NSURL* providerRoot = [NSBundle.mainBundle.bundleURL
+        URLByAppendingPathComponent:@"Mosaic/RuntimeProviders" isDirectory:YES];
+    if (providerRoot.path.length > 0) {
+        setenv("MOSAIC_RUNTIME_PROVIDER_BUNDLE_ROOT", providerRoot.path.fileSystemRepresentation, 1);
+    }
     // RuntimeUpdateService rebuilds the flattened active compatibility view as
     // part of toolchain-manager initialization. Replicate the data-only ABI
     // catalog immediately afterwards so every runner identity sees the exact
@@ -140,6 +162,58 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self captureAutomationScreenshot];
+    });
+}
+
+- (void)scheduleTerminalAutomation {
+    const char* commandValue = getenv("MOSAIC_AUTOTEST_TERMINAL_COMMAND");
+    if (commandValue == NULL || commandValue[0] == '\0') return;
+    NSString* command = [NSString stringWithUTF8String:commandValue];
+    if (command.length == 0) return;
+
+    NSString* runID = [NSString stringWithUTF8String:getenv("MOSAIC_AUTOTEST_RUN_ID") ?: ""];
+    if (runID.length == 0) runID = NSUUID.UUID.UUIDString;
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safeRunID = [NSMutableString string];
+    for (NSUInteger index = 0; index < runID.length; ++index) {
+        unichar character = [runID characterAtIndex:index];
+        if ([allowed characterIsMember:character]) [safeRunID appendFormat:@"%C", character];
+    }
+    if (safeRunID.length == 0) safeRunID = [NSUUID.UUID.UUIDString mutableCopy];
+
+    self.terminalAutomationController = [[MosaicSystemTerminalController alloc] init];
+    MosaicSystemTerminalController* controller = self.terminalAutomationController;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [controller runCommandForAutomation:command
+                                 completion:^(NSString* stdoutText,
+                                              NSString* stderrText,
+                                              NSInteger exitCode) {
+            NSMutableString* report = [NSMutableString stringWithFormat:
+                @"command: %@\nexit: %ld\n", command, (long)exitCode];
+            if (stdoutText.length > 0) {
+                [report appendString:@"stdout:\n"];
+                [report appendString:stdoutText];
+                if (![stdoutText hasSuffix:@"\n"]) [report appendString:@"\n"];
+            }
+            if (stderrText.length > 0) {
+                [report appendString:@"stderr:\n"];
+                [report appendString:stderrText];
+                if (![stderrText hasSuffix:@"\n"]) [report appendString:@"\n"];
+            }
+            NSURL* documents = [NSFileManager.defaultManager
+                URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            NSURL* directory = [documents URLByAppendingPathComponent:
+                @"Automation" isDirectory:YES];
+            [NSFileManager.defaultManager createDirectoryAtURL:directory
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil error:nil];
+            NSURL* target = [directory URLByAppendingPathComponent:
+                [safeRunID stringByAppendingString:@"-terminal.txt"]];
+            [report writeToURL:target atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            NSLog(@"[MosaicTerminalAutomation] %@", report);
+        }];
     });
 }
 
@@ -228,6 +302,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     [self presentOnboardingIfNeededFrom:hostController];
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
+    [self scheduleTerminalAutomation];
 }
 
 - (void)sceneDidBecomeActive:(UIScene*)scene {
