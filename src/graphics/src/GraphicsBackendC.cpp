@@ -7,6 +7,7 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: enforce quarantine/gates for direct selectors and per-API policy for automatic selection.
  * - 2026-08-30: expose unavailable/discovered/ready backend state.
  * - 2026-08-30: expose discovered-vs-guest-ready state in inventory.
  * - 2026-08-30: apply per-API process policy and expose ranked recovery chains.
@@ -156,15 +157,21 @@ int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* require
     const auto api = mosaic::graphics::apiFromRaw(requirements->guestAPI);
     if (!api.has_value()) return 0;
 
+    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
     mosaic::graphics::GraphicsBridge bridge;
     if (preferredBackend != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC) {
         const auto preferred = mosaic::graphics::backendFromRaw(preferredBackend);
         if (!preferred.has_value()) return 0;
         bridge.setPreferredBackend(*preferred);
+    } else {
+        bridge = policy.makeBridge(*api);
     }
 
-    const auto selected = bridge.selectBackend(
+    // Even an explicitly preferred provider must respect process quarantine and
+    // global safety gates. Preference is not an escape hatch from policy.
+    const auto effective = policy.apply(
         mosaic::graphics::typedRequirements(*requirements, *api));
+    const auto selected = bridge.selectBackend(effective);
     if (!selected.has_value()) return 0;
     *selectedBackend = static_cast<uint32_t>(*selected);
     return 1;
@@ -173,18 +180,9 @@ int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* require
 int MOSAICGraphicsSelectBackendForProcess(
     const MOSAICGraphicsBackendRequirements* requirements,
     uint32_t* selectedBackend) {
-    if (requirements == nullptr || selectedBackend == nullptr) return 0;
-    const auto api = mosaic::graphics::apiFromRaw(requirements->guestAPI);
-    if (!api.has_value()) return 0;
-
-    const auto policy = mosaic::graphics::BackendPolicy::fromEnvironment();
-    auto bridge = policy.makeBridge(*api);
-    const auto effective = policy.apply(
-        mosaic::graphics::typedRequirements(*requirements, *api));
-    const auto selected = bridge.selectBackend(effective);
-    if (!selected.has_value()) return 0;
-    *selectedBackend = static_cast<uint32_t>(*selected);
-    return 1;
+    return MOSAICGraphicsSelectBackend(requirements,
+                                       MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+                                       selectedBackend);
 }
 
 int MOSAICGraphicsRankBackendsForProcess(
