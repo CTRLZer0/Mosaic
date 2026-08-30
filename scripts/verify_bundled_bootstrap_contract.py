@@ -115,8 +115,8 @@ def main() -> int:
         groups = values.get("com.apple.security.application-groups", [])
         require(f"group.dev.mosaic.runner.slot{slot}" in groups,
                 f"runner Slot{slot} lost its private group")
-        require("group.dev.mosaic.vfs" in groups,
-                f"runner Slot{slot} cannot access the shared Mosaic VFS")
+        require("group.dev.mosaic.vfs" not in groups,
+                f"runner Slot{slot} must remain isolated from the shared Mosaic VFS")
 
     print("bundled bootstrap contract: OK")
     return 0
