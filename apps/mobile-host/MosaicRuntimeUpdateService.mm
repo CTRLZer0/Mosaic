@@ -281,7 +281,6 @@ static void MosaicRebuildCompatibilityActivationView(void) {
         }
     }
 
-    // One-time migration from the original single-source preference.
     if (self.mutableSources.count == 0) {
         NSString* legacy = [NSUserDefaults.standardUserDefaults stringForKey:kCatalogSourceDefaultsKey];
         if (legacy.length == 0) legacy = [NSUserDefaults.standardUserDefaults stringForKey:kLegacyManifestSourceDefaultsKey];
@@ -478,7 +477,13 @@ static BOOL MosaicSignRuntimeTree(NSURL* rootURL, NSString* packageID,
                 continue;
             }
             NSError* patchError = nil; NSData* patched = nil;
-            if (info.filetype == MH_EXECUTE) patched = MOSAICPatchGuestMachO(image, fileURL.lastPathComponent, &patchError);
+            // The manifest entry is a native Mosaic runtime provider loaded by
+            // the host. Keep its Foundation/Security/libSystem install names
+            // native; compatibility rewrites target guest images in AOT
+            // runners and make host-side dlopen fail when those runner-only
+            // frameworks are not in the host rpath.
+            if (isRequiredEntry) patched = image;
+            else if (info.filetype == MH_EXECUTE) patched = MOSAICPatchGuestMachO(image, fileURL.lastPathComponent, &patchError);
             else if (info.filetype == MH_DYLIB || info.filetype == MH_BUNDLE) patched = MOSAICPatchGuestDylib(image, &patchError);
             else {
                 if (isRequiredEntry && error != nullptr) *error = MosaicRuntimeUpdateError(9, @"Tipo Mach-O dell'entry provider non caricabile.");
