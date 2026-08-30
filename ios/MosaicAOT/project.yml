@@ -39,6 +39,8 @@ targetTemplates:
         embed: true
       - target: MosaicVulkanCompat
         embed: true
+      - target: MosaicWebGPUCompat
+        embed: true
       - target: MosaicMacOSCompat
         embed: true
       - target: MosaicCarbonCompat
@@ -345,6 +347,26 @@ targets:
         PRODUCT_NAME: MVK
         LD_DYLIB_INSTALL_NAME: "@rpath/MVK.framework/MVK"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicVulkanCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+  MosaicWebGPUCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicWebGPUCompat.c
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTargets.c
+        optional: true
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTrampolines.S
+        optional: true
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_NAME: MWG
+        LD_DYLIB_INSTALL_NAME: "@rpath/MWG.framework/MWG"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicWebGPUCompat
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
