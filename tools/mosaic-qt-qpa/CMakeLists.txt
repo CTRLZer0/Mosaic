@@ -25,6 +25,8 @@ endif()
 
 add_library(qmosaic MODULE
     MosaicQtQPA.mm
+    MosaicQtInputPump.mm
+    MosaicQtInputPump.h
     metadata.json)
 
 set_target_properties(qmosaic PROPERTIES
@@ -33,6 +35,10 @@ set_target_properties(qmosaic PROPERTIES
     SUFFIX ".dylib"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/MosaicQtQPA/6.8/platforms")
 
+target_include_directories(qmosaic PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../../src/core/include"
+    "${CMAKE_CURRENT_LIST_DIR}/../../src/graphics/include")
+
 target_compile_definitions(qmosaic PRIVATE
     MOSAIC_QT_QPA_FAMILY="6.8"
     MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}")
@@ -40,7 +46,8 @@ target_compile_definitions(qmosaic PRIVATE
 target_compile_options(qmosaic PRIVATE
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall>
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wextra>
-    $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wpedantic>)
+    $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wpedantic>
+    $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 
 target_link_libraries(qmosaic PRIVATE
     Qt6::Core
