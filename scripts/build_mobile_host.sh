@@ -6,7 +6,7 @@
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
 # - 2026-08-29 — embed verified curl/POSIX bootstrap archives before final app signing.
-# - 2026-08-29 — require VFS access in every isolated runner provisioning profile.
+# - 2026-08-30 — keep isolated runner slots separate from the shared VFS group.
 # - 2026-08-29 — require, sign and embed the VFS File Provider extension.
 # - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
 # - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
@@ -338,7 +338,6 @@ for slot in "${RUNNER_SLOTS[@]}"; do
     bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
     runner_profile=$(latest_profile "$bundle_id")
     require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
-    require_profile_group "$runner_profile" "$VFS_GROUP" "Runner Slot${slot}"
     cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
 
     if [ -d "$APPEX_OUT/Frameworks" ]; then
