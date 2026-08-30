@@ -246,7 +246,7 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
         result.stderrText = "mosaic: comando sconosciuto '" + subcommand + "'\n";
         return result;
     }
-    NSMutableArray<NSString*>* packageIDs = [NSMutableArray array];
+    NSMutableArray<NSString*>* packageNames = [NSMutableArray array];
     if (subcommand == "install") {
         if (arguments.size() < 3) {
             result.exitCode = 2;
@@ -255,13 +255,13 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
         }
         for (size_t index = 2; index < arguments.size(); ++index) {
             NSString* name = [NSString stringWithUTF8String:arguments[index].c_str()];
-            NSString* packageID = MOSAICPackageIDForCommandName(name ?: @"");
-            if (packageID.length == 0) {
+            NSString* packageName = MOSAICPackageIDForCommandName(name ?: @"");
+            if (packageName.length == 0) {
                 result.exitCode = 2;
                 result.stderrText = "mosaic: nome package non valido\n";
                 return result;
             }
-            [packageIDs addObject:packageID];
+            [packageNames addObject:packageName];
         }
     }
 
@@ -269,7 +269,7 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
     __block NSError* operationError = nil;
     MosaicToolchainManager* manager = MosaicToolchainManager.sharedManager;
     if (subcommand == "install") {
-        [manager installPackageIDs:packageIDs completion:^(NSError* error) {
+        [manager installPackageNames:packageNames completion:^(NSError* error) {
             operationError = error;
             dispatch_semaphore_signal(semaphore);
         }];

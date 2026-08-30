@@ -49,6 +49,12 @@ FOUNDATION_EXPORT NSString* const MOSAICBootstrapPOSIXShellPackageID;
 - (void)installPackageID:(NSString*)packageID
               completion:(void (^)(NSError* _Nullable error))completion;
 
+/// Resolves user-facing package names (for example `curl`, `node` or a
+/// catalog display name) against the enabled catalogs and installs the
+/// matching package plus its dependencies. Package IDs remain accepted too.
+- (void)installPackageNames:(NSArray<NSString*>*)names
+                  completion:(void (^)(NSError* _Nullable error))completion;
+
 /// Resolves all selected packages against one catalog snapshot, de-duplicates
 /// shared dependencies and installs the resulting graph exactly once. Used by
 /// first-run onboarding and multi-select toolchain management.
