@@ -7,6 +7,7 @@
  * Module: guest-API to host-backend capability discovery, deterministic
  * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-08-30: make Dawn guest-facade readiness dynamically discoverable.
  * - 2026-08-30: distinguish host discovery from guest-ABI readiness.
  * - 2026-08-30: expose ranked fallback chains and backend exclusion masks.
  * - 2026-08-30: add optional Dawn/WebGPU-to-Metal backend discovery.
@@ -132,6 +133,12 @@ public:
     static bool angleAvailable();
     static bool moltenVKAvailable();
     static bool dawnAvailable();
+
+    // The provider can be discovered before a guest-facing facade exists. On
+    // Apple platforms this probes the separately loaded MWG compatibility
+    // framework through a tiny C readiness contract, avoiding a link-time cycle
+    // between MosaicGraphicsRuntime and the WebGPU facade.
+    static bool dawnGuestFacadeReady();
 
 private:
     Backend backend_ = Backend::NativeMetal;
