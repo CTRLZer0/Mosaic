@@ -20,6 +20,7 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
+#include <mosaic/xpc/GuestIPC.h>
 
 #include "ThreadLocalVariables.h"
 
@@ -420,6 +421,23 @@ ApplicationRuntime::ApplicationRuntime(
         const auto installName = frameworkInstallName(framework);
         router_.addRoute(installName, {installName, true});
     }
+
+    const auto bootstrapLookup =
+        reinterpret_cast<uint64_t>(&xpc::mosaic_bootstrap_look_up);
+    registerCompatibilitySymbol("bootstrap_look_up", bootstrapLookup);
+    registerCompatibilitySymbol("_bootstrap_look_up", bootstrapLookup);
+
+    const auto xpcCreate =
+        reinterpret_cast<uint64_t>(&xpc::mosaic_xpc_connection_create);
+    registerCompatibilitySymbol("xpc_connection_create", xpcCreate);
+    registerCompatibilitySymbol("_xpc_connection_create", xpcCreate);
+
+    const auto xpcCreateMachService = reinterpret_cast<uint64_t>(
+        &xpc::mosaic_xpc_connection_create_mach_service);
+    registerCompatibilitySymbol("xpc_connection_create_mach_service",
+                                xpcCreateMachService);
+    registerCompatibilitySymbol("_xpc_connection_create_mach_service",
+                                xpcCreateMachService);
 }
 
 core::Status ApplicationRuntime::preflight(const std::string& bundlePath, LaunchPlan& out) const {
@@ -998,6 +1016,12 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     retainedMemories.push_back(executableMemory);
     retainExecution(std::move(retainedMemories),
                     std::move(prepared.retainedRuntimeObjects));
+
+    // From this point forward Objective-C +load methods, native initializers,
+    // and main may execute guest code and therefore need the virtual bootstrap
+    // namespace to be active for every thread in this runner process.
+    xpc::ScopedGuestIPCBridge guestIPC(ipcBridge_);
+
     size_t unwindImageCount = 0;
     for (const auto& guest : prepared.guestImages) {
         bool registered = false;
@@ -1152,6 +1176,14 @@ void ApplicationRuntime::addRoute(const std::string& installName, routing::Route
 void ApplicationRuntime::registerCompatibilitySymbol(std::string_view symbolName,
                                                      uint64_t address) {
     compatibilitySymbols_[std::string(symbolName)] = address;
+}
+
+xpc::XPCBridge& ApplicationRuntime::ipcBridge() {
+    return ipcBridge_;
+}
+
+const xpc::XPCBridge& ApplicationRuntime::ipcBridge() const {
+    return ipcBridge_;
 }
 
 }  // namespace mosaic::runtime
