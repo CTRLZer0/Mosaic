@@ -1,24 +1,20 @@
 # Shared helpers for Mosaic modules.
 
 function(mosaic_enable_warnings target)
-    # Keep warning policy on the C-family frontends. Some application targets
-    # also contain Swift; forwarding Clang/MSVC warning switches to swiftc is
-    # invalid and makes mixed-language targets unnecessarily fragile.
     if(MSVC)
-        target_compile_options(${target} PRIVATE
-            $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
+        target_compile_options(${target} PRIVATE /W4)
         if(MOSAIC_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE
-                $<$<COMPILE_LANGUAGE:C,CXX>:/WX>)
+            target_compile_options(${target} PRIVATE /WX)
         endif()
     else()
+        # Keep the warning set on C/C++/Objective-C sources only.  Experimental
+        # iOS targets may also contain Swift sources; Swift 6 rejects these
+        # clang-only switches when CMake emits them as target-wide options.
         target_compile_options(${target} PRIVATE
-            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wall>
-            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wextra>
-            $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wpedantic>)
+            "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wall;-Wextra;-Wpedantic>")
         if(MOSAIC_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE
-                $<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Werror>)
+                "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Werror>")
         endif()
     endif()
 endfunction()
