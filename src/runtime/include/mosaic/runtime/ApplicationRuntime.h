@@ -22,6 +22,7 @@
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
 #include <mosaic/runtime/ExecutionPlanner.h>
+#include <mosaic/xpc/XPCBridge.h>
 
 namespace mosaic::runtime {
 
@@ -124,6 +125,11 @@ public:
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 
+    /// Service namespace used by guest bootstrap/XPC calls. Compatibility
+    /// modules can publish emulated services or aliases before execution.
+    xpc::XPCBridge& ipcBridge();
+    const xpc::XPCBridge& ipcBridge() const;
+
 private:
     core::Status prepareAtAddresses(
         const std::string& bundlePath, uint64_t loadAddress,
@@ -141,6 +147,7 @@ private:
     loader::LegacyDyldFixups legacyDyldFixups_;
     routing::FrameworkRouter router_;
     appkit::AppKitCompat appKit_;
+    mutable xpc::XPCBridge ipcBridge_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
 };
