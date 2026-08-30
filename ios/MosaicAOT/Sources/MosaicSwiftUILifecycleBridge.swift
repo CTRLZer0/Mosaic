@@ -8,6 +8,7 @@
  * guest reaches SwiftUI.App.main. The transport/session identity remains the
  * existing generation-bound runner environment and stdout supervision path.
  * Changelog:
+ * - 2026-08-30: keep Swift 6 diagnostics interpolation parse-safe.
  * - 2026-08-30: publish App.main through the existing __MOSAIC_UI__ control plane.
  * - 2026-08-30: use unbuffered fd writes for Swift 6 concurrency safety.
  * - 2026-08-30: initial App.main bridge with transparent host fallback.
@@ -67,6 +68,9 @@ public func MosaicRunnerHandleSwiftUIAppMainV1(
     let metadata = appMetadata != nil
     let witness = appWitnessTable != nil
     let actor = swiftContext != nil
+    let metadataLabel = metadata ? "yes" : "no"
+    let witnessLabel = witness ? "yes" : "no"
+    let actorLabel = actor ? "yes" : "no"
 
     mosaicPublishSwiftUIControlEvent([
         "schema": 1,
@@ -83,9 +87,8 @@ public func MosaicRunnerHandleSwiftUIAppMainV1(
 
     mosaicWriteRunnerLine(
         "[MosaicSwiftUI] App.main bridge runner=Slot\(slot)/g\(generation) " +
-            "frame=\(frameKey) metadata=\(metadata ? \"yes\" : \"no\") " +
-            "witness=\(witness ? \"yes\" : \"no\") " +
-            "swiftself=\(actor ? \"yes\" : \"no\") ownership=host-fallback\n",
+            "frame=\(frameKey) metadata=\(metadataLabel) " +
+            "witness=\(witnessLabel) swiftself=\(actorLabel) ownership=host-fallback\n",
         fd: STDERR_FILENO
     )
 
