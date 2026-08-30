@@ -20,6 +20,8 @@
 #include <mosaic/exec/ScriptedRegions.h>
 #include <mosaic/aot/AOTImage.h>
 #include <mosaic/foundation/FoundationOverlay.h>
+#include <mosaic/runtime/ServiceContractBridge.h>
+#include <mosaic/xpc/GuestIPC.h>
 
 #include "ThreadLocalVariables.h"
 
@@ -419,6 +421,32 @@ ApplicationRuntime::ApplicationRuntime(
     for (const auto framework : kForwardedFrameworks) {
         const auto installName = frameworkInstallName(framework);
         router_.addRoute(installName, {installName, true});
+    }
+
+    const auto bootstrapLookup =
+        reinterpret_cast<uint64_t>(&xpc::mosaic_bootstrap_look_up);
+    registerCompatibilitySymbol("bootstrap_look_up", bootstrapLookup);
+    registerCompatibilitySymbol("_bootstrap_look_up", bootstrapLookup);
+
+    const auto xpcCreate =
+        reinterpret_cast<uint64_t>(&xpc::mosaic_xpc_connection_create);
+    registerCompatibilitySymbol("xpc_connection_create", xpcCreate);
+    registerCompatibilitySymbol("_xpc_connection_create", xpcCreate);
+
+    const auto xpcCreateMachService = reinterpret_cast<uint64_t>(
+        &xpc::mosaic_xpc_connection_create_mach_service);
+    registerCompatibilitySymbol("xpc_connection_create_mach_service",
+                                xpcCreateMachService);
+    registerCompatibilitySymbol("_xpc_connection_create_mach_service",
+                                xpcCreateMachService);
+
+    if (const char* directory = std::getenv("MOSAIC_SUPPORT_PACK_DIR");
+        directory != nullptr && directory[0] != '\0') {
+        // Support-pack service contracts are useful for local providers and
+        // negative knowledge, but unsigned pack metadata does not authorize
+        // host-launchd access. The default bridge therefore keeps host exposure
+        // disabled unless a trusted caller explicitly opts in elsewhere.
+        (void)loadAndApplyDefaultGuestServiceSupportPacks(directory);
     }
 }
 
@@ -998,6 +1026,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     retainedMemories.push_back(executableMemory);
     retainExecution(std::move(retainedMemories),
                     std::move(prepared.retainedRuntimeObjects));
+
+    // From this point forward Objective-C +load methods, native initializers,
+    // guest main and worker threads need one runner-scoped virtual namespace.
+    xpc::ScopedGuestIPCBridge guestIPC(xpc::defaultGuestIPCBridge());
+
     size_t unwindImageCount = 0;
     for (const auto& guest : prepared.guestImages) {
         bool registered = false;
