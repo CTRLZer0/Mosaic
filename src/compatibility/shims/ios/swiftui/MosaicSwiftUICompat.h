@@ -7,6 +7,7 @@
  * Module: stable C ABI shared by the SwiftUI facade, runner diagnostics and
  * verified/generated semantic bridges.
  * Changelog:
+ * - 2026-08-30: distinguish semantic scene definitions from live instance ids.
  * - 2026-08-30: keep scene kind representation portable across C/ObjC/C++.
  * - 2026-08-30: add one versioned scene publication ABI for semantic bridges.
  * - 2026-08-30: expose ABI-safe SwiftUI App.main interception state.
@@ -58,11 +59,12 @@ uint32_t MosaicSwiftUIPrepareGuest(void);
 __attribute__((visibility("default")))
 const MosaicSwiftUICompatStateV1* MosaicSwiftUICompatGetStateV1(void);
 
-/// Versioned semantic boundary used by generated/verified WindowGroup, Window,
-/// Settings and Document bridges. Strings are borrowed for the duration of the
-/// call and are copied by the runner bridge before returning.
+/// Creates one live scene instance through the existing runner control plane.
+/// WindowGroup/Document may return multiple instance ids for one semantic_id;
+/// Window/Settings singleton policy remains owned by SwiftUISceneCoordinator.
+/// Returns 0 when the runner rejects or cannot publish the scene.
 __attribute__((visibility("default")))
-int32_t MosaicSwiftUIPublishSceneV1(
+uint64_t MosaicSwiftUICreateSceneV1(
     MosaicSwiftUISceneKindV1 kind,
     uint32_t flags,
     const char* semantic_id,
@@ -71,6 +73,22 @@ int32_t MosaicSwiftUIPublishSceneV1(
     double y,
     double width,
     double height);
+
+/// Mutates presentation metadata for an existing scene instance. Geometry,
+/// focus and visibility are ultimately authoritative in WindowServer.
+__attribute__((visibility("default")))
+int32_t MosaicSwiftUIUpdateSceneV1(
+    uint64_t instance_id,
+    uint32_t flags,
+    double x,
+    double y,
+    double width,
+    double height);
+
+/// Closes one live scene instance. This does not imply application termination
+/// when other WindowGroup/Document instances remain active.
+__attribute__((visibility("default")))
+int32_t MosaicSwiftUICloseSceneV1(uint64_t instance_id);
 
 #ifdef __cplusplus
 }
