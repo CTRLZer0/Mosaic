@@ -2,6 +2,8 @@
  * Mosaic — Qt QPA guest staging.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: exact-minor qcocoa substitution using packaged Mosaic QPA facades.
  */
 #import "MosaicQtQPAStaging.h"
 
@@ -13,9 +15,11 @@
 #include <mach/machine.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -75,6 +79,20 @@ static NSData* ARM64Slice(NSData* file) {
     return nil;
 }
 
+static bool ReadDylibIdentity(const uint8_t* cursor,
+                              const load_command* command,
+                              std::string_view* identity) {
+    if (command->cmdsize < sizeof(dylib_command)) return false;
+    const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
+    const uint32_t nameOffset = dylib->dylib.name.offset;
+    if (nameOffset >= command->cmdsize) return false;
+    const char* name = reinterpret_cast<const char*>(cursor + nameOffset);
+    const size_t maximum = command->cmdsize - nameOffset;
+    if (std::memchr(name, '\0', maximum) == nullptr) return false;
+    *identity = std::string_view(name);
+    return true;
+}
+
 static std::optional<QtVersion> QtCoreVersionFromMachO(NSData* image) {
     if (image.length < sizeof(mach_header_64)) return std::nullopt;
     const auto* bytes = static_cast<const uint8_t*>(image.bytes);
@@ -90,28 +108,47 @@ static std::optional<QtVersion> QtCoreVersionFromMachO(NSData* image) {
         if (command->cmdsize < sizeof(load_command) || command->cmdsize > static_cast<uint32_t>(end - cursor))
             return std::nullopt;
         if (command->cmd == LC_ID_DYLIB || command->cmd == LC_LOAD_DYLIB ||
-            command->cmd == LC_LOAD_WEAK_DYLIB || command->cmd == LC_REEXPORT_DYLIB) {
-            if (command->cmdsize >= sizeof(dylib_command)) {
+            command->cmd == LC_LOAD_WEAK_DYLIB || command->cmd == LC_REEXPORT_DYLIB ||
+            command->cmd == LC_LOAD_UPWARD_DYLIB) {
+            std::string_view identity;
+            if (ReadDylibIdentity(cursor, command, &identity) &&
+                (identity.find("QtCore") != std::string_view::npos ||
+                 identity.find("Qt6Core") != std::string_view::npos)) {
                 const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
-                const uint32_t nameOffset = dylib->dylib.name.offset;
-                if (nameOffset < command->cmdsize) {
-                    const char* name = reinterpret_cast<const char*>(cursor + nameOffset);
-                    const size_t maximum = command->cmdsize - nameOffset;
-                    if (std::memchr(name, '\0', maximum) != nullptr) {
-                        const std::string_view identity(name);
-                        if (identity.find("QtCore") != std::string_view::npos ||
-                            identity.find("Qt6Core") != std::string_view::npos) {
-                            const QtVersion version = mosaic::compatibility::decodeMachODylibVersion(
-                                dylib->dylib.current_version);
-                            if (version.major == 6) return version;
-                        }
-                    }
-                }
+                const QtVersion version = mosaic::compatibility::decodeMachODylibVersion(
+                    dylib->dylib.current_version);
+                if (version.major == 6) return version;
             }
         }
         cursor += command->cmdsize;
     }
     return std::nullopt;
+}
+
+static bool IsQCocoaMachO(NSData* image) {
+    if (image.length < sizeof(mach_header_64)) return false;
+    const auto* bytes = static_cast<const uint8_t*>(image.bytes);
+    const auto* header = reinterpret_cast<const mach_header_64*>(bytes);
+    if (header->magic != MH_MAGIC_64 || header->sizeofcmds > image.length - sizeof(mach_header_64))
+        return false;
+
+    const uint8_t* cursor = bytes + sizeof(mach_header_64);
+    const uint8_t* end = cursor + header->sizeofcmds;
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        if (static_cast<size_t>(end - cursor) < sizeof(load_command)) return false;
+        const auto* command = reinterpret_cast<const load_command*>(cursor);
+        if (command->cmdsize < sizeof(load_command) || command->cmdsize > static_cast<uint32_t>(end - cursor))
+            return false;
+        if (command->cmd == LC_ID_DYLIB) {
+            std::string_view identity;
+            if (!ReadDylibIdentity(cursor, command, &identity)) return false;
+            const auto slash = identity.find_last_of('/');
+            const auto name = slash == std::string_view::npos ? identity : identity.substr(slash + 1);
+            return name == "libqcocoa.dylib" || name == "qcocoa.dylib" || name == "qcocoa";
+        }
+        cursor += command->cmdsize;
+    }
+    return false;
 }
 
 static std::optional<QtVersion> DetectGuestQtVersion(NSURL* bundleURL) {
@@ -122,8 +159,6 @@ static std::optional<QtVersion> DetectGuestQtVersion(NSURL* bundleURL) {
                     options:NSDirectoryEnumerationSkipsHiddenFiles
                errorHandler:^BOOL(NSURL*, NSError*) { return YES; }];
 
-    // Prefer the QtCore image itself. If a bundle has a non-standard layout,
-    // any linked Qt image can still prove the exact QtCore current_version.
     std::optional<QtVersion> linkedVersion;
     for (NSURL* url in enumerator) {
         NSNumber* regular = nil;
@@ -183,13 +218,20 @@ static std::vector<std::string> PackagedFamilies(void) {
     return families;
 }
 
+static NSData* FacadeBytesForPlan(const mosaic::compatibility::QtPlatformBackendPlan& plan) {
+    if (!plan.ready()) return nil;
+    NSString* family = [NSString stringWithUTF8String:plan.family.c_str()];
+    NSURL* facade = PackagedFacadeForFamily(family);
+    NSData* bytes = facade != nil
+        ? [NSData dataWithContentsOfURL:facade options:NSDataReadingMappedIfSafe error:nil]
+        : nil;
+    return bytes != nil ? ARM64Slice(bytes) : nil;
+}
+
 static BOOL CopyFacade(NSURL* facade, NSURL* destination, NSError** error) {
     NSFileManager* fileManager = NSFileManager.defaultManager;
     NSData* facadeBytes = [NSData dataWithContentsOfURL:facade options:NSDataReadingMappedIfSafe error:error];
     if (facadeBytes == nil) return NO;
-    // Validate that the packaged artifact contains an arm64 Mach-O before
-    // touching the guest. The normal guest preparation pass will later thin,
-    // patch and sign the image just like every other Qt plugin.
     if (ARM64Slice(facadeBytes) == nil) {
         if (error != nullptr) *error = StagingError(4, @"Packaged Mosaic Qt QPA facade has no arm64 Mach-O slice.");
         return NO;
@@ -215,13 +257,56 @@ static BOOL CopyFacade(NSURL* facade, NSURL* destination, NSError** error) {
 
 }  // namespace
 
+NSData* MOSAICQtQPAReplacementForGuestDylib(NSData* guestDylib,
+                                             NSString** diagnostic) {
+    if (guestDylib == nil) return nil;
+    const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
+    if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
+                                strcasecmp(disabled, "true") == 0)) {
+        if (diagnostic != nullptr) *diagnostic = @"native QPA disabled by process policy";
+        return nil;
+    }
+
+    NSData* image = ARM64Slice(guestDylib);
+    if (image == nil || !IsQCocoaMachO(image)) return nil;
+    const auto version = QtCoreVersionFromMachO(image);
+    if (!version.has_value()) {
+        if (diagnostic != nullptr) *diagnostic = @"qcocoa QtCore version could not be proven";
+        return nil;
+    }
+
+    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
+    NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
+        version->major, version->minor, version->patch];
+    if (!plan.supportedFamily) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"Qt %@ has no explicit Mosaic QPA ABI family", versionText];
+        return nil;
+    }
+    if (!plan.packagedFacadeAvailable) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"Qt %@ requires unpackaged Mosaic QPA family %s", versionText, plan.family.c_str()];
+        return nil;
+    }
+
+    NSData* facade = FacadeBytesForPlan(plan);
+    if (facade == nil) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"packaged Mosaic QPA family %s has no valid arm64 image", plan.family.c_str()];
+        return nil;
+    }
+    if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+        @"Qt %@ qcocoa -> native Mosaic QPA %s", versionText, plan.family.c_str()];
+    return facade;
+}
+
 BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
                                   void (^outputHandler)(NSString*),
                                   NSError** error) {
     if (guestBundleURL == nil) return YES;
     const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
     if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
-                                std::strcmp(disabled, "true") == 0)) {
+                                strcasecmp(disabled, "true") == 0)) {
         if (outputHandler != nil) outputHandler(@"[MosaicQtQPA] native QPA disabled by process policy");
         return YES;
     }
@@ -236,8 +321,7 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
         return YES;
     }
 
-    const auto packaged = PackagedFamilies();
-    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, packaged);
+    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
     NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
         version->major, version->minor, version->patch];
     if (!plan.supportedFamily) {
@@ -257,7 +341,6 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
     NSString* family = [NSString stringWithUTF8String:plan.family.c_str()];
     NSURL* facade = PackagedFacadeForFamily(family);
     if (facade == nil) return YES;
-
     for (NSURL* plugin in cocoaPlugins) {
         NSError* copyError = nil;
         if (!CopyFacade(facade, plugin, &copyError)) {
