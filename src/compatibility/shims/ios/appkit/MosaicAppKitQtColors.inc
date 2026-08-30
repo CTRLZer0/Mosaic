@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: type-safe, process-lifetime AppKit system colors required by Qt Cocoa bootstrap.
  * Changelog:
+ * - 2026-08-30 — preflight critical Qt Cocoa bootstrap selectors and scalar ABIs.
  * - 2026-08-30 — retain system colors for Qt's static raw NSColor pointer table.
  * - 2026-08-29 — harden palette validation for the iPhoneOS Objective-C compiler.
  * - 2026-08-29 — guarantee Qt 6.8 palette selectors return NSColor objects.
@@ -16,6 +17,8 @@
 #import <objc/runtime.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // Qt 6.8's qcocoatheme.mm initializes a process-lifetime C++ table containing
 // raw NSColor* values (controlTextColor/textColor/headerTextColor/etc.). On
@@ -199,14 +202,103 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     fflush(stderr);
 }
 
+typedef struct MosaicQtBootstrapMethodContract {
+    const char* className;
+    const char* selectorName;
+    const char* exactTypes;
+    BOOL classMethod;
+} MosaicQtBootstrapMethodContract;
+
+static BOOL MosaicQtBootstrapMethodMatches(const MosaicQtBootstrapMethodContract* contract,
+                                           BOOL diagnostics) {
+    Class cls = objc_getClass(contract->className);
+    if (cls == Nil) {
+        fprintf(stderr, "[MosaicAppKit] bootstrap contract missing class=%s\n",
+                contract->className);
+        return NO;
+    }
+    SEL selector = sel_registerName(contract->selectorName);
+    Method method = contract->classMethod
+        ? class_getClassMethod(cls, selector)
+        : class_getInstanceMethod(cls, selector);
+    if (method == NULL) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap contract missing class=%s selector=%c[%s %s]\n",
+                contract->className,
+                contract->classMethod ? '+' : '-',
+                contract->className,
+                contract->selectorName);
+        return NO;
+    }
+    const char* actual = method_getTypeEncoding(method);
+    if (contract->exactTypes != NULL &&
+        (actual == NULL || strcmp(actual, contract->exactTypes) != 0)) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap ABI mismatch class=%s selector=%s expected=%s actual=%s\n",
+                contract->className, contract->selectorName,
+                contract->exactTypes, actual != NULL ? actual : "<null>");
+        return NO;
+    }
+    if (diagnostics) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap contract ok class=%s selector=%c[%s %s] abi=%s\n",
+                contract->className,
+                contract->classMethod ? '+' : '-',
+                contract->className,
+                contract->selectorName,
+                actual != NULL ? actual : "<null>");
+    }
+    return YES;
+}
+
+static void MosaicQtPreflightBootstrapContracts(void) {
+    // Only lock exact encodings for scalar/object methods whose arm64 ABI is
+    // stable and already part of Mosaic's explicit contract. Struct-returning
+    // geometry methods are checked for presence but not string-identical type
+    // encodings because SDK typedef spelling can legitimately vary.
+    static const MosaicQtBootstrapMethodContract contracts[] = {
+        {"NSApplication", "sharedApplication", "@@:", YES},
+        {"NSApplication", "effectiveAppearance", "@@:", NO},
+        {"NSApplication", "setServicesMenu:", "v@:@", NO},
+        {"NSAppearance", "currentAppearance", "@@:", YES},
+        {"NSColor", "controlTextColor", "@@:", YES},
+        {"NSColor", "alternatingContentBackgroundColors", "@@:", YES},
+        {"NSWindow", "backingScaleFactor", "d@:", NO},
+        {"NSView", "bounds", NULL, NO},
+        {"NSView", "convertRectToBacking:", NULL, NO},
+        {"NSOpenGLPixelFormat", "numberOfVirtualScreens", "i@:", NO},
+        {"NSOpenGLPixelFormat", "getValues:forAttribute:forVirtualScreen:", "v@:^iIi", NO},
+        {"NSOpenGLContext", "currentVirtualScreen", "i@:", NO},
+        {"NSOpenGLContext", "setCurrentVirtualScreen:", "v@:i", NO},
+        {"NSOpenGLContext", "pixelFormat", "@@:", NO},
+        {"NSOpenGLContext", "makeCurrentContext", "v@:", NO},
+        {"NSOpenGLContext", "setView:", "v@:@", NO},
+    };
+
+    const BOOL diagnostics = getenv("MOSAIC_DIAGNOSTICS") != NULL;
+    NSUInteger failures = 0;
+    for (NSUInteger index = 0; index < sizeof(contracts) / sizeof(contracts[0]); ++index) {
+        if (!MosaicQtBootstrapMethodMatches(&contracts[index], diagnostics)) ++failures;
+    }
+    if (diagnostics || failures != 0) {
+        fprintf(stderr,
+                "[MosaicAppKit] Qt Cocoa bootstrap preflight contracts=%lu failures=%lu\n",
+                (unsigned long)(sizeof(contracts) / sizeof(contracts[0])),
+                (unsigned long)failures);
+        fflush(stderr);
+    }
+}
+
 @interface MOSAICQtPaletteCompatibilityInstaller : NSObject
 @end
 
 @implementation MOSAICQtPaletteCompatibilityInstaller
 + (void)load {
     Class colorClass = NSClassFromString(@"NSColor");
-    fprintf(stderr, "[MosaicQtColors] installer load NSColor=%p\n", colorClass);
-    fflush(stderr);
+    if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
+        fprintf(stderr, "[MosaicQtColors] installer load NSColor=%p\n", colorClass);
+        fflush(stderr);
+    }
     if (colorClass == Nil) return;
 
     // Install stable, process-lifetime system color getters before qcocoa stores
@@ -247,6 +339,7 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     }
 
     MosaicQtValidatePaletteColorContracts(colorClass);
+    MosaicQtPreflightBootstrapContracts();
     if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
         const char* selectors[] = {
             "controlTextColor", "disabledControlTextColor", "headerTextColor", "textColor",
