@@ -7,6 +7,7 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: track thread-local current backend ownership for direct API facades.
  * - 2026-08-30: enforce quarantine/gates for direct selectors and per-API policy for automatic selection.
  * - 2026-08-30: expose unavailable/discovered/ready backend state.
  * - 2026-08-30: expose discovered-vs-guest-ready state in inventory.
@@ -21,6 +22,7 @@
 #include <mosaic/graphics/GraphicsDiagnostics.h>
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string_view>
 
@@ -44,6 +46,30 @@ static std::optional<GraphicsAPI> apiFromRaw(uint32_t raw) noexcept {
         default: return std::nullopt;
     }
 }
+
+static std::optional<size_t> apiSlot(GraphicsAPI api) noexcept {
+    switch (api) {
+        case GraphicsAPI::Metal: return 0;
+        case GraphicsAPI::OpenGL: return 1;
+        case GraphicsAPI::OpenGLES: return 2;
+        case GraphicsAPI::Vulkan: return 3;
+        case GraphicsAPI::Quartz2D: return 4;
+        case GraphicsAPI::Raster: return 5;
+        case GraphicsAPI::WebGPU: return 6;
+        case GraphicsAPI::Unknown: return std::nullopt;
+    }
+    return std::nullopt;
+}
+
+static thread_local std::array<uint32_t, 7> currentBackends = {
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+    MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+};
 
 static BackendRequirements typedRequirements(
     const MOSAICGraphicsBackendRequirements& requirements,
@@ -75,6 +101,25 @@ static uint32_t rawRuntimeState(RuntimeState state) noexcept {
         case RuntimeState::Ready: return MOSAICGraphicsRuntimeReady;
     }
     return MOSAICGraphicsRuntimeUnavailable;
+}
+
+static std::optional<Backend> defaultSymbolBackend(GraphicsAPI api) {
+    MOSAICGraphicsBackendRequirements raw{};
+    raw.guestAPI = static_cast<uint32_t>(api);
+    raw.allowTranslation = 1;
+    raw.allowSoftware = 0;
+    raw.allowHeadless = 0;
+    raw.presentation = api == GraphicsAPI::OpenGL || api == GraphicsAPI::OpenGLES ||
+                       api == GraphicsAPI::Metal || api == GraphicsAPI::Vulkan ||
+                       api == GraphicsAPI::WebGPU;
+    raw.offscreen = raw.presentation;
+    raw.sharedContexts = api == GraphicsAPI::OpenGL || api == GraphicsAPI::OpenGLES;
+
+    const auto policy = BackendPolicy::fromEnvironment();
+    auto bridge = policy.makeBridge(api);
+    const auto ranked = bridge.rankBackends(policy.apply(typedRequirements(raw, api)));
+    if (ranked.empty()) return std::nullopt;
+    return ranked.front();
 }
 
 }  // namespace mosaic::graphics
@@ -208,11 +253,49 @@ int MOSAICGraphicsRankBackendsForProcess(
     return 1;
 }
 
+int MOSAICGraphicsSetCurrentBackendForAPI(uint32_t guestAPI, uint32_t backend) {
+    const auto api = mosaic::graphics::apiFromRaw(guestAPI);
+    if (!api.has_value()) return 0;
+    const auto slot = mosaic::graphics::apiSlot(*api);
+    if (!slot.has_value()) return 0;
+    if (backend != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC &&
+        !mosaic::graphics::backendFromRaw(backend).has_value()) return 0;
+    mosaic::graphics::currentBackends[*slot] = backend;
+    return 1;
+}
+
+uint32_t MOSAICGraphicsGetCurrentBackendForAPI(uint32_t guestAPI) {
+    const auto api = mosaic::graphics::apiFromRaw(guestAPI);
+    if (!api.has_value()) return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+    const auto slot = mosaic::graphics::apiSlot(*api);
+    if (!slot.has_value()) return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+    return mosaic::graphics::currentBackends[*slot];
+}
+
 void* MOSAICGraphicsResolveBackendSymbol(uint32_t backend, const char* symbol) {
     if (symbol == nullptr || symbol[0] == '\0') return nullptr;
     const auto parsed = mosaic::graphics::backendFromRaw(backend);
     if (!parsed.has_value()) return nullptr;
     return mosaic::graphics::GraphicsBridge::resolveBackendSymbol(*parsed, std::string_view(symbol));
+}
+
+void* MOSAICGraphicsResolveCurrentSymbol(uint32_t guestAPI, const char* symbol) {
+    if (symbol == nullptr || symbol[0] == '\0') return nullptr;
+    const auto api = mosaic::graphics::apiFromRaw(guestAPI);
+    if (!api.has_value()) return nullptr;
+
+    const uint32_t current = MOSAICGraphicsGetCurrentBackendForAPI(guestAPI);
+    if (current != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC) {
+        const auto backend = mosaic::graphics::backendFromRaw(current);
+        if (!backend.has_value()) return nullptr;
+        return mosaic::graphics::GraphicsBridge::resolveBackendSymbol(
+            *backend, std::string_view(symbol));
+    }
+
+    const auto backend = mosaic::graphics::defaultSymbolBackend(*api);
+    if (!backend.has_value()) return nullptr;
+    return mosaic::graphics::GraphicsBridge::resolveBackendSymbol(
+        *backend, std::string_view(symbol));
 }
 
 }  // extern "C"
