@@ -8,6 +8,9 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 class MosaicQtInputPump final {
