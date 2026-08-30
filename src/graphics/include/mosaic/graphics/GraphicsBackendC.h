@@ -7,6 +7,7 @@
  * Module: C-compatible facade over the graphics backend registry for Objective-C
  * shims, diagnostics and runtime components that must not depend on C++ ABI details.
  * Changelog:
+ * - 2026-08-30: expose per-API process policy, quarantine and ranked fallbacks.
  * - 2026-08-30: expose bounded backend inventory, name parsing and process preference.
  * - 2026-08-30: add Dawn/WebGPU identifiers and portable symbol visibility.
  * - 2026-08-30: initial backend query, selection and symbol-resolution ABI.
@@ -54,6 +55,7 @@ typedef enum MOSAICGraphicsAPI {
 
 typedef struct MOSAICGraphicsBackendRequirements {
     uint32_t guestAPI;
+    uint32_t excludedBackends;
     uint8_t presentation;
     uint8_t offscreen;
     uint8_t compute;
@@ -95,22 +97,37 @@ const char* MOSAICGraphicsBackendGetName(uint32_t backend);
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsBackendFromName(const char* name, uint32_t* backend);
 
-// Returns MOSAIC_GRAPHICS_BACKEND_AUTOMATIC when no valid process preference
-// was requested. Invalid values are ignored rather than becoming unsafe ids.
+// Returns the default MOSAIC_GRAPHICS_BACKEND preference or AUTOMATIC. API
+// specific callers should use MOSAICGraphicsBackendProcessPreferenceForAPI.
 MOSAIC_GRAPHICS_C_EXPORT
 uint32_t MOSAICGraphicsBackendProcessPreference(void);
+
+MOSAIC_GRAPHICS_C_EXPORT
+uint32_t MOSAICGraphicsBackendProcessPreferenceForAPI(uint32_t guestAPI);
+
+MOSAIC_GRAPHICS_C_EXPORT
+uint32_t MOSAICGraphicsBackendProcessExclusionMask(void);
 
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* requirements,
                                 uint32_t preferredBackend,
                                 uint32_t* selectedBackend);
 
-// Applies MOSAIC_GRAPHICS_BACKEND when present, then falls back through the
-// same typed requirement policy as MOSAICGraphicsSelectBackend.
+// Applies per-API process preference, translation/software/headless gates and
+// MOSAIC_GRAPHICS_DISABLE_BACKENDS before selection.
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsSelectBackendForProcess(
     const MOSAICGraphicsBackendRequirements* requirements,
     uint32_t* selectedBackend);
+
+// Writes the deterministic recovery chain. `count` always receives the total
+// number of matching backends; callers may pass NULL/0 first to size storage.
+MOSAIC_GRAPHICS_C_EXPORT
+int MOSAICGraphicsRankBackendsForProcess(
+    const MOSAICGraphicsBackendRequirements* requirements,
+    uint32_t* backends,
+    uint32_t capacity,
+    uint32_t* count);
 
 MOSAIC_GRAPHICS_C_EXPORT
 void* MOSAICGraphicsResolveBackendSymbol(uint32_t backend, const char* symbol);
