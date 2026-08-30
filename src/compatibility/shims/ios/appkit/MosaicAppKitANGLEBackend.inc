@@ -7,6 +7,7 @@
  * Module: dynamically binds an embedded ANGLE framework and owns EGL
  * display/config/context/pbuffer state for one NSOpenGLContext.
  * Changelog:
+ * - 2026-08-30: fail closed instead of destroying EGL resources that remain current.
  * - 2026-08-30: unbind current EGL resources before resize/destruction.
  * - 2026-08-30: request ANGLE's Metal renderer through EGL_EXT_platform_base.
  * - 2026-08-30: initial EGL provider with ES3->ES2 fallback and context sharing.
@@ -224,11 +225,16 @@ static void MosaicANGLEInitializeGlobal(void) {
 @property(nonatomic, assign) int height;
 @end
 
-static BOOL MosaicANGLEUnbindIfCurrent(MOSAICANGLEContextState* state) {
-    if (state == nil || state.display == NULL || state.context == NULL) return NO;
+static BOOL MosaicANGLEIsCurrent(MOSAICANGLEContextState* state) {
+    if (state == nil || state.context == NULL) return NO;
     MosaicEGLGetCurrentContextProc getCurrentContext =
         (MosaicEGLGetCurrentContextProc)MosaicANGLEResolve("eglGetCurrentContext");
-    if (getCurrentContext == NULL || getCurrentContext() != state.context) return NO;
+    return getCurrentContext != NULL && getCurrentContext() == state.context;
+}
+
+static BOOL MosaicANGLEUnbindIfCurrent(MOSAICANGLEContextState* state) {
+    if (state == nil || state.display == NULL || state.context == NULL) return YES;
+    if (!MosaicANGLEIsCurrent(state)) return YES;
     MosaicEGLMakeCurrentProc makeCurrent =
         (MosaicEGLMakeCurrentProc)MosaicANGLEResolve("eglMakeCurrent");
     return makeCurrent != NULL && makeCurrent(state.display, NULL, NULL, NULL);
@@ -255,24 +261,26 @@ static BOOL MosaicANGLECreateSurface(MOSAICANGLEContextState* state,
     return YES;
 }
 
-static void MosaicANGLEDestroySurface(MOSAICANGLEContextState* state) {
-    if (state == nil || state.surface == NULL || state.display == NULL) return;
-    (void)MosaicANGLEUnbindIfCurrent(state);
+static BOOL MosaicANGLEDestroySurface(MOSAICANGLEContextState* state) {
+    if (state == nil || state.surface == NULL || state.display == NULL) return YES;
+    if (!MosaicANGLEUnbindIfCurrent(state)) return NO;
     MosaicEGLDestroySurfaceProc destroySurface =
         (MosaicEGLDestroySurfaceProc)MosaicANGLEResolve("eglDestroySurface");
-    if (destroySurface != NULL) destroySurface(state.display, state.surface);
+    if (destroySurface == NULL || !destroySurface(state.display, state.surface)) return NO;
     state.surface = NULL;
+    return YES;
 }
 
 @implementation MOSAICANGLEContextState
 - (void)dealloc {
-    (void)MosaicANGLEUnbindIfCurrent(self);
-    MosaicANGLEDestroySurface(self);
+    if (!MosaicANGLEUnbindIfCurrent(self)) return;
+    if (!MosaicANGLEDestroySurface(self)) return;
     if (_context != NULL && _display != NULL) {
         MosaicEGLDestroyContextProc destroyContext =
             (MosaicEGLDestroyContextProc)MosaicANGLEResolve("eglDestroyContext");
-        if (destroyContext != NULL) destroyContext(_display, _context);
-        _context = NULL;
+        if (destroyContext != NULL && destroyContext(_display, _context)) {
+            _context = NULL;
+        }
     }
 }
 @end
@@ -327,8 +335,8 @@ static void MosaicANGLEClearCurrent(void) {
 static BOOL MosaicANGLEResize(MOSAICANGLEContextState* state, int width, int height) {
     if (state == nil || width <= 0 || height <= 0) return NO;
     if (state.width == width && state.height == height && state.surface != NULL) return YES;
-    const BOOL wasCurrent = MosaicANGLEUnbindIfCurrent(state);
-    MosaicANGLEDestroySurface(state);
+    const BOOL wasCurrent = MosaicANGLEIsCurrent(state);
+    if (!MosaicANGLEDestroySurface(state)) return NO;
     if (!MosaicANGLECreateSurface(state, width, height)) return NO;
     return !wasCurrent || MosaicANGLEMakeCurrent(state);
 }
