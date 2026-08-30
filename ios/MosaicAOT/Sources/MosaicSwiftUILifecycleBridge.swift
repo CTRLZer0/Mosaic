@@ -8,12 +8,31 @@
  * guest reaches SwiftUI.App.main. The transport/session identity remains the
  * existing generation-bound runner environment and stdout supervision path.
  * Changelog:
+ * - 2026-08-30: publish App.main through the existing __MOSAIC_UI__ control plane.
  * - 2026-08-30: use unbuffered fd writes for Swift 6 concurrency safety.
  * - 2026-08-30: initial App.main bridge with transparent host fallback.
  */
 
 import Darwin
 import Foundation
+
+private let mosaicSwiftUIControlPrefix = "__MOSAIC_UI__"
+
+private func mosaicWriteRunnerLine(_ line: String, fd: Int32) {
+    line.withCString { bytes in
+        _ = write(fd, bytes, strlen(bytes))
+    }
+}
+
+private func mosaicPublishSwiftUIControlEvent(_ payload: [String: Any]) {
+    guard JSONSerialization.isValidJSONObject(payload),
+          let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+          let json = String(data: data, encoding: .utf8)
+    else {
+        return
+    }
+    mosaicWriteRunnerLine("\(mosaicSwiftUIControlPrefix)\(json)\n", fd: STDOUT_FILENO)
+}
 
 /// ABI result consumed by MosaicSwiftUICompat:
 ///   > 0  lifecycle fully handled by Mosaic; do not enter host App.main
@@ -34,27 +53,41 @@ public func MosaicRunnerHandleSwiftUIAppMainV1(
     let slot = environment["MOSAIC_RUNNER_SLOT"] ?? "?"
     let generation = environment["MOSAIC_RUNNER_GENERATION"] ?? "?"
     guard !frameKey.isEmpty else {
-        let error = "[MosaicSwiftUI] runner lifecycle bridge rejected App.main: missing frame key\n"
-        error.withCString { bytes in
-            _ = write(STDERR_FILENO, bytes, strlen(bytes))
-        }
+        mosaicWriteRunnerLine(
+            "[MosaicSwiftUI] runner lifecycle bridge rejected App.main: missing frame key\n",
+            fd: STDERR_FILENO
+        )
         return -1
     }
 
     setenv("MOSAIC_SWIFTUI_LIFECYCLE_BRIDGE", "runner-v1", 1)
 
-    // Never log metadata/witness addresses: they are process-private ABI state
-    // and provide no useful cross-process identity. Presence is enough for the
-    // compatibility diagnostic and avoids leaking ASLR information.
-    let metadata = appMetadata != nil ? "yes" : "no"
-    let witness = appWitnessTable != nil ? "yes" : "no"
-    let actor = swiftContext != nil ? "yes" : "no"
-    let diagnostic = "[MosaicSwiftUI] App.main bridge runner=Slot\(slot)/g\(generation) " +
-        "frame=\(frameKey) metadata=\(metadata) witness=\(witness) swiftself=\(actor) " +
-        "ownership=host-fallback\n"
-    diagnostic.withCString { bytes in
-        _ = write(STDERR_FILENO, bytes, strlen(bytes))
-    }
+    // Never serialize metadata/witness addresses. Presence is useful for ABI
+    // diagnostics; addresses are process-private and would leak ASLR state.
+    let metadata = appMetadata != nil
+    let witness = appWitnessTable != nil
+    let actor = swiftContext != nil
+
+    mosaicPublishSwiftUIControlEvent([
+        "schema": 1,
+        "kind": "swiftui-app-main",
+        "frameKey": frameKey,
+        "bridge": "runner-v1",
+        "ownership": "host-fallback",
+        "metadataPresent": metadata,
+        "witnessPresent": witness,
+        "swiftselfPresent": actor,
+        "slot": slot,
+        "generation": generation,
+    ])
+
+    mosaicWriteRunnerLine(
+        "[MosaicSwiftUI] App.main bridge runner=Slot\(slot)/g\(generation) " +
+            "frame=\(frameKey) metadata=\(metadata ? \"yes\" : \"no\") " +
+            "witness=\(witness ? \"yes\" : \"no\") " +
+            "swiftself=\(actor ? \"yes\" : \"no\") ownership=host-fallback\n",
+        fd: STDERR_FILENO
+    )
 
     // Scene graph extraction/hosting has not taken ownership yet. Returning 0
     // keeps the interposer transparent while preserving this stable callback
