@@ -14,40 +14,54 @@ if(NOT TARGET Qt6::CorePrivate OR NOT TARGET Qt6::GuiPrivate)
         "MosaicQtQPA requires the private Qt Core/Gui development targets from the exact guest Qt SDK")
 endif()
 
-# QPA is private ABI. The first production facade is deliberately scoped to
-# Qt 6.8.x (FreeCAD 1.1.3 currently ships Qt 6.8.3). Never silently compile a
-# 6.8 facade against another minor release: add a dedicated family instead.
-if(NOT Qt6_VERSION VERSION_GREATER_EQUAL "6.8.0" OR
-   NOT Qt6_VERSION VERSION_LESS "6.9.0")
+# QPA is a private Qt ABI. Keep the implementation shared, but compile one
+# facade for every supported Qt minor family. Never map an unknown minor to the
+# nearest facade: a new family must be explicitly enabled and built against its
+# own private headers.
+set(MOSAIC_QT_QPA_SUPPORTED_FAMILIES "6.8;6.9;6.10;6.11" CACHE STRING
+    "Qt minor families with an explicit Mosaic QPA ABI contract")
+set(MOSAIC_QT_QPA_EXPECTED_FAMILY "" CACHE STRING
+    "Optional exact Qt minor family expected by the build matrix")
+
+set(MOSAIC_QT_QPA_FAMILY "${Qt6_VERSION_MAJOR}.${Qt6_VERSION_MINOR}")
+list(FIND MOSAIC_QT_QPA_SUPPORTED_FAMILIES "${MOSAIC_QT_QPA_FAMILY}" _mosaic_family_index)
+if(_mosaic_family_index EQUAL -1)
     message(FATAL_ERROR
-        "This MosaicQtQPA facade is for Qt 6.8.x; detected Qt ${Qt6_VERSION}")
+        "Unsupported Qt private QPA ABI family ${MOSAIC_QT_QPA_FAMILY} (Qt ${Qt6_VERSION}). "
+        "Supported families: ${MOSAIC_QT_QPA_SUPPORTED_FAMILIES}")
+endif()
+
+if(NOT MOSAIC_QT_QPA_EXPECTED_FAMILY STREQUAL "" AND
+   NOT MOSAIC_QT_QPA_EXPECTED_FAMILY STREQUAL MOSAIC_QT_QPA_FAMILY)
+    message(FATAL_ERROR
+        "MosaicQtQPA expected Qt ${MOSAIC_QT_QPA_EXPECTED_FAMILY}.x but the selected SDK is Qt ${Qt6_VERSION}")
 endif()
 
 add_library(qmosaic MODULE
     MosaicQtQPA.mm
     MosaicQtInputPump.mm
-    MosaicQtInputPump.h
     metadata.json)
 
 set_target_properties(qmosaic PROPERTIES
     OUTPUT_NAME "qmosaic"
     PREFIX "lib"
     SUFFIX ".dylib"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/MosaicQtQPA/6.8/platforms")
-
-target_include_directories(qmosaic PRIVATE
-    "${CMAKE_CURRENT_LIST_DIR}/../../src/core/include"
-    "${CMAKE_CURRENT_LIST_DIR}/../../src/graphics/include")
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms")
 
 target_compile_definitions(qmosaic PRIVATE
-    MOSAIC_QT_QPA_FAMILY="6.8"
-    MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}")
+    MOSAIC_QT_QPA_FAMILY="${MOSAIC_QT_QPA_FAMILY}"
+    MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}"
+    MOSAIC_QT_QPA_VERSION_MAJOR=${Qt6_VERSION_MAJOR}
+    MOSAIC_QT_QPA_VERSION_MINOR=${Qt6_VERSION_MINOR})
+
+target_include_directories(qmosaic PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/core/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/graphics/include")
 
 target_compile_options(qmosaic PRIVATE
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall>
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wextra>
-    $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wpedantic>
-    $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+    $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wpedantic>)
 
 target_link_libraries(qmosaic PRIVATE
     Qt6::Core
@@ -56,9 +70,16 @@ target_link_libraries(qmosaic PRIVATE
     Qt6::GuiPrivate
     "-framework Foundation"
     "-framework CoreFoundation"
+    "-framework CoreText"
     "-framework IOSurface")
 
-# The produced binary is a macOS/arm64 Qt plugin. Mosaic's normal guest
-# preparation pipeline later patches and signs it for the isolated iOS runner,
-# just like the application's own Qt plugins. The plugin must therefore remain
-# a normal dynamically loadable Qt module here instead of linking iOS UIKit.
+# Mosaic runtime entry points are resolved after the guest plugin has been
+# patched and loaded inside the runner. Keeping them dynamic also prevents the
+# build host's copy of Mosaic from becoming an accidental link dependency.
+if(APPLE)
+    target_link_options(qmosaic PRIVATE "-Wl,-undefined,dynamic_lookup")
+endif()
+
+message(STATUS
+    "MosaicQtQPA: Qt ${Qt6_VERSION}, ABI family ${MOSAIC_QT_QPA_FAMILY}, "
+    "output ${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms/libqmosaic.dylib")
