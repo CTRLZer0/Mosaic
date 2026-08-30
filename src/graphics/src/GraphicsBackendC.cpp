@@ -7,6 +7,7 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: expose discovered-vs-guest-ready state in inventory.
  * - 2026-08-30: apply per-API process policy and expose ranked recovery chains.
  * - 2026-08-30: expose allocation-free inventory and centralize process preference parsing.
  * - 2026-08-30: add Dawn/WebGPU, automatic preference and stricter input validation.
@@ -81,6 +82,7 @@ int MOSAICGraphicsBackendGetInfo(uint32_t index, MOSAICGraphicsBackendInfo* info
     info->guestAPIs = typed.capabilities.guestAPIs;
     info->priority = typed.priority;
     info->available = typed.available ? 1 : 0;
+    info->guestRuntimeReady = typed.capabilities.guestRuntimeReady ? 1 : 0;
     info->presentation = typed.capabilities.presentation ? 1 : 0;
     info->offscreen = typed.capabilities.offscreen ? 1 : 0;
     info->compute = typed.capabilities.compute ? 1 : 0;
