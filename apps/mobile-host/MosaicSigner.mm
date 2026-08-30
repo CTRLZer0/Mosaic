@@ -501,15 +501,48 @@ static NSData* CodeSignatureSlot(NSData* executable, uint32_t requestedType,
 /// the embedded extension. This keeps both the XML and DER representations,
 /// including the application identifier, byte-for-byte aligned with the
 /// provisioning profile installed on the device.
-static BOOL LoadRunnerEntitlements(NSData** xmlEntitlements,
+static NSString* EmbeddedRunnerExecutableForIdentifier(NSString* runnerIdentifier) {
+    NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
+    if (plugInsPath.length == 0) return nil;
+
+    NSArray<NSString*>* entries = [NSFileManager.defaultManager
+        contentsOfDirectoryAtPath:plugInsPath error:nil];
+    // The signed runner is embedded as MosaicAOTSlotN.appex in the current
+    // packaging layout. Match the acquired slot identifier so the guest
+    // signature carries the same app-group entitlement as its runner.
+    NSString* firstSlotExecutable = nil;
+    for (NSString* entry in [entries sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![entry.pathExtension.lowercaseString isEqualToString:@"appex"]) continue;
+        NSBundle* bundle = [NSBundle bundleWithPath:
+            [plugInsPath stringByAppendingPathComponent:entry]];
+        if ([bundle.bundleIdentifier hasPrefix:@"dev.mosaic.Mobile.MosaicAOT.Slot"] &&
+            bundle.executablePath.length > 0) {
+            if (firstSlotExecutable == nil) firstSlotExecutable = bundle.executablePath;
+            if (runnerIdentifier.length == 0 ||
+                [bundle.bundleIdentifier isEqualToString:runnerIdentifier]) {
+                return bundle.executablePath;
+            }
+        }
+    }
+
+    // Runtime-package staging does not have a lease identifier; any signed
+    // slot provides the same signing format in that maintenance path.
+    if (firstSlotExecutable.length > 0) return firstSlotExecutable;
+
+    // Keep compatibility with development packages that still embed the
+    // original single shared runner.
+    NSString* legacyPath = [plugInsPath stringByAppendingPathComponent:@"MosaicAOT.appex"];
+    NSString* legacyExecutable = [NSBundle bundleWithPath:legacyPath].executablePath;
+    return legacyExecutable.length > 0 ? legacyExecutable : nil;
+}
+
+static BOOL LoadRunnerEntitlements(NSString* runnerIdentifier,
+                                   NSData** xmlEntitlements,
                                    NSData** derEntitlements, NSError** error) {
     NSString* executablePath =
         NSProcessInfo.processInfo.environment[@"MOSAIC_RUNNER_EXECUTABLE"];
     if (executablePath.length == 0) {
-        NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
-        NSString* extensionPath =
-            [plugInsPath stringByAppendingPathComponent:@"MosaicAOT.appex"];
-        executablePath = [NSBundle bundleWithPath:extensionPath].executablePath;
+        executablePath = EmbeddedRunnerExecutableForIdentifier(runnerIdentifier);
     }
 
     NSData* executable = executablePath.length > 0
@@ -1176,7 +1209,7 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
 
     NSData* xmlEntitlements = nil;
     NSData* derEntitlements = nil;
-    if (!LoadRunnerEntitlements(&xmlEntitlements, &derEntitlements, error)) {
+    if (!LoadRunnerEntitlements(bundleId, &xmlEntitlements, &derEntitlements, error)) {
         return nil;
     }
 
