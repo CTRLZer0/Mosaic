@@ -205,6 +205,8 @@ static NSString* _Nullable MOSAICPackageIDForCommandName(NSString* name) {
     return alias.length > 0 ? alias : trimmed;
 }
 
+static void MOSAICRegisterPackageManagerTool(mosaic::runtime::UserlandRuntimeHost& host);
+
 static mosaic::process::CommandResult MOSAICPackageManagerCommand(
     const std::vector<std::string>& arguments,
     mosaic::process::CommandEnvironment& environment,
@@ -290,6 +292,17 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
             result.stdoutText += loadStatus ? "provider OK\n" : (loadStatus.message + "\n");
         }
         if (result.stdoutText.empty()) result.stdoutText = "Nessun package ACTIVE da verificare.\n";
+        mosaic::runtime::UserlandRuntimeHost diagnosticHost;
+        MOSAICRegisterPackageManagerTool(diagnosticHost);
+        const auto bootstrap = mosaic::runtime::bootstrapActiveRuntimePackages(
+            store, diagnosticHost, "ios", "arm64");
+        result.stdoutText += "Registrati: " + std::to_string(bootstrap.installedAdapters) + " provider\n";
+        for (const auto& failure : bootstrap.failures) {
+            result.stdoutText += "bootstrap " + failure.packageID + ": " + failure.message + "\n";
+        }
+        result.stdoutText += diagnosticHost.toolRegistry()->supports("mosaic-posix-sh")
+            ? "mosaic-posix-sh: disponibile\n"
+            : "mosaic-posix-sh: non disponibile\n";
         return result;
     }
 
