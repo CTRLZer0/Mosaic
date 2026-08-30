@@ -19,6 +19,7 @@
 #include <grp.h>
 #include <iomanip>
 #include <pwd.h>
+#include <sys/utsname.h>
 #include <sstream>
 #include <unistd.h>
 
@@ -128,8 +129,38 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
         return result;
     }
     if (name == "whoami") {
+        if (argv.size() == 1) {
+            CommandResult result;
+            result.stdoutText = userName() + "\n";
+            return result;
+        }
+        if (argv.size() != 2 || (argv[1] != "-a" && argv[1] != "--all" && argv[1] != "--full")) {
+            return failure(kUsageError, "whoami: expected --all for the Mosaic system report");
+        }
+        struct utsname systemInfo{};
+        const bool unameAvailable = ::uname(&systemInfo) == 0;
+        const std::string machine = unameAvailable && systemInfo.machine[0] != '\0'
+            ? systemInfo.machine : "unknown";
+        const std::string kernel = unameAvailable && systemInfo.release[0] != '\0'
+            ? systemInfo.release : "unknown";
         CommandResult result;
-        result.stdoutText = userName() + "\n";
+        result.stdoutText =
+            "       _\n"
+            "      / \\\n"
+            "     /___\\    Mosaic\n"
+            "    | .-. |    iPadOS / iOS\n"
+            "    | | | |\n"
+            "    |_|_|_|\n"
+            "\n"
+            "User:         " + userName() + "\n";
+        result.stdoutText += "UID:          " + std::to_string(getuid()) + "\n";
+        result.stdoutText += "GID:          " + std::to_string(getgid()) + "\n";
+        result.stdoutText += "OS:           iPadOS / iOS (Mosaic)\n";
+        result.stdoutText += "Kernel:       " + kernel + "\n";
+        result.stdoutText += "Architecture: " + machine + "\n";
+        if (const auto found = environment.variables.find("PWD"); found != environment.variables.end()) {
+            result.stdoutText += "Directory:    " + found->second + "\n";
+        }
         return result;
     }
     if (name == "id") {

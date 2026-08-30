@@ -180,6 +180,136 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     return result;
 }
 
+static NSString* _Nullable MOSAICPackageIDForCommandName(NSString* name) {
+    static NSDictionary<NSString*, NSString*>* aliases;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        aliases = @{
+            @"curl" : MOSAICBootstrapCurlPackageID,
+            @"posix-tools" : MOSAICBootstrapPOSIXToolsPackageID,
+            @"posix-shell" : MOSAICBootstrapPOSIXShellPackageID,
+            @"sh" : MOSAICBootstrapPOSIXShellPackageID,
+            @"archive-tools" : @"org.mosaic.tool.archive-tools",
+            @"node" : @"org.mosaic.runtime.node",
+            @"python" : @"org.mosaic.runtime.python",
+            @"bun" : @"org.mosaic.runtime.bun",
+            @"clang" : @"org.mosaic.toolchain.clang",
+            @"rust" : @"org.mosaic.toolchain.rust",
+        };
+    });
+    NSString* trimmed = [name stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return nil;
+    NSString* alias = aliases[trimmed.lowercaseString];
+    return alias.length > 0 ? alias : trimmed;
+}
+
+static mosaic::process::CommandResult MOSAICPackageManagerCommand(
+    const std::vector<std::string>& arguments,
+    mosaic::process::CommandEnvironment& environment,
+    std::string_view standardInput) {
+    (void)environment;
+    (void)standardInput;
+    mosaic::process::CommandResult result;
+    if (arguments.size() < 2 || arguments[1] == "--help" || arguments[1] == "-h") {
+        result.stdoutText =
+            "Usage: mosaic install <package>...\n"
+            "       mosaic list\n"
+            "       mosaic update\n";
+        if (arguments.size() < 2) {
+            result.exitCode = 2;
+            result.stderrText = result.stdoutText;
+            result.stdoutText.clear();
+        }
+        return result;
+    }
+
+    const std::string subcommand = arguments[1];
+    if (subcommand == "list") {
+        mosaic::runtime::RuntimePackageStore store(MOSAICTerminalRuntimeStoreRoot());
+        const auto prepare = store.prepare();
+        if (!prepare) {
+            result.exitCode = 74;
+            result.stderrText = "mosaic: " + prepare.message + "\n";
+            return result;
+        }
+        for (const auto& packageID : store.packageIDs()) {
+            const auto version = store.activeVersion(packageID);
+            if (version.has_value()) result.stdoutText += packageID + " " + *version + "\n";
+        }
+        if (result.stdoutText.empty()) result.stdoutText = "Nessun package Mosaic installato.\n";
+        return result;
+    }
+
+    if (subcommand != "install" && subcommand != "update") {
+        result.exitCode = 2;
+        result.stderrText = "mosaic: comando sconosciuto '" + subcommand + "'\n";
+        return result;
+    }
+    NSMutableArray<NSString*>* packageIDs = [NSMutableArray array];
+    if (subcommand == "install") {
+        if (arguments.size() < 3) {
+            result.exitCode = 2;
+            result.stderrText = "mosaic: install richiede almeno un package\n";
+            return result;
+        }
+        for (size_t index = 2; index < arguments.size(); ++index) {
+            NSString* name = [NSString stringWithUTF8String:arguments[index].c_str()];
+            NSString* packageID = MOSAICPackageIDForCommandName(name ?: @"");
+            if (packageID.length == 0) {
+                result.exitCode = 2;
+                result.stderrText = "mosaic: nome package non valido\n";
+                return result;
+            }
+            [packageIDs addObject:packageID];
+        }
+    }
+
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block NSError* operationError = nil;
+    MosaicToolchainManager* manager = MosaicToolchainManager.sharedManager;
+    if (subcommand == "install") {
+        [manager installPackageIDs:packageIDs completion:^(NSError* error) {
+            operationError = error;
+            dispatch_semaphore_signal(semaphore);
+        }];
+    } else {
+        [manager synchronizeAutomaticPackagesWithCompletion:^(NSArray<NSError*>* errors) {
+            operationError = errors.firstObject;
+            dispatch_semaphore_signal(semaphore);
+        }];
+    }
+    const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 5 * 60 * NSEC_PER_SEC);
+    if (dispatch_semaphore_wait(semaphore, deadline) != 0) {
+        result.exitCode = 124;
+        result.stderrText = "mosaic: timeout durante l'operazione del package manager\n";
+        return result;
+    }
+    if (operationError != nil) {
+        result.exitCode = 1;
+        result.stderrText = "mosaic: ";
+        result.stderrText += operationError.localizedDescription.UTF8String ?: "installazione fallita";
+        result.stderrText.push_back('\n');
+        return result;
+    }
+    result.stdoutText = subcommand == "install"
+        ? "Package Mosaic installato e attivato.\n"
+        : "Aggiornamento package Mosaic completato.\n";
+    return result;
+}
+
+static void MOSAICRegisterPackageManagerTool(mosaic::runtime::UserlandRuntimeHost& host) {
+    host.toolRegistry()->registerContextTool(
+        "mosaic",
+        [](const mosaic::process::CommandRuntime*,
+           const std::vector<std::string>& arguments,
+           mosaic::process::CommandEnvironment& environment,
+           std::string_view standardInput) {
+            return MOSAICPackageManagerCommand(arguments, environment, standardInput);
+        },
+        "Mosaic package manager (install, list, update)");
+}
+
 @interface MosaicSystemTerminalController () <UITextViewDelegate> {
     mosaic::process::CommandLimits _limits;
     std::unique_ptr<mosaic::runtime::UserlandRuntimeHost> _runtimeHost;
@@ -205,6 +335,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         if (_runtime == nullptr) {
             _runtimeHost = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
             _runtimeHost->setExecutableLauncher(_executableLauncher);
+            MOSAICRegisterPackageManagerTool(*_runtimeHost);
             _runtimeHost->installTool("curl", MOSAICBootstrapCurl,
                                       "temporary HTTPS bootstrap until curl package activation");
             _runtime = std::make_unique<mosaic::process::CommandRuntime>(
@@ -220,6 +351,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 
     auto host = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
     host->setExecutableLauncher(_executableLauncher);
+    MOSAICRegisterPackageManagerTool(*host);
     const auto bootstrap = mosaic::runtime::bootstrapActiveRuntimePackages(
         store, *host, "ios", "arm64");
     for (const auto& failure : bootstrap.failures) {

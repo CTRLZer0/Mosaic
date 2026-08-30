@@ -186,6 +186,18 @@ int main() {
                 active.version == "24.20.0",
             "rollback switches manifest and package atomically");
 
+    stage = store.createStagingPath(parsed.packageID, parsed.version);
+    fs::create_directories(stage / "lib", ec);
+    require(!ec, "create repair staging directory");
+    std::ofstream(stage / "lib/NodeProvider.dylib") << "repaired-provider";
+    require(static_cast<bool>(store.installVerified(parsed, stage, true)),
+            "replace a broken equal-version package during repair");
+    std::ifstream repaired(store.packageVersionRoot(parsed.packageID, parsed.version) /
+                           "lib/NodeProvider.dylib");
+    std::string repairedContents;
+    repaired >> repairedContents;
+    require(repairedContents == "repaired-provider", "repaired package replaces prior version");
+
     const fs::path foreign = root / "foreign";
     fs::create_directories(foreign, ec);
     require(!static_cast<bool>(store.installVerified(second, foreign)),
