@@ -50,6 +50,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLogFiltering.mm
     MosaicDiagnosticsManager.mm
     MosaicDiagnosticsController.mm
+    MosaicGraphicsRuntimeDiagnostics.mm
     MosaicAppLogsController.mm
     MosaicLogDetailController.mm
     MosaicLogOverviewController.mm
@@ -182,6 +183,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::appkit
     mosaic::compatibility
     mosaic::core
+    mosaic::graphics
     mosaic::process
     mosaic::runtime
     mosaic::store
