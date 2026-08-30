@@ -3,9 +3,11 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+#include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 #include <mosaic/graphics/SoftwareSurface.h>
 
+#include <cstdint>
 #include <iostream>
 #include <set>
 #include <string>
@@ -21,13 +23,21 @@ int fail(const char* message) {
 
 int main() {
     const auto backends = GraphicsBridge::enumerateBackends();
-    if (backends.size() != 7) return fail("backend registry size changed unexpectedly");
+    if (backends.size() != kGraphicsBackendCount) {
+        return fail("backend registry size does not match its public constant");
+    }
 
     std::set<std::string> names;
     for (const auto& info : backends) {
         if (info.name.empty() || !names.emplace(info.name).second) {
             return fail("backend names must be unique and non-empty");
         }
+    }
+    if (GraphicsBridge::backendFromName("angle") != Backend::Angle ||
+        GraphicsBridge::backendFromName("vulkan") != Backend::MoltenVK ||
+        GraphicsBridge::backendFromName("webgpu") != Backend::DawnMetal ||
+        GraphicsBridge::backendFromName("does-not-exist").has_value()) {
+        return fail("backend name parsing is inconsistent");
     }
 
     if (!GraphicsBridge::supportsBackend(Backend::SoftwareRaster) ||
@@ -87,6 +97,35 @@ int main() {
         if (!GraphicsBridge::backendSatisfies(Backend::NativeMetal, metal)) {
             return fail("available Metal backend rejected Metal guest requirements");
         }
+    }
+    if (GraphicsBridge::supportsBackend(Backend::DawnMetal)) {
+        BackendRequirements webGPU;
+        webGPU.guestAPI = GraphicsAPI::WebGPU;
+        if (!GraphicsBridge::backendSatisfies(Backend::DawnMetal, webGPU)) {
+            return fail("available Dawn backend rejected WebGPU requirements");
+        }
+    }
+
+    MOSAICGraphicsBackendRequirements cRaster = {};
+    cRaster.guestAPI = MOSAICGraphicsAPIRaster;
+    cRaster.presentation = 0;
+    cRaster.offscreen = 1;
+    cRaster.allowTranslation = 1;
+    cRaster.allowSoftware = 1;
+    uint32_t cSelected = UINT32_MAX;
+    if (!MOSAICGraphicsSelectBackend(&cRaster, MOSAICGraphicsBackendSoftwareRaster,
+                                     &cSelected) ||
+        cSelected != MOSAICGraphicsBackendSoftwareRaster) {
+        return fail("C ABI did not preserve a usable preferred backend");
+    }
+    if (std::string(MOSAICGraphicsBackendGetName(cSelected)) != "software-raster" ||
+        !MOSAICGraphicsBackendIsAvailable(cSelected)) {
+        return fail("C ABI backend metadata is inconsistent");
+    }
+    cRaster.guestAPI = 0x80000000u;
+    if (MOSAICGraphicsSelectBackend(&cRaster, MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
+                                    &cSelected)) {
+        return fail("C ABI accepted an unknown guest graphics API");
     }
 
     SoftwareSurface surface;
