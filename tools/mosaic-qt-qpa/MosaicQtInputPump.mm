@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Reuses Mosaic's generation-bound SPSC input transport and translates its
- * normalized records directly to QWindowSystemInterface. This deliberately
- * bypasses NSEvent and qcocoa.
+ * normalized records directly to QWindowSystemInterface. Pointer records are
+ * screen-space so real QPA multi-window presentation can hit-test and capture
+ * the correct top-level window without NSEvent/qcocoa.
  */
 #import <Foundation/Foundation.h>
 
@@ -13,11 +14,13 @@
 
 #include <mosaic/core/InputRing.h>
 
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <qpa/qwindowsysteminterface.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <fcntl.h>
@@ -127,6 +130,19 @@ QWindow* inputWindow() {
     return windows.isEmpty() ? nullptr : windows.front();
 }
 
+QWindow* pointerWindowAt(const QPointF& global) {
+    if (QWindow* focus = QGuiApplication::focusWindow()) {
+        if (focus->isVisible() && focus->geometry().contains(global.toPoint())) return focus;
+    }
+    const auto windows = QGuiApplication::topLevelWindows();
+    for (auto iterator = windows.crbegin(); iterator != windows.crend(); ++iterator) {
+        QWindow* window = *iterator;
+        if (window != nullptr && window->isVisible() && window->geometry().contains(global.toPoint()))
+            return window;
+    }
+    return inputWindow();
+}
+
 }  // namespace
 
 struct MosaicQtInputPump::Impl {
@@ -136,6 +152,7 @@ struct MosaicQtInputPump::Impl {
     std::unique_ptr<QTimer> retryTimer;
     std::shared_ptr<std::atomic_bool> alive = std::make_shared<std::atomic_bool>(true);
     Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+    QPointer<QWindow> pointerCapture;
     NSString* appGroup = nil;
     NSString* inputKey = nil;
 
@@ -159,6 +176,7 @@ struct MosaicQtInputPump::Impl {
     void stop() {
         if (alive) alive->store(false, std::memory_order_release);
         if (retryTimer) retryTimer->stop();
+        pointerCapture.clear();
         if (ring != nullptr && mosaic_input_ring_is_valid(ring))
             mosaic_input_ring_set_consumer_ready(ring, 0);
         if (notifyToken >= 0) {
@@ -269,14 +287,16 @@ struct MosaicQtInputPump::Impl {
         return offset == bytes.size() ? QString::fromUtf8(bytes) : QString{};
     }
 
-    void dispatchRecord(const MosaicInputRingRecord& record) {
-        if (!std::isfinite(record.x) || !std::isfinite(record.y) ||
-            !std::isfinite(record.delta_x) || !std::isfinite(record.delta_y)) return;
-        QWindow* window = inputWindow();
+    void dispatchPointerRecord(const MosaicInputRingRecord& record,
+                               Qt::KeyboardModifiers recordModifiers) {
+        const QPointF global(record.x, record.y);
+        QWindow* window = pointerCapture.data();
+        if (window == nullptr || record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_DOWN ||
+            (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE && record.buttons == 0)) {
+            window = pointerWindowAt(global);
+        }
         if (window == nullptr) return;
-        const QPointF local(record.x, record.y);
-        const QPointF global = window->position() + local;
-        const Qt::KeyboardModifiers recordModifiers = qtModifiers(record.modifiers);
+        const QPointF local = global - QPointF(window->position());
 
         switch (record.kind) {
             case MOSAIC_INPUT_RING_KIND_MOUSE_MOVE:
@@ -285,6 +305,8 @@ struct MosaicQtInputPump::Impl {
                     QEvent::MouseMove, recordModifiers);
                 break;
             case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN:
+                pointerCapture = window;
+                QWindowSystemInterface::handleFocusWindowChanged(window);
                 QWindowSystemInterface::handleMouseEvent(
                     window, local, global, qtButtons(record.buttons), qtButton(record.button),
                     QEvent::MouseButtonPress, recordModifiers);
@@ -293,6 +315,7 @@ struct MosaicQtInputPump::Impl {
                 QWindowSystemInterface::handleMouseEvent(
                     window, local, global, qtButtons(record.buttons), qtButton(record.button),
                     QEvent::MouseButtonRelease, recordModifiers);
+                if (record.buttons == 0) pointerCapture.clear();
                 break;
             case MOSAIC_INPUT_RING_KIND_SCROLL: {
                 const QPoint pixelDelta(qRound(record.delta_x), qRound(record.delta_y));
@@ -301,11 +324,30 @@ struct MosaicQtInputPump::Impl {
                     Qt::ScrollUpdate, Qt::MouseEventNotSynthesized);
                 break;
             }
+            default:
+                break;
+        }
+    }
+
+    void dispatchRecord(const MosaicInputRingRecord& record) {
+        if (!std::isfinite(record.x) || !std::isfinite(record.y) ||
+            !std::isfinite(record.delta_x) || !std::isfinite(record.delta_y)) return;
+        const Qt::KeyboardModifiers recordModifiers = qtModifiers(record.modifiers);
+
+        switch (record.kind) {
+            case MOSAIC_INPUT_RING_KIND_MOUSE_MOVE:
+            case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN:
+            case MOSAIC_INPUT_RING_KIND_MOUSE_UP:
+            case MOSAIC_INPUT_RING_KIND_SCROLL:
+                dispatchPointerRecord(record, recordModifiers);
+                break;
             case MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED:
                 modifiers = recordModifiers;
                 break;
             case MOSAIC_INPUT_RING_KIND_KEY_DOWN:
             case MOSAIC_INPUT_RING_KIND_KEY_UP: {
+                QWindow* window = inputWindow();
+                if (window == nullptr) return;
                 modifiers = recordModifiers;
                 const QString text = textForRecord(record);
                 const int key = qtKeyForMacVirtualKey(record.key_code, text);
