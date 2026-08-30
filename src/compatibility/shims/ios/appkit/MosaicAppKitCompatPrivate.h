@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
+ * - 2026-08-30 — expose trust-gated semantic host binding and state-pair registration.
  * - 2026-08-29 — merge Qt/IOSurface capture contracts with slot-aware transport helpers.
  * - 2026-08-28 — centralize runner app-group selection for slot-aware transport migration.
  * - 2026-08-28 — add host-facing main-menu snapshot/action bridge.
@@ -125,6 +126,21 @@ void MosaicCaptureQtBackingStoreFromAppKitCallback(CALayer* layer,
                                                    void* returnAddress);
 
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector);
+
+/// Associates a compatibility facade with a real host object. Semantic native
+/// forwarding uses this relationship only when a verified contract explicitly
+/// permits the forwarding; it never guesses a target from class names alone.
+void MosaicSemanticBindHostObject(id target, id _Nullable hostObject);
+
+/// Registers a built-in state invariant for a property-like selector pair.
+/// The getter is not given a synthetic default: it becomes valid only after the
+/// setter has established state, preventing silent zero/nil fabrication.
+void MosaicSemanticRegisterBuiltInStatePair(Class targetClass,
+                                            SEL getter,
+                                            const char* getterABI,
+                                            SEL setter,
+                                            const char* setterABI,
+                                            NSUInteger stateSlot);
 
 extern NSString* const NSGenericRGBColorSpace;
 extern NSString* const NSGenericCMYKColorSpace;
