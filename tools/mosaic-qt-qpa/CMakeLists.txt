@@ -44,11 +44,17 @@ add_library(qmosaic MODULE
     MosaicQtHostRequestBridge.mm
     metadata.json)
 
+set(MOSAIC_QT_QPA_OUTPUT_DIR
+    "${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms")
 set_target_properties(qmosaic PROPERTIES
     OUTPUT_NAME "qmosaic"
     PREFIX "lib"
     SUFFIX ".dylib"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms")
+    LIBRARY_OUTPUT_DIRECTORY "${MOSAIC_QT_QPA_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${MOSAIC_QT_QPA_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${MOSAIC_QT_QPA_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${MOSAIC_QT_QPA_OUTPUT_DIR}"
+    LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${MOSAIC_QT_QPA_OUTPUT_DIR}")
 
 target_compile_definitions(qmosaic PRIVATE
     MOSAIC_QT_QPA_FAMILY="${MOSAIC_QT_QPA_FAMILY}"
@@ -90,4 +96,4 @@ endif()
 
 message(STATUS
     "MosaicQtQPA: Qt ${Qt6_VERSION}, ABI family ${MOSAIC_QT_QPA_FAMILY}, "
-    "output ${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms/libqmosaic.dylib")
+    "output ${MOSAIC_QT_QPA_OUTPUT_DIR}/libqmosaic.dylib")
