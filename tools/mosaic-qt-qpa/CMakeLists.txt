@@ -18,7 +18,7 @@ endif()
 # facade for every supported Qt minor family. Never map an unknown minor to the
 # nearest facade: a new family must be explicitly enabled and built against its
 # own private headers.
-set(MOSAIC_QT_QPA_SUPPORTED_FAMILIES "6.8;6.9;6.10;6.11" CACHE STRING
+set(MOSAIC_QT_QPA_SUPPORTED_FAMILIES "6.5;6.6;6.7;6.8;6.9;6.10;6.11" CACHE STRING
     "Qt minor families with an explicit Mosaic QPA ABI contract")
 set(MOSAIC_QT_QPA_EXPECTED_FAMILY "" CACHE STRING
     "Optional exact Qt minor family expected by the build matrix")
@@ -55,7 +55,7 @@ target_compile_definitions(qmosaic PRIVATE
     MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}"
     MOSAIC_QT_QPA_VERSION_MAJOR=${Qt6_VERSION_MAJOR}
     MOSAIC_QT_QPA_VERSION_MINOR=${Qt6_VERSION_MINOR}
-    # Keep Qt 6 deprecated QPA enumerators visible through 6.11. This is a
+    # Keep deprecated Qt 6 QPA enumerators visible through 6.11. This is a
     # source-compatibility choice for our common implementation, not permission
     # to load the binary into a different Qt minor ABI.
     QT_DISABLE_DEPRECATED_UP_TO=0x000000)
