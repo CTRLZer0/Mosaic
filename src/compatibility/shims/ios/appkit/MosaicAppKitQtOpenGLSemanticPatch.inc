@@ -6,6 +6,7 @@
  * Module: post-ABI semantic wrappers that bind NSOpenGLContext identity,
  * sharing and drawable state to the per-context GLES backend.
  * Changelog:
+ * - 2026-08-30 — validate final Qt NSOpenGL selector ABIs after all patches are installed.
  * - 2026-08-30 — initial per-context semantic wrappers and fail-closed queries.
  */
 
@@ -15,6 +16,8 @@
 #import <objc/runtime.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 extern void MosaicOpenGLContextConfigure(void* context, void* shareContext);
 extern void MosaicOpenGLContextClearCurrentTarget(void);
@@ -136,6 +139,71 @@ static IMP MosaicSemanticOpenGLReplaceInstanceMethod(Class cls, SEL selector, IM
     return previous;
 }
 
+typedef struct MosaicQtOpenGLABIContract {
+    Class cls;
+    const char* selectorName;
+    const char* expectedTypes;
+    BOOL classMethod;
+} MosaicQtOpenGLABIContract;
+
+static BOOL MosaicQtOpenGLValidateMethod(const MosaicQtOpenGLABIContract* contract,
+                                         BOOL diagnostics) {
+    if (contract->cls == Nil) return NO;
+    SEL selector = sel_registerName(contract->selectorName);
+    Method method = contract->classMethod
+        ? class_getClassMethod(contract->cls, selector)
+        : class_getInstanceMethod(contract->cls, selector);
+    if (method == NULL) {
+        fprintf(stderr,
+                "[MosaicAppKit] NSOpenGL contract missing class=%s selector=%c[%s %s]\n",
+                class_getName(contract->cls), contract->classMethod ? '+' : '-',
+                class_getName(contract->cls), contract->selectorName);
+        return NO;
+    }
+    const char* actual = method_getTypeEncoding(method);
+    if (actual == NULL || strcmp(actual, contract->expectedTypes) != 0) {
+        fprintf(stderr,
+                "[MosaicAppKit] NSOpenGL ABI mismatch class=%s selector=%s expected=%s actual=%s\n",
+                class_getName(contract->cls), contract->selectorName,
+                contract->expectedTypes, actual != NULL ? actual : "<null>");
+        return NO;
+    }
+    if (diagnostics) {
+        fprintf(stderr,
+                "[MosaicAppKit] NSOpenGL contract ok class=%s selector=%s abi=%s\n",
+                class_getName(contract->cls), contract->selectorName, actual);
+    }
+    return YES;
+}
+
+static void MosaicQtOpenGLValidateFinalContracts(Class context) {
+    Class pixelFormat = NSClassFromString(@"NSOpenGLPixelFormat");
+    const MosaicQtOpenGLABIContract contracts[] = {
+        {pixelFormat, "getValues:forAttribute:forVirtualScreen:", "v@:^iIi", NO},
+        {pixelFormat, "numberOfVirtualScreens", "i@:", NO},
+        {context, "currentVirtualScreen", "i@:", NO},
+        {context, "setCurrentVirtualScreen:", "v@:i", NO},
+        {context, "getValues:forParameter:", "v@:^iq", NO},
+        {context, "setValues:forParameter:", "v@:r^iq", NO},
+        {context, "pixelFormat", "@@:", NO},
+        {context, "makeCurrentContext", "v@:", NO},
+        {context, "setView:", "v@:@", NO},
+        {context, "clearCurrentContext", "v@:", YES},
+    };
+    const BOOL diagnostics = getenv("MOSAIC_DIAGNOSTICS") != NULL;
+    NSUInteger failures = 0;
+    for (NSUInteger index = 0; index < sizeof(contracts) / sizeof(contracts[0]); ++index) {
+        if (!MosaicQtOpenGLValidateMethod(&contracts[index], diagnostics)) ++failures;
+    }
+    if (diagnostics || failures != 0) {
+        fprintf(stderr,
+                "[MosaicAppKit] Qt NSOpenGL preflight contracts=%lu failures=%lu\n",
+                (unsigned long)(sizeof(contracts) / sizeof(contracts[0])),
+                (unsigned long)failures);
+        fflush(stderr);
+    }
+}
+
 @interface MOSAICQtOpenGLSemanticPatchInstaller : MOSAICQtOpenGLABIContractInstaller
 @end
 
@@ -165,5 +233,7 @@ static IMP MosaicSemanticOpenGLReplaceInstanceMethod(Class cls, SEL selector, IM
         class_replaceMethod(meta, clearSelector, (IMP)MosaicSemanticOpenGLClearCurrent,
                             method_getTypeEncoding(clearMethod));
     }
+
+    MosaicQtOpenGLValidateFinalContracts(context);
 }
 @end
