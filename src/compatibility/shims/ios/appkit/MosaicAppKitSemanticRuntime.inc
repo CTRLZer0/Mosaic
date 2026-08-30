@@ -6,6 +6,8 @@
  * Module: executes trust-gated Objective-C semantic contracts and keeps
  * per-object compatibility state without treating ABI discovery as behavior.
  * Changelog:
+ * - 2026-08-30 — keep external semantic caches non-executable outside explicit diagnostics.
+ * - 2026-08-30 — add built-in state-pair registration and host-object binding.
  * - 2026-08-30 — initial trust-gated contract cache, state store and forwarding.
  */
 
@@ -89,6 +91,13 @@ MOSAICSemanticClassContracts(void) {
     return values;
 }
 
+static NSObject* MOSAICSemanticRegistryLock(void) {
+    static NSObject* lock;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ lock = [[NSObject alloc] init]; });
+    return lock;
+}
+
 static NSString* MOSAICSemanticKey(NSString* className, NSString* selectorName) {
     if (className.length == 0 || selectorName.length == 0) return nil;
     return [NSString stringWithFormat:@"%@\t%@", className, selectorName];
@@ -149,22 +158,52 @@ static MOSAICSemanticRuntimeTrust MOSAICSemanticParseTrust(NSString* value) {
     return MOSAICSemanticRuntimeTrustABIOnly;
 }
 
+static BOOL MOSAICSemanticUnverifiedCatalogExecutionEnabled(void) {
+    if (!MosaicDiagnosticsEnabled()) return NO;
+    const char* value = getenv("MOSAIC_ALLOW_UNVERIFIED_SEMANTIC_CATALOG");
+    return value != NULL &&
+           (strcmp(value, "1") == 0 || strcmp(value, "true") == 0 ||
+            strcmp(value, "on") == 0 || strcmp(value, "yes") == 0);
+}
+
 static NSURL* MOSAICSemanticCatalogURL(void) {
-    const char* explicitPath = getenv("MOSAIC_APPKIT_SEMANTIC_CATALOG");
-    if (explicitPath != NULL && explicitPath[0] != '\0') {
-        NSString* path = [NSString stringWithUTF8String:explicitPath];
-        if (path.length > 0) return [NSURL fileURLWithPath:path];
+    // An arbitrary path is a developer-only escape hatch. Production only
+    // observes the generation-scoped runner cache.
+    if (MosaicDiagnosticsEnabled()) {
+        const char* explicitPath = getenv("MOSAIC_APPKIT_SEMANTIC_CATALOG");
+        if (explicitPath != NULL && explicitPath[0] != '\0') {
+            NSString* path = [NSString stringWithUTF8String:explicitPath];
+            if (path.length > 0) return [NSURL fileURLWithPath:path];
+        }
     }
 
-    // Only consume the generation-scoped runner cache by default. A guest
-    // bundle is untrusted input and must never be able to self-declare a
-    // semantic contract as verified/built-in.
     NSURL* runnerContainer = MosaicRunnerContainerURL();
     if (runnerContainer == nil) return nil;
     return [[[[runnerContainer URLByAppendingPathComponent:@"MosaicRunner" isDirectory:YES]
         URLByAppendingPathComponent:@"compat" isDirectory:YES]
         URLByAppendingPathComponent:kMOSAICSemanticCatalogFileName]
         standardizedURL];
+}
+
+static void MOSAICSemanticInstallContract(MOSAICSemanticRuntimeContract* contract) {
+    if (contract == nil || contract.className.length == 0 ||
+        contract.selectorName.length == 0 || contract.abiEncoding.length == 0) return;
+    NSString* key = MOSAICSemanticKey(contract.className, contract.selectorName);
+    if (key == nil) return;
+    NSMutableDictionary* target = contract.classMethod
+        ? MOSAICSemanticClassContracts()
+        : MOSAICSemanticInstanceContracts();
+    @synchronized (MOSAICSemanticRegistryLock()) {
+        MOSAICSemanticRuntimeContract* previous = target[key];
+        if (previous != nil &&
+            (![previous.abiEncoding isEqualToString:contract.abiEncoding] ||
+             previous.strategy != contract.strategy || previous.trust != contract.trust)) {
+            // Never resolve an ambiguous semantic definition by load order.
+            [target removeObjectForKey:key];
+            return;
+        }
+        target[key] = contract;
+    }
 }
 
 static void MOSAICSemanticLoadCatalog(void) {
@@ -186,6 +225,7 @@ static void MOSAICSemanticLoadCatalog(void) {
             NSCharacterSet.newlineCharacterSet];
         if (lines.count == 0 || ![lines.firstObject isEqualToString:kMOSAICSemanticCatalogHeader]) return;
 
+        const BOOL allowExecution = MOSAICSemanticUnverifiedCatalogExecutionEnabled();
         NSUInteger accepted = 0;
         for (NSUInteger index = 1;
              index < lines.count && accepted < kMOSAICSemanticCatalogMaxRecords;
@@ -227,7 +267,9 @@ static void MOSAICSemanticLoadCatalog(void) {
             contract.abiEncoding = abi;
             contract.classMethod = [kind isEqualToString:@"C"];
             contract.strategy = MOSAICSemanticParseStrategy(strategyName);
-            contract.trust = MOSAICSemanticParseTrust(trustName);
+            contract.trust = allowExecution
+                ? MOSAICSemanticParseTrust(trustName)
+                : MOSAICSemanticRuntimeTrustObserved;
             contract.hostClassName = hostClassName;
             contract.hostSelectorName = hostSelectorName;
             contract.stateSlot = (NSUInteger)slotValue;
@@ -235,40 +277,16 @@ static void MOSAICSemanticLoadCatalog(void) {
 
             if (contract.strategy == MOSAICSemanticRuntimeStrategyNativeRenamed &&
                 contract.hostSelectorName.length == 0) continue;
-            if (contract.strategy == MOSAICSemanticRuntimeStrategyNativeExact &&
-                contract.trust != MOSAICSemanticRuntimeTrustHostExact &&
-                contract.trust != MOSAICSemanticRuntimeTrustDifferentiallyVerified &&
-                contract.trust != MOSAICSemanticRuntimeTrustBuiltIn) {
-                // Keep the observation for diagnostics, but it cannot execute.
-            }
-            if ((contract.strategy == MOSAICSemanticRuntimeStrategyStateGet ||
-                 contract.strategy == MOSAICSemanticRuntimeStrategyStateSet) &&
-                contract.trust != MOSAICSemanticRuntimeTrustDifferentiallyVerified &&
-                contract.trust != MOSAICSemanticRuntimeTrustBuiltIn) {
-                // Same rule: observed state shape is evidence, not behavior.
-            }
-
-            NSString* key = MOSAICSemanticKey(className, selectorName);
-            NSMutableDictionary* target = contract.classMethod
-                ? MOSAICSemanticClassContracts()
-                : MOSAICSemanticInstanceContracts();
-            MOSAICSemanticRuntimeContract* previous = target[key];
-            if (previous != nil &&
-                (![previous.abiEncoding isEqualToString:contract.abiEncoding] ||
-                 previous.strategy != contract.strategy || previous.trust != contract.trust)) {
-                // Ambiguous compiled cache: reject both records instead of
-                // selecting whichever happened to appear last.
-                [target removeObjectForKey:key];
-                continue;
-            }
-            target[key] = contract;
+            MOSAICSemanticInstallContract(contract);
             accepted += 1;
         }
 
         if (MosaicDiagnosticsEnabled()) {
             fprintf(stderr,
-                    "[MosaicSemantic] catalog loaded: %lu contracts from %s\n",
-                    (unsigned long)accepted, url.path.fileSystemRepresentation);
+                    "[MosaicSemantic] catalog loaded: %lu records from %s (%s)\n",
+                    (unsigned long)accepted,
+                    url.path.fileSystemRepresentation,
+                    allowExecution ? "developer execution enabled" : "evidence-only");
             fflush(stderr);
         }
     });
@@ -282,10 +300,12 @@ MOSAICSemanticFindContract(Class targetClass, SEL selector, BOOL classMethod) {
         ? MOSAICSemanticClassContracts()
         : MOSAICSemanticInstanceContracts();
     NSString* selectorName = NSStringFromSelector(selector);
-    for (Class current = targetClass; current != Nil; current = class_getSuperclass(current)) {
-        NSString* key = MOSAICSemanticKey(NSStringFromClass(current), selectorName);
-        MOSAICSemanticRuntimeContract* contract = key != nil ? contracts[key] : nil;
-        if (contract != nil) return contract;
+    @synchronized (MOSAICSemanticRegistryLock()) {
+        for (Class current = targetClass; current != Nil; current = class_getSuperclass(current)) {
+            NSString* key = MOSAICSemanticKey(NSStringFromClass(current), selectorName);
+            MOSAICSemanticRuntimeContract* contract = key != nil ? contracts[key] : nil;
+            if (contract != nil) return contract;
+        }
     }
     return nil;
 }
@@ -296,6 +316,47 @@ MOSAICSemanticExecutableMethodSignature(Class targetClass, SEL selector, BOOL cl
         MOSAICSemanticFindContract(targetClass, selector, classMethod);
     if (!MOSAICSemanticContractExecutable(contract)) return nil;
     return [NSMethodSignature signatureWithObjCTypes:contract.abiEncoding.UTF8String];
+}
+
+void MosaicSemanticBindHostObject(id target, id hostObject) {
+    if (target == nil) return;
+    objc_setAssociatedObject(target, &MOSAICSemanticHostObjectKey, hostObject,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void MosaicSemanticRegisterBuiltInStatePair(Class targetClass,
+                                            SEL getter,
+                                            const char* getterABI,
+                                            SEL setter,
+                                            const char* setterABI,
+                                            NSUInteger stateSlot) {
+    if (targetClass == Nil || getter == NULL || setter == NULL ||
+        getterABI == NULL || setterABI == NULL || stateSlot > 65535 ||
+        [NSMethodSignature signatureWithObjCTypes:getterABI] == nil ||
+        [NSMethodSignature signatureWithObjCTypes:setterABI] == nil) return;
+
+    MOSAICSemanticRuntimeContract* getterContract = [[MOSAICSemanticRuntimeContract alloc] init];
+    getterContract.className = NSStringFromClass(targetClass);
+    getterContract.selectorName = NSStringFromSelector(getter);
+    getterContract.abiEncoding = [NSString stringWithUTF8String:getterABI];
+    getterContract.strategy = MOSAICSemanticRuntimeStrategyStateGet;
+    getterContract.trust = MOSAICSemanticRuntimeTrustBuiltIn;
+    getterContract.stateSlot = stateSlot;
+    MOSAICSemanticInstallContract(getterContract);
+
+    MOSAICSemanticRuntimeContract* setterContract = [[MOSAICSemanticRuntimeContract alloc] init];
+    setterContract.className = NSStringFromClass(targetClass);
+    setterContract.selectorName = NSStringFromSelector(setter);
+    setterContract.abiEncoding = [NSString stringWithUTF8String:setterABI];
+    setterContract.strategy = MOSAICSemanticRuntimeStrategyStateSet;
+    setterContract.trust = MOSAICSemanticRuntimeTrustBuiltIn;
+    setterContract.stateSlot = stateSlot;
+    setterContract.argumentIndex = 2;
+    MOSAICSemanticInstallContract(setterContract);
+}
+
+static id MOSAICSemanticHostObject(id target) {
+    return target != nil ? objc_getAssociatedObject(target, &MOSAICSemanticHostObjectKey) : nil;
 }
 
 static MOSAICSemanticStateBox* MOSAICSemanticStateForTarget(id target, BOOL create) {
@@ -312,16 +373,6 @@ static MOSAICSemanticStateBox* MOSAICSemanticStateForTarget(id target, BOOL crea
         }
     }
     return state;
-}
-
-static void MOSAICSemanticBindHostObject(id target, id hostObject) {
-    if (target == nil) return;
-    objc_setAssociatedObject(target, &MOSAICSemanticHostObjectKey, hostObject,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static id MOSAICSemanticHostObject(id target) {
-    return target != nil ? objc_getAssociatedObject(target, &MOSAICSemanticHostObjectKey) : nil;
 }
 
 static const char* MOSAICSemanticSkipQualifiers(const char* type) {
@@ -368,7 +419,8 @@ static BOOL MOSAICSemanticSetInvocationReturn(NSInvocation* invocation, id store
         return YES;
     }
     if (*type == ':') {
-        SEL selector = storedValue == NSNull.null ? NULL : NSSelectorFromString(storedValue);
+        if (storedValue != NSNull.null && ![storedValue isKindOfClass:NSString.class]) return NO;
+        SEL selector = storedValue == NSNull.null ? NULL : NSSelectorFromString((NSString*)storedValue);
         [invocation setReturnValue:&selector];
         return YES;
     }
@@ -461,8 +513,7 @@ static BOOL MOSAICSemanticForwardState(id target,
     NSNumber* key = @(contract.stateSlot);
 
     if (contract.strategy == MOSAICSemanticRuntimeStrategyStateSet) {
-        NSUInteger argumentIndex = contract.argumentIndex;
-        if (argumentIndex < 2) argumentIndex = 2;
+        NSUInteger argumentIndex = contract.argumentIndex < 2 ? 2 : contract.argumentIndex;
         id value = MOSAICSemanticCaptureInvocationValue(invocation, argumentIndex);
         if (value == nil || invocation.methodSignature.methodReturnLength != 0) return NO;
         @synchronized (state.lock) {
@@ -476,6 +527,8 @@ static BOOL MOSAICSemanticForwardState(id target,
         @synchronized (state.lock) {
             value = state.values[key];
         }
+        // No fabricated default: a getter without established state is still
+        // semantically unknown and must fail diagnostically.
         if (value == nil) return NO;
         return MOSAICSemanticSetInvocationReturn(invocation, value);
     }
@@ -486,8 +539,7 @@ static BOOL MOSAICSemanticForwardInvocation(id target,
                                             NSInvocation* invocation,
                                             BOOL classMethod) {
     if (target == nil || invocation == nil) return NO;
-    Class targetClass = classMethod ? (Class)target : object_getClass(target);
-    if (!classMethod) targetClass = [target class];
+    Class targetClass = classMethod ? (Class)target : [target class];
     MOSAICSemanticRuntimeContract* contract =
         MOSAICSemanticFindContract(targetClass, invocation.selector, classMethod);
     if (!MOSAICSemanticContractExecutable(contract)) return NO;
