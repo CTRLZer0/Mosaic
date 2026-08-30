@@ -7,6 +7,7 @@
  * Metal view, preserving guest geometry, visibility and stacking instead of
  * collapsing all Qt backing stores into the last published surface.
  * Changelog:
+ * - 2026-08-30 — scope the layout hook to MosaicGuestConsoleController without mutating UIViewController.
  * - 2026-08-30 — relayout every Qt window after host bounds/split-view/orientation changes.
  */
 #import "MosaicGuestConsoleController.h"
@@ -46,9 +47,24 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
 + (void)load {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        Method original = class_getInstanceMethod(self, @selector(viewDidLayoutSubviews));
-        Method replacement = class_getInstanceMethod(self, @selector(mosaic_qtViewDidLayoutSubviews));
-        if (original != NULL && replacement != NULL) method_exchangeImplementations(original, replacement);
+        const SEL originalSelector = @selector(viewDidLayoutSubviews);
+        const SEL replacementSelector = @selector(mosaic_qtViewDidLayoutSubviews);
+        Method original = class_getInstanceMethod(self, originalSelector);
+        Method replacement = class_getInstanceMethod(self, replacementSelector);
+        if (original == NULL || replacement == NULL) return;
+
+        // viewDidLayoutSubviews is commonly inherited from UIViewController.
+        // Add our implementation directly to this class first; only exchange
+        // implementations when the controller already owns an override.
+        if (class_addMethod(self, originalSelector,
+                            method_getImplementation(replacement),
+                            method_getTypeEncoding(replacement))) {
+            class_replaceMethod(self, replacementSelector,
+                                method_getImplementation(original),
+                                method_getTypeEncoding(original));
+        } else {
+            method_exchangeImplementations(original, replacement);
+        }
     });
 }
 
@@ -90,7 +106,7 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
 }
 
 - (void)mosaic_qtViewDidLayoutSubviews {
-    // Calls the original implementation after method_exchangeImplementations.
+    // Calls the original/inherited implementation after the local hook above.
     [self mosaic_qtViewDidLayoutSubviews];
     [self mosaic_layoutQtWindowSurfaces];
 }
