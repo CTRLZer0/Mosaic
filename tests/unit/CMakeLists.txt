@@ -157,6 +157,11 @@ target_link_libraries(mosaic_swiftui_bootstrap_test PRIVATE
     mosaic::compatibility mosaic::runtime)
 add_test(NAME swiftui_bootstrap_contracts COMMAND mosaic_swiftui_bootstrap_test)
 
+add_executable(mosaic_swiftui_app_lifecycle_test swiftui_app_lifecycle_coordinator_test.cpp)
+target_link_libraries(mosaic_swiftui_app_lifecycle_test PRIVATE
+    mosaic::runtime mosaic::windowserver)
+add_test(NAME swiftui_app_lifecycle_contracts COMMAND mosaic_swiftui_app_lifecycle_test)
+
 add_executable(mosaic_launch_timeline_test launch_timeline_test.cpp)
 target_link_libraries(mosaic_launch_timeline_test PRIVATE mosaic::diagnostics)
 add_test(NAME launch_timeline_contracts COMMAND mosaic_launch_timeline_test)
