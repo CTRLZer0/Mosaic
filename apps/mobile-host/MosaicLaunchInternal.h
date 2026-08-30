@@ -11,6 +11,13 @@
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 
+#ifdef __cplusplus
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#endif
+
 #import "MosaicLaunch.h"
 
 @class MOSAICRunnerLease;
