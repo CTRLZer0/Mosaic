@@ -26,7 +26,7 @@ static MosaicSwiftUICompatStateV1 MosaicSwiftUIState = {
 static BOOL MosaicSwiftUILogged = NO;
 
 static BOOL MosaicSafeToken(const char* value) {
-    if (value == nullptr || value[0] == '\0') return NO;
+    if (value == NULL || value[0] == '\0') return NO;
     NSString* token = [NSString stringWithUTF8String:value];
     if (token.length == 0 || token.length > 512) return NO;
     static NSCharacterSet* allowed;
