@@ -61,6 +61,26 @@ static NSArray<NSString*>* MosaicBootstrapPackageIDs(void) {
     ];
 }
 
+static NSDictionary<NSString*, NSString*>* MosaicKnownPackageAliases(void) {
+    static NSDictionary<NSString*, NSString*>* aliases;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        aliases = @{
+            @"curl" : MOSAICBootstrapCurlPackageID,
+            @"posix-tools" : MOSAICBootstrapPOSIXToolsPackageID,
+            @"posix-shell" : MOSAICBootstrapPOSIXShellPackageID,
+            @"sh" : MOSAICBootstrapPOSIXShellPackageID,
+            @"archive-tools" : @"org.mosaic.tool.archive-tools",
+            @"node" : @"org.mosaic.runtime.node",
+            @"python" : @"org.mosaic.runtime.python",
+            @"bun" : @"org.mosaic.runtime.bun",
+            @"clang" : @"org.mosaic.toolchain.clang",
+            @"rust" : @"org.mosaic.toolchain.rust",
+        };
+    });
+    return aliases;
+}
+
 @interface MosaicToolchainManager ()
 @end
 
@@ -232,7 +252,25 @@ static NSArray<NSString*>* MosaicBootstrapPackageIDs(void) {
                   completion:(void (^)(NSError* _Nullable))completion {
     if (names.count == 0) { completion(ToolchainError(11, @"Nessun package specificato.")); return; }
 
-    [MosaicRuntimeUpdateService.sharedService
+    // An already active package is a successful no-op even when the catalog is
+    // offline. This is important for the bootstrap packages: the first command
+    // can use the signed bundle without making a network request just to prove
+    // that curl is already installed.
+    MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
+    NSDictionary<NSString*, NSString*>* aliases = MosaicKnownPackageAliases();
+    BOOL allRequestedPackagesAreActive = YES;
+    for (NSString* requested in names) {
+        NSString* trimmed = [requested stringByTrimmingCharactersInSet:
+            NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString* candidate = aliases[trimmed.lowercaseString] ?: trimmed;
+        if ([service activeVersionForPackageID:candidate].length == 0) {
+            allRequestedPackagesAreActive = NO;
+            break;
+        }
+    }
+    if (allRequestedPackagesAreActive) { completion(nil); return; }
+
+    [service
         checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
         if (error != nil) { completion(error); return; }
 
@@ -265,19 +303,7 @@ static NSArray<NSString*>* MosaicBootstrapPackageIDs(void) {
                 // Common aliases are intentionally limited to packages whose
                 // IDs are reserved by the official Mosaic source. Third-party
                 // names must be advertised by their own catalog manifest.
-                NSDictionary<NSString*, NSString*>* aliases = @{
-                    @"curl" : MOSAICBootstrapCurlPackageID,
-                    @"posix-tools" : MOSAICBootstrapPOSIXToolsPackageID,
-                    @"posix-shell" : MOSAICBootstrapPOSIXShellPackageID,
-                    @"sh" : MOSAICBootstrapPOSIXShellPackageID,
-                    @"archive-tools" : @"org.mosaic.tool.archive-tools",
-                    @"node" : @"org.mosaic.runtime.node",
-                    @"python" : @"org.mosaic.runtime.python",
-                    @"bun" : @"org.mosaic.runtime.bun",
-                    @"clang" : @"org.mosaic.toolchain.clang",
-                    @"rust" : @"org.mosaic.toolchain.rust",
-                };
-                NSString* aliasID = aliases[trimmed.lowercaseString];
+                NSString* aliasID = MosaicKnownPackageAliases()[trimmed.lowercaseString];
                 if (aliasID.length > 0) info = byKey[aliasID.lowercaseString];
             }
             if (info == nil) {
