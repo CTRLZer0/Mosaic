@@ -5,6 +5,7 @@
  *
  * Module: semantic Scene identity translated to WorkspaceManager/WindowServer.
  * Changelog:
+ * - 2026-08-30: preserve multi-instance WindowGroup/Document semantics.
  * - 2026-08-30: initial multi-window scene coordination.
  */
 #include <mosaic/runtime/SwiftUISceneCoordinator.h>
@@ -26,6 +27,31 @@ auto findScene(const std::vector<SwiftUISceneSnapshot>& scenes, SwiftUISceneID i
     return std::find_if(scenes.begin(), scenes.end(), [id](const auto& scene) {
         return scene.id == id;
     });
+}
+
+bool singletonSceneKind(SwiftUISceneKind kind) noexcept {
+    return kind == SwiftUISceneKind::Window || kind == SwiftUISceneKind::Settings;
+}
+
+core::Status validateSemanticInstance(
+    const std::vector<SwiftUISceneSnapshot>& scenes,
+    windowserver::WorkspaceSessionID sessionID,
+    std::string_view semanticID,
+    SwiftUISceneKind kind) {
+    for (const auto& scene : scenes) {
+        if (scene.sessionID != sessionID || scene.semanticID != semanticID) continue;
+        if (scene.kind != kind) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "SwiftUI scene semantic id is already bound to a different scene kind");
+        }
+        if (singletonSceneKind(kind)) {
+            return core::Status::error(
+                core::StatusCode::InvalidFormat,
+                "singleton SwiftUI scene is already active in this session");
+        }
+    }
+    return core::Status::ok();
 }
 
 }  // namespace
@@ -58,15 +84,9 @@ core::Status SwiftUISceneCoordinator::createScene(
     SwiftUISceneID id = 0;
     {
         std::lock_guard lock(mutex_);
-        const auto duplicate = std::find_if(
-            scenes_.begin(), scenes_.end(), [&](const auto& scene) {
-                return scene.sessionID == sessionID &&
-                       scene.semanticID == descriptor.semanticID;
-            });
-        if (duplicate != scenes_.end()) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "SwiftUI scene semantic id is already active in this session");
-        }
+        const auto semanticStatus = validateSemanticInstance(
+            scenes_, sessionID, descriptor.semanticID, descriptor.kind);
+        if (!semanticStatus) return semanticStatus;
         if (nextID_ == 0 || nextID_ == std::numeric_limits<SwiftUISceneID>::max()) {
             return core::Status::error(core::StatusCode::InternalError,
                                        "SwiftUI scene id counter exhausted");
@@ -112,18 +132,14 @@ core::Status SwiftUISceneCoordinator::createScene(
     snapshot.windowID = windowID;
     {
         std::lock_guard lock(mutex_);
-        // A concurrent scene create could only collide if callers reused the
-        // same semantic id after our pre-check. Fail closed and roll back.
-        const auto duplicate = std::find_if(
-            scenes_.begin(), scenes_.end(), [&](const auto& scene) {
-                return scene.sessionID == sessionID &&
-                       scene.semanticID == snapshot.semanticID;
-            });
-        if (duplicate != scenes_.end()) {
+        // Recheck only the semantic constraints that can race while the window
+        // is created. Multi-instance definitions intentionally pass here.
+        const auto semanticStatus = validateSemanticInstance(
+            scenes_, sessionID, snapshot.semanticID, snapshot.kind);
+        if (!semanticStatus) {
             (void)workspace_.detachWindow(sessionID, windowID);
             (void)windowServer_.destroyWindow(windowID);
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "SwiftUI scene semantic id became active concurrently");
+            return semanticStatus;
         }
         scenes_.push_back(snapshot);
     }
@@ -213,13 +229,25 @@ std::optional<SwiftUISceneSnapshot> SwiftUISceneCoordinator::scene(
 std::optional<SwiftUISceneID> SwiftUISceneCoordinator::sceneForSemanticID(
     windowserver::WorkspaceSessionID sessionID,
     std::string_view semanticID) const {
+    const auto matches = scenesForSemanticID(sessionID, semanticID);
+    return matches.empty() ? std::nullopt
+                           : std::optional<SwiftUISceneID>(matches.front().id);
+}
+
+std::vector<SwiftUISceneSnapshot> SwiftUISceneCoordinator::scenesForSemanticID(
+    windowserver::WorkspaceSessionID sessionID,
+    std::string_view semanticID) const {
+    std::vector<SwiftUISceneSnapshot> result;
     std::lock_guard lock(mutex_);
-    const auto found = std::find_if(
-        scenes_.begin(), scenes_.end(), [&](const auto& scene) {
-            return scene.sessionID == sessionID && scene.semanticID == semanticID;
-        });
-    return found == scenes_.end()
-        ? std::nullopt : std::optional<SwiftUISceneID>(found->id);
+    for (const auto& scene : scenes_) {
+        if (scene.sessionID == sessionID && scene.semanticID == semanticID) {
+            result.push_back(scene);
+        }
+    }
+    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+        return left.id < right.id;
+    });
+    return result;
 }
 
 std::vector<SwiftUISceneSnapshot> SwiftUISceneCoordinator::scenesForSession(
