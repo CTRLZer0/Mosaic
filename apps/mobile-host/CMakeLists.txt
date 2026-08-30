@@ -219,5 +219,4 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
 endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
-    -Wno-gnu-conditional-omitted-operand
-    -Wno-unused-parameter)
+    "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")
