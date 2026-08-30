@@ -1,3 +1,9 @@
+/*
+ * Mosaic — virtual bootstrap/XPC namespace tests.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 #include <mosaic/xpc/GuestIPC.h>
 #include <mosaic/xpc/ServiceBroker.h>
 #include <mosaic/xpc/ServiceTransport.h>
@@ -7,7 +13,6 @@
 
 #include <cassert>
 #include <memory>
-#include <string>
 #include <string_view>
 #include <utility>
 
@@ -23,14 +28,14 @@ public:
         if (serviceName != "com.apple.transport-test") {
             return BOOTSTRAP_UNKNOWN_SERVICE;
         }
-        const kern_return_t kr = acquireSendRight(port_);
+        const kern_return_t kr = retainSendRight(port_);
         if (kr == KERN_SUCCESS) {
             remotePort = port_;
         }
         return kr;
     }
 
-    kern_return_t acquireSendRight(mach_port_t port) const override {
+    kern_return_t retainSendRight(mach_port_t port) const override {
         mach_port_type_t type = 0;
         kern_return_t kr = mach_port_type(mach_task_self(), port, &type);
         if (kr != KERN_SUCCESS) {
@@ -63,16 +68,30 @@ int main() {
     mach_port_t receivePort = MACH_PORT_NULL;
     assert(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
                               &receivePort) == KERN_SUCCESS);
-    bridge.registerMachService("dev.mosaic.test-service", receivePort);
+    assert(bridge.registerMachService("dev.mosaic.test-service", receivePort));
+    assert(!bridge.registerMachService("", receivePort));
+    assert(!bridge.registerMachService("dev.mosaic.invalid", MACH_PORT_NULL));
 
     const auto service = bridge.lookupMachService("com.apple.mosaic-test");
     assert(service.available);
     assert(service.source == mosaic::xpc::ServiceSource::LocalMachPort);
     assert(service.resolvedName == "dev.mosaic.test-service");
     assert(service.port == receivePort);
+    // lookupMachService() returns an owned send-right reference.
+    assert(mach_port_deallocate(mach_task_self(), service.port) == KERN_SUCCESS);
+
+    mach_port_t competingPort = MACH_PORT_NULL;
+    assert(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
+                              &competingPort) == KERN_SUCCESS);
+    assert(!bridge.registerMachServiceIfAbsent("dev.mosaic.test-service",
+                                               competingPort));
+    const auto afterDuplicate = bridge.lookupMachService("com.apple.mosaic-test");
+    assert(afterDuplicate.available && afterDuplicate.port == receivePort);
+    assert(mach_port_deallocate(mach_task_self(), afterDuplicate.port) == KERN_SUCCESS);
 
     {
         mosaic::xpc::ScopedGuestIPCBridge scope(bridge);
+        assert(mosaic::xpc::activeGuestIPCBridge() == &bridge);
         mach_port_t sendPort = MACH_PORT_NULL;
         assert(mosaic::xpc::mosaic_bootstrap_look_up(
                    MACH_PORT_NULL, "com.apple.mosaic-test", &sendPort) ==
@@ -83,13 +102,27 @@ int main() {
         assert(mach_port_type(mach_task_self(), sendPort, &type) == KERN_SUCCESS);
         assert((type & MACH_PORT_TYPE_SEND) != 0);
         assert(mach_port_deallocate(mach_task_self(), sendPort) == KERN_SUCCESS);
+
+        mosaic::xpc::ServiceBroker nestedBroker;
+        {
+            mosaic::xpc::ScopedGuestIPCBridge nestedScope(nestedBroker);
+            assert(mosaic::xpc::activeGuestIPCBridge() == &nestedBroker);
+        }
+        assert(mosaic::xpc::activeGuestIPCBridge() == &bridge);
     }
+    assert(mosaic::xpc::activeGuestIPCBridge() == nullptr);
 
     bridge.unregisterMachService("dev.mosaic.test-service");
+    const auto removed = bridge.lookupMachService("com.apple.mosaic-test");
+    assert(!removed.available);
+    assert(removed.failure == mosaic::xpc::ServiceFailure::NotFound);
     assert(mach_port_destroy(mach_task_self(), receivePort) == KERN_SUCCESS);
+    assert(mach_port_destroy(mach_task_self(), competingPort) == KERN_SUCCESS);
 
-    bridge.registerAlias("cycle.a", "cycle.b");
-    bridge.registerAlias("cycle.b", "cycle.a");
+    assert(bridge.registerAlias("cycle.a", "cycle.b"));
+    assert(bridge.registerAlias("cycle.b", "cycle.a"));
+    assert(!bridge.registerAlias("", "cycle.a"));
+    assert(!bridge.registerAlias("cycle.empty", ""));
     assert(!bridge.resolveName("cycle.a").has_value());
     bridge.unregisterAlias("cycle.a");
     bridge.unregisterAlias("cycle.b");
@@ -101,6 +134,13 @@ int main() {
     deniedConfig.serviceAliases.emplace("com.apple.denied", "dev.mosaic.denied");
     mosaic::xpc::XPCBridge deniedBridge(std::move(deniedConfig));
     assert(!deniedBridge.resolveName("com.apple.denied").has_value());
+    mach_port_t deniedPort = MACH_PORT_NULL;
+    {
+        mosaic::xpc::ScopedGuestIPCBridge scope(deniedBridge);
+        assert(mosaic::xpc::mosaic_bootstrap_look_up(
+                   MACH_PORT_NULL, "com.apple.denied", &deniedPort) ==
+               BOOTSTRAP_NOT_PRIVILEGED);
+    }
 
     mach_port_t transportPort = MACH_PORT_NULL;
     assert(mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE,
@@ -116,7 +156,7 @@ int main() {
     const auto transported =
         transportBroker.lookupMachService("com.apple.transport-test");
     assert(transported.available);
-    assert(transported.source == mosaic::xpc::ServiceSource::HostLaunchd);
+    assert(transported.source == mosaic::xpc::ServiceSource::HostTransport);
     assert(transported.port == transportPort);
     assert(mach_port_deallocate(mach_task_self(), transported.port) == KERN_SUCCESS);
     assert(mach_port_destroy(mach_task_self(), transportPort) == KERN_SUCCESS);
@@ -125,21 +165,24 @@ int main() {
     xpcConfig.useHostLaunchd = false;
     xpcConfig.logConnections = false;
     mosaic::xpc::XPCBridge xpcBridge(std::move(xpcConfig));
+    assert(xpcBridge.registerAlias("com.apple.virtual-xpc",
+                                   "dev.mosaic.virtual-xpc"));
     {
         mosaic::xpc::ScopedGuestIPCBridge scope(xpcBridge);
         xpc_connection_t listener =
             mosaic::xpc::mosaic_xpc_connection_create_mach_service(
-                "dev.mosaic.virtual-xpc", nullptr,
+                "com.apple.virtual-xpc", nullptr,
                 XPC_CONNECTION_MACH_SERVICE_LISTENER);
         assert(listener != nullptr);
 
         xpc_connection_t client =
             mosaic::xpc::mosaic_xpc_connection_create_mach_service(
-                "dev.mosaic.virtual-xpc", nullptr, 0);
+                "com.apple.virtual-xpc", nullptr, 0);
         assert(client != nullptr);
         xpc_release(client);
         xpc_release(listener);
     }
+    xpcBridge.unregisterXPCEndpoint("dev.mosaic.virtual-xpc");
 
     return 0;
 }

@@ -1,10 +1,15 @@
+/*
+ * Mosaic — guest bootstrap/XPC ABI adapters.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
 #pragma once
 
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <xpc/xpc.h>
 
-#include <mosaic/xpc/XPCBridge.h>
+#include <mosaic/xpc/ServiceBroker.h>
 
 namespace mosaic::xpc {
 
@@ -13,18 +18,18 @@ namespace mosaic::xpc {
 // in which guest initializers, +load methods, and main can execute.
 class ScopedGuestIPCBridge {
 public:
-    explicit ScopedGuestIPCBridge(XPCBridge& bridge) noexcept;
+    explicit ScopedGuestIPCBridge(ServiceBroker& broker) noexcept;
     ~ScopedGuestIPCBridge();
 
     ScopedGuestIPCBridge(const ScopedGuestIPCBridge&) = delete;
     ScopedGuestIPCBridge& operator=(const ScopedGuestIPCBridge&) = delete;
 
 private:
-    XPCBridge* bridge_ = nullptr;
-    XPCBridge* previous_ = nullptr;
+    ServiceBroker* broker_ = nullptr;
+    ServiceBroker* previous_ = nullptr;
 };
 
-XPCBridge* activeGuestIPCBridge() noexcept;
+ServiceBroker* activeGuestIPCBridge() noexcept;
 
 extern "C" kern_return_t mosaic_bootstrap_look_up(
     mach_port_t bootstrapPort, const char* serviceName, mach_port_t* servicePort);

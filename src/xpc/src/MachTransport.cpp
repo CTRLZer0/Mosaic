@@ -54,14 +54,13 @@ public:
         return bootstrap_look_up(bootstrap_port, name.c_str(), &remotePort);
     }
 
-    kern_return_t acquireSendRight(mach_port_t port) const override {
-        if (port == MACH_PORT_NULL) {
+    kern_return_t retainSendRight(mach_port_t port) const override {
+        if (port == MACH_PORT_NULL || port == MACH_PORT_DEAD) {
             return KERN_INVALID_RIGHT;
         }
 
         mach_port_type_t type = 0;
-        const kern_return_t result =
-            mach_port_type(mach_task_self(), port, &type);
+        const kern_return_t result = mach_port_type(mach_task_self(), port, &type);
         if (result != KERN_SUCCESS) {
             return result;
         }

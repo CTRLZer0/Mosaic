@@ -1,3 +1,9 @@
+/*
+ * Mosaic — guest bootstrap/XPC ABI adapters.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 #include <mosaic/xpc/GuestIPC.h>
 
 #include <servers/bootstrap.h>
@@ -8,12 +14,12 @@
 namespace mosaic::xpc {
 namespace {
 
-std::atomic<XPCBridge*> gActiveBridge{nullptr};
+std::atomic<ServiceBroker*> gActiveBroker{nullptr};
 
-xpc_connection_t connectionFromVirtualEndpoint(XPCBridge& bridge,
+xpc_connection_t connectionFromVirtualEndpoint(ServiceBroker& broker,
                                                 const char* serviceName,
                                                 dispatch_queue_t targetQueue) {
-    const auto endpoint = bridge.acquireXPCEndpoint(serviceName);
+    const auto endpoint = broker.copyXPCEndpoint(serviceName);
     if (!endpoint.has_value()) {
         return nullptr;
     }
@@ -23,7 +29,7 @@ xpc_connection_t connectionFromVirtualEndpoint(XPCBridge& bridge,
     if (connection != nullptr && targetQueue != nullptr) {
         xpc_connection_set_target_queue(connection, targetQueue);
     }
-    if (connection != nullptr && bridge.logConnections()) {
+    if (connection != nullptr && broker.logConnections()) {
         std::cerr << "[mosaic:xpc] virtual XPC endpoint: " << serviceName << '\n';
     }
     return connection;
@@ -31,16 +37,16 @@ xpc_connection_t connectionFromVirtualEndpoint(XPCBridge& bridge,
 
 }  // namespace
 
-ScopedGuestIPCBridge::ScopedGuestIPCBridge(XPCBridge& bridge) noexcept
-    : bridge_(&bridge), previous_(gActiveBridge.exchange(&bridge)) {}
+ScopedGuestIPCBridge::ScopedGuestIPCBridge(ServiceBroker& broker) noexcept
+    : broker_(&broker), previous_(gActiveBroker.exchange(&broker)) {}
 
 ScopedGuestIPCBridge::~ScopedGuestIPCBridge() {
-    XPCBridge* expected = bridge_;
-    (void)gActiveBridge.compare_exchange_strong(expected, previous_);
+    ServiceBroker* expected = broker_;
+    (void)gActiveBroker.compare_exchange_strong(expected, previous_);
 }
 
-XPCBridge* activeGuestIPCBridge() noexcept {
-    return gActiveBridge.load();
+ServiceBroker* activeGuestIPCBridge() noexcept {
+    return gActiveBroker.load();
 }
 
 extern "C" kern_return_t mosaic_bootstrap_look_up(
@@ -50,13 +56,13 @@ extern "C" kern_return_t mosaic_bootstrap_look_up(
         return KERN_INVALID_ARGUMENT;
     }
 
-    XPCBridge* bridge = activeGuestIPCBridge();
-    if (bridge == nullptr) {
+    ServiceBroker* broker = activeGuestIPCBridge();
+    if (broker == nullptr) {
         *servicePort = MACH_PORT_NULL;
         return BOOTSTRAP_UNKNOWN_SERVICE;
     }
 
-    return bridge->copyMachServiceSendRight(serviceName, *servicePort);
+    return broker->copyMachServiceSendRight(serviceName, *servicePort);
 }
 
 extern "C" xpc_connection_t mosaic_xpc_connection_create(
@@ -65,18 +71,18 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create(
         return xpc_connection_create(nullptr, targetQueue);
     }
 
-    XPCBridge* bridge = activeGuestIPCBridge();
-    if (bridge == nullptr) {
+    ServiceBroker* broker = activeGuestIPCBridge();
+    if (broker == nullptr) {
         return nullptr;
     }
 
     if (xpc_connection_t connection =
-            connectionFromVirtualEndpoint(*bridge, serviceName, targetQueue)) {
+            connectionFromVirtualEndpoint(*broker, serviceName, targetQueue)) {
         return connection;
     }
 
-    const auto resolvedName = bridge->resolveName(serviceName);
-    if (!resolvedName.has_value() || !bridge->hostFallbackEnabled()) {
+    const auto resolvedName = broker->resolveName(serviceName);
+    if (!resolvedName.has_value() || !broker->hostFallbackEnabled()) {
         return nullptr;
     }
     return xpc_connection_create(resolvedName->c_str(), targetQueue);
@@ -88,26 +94,29 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create_mach_service(
         return nullptr;
     }
 
-    XPCBridge* bridge = activeGuestIPCBridge();
-    if (bridge == nullptr) {
+    ServiceBroker* broker = activeGuestIPCBridge();
+    if (broker == nullptr) {
         return nullptr;
     }
 
-    const auto resolvedName = bridge->resolveName(serviceName);
+    const auto resolvedName = broker->resolveName(serviceName);
     if (!resolvedName.has_value()) {
         return nullptr;
     }
 
     if ((flags & XPC_CONNECTION_MACH_SERVICE_LISTENER) != 0) {
+        // Native libxpc supports anonymous listeners and endpoints. Mosaic
+        // publishes that endpoint under the guest's virtual service name rather
+        // than asking iOS launchd to register a macOS-only Mach service name.
         xpc_connection_t listener = xpc_connection_create(nullptr, targetQueue);
         if (listener == nullptr) {
             return nullptr;
         }
-        if (!bridge->publishXPCListener(*resolvedName, listener)) {
+        if (!broker->publishXPCListener(*resolvedName, listener)) {
             xpc_release(listener);
             return nullptr;
         }
-        if (bridge->logConnections()) {
+        if (broker->logConnections()) {
             std::cerr << "[mosaic:xpc] published virtual XPC service: "
                       << serviceName;
             if (*resolvedName != serviceName) {
@@ -119,11 +128,11 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create_mach_service(
     }
 
     if (xpc_connection_t connection =
-            connectionFromVirtualEndpoint(*bridge, serviceName, targetQueue)) {
+            connectionFromVirtualEndpoint(*broker, serviceName, targetQueue)) {
         return connection;
     }
 
-    if (!bridge->hostFallbackEnabled()) {
+    if (!broker->hostFallbackEnabled()) {
         return nullptr;
     }
     return xpc_connection_create_mach_service(resolvedName->c_str(), targetQueue,

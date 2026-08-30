@@ -8,9 +8,7 @@
 
 #include <servers/bootstrap.h>
 
-#include <algorithm>
 #include <iostream>
-#include <unordered_set>
 #include <utility>
 
 namespace mosaic::xpc {
@@ -18,11 +16,26 @@ namespace mosaic::xpc {
 ServiceBroker::ServiceBroker(ServiceBrokerConfig config)
     : config_(std::move(config)),
       hostTransport_(config_.hostTransport ? config_.hostTransport
-                                           : makeHostMachTransport()) {}
+                                           : makeHostMachTransport()),
+      serviceAllowlist_(config_.serviceAllowlist.begin(),
+                        config_.serviceAllowlist.end()),
+      serviceDenylist_(config_.serviceDenylist.begin(),
+                       config_.serviceDenylist.end()) {}
 
 ServiceBroker::~ServiceBroker() {
-    std::lock_guard lock(mutex_);
-    for (const auto& [name, service] : localXPCServices_) {
+    std::unordered_map<std::string, mach_port_t> machServices;
+    std::unordered_map<std::string, LocalXPCService> xpcServices;
+    {
+        std::lock_guard lock(mutex_);
+        machServices.swap(localMachServices_);
+        xpcServices.swap(localXPCServices_);
+    }
+
+    for (const auto& [name, port] : machServices) {
+        (void)name;
+        releaseMachSendRight(port);
+    }
+    for (const auto& [name, service] : xpcServices) {
         (void)name;
         if (service.endpoint != nullptr) {
             xpc_release(service.endpoint);
@@ -33,20 +46,22 @@ ServiceBroker::~ServiceBroker() {
     }
 }
 
+void ServiceBroker::releaseMachSendRight(mach_port_t port) const noexcept {
+    if (port == MACH_PORT_NULL || port == MACH_PORT_DEAD) {
+        return;
+    }
+    (void)mach_port_deallocate(mach_task_self(), port);
+}
+
 bool ServiceBroker::isDeniedLocked(const std::string& serviceName) const {
-    return std::find(config_.serviceDenylist.begin(), config_.serviceDenylist.end(),
-                     serviceName) != config_.serviceDenylist.end();
+    return serviceDenylist_.contains(serviceName);
 }
 
 bool ServiceBroker::isAllowedLocked(const std::string& serviceName) const {
     if (serviceName.empty() || isDeniedLocked(serviceName)) {
         return false;
     }
-    if (config_.serviceAllowlist.empty()) {
-        return true;
-    }
-    return std::find(config_.serviceAllowlist.begin(), config_.serviceAllowlist.end(),
-                     serviceName) != config_.serviceAllowlist.end();
+    return serviceAllowlist_.empty() || serviceAllowlist_.contains(serviceName);
 }
 
 bool ServiceBroker::isAllowed(const std::string& serviceName) const {
@@ -67,15 +82,9 @@ bool ServiceBroker::resolveNameLocked(const std::string& serviceName,
         return false;
     }
 
-    std::unordered_set<std::string> visited;
     std::string current = serviceName;
-    for (;;) {
-        if (!visited.insert(current).second) {
-            failure = ServiceFailure::AliasCycle;
-            error = "service alias cycle";
-            return false;
-        }
-
+    const size_t maximumAliasHops = config_.serviceAliases.size();
+    for (size_t hop = 0; hop <= maximumAliasHops; ++hop) {
         const auto alias = config_.serviceAliases.find(current);
         if (alias == config_.serviceAliases.end()) {
             resolvedName = std::move(current);
@@ -93,6 +102,10 @@ bool ServiceBroker::resolveNameLocked(const std::string& serviceName,
         }
         current = alias->second;
     }
+
+    failure = ServiceFailure::AliasCycle;
+    error = "service alias cycle";
+    return false;
 }
 
 std::optional<std::string> ServiceBroker::resolveName(
@@ -124,13 +137,23 @@ ServiceInfo ServiceBroker::lookupMachService(
 
         const auto local = localMachServices_.find(info.resolvedName);
         if (local != localMachServices_.end()) {
+            if (!hostTransport_) {
+                info.failure = ServiceFailure::TransportError;
+                info.error = "no Mach right transport is configured";
+                info.bootstrapStatus = KERN_FAILURE;
+                return info;
+            }
+
+            info.bootstrapStatus = hostTransport_->retainSendRight(local->second);
+            if (info.bootstrapStatus != KERN_SUCCESS) {
+                info.failure = ServiceFailure::TransportError;
+                info.error = "failed to retain local Mach service send right";
+                return info;
+            }
+
             info.port = local->second;
             info.source = ServiceSource::LocalMachPort;
-            info.available = info.port != MACH_PORT_NULL;
-            if (!info.available) {
-                info.failure = ServiceFailure::NotFound;
-                info.error = "local service has no Mach port";
-            }
+            info.available = true;
             return info;
         }
 
@@ -146,6 +169,7 @@ ServiceInfo ServiceBroker::lookupMachService(
     }
     if (!transport) {
         info.failure = ServiceFailure::TransportError;
+        info.bootstrapStatus = KERN_FAILURE;
         info.error = "no host service transport is configured";
         return info;
     }
@@ -156,14 +180,16 @@ ServiceInfo ServiceBroker::lookupMachService(
         info.failure = info.bootstrapStatus == BOOTSTRAP_UNKNOWN_SERVICE
                            ? ServiceFailure::NotFound
                            : ServiceFailure::TransportError;
-        info.error = "service not found in host bootstrap namespace";
+        info.error = info.failure == ServiceFailure::NotFound
+                         ? "service not found in host bootstrap namespace"
+                         : "host service transport lookup failed";
         return info;
     }
 
-    info.source = ServiceSource::HostLaunchd;
+    info.source = ServiceSource::HostTransport;
     info.available = true;
     if (shouldLog) {
-        std::cerr << "[mosaic:xpc] host bootstrap fallback: " << serviceName;
+        std::cerr << "[mosaic:xpc] host service fallback: " << serviceName;
         if (info.resolvedName != serviceName) {
             std::cerr << " -> " << info.resolvedName;
         }
@@ -183,59 +209,74 @@ kern_return_t ServiceBroker::copyMachServiceSendRight(
         if (service.bootstrapStatus != KERN_SUCCESS) {
             return service.bootstrapStatus;
         }
-        return BOOTSTRAP_UNKNOWN_SERVICE;
-    }
-
-    if (service.source == ServiceSource::LocalMachPort) {
-        std::shared_ptr<const ServiceTransport> transport;
-        {
-            std::lock_guard lock(mutex_);
-            transport = hostTransport_;
-        }
-        if (!transport) {
+        if (service.failure == ServiceFailure::TransportError) {
             return KERN_FAILURE;
         }
-        const kern_return_t result = transport->acquireSendRight(service.port);
-        if (result != KERN_SUCCESS) {
-            return result;
-        }
+        return BOOTSTRAP_UNKNOWN_SERVICE;
     }
 
     servicePort = service.port;
     return KERN_SUCCESS;
 }
 
-void ServiceBroker::registerMachService(const std::string& serviceName,
+bool ServiceBroker::registerMachService(const std::string& serviceName,
                                         mach_port_t port) {
-    std::lock_guard lock(mutex_);
-    localMachServices_[serviceName] = port;
+    if (serviceName.empty() || port == MACH_PORT_NULL || port == MACH_PORT_DEAD ||
+        !hostTransport_) {
+        return false;
+    }
+    if (hostTransport_->retainSendRight(port) != KERN_SUCCESS) {
+        return false;
+    }
+
+    mach_port_t replacedPort = MACH_PORT_NULL;
+    {
+        std::lock_guard lock(mutex_);
+        const auto existing = localMachServices_.find(serviceName);
+        if (existing != localMachServices_.end()) {
+            replacedPort = existing->second;
+            existing->second = port;
+        } else {
+            localMachServices_.emplace(serviceName, port);
+        }
+    }
+    releaseMachSendRight(replacedPort);
+    return true;
 }
 
 bool ServiceBroker::registerMachServiceIfAbsent(const std::string& serviceName,
                                                 mach_port_t port) {
-    std::lock_guard lock(mutex_);
-    return localMachServices_.emplace(serviceName, port).second;
+    if (serviceName.empty() || port == MACH_PORT_NULL || port == MACH_PORT_DEAD ||
+        !hostTransport_) {
+        return false;
+    }
+    if (hostTransport_->retainSendRight(port) != KERN_SUCCESS) {
+        return false;
+    }
+
+    bool inserted = false;
+    {
+        std::lock_guard lock(mutex_);
+        inserted = localMachServices_.emplace(serviceName, port).second;
+    }
+    if (!inserted) {
+        releaseMachSendRight(port);
+    }
+    return inserted;
 }
 
 void ServiceBroker::unregisterMachService(const std::string& serviceName) {
-    std::lock_guard lock(mutex_);
-    localMachServices_.erase(serviceName);
-}
-
-std::optional<mach_port_t> ServiceBroker::localMachPort(
-    const std::string& serviceName) const {
-    std::lock_guard lock(mutex_);
-    std::string resolvedName;
-    std::string error;
-    ServiceFailure failure = ServiceFailure::None;
-    if (!resolveNameLocked(serviceName, resolvedName, failure, error)) {
-        return std::nullopt;
+    mach_port_t removedPort = MACH_PORT_NULL;
+    {
+        std::lock_guard lock(mutex_);
+        const auto service = localMachServices_.find(serviceName);
+        if (service == localMachServices_.end()) {
+            return;
+        }
+        removedPort = service->second;
+        localMachServices_.erase(service);
     }
-    const auto service = localMachServices_.find(resolvedName);
-    if (service == localMachServices_.end()) {
-        return std::nullopt;
-    }
-    return service->second;
+    releaseMachSendRight(removedPort);
 }
 
 bool ServiceBroker::registerXPCEndpoint(const std::string& serviceName,
@@ -296,7 +337,7 @@ void ServiceBroker::unregisterXPCEndpoint(const std::string& serviceName) {
     }
 }
 
-std::optional<xpc_endpoint_t> ServiceBroker::acquireXPCEndpoint(
+std::optional<xpc_endpoint_t> ServiceBroker::copyXPCEndpoint(
     const std::string& serviceName) const {
     std::lock_guard lock(mutex_);
     std::string resolvedName;
@@ -315,10 +356,14 @@ std::optional<xpc_endpoint_t> ServiceBroker::acquireXPCEndpoint(
     return service->second.endpoint;
 }
 
-void ServiceBroker::registerAlias(const std::string& guestServiceName,
+bool ServiceBroker::registerAlias(const std::string& guestServiceName,
                                   const std::string& targetServiceName) {
+    if (guestServiceName.empty() || targetServiceName.empty()) {
+        return false;
+    }
     std::lock_guard lock(mutex_);
     config_.serviceAliases[guestServiceName] = targetServiceName;
+    return true;
 }
 
 void ServiceBroker::unregisterAlias(const std::string& guestServiceName) {

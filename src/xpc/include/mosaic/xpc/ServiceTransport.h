@@ -21,13 +21,14 @@ public:
     virtual ~ServiceTransport() = default;
 
     /// Resolve a service through the backing bootstrap namespace. On success,
-    /// remotePort contains a send right owned by the caller.
+    /// remotePort contains one send-right reference owned by the caller.
     virtual kern_return_t lookup(std::string_view serviceName,
                                  mach_port_t& remotePort) const = 0;
 
-    /// Add one usable send-right reference for a port already present in this
-    /// task. Receive rights are converted with MAKE_SEND when necessary.
-    virtual kern_return_t acquireSendRight(mach_port_t port) const = 0;
+    /// Retain one usable send-right reference for a port already present in
+    /// this task. Receive rights are converted with MAKE_SEND when necessary.
+    /// The caller owns the added reference and must eventually deallocate it.
+    virtual kern_return_t retainSendRight(mach_port_t port) const = 0;
 };
 
 /// Host Mach/bootstrap transport. Its implementation is derived from the
