@@ -7,6 +7,7 @@
  * Module: C-compatible facade over the graphics backend registry for Objective-C
  * shims, diagnostics and runtime components that must not depend on C++ ABI details.
  * Changelog:
+ * - 2026-08-30: expose discovered-vs-guest-ready backend state.
  * - 2026-08-30: expose per-API process policy, quarantine and ranked fallbacks.
  * - 2026-08-30: expose bounded backend inventory, name parsing and process preference.
  * - 2026-08-30: add Dawn/WebGPU identifiers and portable symbol visibility.
@@ -70,7 +71,10 @@ typedef struct MOSAICGraphicsBackendInfo {
     uint32_t backend;
     uint32_t guestAPIs;
     int32_t priority;
+    // `available` means the host provider/framework was discovered. It is not
+    // sufficient for routing unless guestRuntimeReady is also true.
     uint8_t available;
+    uint8_t guestRuntimeReady;
     uint8_t presentation;
     uint8_t offscreen;
     uint8_t compute;
