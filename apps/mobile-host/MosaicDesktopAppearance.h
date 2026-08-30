@@ -16,6 +16,7 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICDesktopAppearanceDidChangeNotif
 typedef NS_ENUM(NSInteger, MOSAICDockEdge) {
     MOSAICDockEdgeLeft = 0,
     MOSAICDockEdgeRight = 1,
+    /// Legacy persisted value. New UI and layout code normalize this to left.
     MOSAICDockEdgeBottom = 2,
 };
 
