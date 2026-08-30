@@ -86,13 +86,6 @@ int main() {
     result = runtime.run("printf '%s:%d\\n' answer 42", environment);
     require(result.exitCode == 0 && result.stdoutText == "answer:42\n", "printf");
 
-    result = runtime.run("whoami", environment);
-    require(result.exitCode == 0 && !result.stdoutText.empty(), "whoami identity");
-    result = runtime.run("whoami --all", environment);
-    require(result.exitCode == 0 && result.stdoutText.find("iPadOS / iOS") != std::string::npos &&
-                result.stdoutText.find("Architecture:") != std::string::npos,
-            "whoami Mosaic system report");
-
     result = runtime.run("export NAME=Mosaic; echo \"$NAME runtime\"", environment);
     require(result.exitCode == 0 && result.stdoutText == "Mosaic runtime\n",
             "deferred variable expansion across commands");

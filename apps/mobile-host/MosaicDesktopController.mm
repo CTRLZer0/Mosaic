@@ -328,7 +328,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 }
 
 - (void)installDesktopGestures {
-    for (NSNumber* edgeNumber in @[ @(UIRectEdgeLeft), @(UIRectEdgeRight) ]) {
+    for (NSNumber* edgeNumber in @[ @(UIRectEdgeLeft), @(UIRectEdgeRight), @(UIRectEdgeBottom) ]) {
         UIScreenEdgePanGestureRecognizer* gesture = [[UIScreenEdgePanGestureRecognizer alloc]
             initWithTarget:self action:@selector(screenEdgePan:)];
         gesture.edges = (UIRectEdge)edgeNumber.unsignedIntegerValue;
@@ -362,6 +362,8 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
             safe.size.width -= 96.0;
         } else if (appearance.dockEdge == MOSAICDockEdgeRight) {
             safe.size.width -= 96.0;
+        } else {
+            safe.size.height -= 96.0;
         }
     }
     return CGRectInset(safe, 10.0, 10.0);
@@ -464,6 +466,16 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)installDockConstraintsForEdge:(MOSAICDockEdge)edge {
     [self deactivateDockConstraints];
+    if (edge == MOSAICDockEdgeBottom) {
+        self.dockLeadingConstraint = [self.dockView.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:18.0];
+        self.dockTrailingConstraint = [self.dockView.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-18.0];
+        self.dockBottomConstraint = [self.dockView.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12.0];
+        self.dockHeightConstraint = [self.dockView.heightAnchor constraintEqualToConstant:80.0];
+        self.dockCenterXConstraint = [self.dockView.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor];
+        [NSLayoutConstraint activateConstraints:@[ self.dockLeadingConstraint, self.dockTrailingConstraint,
+            self.dockBottomConstraint, self.dockHeightConstraint, self.dockCenterXConstraint ]];
+        return;
+    }
     self.dockTopConstraint = [self.dockView.topAnchor constraintGreaterThanOrEqualToAnchor:self.menuBar.bottomAnchor constant:14.0];
     self.dockBottomConstraint = [self.dockView.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-18.0];
     self.dockWidthConstraint = [self.dockView.widthAnchor constraintEqualToConstant:80.0];
@@ -482,6 +494,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 - (CGAffineTransform)hiddenDockTransform {
     MOSAICDockEdge edge = MOSAICDesktopAppearance.sharedAppearance.dockEdge;
     if (edge == MOSAICDockEdgeRight) return CGAffineTransformMakeTranslation(120.0, 0.0);
+    if (edge == MOSAICDockEdgeBottom) return CGAffineTransformMakeTranslation(0.0, 120.0);
     return CGAffineTransformMakeTranslation(-120.0, 0.0);
 }
 
@@ -495,7 +508,8 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 - (BOOL)edgeGestureMatchesPreference:(UIScreenEdgePanGestureRecognizer*)gesture {
     MOSAICDockEdge edge = MOSAICDesktopAppearance.sharedAppearance.dockEdge;
     return (edge == MOSAICDockEdgeLeft && gesture.edges == UIRectEdgeLeft) ||
-           (edge == MOSAICDockEdgeRight && gesture.edges == UIRectEdgeRight);
+           (edge == MOSAICDockEdgeRight && gesture.edges == UIRectEdgeRight) ||
+           (edge == MOSAICDockEdgeBottom && gesture.edges == UIRectEdgeBottom);
 }
 
 - (void)screenEdgePan:(UIScreenEdgePanGestureRecognizer*)gesture {
@@ -510,7 +524,8 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     CGPoint velocity = [gesture velocityInView:self.dockView];
     MOSAICDockEdge edge = MOSAICDesktopAppearance.sharedAppearance.dockEdge;
     BOOL outward = (edge == MOSAICDockEdgeLeft && velocity.x < -500.0) ||
-                   (edge == MOSAICDockEdgeRight && velocity.x > 500.0);
+                   (edge == MOSAICDockEdgeRight && velocity.x > 500.0) ||
+                   (edge == MOSAICDockEdgeBottom && velocity.y > 500.0);
     if (outward && MOSAICDesktopAppearance.sharedAppearance.dockAutoHide) [self hideDock];
 }
 
@@ -786,8 +801,9 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 - (void)desktopDockDidRequestEdgeChange:(MosaicDesktopDockView*)dock {
     (void)dock;
     MOSAICDesktopAppearance* appearance = MOSAICDesktopAppearance.sharedAppearance;
-    appearance.dockEdge = appearance.dockEdge == MOSAICDockEdgeLeft
-        ? MOSAICDockEdgeRight : MOSAICDockEdgeLeft;
+    if (appearance.dockEdge == MOSAICDockEdgeLeft) appearance.dockEdge = MOSAICDockEdgeRight;
+    else if (appearance.dockEdge == MOSAICDockEdgeRight) appearance.dockEdge = MOSAICDockEdgeBottom;
+    else appearance.dockEdge = MOSAICDockEdgeLeft;
     [self revealDock];
 }
 

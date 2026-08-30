@@ -90,6 +90,16 @@ jobs:
           plutil -lint apps/mobile-host/MosaicMobile.entitlements
           plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
           plutil -lint ios/MosaicFileProvider/Sources/Info.plist
+      - name: Device Lab wire and crypto contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 6 \
+            apple/MosaicShared/DeviceLabModels.swift \
+            apple/MosaicShared/DeviceLabProtocol.swift \
+            tests/device_lab_protocol_contract.swift \
+            -o /tmp/mosaic-device-lab-protocol-contract
+          /tmp/mosaic-device-lab-protocol-contract
       - name: File Provider iPhoneOS syntax
         shell: bash
         run: |
@@ -126,12 +136,111 @@ jobs:
             -Isrc/process/include \
             apps/mobile-host/MosaicRunnerExecutableLauncher.mm
 
+  mobile-host-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Configure iPhoneOS host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-ios-ci -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 \
+            -DMOSAIC_BUILD_TESTS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+      - name: Build mobile host without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-ios-ci/Mosaic.xcodeproj \
+            -target mosaic_mobile_host \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  qt-qpa-xcode:
+    runs-on: macos-15
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Install exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --disable-pip-version-check aqtinstall
+          AQT="$(python3 -m site --user-base)/bin/aqt"
+          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+            --outputdir "$RUNNER_TEMP/Qt"
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          test -d "$QT_PREFIX"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          "$QT_PREFIX/bin/qmake" -query QT_VERSION
+      - name: Configure QPA with Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tools/mosaic-qt-qpa -B build-qt-qpa-xcode -G Xcode \
+            -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMOSAIC_QT_QPA_EXPECTED_FAMILY=6.8
+      - name: Build QPA with xcodebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-qt-qpa-xcode/MosaicQtQPA.xcodeproj \
+            -target qmosaic \
+            -configuration Release \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Verify native QPA artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          QPA="build-qt-qpa-xcode/MosaicQtQPA/6.8/platforms/libqmosaic.dylib"
+          test -f "$QPA"
+          file "$QPA"
+          lipo -archs "$QPA" | grep -qw arm64
+          otool -L "$QPA"
+
   tooling:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, bootstrap-runtime]
+        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, plugins, bootstrap-runtime]
     steps:
       - name: Checkout
         shell: bash
@@ -169,6 +278,9 @@ jobs:
               ;;
             file-provider)
               python3 scripts/verify_file_provider_contract.py
+              ;;
+            plugins)
+              python3 tests/plugin_reference_contract.py
               ;;
             bootstrap-runtime)
               python3 scripts/verify_bundled_bootstrap_contract.py

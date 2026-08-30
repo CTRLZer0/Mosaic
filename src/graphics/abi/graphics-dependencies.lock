@@ -1,0 +1,80 @@
+# Mosaic graphics dependency lock
+# Copyright (C) 2026 Mosaic contributors.
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file pins developer/build-time third-party inputs. Runtime builds never
+# fetch from the network. A dependency is eligible only when its license is
+# permissive and its required notices can be redistributed alongside Mosaic.
+# Provider repositories may contain additional third-party code under other
+# permissive licenses; packaging must preserve the upstream NOTICE/license set.
+# `ref` is a fetch fallback only: `revision` is always the immutable authority.
+
+[volk]
+repository = "https://github.com/zeux/volk.git"
+ref = "master"
+revision = "f1de70bf4dc4671a209a856b990c85344e8849f5"
+license = "MIT"
+license_file = "LICENSE.md"
+role = "Vulkan dispatch generation and per-device function tables"
+integration = "source"
+required = false
+
+[vulkan_headers]
+repository = "https://github.com/KhronosGroup/Vulkan-Headers.git"
+ref = "main"
+revision = "31386378257ac8653ce5b32c93baec385259ebbe"
+license = "Apache-2.0 OR MIT"
+license_file = "LICENSE.md"
+role = "Pinned Vulkan 1.4.361 ABI headers and vk.xml registry"
+integration = "source"
+required = false
+
+[moltenvk]
+repository = "https://github.com/KhronosGroup/MoltenVK.git"
+ref = "main"
+revision = "4efa64888a77eb552d298573016b52a11266ff66"
+license = "Apache-2.0"
+license_file = "LICENSE"
+role = "Vulkan-to-Metal provider"
+integration = "provider"
+required = false
+
+[angle]
+repository = "https://github.com/google/angle.git"
+ref = "main"
+revision = "107da744f62a319b3c6851694740d9ebf247d048"
+license = "BSD-3-Clause"
+license_file = "LICENSE"
+role = "Desktop OpenGL/OpenGL ES-to-Metal provider"
+integration = "provider"
+required = false
+
+[dawn]
+repository = "https://github.com/google/dawn.git"
+ref = "main"
+revision = "053ad3188bd2cda62388d2382626317dda275fe7"
+license = "BSD-3-Clause"
+license_file = "LICENSE"
+role = "WebGPU-to-Metal provider"
+integration = "provider"
+required = false
+
+[webgpu_headers]
+repository = "https://github.com/webgpu-native/webgpu-headers.git"
+ref = "main"
+revision = "b5ff182caa90e53293f47939716281342c0812ba"
+license = "BSD-3-Clause"
+license_file = "LICENSE"
+role = "Pinned standard WebGPU C ABI used by generated MWG trampolines"
+integration = "source"
+required = false
+
+[spirv_cross]
+repository = "https://github.com/KhronosGroup/SPIRV-Cross.git"
+ref = "main"
+revision = "9c3c8e2cefdd8194b193bb8ed2fdff4d5527e382"
+license = "MIT OR Apache-2.0"
+license_file = "LICENSE"
+role = "Optional SPIR-V reflection/MSL fallback and diagnostics tooling"
+integration = "tooling"
+required = false

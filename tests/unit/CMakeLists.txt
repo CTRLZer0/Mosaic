@@ -24,6 +24,10 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_framework_router_test framework_router_test.cpp)
+target_link_libraries(mosaic_framework_router_test PRIVATE mosaic::routing)
+add_test(NAME framework_router_contracts COMMAND mosaic_framework_router_test)
+
 add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
@@ -105,6 +109,30 @@ target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
 add_test(NAME architecture_contracts COMMAND mosaic_architecture_test)
 
+add_executable(mosaic_support_pack_test support_pack_test.cpp)
+target_link_libraries(mosaic_support_pack_test PRIVATE mosaic::compatibility)
+add_test(NAME support_pack_contracts COMMAND mosaic_support_pack_test)
+
+add_executable(mosaic_support_project_test support_project_test.cpp)
+target_link_libraries(mosaic_support_project_test PRIVATE mosaic::compatibility)
+add_test(NAME support_project_contracts COMMAND mosaic_support_project_test)
+
+add_executable(mosaic_compatibility_learning_test compatibility_learning_test.cpp)
+target_link_libraries(mosaic_compatibility_learning_test PRIVATE mosaic::compatibility)
+add_test(NAME compatibility_learning_contracts COMMAND mosaic_compatibility_learning_test)
+
+add_executable(mosaic_qt_platform_backend_test qt_platform_backend_test.cpp)
+target_link_libraries(mosaic_qt_platform_backend_test PRIVATE mosaic::compatibility)
+add_test(NAME qt_platform_backend_contracts COMMAND mosaic_qt_platform_backend_test)
+
+add_executable(mosaic_semantic_compatibility_test semantic_compatibility_test.cpp)
+target_link_libraries(mosaic_semantic_compatibility_test PRIVATE mosaic::compatibility)
+add_test(NAME semantic_compatibility_contracts COMMAND mosaic_semantic_compatibility_test)
+
+add_executable(mosaic_semantic_differential_test semantic_differential_test.cpp)
+target_link_libraries(mosaic_semantic_differential_test PRIVATE mosaic::compatibility)
+add_test(NAME semantic_differential_contracts COMMAND mosaic_semantic_differential_test)
+
 add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
 target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
@@ -157,6 +185,11 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
 endif()
 
 if(TARGET mosaic_hello_app)
+    add_executable(mosaic_compatibility_engine_test compatibility_engine_test.cpp)
+    target_link_libraries(mosaic_compatibility_engine_test PRIVATE mosaic::compatibility)
+    add_test(NAME compatibility_engine_contracts COMMAND mosaic_compatibility_engine_test
+        "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
+
     add_executable(mosaic_aot_test aot_test.cpp)
     target_link_libraries(mosaic_aot_test PRIVATE mosaic::aot mosaic::runtime)
     add_test(NAME aot_hello_execute COMMAND mosaic_aot_test

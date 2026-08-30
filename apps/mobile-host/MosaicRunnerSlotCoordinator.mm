@@ -5,11 +5,15 @@
  *
  * Module: generation-bound runner leases, packaging checks and slot sanitization.
  * Changelog:
+ * - 2026-08-30: restage active compatibility data for every acquired generation.
+ * - 2026-08-30: expose immutable slot state/packaging diagnostics.
  * - 2026-08-29: quarantine ambiguous terminations without sanitizing/reusing the slot.
  * - 2026-08-28: fix packaging probe generation construction.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicRunnerSlotCoordinator.h"
+
+#import "MosaicCompatibilityResourceSync.h"
 
 #include <memory>
 
@@ -21,6 +25,15 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runner.slots"
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey : message ?: @"Runner slot error"}];
+}
+
+static NSString* MOSAICRunnerSlotStateName(mosaic::process::RunnerSlotState state) {
+    switch (state) {
+        case mosaic::process::RunnerSlotState::Ready: return @"ready";
+        case mosaic::process::RunnerSlotState::Leased: return @"leased";
+        case mosaic::process::RunnerSlotState::NeedsSanitization: return @"needsSanitization";
+    }
+    return @"unknown";
 }
 
 @implementation MOSAICRunnerLease
@@ -99,10 +112,6 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     mosaic::process::RunnerSlotLease native;
     native.index = lease.slotIndex;
     native.generation = lease.generation;
-    // The public lease fields may use the legacy single-runner identity when
-    // development provisioning lacks the four slot profiles. The native pool
-    // still owns the canonical slot identity and must receive those values for
-    // generation-safe release/quarantine bookkeeping.
     native.extensionIdentifier = [NSString stringWithFormat:
         @"dev.mosaic.Mobile.MosaicAOT.Slot%lu", (unsigned long)lease.slotIndex].UTF8String ?: "";
     native.appGroupIdentifier = [NSString stringWithFormat:
@@ -149,20 +158,14 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         }
         MOSAICRunnerLease* candidate = [self objectFromLease:native appKey:appKey];
         if (![self leasePackagingAccessible:candidate]) {
-            // Development profiles created before the isolated-slot rollout
-            // contain only the legacy shared group and MosaicAOT appex. Keep
-            // that single-runner path usable (capacity is already reduced to
-            // one because strict packaging is unavailable) while preserving
-            // the pool's canonical slot/generation identity above.
             MOSAICRunnerLease* legacy = [candidate copy];
             legacy.extensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
             legacy.appGroupIdentifier = @"group.dev.mosaic.shared";
             if ([self leasePackagingAccessible:legacy]) {
+                MOSAICSyncCompatibilityResourcesForAppGroup(legacy.appGroupIdentifier);
                 result = legacy;
                 return;
             }
-            // No extension request was started, therefore this speculative
-            // lease has no guest-controlled state and can return to Ready.
             (void)_pool->release(native);
             (void)_pool->markSanitized(native);
             failure = MOSAICRunnerSlotError(3,
@@ -172,6 +175,7 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
                  candidate.appGroupIdentifier]);
             return;
         }
+        MOSAICSyncCompatibilityResourcesForAppGroup(candidate.appGroupIdentifier);
         result = candidate;
     });
     if (result == nil && error != NULL) *error = failure;
@@ -240,10 +244,6 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     MOSAICRunnerLease* immutableLease = [lease copy];
     dispatch_async(self.queue, ^{
         const mosaic::process::RunnerSlotLease native = [self nativeLease:immutableLease];
-        // release() moves Leased -> NeedsSanitization. Deliberately do not wipe
-        // the group and do not call markSanitized(): host timeout/cancellation
-        // does not prove PlugInKit terminated the process, so any reuse could
-        // race a still-live guest in the same OS sandbox identity.
         const mosaic::core::Status quarantined = _pool->release(native);
         if (!quarantined) {
             NSLog(@"[MosaicRunner] unable to quarantine slot %lu generation %llu: %s",
@@ -270,6 +270,33 @@ static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
         }
     });
     return available;
+}
+
+- (NSArray<NSDictionary<NSString*, id>*>*)diagnosticSnapshot {
+    __block NSMutableArray<NSDictionary<NSString*, id>*>* result = [NSMutableArray array];
+    dispatch_sync(self.queue, ^{
+        const auto snapshot = _pool->snapshot();
+        result = [NSMutableArray arrayWithCapacity:snapshot.size()];
+        for (const auto& slot : snapshot) {
+            MOSAICRunnerLease* lease = [[MOSAICRunnerLease alloc] init];
+            lease.slotIndex = slot.index;
+            lease.generation = slot.generation != 0 ? slot.generation : 1;
+            lease.extensionIdentifier = [NSString stringWithUTF8String:slot.extensionIdentifier.c_str()] ?: @"";
+            lease.appGroupIdentifier = [NSString stringWithUTF8String:slot.appGroupIdentifier.c_str()] ?: @"";
+            NSString* appKey = slot.appKey.has_value()
+                ? ([NSString stringWithUTF8String:slot.appKey->c_str()] ?: @"") : @"";
+            [result addObject:@{
+                @"index" : @(slot.index),
+                @"generation" : @(slot.generation),
+                @"state" : MOSAICRunnerSlotStateName(slot.state),
+                @"appKey" : appKey,
+                @"extensionIdentifier" : lease.extensionIdentifier,
+                @"appGroupIdentifier" : lease.appGroupIdentifier,
+                @"packagingAccessible" : @([self leasePackagingAccessible:lease]),
+            }];
+        }
+    });
+    return [result copy];
 }
 
 @end

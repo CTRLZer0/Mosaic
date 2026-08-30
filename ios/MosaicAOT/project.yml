@@ -33,7 +33,13 @@ targetTemplates:
         embed: true
       - target: MosaicHIToolboxShim
         embed: true
+      - target: MosaicGraphicsRuntime
+        embed: true
       - target: MosaicAppKitCompat
+        embed: true
+      - target: MosaicVulkanCompat
+        embed: true
+      - target: MosaicWebGPUCompat
         embed: true
       - target: MosaicMacOSCompat
         embed: true
@@ -91,7 +97,6 @@ targets:
       - path: ../../src/process/src/CommandRuntimeLexer.cpp
       - path: ../../src/process/src/CommandRuntimeParser.cpp
       - path: ../../src/process/src/CommandBuiltins.cpp
-      - path: ../../src/process/src/CommandBuiltinsArchive.cpp
       - path: ../../src/process/src/CommandBuiltinsShell.cpp
       - path: ../../src/process/src/CommandBuiltinsSystem.cpp
       - path: ../../src/process/src/CommandBuiltinsRead.cpp
@@ -109,7 +114,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/process/include
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem -lz
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
   MosaicIOKitShim:
     type: framework
     platform: iOS
@@ -223,6 +228,29 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Metal -framework Metal -Wl,-reexport_framework,Foundation -framework Foundation
+  MosaicGraphicsRuntime:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/graphics/src/BackendPolicy.cpp
+      - path: ../../src/graphics/src/GraphicsBridge.cpp
+      - path: ../../src/graphics/src/GraphicsBackendC.cpp
+      - path: ../../src/graphics/src/GraphicsDiagnostics.cpp
+      - path: ../../src/graphics/src/PresentationBridge.cpp
+      - path: ../../src/graphics/src/SoftwareSurface.cpp
+      - path: ../../src/graphics/src/MetalBridge.mm
+    settings:
+      base:
+        PRODUCT_NAME: MGR
+        LD_DYLIB_INSTALL_NAME: "@rpath/MGR.framework/MGR"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicGraphicsRuntime
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+        OTHER_LDFLAGS: $(inherited) -framework Foundation -framework Metal
   MosaicHIToolboxShim:
     type: framework
     platform: iOS
@@ -276,6 +304,7 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGL.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGLSurface.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitLayer.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitData.m
@@ -288,12 +317,17 @@ targets:
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
       - path: .build/generated-shims/MosaicAppKitCompat.generated.m
         optional: true
+    dependencies:
+      - target: MosaicGraphicsRuntime
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
         OTHER_LDFLAGS: $(inherited)
           -Wl,-reexport_framework,Foundation
           -Wl,-reexport_framework,UIKit
@@ -302,6 +336,42 @@ targets:
           -framework Metal
           -framework IOSurface
           -framework QuartzCore
+  MosaicVulkanCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicVulkanCompat.c
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_NAME: MVK
+        LD_DYLIB_INSTALL_NAME: "@rpath/MVK.framework/MVK"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicVulkanCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+  MosaicWebGPUCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicWebGPUCompat.c
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTargets.c
+        optional: true
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTrampolines.S
+        optional: true
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_NAME: MWG
+        LD_DYLIB_INSTALL_NAME: "@rpath/MWG.framework/MWG"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicWebGPUCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
   MosaicMacOSCompat:
     type: framework
     platform: iOS

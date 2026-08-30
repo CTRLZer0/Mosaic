@@ -17,13 +17,11 @@ command -v xcrun >/dev/null
 command -v zip >/dev/null
 
 rm -rf "$WORK"
-mkdir -p "$WORK/source" "$OUT"
-cp "$ROOT/src/runtime/providers/posix-shell/main.go" \
-   "$ROOT/src/runtime/providers/posix-shell/go.mod" \
-   "$WORK/source/"
+mkdir -p "$WORK" "$OUT"
+cp -R "$ROOT/src/runtime/providers/posix-shell" "$WORK/source"
 (
   cd "$WORK/source"
-  go mod tidy
+  go mod download
 )
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"

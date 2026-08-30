@@ -11,7 +11,6 @@
  * - 2026-08-29: auto-update third-party packages only after explicit installation.
  * - 2026-08-29: force a catalog check while mandatory bootstrap infrastructure is missing.
  * - 2026-08-29: check only due sources during automatic synchronization.
- * - 2026-08-30: resolve user-facing package names against all enabled catalogs.
  * - 2026-08-29: add de-duplicated batch installs for selectable onboarding.
  */
 #import "MosaicToolchainManager.h"
@@ -21,7 +20,7 @@
 
 #ifndef MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
 #define MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL \
-    "https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
+    "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
 #endif
 
 NSString* const MOSAICBootstrapCurlPackageID = @"org.mosaic.runtime.curl";
@@ -39,46 +38,12 @@ static NSError* ToolchainError(NSInteger code, NSString* message) {
     }];
 }
 
-static NSArray<NSString*>* MosaicCommandsFromManifestText(NSString* manifestText) {
-    if (manifestText.length == 0) return @[];
-    mosaic::runtime::RuntimePackageManifest manifest;
-    const auto status = mosaic::runtime::parseRuntimePackageManifest(
-        manifestText.UTF8String, manifest);
-    if (!status) return @[];
-    NSMutableArray<NSString*>* commands = [NSMutableArray arrayWithCapacity:manifest.commands.size()];
-    for (const std::string& command : manifest.commands) {
-        NSString* value = [NSString stringWithUTF8String:command.c_str()];
-        if (value.length > 0) [commands addObject:value];
-    }
-    return commands;
-}
-
 static NSArray<NSString*>* MosaicBootstrapPackageIDs(void) {
     return @[
         MOSAICBootstrapCurlPackageID,
         MOSAICBootstrapPOSIXToolsPackageID,
         MOSAICBootstrapPOSIXShellPackageID,
     ];
-}
-
-static NSDictionary<NSString*, NSString*>* MosaicKnownPackageAliases(void) {
-    static NSDictionary<NSString*, NSString*>* aliases;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        aliases = @{
-            @"curl" : MOSAICBootstrapCurlPackageID,
-            @"posix-tools" : MOSAICBootstrapPOSIXToolsPackageID,
-            @"posix-shell" : MOSAICBootstrapPOSIXShellPackageID,
-            @"sh" : MOSAICBootstrapPOSIXShellPackageID,
-            @"archive-tools" : @"org.mosaic.tool.archive-tools",
-            @"node" : @"org.mosaic.runtime.node",
-            @"python" : @"org.mosaic.runtime.python",
-            @"bun" : @"org.mosaic.runtime.bun",
-            @"clang" : @"org.mosaic.toolchain.clang",
-            @"rust" : @"org.mosaic.toolchain.rust",
-        };
-    });
-    return aliases;
 }
 
 @interface MosaicToolchainManager ()
@@ -246,78 +211,6 @@ static NSDictionary<NSString*, NSString*>* MosaicKnownPackageAliases(void) {
 - (void)installPackageID:(NSString*)packageID
               completion:(void (^)(NSError* _Nullable))completion {
     [self installPackageIDs:@[ packageID ] completion:completion];
-}
-
-- (void)installPackageNames:(NSArray<NSString*>*)names
-                  completion:(void (^)(NSError* _Nullable))completion {
-    if (names.count == 0) { completion(ToolchainError(11, @"Nessun package specificato.")); return; }
-
-    // An already active package is a successful no-op even when the catalog is
-    // offline. This is important for the bootstrap packages: the first command
-    // can use the signed bundle without making a network request just to prove
-    // that curl is already installed.
-    MosaicRuntimeUpdateService* service = MosaicRuntimeUpdateService.sharedService;
-    NSDictionary<NSString*, NSString*>* aliases = MosaicKnownPackageAliases();
-    BOOL allRequestedPackagesAreActive = YES;
-    for (NSString* requested in names) {
-        NSString* trimmed = [requested stringByTrimmingCharactersInSet:
-            NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        NSString* candidate = aliases[trimmed.lowercaseString] ?: trimmed;
-        if ([service activeVersionForPackageID:candidate].length == 0) {
-            allRequestedPackagesAreActive = NO;
-            break;
-        }
-    }
-    if (allRequestedPackagesAreActive) { completion(nil); return; }
-
-    [service
-        checkForUpdatesWithCompletion:^(NSArray<MOSAICRuntimeUpdateInfo*>* infos, NSError* error) {
-        if (error != nil) { completion(error); return; }
-
-        NSMutableDictionary<NSString*, MOSAICRuntimeUpdateInfo*>* byKey = [NSMutableDictionary dictionary];
-        for (MOSAICRuntimeUpdateInfo* info in infos) {
-            NSArray<NSString*>* keys = @[
-                info.packageID ?: @"",
-                info.displayName ?: @"",
-                info.packageID.pathExtension ?: @"",
-            ];
-            for (NSString* key in keys) {
-                if (key.length > 0) byKey[key.lowercaseString] = info;
-            }
-            for (NSString* command in MosaicCommandsFromManifestText(info.manifestText)) {
-                if (command.length > 0) byKey[command.lowercaseString] = info;
-            }
-        }
-
-        NSMutableArray<NSString*>* resolved = [NSMutableArray array];
-        NSMutableSet<NSString*>* seen = [NSMutableSet set];
-        for (NSString* requested in names) {
-            NSString* trimmed = [requested stringByTrimmingCharactersInSet:
-                NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if (trimmed.length == 0) {
-                completion(ToolchainError(12, @"Nome package vuoto."));
-                return;
-            }
-            MOSAICRuntimeUpdateInfo* info = byKey[trimmed.lowercaseString];
-            if (info == nil) {
-                // Common aliases are intentionally limited to packages whose
-                // IDs are reserved by the official Mosaic source. Third-party
-                // names must be advertised by their own catalog manifest.
-                NSString* aliasID = MosaicKnownPackageAliases()[trimmed.lowercaseString];
-                if (aliasID.length > 0) info = byKey[aliasID.lowercaseString];
-            }
-            if (info == nil) {
-                completion(ToolchainError(13, [NSString stringWithFormat:
-                    @"Package %@ non trovato nei cataloghi abilitati. Le bottiglie Homebrew macOS non sono compatibili con iPadOS: serve un artefatto Mosaic iOS.", trimmed]));
-                return;
-            }
-            if (![seen containsObject:info.packageID]) {
-                [seen addObject:info.packageID];
-                [resolved addObject:info.packageID];
-            }
-        }
-        [self installPackageIDs:resolved completion:completion];
-    }];
 }
 
 - (void)installPackageIDs:(NSArray<NSString*>*)packageIDs

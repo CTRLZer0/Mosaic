@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: Dependency-free manifest parser, serializer and compatibility validation.
  * Changelog:
+ * - 2026-08-29: add compatibility-pack payloads without changing legacy provider manifests.
  * - 2026-08-29: add bounded display name/summary catalog metadata.
  * - 2026-08-29: add profile-aware package audience metadata.
  * - 2026-08-29: allow '+' in command tokens such as clang++.
@@ -116,6 +117,20 @@ std::string_view packageCategoryName(RuntimePackageCategory value) {
     return "runtime";
 }
 
+std::optional<RuntimePackagePayload> packagePayload(std::string_view value) {
+    if (value == "provider") return RuntimePackagePayload::NativeProvider;
+    if (value == "compatibility-pack") return RuntimePackagePayload::CompatibilityPack;
+    return std::nullopt;
+}
+
+std::string_view packagePayloadName(RuntimePackagePayload value) {
+    switch (value) {
+        case RuntimePackagePayload::NativeProvider: return "provider";
+        case RuntimePackagePayload::CompatibilityPack: return "compatibility-pack";
+    }
+    return "provider";
+}
+
 std::optional<RuntimePackageAudience> packageAudience(std::string_view value) {
     if (value == "all") return RuntimePackageAudience::All;
     if (value == "developer") return RuntimePackageAudience::Developer;
@@ -168,6 +183,11 @@ std::vector<int> numericVersion(std::string_view value, bool& prerelease) {
     return parts;
 }
 
+bool supportPackEntry(std::string_view entry) {
+    constexpr std::string_view suffix = ".mosaicpack";
+    return entry.size() > suffix.size() && entry.ends_with(suffix);
+}
+
 }  // namespace
 
 core::Status parseRuntimePackageManifest(std::string_view text, RuntimePackageManifest& out) {
@@ -213,6 +233,10 @@ core::Status parseRuntimePackageManifest(std::string_view text, RuntimePackageMa
             const auto category = packageCategory(value);
             if (!category) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package category");
             parsed.category = *category;
+        } else if (key == "payload") {
+            const auto payload = packagePayload(value);
+            if (!payload) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package payload");
+            parsed.payload = *payload;
         } else if (key == "audience") {
             const auto audience = packageAudience(value);
             if (!audience) return core::Status::error(core::StatusCode::InvalidFormat, "invalid package audience");
@@ -250,6 +274,7 @@ core::Status serializeRuntimePackageManifest(const RuntimePackageManifest& manif
     if (!manifest.summary.empty()) stream << "summary=" << manifest.summary << '\n';
     stream << "kind=" << packageKindName(manifest.kind) << '\n'
            << "category=" << packageCategoryName(manifest.category) << '\n'
+           << "payload=" << packagePayloadName(manifest.payload) << '\n'
            << "audience=" << packageAudienceName(manifest.audience) << '\n'
            << "channel=" << updateChannelName(manifest.channel) << '\n'
            << "version=" << manifest.version << '\n'
@@ -309,8 +334,12 @@ core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manife
         return core::Status::error(core::StatusCode::Unsupported, "unsupported package/provider ABI");
     if (manifest.minimumMosaicABI > mosaicABI)
         return core::Status::error(core::StatusCode::Unsupported, "package requires newer Mosaic ABI");
-    if (!safeToken(manifest.packageID) || manifest.version.empty() || manifest.commands.empty())
+    if (!safeToken(manifest.packageID) || manifest.version.empty())
         return core::Status::error(core::StatusCode::InvalidFormat, "package identity is incomplete");
+    if (manifest.payload == RuntimePackagePayload::NativeProvider && manifest.commands.empty())
+        return core::Status::error(core::StatusCode::InvalidFormat, "provider package has no commands");
+    if (manifest.payload == RuntimePackagePayload::CompatibilityPack && manifest.bootstrapRequired)
+        return core::Status::error(core::StatusCode::InvalidFormat, "compatibility pack cannot be a bootstrap provider");
     if (!safeDisplayText(manifest.displayName, 128) || !safeDisplayText(manifest.summary, 512))
         return core::Status::error(core::StatusCode::InvalidFormat, "invalid package display metadata");
 
@@ -324,12 +353,16 @@ core::Status validateRuntimePackageManifest(const RuntimePackageManifest& manife
     }
     if (manifest.artifacts.empty()) return core::Status::error(core::StatusCode::InvalidFormat, "package has no artifacts");
     for (const auto& artifact : manifest.artifacts) {
-        if (!safeToken(artifact.platform) || !safeToken(artifact.architecture) ||
-            artifact.url.rfind("https://", 0) != 0 || !isHex64(artifact.sha256) ||
-            artifact.entryLibrary.empty() || artifact.entryLibrary.front() == '/' ||
-            artifact.entryLibrary.find("..") != std::string::npos ||
-            !safeToken(artifact.providerSymbol) || artifact.size == 0)
+        const bool commonValid = safeToken(artifact.platform) && safeToken(artifact.architecture) &&
+            artifact.url.rfind("https://", 0) == 0 && isHex64(artifact.sha256) &&
+            !artifact.entryLibrary.empty() && artifact.entryLibrary.front() != '/' &&
+            artifact.entryLibrary.find("..") == std::string::npos && artifact.size > 0;
+        if (!commonValid)
             return core::Status::error(core::StatusCode::InvalidFormat, "invalid package artifact");
+        if (manifest.payload == RuntimePackagePayload::NativeProvider && !safeToken(artifact.providerSymbol))
+            return core::Status::error(core::StatusCode::InvalidFormat, "invalid provider symbol");
+        if (manifest.payload == RuntimePackagePayload::CompatibilityPack && !supportPackEntry(artifact.entryLibrary))
+            return core::Status::error(core::StatusCode::InvalidFormat, "compatibility payload entry must end in .mosaicpack");
     }
     return core::Status::ok();
 }

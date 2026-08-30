@@ -6,6 +6,7 @@ set -euo pipefail
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: repeatable CoreDevice smoke tests for imported guest applications.
 # Changelog:
+# - 2026-08-30 — require native QPA, window IOSurface, OpenGL viewport and screenshot for FreeCAD.
 # - 2026-08-28 — terminate an existing host explicitly before injecting a run.
 # - 2026-08-28 — wait for host and runner extension processes to fully exit.
 #
@@ -34,8 +35,14 @@ Options:
   --new-app PATH      Copy a new .app/.zip/.dmg to the iPad, import and run it
   --no-build          Reuse the installed host instead of rebuilding/installing
   --timeout SECONDS   Per-app result timeout (default: 180)
-  --qt-platform NAME   Override Qt QPA backend for diagnostics (e.g. offscreen)
-  --qt-style NAME      Override Qt widget style for diagnostics (e.g. Fusion)
+  --qt-platform NAME  Override Qt QPA backend for diagnostics (e.g. offscreen)
+  --qt-style NAME     Override Qt widget style for diagnostics (e.g. Fusion)
+
+FreeCAD is intentionally stricter than the generic GUI smoke test. A PASS for
+org.freecad.FreeCAD requires the native Mosaic QPA, at least one non-zero Qt
+window IOSurface, the QPA-scoped OpenGL IOSurface readback, and an on-device
+screenshot. A process that merely reaches its event loop is not considered
+frontend-ready.
 EOF
 }
 
@@ -264,6 +271,7 @@ session_state() {
     python3 - "$baseline_logs" "$snapshot/Logs" "$bundle_identifier" <<'PY'
 import json
 import pathlib
+import re
 import sys
 
 baseline = {path.name for path in pathlib.Path(sys.argv[1]).glob("*.log")}
@@ -291,10 +299,27 @@ if selected is None:
     print(json.dumps({"state": "pending"}))
     raise SystemExit(2)
 
+is_freecad = target == "org.freecad.FreeCAD"
+qpa_ready = "[MosaicQtQPA] Qt " in selected_text and "initialized without qcocoa" in selected_text
+qt_surface_matches = re.findall(
+    r"\[MosaicHost\] Qt window=\d+ surface=(\d+).*?visible=(\d+).*?alive=(\d+)",
+    selected_text,
+)
+qt_surface_ready = any(int(surface) > 0 and visible == "1" and alive == "1"
+                       for surface, visible, alive in qt_surface_matches)
+opengl_ready = "[MosaicOpenGL] QPA IOSurface readback ready" in selected_text
+legacy_frame_seen = "[MosaicHost] guest frame ricevuto:" in selected_text
+
 result = {
     "state": "pending",
     "logID": selected.stem,
     "log": selected_text,
+    "frontend": {
+        "nativeQPA": qpa_ready,
+        "qtWindowSurface": qt_surface_ready,
+        "openGLWindowSurface": opengl_ready,
+        "legacyGlobalFrameSeen": legacy_frame_seen,
+    },
 }
 failure_markers = (
     "guest fatal signal:",
@@ -306,8 +331,33 @@ failure_markers = (
 )
 if any(marker in selected_text for marker in failure_markers):
     result["state"] = "failed"
+    result["reason"] = "guest/runtime failure marker"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
+
+if is_freecad:
+    # FreeCAD is the end-to-end GUI acceptance case. Merely starting its event
+    # loop is insufficient: the frontend must have escaped qcocoa, presented a
+    # real Qt top-level IOSurface, and produced an OpenGL viewport IOSurface.
+    missing = []
+    if not qpa_ready:
+        missing.append("native Mosaic QPA")
+    if not qt_surface_ready:
+        missing.append("visible Qt window IOSurface")
+    if not opengl_ready:
+        missing.append("window-scoped OpenGL IOSurface")
+    if not missing:
+        result["state"] = "frontend-ready"
+        print(json.dumps(result, ensure_ascii=False))
+        raise SystemExit(0)
+    if "Guest terminato" in selected_text:
+        result["state"] = "failed"
+        result["reason"] = "FreeCAD exited before frontend readiness: " + ", ".join(missing)
+        print(json.dumps(result, ensure_ascii=False))
+        raise SystemExit(1)
+    result["reason"] = "waiting for: " + ", ".join(missing)
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(2)
 
 if "Guest terminato" in selected_text:
     exit_code = None
@@ -325,9 +375,9 @@ if "Guest terminato" in selected_text:
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
 
-# GUI guests intentionally keep the runner alive and only emit this durable
-# marker after their event loop is established. It is a successful smoke-test
-# state, while crash markers above always take precedence.
+# Generic GUI guests intentionally keep the runner alive and only emit this
+# durable marker after their event loop is established. FreeCAD is handled by
+# the stricter frontend gate above.
 if "Guest avviato" in selected_text or "sessione mantenuta attiva" in selected_text:
     result["state"] = "passed"
     print(json.dumps(result, ensure_ascii=False))
@@ -384,6 +434,44 @@ wait_for_screenshot() {
     return 1
 }
 
+require_freecad_frontend_artifacts() {
+    local run_directory="$1"
+    local result_file="$run_directory/result.json"
+    if [[ ! -f "$result_file" ]]; then
+        return 1
+    fi
+    python3 - "$result_file" "$run_directory/screenshot.png" <<'PY'
+import json
+import pathlib
+import sys
+
+result_path = pathlib.Path(sys.argv[1])
+screenshot = pathlib.Path(sys.argv[2])
+result = json.loads(result_path.read_text(encoding="utf-8"))
+frontend = result.get("frontend") or {}
+missing = []
+if result.get("state") != "frontend-ready":
+    missing.append("frontend-ready runtime state")
+if not frontend.get("nativeQPA"):
+    missing.append("native Mosaic QPA")
+if not frontend.get("qtWindowSurface"):
+    missing.append("visible Qt window IOSurface")
+if not frontend.get("openGLWindowSurface"):
+    missing.append("window-scoped OpenGL IOSurface")
+if not screenshot.is_file() or screenshot.stat().st_size < 1024:
+    missing.append("on-device frontend screenshot")
+if missing:
+    result["state"] = "failed"
+    result["reason"] = "FreeCAD frontend acceptance failed: " + ", ".join(missing)
+    result_path.write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(result["reason"], file=sys.stderr)
+    raise SystemExit(1)
+result["state"] = "passed"
+result["frontend"]["screenshot"] = True
+result_path.write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+}
+
 test_one_app() {
     local bundle_identifier="$1"
     local label="$2"
@@ -401,7 +489,18 @@ test_one_app() {
     local result_code=0
     wait_for_result "$run_directory" "$run_directory/baseline-logs" \
         "$bundle_identifier" || result_code=$?
-    wait_for_screenshot "$run_directory" "$run_id" || true
+
+    local screenshot_code=0
+    wait_for_screenshot "$run_directory" "$run_id" || screenshot_code=$?
+    if [[ "$bundle_identifier" == "org.freecad.FreeCAD" ]]; then
+        if [[ "$result_code" == "0" ]]; then
+            require_freecad_frontend_artifacts "$run_directory" || result_code=1
+        fi
+        if [[ "$screenshot_code" != "0" ]]; then
+            result_code=1
+        fi
+    fi
+
     if [[ -f "$run_directory/result.json" ]]; then
         cp "$run_directory/result.json" "$ARTIFACT_ROOT/$index-result.json"
     fi

@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-30: expose packaging-verified WebGPU facade readiness before Mach-O patching.
+ * - 2026-08-30: synchronize active ABI compatibility data into isolated runner slots.
+ * - 2026-08-29: expose the shared active compatibility-pack directory before runtime bootstrap.
  * - 2026-08-29: initialize the official toolchain source before onboarding.
  * - 2026-08-29: register toolchain BG refresh from application launch lifecycle.
  * - 2026-08-29: refresh due toolchain sources on foreground and schedule BGAppRefresh.
@@ -29,16 +32,37 @@
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
+#import "MosaicCompatibilityResourceSync.h"
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
 #import "MosaicPhoneController.h"
+#import "MosaicRuntimeUpdateService.h"
 #import "MosaicSceneDesktopExperienceController.h"
 #import "MosaicScenePhoneExperienceController.h"
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
+
+static void MosaicConfigureCompatibilityPackEnvironment(void) {
+    NSURL* rootURL = MOSAICCompatibilityPackActivationRootURL();
+    [NSFileManager.defaultManager createDirectoryAtURL:rootURL
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    const char* path = rootURL.path.fileSystemRepresentation;
+    if (path != nullptr && path[0] != '\0') setenv("MOSAIC_SUPPORT_PACK_DIR", path, 1);
+}
+
+static void MosaicConfigurePackagedGraphicsEnvironment(void) {
+    id value = NSBundle.mainBundle.infoDictionary[@"MosaicWebGPUFacadeReady"];
+    const BOOL webGPUReady =
+        [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+    if (webGPUReady) {
+        setenv("MOSAIC_WEBGPU_FACADE_READY", "1", 1);
+    } else {
+        unsetenv("MOSAIC_WEBGPU_FACADE_READY");
+    }
+}
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIApplicationDelegate, UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow* mainWindow;
@@ -53,12 +77,13 @@
     didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id>*)launchOptions {
     (void)application;
     (void)launchOptions;
-    // Apple requires every permitted BGTask identifier to be registered before
-    // the application launch sequence completes.
     [MosaicToolchainRefreshScheduler registerScheduler];
-    // This is metadata-only initialization: it migrates/creates the built-in
-    // source before onboarding can query the catalog. No network I/O occurs.
+    // RuntimeUpdateService rebuilds the flattened active compatibility view as
+    // part of toolchain-manager initialization. Replicate the data-only ABI
+    // catalog immediately afterwards so every runner identity sees the exact
+    // same compatibility generation.
     (void)MosaicToolchainManager.sharedManager;
+    MOSAICSyncRunnerCompatibilityResources();
     return YES;
 }
 
@@ -112,9 +137,6 @@
                    dispatch_get_main_queue(), ^{
         [hostController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
     });
-    // The first guest expose is asynchronous: wait until the runner has had
-    // enough time to publish its first backing-store/IOSurface frame instead
-    // of capturing the initial black placeholder.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self captureAutomationScreenshot];
@@ -156,6 +178,7 @@
                 NSLog(@"[MosaicToolchains] periodic source sync completed with %lu error(s)",
                       (unsigned long)errors.count);
             }
+            MOSAICSyncRunnerCompatibilityResources();
             [MosaicToolchainRefreshScheduler scheduleNextRefresh];
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.toolchainSyncInFlight = NO;
@@ -165,9 +188,6 @@
 }
 
 - (void)presentOnboardingIfNeededFrom:(UIViewController*)hostController {
-    // Automated launch probes must reach the guest directly; presenting the
-    // first-run sheet would block the requested application and make the
-    // probe depend on manual UI interaction.
     if (getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER") != NULL ||
         getenv("MOSAIC_AUTOTEST_IMPORT_PATH") != NULL) return;
     if (self.onboardingScheduled || ![MosaicStartupSetupController shouldPresentOnboarding]) return;
@@ -212,8 +232,6 @@
 
 - (void)sceneDidBecomeActive:(UIScene*)scene {
     (void)scene;
-    // Re-evaluate source intervals every time the app becomes active. The
-    // service skips sources whose minimum interval has not elapsed.
     [self synchronizeDueToolchainsAfterDelay:0.0];
 }
 
@@ -228,6 +246,8 @@
 
 int main(int argc, char* argv[]) {
     @autoreleasepool {
+        MosaicConfigurePackagedGraphicsEnvironment();
+        MosaicConfigureCompatibilityPackEnvironment();
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         [MOSAICDiagnosticsManager.sharedManager startMonitoring];
         MOSAICRegisterBuiltInAccountProviders();

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: typed NSWorkspace and NSRunningApplication process/application metadata.
  * Changelog:
+ * - 2026-08-30 — implement NSWorkspace content-type icon lookup used by Qt Cocoa focus handling.
  * - 2026-08-28 — tighten Objective-C runtime declarations and running-app getters.
  * - 2026-08-28 — replace identity-only workspace/process stubs with conservative typed behavior.
  */
@@ -263,12 +264,26 @@ static BOOL WorkspaceIsFilePackage(id self, SEL _cmd, NSString* path) {
     return success && error == nil && isPackage.boolValue;
 }
 
+static id WorkspacePlaceholderImage(void) {
+    Class imageClass = NSClassFromString(@"NSImage");
+    return imageClass != Nil ? [[imageClass alloc] init] : nil;
+}
+
 static id WorkspaceIconForFile(id self, SEL _cmd, NSString* path) {
     (void)self;
     (void)_cmd;
     (void)path;
-    Class imageClass = NSClassFromString(@"NSImage");
-    return imageClass != Nil ? [[imageClass alloc] init] : nil;
+    return WorkspacePlaceholderImage();
+}
+
+static id WorkspaceIconForContentType(id self, SEL _cmd, id contentType) {
+    (void)self;
+    (void)_cmd;
+    (void)contentType;
+    // Qt only needs an NSImage-compatible object to compare the generic
+    // application icon against the bundle icon. No host application lookup is
+    // required, and returning a real image object preserves the downstream ABI.
+    return WorkspacePlaceholderImage();
 }
 
 static NSArray* WorkspaceFileLabels(id self, SEL _cmd) {
@@ -332,6 +347,8 @@ static NSArray* WorkspaceFileLabelColors(id self, SEL _cmd) {
     MosaicWorkspaceInstall(workspace, "isFilePackageAtPath:",
                            (IMP)WorkspaceIsFilePackage, "B@:@");
     MosaicWorkspaceInstall(workspace, "iconForFile:", (IMP)WorkspaceIconForFile, "@@:@");
+    MosaicWorkspaceInstall(workspace, "iconForContentType:",
+                           (IMP)WorkspaceIconForContentType, "@@:@");
     MosaicWorkspaceInstall(workspace, "fileLabels", (IMP)WorkspaceFileLabels, "@@:");
     MosaicWorkspaceInstall(workspace, "fileLabelColors", (IMP)WorkspaceFileLabelColors, "@@:");
 }

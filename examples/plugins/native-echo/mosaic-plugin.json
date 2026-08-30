@@ -1,0 +1,23 @@
+{
+  "formatVersion": 1,
+  "identifier": "dev.mosaic.examples.native-echo",
+  "name": "Native Echo Example",
+  "version": "1.0.0",
+  "minimumMosaicVersion": "0.1.0",
+  "runtime": "nativeExecutable",
+  "entryPoint": "MosaicNativeEcho",
+  "capabilities": [],
+  "contributions": [
+    "command"
+  ],
+  "commands": [
+    {
+      "id": "echo",
+      "title": "Run Native Echo",
+      "summary": "Exercises the native macOS bundle plugin protocol without requesting Mosaic data.",
+      "symbolName": "terminal"
+    }
+  ],
+  "author": "Mosaic contributors",
+  "homepage": "https://github.com/CTRLZer0/Mosaic"
+}

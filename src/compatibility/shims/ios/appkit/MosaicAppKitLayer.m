@@ -173,21 +173,10 @@ static void MosaicInstallHiddenAncestorSelector(id object) {
                     sel_registerName("setFocusRingType:"),
                     (IMP)MosaicSetFocusRingType,
                     "v@:q");
-    /*
-     * QNSView is created by Qt and can inherit an AppKit `window` entry that
-     * is only a forward declaration on iOS.  `class_addMethod` leaves such an
-     * inherited/placeholder entry untouched, which still lets the message
-     * reach NSObject's forwarding path.  Replace the concrete class entry so
-     * the selector is guaranteed to resolve before Qt propagates layer
-     * backing properties.
-     */
-    SEL windowSelector = sel_registerName("window");
-    Method previousWindow = class_getInstanceMethod(cls, windowSelector);
-    class_replaceMethod(cls, windowSelector, (IMP)MosaicQNSViewWindow, "@@:");
-    if (previousWindow == NULL) {
-        fprintf(stderr, "[MosaicLayer] window installed class=%s\n", class_getName(cls));
-        fflush(stderr);
-    }
+    class_addMethod(cls,
+                    sel_registerName("window"),
+                    (IMP)MosaicQNSViewWindow,
+                    "@@:");
     class_addMethod(cls,
                     sel_registerName("addTrackingArea:"),
                     (IMP)MosaicQNSViewAddTrackingArea,

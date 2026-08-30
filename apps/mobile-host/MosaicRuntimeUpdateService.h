@@ -4,9 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Multi-source runtime/toolchain catalog discovery, install/update and rollback.
+ * Module: Multi-source runtime/toolchain/compatibility catalog discovery,
+ *         install/update and rollback.
  * Changelog:
  * - 2026-08-29: install signed-app bootstrap archives without requiring the remote catalog.
+ * - 2026-08-29: expose compatibility-pack payload identity and activation root.
  * - 2026-08-29: expose the canonical package-store root to runtime consumers.
  * - 2026-08-29: add persistent user sources, per-source schedules and provenance.
  * - 2026-08-29: expose product-facing package display metadata.
@@ -30,6 +32,19 @@ NS_INLINE NSURL* MOSAICRuntimePackageStoreRootURL(void) {
                   error:nil];
     return [applicationSupport URLByAppendingPathComponent:@"Mosaic/Runtimes" isDirectory:YES];
 }
+
+/// Flattened, immutable view of active compatibility packs. Runtime code only
+/// needs this directory; versioned package storage and rollback remain owned by
+/// RuntimePackageStore.
+NS_INLINE NSURL* MOSAICCompatibilityPackActivationRootURL(void) {
+    return [MOSAICRuntimePackageStoreRootURL()
+        URLByAppendingPathComponent:@".compatibility-active" isDirectory:YES];
+}
+
+typedef NS_ENUM(NSUInteger, MOSAICRuntimePayloadKind) {
+    MOSAICRuntimePayloadKindNativeProvider = 0,
+    MOSAICRuntimePayloadKindCompatibilityPack = 1,
+};
 
 @interface MOSAICRuntimeSource : NSObject <NSCopying>
 @property(nonatomic, copy) NSString* identifier;
@@ -55,6 +70,7 @@ NS_INLINE NSURL* MOSAICRuntimePackageStoreRootURL(void) {
 @property(nonatomic, copy) NSString* artifactSHA256;
 @property(nonatomic, copy) NSString* artifactEntry;
 @property(nonatomic, assign) unsigned long long artifactSize;
+@property(nonatomic, assign) MOSAICRuntimePayloadKind payloadKind;
 @property(nonatomic, assign, getter=isUpdateAvailable) BOOL updateAvailable;
 @property(nonatomic, copy) NSString* sourceIdentifier;
 @property(nonatomic, copy) NSString* sourceName;

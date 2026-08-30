@@ -1,0 +1,96 @@
+name: Qt QPA Xcode
+
+on:
+  # Manual only: this repository intentionally avoids consuming hosted CI
+  # minutes for the QPA/device bring-up loop. Use this gate explicitly when
+  # CI capacity is available again.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qpa-xcode:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
+    steps:
+      - name: Checkout exact SHA
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Toolchain identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          cmake --version
+          clang --version
+
+      - name: iPhoneOS OpenGL presentation bridge syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            src/compatibility/shims/ios/appkit/MosaicAppKitOpenGLSurface.m
+
+      - name: Install exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --disable-pip-version-check aqtinstall
+          AQT="$(python3 -m site --user-base)/bin/aqt"
+          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+            --outputdir "$RUNNER_TEMP/Qt"
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          test -d "$QT_PREFIX"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          "$QT_PREFIX/bin/qmake" -query QT_VERSION
+
+      - name: Configure QPA Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tools/mosaic-qt-qpa -B build-qt-qpa-xcode -G Xcode \
+            -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMOSAIC_QT_QPA_EXPECTED_FAMILY=6.8
+
+      - name: Build qmosaic with xcodebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-qt-qpa-xcode/MosaicQtQPA.xcodeproj \
+            -target qmosaic \
+            -configuration Release \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify QPA Mach-O
+        shell: bash
+        run: |
+          set -euo pipefail
+          QPA="build-qt-qpa-xcode/MosaicQtQPA/6.8/platforms/libqmosaic.dylib"
+          test -f "$QPA"
+          file "$QPA"
+          lipo -archs "$QPA" | grep -qw arm64
+          otool -L "$QPA"

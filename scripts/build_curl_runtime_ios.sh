@@ -5,14 +5,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Builds latest upstream curltool+libcurl for Mosaic iOS bootstrap.
 # Changelog:
-# - 2026-08-30: pin the default to the last Secure Transport release; newer
-#               curl tags removed the backend required by iOS bootstrap.
+# - 2026-08-29: resolve latest curl release automatically when version is unset.
 # - 2026-08-29: initial reproducible builder.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE_REPO="${MOSAIC_CURL_SOURCE_REPO:-https://github.com/curl/curl.git}"
-VERSION="${MOSAIC_CURL_VERSION:-8.14.1}"
+VERSION="${MOSAIC_CURL_VERSION:-}"
 SOURCE_REF="${MOSAIC_CURL_SOURCE_REF:-}"
 WORK="${MOSAIC_RUNTIME_WORK:-$ROOT/.build/runtime-curl}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
@@ -66,14 +65,12 @@ add_library(MosaicCurlProvider SHARED
 target_compile_features(MosaicCurlProvider PRIVATE cxx_std_20)
 target_compile_options(MosaicCurlProvider PRIVATE -O3 -fvisibility=hidden)
 target_compile_definitions(MosaicCurlProvider PRIVATE MOSAIC_CURL_RUNTIME_VERSION=\"$VERSION\")
-target_compile_definitions(MosaicCurlProvider PRIVATE HAVE_CONFIG_H=1)
 target_include_directories(MosaicCurlProvider PRIVATE
   "$ROOT/src/runtime/include"
   "$ROOT/src/runtime/providers/common"
   "$WORK/curl/src"
   "\${CMAKE_CURRENT_BINARY_DIR}/curl-build/src"
   "$WORK/curl/lib"
-  "$WORK/curl/lib/curlx"
   "\${CMAKE_CURRENT_BINARY_DIR}/curl-build/lib")
 target_link_libraries(MosaicCurlProvider PRIVATE curltool libcurl)
 set_target_properties(MosaicCurlProvider PROPERTIES

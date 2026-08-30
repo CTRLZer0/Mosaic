@@ -1,0 +1,26 @@
+{
+  "formatVersion": 1,
+  "identifier": "dev.mosaic.examples.python-device-health",
+  "name": "Device Health Example",
+  "version": "1.0.0",
+  "minimumMosaicVersion": "0.1.0",
+  "runtime": "python3",
+  "entryPoint": "plugin.py",
+  "capabilities": [
+    "readDeviceSnapshot",
+    "readAOTInventory"
+  ],
+  "contributions": [
+    "command"
+  ],
+  "commands": [
+    {
+      "id": "health-summary",
+      "title": "Summarize Device Health",
+      "summary": "Demonstrates capability-scoped Device Lab data from a Python plugin.",
+      "symbolName": "heart.text.square"
+    }
+  ],
+  "author": "Mosaic contributors",
+  "homepage": "https://github.com/CTRLZer0/Mosaic"
+}
