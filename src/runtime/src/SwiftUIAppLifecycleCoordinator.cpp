@@ -7,6 +7,7 @@
  * Module: App.main ownership layered over ApplicationSessionManager and the
  * existing SwiftUI scene/WindowServer bridge.
  * Changelog:
+ * - 2026-08-30: bind guest scene instance ids without shadowing WindowServer state.
  * - 2026-08-30: initial lifecycle ownership implementation.
  */
 #include <mosaic/runtime/SwiftUIAppLifecycleCoordinator.h>
@@ -38,6 +39,30 @@ const SwiftUIAppLifecycleSnapshot* SwiftUIAppLifecycleCoordinator::findLocked(
         applications_.begin(), applications_.end(),
         [&](const auto& application) { return application.sessionID == id; });
     return found == applications_.end() ? nullptr : &*found;
+}
+
+SwiftUISceneInstanceBinding* SwiftUIAppLifecycleCoordinator::findSceneBindingLocked(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID) {
+    const auto found = std::find_if(
+        sceneBindings_.begin(), sceneBindings_.end(),
+        [&](const auto& binding) {
+            return binding.sessionID == sessionID &&
+                   binding.guestInstanceID == guestInstanceID;
+        });
+    return found == sceneBindings_.end() ? nullptr : &*found;
+}
+
+const SwiftUISceneInstanceBinding* SwiftUIAppLifecycleCoordinator::findSceneBindingLocked(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID) const {
+    const auto found = std::find_if(
+        sceneBindings_.begin(), sceneBindings_.end(),
+        [&](const auto& binding) {
+            return binding.sessionID == sessionID &&
+                   binding.guestInstanceID == guestInstanceID;
+        });
+    return found == sceneBindings_.end() ? nullptr : &*found;
 }
 
 core::Status SwiftUIAppLifecycleCoordinator::attach(ApplicationSessionID sessionID) {
@@ -156,6 +181,111 @@ core::Status SwiftUIAppLifecycleCoordinator::createScene(
     return core::Status::ok();
 }
 
+core::Status SwiftUIAppLifecycleCoordinator::createSceneInstance(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID,
+    SwiftUISceneDescriptor descriptor,
+    SwiftUISceneID& outSceneID) {
+    if (guestInstanceID == 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "SwiftUI guest scene instance id must be non-zero");
+    }
+    {
+        std::lock_guard lock(mutex_);
+        if (findLocked(sessionID) == nullptr) return missing(sessionID);
+        if (findSceneBindingLocked(sessionID, guestInstanceID) != nullptr) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "SwiftUI guest scene instance id is already bound");
+        }
+    }
+
+    SwiftUISceneID sceneID = 0;
+    auto status = createScene(sessionID, std::move(descriptor), sceneID);
+    if (!status) return status;
+
+    {
+        std::lock_guard lock(mutex_);
+        // The window was created without holding the lifecycle mutex. Recheck
+        // the guest identity so two concurrent create events cannot alias one
+        // transport token to competing WindowServer scenes.
+        if (findSceneBindingLocked(sessionID, guestInstanceID) != nullptr) {
+            (void)scenes_.closeScene(sceneID);
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "SwiftUI guest scene instance became bound concurrently");
+        }
+        sceneBindings_.push_back({sessionID, guestInstanceID, sceneID});
+    }
+    outSceneID = sceneID;
+    return core::Status::ok();
+}
+
+core::Status SwiftUIAppLifecycleCoordinator::mutateSceneInstance(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID,
+    windowserver::WindowMutation mutation) {
+    SwiftUISceneID sceneID = 0;
+    {
+        std::lock_guard lock(mutex_);
+        const auto* binding = findSceneBindingLocked(sessionID, guestInstanceID);
+        if (binding == nullptr) {
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "SwiftUI guest scene instance is not bound");
+        }
+        sceneID = binding->sceneID;
+    }
+
+    const auto status = scenes_.mutateScene(sceneID, std::move(mutation));
+    if (!status) return status;
+
+    std::lock_guard lock(mutex_);
+    if (auto* application = findLocked(sessionID); application != nullptr) {
+        ++application->revision;
+    }
+    return core::Status::ok();
+}
+
+core::Status SwiftUIAppLifecycleCoordinator::closeSceneInstance(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID) {
+    SwiftUISceneID sceneID = 0;
+    {
+        std::lock_guard lock(mutex_);
+        const auto* binding = findSceneBindingLocked(sessionID, guestInstanceID);
+        if (binding == nullptr) {
+            return core::Status::error(core::StatusCode::NotFound,
+                                       "SwiftUI guest scene instance is not bound");
+        }
+        sceneID = binding->sceneID;
+    }
+
+    const auto status = scenes_.closeScene(sceneID);
+    if (!status) return status;
+
+    std::lock_guard lock(mutex_);
+    sceneBindings_.erase(
+        std::remove_if(sceneBindings_.begin(), sceneBindings_.end(),
+                       [&](const auto& binding) {
+            return binding.sessionID == sessionID &&
+                   binding.guestInstanceID == guestInstanceID &&
+                   binding.sceneID == sceneID;
+        }),
+        sceneBindings_.end());
+    if (auto* application = findLocked(sessionID); application != nullptr) {
+        ++application->revision;
+    }
+    return core::Status::ok();
+}
+
+std::optional<SwiftUISceneInstanceBinding> SwiftUIAppLifecycleCoordinator::sceneInstance(
+    ApplicationSessionID sessionID,
+    uint64_t guestInstanceID) const {
+    std::lock_guard lock(mutex_);
+    const auto* binding = findSceneBindingLocked(sessionID, guestInstanceID);
+    return binding == nullptr
+        ? std::nullopt
+        : std::optional<SwiftUISceneInstanceBinding>(*binding);
+}
+
 core::Status SwiftUIAppLifecycleCoordinator::suspend(ApplicationSessionID sessionID) {
     {
         std::lock_guard lock(mutex_);
@@ -184,13 +314,20 @@ core::Status SwiftUIAppLifecycleCoordinator::terminate(
     if (!status) return status;
 
     const auto sceneStatus = scenes_.closeScenesForSession(sessionID);
-    if (!sceneStatus) return sceneStatus;
 
-    std::lock_guard lock(mutex_);
-    if (auto* application = findLocked(sessionID); application != nullptr) {
-        ++application->revision;
+    {
+        std::lock_guard lock(mutex_);
+        sceneBindings_.erase(
+            std::remove_if(sceneBindings_.begin(), sceneBindings_.end(),
+                           [&](const auto& binding) {
+                return binding.sessionID == sessionID;
+            }),
+            sceneBindings_.end());
+        if (auto* application = findLocked(sessionID); application != nullptr) {
+            ++application->revision;
+        }
     }
-    return core::Status::ok();
+    return sceneStatus;
 }
 
 std::optional<SwiftUIAppLifecycleSnapshot> SwiftUIAppLifecycleCoordinator::snapshot(
