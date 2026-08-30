@@ -8,6 +8,7 @@
  * guest reaches SwiftUI.App.main. The transport/session identity remains the
  * existing generation-bound runner environment and stdout supervision path.
  * Changelog:
+ * - 2026-08-30: use unbuffered fd writes for Swift 6 concurrency safety.
  * - 2026-08-30: initial App.main bridge with transparent host fallback.
  */
 
@@ -33,8 +34,10 @@ public func MosaicRunnerHandleSwiftUIAppMainV1(
     let slot = environment["MOSAIC_RUNNER_SLOT"] ?? "?"
     let generation = environment["MOSAIC_RUNNER_GENERATION"] ?? "?"
     guard !frameKey.isEmpty else {
-        fputs("[MosaicSwiftUI] runner lifecycle bridge rejected App.main: missing frame key\n", stderr)
-        fflush(stderr)
+        let error = "[MosaicSwiftUI] runner lifecycle bridge rejected App.main: missing frame key\n"
+        error.withCString { bytes in
+            _ = write(STDERR_FILENO, bytes, strlen(bytes))
+        }
         return -1
     }
 
@@ -52,7 +55,6 @@ public func MosaicRunnerHandleSwiftUIAppMainV1(
     diagnostic.withCString { bytes in
         _ = write(STDERR_FILENO, bytes, strlen(bytes))
     }
-    fflush(stderr)
 
     // Scene graph extraction/hosting has not taken ownership yet. Returning 0
     // keeps the interposer transparent while preserving this stable callback
