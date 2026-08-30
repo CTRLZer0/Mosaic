@@ -15,6 +15,17 @@ set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
 
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        message(FATAL_ERROR
+            "MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS requires the Xcode generator")
+    endif()
+    # ExtensionFoundation's AppExtensionPoint definitions are emitted by the
+    # Swift compiler into the host bundle. Keep Swift out of normal builds so
+    # iOS 17-25 and nonexperimental CI retain the existing toolchain surface.
+    enable_language(Swift)
+endif()
+
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
     ../../src/platform/ios/MosaicSharedVFSStorage.m
@@ -23,15 +34,19 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
+    MosaicRuntimeBundledBootstrap.mm
     MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
+    MosaicToolchainBundledBootstrap.mm
     MosaicToolchainRefreshScheduler.mm
     MosaicStartupSetupController.mm
     MosaicMachO.mm
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicRunnerExecutableLauncher.mm
+    MosaicLegacyRunnerBenchmark.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
@@ -118,6 +133,16 @@ set(MOSAIC_MOBILE_HOST_SOURCES
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE ${MOSAIC_MOBILE_HOST_SOURCES})
 
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    target_sources(mosaic_mobile_host PRIVATE MosaicTerminalExtensionProcessBridge.swift)
+    target_compile_definitions(mosaic_mobile_host PRIVATE
+        MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=1)
+    set_target_properties(mosaic_mobile_host PROPERTIES
+        XCODE_ATTRIBUTE_EX_ENABLE_EXTENSION_POINT_GENERATION YES
+        XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
+        XCODE_ATTRIBUTE_SWIFT_STRICT_CONCURRENCY "minimal")
+endif()
+
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
@@ -163,6 +188,9 @@ find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    find_library(MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK ExtensionFoundation REQUIRED)
+endif()
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
@@ -185,7 +213,10 @@ if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
 endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
+    target_link_libraries(mosaic_mobile_host PRIVATE
+        "${MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK}")
+endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
-    -Wno-gnu-conditional-omitted-operand
-    -Wno-unused-parameter)
+    "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")

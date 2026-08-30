@@ -5,6 +5,9 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-08-29: execute PATH-resolved native Mach-O commands through isolated runners.
+ * - 2026-08-29: repair the signed-app POSIX baseline before executing commands.
+ * - 2026-08-29: include the user-local bin directory in the default PATH.
  * - 2026-08-29: provide a bounded HTTPS curl bootstrap until the full package is ACTIVE.
  * - 2026-08-29: bootstrap ACTIVE runtime/tool packages into the terminal registry.
  * - 2026-08-29: replace the bottom command field with native inline terminal editing.
@@ -13,8 +16,10 @@
  */
 #import "MosaicSystemTerminalController.h"
 
+#import "MosaicRunnerExecutableLauncher.h"
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicTerminalPreferences.h"
+#import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
@@ -179,6 +184,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     mosaic::process::CommandLimits _limits;
     std::unique_ptr<mosaic::runtime::UserlandRuntimeHost> _runtimeHost;
     std::unique_ptr<mosaic::process::CommandRuntime> _runtime;
+    std::shared_ptr<mosaic::process::ExecutableLauncher> _executableLauncher;
     mosaic::process::CommandEnvironment _environment;
     std::string _runtimePackageFingerprint;
 }
@@ -198,10 +204,11 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     if (!prepareStatus) {
         if (_runtime == nullptr) {
             _runtimeHost = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+            _runtimeHost->setExecutableLauncher(_executableLauncher);
             _runtimeHost->installTool("curl", MOSAICBootstrapCurl,
                                       "temporary HTTPS bootstrap until curl package activation");
             _runtime = std::make_unique<mosaic::process::CommandRuntime>(
-                _limits, _runtimeHost->toolRegistry());
+                _limits, _runtimeHost->toolRegistry(), _executableLauncher);
         }
         NSLog(@"[MosaicTerminal] runtime package store unavailable: %s",
               prepareStatus.message.c_str());
@@ -212,6 +219,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     if (_runtime != nullptr && fingerprint == _runtimePackageFingerprint) return;
 
     auto host = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+    host->setExecutableLauncher(_executableLauncher);
     const auto bootstrap = mosaic::runtime::bootstrapActiveRuntimePackages(
         store, *host, "ios", "arm64");
     for (const auto& failure : bootstrap.failures) {
@@ -234,7 +242,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _runtimeHost.reset();
     _runtimeHost = std::move(host);
     _runtime = std::make_unique<mosaic::process::CommandRuntime>(
-        _limits, _runtimeHost->toolRegistry());
+        _limits, _runtimeHost->toolRegistry(), _executableLauncher);
 
     // Do not cache a fingerprint when one or more ACTIVE packages failed to
     // load. The next command retries bootstrap instead of permanently hiding a
@@ -256,6 +264,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _limits.maxOutputBytes = 16 * 1024 * 1024;
     _limits.maxArguments = 512;
     _limits.maxCommands = 64;
+    _executableLauncher = MOSAICCreateRunnerExecutableLauncher();
     [self reloadInstalledRuntimePackagesIfNeeded];
 
     // Do not point CommandRuntime at the app's Documents directory. The native
@@ -267,7 +276,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _environment.cwd = _environment.root;
     _environment.variables["HOME"] = "/";
     _environment.variables["PWD"] = "/";
-    _environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    _environment.variables["PATH"] = "/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     _environment.variables["SHELL"] = "/bin/mosaic-sh";
     _environment.variables["TERM"] = "xterm-256color";
     _environment.variables["MOSAIC_VFS"] = "1";
@@ -460,6 +469,18 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     dispatch_async(self.executionQueue, ^{
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
+
+        // This is deliberately a first-command barrier on the terminal's own
+        // serial worker, not on UIKit's main thread. The signed-app baseline
+        // makes full POSIX syntax available even when the runtime catalog is
+        // offline/404; equal or newer ACTIVE versions make this a cheap no-op.
+        NSArray<NSError*>* bootstrapErrors =
+            [MosaicToolchainManager.sharedManager ensureBundledBootstrapInstalled];
+        for (NSError* bootstrapError in bootstrapErrors) {
+            NSLog(@"[MosaicTerminal] bundled bootstrap repair failed: %@",
+                  bootstrapError.localizedDescription);
+        }
+
         [self reloadInstalledRuntimePackagesIfNeeded];
         if (self->_runtime == nullptr) return;
         mosaic::process::CommandResult result = self->_runtime->run(nativeCommand, self->_environment);

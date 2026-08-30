@@ -26,6 +26,8 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS
+    "Build the iOS 26 ExtensionFoundation terminal process experiment" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
