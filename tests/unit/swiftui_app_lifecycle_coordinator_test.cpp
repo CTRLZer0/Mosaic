@@ -106,15 +106,57 @@ int main() {
     main.visible = true;
     main.focused = true;
 
+    constexpr uint64_t kGuestMainInstance = 41;
     SwiftUISceneID mainSceneID = 0;
-    require(static_cast<bool>(lifecycle.createScene(managedSession, main, mainSceneID)),
-            "managed SwiftUI scene did not use the existing scene coordinator");
+    require(static_cast<bool>(lifecycle.createSceneInstance(
+                managedSession, kGuestMainInstance, main, mainSceneID)),
+            "managed guest scene instance did not use the existing scene coordinator");
+    const auto binding = lifecycle.sceneInstance(managedSession, kGuestMainInstance);
+    require(binding.has_value() && binding->sceneID == mainSceneID &&
+                binding->guestInstanceID == kGuestMainInstance,
+            "guest scene token was not mapped to the authoritative SwiftUISceneID");
+    SwiftUISceneID duplicateSceneID = 0;
+    require(!static_cast<bool>(lifecycle.createSceneInstance(
+                managedSession, kGuestMainInstance, main, duplicateSceneID)),
+            "duplicate guest scene instance id was accepted");
+
     const auto mainScene = scenes.scene(mainSceneID);
     require(mainScene.has_value() &&
                 sessions.session(managedSession)->state == ApplicationSessionState::Running,
             "first managed scene did not transition the shared application session to running");
     require(workspace.session(managedSession)->windows.size() == 1,
             "managed SwiftUI scene bypassed the existing workspace backend");
+
+    WindowMutation mutation;
+    mutation.frame = WindowFrame{120.0, 130.0, 800.0, 600.0};
+    mutation.visible = true;
+    mutation.focused = true;
+    require(static_cast<bool>(lifecycle.mutateSceneInstance(
+                managedSession, kGuestMainInstance, mutation)),
+            "guest scene update did not route to SwiftUISceneCoordinator");
+    const auto mutatedWindow = windowServer.window(mainScene->windowID);
+    require(mutatedWindow.has_value() && mutatedWindow->frame.x == 120.0 &&
+                mutatedWindow->frame.y == 130.0 && mutatedWindow->frame.width == 800.0 &&
+                mutatedWindow->frame.height == 600.0,
+            "guest scene mapping shadowed geometry instead of mutating WindowServer");
+
+    SwiftUISceneDescriptor second = main;
+    second.title = "Managed SwiftUI 2";
+    second.initialFrame = {180.0, 190.0, 640.0, 480.0};
+    second.focused = false;
+    constexpr uint64_t kGuestSecondInstance = 42;
+    SwiftUISceneID secondSceneID = 0;
+    require(static_cast<bool>(lifecycle.createSceneInstance(
+                managedSession, kGuestSecondInstance, second, secondSceneID)),
+            "WindowGroup guest token did not create a second live instance");
+    require(scenes.scenesForSemanticID(managedSession, "main-window").size() == 2,
+            "guest instance mapping collapsed WindowGroup instances by semantic id");
+    require(static_cast<bool>(lifecycle.closeSceneInstance(
+                managedSession, kGuestSecondInstance)),
+            "guest scene close did not route through SwiftUISceneCoordinator");
+    require(!lifecycle.sceneInstance(managedSession, kGuestSecondInstance).has_value() &&
+                !scenes.scene(secondSceneID).has_value(),
+            "closed guest scene instance retained stale identity");
 
     require(static_cast<bool>(lifecycle.suspend(managedSession)) &&
                 backend->suspendCount == 1 &&
@@ -129,8 +171,9 @@ int main() {
                 backend->terminateCount == 1 &&
                 sessions.session(managedSession)->state == ApplicationSessionState::Terminated,
             "SwiftUI termination did not delegate to the shared lifecycle backend");
-    require(scenes.scenesForSession(managedSession).empty(),
-            "SwiftUI semantic scene identities survived application termination");
+    require(scenes.scenesForSession(managedSession).empty() &&
+                !lifecycle.sceneInstance(managedSession, kGuestMainInstance).has_value(),
+            "SwiftUI semantic or guest scene identities survived application termination");
 
     std::cout << "mosaic SwiftUI application lifecycle coordinator tests passed\n";
     return 0;
