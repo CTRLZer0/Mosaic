@@ -24,6 +24,10 @@ endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
+add_executable(mosaic_xpc_virtual_namespace_test xpc_virtual_namespace_test.cpp)
+target_link_libraries(mosaic_xpc_virtual_namespace_test PRIVATE mosaic::xpc)
+add_test(NAME xpc_virtual_namespace_contracts COMMAND mosaic_xpc_virtual_namespace_test)
+
 add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
