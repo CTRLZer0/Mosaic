@@ -285,6 +285,10 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitPasteboard.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitWorkspace.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
+      - path: ../../src/graphics/src/GraphicsBridge.cpp
+      - path: ../../src/graphics/src/GraphicsBackendC.cpp
+      - path: ../../src/graphics/src/SoftwareSurface.cpp
+      - path: ../../src/graphics/src/MetalBridge.mm
       - path: .build/generated-shims/MosaicAppKitCompat.generated.m
         optional: true
     settings:
@@ -293,6 +297,9 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
         OTHER_LDFLAGS: $(inherited)
           -Wl,-reexport_framework,Foundation
           -Wl,-reexport_framework,UIKit
