@@ -6,6 +6,7 @@
  * Module: materializes verified Swift/SwiftUI contracts into the existing
  * ApplicationRuntime compatibility-symbol and FrameworkRouter channels.
  * Changelog:
+ * - 2026-08-30: let verified public-framework contracts extend FrameworkRouter.
  * - 2026-08-30: initial shared resolver integration.
  */
 #include <mosaic/runtime/ApplicationRuntime.h>
@@ -49,6 +50,14 @@ std::string installNameFor(std::string_view framework) {
     }
     return "/System/Library/Frameworks/" + std::string(framework) +
            ".framework/" + std::string(framework);
+}
+
+bool publicFrameworkName(std::string_view framework) noexcept {
+    return !framework.empty() && !framework.starts_with('/') &&
+           !framework.ends_with(".dylib") &&
+           framework.find('/') == std::string_view::npos &&
+           framework.find('\\') == std::string_view::npos &&
+           framework != "." && framework != "..";
 }
 
 std::string dlsymName(std::string_view symbol) {
@@ -105,7 +114,16 @@ core::Status ApplicationRuntime::configureSwiftUISemantics(
         }
 
         const std::string requestedInstallName = installNameFor(route.targetFramework);
-        const auto frameworkRoute = router_.resolve(requestedInstallName);
+        auto frameworkRoute = router_.resolve(requestedInstallName);
+        if (!frameworkRoute && publicFrameworkName(route.targetFramework)) {
+            // Verified semantic contracts may introduce a new public Apple host
+            // framework without requiring another hard-coded compatibility
+            // table. The actual dlopen/dlsym path still goes through the shared
+            // FrameworkRouter and fails closed if the framework is absent.
+            router_.addRoute(requestedInstallName,
+                             {requestedInstallName, true});
+            frameworkRoute = router_.resolve(requestedInstallName);
+        }
         if (!frameworkRoute || !frameworkRoute->forwardsToHost) {
             return core::Status::error(
                 core::StatusCode::Unsupported,
