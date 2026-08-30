@@ -18,6 +18,8 @@
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
+#include <cstdio>
+
 namespace {
 
 id HostGeneralPasteboard() {
@@ -104,7 +106,7 @@ void InstallClipboardSynchronization() {
     if (clipboard == nullptr) return;
     auto* synchronizer = new ClipboardSynchronizer(clipboard, application);
     (void)synchronizer;
-    fprintf(stderr, "[MosaicQtQPA] native UIPasteboard synchronization enabled\n");
+    std::fprintf(stderr, "[MosaicQtQPA] native UIPasteboard synchronization enabled\n");
 }
 
 }  // namespace
