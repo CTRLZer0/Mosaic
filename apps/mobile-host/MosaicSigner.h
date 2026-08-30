@@ -36,4 +36,11 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICSignGuestMachO(
     NSData* patchedMachO, MOSAICSigningIdentity* identity, NSString* bundleId,
     NSError** error);
 
+/// Signs a native Mosaic runtime dylib for direct host-side dlopen. Native
+/// providers intentionally omit AOT runner entitlements; iOS rejects those
+/// application entitlements on a dynamically loaded provider.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICSignNativeMachO(
+    NSData* machO, MOSAICSigningIdentity* identity, NSString* bundleId,
+    NSError** error);
+
 NS_ASSUME_NONNULL_END

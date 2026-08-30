@@ -269,9 +269,20 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _environment.variables["PWD"] = "/";
     _environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
     _environment.variables["SHELL"] = "/bin/mosaic-sh";
+    _environment.variables["TMPDIR"] = "/tmp";
     _environment.variables["TERM"] = "xterm-256color";
     _environment.variables["MOSAIC_VFS"] = "1";
     _environment.variables["MOSAIC_VFS_MOUNT"] = "/Files";
+
+    // The terminal uses the writable VFS mount as its command root instead of
+    // UserlandEnvironmentProfile. Provision the POSIX temporary directory here
+    // so mktemp and installers can rely on the standard /tmp contract.
+    std::error_code temporaryError;
+    std::filesystem::create_directories(_environment.root / "tmp", temporaryError);
+    if (temporaryError) {
+        NSLog(@"[MosaicTerminal] impossibile preparare /tmp: %s",
+              temporaryError.message().c_str());
+    }
 
     self.terminalView = [[UITextView alloc] initWithFrame:CGRectZero];
     self.terminalView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -323,6 +334,45 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self focusInput];
+}
+
+- (void)runCommandForAutomation:(NSString*)command
+                     completion:(void (^)(NSString* stdoutText,
+                                           NSString* stderrText,
+                                           NSInteger exitCode))completion {
+    [self loadViewIfNeeded];
+    NSString* requestedCommand = [command copy];
+    dispatch_async(self.executionQueue, ^{
+        if (getenv("MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR") == NULL) {
+            NSArray<NSError*>* bootstrapErrors =
+                [MosaicToolchainManager.sharedManager ensureBundledBootstrapInstalled];
+            for (NSError* bootstrapError in bootstrapErrors) {
+                NSLog(@"[MosaicTerminalAutomation] bundled bootstrap repair failed: %@",
+                      bootstrapError.localizedDescription);
+            }
+        }
+
+        [self reloadInstalledRuntimePackagesIfNeeded];
+        mosaic::process::CommandResult result;
+        if (self->_runtime == nullptr) {
+            result.exitCode = 74;
+            result.stderrText = "terminal runtime unavailable";
+        } else {
+            result = self->_runtime->run(
+                std::string(requestedCommand.UTF8String ?: ""), self->_environment);
+        }
+
+        NSString* stdoutText = result.stdoutText.empty()
+            ? @""
+            : [NSString stringWithUTF8String:result.stdoutText.c_str()] ?: @"";
+        NSString* stderrText = result.stderrText.empty()
+            ? @""
+            : [NSString stringWithUTF8String:result.stderrText.c_str()] ?: @"";
+        NSInteger exitCode = result.exitCode;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion != nil) completion(stdoutText, stderrText, exitCode);
+        });
+    });
 }
 
 - (NSArray<UIKeyCommand*>* _Nullable)keyCommands {

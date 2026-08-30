@@ -6,7 +6,9 @@
  *
  * Module: RuntimeProviderABI wrapper around the mvdan/sh Go c-archive. Shell
  *         syntax executes in-process; external commands cross MosaicCommandBroker.
- * Changelog: 2026-08-29 — initial provider.
+ * Changelog:
+ * - 2026-08-30: return from Go/os.Exit instead of terminating the Mosaic host.
+ * - 2026-08-29: initial provider.
  */
 #include <mosaic/runtime/RuntimeProviderABI.h>
 #include "../common/MosaicProviderStdio.h"
@@ -120,10 +122,26 @@ int runShell(const MosaicRuntimeRequestV1* request,
     for (auto& value : environmentStorage) environment.push_back(value.data());
 
     auto* broker = const_cast<MosaicCommandBrokerV1*>(host->command_broker);
-    const int result = mosaic_posix_shell_run(
+    struct ShellCall {
+        const char* source;
+        const char* sourceName;
+        const char* dir;
+        int argc;
+        char** argv;
+        int envc;
+        char** envp;
+        MosaicCommandBrokerV1* broker;
+    } call{
         source.c_str(), sourceName.c_str(), request->cwd,
         static_cast<int>(parameters.size()), parameters.data(),
-        static_cast<int>(environment.size()), environment.data(), broker);
+        static_cast<int>(environment.size()), environment.data(), broker
+    };
+    const int result = runCatchingProcessExit([](void* context) -> int {
+        auto* shell = static_cast<ShellCall*>(context);
+        return mosaic_posix_shell_run(
+            shell->source, shell->sourceName, shell->dir,
+            shell->argc, shell->argv, shell->envc, shell->envp, shell->broker);
+    }, &call);
 
     stdio.stop();
     host->set_invocation_context(host->context, nullptr);

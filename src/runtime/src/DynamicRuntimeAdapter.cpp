@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: dlopen-backed provider bridge with bounded transport and cooperative stop.
  * Changelog:
+ * - 2026-08-30: keep libc exit inside a provider invocation from killing the host.
  * - 2026-08-29: drain synchronous provider output while running and preserve bounded stdin.
  * - 2026-08-29: attach caller-runtime brokers to synchronous provider invocations.
  * - 2026-08-29: classify compiler/toolchain packages as custom runtime adapters.
@@ -17,6 +18,11 @@
 #include <mosaic/process/CommandBroker.h>
 
 #include <dlfcn.h>
+
+#if defined(__APPLE__)
+extern "C" int mosaic_embedded_exit_run(int (*fn)(void* context), void* context)
+    __attribute__((weak_import));
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -222,7 +228,21 @@ Status ProviderProcess::start(const std::shared_ptr<ProcessTransport>& transport
             hostContext.hasBroker = true;
         }
         const auto host = makeHost(hostContext);
-        const int exitCode = provider_->provider->run(&request, &host);
+        struct ProviderCall {
+            const MosaicRuntimeProviderV1* provider;
+            const MosaicRuntimeRequestV1* request;
+            const MosaicRuntimeHostV1* host;
+        } call{provider_->provider, &request, &host};
+        const int exitCode =
+#if defined(__APPLE__)
+            mosaic_embedded_exit_run != nullptr
+            ? mosaic_embedded_exit_run([](void* context) -> int {
+                  auto* invocation = static_cast<ProviderCall*>(context);
+                  return invocation->provider->run(invocation->request, invocation->host);
+              }, &call)
+            :
+#endif
+            provider_->provider->run(&request, &host);
         invocationContext_.store(nullptr, std::memory_order_release);
         transport_->complete(exitCode);
     });
@@ -257,6 +277,25 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
         return core::Status::error(core::StatusCode::IntegrityFailure, "provider entry escapes package root");
     }
     void* handle = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    // iOS AMFI does not permit loading a newly downloaded native dylib from
+    // Application Support, even when its CMS is signed with the app's team
+    // certificate. The mobile host embeds the trusted baseline providers in
+    // its signed bundle; use that copy as the execution path while retaining
+    // the package store for manifests, versions and hashes.
+    if (handle == nullptr) {
+        const char* bundleRoot = std::getenv("MOSAIC_RUNTIME_PROVIDER_BUNDLE_ROOT");
+        if (bundleRoot != nullptr && bundleRoot[0] != '\0') {
+            std::error_code bundleEc;
+            const auto embeddedRoot = std::filesystem::weakly_canonical(
+                std::filesystem::path(bundleRoot) / manifest.packageID, bundleEc);
+            const auto embeddedPath = std::filesystem::weakly_canonical(
+                embeddedRoot / artifact.entryLibrary, bundleEc);
+            if (!bundleEc && !embeddedPath.empty() &&
+                std::filesystem::exists(embeddedPath, bundleEc) && !bundleEc) {
+                handle = dlopen(embeddedPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+            }
+        }
+    }
     if (handle == nullptr) {
         const char* reason = dlerror();
         return core::Status::error(core::StatusCode::NotFound, reason != nullptr ? reason : "dlopen failed");

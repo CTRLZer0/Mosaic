@@ -28,12 +28,10 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLibrary.mm
     MosaicRuntime.mm
     MosaicRuntimeUpdateService.mm
-    MosaicRuntimeBundledBootstrap.mm
     MosaicCompatibilityResourceSync.mm
     MosaicSourceManagementController.mm
     MosaicRuntimeSettingsController.mm
     MosaicToolchainManager.mm
-    MosaicToolchainBundledBootstrap.mm
     MosaicToolchainRefreshScheduler.mm
     MosaicStartupSetupController.mm
     MosaicMachO.mm
@@ -46,8 +44,6 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicLocalGuestExecution.mm
     MosaicLegacyInputTransport.mm
     MosaicQtQPAStaging.mm
-    MosaicRunnerExecutableLauncher.mm
-    MosaicLegacyRunnerBenchmark.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
     MosaicRunnerResourceManager.mm
@@ -150,6 +146,7 @@ set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES
 add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_SOURCES}
     ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES})
+target_sources(mosaic_mobile_host PRIVATE MosaicEmbeddedExit.c)
 
 if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
     target_sources(mosaic_mobile_host PRIVATE MosaicTerminalExtensionProcessBridge.swift)
@@ -289,3 +286,6 @@ endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")
+target_link_options(mosaic_mobile_host PRIVATE
+    "LINKER:-exported_symbol,_mosaic_embedded_exit_install"
+    "LINKER:-exported_symbol,_mosaic_embedded_exit_run")

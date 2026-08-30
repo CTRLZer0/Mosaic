@@ -6,6 +6,7 @@
  *
  * Module: Process-local stdio and child-command bridge used by isolated providers.
  * Changelog:
+ * - 2026-08-30: convert in-process libc exit back into a provider return code.
  * - 2026-08-29: publish the session CommandBroker on the provider thread.
  * - 2026-08-29: initial helper.
  */
@@ -156,6 +157,18 @@ private:
     BrokerSetter setter_ = nullptr;
     const MosaicCommandBrokerV1* previousBroker_ = nullptr;
 };
+
+inline int runCatchingProcessExit(int (*fn)(void*), void* context) {
+    using RunFn = int (*)(int (*)(void*), void*);
+    static RunFn run = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        run = reinterpret_cast<RunFn>(dlsym(RTLD_DEFAULT, "mosaic_embedded_exit_run"));
+        resolved = true;
+    }
+    if (run != nullptr) return run(fn, context);
+    return fn(context);
+}
 
 inline std::vector<char*> mutableArgv(const MosaicRuntimeRequestV1* request,
                                       std::vector<std::string>& storage) {

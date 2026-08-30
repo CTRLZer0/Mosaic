@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Wraps a macOS arm64 tool tree with Mosaic's generic iOS provider.
 # Changelog:
+# - 2026-08-30: convert packaged command executables into loadable iOS dylibs.
 # - 2026-08-29: dereference command symlinks for deterministic ZIP extraction/signing.
 # - 2026-08-29: initial builder.
 set -euo pipefail
@@ -30,6 +31,32 @@ mkdir -p "$PACKAGE/lib"
 # ZIP symlink semantics differ across extractors. Materialize linked commands
 # now so every catalog command is a regular Mach-O that Mosaic can patch/sign.
 cp -RL "$TREE"/. "$PACKAGE"/
+
+# GenericDarwinCLIProvider invokes command entry points with dlopen. iOS cannot
+# dlopen an MH_EXECUTE image, and it cannot load newly generated code from the
+# writable package store. Convert commands before the archive is embedded so
+# the app-bundle copy can be signed as trusted, loadable code.
+HOST_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+HOST_CXX="$(xcrun --sdk macosx --find clang++)"
+PATCHER="$WORK/mosaic-macho-patch"
+"$HOST_CXX" \
+  -std=c++20 -O2 -fobjc-arc -isysroot "$HOST_SDK" \
+  -I"$ROOT/apps/mobile-host" \
+  -I"$ROOT/src/compatibility/include" \
+  "$ROOT/tools/mosaic-macho-patch/main.mm" \
+  "$ROOT/apps/mobile-host/MosaicMachO.mm" \
+  "$ROOT/src/compatibility/src/ShimRegistry.cpp" \
+  -framework Foundation \
+  -o "$PATCHER"
+
+while IFS= read -r -d '' command_image; do
+  if file -b "$command_image" | grep -q 'Mach-O.*executable.*arm64'; then
+    patched_image="$command_image.mosaic-dylib"
+    "$PATCHER" "$command_image" "$(basename "$command_image").dylib" "$patched_image"
+    chmod 0755 "$patched_image"
+    mv "$patched_image" "$command_image"
+  fi
+done < <(find "$PACKAGE/bin" -type f -print0)
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 CXX="$(xcrun --sdk iphoneos --find clang++)"

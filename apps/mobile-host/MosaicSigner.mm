@@ -1159,8 +1159,9 @@ MOSAICSigningIdentity* MOSAICLoadSigningIdentity(NSData* p12Data, NSString* pass
                                                    teamID:teamID];
 }
 
-NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
-                                 NSString* bundleId, NSError** error) {
+static NSData* BuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
+                                  NSString* bundleId, BOOL includeRunnerEntitlements,
+                                  NSError** error) {
     NSError* parseError = nil;
     MOSAICMachOInfo* info = MOSAICParseMachO(machO, &parseError);
     if (info == nil) {
@@ -1176,7 +1177,8 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
 
     NSData* xmlEntitlements = nil;
     NSData* derEntitlements = nil;
-    if (!LoadRunnerEntitlements(&xmlEntitlements, &derEntitlements, error)) {
+    if (includeRunnerEntitlements &&
+        !LoadRunnerEntitlements(&xmlEntitlements, &derEntitlements, error)) {
         return nil;
     }
 
@@ -1220,15 +1222,16 @@ NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
                           derEntitlements, cmsSlot);
 }
 
-NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identity,
-                             NSString* bundleId, NSError** error) {
+static NSData* SignMachO(NSData* patchedMachO, MOSAICSigningIdentity* identity,
+                         NSString* bundleId, BOOL includeRunnerEntitlements,
+                         NSError** error) {
     // Pass 1: build a provisional blob to size the reserved signature space.
     // The blob size only depends on codeLimit, bundleId and the identity, so the
     // final blob (built over the prepared header) has the same size up to a few
     // bytes of CMS variance; reserve some slack.
     NSError* innerError = nil;
-    NSData* provisional = MOSAICBuildSignatureBlob(patchedMachO, identity, bundleId,
-                                                   &innerError);
+    NSData* provisional = BuildSignatureBlob(patchedMachO, identity, bundleId,
+                                             includeRunnerEntitlements, &innerError);
     if (provisional == nil) {
         if (error != nullptr) {
             *error = innerError;
@@ -1250,7 +1253,8 @@ NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identi
 
     // Pass 2: rebuild the blob over the final header (hashes now include the
     // LC_CODE_SIGNATURE command).
-    NSData* blob = MOSAICBuildSignatureBlob(prepared, identity, bundleId, &innerError);
+    NSData* blob = BuildSignatureBlob(prepared, identity, bundleId,
+                                      includeRunnerEntitlements, &innerError);
     if (blob == nil) {
         if (error != nullptr) {
             *error = innerError;
@@ -1267,4 +1271,22 @@ NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identi
         return nil;
     }
     return signedImage;
+}
+
+NSData* MOSAICBuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity,
+                                 NSString* bundleId, NSError** error) {
+    return BuildSignatureBlob(machO, identity, bundleId, YES, error);
+}
+
+NSData* MOSAICSignGuestMachO(NSData* patchedMachO, MOSAICSigningIdentity* identity,
+                             NSString* bundleId, NSError** error) {
+    return SignMachO(patchedMachO, identity, bundleId, YES, error);
+}
+
+NSData* MOSAICSignNativeMachO(NSData* machO, MOSAICSigningIdentity* identity,
+                              NSString* bundleId, NSError** error) {
+    // Native provider dylibs are loaded directly by the signed Mosaic host.
+    // They must carry a normal dylib code signature, without the AOT runner's
+    // application entitlements (those entitlements make AMFI reject dlopen).
+    return SignMachO(machO, identity, bundleId, NO, error);
 }
