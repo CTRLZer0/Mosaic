@@ -22,7 +22,10 @@ permissions:
 
 jobs:
   qpa-xcode:
-    runs-on: macos-15
+    # macos-15 currently fails at runner provisioning for this repository
+    # (runner_id=0, no steps/log). macos-14 still provides Xcode/CMake and is
+    # sufficient for the native QPA compile gate we need here.
+    runs-on: macos-14
     env:
       MOSAIC_QT_SMOKE_VERSION: 6.8.3
     steps:
@@ -37,6 +40,15 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
+
+      - name: Toolchain identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          cmake --version
+          clang --version
 
       - name: Install exact Qt SDK
         shell: bash
