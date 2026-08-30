@@ -7,6 +7,7 @@
  * Module: guest-API to host-backend capability discovery, deterministic
  * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-08-30: expose ranked fallback chains and backend exclusion masks.
  * - 2026-08-30: add optional Dawn/WebGPU-to-Metal backend discovery.
  * - 2026-08-30: separate guest graphics APIs from host backends and add
  *   OpenGLES, CoreGraphics, software and headless backend capabilities.
@@ -35,6 +36,10 @@ enum class Backend : uint8_t {
 };
 
 inline constexpr size_t kGraphicsBackendCount = 8;
+
+constexpr uint32_t graphicsBackendMask(Backend backend) noexcept {
+    return 1u << static_cast<uint32_t>(backend);
+}
 
 enum class GraphicsAPI : uint32_t {
     Unknown = 0,
@@ -81,6 +86,10 @@ struct BackendRequirements {
     bool allowTranslation = true;
     bool allowSoftware = true;
     bool allowHeadless = false;
+    // Bitmask of Backend values that must not be selected. This is used by the
+    // runtime quarantine policy for device/backend combinations that are known
+    // to be unusable without leaking application-specific rules into shims.
+    uint32_t excludedBackends = 0;
 };
 
 class GraphicsBridge {
@@ -92,6 +101,11 @@ public:
     void setPreferredBackend(Backend backend);
     Backend preferredBackend() const noexcept { return backend_; }
 
+    // Returns every compatible backend in deterministic preference order. The
+    // first entry is exactly what selectBackend() returns. Exposing the chain
+    // lets callers recover from context/device creation failure without
+    // reimplementing backend scoring or silently changing policy.
+    std::vector<Backend> rankBackends(const BackendRequirements& requirements) const;
     std::optional<Backend> selectBackend(const BackendRequirements& requirements) const;
 
     static bool supportsBackend(Backend backend);
