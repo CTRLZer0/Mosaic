@@ -5,10 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: stable guest framework identity that re-exports host SwiftUI,
- * activates Mosaic's existing presentation path and intercepts SwiftUI.App
- * bootstrap without changing behavior until a verified Mosaic lifecycle bridge
- * takes ownership.
+ * activates Mosaic's existing presentation path and exposes verified lifecycle
+ * boundaries without introducing a parallel transport/runtime stack.
  * Changelog:
+ * - 2026-08-30: route versioned scene create/update/close through one runner callback.
  * - 2026-08-30: make lifecycle handoff explicit: managed >0, fallback 0, reject <0.
  * - 2026-08-30: interpose SwiftUI.App.main with the exact Swift calling ABI.
  * - 2026-08-30: prepare shared Metal capture and expose bootstrap-state ABI.
@@ -17,8 +17,11 @@
 #import <Foundation/Foundation.h>
 
 #include <dlfcn.h>
+#include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #import "MosaicSwiftUICompat.h"
 
@@ -28,15 +31,36 @@ typedef int (*MosaicRunnerSwiftUIAppMainBridgeV1)(
     const void* appWitnessTable,
     const void* swiftContext);
 
+typedef int (*MosaicRunnerSwiftUISceneBridgeV1)(
+    uint32_t action,
+    uint64_t instanceID,
+    uint32_t kind,
+    uint32_t flags,
+    const char* semanticID,
+    const char* title,
+    double x,
+    double y,
+    double width,
+    double height);
+
 typedef void __attribute__((swiftcall)) MosaicSwiftUIAppMainFunction(
     const void* appMetadata,
     const void* appWitnessTable,
     void* swiftContext __attribute__((swift_context)));
 
+enum {
+    MOSAIC_SWIFTUI_SCENE_ACTION_CREATE_V1 = 1,
+    MOSAIC_SWIFTUI_SCENE_ACTION_UPDATE_V1 = 2,
+    MOSAIC_SWIFTUI_SCENE_ACTION_CLOSE_V1 = 3,
+};
+
 static const char* const kMosaicSwiftUIAppMainSymbol =
     "$s7SwiftUI3AppPAAE4mainyyFZ";
 static const char* const kMosaicSwiftUIFrameworkPath =
     "/System/Library/Frameworks/SwiftUI.framework/SwiftUI";
+static const size_t kMosaicSwiftUISemanticIDMaximumBytes = 1024;
+static const size_t kMosaicSwiftUITitleMaximumBytes = 4096;
+static const double kMosaicSwiftUICoordinateLimit = 10000000.0;
 
 static MosaicSwiftUICompatStateV1 MosaicSwiftUIState = {
     MOSAIC_SWIFTUI_COMPAT_ABI_V1, 0, 0, 0
@@ -45,6 +69,7 @@ static BOOL MosaicSwiftUILogged = NO;
 static dispatch_once_t MosaicSwiftUIOriginalMainOnce;
 static MosaicSwiftUIAppMainFunction* MosaicSwiftUIOriginalMain;
 static void* MosaicSwiftUIFrameworkHandle;
+static _Atomic(uint64_t) MosaicSwiftUINextSceneInstanceID = 1;
 
 static BOOL MosaicSafeToken(const char* value) {
     if (value == NULL || value[0] == '\0') return NO;
@@ -57,6 +82,36 @@ static BOOL MosaicSafeToken(const char* value) {
             @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
     });
     return [token rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
+static BOOL MosaicBoundedUTF8(const char* value, size_t maximum, BOOL allowEmpty) {
+    if (value == NULL) return allowEmpty;
+    const size_t length = strnlen(value, maximum + 1);
+    if (length > maximum || (!allowEmpty && length == 0)) return NO;
+    return [[NSString alloc] initWithBytes:value
+                                    length:length
+                                  encoding:NSUTF8StringEncoding] != nil;
+}
+
+static BOOL MosaicSwiftUIValidGeometry(
+    double x, double y, double width, double height) {
+    if (!isfinite(x) || !isfinite(y) || !isfinite(width) || !isfinite(height)) return NO;
+    if (width <= 0.0 || height <= 0.0) return NO;
+    return fabs(x) <= kMosaicSwiftUICoordinateLimit &&
+           fabs(y) <= kMosaicSwiftUICoordinateLimit &&
+           width <= kMosaicSwiftUICoordinateLimit &&
+           height <= kMosaicSwiftUICoordinateLimit;
+}
+
+static BOOL MosaicSwiftUIValidSceneFlags(uint32_t flags) {
+    const uint32_t supported = MOSAIC_SWIFTUI_SCENE_VISIBLE_V1 |
+                               MOSAIC_SWIFTUI_SCENE_FOCUSED_V1;
+    return (flags & ~supported) == 0;
+}
+
+static MosaicRunnerSwiftUISceneBridgeV1 MosaicResolveRunnerSceneBridge(void) {
+    return (MosaicRunnerSwiftUISceneBridgeV1)dlsym(
+        RTLD_DEFAULT, "MosaicRunnerHandleSwiftUISceneV1");
 }
 
 static void MosaicSwiftUISetFlags(uint32_t flags) {
@@ -130,6 +185,88 @@ uint32_t MosaicSwiftUIPrepareGuest(void) {
 
 const MosaicSwiftUICompatStateV1* MosaicSwiftUICompatGetStateV1(void) {
     return &MosaicSwiftUIState;
+}
+
+uint64_t MosaicSwiftUICreateSceneV1(
+    MosaicSwiftUISceneKindV1 kind,
+    uint32_t flags,
+    const char* semanticID,
+    const char* title,
+    double x,
+    double y,
+    double width,
+    double height) {
+    if (kind > MOSAIC_SWIFTUI_SCENE_DOCUMENT_V1 ||
+        !MosaicSwiftUIValidSceneFlags(flags) ||
+        !MosaicBoundedUTF8(semanticID, kMosaicSwiftUISemanticIDMaximumBytes, NO) ||
+        !MosaicBoundedUTF8(title, kMosaicSwiftUITitleMaximumBytes, YES) ||
+        !MosaicSwiftUIValidGeometry(x, y, width, height) ||
+        !MosaicSafeToken(getenv("MOSAIC_GUEST_FRAME_KEY"))) {
+        return 0;
+    }
+
+    MosaicRunnerSwiftUISceneBridgeV1 bridge = MosaicResolveRunnerSceneBridge();
+    if (bridge == NULL) return 0;
+
+    uint64_t instanceID = atomic_fetch_add_explicit(
+        &MosaicSwiftUINextSceneInstanceID, 1, memory_order_relaxed);
+    if (instanceID == 0 || instanceID == UINT64_MAX) return 0;
+
+    const int result = bridge(
+        MOSAIC_SWIFTUI_SCENE_ACTION_CREATE_V1,
+        instanceID,
+        kind,
+        flags,
+        semanticID,
+        title ?: "",
+        x,
+        y,
+        width,
+        height);
+    return result > 0 ? instanceID : 0;
+}
+
+int32_t MosaicSwiftUIUpdateSceneV1(
+    uint64_t instanceID,
+    uint32_t flags,
+    double x,
+    double y,
+    double width,
+    double height) {
+    if (instanceID == 0 || !MosaicSwiftUIValidSceneFlags(flags) ||
+        !MosaicSwiftUIValidGeometry(x, y, width, height)) {
+        return 0;
+    }
+    MosaicRunnerSwiftUISceneBridgeV1 bridge = MosaicResolveRunnerSceneBridge();
+    if (bridge == NULL) return 0;
+    return bridge(
+        MOSAIC_SWIFTUI_SCENE_ACTION_UPDATE_V1,
+        instanceID,
+        0,
+        flags,
+        "",
+        "",
+        x,
+        y,
+        width,
+        height) > 0 ? 1 : 0;
+}
+
+int32_t MosaicSwiftUICloseSceneV1(uint64_t instanceID) {
+    if (instanceID == 0) return 0;
+    MosaicRunnerSwiftUISceneBridgeV1 bridge = MosaicResolveRunnerSceneBridge();
+    if (bridge == NULL) return 0;
+    return bridge(
+        MOSAIC_SWIFTUI_SCENE_ACTION_CLOSE_V1,
+        instanceID,
+        0,
+        0,
+        "",
+        "",
+        0.0,
+        0.0,
+        1.0,
+        1.0) > 0 ? 1 : 0;
 }
 
 /*
