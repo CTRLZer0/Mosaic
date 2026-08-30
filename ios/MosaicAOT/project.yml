@@ -97,6 +97,7 @@ targets:
       - path: ../../src/process/src/CommandRuntimeLexer.cpp
       - path: ../../src/process/src/CommandRuntimeParser.cpp
       - path: ../../src/process/src/CommandBuiltins.cpp
+      - path: ../../src/process/src/CommandBuiltinsArchive.cpp
       - path: ../../src/process/src/CommandBuiltinsShell.cpp
       - path: ../../src/process/src/CommandBuiltinsSystem.cpp
       - path: ../../src/process/src/CommandBuiltinsRead.cpp
@@ -114,7 +115,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/process/include
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem -lz
   MosaicIOKitShim:
     type: framework
     platform: iOS
