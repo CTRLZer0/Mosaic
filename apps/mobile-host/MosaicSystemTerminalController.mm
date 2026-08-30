@@ -23,6 +23,7 @@
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
+#include <mosaic/runtime/DynamicRuntimeAdapter.h>
 #include <mosaic/runtime/RuntimeBootstrap.h>
 #include <mosaic/runtime/RuntimePackageStore.h>
 #include <mosaic/runtime/UserlandRuntime.h>
@@ -215,6 +216,8 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
         result.stdoutText =
             "Usage: mosaic install <package>...\n"
             "       mosaic list\n"
+            "       mosaic sources\n"
+            "       mosaic doctor\n"
             "       mosaic update\n";
         if (arguments.size() < 2) {
             result.exitCode = 2;
@@ -238,6 +241,55 @@ static mosaic::process::CommandResult MOSAICPackageManagerCommand(
             if (version.has_value()) result.stdoutText += packageID + " " + *version + "\n";
         }
         if (result.stdoutText.empty()) result.stdoutText = "Nessun package Mosaic installato.\n";
+        return result;
+    }
+
+    if (subcommand == "sources") {
+        const NSArray<MOSAICRuntimeSource*>* sources = MosaicRuntimeUpdateService.sharedService.sources;
+        if (sources.count == 0) {
+            result.stdoutText = "Nessuna sorgente runtime configurata.\n";
+            return result;
+        }
+        for (MOSAICRuntimeSource* source in sources) {
+            result.stdoutText += source.isEnabled ? "[abilitata] " : "[disabilitata] ";
+            result.stdoutText += (source.displayName.UTF8String ?: "sorgente");
+            result.stdoutText += " ";
+            result.stdoutText += (source.catalogURL.absoluteString.UTF8String ?: "");
+            if (source.lastError.length > 0) {
+                result.stdoutText += " — errore: ";
+                result.stdoutText += source.lastError.UTF8String ?: "";
+            }
+            result.stdoutText.push_back('\n');
+        }
+        return result;
+    }
+
+    if (subcommand == "doctor") {
+        mosaic::runtime::RuntimePackageStore store(MOSAICTerminalRuntimeStoreRoot());
+        const auto prepare = store.prepare();
+        if (!prepare) {
+            result.exitCode = 74;
+            result.stderrText = "mosaic doctor: " + prepare.message + "\n";
+            return result;
+        }
+        for (const auto& packageID : store.packageIDs()) {
+            const auto version = store.activeVersion(packageID);
+            if (!version.has_value()) continue;
+            mosaic::runtime::RuntimePackageManifest manifest;
+            const auto manifestStatus = store.activeManifest(packageID, manifest);
+            const auto artifact = manifestStatus
+                ? mosaic::runtime::selectRuntimeArtifact(manifest, "ios", "arm64")
+                : std::nullopt;
+            std::shared_ptr<mosaic::runtime::DynamicRuntimeAdapter> adapter;
+            const auto loadStatus = artifact.has_value()
+                ? mosaic::runtime::DynamicRuntimeAdapter::load(
+                    manifest, *artifact, store.packageVersionRoot(packageID, *version), adapter)
+                : mosaic::core::Status::error(mosaic::core::StatusCode::NotFound,
+                                               "artefatto iOS arm64 assente");
+            result.stdoutText += packageID + "@" + *version + ": ";
+            result.stdoutText += loadStatus ? "provider OK\n" : (loadStatus.message + "\n");
+        }
+        if (result.stdoutText.empty()) result.stdoutText = "Nessun package ACTIVE da verificare.\n";
         return result;
     }
 
