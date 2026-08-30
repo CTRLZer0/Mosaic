@@ -22,6 +22,15 @@ extern "C" {
 
 #define MOSAIC_RUNTIME_PROVIDER_ABI_V1 1u
 
+// Provider packages are linked with hidden visibility to keep their internal
+// symbols private. The ABI query is the one deliberate public entry point that
+// DynamicRuntimeAdapter resolves with dlsym, so it must remain exported.
+#if defined(__GNUC__) || defined(__clang__)
+#define MOSAIC_RUNTIME_PROVIDER_EXPORT __attribute__((visibility("default")))
+#else
+#define MOSAIC_RUNTIME_PROVIDER_EXPORT
+#endif
+
 struct MosaicCommandBrokerV1;
 
 typedef enum MosaicProviderStreamV1 {

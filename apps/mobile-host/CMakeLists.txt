@@ -12,7 +12,7 @@ endif()
 configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
-    "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
+    "https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
 
 if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)

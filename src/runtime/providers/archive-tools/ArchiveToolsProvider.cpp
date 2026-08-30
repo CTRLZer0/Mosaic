@@ -268,6 +268,6 @@ const MosaicRuntimeProviderV1 provider{
 };
 }  // namespace
 
-extern "C" const MosaicRuntimeProviderV1* mosaic_runtime_provider_v1(void) {
+extern "C" MOSAIC_RUNTIME_PROVIDER_EXPORT const MosaicRuntimeProviderV1* mosaic_runtime_provider_v1(void) {
     return &provider;
 }
