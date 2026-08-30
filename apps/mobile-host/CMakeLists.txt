@@ -14,7 +14,7 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
-set(MOSAIC_QT_QPA_PACKAGE_DIR "" CACHE PATH
+set(MOSAIC_QT_QPA_PACKAGE_DIR "$ENV{MOSAIC_QT_QPA_PACKAGE_DIR}" CACHE PATH
     "Optional directory produced by tools/mosaic-qt-qpa/build_matrix.py")
 
 set(MOSAIC_MOBILE_HOST_SOURCES
@@ -51,6 +51,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
+    MosaicGuestConsoleController+QtBridge.mm
     MosaicRemoteInputRouter.mm
     MosaicMetalSurfaceView.mm
     MosaicTerminalInputBridge.mm
