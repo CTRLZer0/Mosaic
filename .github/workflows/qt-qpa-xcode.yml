@@ -1,22 +1,9 @@
 name: Qt QPA Xcode
 
 on:
-  pull_request:
-    paths:
-      - "tools/mosaic-qt-qpa/**"
-      - "apps/mobile-host/**"
-      - "src/compatibility/**"
-      - "ios/MosaicAOT/**"
-      - ".github/workflows/qt-qpa-xcode.yml"
-  push:
-    branches:
-      - feature/compatibility-studio
-    paths:
-      - "tools/mosaic-qt-qpa/**"
-      - "apps/mobile-host/**"
-      - "src/compatibility/**"
-      - "ios/MosaicAOT/**"
-      - ".github/workflows/qt-qpa-xcode.yml"
+  # Manual only: this repository intentionally avoids consuming hosted CI
+  # minutes for the QPA/device bring-up loop. Use this gate explicitly when
+  # CI capacity is available again.
   workflow_dispatch:
 
 permissions:
@@ -24,9 +11,6 @@ permissions:
 
 jobs:
   qpa-xcode:
-    # Mosaic's successful macOS CI jobs use this hosted image. Keep this gate on
-    # the same provisionable runner instead of accepting a zero-step failure as
-    # evidence about the QPA itself.
     runs-on: macos-26
     timeout-minutes: 30
     env:
