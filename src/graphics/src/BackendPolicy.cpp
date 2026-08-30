@@ -6,6 +6,7 @@
  *
  * Module: environment-backed process/application graphics policy.
  * Changelog:
+ * - 2026-08-30: fix static API-index sentinel and keep parsing allocation bounded.
  * - 2026-08-30: initial per-API preference, fallback gates and quarantine parser.
  */
 #include <mosaic/graphics/BackendPolicy.h>
@@ -19,6 +20,8 @@
 
 namespace mosaic::graphics {
 namespace {
+
+constexpr size_t kGraphicsAPICount = 7;
 
 std::string lower(std::string_view value) {
     std::string result(value);
@@ -74,7 +77,7 @@ struct APIEnvironment {
     const char* variable;
 };
 
-constexpr std::array<APIEnvironment, 7> kAPIEnvironment = {{
+constexpr std::array<APIEnvironment, kGraphicsAPICount> kAPIEnvironment = {{
     {GraphicsAPI::Metal, "MOSAIC_GRAPHICS_BACKEND_METAL"},
     {GraphicsAPI::OpenGL, "MOSAIC_GRAPHICS_BACKEND_OPENGL"},
     {GraphicsAPI::OpenGLES, "MOSAIC_GRAPHICS_BACKEND_OPENGLES"},
@@ -95,9 +98,9 @@ size_t BackendPolicy::apiIndex(GraphicsAPI api) noexcept {
         case GraphicsAPI::Quartz2D: return 4;
         case GraphicsAPI::Raster: return 5;
         case GraphicsAPI::WebGPU: return 6;
-        case GraphicsAPI::Unknown: return perAPI_.size();
+        case GraphicsAPI::Unknown: return kGraphicsAPICount;
     }
-    return perAPI_.size();
+    return kGraphicsAPICount;
 }
 
 BackendPolicy BackendPolicy::fromEnvironment() {
