@@ -3,9 +3,12 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: per-NSOpenGLContext EAGL backend, realized framebuffer capabilities,
- * readback and generation-scoped frame publication.
+ * Module: per-NSOpenGLContext backend selection, coherent ANGLE/EAGL context
+ * ownership, realized framebuffer capabilities, readback and frame publication.
  * Changelog:
+ * - 2026-08-30 — select ANGLE or native OpenGLES as complete context providers.
+ * - 2026-08-30 — route GL entry points through the active backend and preserve share groups.
+ * - 2026-08-30 — release backend-owned GPU objects when NSOpenGL contexts die.
  * - 2026-08-30 — make the per-context backend valid Objective-C and release owned readback storage.
  * - 2026-08-30 — replace process-global GL state with per-context EAGL/share-group backends.
  * - 2026-08-30 — back advertised depth24/stencil8 capabilities with a real packed attachment.
@@ -21,7 +24,8 @@
 #import <objc/runtime.h>
 #import "MosaicAppKitCompatPrivate.h"
 
-#include <dlfcn.h>
+#include <mosaic/graphics/GraphicsBackendC.h>
+
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -73,16 +77,10 @@ static void MosaicReleaseFrameProvider(void* info, const void* data, size_t size
     free((void*)data);
 }
 
-__attribute__((visibility("default")))
-void* MosaicOpenGLESResolve(const char* name) {
-    static void* handle;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        handle = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES",
-                        RTLD_LAZY | RTLD_LOCAL);
-    });
-    return handle == NULL || name == NULL ? NULL : dlsym(handle, name);
-}
+#include "MosaicAppKitANGLEBackend.inc"
+
+@class MOSAICOpenGLBackendState;
+static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend);
 
 @interface MOSAICOpenGLBackendState : NSObject {
 @public
@@ -91,7 +89,9 @@ void* MosaicOpenGLESResolve(const char* name) {
     uint64_t lastPixelHash;
     BOOL lastPixelHashValid;
 }
+@property(nonatomic, assign) uint32_t backendID;
 @property(nonatomic, strong) EAGLContext* eaglContext;
+@property(nonatomic, strong) MOSAICANGLEContextState* angleContext;
 @property(nonatomic, assign) MosaicGLuint framebuffer;
 @property(nonatomic, assign) MosaicGLuint colorTexture;
 @property(nonatomic, assign) MosaicGLuint depthStencilRenderbuffer;
@@ -109,6 +109,7 @@ void* MosaicOpenGLESResolve(const char* name) {
 - (instancetype)init {
     self = [super init];
     if (self != nil) {
+        _backendID = MOSAICGraphicsBackendNativeOpenGLES;
         _width = kMosaicDefaultFramebufferWidth;
         _height = kMosaicDefaultFramebufferHeight;
     }
@@ -116,6 +117,9 @@ void* MosaicOpenGLESResolve(const char* name) {
 }
 
 - (void)dealloc {
+    MosaicDeleteFramebufferObjects(self);
+    _angleContext = nil;
+    _eaglContext = nil;
     free(readbackPixels);
     readbackPixels = NULL;
     readbackCapacity = 0;
@@ -128,9 +132,98 @@ static MOSAICOpenGLBackendState* MosaicCurrentBackend(void) {
         ? (MOSAICOpenGLBackendState*)value : nil;
 }
 
+static void* MosaicResolveOpenGLSymbolForBackend(MOSAICOpenGLBackendState* backend,
+                                                  const char* name) {
+    if (name == NULL) return NULL;
+    if (backend != nil && backend.backendID == MOSAICGraphicsBackendANGLE) {
+        return MosaicANGLEOpenGLResolve(name);
+    }
+    return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendNativeOpenGLES, name);
+}
+
+__attribute__((visibility("default")))
+void* MosaicOpenGLESResolve(const char* name) {
+    return MosaicResolveOpenGLSymbolForBackend(MosaicCurrentBackend(), name);
+}
+
+static uint32_t MosaicPreferredOpenGLBackend(void) {
+    const char* value = getenv("MOSAIC_GRAPHICS_BACKEND");
+    if (value == NULL || value[0] == '\0' || strcmp(value, "auto") == 0 ||
+        strcmp(value, "automatic") == 0) {
+        return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+    }
+    if (strcmp(value, "angle") == 0 || strcmp(value, "angle-metal") == 0) {
+        return MOSAICGraphicsBackendANGLE;
+    }
+    if (strcmp(value, "opengles") == 0 || strcmp(value, "gles") == 0 ||
+        strcmp(value, "eagl") == 0) {
+        return MOSAICGraphicsBackendNativeOpenGLES;
+    }
+    fprintf(stderr,
+            "[MosaicOpenGL] unsupported MOSAIC_GRAPHICS_BACKEND=%s for OpenGL; using automatic selection\n",
+            value);
+    fflush(stderr);
+    return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+}
+
+static BOOL MosaicSelectOpenGLBackend(MOSAICOpenGLBackendState* sharedBackend,
+                                      uint32_t* selectedBackend) {
+    if (selectedBackend == NULL) return NO;
+    if (sharedBackend != nil) {
+        *selectedBackend = sharedBackend.backendID;
+        return YES;
+    }
+
+    MOSAICGraphicsBackendRequirements requirements = {0};
+    requirements.guestAPI = MOSAICGraphicsAPIOpenGL;
+    requirements.presentation = 1;
+    requirements.offscreen = 1;
+    requirements.sharedContexts = 1;
+    requirements.allowTranslation = 1;
+    requirements.allowSoftware = 0;
+    requirements.allowHeadless = 0;
+    return MOSAICGraphicsSelectBackend(&requirements,
+                                       MosaicPreferredOpenGLBackend(),
+                                       selectedBackend) != 0;
+}
+
 static EAGLRenderingAPI MosaicRenderingAPIForSharedBackend(MOSAICOpenGLBackendState* shared) {
     if (shared.eaglContext != nil) return shared.eaglContext.API;
     return kEAGLRenderingAPIOpenGLES3;
+}
+
+static BOOL MosaicInitializeEAGLBackend(MOSAICOpenGLBackendState* backend,
+                                       MOSAICOpenGLBackendState* sharedBackend) {
+    if (backend == nil) return NO;
+    EAGLRenderingAPI api = MosaicRenderingAPIForSharedBackend(sharedBackend);
+    if (sharedBackend.eaglContext != nil) {
+        backend.eaglContext = [[EAGLContext alloc]
+            initWithAPI:api sharegroup:sharedBackend.eaglContext.sharegroup];
+    } else {
+        backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
+        if (backend.eaglContext == nil && api != kEAGLRenderingAPIOpenGLES2) {
+            api = kEAGLRenderingAPIOpenGLES2;
+            backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
+        }
+    }
+    if (backend.eaglContext == nil) return NO;
+    backend.backendID = MOSAICGraphicsBackendNativeOpenGLES;
+    return YES;
+}
+
+static BOOL MosaicInitializeANGLEBackend(MOSAICOpenGLBackendState* backend,
+                                        MOSAICOpenGLBackendState* sharedBackend) {
+    if (backend == nil) return NO;
+    MOSAICANGLEContextState* shared = sharedBackend != nil ? sharedBackend.angleContext : nil;
+    MOSAICANGLEContextState* angle = MosaicANGLECreateContext(
+        shared, backend.width, backend.height);
+    if (angle == nil) return NO;
+    backend.backendID = MOSAICGraphicsBackendANGLE;
+    backend.angleContext = angle;
+    backend.framebuffer = 0;
+    backend.framebufferReady = YES;
+    backend.hasDepthStencil = angle.hasDepthStencil;
+    return YES;
 }
 
 static MOSAICOpenGLBackendState* MosaicBackendForContext(id context, BOOL create) {
@@ -148,38 +241,77 @@ static MOSAICOpenGLBackendState* MosaicBackendForContext(id context, BOOL create
             shareContext != nil ? MosaicBackendForContext(shareContext, YES) : nil;
         backend = [[MOSAICOpenGLBackendState alloc] init];
 
-        EAGLRenderingAPI api = MosaicRenderingAPIForSharedBackend(sharedBackend);
-        if (sharedBackend.eaglContext != nil) {
-            backend.eaglContext = [[EAGLContext alloc]
-                initWithAPI:api sharegroup:sharedBackend.eaglContext.sharegroup];
-        } else {
-            backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
-            if (backend.eaglContext == nil && api != kEAGLRenderingAPIOpenGLES2) {
-                api = kEAGLRenderingAPIOpenGLES2;
-                backend.eaglContext = [[EAGLContext alloc] initWithAPI:api];
-            }
-        }
-
-        if (backend.eaglContext == nil) {
-            MosaicLogOpenGLState("EAGLContext creation failed for compatibility context");
+        uint32_t selectedBackend = MOSAICGraphicsBackendNativeOpenGLES;
+        if (!MosaicSelectOpenGLBackend(sharedBackend, &selectedBackend)) {
+            MosaicLogOpenGLState("no graphics backend satisfies desktop OpenGL requirements");
             return nil;
         }
+
+        BOOL initialized = NO;
+        if (selectedBackend == MOSAICGraphicsBackendANGLE) {
+            initialized = MosaicInitializeANGLEBackend(backend, sharedBackend);
+            if (!initialized && sharedBackend == nil &&
+                MOSAICGraphicsBackendIsAvailable(MOSAICGraphicsBackendNativeOpenGLES)) {
+                MosaicLogOpenGLState("ANGLE initialization failed; falling back to native OpenGLES");
+                initialized = MosaicInitializeEAGLBackend(backend, nil);
+            }
+        } else if (selectedBackend == MOSAICGraphicsBackendNativeOpenGLES) {
+            initialized = MosaicInitializeEAGLBackend(backend, sharedBackend);
+        }
+
+        if (!initialized) {
+            char message[192];
+            snprintf(message, sizeof(message), "unable to initialize selected OpenGL backend %s",
+                     MOSAICGraphicsBackendGetName(selectedBackend));
+            MosaicLogOpenGLState(message);
+            return nil;
+        }
+
         objc_setAssociatedObject(context, &kMosaicOpenGLBackendKey, backend,
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        MosaicSemanticBindHostObject(context, backend.eaglContext);
+        id hostObject = backend.backendID == MOSAICGraphicsBackendANGLE
+            ? (id)backend.angleContext : (id)backend.eaglContext;
+        MosaicSemanticBindHostObject(context, hostObject);
+
+        char message[192];
+        snprintf(message, sizeof(message), "selected backend=%s context=%p shared=%s",
+                 MOSAICGraphicsBackendGetName(backend.backendID),
+                 (__bridge void*)context,
+                 sharedBackend != nil ? "yes" : "no");
+        MosaicLogOpenGLState(message);
     }
     return backend;
 }
 
+static BOOL MosaicMakeBackendCurrent(MOSAICOpenGLBackendState* backend) {
+    if (backend == nil) return NO;
+    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
+        return MosaicANGLEMakeCurrent(backend.angleContext);
+    }
+    return backend.eaglContext != nil && [EAGLContext setCurrentContext:backend.eaglContext];
+}
+
 static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend) {
-    if (backend == nil || backend.eaglContext == nil) return;
+    if (backend == nil) return;
+    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
+        backend.framebuffer = 0;
+        backend.colorTexture = 0;
+        backend.depthStencilRenderbuffer = 0;
+        backend.framebufferReady = backend.angleContext != nil && backend.angleContext.surface != NULL;
+        backend.hasDepthStencil = backend.angleContext != nil && backend.angleContext.hasDepthStencil;
+        return;
+    }
+    if (backend.eaglContext == nil) return;
+
     EAGLContext* previous = [EAGLContext currentContext];
     [EAGLContext setCurrentContext:backend.eaglContext];
-
     typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
-    DeleteProc deleteFramebuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteFramebuffers");
-    DeleteProc deleteTextures = (DeleteProc)MosaicOpenGLESResolve("glDeleteTextures");
-    DeleteProc deleteRenderbuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
+    DeleteProc deleteFramebuffers = (DeleteProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glDeleteFramebuffers");
+    DeleteProc deleteTextures = (DeleteProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glDeleteTextures");
+    DeleteProc deleteRenderbuffers = (DeleteProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glDeleteRenderbuffers");
     MosaicGLuint framebuffer = backend.framebuffer;
     MosaicGLuint colorTexture = backend.colorTexture;
     MosaicGLuint depthStencil = backend.depthStencilRenderbuffer;
@@ -196,7 +328,15 @@ static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend) {
 }
 
 static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
-    if (backend == nil || backend.eaglContext == nil) return NO;
+    if (backend == nil) return NO;
+    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
+        if (backend.angleContext == nil || !MosaicANGLEMakeCurrent(backend.angleContext)) return NO;
+        backend.framebuffer = 0;
+        backend.framebufferReady = backend.angleContext.surface != NULL;
+        backend.hasDepthStencil = backend.angleContext.hasDepthStencil;
+        return backend.framebufferReady;
+    }
+    if (backend.eaglContext == nil) return NO;
     if (backend.framebufferReady) return YES;
     if (![EAGLContext setCurrentContext:backend.eaglContext]) return NO;
 
@@ -214,22 +354,22 @@ static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
                                                 MosaicGLenum, MosaicGLuint);
     typedef MosaicGLenum (*CheckFramebufferProc)(MosaicGLenum);
 
-    GenProc genFramebuffers = (GenProc)MosaicOpenGLESResolve("glGenFramebuffers");
-    BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
-    GenProc genTextures = (GenProc)MosaicOpenGLESResolve("glGenTextures");
-    BindProc bindTexture = (BindProc)MosaicOpenGLESResolve("glBindTexture");
-    TexParamProc texParameteri = (TexParamProc)MosaicOpenGLESResolve("glTexParameteri");
-    TexImageProc texImage2D = (TexImageProc)MosaicOpenGLESResolve("glTexImage2D");
+    GenProc genFramebuffers = (GenProc)MosaicResolveOpenGLSymbolForBackend(backend, "glGenFramebuffers");
+    BindProc bindFramebuffer = (BindProc)MosaicResolveOpenGLSymbolForBackend(backend, "glBindFramebuffer");
+    GenProc genTextures = (GenProc)MosaicResolveOpenGLSymbolForBackend(backend, "glGenTextures");
+    BindProc bindTexture = (BindProc)MosaicResolveOpenGLSymbolForBackend(backend, "glBindTexture");
+    TexParamProc texParameteri = (TexParamProc)MosaicResolveOpenGLSymbolForBackend(backend, "glTexParameteri");
+    TexImageProc texImage2D = (TexImageProc)MosaicResolveOpenGLSymbolForBackend(backend, "glTexImage2D");
     FramebufferTextureProc framebufferTexture2D =
-        (FramebufferTextureProc)MosaicOpenGLESResolve("glFramebufferTexture2D");
-    GenProc genRenderbuffers = (GenProc)MosaicOpenGLESResolve("glGenRenderbuffers");
-    BindProc bindRenderbuffer = (BindProc)MosaicOpenGLESResolve("glBindRenderbuffer");
+        (FramebufferTextureProc)MosaicResolveOpenGLSymbolForBackend(backend, "glFramebufferTexture2D");
+    GenProc genRenderbuffers = (GenProc)MosaicResolveOpenGLSymbolForBackend(backend, "glGenRenderbuffers");
+    BindProc bindRenderbuffer = (BindProc)MosaicResolveOpenGLSymbolForBackend(backend, "glBindRenderbuffer");
     RenderbufferStorageProc renderbufferStorage =
-        (RenderbufferStorageProc)MosaicOpenGLESResolve("glRenderbufferStorage");
+        (RenderbufferStorageProc)MosaicResolveOpenGLSymbolForBackend(backend, "glRenderbufferStorage");
     FramebufferRenderbufferProc framebufferRenderbuffer =
-        (FramebufferRenderbufferProc)MosaicOpenGLESResolve("glFramebufferRenderbuffer");
+        (FramebufferRenderbufferProc)MosaicResolveOpenGLSymbolForBackend(backend, "glFramebufferRenderbuffer");
     CheckFramebufferProc checkFramebuffer =
-        (CheckFramebufferProc)MosaicOpenGLESResolve("glCheckFramebufferStatus");
+        (CheckFramebufferProc)MosaicResolveOpenGLSymbolForBackend(backend, "glCheckFramebufferStatus");
 
     if (genFramebuffers == NULL || bindFramebuffer == NULL || genTextures == NULL ||
         bindTexture == NULL || texParameteri == NULL || texImage2D == NULL ||
@@ -282,8 +422,8 @@ static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
                                     kMosaicGLRenderbuffer, 0);
         }
         typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
-        DeleteProc deleteRenderbuffers =
-            (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
+        DeleteProc deleteRenderbuffers = (DeleteProc)MosaicResolveOpenGLSymbolForBackend(
+            backend, "glDeleteRenderbuffers");
         MosaicGLuint depthStencil = backend.depthStencilRenderbuffer;
         if (deleteRenderbuffers != NULL) deleteRenderbuffers(1, &depthStencil);
         backend.depthStencilRenderbuffer = 0;
@@ -294,9 +434,10 @@ static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
 
     if (!backend.loggedContextState) {
         backend.loggedContextState = YES;
-        char message[192];
+        char message[224];
         snprintf(message, sizeof(message),
-                 "context=%p EAGL API=%lu framebuffer %s %dx%d depthStencil=%s status=0x%04x",
+                 "backend=%s context=%p EAGL API=%lu framebuffer %s %dx%d depthStencil=%s status=0x%04x",
+                 MOSAICGraphicsBackendGetName(backend.backendID),
                  (__bridge void*)backend.eaglContext,
                  (unsigned long)backend.eaglContext.API,
                  backend.framebufferReady ? "ready" : "incomplete",
@@ -394,7 +535,7 @@ static void MosaicEncodeAndPublishFrame(const uint8_t* source,
 
 static void MosaicPublishFramebuffer(MOSAICOpenGLBackendState* backend) {
     MosaicPollInputEvents();
-    if (backend == nil || !backend.framebufferReady || backend.eaglContext == nil) {
+    if (backend == nil || !backend.framebufferReady || !MosaicMakeBackendCurrent(backend)) {
         if (backend != nil && !backend.loggedFrameSkip) {
             backend.loggedFrameSkip = YES;
             MosaicLogOpenGLState("flush skipped: context drawable is not ready");
@@ -420,10 +561,11 @@ static void MosaicPublishFramebuffer(MOSAICOpenGLBackendState* backend) {
     typedef void (*ReadPixelsProc)(MosaicGLint, MosaicGLint, MosaicGLsizei,
                                    MosaicGLsizei, MosaicGLenum, MosaicGLenum,
                                    MosaicGLvoid*);
-    BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
-    ReadPixelsProc readPixels = (ReadPixelsProc)MosaicOpenGLESResolve("glReadPixels");
+    BindProc bindFramebuffer = (BindProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glBindFramebuffer");
+    ReadPixelsProc readPixels = (ReadPixelsProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glReadPixels");
     if (bindFramebuffer == NULL || readPixels == NULL) return;
-    [EAGLContext setCurrentContext:backend.eaglContext];
     bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
 
     const size_t rowBytes = (size_t)backend.width * 4;
@@ -484,9 +626,23 @@ void MosaicOpenGLContextSetDrawableSize(void* contextPointer, double width, doub
     const int newHeight = (int)MIN((double)kMosaicMaximumFramebufferExtent, ceil(height));
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
     if (backend == nil || (backend.width == newWidth && backend.height == newHeight)) return;
-    MosaicDeleteFramebufferObjects(backend);
-    backend.width = newWidth;
-    backend.height = newHeight;
+
+    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
+        if (!MosaicANGLEResize(backend.angleContext, newWidth, newHeight)) {
+            backend.framebufferReady = NO;
+            MosaicLogOpenGLState("ANGLE pbuffer resize failed");
+            return;
+        }
+        backend.width = newWidth;
+        backend.height = newHeight;
+        backend.framebuffer = 0;
+        backend.framebufferReady = YES;
+        backend.hasDepthStencil = backend.angleContext.hasDepthStencil;
+    } else {
+        MosaicDeleteFramebufferObjects(backend);
+        backend.width = newWidth;
+        backend.height = newHeight;
+    }
     backend->lastPixelHashValid = NO;
 }
 
@@ -494,22 +650,29 @@ __attribute__((visibility("default")))
 void MosaicOpenGLContextMakeCurrent(void* contextPointer) {
     id context = (__bridge id)contextPointer;
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
-    if (backend == nil || ![EAGLContext setCurrentContext:backend.eaglContext]) return;
+    if (backend == nil || !MosaicMakeBackendCurrent(backend)) return;
     NSThread.currentThread.threadDictionary[kMosaicCurrentBackendThreadKey] = backend;
     if (!MosaicCreateFramebufferIfNeeded(backend)) return;
 
     typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
     typedef void (*ViewportProc)(MosaicGLint, MosaicGLint, MosaicGLsizei, MosaicGLsizei);
-    BindProc bindFramebuffer = (BindProc)MosaicOpenGLESResolve("glBindFramebuffer");
-    ViewportProc viewport = (ViewportProc)MosaicOpenGLESResolve("glViewport");
+    BindProc bindFramebuffer = (BindProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glBindFramebuffer");
+    ViewportProc viewport = (ViewportProc)MosaicResolveOpenGLSymbolForBackend(
+        backend, "glViewport");
     if (bindFramebuffer != NULL) bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
     if (viewport != NULL) viewport(0, 0, backend.width, backend.height);
 }
 
 __attribute__((visibility("default")))
 void MosaicOpenGLContextClearCurrentTarget(void) {
+    MOSAICOpenGLBackendState* backend = MosaicCurrentBackend();
     [NSThread.currentThread.threadDictionary removeObjectForKey:kMosaicCurrentBackendThreadKey];
-    [EAGLContext setCurrentContext:nil];
+    if (backend != nil && backend.backendID == MOSAICGraphicsBackendANGLE) {
+        MosaicANGLEClearCurrent();
+    } else {
+        [EAGLContext setCurrentContext:nil];
+    }
 }
 
 __attribute__((visibility("default")))
@@ -523,6 +686,9 @@ BOOL MosaicOpenGLContextHasDepthStencil(void* contextPointer) {
     id context = (__bridge id)contextPointer;
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
     if (backend == nil) return NO;
+    if (backend.backendID == MOSAICGraphicsBackendANGLE) {
+        return backend.angleContext != nil && backend.angleContext.hasDepthStencil;
+    }
     if (!backend.framebufferReady) {
         EAGLContext* previous = [EAGLContext currentContext];
         MosaicCreateFramebufferIfNeeded(backend);
@@ -532,13 +698,23 @@ BOOL MosaicOpenGLContextHasDepthStencil(void* contextPointer) {
 }
 
 __attribute__((visibility("default")))
+uint32_t MosaicOpenGLContextBackend(void* contextPointer) {
+    id context = (__bridge id)contextPointer;
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, NO);
+    return backend != nil ? backend.backendID : MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+}
+
+__attribute__((visibility("default")))
 void MosaicOpenGLContextFlush(void* contextPointer) {
     id context = (__bridge id)contextPointer;
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, NO);
     if (backend == nil) return;
     if (!backend.loggedFlush) {
         backend.loggedFlush = YES;
-        MosaicLogOpenGLState("NSOpenGLContext flushBuffer received");
+        char message[160];
+        snprintf(message, sizeof(message), "flushBuffer backend=%s",
+                 MOSAICGraphicsBackendGetName(backend.backendID));
+        MosaicLogOpenGLState(message);
     }
     MosaicOpenGLContextMakeCurrent(contextPointer);
     MosaicPublishFramebuffer(backend);
@@ -555,8 +731,8 @@ void MosaicOpenGLContextSetValues(void* contextPointer, const MosaicGLint* value
     (void)contextPointer;
     (void)values;
     (void)parameter;
-    // Parameter state is owned by the NSOpenGLContext semantic surface. The
-    // GLES backend only receives values that require a concrete host action.
+    // Parameter state is owned by the NSOpenGLContext semantic surface. Host
+    // providers receive only parameters with a concrete backend-side effect.
 }
 
 // Class identities only. Their behavioral surface is installed centrally by
