@@ -8,6 +8,8 @@
  * MoltenVK and Dawn framework discovery without hard runtime dependencies.
  * Also exposes Apple presentation-transport availability to the portable policy.
  * Changelog:
+ * - 2026-08-30: keep MoltenVK/Dawn provider images distinct from MVK/MWG guest facades.
+ * - 2026-08-30: detect live MWG guest-facade readiness without a link-time cycle.
  * - 2026-08-30: add MetalLayer/IOSurface/DirectLayer presentation probes.
  * - 2026-08-30: require complete minimum provider entry-point sets before selection.
  * - 2026-08-30: add optional Dawn/WebGPU framework probing.
@@ -50,6 +52,28 @@ void* openBundledFramework(NSString* frameworkName, NSString* binaryName) {
     return nullptr;
 }
 
+bool symbolComesFromBinary(void* symbol, NSString* binaryName) {
+    if (symbol == nullptr || binaryName.length == 0) return false;
+    Dl_info info = {};
+    if (dladdr(symbol, &info) == 0 || info.dli_fname == nullptr) return false;
+    NSString* imagePath = [NSString stringWithUTF8String:info.dli_fname];
+    return [imagePath.lastPathComponent isEqualToString:binaryName];
+}
+
+void* handleForLoadedProviderSymbol(const char* symbolName, NSString* guestFacadeBinary) {
+    if (symbolName == nullptr || symbolName[0] == '\0') return nullptr;
+    void* symbol = dlsym(RTLD_DEFAULT, symbolName);
+    if (symbol == nullptr || symbolComesFromBinary(symbol, guestFacadeBinary)) return nullptr;
+
+    // Do not keep RTLD_DEFAULT as the provider handle. Once a guest facade is
+    // loaded it exports the same public names and would win later dlsym calls,
+    // creating a self-recursive dispatch loop. Re-open the exact image that
+    // supplied the already-loaded provider symbol instead.
+    Dl_info info = {};
+    if (dladdr(symbol, &info) == 0 || info.dli_fname == nullptr) return nullptr;
+    return dlopen(info.dli_fname, RTLD_LAZY | RTLD_LOCAL);
+}
+
 void* metalHandle() {
     static void* handle = dlopen("/System/Library/Frameworks/Metal.framework/Metal",
                                  RTLD_LAZY | RTLD_LOCAL);
@@ -84,14 +108,10 @@ void* angleHandle() {
     static std::once_flag once;
     static void* handle = nullptr;
     std::call_once(once, [] {
-        // If another component has already loaded ANGLE, keep its global
-        // symbols authoritative and do not open a second image.
-        if (dlsym(RTLD_DEFAULT, "eglInitialize") != nullptr &&
-            (dlsym(RTLD_DEFAULT, "eglGetPlatformDisplayEXT") != nullptr ||
-             dlsym(RTLD_DEFAULT, "eglGetDisplay") != nullptr)) {
-            handle = RTLD_DEFAULT;
-            return;
-        }
+        // If another component has already loaded ANGLE, bind to the exact image
+        // that owns eglInitialize instead of keeping RTLD_DEFAULT as a resolver.
+        handle = handleForLoadedProviderSymbol("eglInitialize", @"M8");
+        if (handle != nullptr) return;
         handle = openBundledFramework(@"ANGLE", @"ANGLE");
         if (handle == nullptr) handle = openBundledFramework(@"EGL", @"EGL");
         if (handle == nullptr) handle = dlopen("libEGL.dylib", RTLD_LAZY | RTLD_LOCAL);
@@ -103,10 +123,11 @@ void* moltenVKHandle() {
     static std::once_flag once;
     static void* handle = nullptr;
     std::call_once(once, [] {
-        if (dlsym(RTLD_DEFAULT, "vkGetInstanceProcAddr") != nullptr) {
-            handle = RTLD_DEFAULT;
-            return;
-        }
+        // MVK.framework itself exports vkGetInstanceProcAddr. Never treat that
+        // facade as MoltenVK: doing so makes MOSAICGraphicsResolveBackendSymbol
+        // resolve back into MVK and recurse indefinitely.
+        handle = handleForLoadedProviderSymbol("vkGetInstanceProcAddr", @"MVK");
+        if (handle != nullptr) return;
         handle = openBundledFramework(@"MoltenVK", @"MoltenVK");
         if (handle == nullptr) {
             handle = dlopen("libMoltenVK.dylib", RTLD_LAZY | RTLD_LOCAL);
@@ -119,10 +140,10 @@ void* dawnHandle() {
     static std::once_flag once;
     static void* handle = nullptr;
     std::call_once(once, [] {
-        if (dlsym(RTLD_DEFAULT, "wgpuCreateInstance") != nullptr) {
-            handle = RTLD_DEFAULT;
-            return;
-        }
+        // MWG.framework exports the standard wgpu* surface. Resolve an already
+        // loaded provider only when the symbol belongs to a different image.
+        handle = handleForLoadedProviderSymbol("wgpuCreateInstance", @"MWG");
+        if (handle != nullptr) return;
         handle = openBundledFramework(@"Dawn", @"Dawn");
         if (handle == nullptr) handle = openBundledFramework(@"WebGPU", @"WebGPU");
         if (handle == nullptr) handle = dlopen("libwebgpu_dawn.dylib", RTLD_LAZY | RTLD_LOCAL);
@@ -196,10 +217,16 @@ bool GraphicsBridge::moltenVKAvailable() {
 }
 
 bool GraphicsBridge::dawnAvailable() {
-    // This is discovery only. GraphicsBridge::backendSatisfies additionally
-    // requires guestRuntimeReady, which remains false until the pinned webgpu.h
-    // forwarding facade is present.
+    // Provider discovery is distinct from guest facade readiness.
     return hasSymbols(dawnHandle(), {"wgpuCreateInstance"});
+}
+
+bool GraphicsBridge::dawnGuestFacadeReady() {
+    using ReadyFunction = int (*)(void);
+    auto* symbol = dlsym(RTLD_DEFAULT, "MOSAICWebGPUGuestFacadeReady");
+    if (symbol == nullptr) return false;
+    const auto ready = reinterpret_cast<ReadyFunction>(symbol);
+    return ready() != 0;
 }
 
 void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view symbol) {
