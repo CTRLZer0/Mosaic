@@ -24,8 +24,8 @@ Usage: scripts/test_freecad_frontend.sh [options]
 Options:
   --device UDID             CoreDevice identifier; otherwise test_mobile_apps.sh default is used
   --qt-prefix FAMILY=PATH   Exact Qt SDK prefix; repeatable (for example 6.8=$HOME/Qt/6.8.3/macos)
-  --qt-qpa-package DIR      Reuse/write a QPA package directory
-  --no-discover             Do not scan conventional local Qt SDK locations
+  --qt-qpa-package DIR      QPA package directory to write/reuse
+  --no-discover             Reuse an existing package unless --qt-prefix is supplied
   --no-build                Reuse the already installed Mosaic host
   --timeout SECONDS         FreeCAD frontend timeout (default: 240)
 
@@ -105,16 +105,17 @@ if [[ "$NO_BUILD" == "0" ]]; then
         build_args+=(--qt-prefix "$prefix")
     done
 
-    # Reuse an existing package when no local SDK was explicitly requested and
-    # it already contains at least one exact-minor facade. Otherwise refresh it
-    # from the discovered/explicit SDKs.
     existing_facade="$(find "$PACKAGE/MosaicQtQPA" -path '*/platforms/libqmosaic.dylib' -type f -print -quit 2>/dev/null || true)"
-    if ((${#QT_PREFIXES[@]} > 0)) || [[ "$DISCOVER" == "1" && -z "$existing_facade" ]]; then
+    if [[ "$DISCOVER" == "1" ]] || ((${#QT_PREFIXES[@]} > 0)); then
+        # Recompile by default so the package always reflects the current QPA
+        # source instead of silently reusing a facade built before this commit.
         python3 "${build_args[@]}"
     elif [[ -z "$existing_facade" ]]; then
         echo "No packaged QPA facade is available and local Qt discovery is disabled." >&2
         echo "Pass --qt-prefix FAMILY=PATH or remove --no-discover." >&2
         exit 1
+    else
+        echo "[FreeCAD] reusing explicitly requested QPA package: $PACKAGE"
     fi
 
     manifest="$PACKAGE/MosaicQtQPA/manifest.json"
