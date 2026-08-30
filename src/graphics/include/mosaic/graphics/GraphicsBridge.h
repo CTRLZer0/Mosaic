@@ -1,38 +1,111 @@
 /*
- * Mosaic — graphics backend selection.
+ * Mosaic — graphics backend registry and selection policy.
  * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: native Metal capability and compatibility-backend policy.
+ * Module: guest-API to host-backend capability discovery, deterministic
+ * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-08-30: separate guest graphics APIs from host backends and add
+ *   OpenGLES, CoreGraphics, software and headless backend capabilities.
  * - 2026-08-27: expose the real host Metal device capability.
  */
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string_view>
+#include <vector>
 
 namespace mosaic::graphics {
 
-enum class Backend {
-    // Preferred for new rendering work. On iPadOS this is the native GPU
-    // device exposed by Metal; no API translation is required.
-    NativeMetal,
-    // Compatibility path for OpenGL ES guests. ANGLE translates GLES calls
-    // to Metal and is preferred over the legacy EAGL-only fallback once it is
-    // bundled for the target profile.
-    Angle,
-    // Opt-in path for applications that already speak Vulkan. MoltenVK maps
-    // Vulkan to Metal and is not needed for OpenGL guests such as MemDBG.
-    MoltenVK,
+enum class Backend : uint8_t {
+    // Preserve the original values: they may already appear in local settings.
+    NativeMetal = 0,
+    Angle = 1,
+    MoltenVK = 2,
+    NativeOpenGLES = 3,
+    NativeCoreGraphics = 4,
+    SoftwareRaster = 5,
+    Headless = 6,
+};
+
+enum class GraphicsAPI : uint32_t {
+    Unknown = 0,
+    Metal = 1u << 0u,
+    OpenGL = 1u << 1u,
+    OpenGLES = 1u << 2u,
+    Vulkan = 1u << 3u,
+    Quartz2D = 1u << 4u,
+    Raster = 1u << 5u,
+};
+
+constexpr uint32_t graphicsAPIMask(GraphicsAPI api) noexcept {
+    return static_cast<uint32_t>(api);
+}
+
+struct BackendCapabilities {
+    uint32_t guestAPIs = 0;
+    bool presentation = false;
+    bool offscreen = false;
+    bool compute = false;
+    bool sharedContexts = false;
+    bool externalMemory = false;
+    bool nativeHostAPI = false;
+    bool translationLayer = false;
+    bool software = false;
+};
+
+struct BackendInfo {
+    Backend backend = Backend::Headless;
+    std::string_view name;
+    bool available = false;
+    int priority = 0;
+    BackendCapabilities capabilities;
+};
+
+struct BackendRequirements {
+    GraphicsAPI guestAPI = GraphicsAPI::Unknown;
+    bool presentation = true;
+    bool offscreen = false;
+    bool compute = false;
+    bool sharedContexts = false;
+    bool externalMemory = false;
+    bool allowTranslation = true;
+    bool allowSoftware = true;
+    bool allowHeadless = false;
 };
 
 class GraphicsBridge {
 public:
     void* forwardMetalDevice();
+
+    // Preference is advisory. Selection still validates runtime availability
+    // and requirements before returning a backend.
     void setPreferredBackend(Backend backend);
-    Backend preferredBackend() const { return backend_; }
+    Backend preferredBackend() const noexcept { return backend_; }
+
+    std::optional<Backend> selectBackend(const BackendRequirements& requirements) const;
+
     static bool supportsBackend(Backend backend);
+    static BackendInfo backendInfo(Backend backend);
+    static std::vector<BackendInfo> enumerateBackends();
+    static bool backendSatisfies(Backend backend, const BackendRequirements& requirements);
+
+    // Resolves entry points only from the selected backend. Optional ANGLE and
+    // MoltenVK paths are discovered at runtime, so Mosaic does not acquire a
+    // hard dependency on either translation layer.
+    static void* resolveBackendSymbol(Backend backend, std::string_view symbol);
+
+    static std::string_view backendName(Backend backend) noexcept;
+    static std::string_view graphicsAPIName(GraphicsAPI api) noexcept;
+
     static bool nativeMetalAvailable();
+    static bool nativeOpenGLESAvailable();
+    static bool nativeCoreGraphicsAvailable();
+    static bool angleAvailable();
+    static bool moltenVKAvailable();
 
 private:
     Backend backend_ = Backend::NativeMetal;
