@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <string>
+#include <utility>
 
 int main() {
     mosaic::xpc::XPCBridgeConfig config;
