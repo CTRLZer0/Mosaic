@@ -1,12 +1,10 @@
+/*
+ * Mosaic — compatibility translation unit for the historical XPCBridge name.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
 #include <mosaic/xpc/XPCBridge.h>
 
-namespace mosaic::xpc {
-
-std::shared_ptr<Connection> XPCBridge::connect(const std::string& serviceName) {
-    auto connection = std::make_shared<Connection>();
-    connection->serviceName = serviceName;
-    connection->established = false;
-    return connection;
-}
-
-}  // namespace mosaic::xpc
+// XPCBridge is now an alias of ServiceBroker. The implementation lives in
+// ServiceBroker.cpp; this file remains temporarily to keep source paths stable.
