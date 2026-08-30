@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: exact Objective-C ABI signatures for AppKit NSOpenGL scalar APIs.
  * Changelog:
+ * - 2026-08-30 — apply semantic per-context wrappers after exact ABI locking.
  * - 2026-08-29 — align pixel-format and virtual-screen selectors to GLint/u32.
  */
 
@@ -71,3 +72,10 @@ static void MosaicOpenGLContextSetCurrentVirtualScreenABI(id self, SEL _cmd,
     }
 }
 @end
+
+/*
+ * The semantic layer is deliberately included after the ABI installer. Its
+ * wrappers preserve the exact encodings above while replacing process-global
+ * or fabricated behavior with per-context state and structured faults.
+ */
+#include "MosaicAppKitQtOpenGLSemanticPatch.inc"

@@ -61,8 +61,7 @@ std::filesystem::path RuntimePackageStore::packageVersionRoot(
 }
 
 Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manifest,
-                                            const std::filesystem::path& stagingDirectory,
-                                            bool replaceExisting) {
+                                            const std::filesystem::path& stagingDirectory) {
     const auto validation = validateRuntimePackageManifest(manifest);
     if (!validation) return validation;
     if (!validComponent(manifest.packageID) || !validComponent(manifest.version)) {
@@ -95,28 +94,11 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
     const auto destination = packageVersionRoot(manifest.packageID, manifest.version);
     std::filesystem::create_directories(destination.parent_path(), ec);
     if (ec) return Status::error(StatusCode::InternalError, "cannot create runtime version directory");
-    std::filesystem::path backup;
     if (std::filesystem::exists(destination, ec)) {
-        if (!replaceExisting) {
-            return Status::error(StatusCode::InvalidFormat, "runtime version is already installed");
-        }
-        backup = destination.parent_path() /
-            (destination.filename().string() + ".repair-" + randomSuffix());
-        std::filesystem::rename(destination, backup, ec);
-        if (ec) return Status::error(StatusCode::InternalError, "cannot quarantine existing runtime package");
+        return Status::error(StatusCode::InvalidFormat, "runtime version is already installed");
     }
     std::filesystem::rename(staged, destination, ec);
-    if (ec) {
-        if (!backup.empty()) {
-            std::error_code restoreError;
-            std::filesystem::rename(backup, destination, restoreError);
-        }
-        return Status::error(StatusCode::InternalError, "cannot finalize verified runtime package");
-    }
-    if (!backup.empty()) {
-        std::error_code cleanupError;
-        std::filesystem::remove_all(backup, cleanupError);
-    }
+    if (ec) return Status::error(StatusCode::InternalError, "cannot finalize verified runtime package");
     return Status::ok();
 }
 

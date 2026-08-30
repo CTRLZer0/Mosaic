@@ -92,20 +92,14 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     NSInteger raw = [[self defaults] objectForKey:kDockEdgeKey]
         ? [[self defaults] integerForKey:kDockEdgeKey]
         : MOSAICDockEdgeLeft;
-    // Bottom (and any future value) was supported by an older build, but it
-    // overlaps iPad system gestures. Treat legacy persisted values as left so
-    // the dock can only ever be rendered on a side edge.
-    if (raw != MOSAICDockEdgeLeft && raw != MOSAICDockEdgeRight) return MOSAICDockEdgeLeft;
+    if (raw < MOSAICDockEdgeLeft || raw > MOSAICDockEdgeBottom) return MOSAICDockEdgeLeft;
     return (MOSAICDockEdge)raw;
 }
 
 - (void)setDockEdge:(MOSAICDockEdge)dockEdge {
-    MOSAICDockEdge normalized =
-        (dockEdge == MOSAICDockEdgeRight) ? MOSAICDockEdgeRight : MOSAICDockEdgeLeft;
-    NSInteger persisted = [[self defaults] objectForKey:kDockEdgeKey]
-        ? [[self defaults] integerForKey:kDockEdgeKey] : MOSAICDockEdgeLeft;
-    if (persisted == normalized) return;
-    [[self defaults] setInteger:normalized forKey:kDockEdgeKey];
+    if (dockEdge < MOSAICDockEdgeLeft || dockEdge > MOSAICDockEdgeBottom ||
+        self.dockEdge == dockEdge) return;
+    [[self defaults] setInteger:dockEdge forKey:kDockEdgeKey];
     [self notifyChanged];
 }
 

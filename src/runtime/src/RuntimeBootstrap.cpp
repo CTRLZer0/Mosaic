@@ -4,7 +4,9 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: ACTIVE package discovery, platform selection and adapter registration.
- * Changelog: 2026-08-29 — initial implementation.
+ * Changelog:
+ * - 2026-08-29: ignore data-only compatibility packages in the executable provider bootstrap.
+ * - 2026-08-29: initial implementation.
  */
 #include <mosaic/runtime/RuntimeBootstrap.h>
 
@@ -25,6 +27,12 @@ RuntimeBootstrapResult bootstrapActiveRuntimePackages(
             result.failures.push_back({packageID, manifestStatus.message});
             continue;
         }
+
+        // The package store now carries both executable providers and immutable
+        // compatibility data. Only providers participate in command bootstrap;
+        // compatibility packs are consumed by ShimRegistry from the active view.
+        if (manifest.payload != RuntimePackagePayload::NativeProvider) continue;
+
         const auto artifact = selectRuntimeArtifact(manifest, platform, architecture);
         if (!artifact.has_value()) {
             result.failures.push_back({packageID, "active package has no matching platform artifact"});

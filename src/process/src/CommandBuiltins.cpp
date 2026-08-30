@@ -5,7 +5,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: builtin dispatch and command-scoped environment assignments.
  * Changelog:
- * - 2026-08-29: prefer safe in-process archive extraction for supported tar modes.
  * - 2026-08-29: allow broker-backed command -v/-V lookup for multiple names.
  * - 2026-08-29: preserve caller-runtime context for registered child-capable tools.
  * - 2026-08-29: resolve installed PATH scripts after builtins/runtime providers.
@@ -84,8 +83,6 @@ CommandResult runBuiltin(const CommandRuntime& runtime, const std::vector<std::s
     if (auto result = runTextBuiltin(runtime, argv, environment, standardInput, name);
         result.has_value()) return *result;
     if (auto result = runWriteBuiltin(runtime, argv, environment, standardInput, name);
-        result.has_value()) return *result;
-    if (auto result = runArchiveBuiltin(runtime, argv, environment, standardInput, name);
         result.has_value()) return *result;
 
     if (const auto tools = runtime.toolRegistry(); tools != nullptr && tools->supports(name)) {

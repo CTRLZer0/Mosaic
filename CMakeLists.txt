@@ -5,6 +5,14 @@ project(Mosaic
     DESCRIPTION "macOS Application Compatibility Runtime for iOS and iPadOS"
     LANGUAGES C CXX OBJC OBJCXX)
 
+# Device Lab intentionally shares one Swift/CryptoKit protocol implementation
+# between Compatibility Studio and the real iOS host. Swift is enabled only for
+# iOS builds so non-Apple/core builds keep the existing toolchain surface.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    enable_language(Swift)
+    set(CMAKE_Swift_LANGUAGE_VERSION 6)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -68,6 +76,8 @@ if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(tools/mosaic-run)
     add_subdirectory(tools/mosaic-aot)
     add_subdirectory(tools/mosaic-signer-test)
+    add_subdirectory(tools/mosaic-compat)
+    add_subdirectory(tools/mosaic-objc-oracle)
 endif()
 
 if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -91,4 +101,11 @@ endif()
 
 if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME plugin_reference_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_reference_contract.py")
+    endif()
 endif()

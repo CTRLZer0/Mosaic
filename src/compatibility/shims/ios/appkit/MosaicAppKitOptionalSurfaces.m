@@ -18,8 +18,10 @@
 #import "MosaicAppKitCompatPrivate.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <math.h>
+#include <stdio.h>
 
 @interface NSResponder : MOSAICAppKitStub
 @end
@@ -192,6 +194,12 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 @end
 
 @implementation NSColor
++ (void)load {
+    fprintf(stderr, "[MosaicQtColors] NSColor +load class=%p name=%s\n",
+            self, class_getName(self));
+    fflush(stderr);
+}
+
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
                                   green:(CGFloat)green
                                    blue:(CGFloat)blue
@@ -201,9 +209,6 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
     color->_green = fmax(0.0, fmin(1.0, green));
     color->_blue = fmax(0.0, fmin(1.0, blue));
     color->_alpha = fmax(0.0, fmin(1.0, alpha));
-    fprintf(stderr, "[MosaicQtColors] calibrated class=%s value=%p\n",
-            class_getName(self), color);
-    fflush(stderr);
     return color;
 }
 
@@ -256,13 +261,8 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 + (instancetype)unemphasizedSelectedTextColor { return [self blackColor]; }
 + (instancetype)selectedMenuItemTextColor { return [self whiteColor]; }
 + (NSArray*)alternatingContentBackgroundColors {
-    NSArray* colors = @[[self whiteColor],
-                        [self colorWithCalibratedRed:0.96 green:0.96 blue:0.96 alpha:1]];
-    fprintf(stderr, "[MosaicQtColors] alternating class=%s valueClass=%s count=%lu\n",
-            class_getName(self), class_getName(object_getClass(colors)),
-            (unsigned long)colors.count);
-    fflush(stderr);
-    return colors;
+    return @[[self whiteColor],
+             [self colorWithCalibratedRed:0.96 green:0.96 blue:0.96 alpha:1]];
 }
 + (instancetype)selectedContentBackgroundColor { return [self selectedControlColor]; }
 + (instancetype)alternateSelectedControlTextColor { return [self whiteColor]; }

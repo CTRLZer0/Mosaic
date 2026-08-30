@@ -34,8 +34,7 @@ public:
     /// Platform-specific code signing may be performed either before this call
     /// or while staging the package into an isolated runner identity.
     core::Status installVerified(const RuntimePackageManifest& manifest,
-                                 const std::filesystem::path& stagingDirectory,
-                                 bool replaceExisting = false);
+                                 const std::filesystem::path& stagingDirectory);
 
     core::Status activate(std::string_view packageID, std::string_view version);
     core::Status rollback(std::string_view packageID);

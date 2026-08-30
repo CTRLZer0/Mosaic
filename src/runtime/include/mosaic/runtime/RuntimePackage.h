@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Versioned package metadata used to install runtimes, compilers,
- *         package managers, SDKs and native tools without hard-coded versions.
+ *         package managers, SDKs, native tools and compatibility data.
  * Changelog:
+ * - 2026-08-29: distinguish executable providers from compatibility-pack payloads.
  * - 2026-08-29: add catalog display name/summary metadata.
  * - 2026-08-29: add audience metadata for profile-aware onboarding.
  * - 2026-08-29: advance Mosaic package ABI to v2 for provider command broker support.
@@ -50,6 +51,17 @@ enum class RuntimePackageCategory : uint8_t {
     SDK,
 };
 
+/// Describes what an artifact contributes after the common download, hash,
+/// staging, activation and rollback pipeline has accepted it.
+///
+/// NativeProvider preserves the existing executable runtime/toolchain path.
+/// CompatibilityPack is immutable Mosaic data and is validated by the
+/// compatibility engine instead of being patched/signed as Mach-O code.
+enum class RuntimePackagePayload : uint8_t {
+    NativeProvider,
+    CompatibilityPack,
+};
+
 /// Used only for discovery/recommendation. It never changes permissions or
 /// prevents a package from being installed manually from Toolchains settings.
 enum class RuntimePackageAudience : uint8_t { All, Developer, EndUser };
@@ -73,6 +85,7 @@ struct RuntimePackageManifest {
     std::string summary;
     RuntimePackageKind kind = RuntimePackageKind::Custom;
     RuntimePackageCategory category = RuntimePackageCategory::Runtime;
+    RuntimePackagePayload payload = RuntimePackagePayload::NativeProvider;
     RuntimePackageAudience audience = RuntimePackageAudience::All;
     RuntimeUpdateChannel channel = RuntimeUpdateChannel::Stable;
     std::string version;

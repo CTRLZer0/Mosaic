@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS compatibility classes for optional macOS services.
  * Changelog:
+ * - 2026-08-30 — forward OpenGL state/query APIs to GLES and correct scalar return ABIs.
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
  * - 2026-08-27 — implement the LaunchServices default-handler entry point.
  * - 2026-08-27 — implement the Accessibility trust query for iOS guests.
@@ -273,11 +274,9 @@ MOSAIC_STUB_FUNCTION(pwgMediaForSize)
 //
 // OpenGL legacy surface. macOS guests that link OpenGL.framework are patched
 // onto @rpath/M8.framework/M8 (the OpenGL alias of this framework). iOS has no
-// OpenGL.framework at all, so every gl* entry point is provided here as an
-// inert stub: the CGL context stubs above already make any actual rendering a
-// no-op, and this keeps dyld from failing guest construction. Immediate-mode
-// and double-precision variants are included because classic apps (e.g.
-// memdbg) bind them even when they never draw.
+// OpenGL.framework at all. Legacy fixed-function calls remain inert when GLES
+// has no equivalent, while modern state/rendering calls are forwarded into the
+// EAGL target owned by MosaicAppKitCompat.
 //
 typedef unsigned int GLenum;
 typedef unsigned int GLuint;
@@ -298,10 +297,6 @@ typedef ptrdiff_t GLsizeiptr;
 extern void* MosaicOpenGLESResolve(const char* name);
 extern unsigned int MosaicOpenGLDefaultFramebuffer(void);
 
-// Keep the first few calls visible in the runner log while bringing up a
-// desktop OpenGL guest.  This is intentionally bounded: a normal ImGui frame
-// can issue thousands of GL calls and an unbounded trace would starve the
-// extension's stdout pipe.
 static unsigned int MosaicGLTraceClearCount;
 static unsigned int MosaicGLTraceDrawCount;
 static unsigned int MosaicGLTraceBaseVertexCount;
@@ -325,6 +320,20 @@ static void MosaicTraceGL(const char* format, ...) {
     __attribute__((visibility("default"))) void name(__VA_ARGS__) { }
 #define MOSAIC_GL_RET_STUB(ret, name, ...) \
     __attribute__((visibility("default"))) ret name(__VA_ARGS__) { return (ret)0; }
+#define MOSAIC_GL_DIRECT_VOID(name, signature, arguments) \
+    __attribute__((visibility("default"))) void name signature { \
+        typedef void (*MosaicProc) signature; \
+        static MosaicProc proc; \
+        if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve(#name); \
+        if (proc != NULL) proc arguments; \
+    }
+#define MOSAIC_GL_DIRECT_RET(ret, name, signature, arguments, fallback) \
+    __attribute__((visibility("default"))) ret name signature { \
+        typedef ret (*MosaicProc) signature; \
+        static MosaicProc proc; \
+        if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve(#name); \
+        return proc != NULL ? proc arguments : (fallback); \
+    }
 
 // Immediate mode and legacy raster
 MOSAIC_GL_STUB(glBegin, GLenum)
@@ -376,8 +385,25 @@ MOSAIC_GL_STUB(glPixelZoom, GLfloat, GLfloat)
 MOSAIC_GL_STUB(glPolygonMode, GLenum, GLenum)
 MOSAIC_GL_STUB(glLineStipple, GLint, GLushort)
 MOSAIC_GL_STUB(glPolygonStipple, const GLubyte *)
-MOSAIC_GL_STUB(glClearDepth, GLclampd)
-MOSAIC_GL_STUB(glDepthRange, GLclampd, GLclampd)
+
+// GLES represents depth-range/clear values as GLfloat. Preserve desktop ABI at
+// the export and narrow only at the backend boundary.
+__attribute__((visibility("default")))
+void glClearDepth(GLclampd depth) {
+    typedef void (*MosaicProc)(GLclampf);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glClearDepthf");
+    if (proc != NULL) proc((GLclampf)depth);
+}
+
+__attribute__((visibility("default")))
+void glDepthRange(GLclampd nearValue, GLclampd farValue) {
+    typedef void (*MosaicProc)(GLclampf, GLclampf);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glDepthRangef");
+    if (proc != NULL) proc((GLclampf)nearValue, (GLclampf)farValue);
+}
+
 MOSAIC_GL_STUB(glOrtho, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble)
 MOSAIC_GL_STUB(glFrustum, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble)
 MOSAIC_GL_STUB(glClipPlane, GLenum, const GLdouble *)
@@ -401,7 +427,6 @@ MOSAIC_GL_STUB(glRotatef, GLfloat, GLfloat, GLfloat, GLfloat)
 MOSAIC_GL_STUB(glRotated, GLdouble, GLdouble, GLdouble, GLdouble)
 MOSAIC_GL_STUB(glScalef, GLfloat, GLfloat, GLfloat)
 MOSAIC_GL_STUB(glScaled, GLdouble, GLdouble, GLdouble)
-// glEnable/glDisable are forwarded below to the OpenGL ES target.
 MOSAIC_GL_STUB(glEnableClientState, GLenum)
 MOSAIC_GL_STUB(glDisableClientState, GLenum)
 MOSAIC_GL_STUB(glVertexPointer, GLint, GLenum, GLsizei, const GLvoid *)
@@ -411,23 +436,30 @@ MOSAIC_GL_STUB(glNormalPointer, GLenum, GLsizei, const GLvoid *)
 MOSAIC_GL_STUB(glInterleavedArrays, GLenum, GLsizei, const GLvoid *)
 MOSAIC_GL_STUB(glShadeModel, GLenum)
 MOSAIC_GL_STUB(glHint, GLenum, GLenum)
-MOSAIC_GL_STUB(glFrontFace, GLenum)
-MOSAIC_GL_STUB(glCullFace, GLenum)
-MOSAIC_GL_STUB(glPolygonOffset, GLfloat, GLfloat)
-MOSAIC_GL_STUB(glLineWidth, GLfloat)
+MOSAIC_GL_DIRECT_VOID(glFrontFace, (GLenum mode), (mode))
+MOSAIC_GL_DIRECT_VOID(glCullFace, (GLenum mode), (mode))
+MOSAIC_GL_DIRECT_VOID(glPolygonOffset, (GLfloat factor, GLfloat units), (factor, units))
+MOSAIC_GL_DIRECT_VOID(glLineWidth, (GLfloat width), (width))
 MOSAIC_GL_STUB(glPointSize, GLfloat)
 MOSAIC_GL_STUB(glPointParameterf, GLenum, GLfloat)
 MOSAIC_GL_STUB(glPointParameterfv, GLenum, const GLfloat *)
 
 // Blending, alpha, stencil, depth, lighting
-// Blend functions are forwarded below to the OpenGL ES target.
-MOSAIC_GL_STUB(glBlendColor, GLclampf, GLclampf, GLclampf, GLclampf)
+MOSAIC_GL_DIRECT_VOID(glBlendColor,
+                      (GLclampf red, GLclampf green, GLclampf blue, GLclampf alpha),
+                      (red, green, blue, alpha))
 MOSAIC_GL_STUB(glAlphaFunc, GLenum, GLclampf)
-MOSAIC_GL_STUB(glDepthFunc, GLenum)
-MOSAIC_GL_STUB(glStencilFunc, GLenum, GLint, GLuint)
-MOSAIC_GL_STUB(glStencilOp, GLenum, GLenum, GLenum)
-MOSAIC_GL_STUB(glStencilFuncSeparate, GLenum, GLenum, GLint, GLuint)
-MOSAIC_GL_STUB(glStencilOpSeparate, GLenum, GLenum, GLenum, GLenum)
+MOSAIC_GL_DIRECT_VOID(glDepthFunc, (GLenum function), (function))
+MOSAIC_GL_DIRECT_VOID(glStencilFunc, (GLenum function, GLint reference, GLuint mask),
+                      (function, reference, mask))
+MOSAIC_GL_DIRECT_VOID(glStencilOp, (GLenum fail, GLenum depthFail, GLenum depthPass),
+                      (fail, depthFail, depthPass))
+MOSAIC_GL_DIRECT_VOID(glStencilFuncSeparate,
+                      (GLenum face, GLenum function, GLint reference, GLuint mask),
+                      (face, function, reference, mask))
+MOSAIC_GL_DIRECT_VOID(glStencilOpSeparate,
+                      (GLenum face, GLenum fail, GLenum depthFail, GLenum depthPass),
+                      (face, fail, depthFail, depthPass))
 MOSAIC_GL_STUB(glLogicOp, GLenum)
 MOSAIC_GL_STUB(glColorMaterial, GLenum, GLenum)
 MOSAIC_GL_STUB(glMaterialf, GLenum, GLenum, GLfloat)
@@ -435,56 +467,72 @@ MOSAIC_GL_STUB(glMaterialfv, GLenum, GLenum, const GLfloat *)
 MOSAIC_GL_STUB(glLightf, GLenum, GLenum, GLfloat)
 MOSAIC_GL_STUB(glLightfv, GLenum, GLenum, const GLfloat *)
 MOSAIC_GL_STUB(glLightModelfv, GLenum, const GLfloat *)
-// Clear/viewport/scissor are forwarded below to the OpenGL ES target.
-MOSAIC_GL_STUB(glClearStencil, GLint)
-MOSAIC_GL_STUB(glClearDepthf, GLclampf)
-MOSAIC_GL_STUB(glColorMask, GLboolean, GLboolean, GLboolean, GLboolean)
-MOSAIC_GL_STUB(glDepthMask, GLboolean)
-MOSAIC_GL_STUB(glStencilMask, GLuint)
+MOSAIC_GL_DIRECT_VOID(glClearStencil, (GLint value), (value))
+MOSAIC_GL_DIRECT_VOID(glClearDepthf, (GLclampf value), (value))
+MOSAIC_GL_DIRECT_VOID(glColorMask,
+                      (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha),
+                      (red, green, blue, alpha))
+MOSAIC_GL_DIRECT_VOID(glDepthMask, (GLboolean enabled), (enabled))
+MOSAIC_GL_DIRECT_VOID(glStencilMask, (GLuint mask), (mask))
 
 // Textures
 MOSAIC_GL_STUB(glClientActiveTexture, GLenum)
 MOSAIC_GL_STUB(glTexImage1D, GLenum, GLint, GLint, GLsizei, GLint, GLenum, GLenum, const GLvoid *)
-MOSAIC_GL_STUB(glTexSubImage2D, GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid *)
-MOSAIC_GL_STUB(glCopyTexImage2D, GLenum, GLint, GLenum, GLint, GLint, GLsizei, GLsizei, GLint)
-MOSAIC_GL_STUB(glCopyTexSubImage2D, GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)
-MOSAIC_GL_STUB(glTexParameterf, GLenum, GLenum, GLfloat)
-MOSAIC_GL_STUB(glTexParameteriv, GLenum, GLenum, const GLint *)
-MOSAIC_GL_STUB(glTexParameterfv, GLenum, GLenum, const GLfloat *)
+MOSAIC_GL_DIRECT_VOID(glTexSubImage2D,
+                      (GLenum target, GLint level, GLint xOffset, GLint yOffset,
+                       GLsizei width, GLsizei height, GLenum format, GLenum type,
+                       const GLvoid* pixels),
+                      (target, level, xOffset, yOffset, width, height, format, type, pixels))
+MOSAIC_GL_DIRECT_VOID(glCopyTexImage2D,
+                      (GLenum target, GLint level, GLenum internalFormat, GLint x, GLint y,
+                       GLsizei width, GLsizei height, GLint border),
+                      (target, level, internalFormat, x, y, width, height, border))
+MOSAIC_GL_DIRECT_VOID(glCopyTexSubImage2D,
+                      (GLenum target, GLint level, GLint xOffset, GLint yOffset,
+                       GLint x, GLint y, GLsizei width, GLsizei height),
+                      (target, level, xOffset, yOffset, x, y, width, height))
+MOSAIC_GL_DIRECT_VOID(glTexParameterf, (GLenum target, GLenum pname, GLfloat value),
+                      (target, pname, value))
+MOSAIC_GL_DIRECT_VOID(glTexParameteriv, (GLenum target, GLenum pname, const GLint* values),
+                      (target, pname, values))
+MOSAIC_GL_DIRECT_VOID(glTexParameterfv, (GLenum target, GLenum pname, const GLfloat* values),
+                      (target, pname, values))
 MOSAIC_GL_STUB(glTexEnvi, GLenum, GLenum, GLint)
 MOSAIC_GL_STUB(glTexEnvf, GLenum, GLenum, GLfloat)
 MOSAIC_GL_STUB(glTexEnviv, GLenum, GLenum, const GLint *)
 MOSAIC_GL_STUB(glTexEnvfv, GLenum, GLenum, const GLfloat *)
 MOSAIC_GL_STUB(glPixelStoref, GLenum, GLfloat)
-MOSAIC_GL_STUB(glGenerateMipmap, GLenum)
-MOSAIC_GL_STUB(glIsTexture, GLuint)
-MOSAIC_GL_STUB(glGetTexParameteriv, GLenum, GLenum, GLint *)
-MOSAIC_GL_STUB(glGetTexParameterfv, GLenum, GLenum, GLfloat *)
-MOSAIC_GL_STUB(glGetTexLevelParameteriv, GLenum, GLint, GLenum, GLint *)
-MOSAIC_GL_STUB(glGetTexLevelParameterfv, GLenum, GLint, GLenum, GLfloat *)
+MOSAIC_GL_DIRECT_VOID(glGenerateMipmap, (GLenum target), (target))
+MOSAIC_GL_DIRECT_RET(GLboolean, glIsTexture, (GLuint texture), (texture), 0)
+MOSAIC_GL_DIRECT_VOID(glGetTexParameteriv, (GLenum target, GLenum pname, GLint* values),
+                      (target, pname, values))
+MOSAIC_GL_DIRECT_VOID(glGetTexParameterfv, (GLenum target, GLenum pname, GLfloat* values),
+                      (target, pname, values))
+MOSAIC_GL_DIRECT_VOID(glGetTexLevelParameteriv,
+                      (GLenum target, GLint level, GLenum pname, GLint* values),
+                      (target, level, pname, values))
+MOSAIC_GL_DIRECT_VOID(glGetTexLevelParameterfv,
+                      (GLenum target, GLint level, GLenum pname, GLfloat* values),
+                      (target, level, pname, values))
 
 // Framebuffer objects and render buffers
-MOSAIC_GL_STUB(glGetRenderbufferParameteriv, GLenum, GLenum, GLint *)
-MOSAIC_GL_STUB(glGetFramebufferAttachmentParameteriv, GLenum, GLenum, GLenum, GLint *)
+MOSAIC_GL_DIRECT_VOID(glGetRenderbufferParameteriv,
+                      (GLenum target, GLenum pname, GLint* values),
+                      (target, pname, values))
+MOSAIC_GL_DIRECT_VOID(glGetFramebufferAttachmentParameteriv,
+                      (GLenum target, GLenum attachment, GLenum pname, GLint* values),
+                      (target, attachment, pname, values))
 
 // Queries, attributes and sync
 MOSAIC_GL_STUB(glPushAttrib, GLbitfield)
 MOSAIC_GL_STUB(glPopAttrib)
 MOSAIC_GL_STUB(glPushClientAttrib, GLbitfield)
 MOSAIC_GL_STUB(glPopClientAttrib)
-MOSAIC_GL_STUB(glGetFloatv, GLenum, GLfloat *)
-MOSAIC_GL_STUB(glGetBooleanv, GLenum, GLboolean *)
+MOSAIC_GL_DIRECT_VOID(glGetFloatv, (GLenum pname, GLfloat* values), (pname, values))
+MOSAIC_GL_DIRECT_VOID(glGetBooleanv, (GLenum pname, GLboolean* values), (pname, values))
 MOSAIC_GL_STUB(glGetDoublev, GLenum, GLdouble *)
 MOSAIC_GL_STUB(glCopyPixels, GLint, GLint, GLsizei, GLsizei, GLenum)
-// glFinish/glFlush/glGetError/glIsEnabled are forwarded below.
 
-// GLFW parses the first tokens returned by GL_VERSION and rejects strings
-// that do not start with a numeric major/minor pair.  The old placeholder
-// ("Mosaic OpenGL 1.0") therefore made glfwInit fail even though the
-// compatibility framework itself was correctly loaded.  Keep the advertised
-// context deliberately conservative (OpenGL 3.2 / GLSL 1.50, matching the
-// ImGui backend used by MemDBG) and expose the other standard identity
-// strings as well.
 #define MOSAIC_GL_VENDOR 0x1F00
 #define MOSAIC_GL_RENDERER 0x1F01
 #define MOSAIC_GL_VERSION 0x1F02
@@ -495,75 +543,73 @@ MOSAIC_GL_STUB(glCopyPixels, GLint, GLint, GLsizei, GLsizei, GLenum)
 #define MOSAIC_GL_NUM_EXTENSIONS 0x821D
 #define MOSAIC_GL_CONTEXT_FLAGS 0x821E
 #define MOSAIC_GL_CONTEXT_PROFILE_MASK 0x9126
+#define MOSAIC_GL_FRAMEBUFFER_BINDING 0x8CA6
+#define MOSAIC_GL_READ_FRAMEBUFFER_BINDING 0x8CAA
 
 const GLubyte* glGetString(GLenum name) {
     static const GLubyte vendor[] = "Mosaic";
-    static const GLubyte renderer[] = "Mosaic OpenGL Compatibility";
+    static const GLubyte renderer[] = "Mosaic OpenGL ES Translation";
     static const GLubyte version[] = "3.2.0 Mosaic OpenGL";
     static const GLubyte shadingLanguageVersion[] = "1.50 Mosaic GLSL";
-    // No optional extensions are implemented by the inert renderer.  An
-    // empty, non-NULL string is preferable to advertising capabilities that
-    // would make a guest take an unsupported code path.
     static const GLubyte extensions[] = "";
 
     switch (name) {
-        case MOSAIC_GL_VENDOR:
-            return vendor;
-        case MOSAIC_GL_RENDERER:
-            return renderer;
-        case MOSAIC_GL_VERSION:
-            return version;
-        case MOSAIC_GL_SHADING_LANGUAGE_VERSION:
-            return shadingLanguageVersion;
-        case MOSAIC_GL_EXTENSIONS:
-            return extensions;
-        default:
-            return NULL;
+        case MOSAIC_GL_VENDOR: return vendor;
+        case MOSAIC_GL_RENDERER: return renderer;
+        case MOSAIC_GL_VERSION: return version;
+        case MOSAIC_GL_SHADING_LANGUAGE_VERSION: return shadingLanguageVersion;
+        case MOSAIC_GL_EXTENSIONS: return extensions;
+        default: return NULL;
     }
 }
 
 const GLubyte* glGetStringi(GLenum name, GLuint index) {
     (void)index;
-    if (name == MOSAIC_GL_EXTENSIONS) {
-        return NULL;
-    }
+    if (name == MOSAIC_GL_EXTENSIONS) return NULL;
     return NULL;
 }
 
-// GLFW also queries the numeric context version when available.  Returning
-// the same values as glGetString keeps both discovery paths consistent.
+// Keep only the desktop identity virtualized. Every other query must reflect
+// the real EAGL context or callers such as Qt, Coin3D and Dear ImGui restore
+// fabricated state. The internal off-screen FBO is translated back to desktop
+// default framebuffer zero so guest-visible state remains self-consistent.
 void glGetIntegerv(GLenum pname, GLint* data) {
-    if (data == NULL) {
-        return;
-    }
+    if (data == NULL) return;
     switch (pname) {
         case MOSAIC_GL_MAJOR_VERSION:
             *data = 3;
-            break;
+            return;
         case MOSAIC_GL_MINOR_VERSION:
             *data = 2;
-            break;
+            return;
         case MOSAIC_GL_NUM_EXTENSIONS:
             *data = 0;
-            break;
+            return;
         case MOSAIC_GL_CONTEXT_FLAGS:
             *data = 0;
-            break;
+            return;
         case MOSAIC_GL_CONTEXT_PROFILE_MASK:
-            // GL_CONTEXT_CORE_PROFILE_BIT; GLFW only uses this to validate
-            // the context and does not require any compatibility extensions.
-            *data = 0x00000001;
-            break;
+            *data = 0x00000001; // GL_CONTEXT_CORE_PROFILE_BIT
+            return;
         default:
-            *data = 0;
             break;
+    }
+
+    typedef void (*MosaicProc)(GLenum, GLint*);
+    static MosaicProc proc;
+    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glGetIntegerv");
+    if (proc == NULL) {
+        *data = 0;
+        return;
+    }
+    proc(pname, data);
+    if ((pname == MOSAIC_GL_FRAMEBUFFER_BINDING ||
+         pname == MOSAIC_GL_READ_FRAMEBUFFER_BINDING) &&
+        *data == (GLint)MosaicOpenGLDefaultFramebuffer()) {
+        *data = 0;
     }
 }
 
-// Core OpenGL entry points used by Dear ImGui.  GLFW obtains these through
-// glfwGetProcAddress/CFBundleGetFunctionPointerForName, so exporting the
-// wrappers from the com.apple.opengl alias is enough to make the existing
-// guest backend use the iOS OpenGL ES implementation.
 #define MOSAIC_FORWARD_VOID(name, signature, arguments) \
     __attribute__((visibility("default"))) void name signature { \
         typedef void (*MosaicProc) signature; \
@@ -659,10 +705,6 @@ MOSAIC_FORWARD_RET(GLenum, glCheckFramebufferStatus, (GLenum target), (target), 
 MOSAIC_FORWARD_RET(GLboolean, glIsFramebuffer, (GLuint framebuffer), (framebuffer), 0)
 MOSAIC_FORWARD_RET(GLboolean, glIsRenderbuffer, (GLuint renderbuffer), (renderbuffer), 0)
 
-// These entry points are kept explicit instead of using the forwarding macro
-// so the first frame can be diagnosed from the device log.  Seeing a clear
-// without a draw is enough to distinguish an app/event-loop issue from a
-// renderer issue without dumping the entire GL command stream.
 __attribute__((visibility("default")))
 void glClear(GLbitfield mask) {
     typedef void (*MosaicProc)(GLbitfield);
@@ -711,9 +753,18 @@ void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type,
                       MosaicGLTraceBaseVertexCount, mode, count, type,
                       baseVertex, indices);
     }
-    // Dear ImGui emits non-zero vertex offsets only for very large meshes.
-    // MemDBG stays below that limit, so the GLES index stream is equivalent;
-    // retain the base value in the trace for future full emulation.
+    if (baseVertex != 0) {
+        typedef void (*BaseVertexProc)(GLenum, GLsizei, GLenum, const GLvoid*, GLint);
+        static BaseVertexProc baseProc;
+        if (baseProc == NULL)
+            baseProc = (BaseVertexProc)MosaicOpenGLESResolve("glDrawElementsBaseVertex");
+        if (baseProc == NULL)
+            baseProc = (BaseVertexProc)MosaicOpenGLESResolve("glDrawElementsBaseVertexEXT");
+        if (baseProc != NULL) {
+            baseProc(mode, count, type, indices, baseVertex);
+            return;
+        }
+    }
     if (proc != NULL) proc(mode, count, type, indices);
 }
 
@@ -740,9 +791,6 @@ void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
     if (proc != NULL) proc(x, y, width, height);
 }
 
-// Map the guest's default framebuffer (0) to the off-screen texture owned by
-// NSOpenGLContext. This makes ImGui's state restore and the final flush both
-// operate on the same drawable instead of silently rendering to nowhere.
 __attribute__((visibility("default")))
 void glBindFramebuffer(GLenum target, GLuint framebuffer) {
     typedef void (*MosaicProc)(GLenum, GLuint);
@@ -754,37 +802,19 @@ void glBindFramebuffer(GLenum target, GLuint framebuffer) {
     }
 }
 
-// Desktop ImGui asks for GLSL 150 while the backing context is OpenGL ES 3.
-// Translate the complete version line (including a possible `core` suffix)
-// and add the precision declarations required by fragment shaders on GLES.
-// Keeping this at the shim boundary lets desktop guests continue to submit
-// their original shader sources without carrying an iOS-specific fork.
 static char* MosaicTranslateGLSLSource(const char* source) {
-    if (source == NULL) {
-        return NULL;
-    }
-
+    if (source == NULL) return NULL;
     const char* marker = strstr(source, "#version");
-    if (marker == NULL) {
-        return NULL;
-    }
+    if (marker == NULL) return NULL;
     const char* version = marker + strlen("#version");
-    while (*version == ' ' || *version == '\t') {
-        ++version;
-    }
-    // Dear ImGui currently emits 150; accept 330 as well because several
-    // desktop backends use the same shader body with a newer core profile.
+    while (*version == ' ' || *version == '\t') ++version;
     if ((strncmp(version, "150", 3) != 0 && strncmp(version, "330", 3) != 0) ||
         (version[3] != '\0' && version[3] != ' ' && version[3] != '\t' &&
-         version[3] != '\r' && version[3] != '\n')) {
-        return NULL;
-    }
+         version[3] != '\r' && version[3] != '\n')) return NULL;
 
     const char* lineEnd = strchr(marker, '\n');
     const size_t sourceLength = strlen(source);
-    const size_t bodyOffset = lineEnd == NULL
-        ? sourceLength
-        : (size_t)(lineEnd - source) + 1;
+    const size_t bodyOffset = lineEnd == NULL ? sourceLength : (size_t)(lineEnd - source) + 1;
     const size_t prefixLength = (size_t)(marker - source);
     const char* replacement =
         "#version 300 es\n"
@@ -793,9 +823,7 @@ static char* MosaicTranslateGLSLSource(const char* source) {
     const size_t replacementLength = strlen(replacement);
     const size_t bodyLength = sourceLength - bodyOffset;
     char* translated = (char*)malloc(prefixLength + replacementLength + bodyLength + 1);
-    if (translated == NULL) {
-        return NULL;
-    }
+    if (translated == NULL) return NULL;
     memcpy(translated, source, prefixLength);
     memcpy(translated + prefixLength, replacement, replacementLength);
     memcpy(translated + prefixLength + replacementLength, source + bodyOffset, bodyLength);
@@ -809,9 +837,7 @@ void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
     typedef void (*MosaicProc)(GLuint, GLsizei, const char* const*, const GLint*);
     static MosaicProc proc;
     if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glShaderSource");
-    if (proc == NULL || strings == NULL || count <= 0) {
-        return;
-    }
+    if (proc == NULL || strings == NULL || count <= 0) return;
     const char** translated = (const char**)calloc((size_t)count, sizeof(char*));
     char** owned = (char**)calloc((size_t)count, sizeof(char*));
     if (translated == NULL || owned == NULL) {
@@ -831,15 +857,15 @@ void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
         owned[index] = copy;
     }
     proc(shader, count, translated, NULL);
-    for (GLsizei index = 0; index < count; ++index) {
-        free(owned[index]);
-    }
+    for (GLsizei index = 0; index < count; ++index) free(owned[index]);
     free(owned);
     free(translated);
 }
 
 #undef MOSAIC_FORWARD_VOID
 #undef MOSAIC_FORWARD_RET
+#undef MOSAIC_GL_DIRECT_VOID
+#undef MOSAIC_GL_DIRECT_RET
 
 #pragma clang diagnostic pop
 

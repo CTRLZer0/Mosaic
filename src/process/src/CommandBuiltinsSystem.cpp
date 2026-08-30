@@ -5,8 +5,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: identity, platform information and shell predicate commands.
  * Changelog:
- * - 2026-08-30: compare AppExtensionProcess with the existing NSExtension runner path.
- * - 2026-08-30: expose opt-in AppExtensionProcess benchmark through a weak host bridge.
  * - 2026-08-29: support POSIX installer `date +%s` epoch output.
  * - 2026-08-27: initial uname/id/date/test compatibility set.
  */
@@ -14,23 +12,12 @@
 #include "CommandRuntimeInternal.h"
 
 #include <chrono>
-#include <cstdlib>
 #include <ctime>
 #include <grp.h>
 #include <iomanip>
 #include <pwd.h>
-#include <sys/utsname.h>
 #include <sstream>
 #include <unistd.h>
-
-#if defined(__APPLE__) && defined(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
-extern "C" bool MOSAICExperimentalExtensionProcessAvailable(void)
-    __attribute__((weak_import));
-extern "C" char* MOSAICExperimentalExtensionProcessBenchmark(int32_t warmIterations)
-    __attribute__((weak_import));
-extern "C" char* MOSAICExperimentalLegacyRunnerBenchmark(int32_t iterations)
-    __attribute__((weak_import));
-#endif
 
 namespace mosaic::process::detail {
 
@@ -55,59 +42,6 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
                                               const std::string& name) {
     (void)runtime;
     (void)standardInput;
-    if (name == "mosaic-procbench") {
-        int iterations = 32;
-        if (argv.size() > 2) {
-            return failure(kUsageError, "mosaic-procbench: expected optional warm-iteration count");
-        }
-        if (argv.size() == 2) {
-            const auto parsed = parseInteger(argv[1]);
-            if (!parsed.has_value() || *parsed < 1 || *parsed > 1000) {
-                return failure(kUsageError, "mosaic-procbench: iterations must be between 1 and 1000");
-            }
-            iterations = static_cast<int>(*parsed);
-        }
-#if defined(__APPLE__) && defined(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
-        if (MOSAICExperimentalExtensionProcessAvailable == nullptr ||
-            MOSAICExperimentalExtensionProcessBenchmark == nullptr ||
-            !MOSAICExperimentalExtensionProcessAvailable()) {
-            return failure(69,
-                "mosaic-procbench: ExtensionFoundation backend unavailable; "
-                "requires an experimental iOS 26 build");
-        }
-
-        CommandResult result;
-        char* extensionReport = MOSAICExperimentalExtensionProcessBenchmark(iterations);
-        if (extensionReport == nullptr) {
-            return failure(kIoError, "mosaic-procbench: ExtensionFoundation benchmark returned no report");
-        }
-        result.stdoutText.assign(extensionReport);
-        std::free(extensionReport);
-
-        // The legacy path performs a real no-op guest launch, which is much
-        // more expensive than an XPC ping. Bound it independently so a user
-        // asking for hundreds of warm XPC samples does not launch hundreds of
-        // extension generations just for comparison.
-        if (MOSAICExperimentalLegacyRunnerBenchmark != nullptr) {
-            result.stdoutText.push_back('\n');
-            const int legacyIterations = std::min(iterations, 8);
-            char* legacyReport = MOSAICExperimentalLegacyRunnerBenchmark(legacyIterations);
-            if (legacyReport != nullptr) {
-                result.stdoutText.append(legacyReport);
-                std::free(legacyReport);
-            } else {
-                result.stdoutText += "NSExtension runner benchmark returned no report.\n";
-            }
-        }
-        if (result.stdoutText.find(" benchmark failed:") != std::string::npos) {
-            result.exitCode = 1;
-        }
-        return result;
-#else
-        return failure(69,
-            "mosaic-procbench: experimental ExtensionFoundation backend is disabled in this build");
-#endif
-    }
     if (name == "uname") {
 #if defined(__aarch64__) || defined(__arm64__)
         constexpr std::string_view architecture = "arm64";
@@ -129,38 +63,8 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
         return result;
     }
     if (name == "whoami") {
-        if (argv.size() == 1) {
-            CommandResult result;
-            result.stdoutText = userName() + "\n";
-            return result;
-        }
-        if (argv.size() != 2 || (argv[1] != "-a" && argv[1] != "--all" && argv[1] != "--full")) {
-            return failure(kUsageError, "whoami: expected --all for the Mosaic system report");
-        }
-        struct utsname systemInfo{};
-        const bool unameAvailable = ::uname(&systemInfo) == 0;
-        const std::string machine = unameAvailable && systemInfo.machine[0] != '\0'
-            ? systemInfo.machine : "unknown";
-        const std::string kernel = unameAvailable && systemInfo.release[0] != '\0'
-            ? systemInfo.release : "unknown";
         CommandResult result;
-        result.stdoutText =
-            "       _\n"
-            "      / \\\n"
-            "     /___\\    Mosaic\n"
-            "    | .-. |    iPadOS / iOS\n"
-            "    | | | |\n"
-            "    |_|_|_|\n"
-            "\n"
-            "User:         " + userName() + "\n";
-        result.stdoutText += "UID:          " + std::to_string(getuid()) + "\n";
-        result.stdoutText += "GID:          " + std::to_string(getgid()) + "\n";
-        result.stdoutText += "OS:           iPadOS / iOS (Mosaic)\n";
-        result.stdoutText += "Kernel:       " + kernel + "\n";
-        result.stdoutText += "Architecture: " + machine + "\n";
-        if (const auto found = environment.variables.find("PWD"); found != environment.variables.end()) {
-            result.stdoutText += "Directory:    " + found->second + "\n";
-        }
+        result.stdoutText = userName() + "\n";
         return result;
     }
     if (name == "id") {

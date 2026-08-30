@@ -3,8 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: type-safe AppKit system colors required by Qt Cocoa bootstrap.
+ * Module: type-safe, process-lifetime AppKit system colors required by Qt Cocoa bootstrap.
  * Changelog:
+ * - 2026-08-30 — preflight load-order-independent Qt Cocoa bootstrap contracts.
+ * - 2026-08-30 — retain system colors for Qt's static raw NSColor pointer table.
  * - 2026-08-29 — harden palette validation for the iPhoneOS Objective-C compiler.
  * - 2026-08-29 — guarantee Qt 6.8 palette selectors return NSColor objects.
  */
@@ -15,81 +17,125 @@
 #import <objc/runtime.h>
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-static id MosaicQtColorMake(id colorClass, CGFloat red, CGFloat green,
+// Qt 6.8's qcocoatheme.mm initializes a process-lifetime C++ table containing
+// raw NSColor* values (controlTextColor/textColor/headerTextColor/etc.). On
+// macOS those system colors are effectively long-lived objects. Returning a
+// fresh autoreleased compatibility color here leaves Qt with a dangling raw
+// pointer after the surrounding autorelease pool drains; that address can then
+// be reused by an unrelated NSMutableArray and crash later in qt_mac_toQColor.
+// Keep every selector-installed system color strongly referenced for the life
+// of the process to match AppKit's practical lifetime contract.
+static NSMutableDictionary<NSString*, id>* MosaicQtRetainedSystemColors(void) {
+    static NSMutableDictionary<NSString*, id>* colors;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        colors = [[NSMutableDictionary alloc] init];
+    });
+    return colors;
+}
+
+static NSString* MosaicQtColorCacheKey(id colorClass, SEL selector) {
+    return [NSString stringWithFormat:@"%s:%s",
+            colorClass != Nil ? class_getName(colorClass) : "<nil>",
+            selector != NULL ? sel_getName(selector) : "<none>"];
+}
+
+static id MosaicQtColorMake(id colorClass, SEL selector,
+                            CGFloat red, CGFloat green,
                             CGFloat blue, CGFloat alpha) {
-    SEL selector = sel_registerName("colorWithCalibratedRed:green:blue:alpha:");
-    if (colorClass == Nil || ![colorClass respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
-        colorClass, selector, red, green, blue, alpha);
+    if (colorClass == Nil || selector == NULL) return nil;
+    NSString* key = MosaicQtColorCacheKey(colorClass, selector);
+    NSMutableDictionary<NSString*, id>* retained = MosaicQtRetainedSystemColors();
+    @synchronized (retained) {
+        id existing = retained[key];
+        if (existing != nil) return existing;
+
+        SEL factory = sel_registerName("colorWithCalibratedRed:green:blue:alpha:");
+        if (![colorClass respondsToSelector:factory]) return nil;
+        id value = ((id (*)(id, SEL, CGFloat, CGFloat, CGFloat, CGFloat))objc_msgSend)(
+            colorClass, factory, red, green, blue, alpha);
+        if (value == nil || ![value isKindOfClass:colorClass]) {
+            fprintf(stderr,
+                    "[MosaicQtColors] rejected system color +[%s %s]: got %s %p\n",
+                    class_getName(colorClass), sel_getName(selector),
+                    value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
+            fflush(stderr);
+            return nil;
+        }
+        retained[key] = value; // strong process-lifetime ownership
+        if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
+            fprintf(stderr, "[MosaicQtColors] retain +[%s %s] -> %s %p\n",
+                    class_getName(colorClass), sel_getName(selector),
+                    class_getName(object_getClass(value)), value);
+            fflush(stderr);
+        }
+        return value;
+    }
 }
 
 static id MosaicQtColorBlack(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 1.0);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 1.0);
 }
 
 static id MosaicQtColorWhite(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 1.0, 1.0, 1.0, 1.0);
+    return MosaicQtColorMake(self, _cmd, 1.0, 1.0, 1.0, 1.0);
 }
 
 static id MosaicQtColorDisabledText(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.5);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.5);
 }
 
 static id MosaicQtColorSecondaryText(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.55);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.55);
 }
 
 static id MosaicQtColorTertiaryText(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.38);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.38);
 }
 
 static id MosaicQtColorQuaternaryText(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.20);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.20);
 }
 
 static id MosaicQtColorControl(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.93, 0.93, 0.93, 1.0);
+    return MosaicQtColorMake(self, _cmd, 0.93, 0.93, 0.93, 1.0);
 }
 
 static id MosaicQtColorSelected(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.25, 0.50, 0.95, 1.0);
+    return MosaicQtColorMake(self, _cmd, 0.25, 0.50, 0.95, 1.0);
 }
 
 static id MosaicQtColorInactiveSelected(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.82, 0.86, 0.94, 1.0);
+    return MosaicQtColorMake(self, _cmd, 0.82, 0.86, 0.94, 1.0);
 }
 
 static id MosaicQtColorLink(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.06, 0.32, 0.82, 1.0);
+    return MosaicQtColorMake(self, _cmd, 0.06, 0.32, 0.82, 1.0);
 }
 
 static id MosaicQtColorPlaceholder(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.35);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.35);
 }
 
 static id MosaicQtColorShadow(id self, SEL _cmd) {
-    (void)_cmd;
-    return MosaicQtColorMake(self, 0.0, 0.0, 0.0, 0.5);
+    return MosaicQtColorMake(self, _cmd, 0.0, 0.0, 0.0, 0.5);
 }
 
 static id MosaicQtAlternatingBackgroundColors(id self, SEL _cmd) {
     (void)_cmd;
-    id base = MosaicQtColorMake(self, 1.0, 1.0, 1.0, 1.0);
-    id alternate = MosaicQtColorMake(self, 0.96, 0.96, 0.96, 1.0);
-    if (base == nil || alternate == nil) return @[];
-    return @[base, alternate];
+    static NSArray* colors;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        SEL baseKey = sel_registerName("mosaicAlternatingBaseColor");
+        SEL alternateKey = sel_registerName("mosaicAlternatingSecondaryColor");
+        id base = MosaicQtColorMake(self, baseKey, 1.0, 1.0, 1.0, 1.0);
+        id alternate = MosaicQtColorMake(self, alternateKey, 0.96, 0.96, 0.96, 1.0);
+        colors = (base != nil && alternate != nil) ? @[base, alternate] : @[];
+    });
+    return colors;
 }
 
 static id MosaicQtGenericCMYKColorSpace(id self, SEL _cmd) {
@@ -115,23 +161,30 @@ static BOOL MosaicQtPaletteColorContractIsValid(Class colorClass, const char* se
     if (colorClass == Nil) return NO;
     SEL selector = sel_registerName(selectorName);
     if (![colorClass respondsToSelector:selector]) return NO;
-    id value = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
-    return value != nil && [value isKindOfClass:colorClass];
+    id first = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
+    id second = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
+    // In addition to type safety, require identity stability. This directly
+    // protects Qt's static QMacPaletteMap raw pointers from autorelease reuse.
+    return first != nil && first == second && [first isKindOfClass:colorClass];
 }
 
 static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     static const char* const selectors[] = {
+        // qt_mac_createSystemPalette()
         "windowBackgroundColor", "textBackgroundColor", "selectedControlColor",
         "unemphasizedSelectedContentBackgroundColor", "shadowColor",
         "controlTextColor", "disabledControlTextColor", "controlColor",
         "linkColor", "placeholderTextColor", "controlAccentColor",
+        // QMacPaletteMap static initialization in Qt 6.8.x
         "headerTextColor", "textColor", "labelColor",
+        // role-specific palette paths
         "selectedMenuItemTextColor", "selectedContentBackgroundColor",
         "unemphasizedSelectedTextColor", "alternateSelectedControlTextColor",
     };
     for (NSUInteger index = 0; index < sizeof(selectors) / sizeof(selectors[0]); ++index) {
         if (MosaicQtPaletteColorContractIsValid(colorClass, selectors[index])) continue;
-        fprintf(stderr, "[MosaicAppKit] invalid Qt palette color contract: +[%s %s]\n",
+        fprintf(stderr,
+                "[MosaicAppKit] invalid/nonpersistent Qt palette color contract: +[%s %s]\n",
                 class_getName(colorClass), selectors[index]);
     }
 
@@ -149,19 +202,100 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     fflush(stderr);
 }
 
+typedef struct MosaicQtBootstrapMethodContract {
+    const char* className;
+    const char* selectorName;
+    const char* exactTypes;
+    BOOL classMethod;
+} MosaicQtBootstrapMethodContract;
+
+static BOOL MosaicQtBootstrapMethodMatches(const MosaicQtBootstrapMethodContract* contract,
+                                           BOOL diagnostics) {
+    Class cls = objc_getClass(contract->className);
+    if (cls == Nil) {
+        fprintf(stderr, "[MosaicAppKit] bootstrap contract missing class=%s\n",
+                contract->className);
+        return NO;
+    }
+    SEL selector = sel_registerName(contract->selectorName);
+    Method method = contract->classMethod
+        ? class_getClassMethod(cls, selector)
+        : class_getInstanceMethod(cls, selector);
+    if (method == NULL) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap contract missing class=%s selector=%c[%s %s]\n",
+                contract->className,
+                contract->classMethod ? '+' : '-',
+                contract->className,
+                contract->selectorName);
+        return NO;
+    }
+    const char* actual = method_getTypeEncoding(method);
+    if (contract->exactTypes != NULL &&
+        (actual == NULL || strcmp(actual, contract->exactTypes) != 0)) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap ABI mismatch class=%s selector=%s expected=%s actual=%s\n",
+                contract->className, contract->selectorName,
+                contract->exactTypes, actual != NULL ? actual : "<null>");
+        return NO;
+    }
+    if (diagnostics) {
+        fprintf(stderr,
+                "[MosaicAppKit] bootstrap contract ok class=%s selector=%c[%s %s] abi=%s\n",
+                contract->className,
+                contract->classMethod ? '+' : '-',
+                contract->className,
+                contract->selectorName,
+                actual != NULL ? actual : "<null>");
+    }
+    return YES;
+}
+
+static void MosaicQtPreflightBootstrapContracts(void) {
+    // This installer is intentionally earlier than the NSOpenGL installers in
+    // MosaicAppKitRuntime.m, so only validate classes/methods whose final
+    // implementation is already available here. OpenGL ABI validation lives in
+    // MosaicAppKitQtOpenGLSemanticPatch.inc after those methods are installed.
+    static const MosaicQtBootstrapMethodContract contracts[] = {
+        {"NSApplication", "sharedApplication", "@@:", YES},
+        {"NSApplication", "effectiveAppearance", "@@:", NO},
+        {"NSApplication", "setServicesMenu:", "v@:@", NO},
+        {"NSAppearance", "currentAppearance", "@@:", YES},
+        {"NSColor", "controlTextColor", "@@:", YES},
+        {"NSColor", "alternatingContentBackgroundColors", "@@:", YES},
+        {"NSWindow", "backingScaleFactor", "d@:", NO},
+        {"NSView", "bounds", NULL, NO},
+        {"NSView", "convertRectToBacking:", NULL, NO},
+    };
+
+    const BOOL diagnostics = getenv("MOSAIC_DIAGNOSTICS") != NULL;
+    NSUInteger failures = 0;
+    for (NSUInteger index = 0; index < sizeof(contracts) / sizeof(contracts[0]); ++index) {
+        if (!MosaicQtBootstrapMethodMatches(&contracts[index], diagnostics)) ++failures;
+    }
+    if (diagnostics || failures != 0) {
+        fprintf(stderr,
+                "[MosaicAppKit] Qt Cocoa bootstrap preflight contracts=%lu failures=%lu\n",
+                (unsigned long)(sizeof(contracts) / sizeof(contracts[0])),
+                (unsigned long)failures);
+        fflush(stderr);
+    }
+}
+
 @interface MOSAICQtPaletteCompatibilityInstaller : NSObject
 @end
 
 @implementation MOSAICQtPaletteCompatibilityInstaller
 + (void)load {
     Class colorClass = NSClassFromString(@"NSColor");
+    if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
+        fprintf(stderr, "[MosaicQtColors] installer load NSColor=%p\n", colorClass);
+        fflush(stderr);
+    }
     if (colorClass == Nil) return;
 
-    /*
-     * Qt 6.8.3 stores the results of these class properties in a static
-     * QMacPaletteMap as NSColor*. Make that ABI contract explicit so an
-     * unrelated mutable collection can never reach qt_mac_toQColor().
-     */
+    // Install stable, process-lifetime system color getters before qcocoa stores
+    // their raw pointers in its static QMacPaletteMap.
     MosaicQtInstallClassMethod(colorClass, "windowBackgroundColor", (IMP)MosaicQtColorWhite, "@@:");
     MosaicQtInstallClassMethod(colorClass, "textBackgroundColor", (IMP)MosaicQtColorWhite, "@@:");
     MosaicQtInstallClassMethod(colorClass, "selectedControlColor", (IMP)MosaicQtColorSelected, "@@:");
@@ -187,7 +321,8 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     MosaicQtInstallClassMethod(colorClass, "selectedTextColor", (IMP)MosaicQtColorWhite, "@@:");
     MosaicQtInstallClassMethod(colorClass, "selectedTextBackgroundColor", (IMP)MosaicQtColorSelected, "@@:");
     MosaicQtInstallClassMethod(colorClass, "unemphasizedSelectedTextBackgroundColor", (IMP)MosaicQtColorInactiveSelected, "@@:");
-    MosaicQtInstallClassMethod(colorClass, "alternatingContentBackgroundColors", (IMP)MosaicQtAlternatingBackgroundColors, "@@:");
+    MosaicQtInstallClassMethod(colorClass, "alternatingContentBackgroundColors",
+                              (IMP)MosaicQtAlternatingBackgroundColors, "@@:");
 
     Class colorSpaceClass = NSClassFromString(@"NSColorSpace");
     if (colorSpaceClass != Nil &&
@@ -197,5 +332,20 @@ static void MosaicQtValidatePaletteColorContracts(Class colorClass) {
     }
 
     MosaicQtValidatePaletteColorContracts(colorClass);
+    MosaicQtPreflightBootstrapContracts();
+    if (getenv("MOSAIC_DIAGNOSTICS") != NULL) {
+        const char* selectors[] = {
+            "controlTextColor", "disabledControlTextColor", "headerTextColor", "textColor",
+            "windowBackgroundColor", "alternatingContentBackgroundColors"
+        };
+        for (NSUInteger index = 0; index < sizeof(selectors) / sizeof(selectors[0]); ++index) {
+            SEL selector = sel_registerName(selectors[index]);
+            id value = ((id (*)(id, SEL))objc_msgSend)(colorClass, selector);
+            fprintf(stderr, "[MosaicQtColors] contract +[%s %s] -> %s %p\n",
+                    class_getName(colorClass), selectors[index],
+                    value != nil ? class_getName(object_getClass(value)) : "<nil>", value);
+        }
+        fflush(stderr);
+    }
 }
 @end
