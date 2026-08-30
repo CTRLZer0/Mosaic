@@ -3,11 +3,13 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+#include <mosaic/graphics/BackendPolicy.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 #include <mosaic/graphics/SoftwareSurface.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <set>
 #include <string>
@@ -18,6 +20,15 @@ namespace {
 int fail(const char* message) {
     std::cerr << "graphics_backend_test: " << message << '\n';
     return 1;
+}
+
+void setEnvironment(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value != nullptr ? value : "");
+#else
+    if (value != nullptr) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
 }
 }  // namespace
 
@@ -77,12 +88,25 @@ int main() {
         return fail("MoltenVK bypassed the translation policy");
     }
 
+    BackendRequirements quarantinedRaster;
+    quarantinedRaster.guestAPI = GraphicsAPI::Raster;
+    quarantinedRaster.presentation = false;
+    quarantinedRaster.offscreen = true;
+    quarantinedRaster.excludedBackends = graphicsBackendMask(Backend::SoftwareRaster);
+    if (GraphicsBridge::backendSatisfies(Backend::SoftwareRaster, quarantinedRaster)) {
+        return fail("backend quarantine mask was ignored");
+    }
+
     GraphicsBridge bridge;
     bridge.setPreferredBackend(Backend::SoftwareRaster);
     raster.presentation = false;
     const auto selectedRaster = bridge.selectBackend(raster);
     if (!selectedRaster.has_value() || *selectedRaster != Backend::SoftwareRaster) {
         return fail("usable preferred software backend was not selected");
+    }
+    const auto rasterChain = bridge.rankBackends(raster);
+    if (rasterChain.empty() || rasterChain.front() != Backend::SoftwareRaster) {
+        return fail("ranked fallback chain disagrees with selected backend");
     }
 
     bridge.setPreferredBackend(Backend::Headless);
@@ -98,12 +122,19 @@ int main() {
             return fail("available Metal backend rejected Metal guest requirements");
         }
     }
-    if (GraphicsBridge::supportsBackend(Backend::DawnMetal)) {
-        BackendRequirements webGPU;
-        webGPU.guestAPI = GraphicsAPI::WebGPU;
-        if (!GraphicsBridge::backendSatisfies(Backend::DawnMetal, webGPU)) {
-            return fail("available Dawn backend rejected WebGPU requirements");
-        }
+
+    // Dawn discovery must never be confused with a usable guest WebGPU ABI.
+    const auto dawn = GraphicsBridge::backendInfo(Backend::DawnMetal);
+    if (dawn.capabilities.guestRuntimeReady ||
+        GraphicsBridge::backendSatisfies(Backend::DawnMetal,
+                                         BackendRequirements{.guestAPI = GraphicsAPI::WebGPU})) {
+        return fail("discovery-only Dawn backend became guest-selectable");
+    }
+
+    MOSAICGraphicsBackendInfo cDawn = {};
+    if (!MOSAICGraphicsBackendGetInfo(MOSAICGraphicsBackendDawnMetal, &cDawn) ||
+        cDawn.guestRuntimeReady != 0) {
+        return fail("C ABI does not expose Dawn guest-runtime readiness");
     }
 
     MOSAICGraphicsBackendRequirements cRaster = {};
@@ -122,6 +153,36 @@ int main() {
         !MOSAICGraphicsBackendIsAvailable(cSelected)) {
         return fail("C ABI backend metadata is inconsistent");
     }
+
+    uint32_t cRanked[MOSAIC_GRAPHICS_BACKEND_COUNT] = {};
+    uint32_t cRankedCount = 0;
+    setEnvironment("MOSAIC_GRAPHICS_BACKEND_RASTER", "software-raster");
+    if (MOSAICGraphicsBackendProcessPreferenceForAPI(MOSAICGraphicsAPIRaster) !=
+            MOSAICGraphicsBackendSoftwareRaster ||
+        !MOSAICGraphicsRankBackendsForProcess(&cRaster, cRanked,
+                                              MOSAIC_GRAPHICS_BACKEND_COUNT,
+                                              &cRankedCount) ||
+        cRankedCount == 0 || cRanked[0] != MOSAICGraphicsBackendSoftwareRaster) {
+        return fail("per-API process preference did not drive the recovery chain");
+    }
+
+    setEnvironment("MOSAIC_GRAPHICS_DISABLE_BACKENDS", "software-raster");
+    if ((MOSAICGraphicsBackendProcessExclusionMask() &
+         graphicsBackendMask(Backend::SoftwareRaster)) == 0) {
+        return fail("process backend quarantine was not parsed");
+    }
+    cRankedCount = 0;
+    if (!MOSAICGraphicsRankBackendsForProcess(&cRaster, cRanked,
+                                              MOSAIC_GRAPHICS_BACKEND_COUNT,
+                                              &cRankedCount)) {
+        return fail("ranked process selection failed under quarantine");
+    }
+    if (cRankedCount > 0 && cRanked[0] == MOSAICGraphicsBackendSoftwareRaster) {
+        return fail("quarantined software backend remained first in recovery chain");
+    }
+    setEnvironment("MOSAIC_GRAPHICS_BACKEND_RASTER", nullptr);
+    setEnvironment("MOSAIC_GRAPHICS_DISABLE_BACKENDS", nullptr);
+
     cRaster.guestAPI = 0x80000000u;
     if (MOSAICGraphicsSelectBackend(&cRaster, MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
                                     &cSelected)) {
