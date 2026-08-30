@@ -35,6 +35,8 @@ targetTemplates:
         embed: true
       - target: MosaicAppKitCompat
         embed: true
+      - target: MosaicVulkanCompat
+        embed: true
       - target: MosaicMacOSCompat
         embed: true
       - target: MosaicCarbonCompat
@@ -308,6 +310,22 @@ targets:
           -framework Metal
           -framework IOSurface
           -framework QuartzCore
+  MosaicVulkanCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicVulkanCompat.c
+    dependencies:
+      - target: MosaicAppKitCompat
+    settings:
+      base:
+        PRODUCT_NAME: MVK
+        LD_DYLIB_INSTALL_NAME: "@rpath/MVK.framework/MVK"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicVulkanCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
   MosaicMacOSCompat:
     type: framework
     platform: iOS
