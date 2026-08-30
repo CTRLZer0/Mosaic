@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-30 — gate WebGPU host routing on verified facade/provider exports in every runner.
 # - 2026-08-30 — prepare locked MWG ABI inputs and stage validated optional GPU providers.
 # - 2026-08-29 — require, sign and embed the VFS File Provider extension.
 # - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
@@ -188,15 +189,22 @@ if [ ! -d "$FILE_PROVIDER_SOURCE" ]; then
 fi
 cp -R "$FILE_PROVIDER_SOURCE" "$FILE_PROVIDER_TMP"
 
+GRAPHICS_RUNNER_ARGS=()
+for slot in "${RUNNER_SLOTS[@]}"; do
+    GRAPHICS_RUNNER_ARGS+=(--runner "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex")
+done
 if [ "${#GRAPHICS_PROVIDER_ARGS[@]}" -gt 0 ]; then
-    GRAPHICS_RUNNER_ARGS=()
-    for slot in "${RUNNER_SLOTS[@]}"; do
-        GRAPHICS_RUNNER_ARGS+=(--runner "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex")
-    done
     python3 "$ROOT/tools/stage_graphics_providers.py" \
         "${GRAPHICS_PROVIDER_ARGS[@]}" \
         "${GRAPHICS_RUNNER_ARGS[@]}"
 fi
+
+# Route gates are derived from what will actually ship, not from requested
+# providers or generated-source presence. The resulting Info.plist fact is
+# covered by the final host code signature and consumed before Mach-O patching.
+python3 "$ROOT/tools/configure_packaged_graphics.py" \
+    --host-app "$OUT_APP" \
+    "${GRAPHICS_RUNNER_ARGS[@]}"
 
 xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
