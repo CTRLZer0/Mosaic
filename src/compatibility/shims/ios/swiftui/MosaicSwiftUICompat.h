@@ -7,6 +7,7 @@
  * Module: stable C ABI shared by the SwiftUI facade, runner diagnostics and
  * verified/generated semantic bridges.
  * Changelog:
+ * - 2026-08-30: add one versioned scene publication ABI for semantic bridges.
  * - 2026-08-30: expose ABI-safe SwiftUI App.main interception state.
  * - 2026-08-30: initial bootstrap-state ABI.
  */
@@ -37,11 +38,37 @@ typedef struct MosaicSwiftUICompatStateV1 {
     uint32_t reserved;
 } MosaicSwiftUICompatStateV1;
 
+typedef enum MosaicSwiftUISceneKindV1 : uint32_t {
+    MOSAIC_SWIFTUI_SCENE_WINDOW_GROUP_V1 = 0,
+    MOSAIC_SWIFTUI_SCENE_WINDOW_V1 = 1,
+    MOSAIC_SWIFTUI_SCENE_SETTINGS_V1 = 2,
+    MOSAIC_SWIFTUI_SCENE_DOCUMENT_V1 = 3,
+} MosaicSwiftUISceneKindV1;
+
+enum {
+    MOSAIC_SWIFTUI_SCENE_VISIBLE_V1 = 1u << 0,
+    MOSAIC_SWIFTUI_SCENE_FOCUSED_V1 = 1u << 1,
+};
+
 __attribute__((visibility("default")))
 uint32_t MosaicSwiftUIPrepareGuest(void);
 
 __attribute__((visibility("default")))
 const MosaicSwiftUICompatStateV1* MosaicSwiftUICompatGetStateV1(void);
+
+/// Versioned semantic boundary used by generated/verified WindowGroup, Window,
+/// Settings and Document bridges. Strings are borrowed for the duration of the
+/// call and are copied by the runner bridge before returning.
+__attribute__((visibility("default")))
+int32_t MosaicSwiftUIPublishSceneV1(
+    MosaicSwiftUISceneKindV1 kind,
+    uint32_t flags,
+    const char* semantic_id,
+    const char* title,
+    double x,
+    double y,
+    double width,
+    double height);
 
 #ifdef __cplusplus
 }
