@@ -13,12 +13,14 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Returns the exact packaged Mosaic QPA Mach-O when `guestDylib` is qcocoa and
-/// its QtCore load command proves a supported, packaged minor ABI. Returns nil
-/// for non-qcocoa images and for unsupported/missing families. The returned
-/// bytes are still an ordinary macOS/arm64 Qt plugin; the caller must feed them
-/// through Mosaic's normal iOS Mach-O patch/sign pipeline.
+/// its QtCore load command proves a supported, packaged minor ABI. `guestPath`
+/// is used as an additional identity proof because Qt platform plugins may be
+/// MH_BUNDLE images without LC_ID_DYLIB. Returns nil for non-qcocoa images and
+/// unsupported/missing families. The returned bytes still pass through the
+/// normal Mosaic iOS Mach-O patch/sign pipeline.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICQtQPAReplacementForGuestDylib(
     NSData* guestDylib,
+    NSString* _Nullable guestPath,
     NSString* _Nullable * _Nullable diagnostic);
 
 /// Filesystem staging helper retained for tooling/tests. Normal guest launch
