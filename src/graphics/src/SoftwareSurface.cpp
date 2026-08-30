@@ -6,11 +6,11 @@
  *
  * Module: bounded RGBA8 CPU framebuffer implementation.
  * Changelog:
+ * - 2026-08-30: make reset release storage without a potentially throwing shrink.
  * - 2026-08-30: initial implementation with overflow-safe allocation.
  */
 #include <mosaic/graphics/SoftwareSurface.h>
 
-#include <algorithm>
 #include <limits>
 
 namespace mosaic::graphics {
@@ -39,8 +39,8 @@ bool SoftwareSurface::resize(uint32_t width, uint32_t height) {
 }
 
 void SoftwareSurface::reset() noexcept {
-    pixels_.clear();
-    pixels_.shrink_to_fit();
+    std::vector<uint8_t> empty;
+    pixels_.swap(empty);
     width_ = 0;
     height_ = 0;
 }
