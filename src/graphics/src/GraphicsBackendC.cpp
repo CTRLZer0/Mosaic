@@ -7,6 +7,7 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: add Dawn/WebGPU, automatic preference and stricter input validation.
  * - 2026-08-30: initial implementation.
  */
 #include <mosaic/graphics/GraphicsBackendC.h>
@@ -16,14 +17,13 @@
 #include <string_view>
 
 namespace mosaic::graphics {
-namespace {
 
-std::optional<Backend> backendFromRaw(uint32_t raw) noexcept {
-    if (raw > static_cast<uint32_t>(Backend::Headless)) return std::nullopt;
+static std::optional<Backend> backendFromRaw(uint32_t raw) noexcept {
+    if (raw > static_cast<uint32_t>(Backend::DawnMetal)) return std::nullopt;
     return static_cast<Backend>(raw);
 }
 
-std::optional<GraphicsAPI> apiFromRaw(uint32_t raw) noexcept {
+static std::optional<GraphicsAPI> apiFromRaw(uint32_t raw) noexcept {
     switch (raw) {
         case static_cast<uint32_t>(GraphicsAPI::Unknown): return GraphicsAPI::Unknown;
         case static_cast<uint32_t>(GraphicsAPI::Metal): return GraphicsAPI::Metal;
@@ -32,11 +32,11 @@ std::optional<GraphicsAPI> apiFromRaw(uint32_t raw) noexcept {
         case static_cast<uint32_t>(GraphicsAPI::Vulkan): return GraphicsAPI::Vulkan;
         case static_cast<uint32_t>(GraphicsAPI::Quartz2D): return GraphicsAPI::Quartz2D;
         case static_cast<uint32_t>(GraphicsAPI::Raster): return GraphicsAPI::Raster;
+        case static_cast<uint32_t>(GraphicsAPI::WebGPU): return GraphicsAPI::WebGPU;
         default: return std::nullopt;
     }
 }
 
-}  // namespace
 }  // namespace mosaic::graphics
 
 extern "C" {
@@ -71,8 +71,11 @@ int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* require
     typed.allowHeadless = requirements->allowHeadless != 0;
 
     mosaic::graphics::GraphicsBridge bridge;
-    const auto preferred = mosaic::graphics::backendFromRaw(preferredBackend);
-    if (preferred.has_value()) bridge.setPreferredBackend(*preferred);
+    if (preferredBackend != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC) {
+        const auto preferred = mosaic::graphics::backendFromRaw(preferredBackend);
+        if (!preferred.has_value()) return 0;
+        bridge.setPreferredBackend(*preferred);
+    }
 
     const auto selected = bridge.selectBackend(typed);
     if (!selected.has_value()) return 0;
