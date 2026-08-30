@@ -35,6 +35,11 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicSigner.mm
     MosaicCertificate.mm
     MosaicLaunch.mm
+    MosaicLaunchValidation.mm
+    MosaicGuestPreparation.mm
+    MosaicRunnerExecution.mm
+    MosaicLocalGuestExecution.mm
+    MosaicLegacyInputTransport.mm
     MosaicQtQPAStaging.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
@@ -188,8 +193,6 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-set_source_files_properties(MosaicLaunch.mm PROPERTIES
-    COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 target_compile_definitions(mosaic_mobile_host PRIVATE
     MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
