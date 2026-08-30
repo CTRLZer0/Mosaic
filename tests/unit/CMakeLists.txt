@@ -117,6 +117,10 @@ add_executable(mosaic_compatibility_learning_test compatibility_learning_test.cp
 target_link_libraries(mosaic_compatibility_learning_test PRIVATE mosaic::compatibility)
 add_test(NAME compatibility_learning_contracts COMMAND mosaic_compatibility_learning_test)
 
+add_executable(mosaic_semantic_compatibility_test semantic_compatibility_test.cpp)
+target_link_libraries(mosaic_semantic_compatibility_test PRIVATE mosaic::compatibility)
+add_test(NAME semantic_compatibility_contracts COMMAND mosaic_semantic_compatibility_test)
+
 add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
 target_link_libraries(mosaic_diagnostics_window_test PRIVATE
     mosaic::diagnostics mosaic::input mosaic::windowserver)
