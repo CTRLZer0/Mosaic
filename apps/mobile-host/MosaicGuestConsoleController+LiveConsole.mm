@@ -7,6 +7,7 @@
  *         appends incrementally to TextKit instead of rebuilding UITextView
  *         contents for every line.
  * Changelog:
+ * - 2026-08-30: route native Qt window surfaces to the per-window compositor.
  * - 2026-08-29: initial implementation with bounded backlog and 30 Hz UI flush.
  */
 #import "MosaicGuestConsoleController.h"
@@ -96,6 +97,20 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
+- (void)mosaic_presentQtWindowSurfaceWithID:(uint32_t)surfaceID
+                                      width:(NSUInteger)surfaceWidth
+                                     height:(NSUInteger)surfaceHeight
+                                   inputKey:(NSString*)inputKey
+                                   windowID:(uint64_t)windowID
+                                          x:(NSInteger)x
+                                          y:(NSInteger)y
+                                      width:(NSInteger)windowWidth
+                                     height:(NSInteger)windowHeight
+                                     zOrder:(NSInteger)zOrder
+                                    visible:(BOOL)visible
+                                      alive:(BOOL)alive
+                                screenWidth:(NSInteger)screenWidth
+                               screenHeight:(NSInteger)screenHeight;
 @end
 
 @interface MosaicGuestConsoleController (LiveConsole)
@@ -192,6 +207,7 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
 
     static NSString* const marker = @"__MOSAIC_UI__";
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+    static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
     NSMutableString* ordinary = [NSMutableString string];
@@ -216,6 +232,49 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
                 [NSString stringWithFormat:@"[MosaicHost] guest frame ricevuto: %@", framePath]
                           toSession:logSessionID];
             [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
+
+        if ([line hasPrefix:qtWindowMarker]) {
+            flushOrdinary();
+            NSArray<NSString*>* fields = [[line substringFromIndex:qtWindowMarker.length]
+                componentsSeparatedByString:@","];
+            if (fields.count >= 14) {
+                uint32_t surfaceID = (uint32_t)strtoul(fields[0].UTF8String, NULL, 10);
+                NSUInteger surfaceWidth = (NSUInteger)strtoull(fields[1].UTF8String, NULL, 10);
+                NSUInteger surfaceHeight = (NSUInteger)strtoull(fields[2].UTF8String, NULL, 10);
+                NSString* inputKey = fields[3];
+                uint64_t windowID = strtoull(fields[4].UTF8String, NULL, 10);
+                NSInteger x = (NSInteger)strtoll(fields[5].UTF8String, NULL, 10);
+                NSInteger y = (NSInteger)strtoll(fields[6].UTF8String, NULL, 10);
+                NSInteger windowWidth = (NSInteger)strtoll(fields[7].UTF8String, NULL, 10);
+                NSInteger windowHeight = (NSInteger)strtoll(fields[8].UTF8String, NULL, 10);
+                NSInteger zOrder = (NSInteger)strtoll(fields[9].UTF8String, NULL, 10);
+                BOOL visible = strtol(fields[10].UTF8String, NULL, 10) != 0;
+                BOOL alive = strtol(fields[11].UTF8String, NULL, 10) != 0;
+                NSInteger screenWidth = (NSInteger)strtoll(fields[12].UTF8String, NULL, 10);
+                NSInteger screenHeight = (NSInteger)strtoll(fields[13].UTF8String, NULL, 10);
+                [logManager appendLine:
+                    [NSString stringWithFormat:
+                        @"[MosaicHost] Qt window=%llu surface=%u frame=%ld,%ld %ldx%ld z=%ld visible=%d alive=%d",
+                        (unsigned long long)windowID, surfaceID,
+                        (long)x, (long)y, (long)windowWidth, (long)windowHeight,
+                        (long)zOrder, visible, alive]
+                              toSession:logSessionID];
+                [self mosaic_presentQtWindowSurfaceWithID:surfaceID
+                                                    width:surfaceWidth
+                                                   height:surfaceHeight
+                                                 inputKey:inputKey
+                                                 windowID:windowID
+                                                        x:x y:y
+                                                    width:windowWidth
+                                                   height:windowHeight
+                                                   zOrder:zOrder
+                                                  visible:visible
+                                                    alive:alive
+                                              screenWidth:screenWidth
+                                             screenHeight:screenHeight];
+            }
             continue;
         }
 
