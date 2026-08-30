@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: type-safe, process-lifetime AppKit system colors required by Qt Cocoa bootstrap.
  * Changelog:
- * - 2026-08-30 — preflight critical Qt Cocoa bootstrap selectors and scalar ABIs.
+ * - 2026-08-30 — preflight load-order-independent Qt Cocoa bootstrap contracts.
  * - 2026-08-30 — retain system colors for Qt's static raw NSColor pointer table.
  * - 2026-08-29 — harden palette validation for the iPhoneOS Objective-C compiler.
  * - 2026-08-29 — guarantee Qt 6.8 palette selectors return NSColor objects.
@@ -252,10 +252,10 @@ static BOOL MosaicQtBootstrapMethodMatches(const MosaicQtBootstrapMethodContract
 }
 
 static void MosaicQtPreflightBootstrapContracts(void) {
-    // Only lock exact encodings for scalar/object methods whose arm64 ABI is
-    // stable and already part of Mosaic's explicit contract. Struct-returning
-    // geometry methods are checked for presence but not string-identical type
-    // encodings because SDK typedef spelling can legitimately vary.
+    // This installer is intentionally earlier than the NSOpenGL installers in
+    // MosaicAppKitRuntime.m, so only validate classes/methods whose final
+    // implementation is already available here. OpenGL ABI validation lives in
+    // MosaicAppKitQtOpenGLSemanticPatch.inc after those methods are installed.
     static const MosaicQtBootstrapMethodContract contracts[] = {
         {"NSApplication", "sharedApplication", "@@:", YES},
         {"NSApplication", "effectiveAppearance", "@@:", NO},
@@ -266,13 +266,6 @@ static void MosaicQtPreflightBootstrapContracts(void) {
         {"NSWindow", "backingScaleFactor", "d@:", NO},
         {"NSView", "bounds", NULL, NO},
         {"NSView", "convertRectToBacking:", NULL, NO},
-        {"NSOpenGLPixelFormat", "numberOfVirtualScreens", "i@:", NO},
-        {"NSOpenGLPixelFormat", "getValues:forAttribute:forVirtualScreen:", "v@:^iIi", NO},
-        {"NSOpenGLContext", "currentVirtualScreen", "i@:", NO},
-        {"NSOpenGLContext", "setCurrentVirtualScreen:", "v@:i", NO},
-        {"NSOpenGLContext", "pixelFormat", "@@:", NO},
-        {"NSOpenGLContext", "makeCurrentContext", "v@:", NO},
-        {"NSOpenGLContext", "setView:", "v@:@", NO},
     };
 
     const BOOL diagnostics = getenv("MOSAIC_DIAGNOSTICS") != NULL;
