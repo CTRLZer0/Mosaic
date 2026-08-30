@@ -1,0 +1,27 @@
+{
+  "name": "swiftui-scene-lifecycle",
+  "description": "Observe and then differentially verify SwiftUI App, WindowGroup, Window and Settings lifecycle contracts without promoting raw ABI observations to executable semantics.",
+  "target": {
+    "fixture": "../fixtures/SwiftUISceneProbe.swift",
+    "framework": "SwiftUI",
+    "deploymentTarget": "13.0"
+  },
+  "interactions": [
+    { "type": "launch" },
+    { "type": "scene-open", "semanticID": "primary" },
+    { "type": "scene-open", "semanticID": "inspector" },
+    { "type": "scene-open", "semanticID": "settings" },
+    { "type": "scene-close", "semanticID": "inspector" }
+  ],
+  "traces": [
+    "swiftui-abi-symbols",
+    "application-lifecycle",
+    "scene-lifecycle",
+    "windowserver"
+  ],
+  "promotion": {
+    "observationTrust": "abi-only",
+    "requiredExecutableTrust": "differentially-verified"
+  },
+  "expected": "Equivalent scene identity, lifecycle ordering and observable WindowServer state after normalization."
+}
