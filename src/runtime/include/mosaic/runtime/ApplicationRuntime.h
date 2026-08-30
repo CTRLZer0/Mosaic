@@ -23,6 +23,7 @@
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
 #include <mosaic/runtime/ExecutionPlanner.h>
+#include <mosaic/runtime/SwiftUIBootstrap.h>
 
 namespace mosaic::runtime {
 
@@ -128,6 +129,17 @@ public:
     /// policy as the native launch path.
     ExecutionPlan planExecution(const compatibility::CompatibilityReport& report,
                                 const exec::ProviderRegistry& providers) const;
+
+    /// Resolve SwiftUI bootstrap through the same report and ShimRegistry used
+    /// by compatibility analysis and Mach-O rewriting. Frontends therefore do
+    /// not need a second SwiftUI policy implementation.
+    SwiftUIBootstrapPlan planSwiftUIBootstrap(
+        const compatibility::CompatibilityReport& report,
+        const compatibility::ShimRegistry& registry,
+        const SwiftUIBootstrapCapabilities& capabilities = {}) const {
+        return SwiftUIBootstrapPlanner().plan(report.swiftRuntime, registry, capabilities);
+    }
+
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
 
