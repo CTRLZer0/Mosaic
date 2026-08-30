@@ -18,6 +18,8 @@
 #import "MosaicQtQPAStaging.h"
 #import "MosaicSigner.h"
 
+#include <cstring>
+
 namespace {
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
@@ -134,7 +136,7 @@ static BOOL CachedDylibUsable(NSString* dylibPath,
             const auto* dylib = reinterpret_cast<const dylib_command*>(cursor);
             const uint32_t nameOffset = dylib->dylib.name.offset;
             if (nameOffset >= command->cmdsize ||
-                memchr(cursor + nameOffset, '\0', command->cmdsize - nameOffset) == nullptr) return NO;
+                std::memchr(cursor + nameOffset, '\0', command->cmdsize - nameOffset) == nullptr) return NO;
             hasValidInstallName = YES;
         }
         cursor += command->cmdsize;
@@ -417,7 +419,8 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             const BOOL executableHandoffImage = info.filetype == MH_EXECUTE;
             NSString* qpaDiagnostic = nil;
             if (!executableHandoffImage) {
-                NSData* qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(image, &qpaDiagnostic);
+                NSData* qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
+                    image, relative, &qpaDiagnostic);
                 if (qpaReplacement != nil) {
                     image = qpaReplacement;
                     info = MOSAICParseMachO(image, nil);
