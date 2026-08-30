@@ -16,14 +16,15 @@
 
 namespace mosaic::process::detail {
 
-const std::array<std::string_view, 42> kCommands{
+const std::array<std::string_view, 44> kCommands{
     "[",        "basename", "bash",    "cat",      "cd",      "chmod",
     "command",  "cp",       "date",    "dirname",  "echo",    "env",
     "export",   "false",    "grep",    "head",     "id",      "install",
-    "ln",       "ls",       "mkdir",   "mktemp",   "mv",      "printenv",
-    "printf",   "pwd",      "readlink", "realpath", "rm",     "rmdir",
-    "sh",       "sort",     "stat",    "tail",     "test",    "touch",
-    "true",     "type",     "uname",   "uniq",     "unset",   "wc",
+    "ln",       "ls",       "mkdir",   "mktemp",   "mosaic-procbench", "mv",
+    "printenv", "printf",   "pwd",      "readlink", "realpath", "rm",
+    "rmdir",    "sh",       "sort",     "stat",     "tail",     "tar",
+    "test",     "touch",    "true",     "type",     "uname",    "uniq",
+    "unset",    "wc",
 };
 
 bool isVariableStart(char value) {

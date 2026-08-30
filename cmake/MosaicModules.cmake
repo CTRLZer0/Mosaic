@@ -7,9 +7,14 @@ function(mosaic_enable_warnings target)
             target_compile_options(${target} PRIVATE /WX)
         endif()
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        # Keep the warning set on C/C++/Objective-C sources only.  Experimental
+        # iOS targets may also contain Swift sources; Swift 6 rejects these
+        # clang-only switches when CMake emits them as target-wide options.
+        target_compile_options(${target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wall;-Wextra;-Wpedantic>")
         if(MOSAIC_WARNINGS_AS_ERRORS)
-            target_compile_options(${target} PRIVATE -Werror)
+            target_compile_options(${target} PRIVATE
+                "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Werror>")
         endif()
     endif()
 endfunction()
