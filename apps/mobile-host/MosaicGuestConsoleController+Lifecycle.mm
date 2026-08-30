@@ -6,6 +6,7 @@
  * Module: forwards close/eviction requests to the exact runner generation and
  * consumes lifecycle-only guest control events without creating a second IPC.
  * Changelog:
+ * - 2026-08-30: validate SwiftUI scene instance create/update/close ordering.
  * - 2026-08-30: consume SwiftUI lifecycle events from the shared __MOSAIC_UI__ lane.
  * - 2026-08-29: debounce duplicate close requests while allowing timed retries.
  * - 2026-08-29: initial implementation.
@@ -17,6 +18,7 @@
 #import "MosaicRunnerTransport.h"
 
 #import <objc/runtime.h>
+#include <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -24,6 +26,8 @@ static const void* kMosaicLastTerminationRequestTimeKey =
     &kMosaicLastTerminationRequestTimeKey;
 static const void* kMosaicSwiftUILifecycleEventKey =
     &kMosaicSwiftUILifecycleEventKey;
+static const void* kMosaicSwiftUISceneInstancesKey =
+    &kMosaicSwiftUISceneInstancesKey;
 static const NSTimeInterval kMosaicTerminationDebounceInterval = 1.25;
 
 @interface MosaicGuestConsoleController (LifecyclePrivateAccess)
@@ -32,6 +36,16 @@ static const NSTimeInterval kMosaicTerminationDebounceInterval = 1.25;
 - (void)mosaic_swiftui_enqueueGuestState:(NSDictionary*)state;
 @end
 
+static BOOL MosaicDecimalString(NSString* value) {
+    if (![value isKindOfClass:NSString.class] || value.length == 0) return NO;
+    static NSCharacterSet* nonDigits;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        nonDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+    });
+    return [value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+}
+
 static BOOL MosaicSwiftUIValidateLifecycleEvent(
     MosaicGuestConsoleController* controller,
     NSDictionary* state,
@@ -39,12 +53,8 @@ static BOOL MosaicSwiftUIValidateLifecycleEvent(
     uint64_t* generation) {
     NSNumber* schema = state[@"schema"];
     NSString* frameKey = state[@"frameKey"];
-    NSString* bridge = state[@"bridge"];
-    NSString* ownership = state[@"ownership"];
     if (![schema isKindOfClass:NSNumber.class] || schema.integerValue != 1 ||
-        ![frameKey isKindOfClass:NSString.class] || frameKey.length == 0 ||
-        ![bridge isKindOfClass:NSString.class] || bridge.length == 0 ||
-        ![ownership isKindOfClass:NSString.class] || ownership.length == 0) {
+        ![frameKey isKindOfClass:NSString.class] || frameKey.length == 0) {
         return NO;
     }
 
@@ -67,17 +77,57 @@ static BOOL MosaicSwiftUIValidateLifecycleEvent(
     NSString* declaredGeneration = [state[@"generation"] isKindOfClass:NSString.class]
         ? state[@"generation"] : nil;
     if (declaredSlot.length > 0 &&
-        declaredSlot.unsignedIntegerValue != parsedSlot) {
+        (!MosaicDecimalString(declaredSlot) ||
+         declaredSlot.unsignedIntegerValue != parsedSlot)) {
         return NO;
     }
     if (declaredGeneration.length > 0 &&
-        declaredGeneration.unsignedLongLongValue != parsedGeneration) {
+        (!MosaicDecimalString(declaredGeneration) ||
+         declaredGeneration.unsignedLongLongValue != parsedGeneration)) {
         return NO;
     }
 
     if (slot != NULL) *slot = parsedSlot;
     if (generation != NULL) *generation = parsedGeneration;
     return YES;
+}
+
+static BOOL MosaicSwiftUIValidateSceneGeometry(NSDictionary* state) {
+    NSNumber* x = state[@"x"];
+    NSNumber* y = state[@"y"];
+    NSNumber* width = state[@"width"];
+    NSNumber* height = state[@"height"];
+    if (![x isKindOfClass:NSNumber.class] || ![y isKindOfClass:NSNumber.class] ||
+        ![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class]) {
+        return NO;
+    }
+    const double xValue = x.doubleValue;
+    const double yValue = y.doubleValue;
+    const double widthValue = width.doubleValue;
+    const double heightValue = height.doubleValue;
+    return isfinite(xValue) && isfinite(yValue) &&
+           isfinite(widthValue) && isfinite(heightValue) &&
+           widthValue > 0.0 && heightValue > 0.0;
+}
+
+static NSMutableSet<NSString*>* MosaicSwiftUISceneInstances(
+    MosaicGuestConsoleController* controller) {
+    NSMutableSet<NSString*>* instances = objc_getAssociatedObject(
+        controller, kMosaicSwiftUISceneInstancesKey);
+    if (instances != nil) return instances;
+    instances = [NSMutableSet set];
+    objc_setAssociatedObject(controller, kMosaicSwiftUISceneInstancesKey,
+                             instances, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return instances;
+}
+
+static NSString* MosaicSwiftUIValidatedSceneInstanceID(NSDictionary* state) {
+    NSString* instanceID = [state[@"instanceID"] isKindOfClass:NSString.class]
+        ? state[@"instanceID"] : nil;
+    if (!MosaicDecimalString(instanceID) || instanceID.unsignedLongLongValue == 0) {
+        return nil;
+    }
+    return instanceID;
 }
 
 @implementation MosaicGuestConsoleController (Lifecycle)
@@ -115,8 +165,15 @@ static BOOL MosaicSwiftUIValidateLifecycleEvent(
                              [state copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if ([kind isEqualToString:@"swiftui-app-main"]) {
-        NSString* bridge = state[@"bridge"];
-        NSString* ownership = state[@"ownership"];
+        NSString* bridge = [state[@"bridge"] isKindOfClass:NSString.class]
+            ? state[@"bridge"] : nil;
+        NSString* ownership = [state[@"ownership"] isKindOfClass:NSString.class]
+            ? state[@"ownership"] : nil;
+        if (bridge.length == 0 || ownership.length == 0) {
+            [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                @"SwiftUI App.main event rejected: missing bridge/ownership"];
+            return;
+        }
         [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
             [NSString stringWithFormat:
                 @"SwiftUI App.main observed via %@ on Slot%lu/g%llu (%@)",
@@ -124,6 +181,82 @@ static BOOL MosaicSwiftUIValidateLifecycleEvent(
                 (unsigned long)slot,
                 (unsigned long long)generation,
                 ownership]];
+        return;
+    }
+
+    NSString* instanceID = MosaicSwiftUIValidatedSceneInstanceID(state);
+    if (instanceID.length == 0) {
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            [NSString stringWithFormat:@"%@ rejected: invalid scene instance id", kind]];
+        return;
+    }
+
+    NSMutableSet<NSString*>* instances = MosaicSwiftUISceneInstances(self);
+    if ([kind isEqualToString:@"swiftui-scene-create"]) {
+        NSString* semanticID = [state[@"semanticID"] isKindOfClass:NSString.class]
+            ? state[@"semanticID"] : nil;
+        NSString* sceneKind = [state[@"sceneKind"] isKindOfClass:NSString.class]
+            ? state[@"sceneKind"] : nil;
+        static NSSet<NSString*>* supportedKinds;
+        static dispatch_once_t sceneKindsOnce;
+        dispatch_once(&sceneKindsOnce, ^{
+            supportedKinds = [NSSet setWithArray:@[
+                @"window-group", @"window", @"settings", @"document"
+            ]];
+        });
+        if (semanticID.length == 0 || semanticID.length > 1024 ||
+            ![supportedKinds containsObject:sceneKind] ||
+            !MosaicSwiftUIValidateSceneGeometry(state)) {
+            [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                @"SwiftUI scene create rejected: invalid semantic descriptor"];
+            return;
+        }
+
+        @synchronized (self) {
+            if ([instances containsObject:instanceID]) {
+                [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                    @"SwiftUI scene create rejected: duplicate instance id"];
+                return;
+            }
+            [instances addObject:instanceID];
+        }
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            [NSString stringWithFormat:@"SwiftUI scene created %@ (%@/%@)",
+             instanceID, sceneKind, semanticID]];
+        return;
+    }
+
+    if ([kind isEqualToString:@"swiftui-scene-update"]) {
+        if (!MosaicSwiftUIValidateSceneGeometry(state)) {
+            [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                @"SwiftUI scene update rejected: invalid geometry"];
+            return;
+        }
+        @synchronized (self) {
+            if (![instances containsObject:instanceID]) {
+                [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                    @"SwiftUI scene update rejected: unknown instance id"];
+                return;
+            }
+        }
+        // Deliberately do not shadow geometry/focus/visibility here. Once the
+        // managed bridge is enabled those values go directly to WindowServer.
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            [NSString stringWithFormat:@"SwiftUI scene updated %@", instanceID]];
+        return;
+    }
+
+    if ([kind isEqualToString:@"swiftui-scene-close"]) {
+        @synchronized (self) {
+            if (![instances containsObject:instanceID]) {
+                [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                    @"SwiftUI scene close rejected: unknown instance id"];
+                return;
+            }
+            [instances removeObject:instanceID];
+        }
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            [NSString stringWithFormat:@"SwiftUI scene closed %@", instanceID]];
         return;
     }
 
