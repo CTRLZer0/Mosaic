@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: scene bootstrap, external document routing and Mosaic deep links.
  * Changelog:
+ * - 2026-08-30: expose packaging-verified WebGPU facade readiness before Mach-O patching.
  * - 2026-08-30: synchronize active ABI compatibility data into isolated runner slots.
  * - 2026-08-29: expose the shared active compatibility-pack directory before runtime bootstrap.
  * - 2026-08-29: initialize the official toolchain source before onboarding.
@@ -50,6 +51,17 @@ static void MosaicConfigureCompatibilityPackEnvironment(void) {
                             withIntermediateDirectories:YES attributes:nil error:nil];
     const char* path = rootURL.path.fileSystemRepresentation;
     if (path != nullptr && path[0] != '\0') setenv("MOSAIC_SUPPORT_PACK_DIR", path, 1);
+}
+
+static void MosaicConfigurePackagedGraphicsEnvironment(void) {
+    id value = NSBundle.mainBundle.infoDictionary[@"MosaicWebGPUFacadeReady"];
+    const BOOL webGPUReady =
+        [value respondsToSelector:@selector(boolValue)] && [value boolValue];
+    if (webGPUReady) {
+        setenv("MOSAIC_WEBGPU_FACADE_READY", "1", 1);
+    } else {
+        unsetenv("MOSAIC_WEBGPU_FACADE_READY");
+    }
 }
 
 @interface MosaicMobileSceneDelegate : UIResponder <UIApplicationDelegate, UIWindowSceneDelegate>
@@ -234,6 +246,7 @@ static void MosaicConfigureCompatibilityPackEnvironment(void) {
 
 int main(int argc, char* argv[]) {
     @autoreleasepool {
+        MosaicConfigurePackagedGraphicsEnvironment();
         MosaicConfigureCompatibilityPackEnvironment();
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
         [MOSAICDiagnosticsManager.sharedManager startMonitoring];
