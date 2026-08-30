@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: C-compatible facade over the graphics backend registry for Objective-C
- * shims and runtime components that must not depend on C++ ABI details.
+ * shims, diagnostics and runtime components that must not depend on C++ ABI details.
  * Changelog:
+ * - 2026-08-30: expose bounded backend inventory, name parsing and process preference.
  * - 2026-08-30: add Dawn/WebGPU identifiers and portable symbol visibility.
  * - 2026-08-30: initial backend query, selection and symbol-resolution ABI.
  */
@@ -38,6 +39,7 @@ typedef enum MOSAICGraphicsBackend {
 } MOSAICGraphicsBackend;
 
 #define MOSAIC_GRAPHICS_BACKEND_AUTOMATIC UINT32_MAX
+#define MOSAIC_GRAPHICS_BACKEND_COUNT 8u
 
 typedef enum MOSAICGraphicsAPI {
     MOSAICGraphicsAPIUnknown = 0,
@@ -62,6 +64,28 @@ typedef struct MOSAICGraphicsBackendRequirements {
     uint8_t allowHeadless;
 } MOSAICGraphicsBackendRequirements;
 
+typedef struct MOSAICGraphicsBackendInfo {
+    uint32_t backend;
+    uint32_t guestAPIs;
+    int32_t priority;
+    uint8_t available;
+    uint8_t presentation;
+    uint8_t offscreen;
+    uint8_t compute;
+    uint8_t sharedContexts;
+    uint8_t externalMemory;
+    uint8_t nativeHostAPI;
+    uint8_t translationLayer;
+    uint8_t software;
+    const char* name;
+} MOSAICGraphicsBackendInfo;
+
+MOSAIC_GRAPHICS_C_EXPORT
+uint32_t MOSAICGraphicsBackendGetCount(void);
+
+MOSAIC_GRAPHICS_C_EXPORT
+int MOSAICGraphicsBackendGetInfo(uint32_t index, MOSAICGraphicsBackendInfo* info);
+
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsBackendIsAvailable(uint32_t backend);
 
@@ -69,9 +93,24 @@ MOSAIC_GRAPHICS_C_EXPORT
 const char* MOSAICGraphicsBackendGetName(uint32_t backend);
 
 MOSAIC_GRAPHICS_C_EXPORT
+int MOSAICGraphicsBackendFromName(const char* name, uint32_t* backend);
+
+// Returns MOSAIC_GRAPHICS_BACKEND_AUTOMATIC when no valid process preference
+// was requested. Invalid values are ignored rather than becoming unsafe ids.
+MOSAIC_GRAPHICS_C_EXPORT
+uint32_t MOSAICGraphicsBackendProcessPreference(void);
+
+MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsSelectBackend(const MOSAICGraphicsBackendRequirements* requirements,
                                 uint32_t preferredBackend,
                                 uint32_t* selectedBackend);
+
+// Applies MOSAIC_GRAPHICS_BACKEND when present, then falls back through the
+// same typed requirement policy as MOSAICGraphicsSelectBackend.
+MOSAIC_GRAPHICS_C_EXPORT
+int MOSAICGraphicsSelectBackendForProcess(
+    const MOSAICGraphicsBackendRequirements* requirements,
+    uint32_t* selectedBackend);
 
 MOSAIC_GRAPHICS_C_EXPORT
 void* MOSAICGraphicsResolveBackendSymbol(uint32_t backend, const char* symbol);
