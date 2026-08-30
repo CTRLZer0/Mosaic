@@ -7,12 +7,14 @@
  * Module: guest-API to host-backend capability discovery, deterministic
  * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-08-30: add optional Dawn/WebGPU-to-Metal backend discovery.
  * - 2026-08-30: separate guest graphics APIs from host backends and add
  *   OpenGLES, CoreGraphics, software and headless backend capabilities.
  * - 2026-08-27: expose the real host Metal device capability.
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -29,7 +31,10 @@ enum class Backend : uint8_t {
     NativeCoreGraphics = 4,
     SoftwareRaster = 5,
     Headless = 6,
+    DawnMetal = 7,
 };
+
+inline constexpr size_t kGraphicsBackendCount = 8;
 
 enum class GraphicsAPI : uint32_t {
     Unknown = 0,
@@ -39,6 +44,7 @@ enum class GraphicsAPI : uint32_t {
     Vulkan = 1u << 3u,
     Quartz2D = 1u << 4u,
     Raster = 1u << 5u,
+    WebGPU = 1u << 6u,
 };
 
 constexpr uint32_t graphicsAPIMask(GraphicsAPI api) noexcept {
@@ -93,12 +99,13 @@ public:
     static std::vector<BackendInfo> enumerateBackends();
     static bool backendSatisfies(Backend backend, const BackendRequirements& requirements);
 
-    // Resolves entry points only from the selected backend. Optional ANGLE and
-    // MoltenVK paths are discovered at runtime, so Mosaic does not acquire a
-    // hard dependency on either translation layer.
+    // Resolves entry points only from the selected backend. Optional translation
+    // frameworks are discovered at runtime, so the core has no hard dependency
+    // on ANGLE, MoltenVK or Dawn.
     static void* resolveBackendSymbol(Backend backend, std::string_view symbol);
 
     static std::string_view backendName(Backend backend) noexcept;
+    static std::optional<Backend> backendFromName(std::string_view name) noexcept;
     static std::string_view graphicsAPIName(GraphicsAPI api) noexcept;
 
     static bool nativeMetalAvailable();
@@ -106,6 +113,7 @@ public:
     static bool nativeCoreGraphicsAvailable();
     static bool angleAvailable();
     static bool moltenVKAvailable();
+    static bool dawnAvailable();
 
 private:
     Backend backend_ = Backend::NativeMetal;
