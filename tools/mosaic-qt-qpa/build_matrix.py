@@ -2,7 +2,7 @@
 """Build exact-minor Mosaic Qt QPA facades from preinstalled Qt SDKs.
 
 This tool never downloads Qt. Each --qt-prefix entry is FAMILY=PATH, for
-example --qt-prefix 6.8=/opt/Qt/6.8.3/macos. CMake verifies that the selected
+example --qt-prefix 6.5=/opt/Qt/6.5.3/macos. CMake verifies that the selected
 SDK actually belongs to the requested private-ABI family.
 """
 
@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 
-SUPPORTED = ("6.8", "6.9", "6.10", "6.11")
+SUPPORTED = ("6.5", "6.6", "6.7", "6.8", "6.9", "6.10", "6.11")
 
 
 def parse_prefix(value: str) -> tuple[str, Path]:
