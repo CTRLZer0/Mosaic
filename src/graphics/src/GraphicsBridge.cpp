@@ -6,6 +6,7 @@
  *
  * Module: portable backend capabilities and deterministic guest-API routing.
  * Changelog:
+ * - 2026-08-30: promote Dawn to guest-ready only when the MWG facade reports a complete ABI.
  * - 2026-08-30: gate backend selection on guest-ABI/runtime readiness.
  * - 2026-08-30: expose deterministic ranked fallback chains and quarantine masks.
  * - 2026-08-30: add Dawn/WebGPU and per-guest-API backend ranking.
@@ -119,9 +120,9 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .externalMemory = false,
                 .nativeHostAPI = false,
                 .translationLayer = true,
-                // Discovery is implemented, but the version-pinned webgpu.h
-                // guest facade is deliberately not exposed yet. Never route a
-                // guest into a provider whose ABI Mosaic cannot honor.
+                // backendInfo() replaces this with the live MWG readiness state.
+                // Keeping the static default false ensures the portable core
+                // never selects a provider merely because Dawn was discovered.
                 .guestRuntimeReady = false,
             };
     }
@@ -202,12 +203,18 @@ bool GraphicsBridge::supportsBackend(Backend backend) {
 }
 
 BackendInfo GraphicsBridge::backendInfo(Backend backend) {
+    auto capabilities = capabilitiesFor(backend);
+    if (backend == Backend::DawnMetal) {
+        // The WebGPU facade is a separate framework so the provider can remain
+        // optional. Probe it at runtime instead of creating a link-time cycle.
+        capabilities.guestRuntimeReady = dawnGuestFacadeReady();
+    }
     return {
         .backend = backend,
         .name = backendName(backend),
         .available = supportsBackend(backend),
         .priority = priorityFor(backend),
-        .capabilities = capabilitiesFor(backend),
+        .capabilities = capabilities,
     };
 }
 
@@ -335,6 +342,7 @@ bool GraphicsBridge::nativeCoreGraphicsAvailable() { return false; }
 bool GraphicsBridge::angleAvailable() { return false; }
 bool GraphicsBridge::moltenVKAvailable() { return false; }
 bool GraphicsBridge::dawnAvailable() { return false; }
+bool GraphicsBridge::dawnGuestFacadeReady() { return false; }
 void* GraphicsBridge::resolveBackendSymbol(Backend, std::string_view) { return nullptr; }
 void* GraphicsBridge::forwardMetalDevice() { return nullptr; }
 #endif
