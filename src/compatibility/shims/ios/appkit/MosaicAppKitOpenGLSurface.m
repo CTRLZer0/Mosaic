@@ -9,6 +9,7 @@
  * the current framebuffer into a per-context double-buffered IOSurface so the
  * QPA can attach that frame to the exact QWindow being swapped.
  * Changelog:
+ * - 2026-08-30 — emit a durable readiness marker for physical-device FreeCAD validation.
  * - 2026-08-30 — add QPA-scoped BGRA IOSurface readback and frame pacing.
  */
 
@@ -18,6 +19,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -56,6 +58,7 @@ static char kMosaicQPAOpenGLSurfaceStateKey;
     BOOL lastPixelHashValid;
     IOSurfaceID lastSurfaceID;
     CFAbsoluteTime lastFrameTime;
+    BOOL loggedReady;
 }
 @end
 
@@ -253,5 +256,14 @@ uint32_t MosaicOpenGLContextCopyFrameToIOSurface(void* contextPointer,
     state->lastPixelHashValid = YES;
     state->lastSurfaceID = IOSurfaceGetID(surface);
     state->lastFrameTime = now;
+    if (!state->loggedReady && state->lastSurfaceID != 0) {
+        state->loggedReady = YES;
+        fprintf(stderr,
+                "[MosaicOpenGL] QPA IOSurface readback ready id=%u size=%ux%u\n",
+                (unsigned int)state->lastSurfaceID,
+                (unsigned int)requestedWidth,
+                (unsigned int)requestedHeight);
+        fflush(stderr);
+    }
     return (uint32_t)state->lastSurfaceID;
 }
