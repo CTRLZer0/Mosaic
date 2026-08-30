@@ -6,6 +6,7 @@
  * Module: per-NSOpenGLContext EAGL backend, realized framebuffer capabilities,
  * readback and generation-scoped frame publication.
  * Changelog:
+ * - 2026-08-30 — make the per-context backend valid Objective-C and release owned readback storage.
  * - 2026-08-30 — replace process-global GL state with per-context EAGL/share-group backends.
  * - 2026-08-30 — back advertised depth24/stencil8 capabilities with a real packed attachment.
  * - 2026-08-30 — resize context framebuffers from the bound Cocoa view instead of one global size.
@@ -22,6 +23,7 @@
 
 #include <dlfcn.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +65,12 @@ static BOOL MosaicLoggedThermalThrottle = NO;
 static void MosaicLogOpenGLState(const char* message) {
     fprintf(stderr, "[MosaicOpenGL] %s\n", message);
     fflush(stderr);
+}
+
+static void MosaicReleaseFrameProvider(void* info, const void* data, size_t size) {
+    (void)info;
+    (void)size;
+    free((void*)data);
 }
 
 __attribute__((visibility("default")))
@@ -108,6 +116,7 @@ void* MosaicOpenGLESResolve(const char* name) {
 }
 
 - (void)dealloc {
+    free(readbackPixels);
     readbackPixels = NULL;
     readbackCapacity = 0;
 }
@@ -164,19 +173,19 @@ static MOSAICOpenGLBackendState* MosaicBackendForContext(id context, BOOL create
 
 static void MosaicDeleteFramebufferObjects(MOSAICOpenGLBackendState* backend) {
     if (backend == nil || backend.eaglContext == nil) return;
-    EAGLContext* previous = EAGLContext.currentContext;
+    EAGLContext* previous = [EAGLContext currentContext];
     [EAGLContext setCurrentContext:backend.eaglContext];
 
     typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
     DeleteProc deleteFramebuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteFramebuffers");
     DeleteProc deleteTextures = (DeleteProc)MosaicOpenGLESResolve("glDeleteTextures");
     DeleteProc deleteRenderbuffers = (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
-    if (backend.framebuffer != 0 && deleteFramebuffers != NULL)
-        deleteFramebuffers(1, &_framebuffer);
-    if (backend.colorTexture != 0 && deleteTextures != NULL)
-        deleteTextures(1, &_colorTexture);
-    if (backend.depthStencilRenderbuffer != 0 && deleteRenderbuffers != NULL)
-        deleteRenderbuffers(1, &_depthStencilRenderbuffer);
+    MosaicGLuint framebuffer = backend.framebuffer;
+    MosaicGLuint colorTexture = backend.colorTexture;
+    MosaicGLuint depthStencil = backend.depthStencilRenderbuffer;
+    if (framebuffer != 0 && deleteFramebuffers != NULL) deleteFramebuffers(1, &framebuffer);
+    if (colorTexture != 0 && deleteTextures != NULL) deleteTextures(1, &colorTexture);
+    if (depthStencil != 0 && deleteRenderbuffers != NULL) deleteRenderbuffers(1, &depthStencil);
 
     backend.framebuffer = 0;
     backend.colorTexture = 0;
@@ -232,37 +241,40 @@ static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
         return NO;
     }
 
-    genFramebuffers(1, &backend->_framebuffer);
-    bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
-    genTextures(1, &backend->_colorTexture);
-    bindTexture(kMosaicGLTexture2D, backend.colorTexture);
+    MosaicGLuint framebuffer = 0;
+    MosaicGLuint colorTexture = 0;
+    genFramebuffers(1, &framebuffer);
+    backend.framebuffer = framebuffer;
+    bindFramebuffer(kMosaicGLFramebuffer, framebuffer);
+    genTextures(1, &colorTexture);
+    backend.colorTexture = colorTexture;
+    bindTexture(kMosaicGLTexture2D, colorTexture);
     texParameteri(kMosaicGLTexture2D, 0x2801, 0x2601);
     texParameteri(kMosaicGLTexture2D, 0x2800, 0x2601);
     texImage2D(kMosaicGLTexture2D, 0, kMosaicGLRGBA,
                backend.width, backend.height, 0,
                kMosaicGLRGBA, kMosaicGLUnsignedByte, NULL);
     framebufferTexture2D(kMosaicGLFramebuffer, kMosaicGLColorAttachment0,
-                         kMosaicGLTexture2D, backend.colorTexture, 0);
+                         kMosaicGLTexture2D, colorTexture, 0);
 
     if (genRenderbuffers != NULL && bindRenderbuffer != NULL &&
         renderbufferStorage != NULL && framebufferRenderbuffer != NULL) {
-        genRenderbuffers(1, &backend->_depthStencilRenderbuffer);
-        bindRenderbuffer(kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+        MosaicGLuint depthStencil = 0;
+        genRenderbuffers(1, &depthStencil);
+        backend.depthStencilRenderbuffer = depthStencil;
+        bindRenderbuffer(kMosaicGLRenderbuffer, depthStencil);
         renderbufferStorage(kMosaicGLRenderbuffer, kMosaicGLDepth24Stencil8,
                             backend.width, backend.height);
         framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLDepthAttachment,
-                                kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+                                kMosaicGLRenderbuffer, depthStencil);
         framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLStencilAttachment,
-                                kMosaicGLRenderbuffer, backend.depthStencilRenderbuffer);
+                                kMosaicGLRenderbuffer, depthStencil);
     }
 
-    const MosaicGLenum status = checkFramebuffer(kMosaicGLFramebuffer);
+    MosaicGLenum status = checkFramebuffer(kMosaicGLFramebuffer);
     backend.framebufferReady = status == kMosaicGLFramebufferComplete;
     backend.hasDepthStencil = backend.framebufferReady && backend.depthStencilRenderbuffer != 0;
     if (!backend.framebufferReady && backend.depthStencilRenderbuffer != 0) {
-        // A GLES2 implementation without packed depth/stencil support is still
-        // allowed to expose a truthful color-only target; do not claim 24/8 in
-        // the pixel format in that case.
         if (framebufferRenderbuffer != NULL) {
             framebufferRenderbuffer(kMosaicGLFramebuffer, kMosaicGLDepthAttachment,
                                     kMosaicGLRenderbuffer, 0);
@@ -272,8 +284,8 @@ static BOOL MosaicCreateFramebufferIfNeeded(MOSAICOpenGLBackendState* backend) {
         typedef void (*DeleteProc)(MosaicGLsizei, const MosaicGLuint*);
         DeleteProc deleteRenderbuffers =
             (DeleteProc)MosaicOpenGLESResolve("glDeleteRenderbuffers");
-        if (deleteRenderbuffers != NULL)
-            deleteRenderbuffers(1, &backend->_depthStencilRenderbuffer);
+        MosaicGLuint depthStencil = backend.depthStencilRenderbuffer;
+        if (deleteRenderbuffers != NULL) deleteRenderbuffers(1, &depthStencil);
         backend.depthStencilRenderbuffer = 0;
         status = checkFramebuffer(kMosaicGLFramebuffer);
         backend.framebufferReady = status == kMosaicGLFramebufferComplete;
@@ -343,8 +355,8 @@ static void MosaicEncodeAndPublishFrame(const uint8_t* source,
     }
     free(row);
 
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, byteCount,
-        [](void*, const void* data, size_t) { free((void*)data); });
+    CGDataProviderRef provider = CGDataProviderCreateWithData(
+        NULL, pixels, byteCount, MosaicReleaseFrameProvider);
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     CGImageRef image = provider != NULL && colorSpace != NULL
         ? CGImageCreate(width, height, 8, 32, rowBytes, colorSpace,
@@ -512,7 +524,7 @@ BOOL MosaicOpenGLContextHasDepthStencil(void* contextPointer) {
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
     if (backend == nil) return NO;
     if (!backend.framebufferReady) {
-        EAGLContext* previous = EAGLContext.currentContext;
+        EAGLContext* previous = [EAGLContext currentContext];
         MosaicCreateFramebufferIfNeeded(backend);
         if (previous != backend.eaglContext) [EAGLContext setCurrentContext:previous];
     }
