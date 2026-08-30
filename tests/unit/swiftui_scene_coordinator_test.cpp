@@ -50,6 +50,23 @@ int main() {
         return fail("scene window was not attached to existing workspace backend");
     }
 
+    runtime::SwiftUISceneDescriptor secondMain = main;
+    secondMain.title = "SwiftUI Guest 2";
+    secondMain.initialFrame = {80.0, 90.0, 640.0, 480.0};
+    secondMain.focused = false;
+    runtime::SwiftUISceneID secondMainID = 0;
+    if (!scenes.createScene(7, secondMain, secondMainID) ||
+        secondMainID == 0 || secondMainID == mainID) {
+        return fail("WindowGroup did not create a second instance from one scene definition");
+    }
+    if (scenes.scenesForSemanticID(7, "main-window").size() != 2) {
+        return fail("WindowGroup semantic id did not retain both active window instances");
+    }
+    const auto firstForGroup = scenes.sceneForSemanticID(7, "main-window");
+    if (!firstForGroup.has_value() || *firstForGroup != mainID) {
+        return fail("single-result compatibility lookup is not deterministic");
+    }
+
     runtime::SwiftUISceneDescriptor settings;
     settings.semanticID = "settings";
     settings.kind = runtime::SwiftUISceneKind::Settings;
@@ -59,15 +76,20 @@ int main() {
     if (!scenes.createScene(7, settings, settingsID)) {
         return fail("multi-window scene creation failed");
     }
-    if (scenes.scenesForSession(7).size() != 2) {
-        return fail("WindowGroup/settings scenes were flattened into one window");
+    runtime::SwiftUISceneID duplicateSettingsID = 0;
+    if (scenes.createScene(7, settings, duplicateSettingsID)) {
+        return fail("Settings singleton scene allowed a duplicate instance");
+    }
+    if (scenes.scenesForSession(7).size() != 3) {
+        return fail("SwiftUI scene definitions were flattened instead of mapping to windows");
     }
 
     if (!workspace.freezeSession(7)) return fail("could not freeze workspace session");
     const auto frozenMain = windowServer.window(mainScene->windowID);
+    const auto frozenSecond = windowServer.window(scenes.scene(secondMainID)->windowID);
     const auto frozenSettings = windowServer.window(scenes.scene(settingsID)->windowID);
-    if (!frozenMain.has_value() || !frozenSettings.has_value() ||
-        frozenMain->visible || frozenSettings->visible) {
+    if (!frozenMain.has_value() || !frozenSecond.has_value() || !frozenSettings.has_value() ||
+        frozenMain->visible || frozenSecond->visible || frozenSettings->visible) {
         return fail("SwiftUI scenes bypassed WorkspaceManager freeze semantics");
     }
     if (scenes.activateScene(mainID)) {
@@ -86,10 +108,11 @@ int main() {
         return fail("scene coordinator shadowed title state instead of using WindowServer");
     }
 
+    const auto settingsWindowID = frozenSettings->id;
     if (!scenes.closeScene(settingsID) || scenes.scene(settingsID).has_value()) {
         return fail("closing scene did not remove semantic identity");
     }
-    if (windowServer.window(frozenSettings->id).has_value()) {
+    if (windowServer.window(settingsWindowID).has_value()) {
         return fail("closing scene did not destroy the existing WindowServer window");
     }
 

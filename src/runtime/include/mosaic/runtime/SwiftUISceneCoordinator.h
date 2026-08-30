@@ -6,6 +6,7 @@
  * Module: translates SwiftUI Scene identity/lifecycle onto the existing
  * WorkspaceManager and authoritative WindowServer backends.
  * Changelog:
+ * - 2026-08-30: model WindowGroup/Document as multi-instance scene definitions.
  * - 2026-08-30: initial scene-to-workspace/window translation layer.
  */
 #pragma once
@@ -33,6 +34,9 @@ enum class SwiftUISceneKind : uint8_t {
 };
 
 struct SwiftUISceneDescriptor {
+    /// Identity of the SwiftUI scene definition. WindowGroup and Document may
+    /// have multiple active instances with the same semantic id; Window and
+    /// Settings are singleton definitions within one application session.
     std::string semanticID;
     SwiftUISceneKind kind = SwiftUISceneKind::WindowGroup;
     std::string title;
@@ -68,7 +72,13 @@ public:
     core::Status closeScenesForSession(windowserver::WorkspaceSessionID sessionID);
 
     std::optional<SwiftUISceneSnapshot> scene(SwiftUISceneID id) const;
+
+    /// Returns the oldest active instance for compatibility with singleton
+    /// callers. Multi-instance consumers should use scenesForSemanticID().
     std::optional<SwiftUISceneID> sceneForSemanticID(
+        windowserver::WorkspaceSessionID sessionID,
+        std::string_view semanticID) const;
+    std::vector<SwiftUISceneSnapshot> scenesForSemanticID(
         windowserver::WorkspaceSessionID sessionID,
         std::string_view semanticID) const;
     std::vector<SwiftUISceneSnapshot> scenesForSession(
