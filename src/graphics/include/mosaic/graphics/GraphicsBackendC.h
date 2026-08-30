@@ -7,6 +7,7 @@
  * Module: C-compatible facade over the graphics backend registry for Objective-C
  * shims, diagnostics and runtime components that must not depend on C++ ABI details.
  * Changelog:
+ * - 2026-08-30: expose explicit unavailable/discovered/ready runtime state.
  * - 2026-08-30: expose discovered-vs-guest-ready backend state.
  * - 2026-08-30: expose per-API process policy, quarantine and ranked fallbacks.
  * - 2026-08-30: expose bounded backend inventory, name parsing and process preference.
@@ -54,6 +55,12 @@ typedef enum MOSAICGraphicsAPI {
     MOSAICGraphicsAPIWebGPU = 1u << 6u,
 } MOSAICGraphicsAPI;
 
+typedef enum MOSAICGraphicsRuntimeState {
+    MOSAICGraphicsRuntimeUnavailable = 0,
+    MOSAICGraphicsRuntimeDiscovered = 1,
+    MOSAICGraphicsRuntimeReady = 2,
+} MOSAICGraphicsRuntimeState;
+
 typedef struct MOSAICGraphicsBackendRequirements {
     uint32_t guestAPI;
     uint32_t excludedBackends;
@@ -91,6 +98,9 @@ uint32_t MOSAICGraphicsBackendGetCount(void);
 
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsBackendGetInfo(uint32_t index, MOSAICGraphicsBackendInfo* info);
+
+MOSAIC_GRAPHICS_C_EXPORT
+uint32_t MOSAICGraphicsBackendGetRuntimeState(uint32_t backend);
 
 MOSAIC_GRAPHICS_C_EXPORT
 int MOSAICGraphicsBackendIsAvailable(uint32_t backend);
