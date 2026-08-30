@@ -11,6 +11,8 @@
  *
  * This file is intentionally built against the exact guest Qt minor. QPA is a
  * private ABI and must never be treated as cross-minor stable.
+ * Changelog:
+ * - 2026-08-30 — route OpenGL swaps through the same per-QWindow IOSurface compositor as raster backing stores.
  */
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
@@ -135,13 +137,12 @@ void moveWindowToBack(QWindow* window) {
     if (window != nullptr) gWindowStack.insert(gWindowStack.begin(), window);
 }
 
-void announceWindowSurface(IOSurfaceRef surface,
-                           QWindow* window,
-                           int surfaceWidth,
-                           int surfaceHeight,
-                           bool alive = true) {
+void announceWindowSurfaceID(IOSurfaceID surfaceID,
+                             QWindow* window,
+                             int surfaceWidth,
+                             int surfaceHeight,
+                             bool alive = true) {
     if (window == nullptr) return;
-    const IOSurfaceID surfaceID = surface != nullptr ? IOSurfaceGetID(surface) : 0;
     const QRect geometry = window->geometry();
     const QRect screenGeometry = window->screen() != nullptr
         ? window->screen()->geometry()
@@ -150,11 +151,20 @@ void announceWindowSurface(IOSurfaceRef surface,
     const auto windowID = static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(window));
     std::fprintf(stdout,
         "__MOSAIC_QT_WINDOW_SURFACE__%u,%d,%d,%s,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
-        surfaceID, surfaceWidth, surfaceHeight, safeFrameKey().UTF8String,
+        static_cast<unsigned int>(surfaceID), surfaceWidth, surfaceHeight, safeFrameKey().UTF8String,
         windowID, geometry.x(), geometry.y(), geometry.width(), geometry.height(),
         windowStackOrder(window), window->isVisible() ? 1 : 0, alive ? 1 : 0,
         screenGeometry.width(), screenGeometry.height());
     std::fflush(stdout);
+}
+
+void announceWindowSurface(IOSurfaceRef surface,
+                           QWindow* window,
+                           int surfaceWidth,
+                           int surfaceHeight,
+                           bool alive = true) {
+    announceWindowSurfaceID(surface != nullptr ? IOSurfaceGetID(surface) : 0,
+                            window, surfaceWidth, surfaceHeight, alive);
 }
 
 void announceWindowStackMetadata() {
@@ -417,8 +427,32 @@ public:
     }
 
     void swapBuffers(QPlatformSurface* surface) override {
-        (void)surface;
         if (!valid_) return;
+        if (auto* windowSurface = dynamic_cast<MosaicWindow*>(surface)) {
+            using CopyFn = uint32_t (*)(void*, uint32_t, uint32_t, uint32_t*, uint32_t*);
+            auto copy = reinterpret_cast<CopyFn>(
+                dlsym(RTLD_DEFAULT, "MosaicOpenGLContextCopyFrameToIOSurface"));
+            if (copy != nullptr) {
+                const QSize requested = windowSurface->geometry().size();
+                uint32_t surfaceWidth = 0;
+                uint32_t surfaceHeight = 0;
+                const uint32_t surfaceID = copy(
+                    (__bridge void*)nativeContext_,
+                    static_cast<uint32_t>(std::max(1, requested.width())),
+                    static_cast<uint32_t>(std::max(1, requested.height())),
+                    &surfaceWidth, &surfaceHeight);
+                if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0) {
+                    announceWindowSurfaceID(static_cast<IOSurfaceID>(surfaceID),
+                                            windowSurface->window(),
+                                            static_cast<int>(surfaceWidth),
+                                            static_cast<int>(surfaceHeight), true);
+                }
+                // The bridge exists, so never fall back to the legacy global
+                // PNG publisher on a transient readback miss. A later swap will
+                // update this exact QWindow when the drawable becomes ready.
+                return;
+            }
+        }
         ((void (*)(id, SEL))objc_msgSend)(nativeContext_, sel_registerName("flushBuffer"));
     }
 
