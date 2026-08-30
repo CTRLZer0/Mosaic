@@ -12,6 +12,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEVICE="${MOSAIC_DEVICE:-}"
 PACKAGE="${MOSAIC_QT_QPA_PACKAGE_DIR:-$ROOT/build/qt-qpa-package}"
+QPA_BUILD_ROOT="$ROOT/build/qt-qpa-device-xcode"
 TIMEOUT="${MOSAIC_FREECAD_TIMEOUT:-240}"
 NO_BUILD=0
 DISCOVER=1
@@ -96,6 +97,7 @@ if [[ "$NO_BUILD" == "0" ]]; then
     build_args=(
         "$ROOT/tools/mosaic-qt-qpa/build_matrix.py"
         --generator Xcode
+        --build-root "$QPA_BUILD_ROOT"
         --output "$PACKAGE"
     )
     if [[ "$DISCOVER" == "1" ]]; then
