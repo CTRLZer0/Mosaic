@@ -14,8 +14,6 @@ configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
-set(MOSAIC_QT_QPA_PACKAGE_DIR "$ENV{MOSAIC_QT_QPA_PACKAGE_DIR}" CACHE PATH
-    "Optional directory produced by tools/mosaic-qt-qpa/build_matrix.py")
 
 set(MOSAIC_MOBILE_HOST_SOURCES
     main.mm
@@ -153,25 +151,55 @@ set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
 set_source_files_properties(${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources/CompatibilityProfiles)
 
-# QPA facades are optional build artifacts. Embed every exact-minor facade that
-# exists in the package; missing families remain fail-closed at runtime.
-set(MOSAIC_QT_QPA_RESOURCES)
-if(MOSAIC_QT_QPA_PACKAGE_DIR)
-    foreach(_family IN ITEMS 6.5 6.6 6.7 6.8 6.9 6.10 6.11)
-        set(_facade "${MOSAIC_QT_QPA_PACKAGE_DIR}/MosaicQtQPA/${_family}/platforms/libqmosaic.dylib")
-        if(EXISTS "${_facade}")
-            list(APPEND MOSAIC_QT_QPA_RESOURCES "${_facade}")
-            set_source_files_properties("${_facade}" PROPERTIES
-                MACOSX_PACKAGE_LOCATION "Resources/MosaicQtQPA/${_family}/platforms")
-        endif()
-    endforeach()
-    set(_manifest "${MOSAIC_QT_QPA_PACKAGE_DIR}/MosaicQtQPA/manifest.json")
-    if(EXISTS "${_manifest}")
-        list(APPEND MOSAIC_QT_QPA_RESOURCES "${_manifest}")
-        set_source_files_properties("${_manifest}" PROPERTIES
-            MACOSX_PACKAGE_LOCATION "Resources/MosaicQtQPA")
-    endif()
-endif()
+# Qt's QPA is a private minor-version ABI. Build the host-side facade matrix as
+# a first-class dependency of Mosaic instead of requiring a pre-generated
+# package path. The builder discovers locally installed Qt 6.5–6.11 SDKs and
+# fails if none are available; unsupported/missing families remain fail-closed
+# when a guest is staged.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(MOSAIC_QT_QPA_BUILD_ROOT "${CMAKE_BINARY_DIR}/qt-qpa-host-build")
+set(MOSAIC_QT_QPA_PACKAGE_ROOT "${CMAKE_BINARY_DIR}/qt-qpa-package")
+set(MOSAIC_QT_QPA_MANIFEST
+    "${MOSAIC_QT_QPA_PACKAGE_ROOT}/MosaicQtQPA/manifest.json")
+set(MOSAIC_QT_QPA_TOOL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/mosaic-qt-qpa")
+
+add_custom_command(
+    OUTPUT "${MOSAIC_QT_QPA_MANIFEST}"
+    COMMAND "${Python3_EXECUTABLE}"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/build_matrix.py"
+        --discover
+        --generator Xcode
+        --configuration Release
+        --build-root "${MOSAIC_QT_QPA_BUILD_ROOT}"
+        --output "${MOSAIC_QT_QPA_PACKAGE_ROOT}"
+    DEPENDS
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/build_matrix.py"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/CMakeLists.txt"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtQPA.mm"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtInputPump.mm"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtInputPump.h"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtClipboardSync.mm"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtHostRequestBridge.mm"
+        "${MOSAIC_QT_QPA_TOOL_ROOT}/metadata.json"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    COMMENT "Building native Mosaic Qt QPA facade matrix"
+    VERBATIM)
+add_custom_target(mosaic_qt_qpa_facades DEPENDS "${MOSAIC_QT_QPA_MANIFEST}")
+add_dependencies(mosaic_mobile_host mosaic_qt_qpa_facades)
+
+# The generated facade package is copied after linking so CMake does not need
+# its dynamic family list at configure time. The enclosing Mosaic.app is signed
+# only after this step by the normal mobile packaging path.
+add_custom_command(TARGET mosaic_mobile_host POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf
+        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources/MosaicQtQPA"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${MOSAIC_QT_QPA_PACKAGE_ROOT}/MosaicQtQPA"
+        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources/MosaicQtQPA"
+    COMMENT "Embedding native Mosaic Qt QPA facades"
+    VERBATIM)
 
 set_target_properties(mosaic_mobile_host PROPERTIES
     OUTPUT_NAME "${MOSAIC_MOBILE_HOST_EXECUTABLE}"
@@ -182,9 +210,6 @@ set_target_properties(mosaic_mobile_host PROPERTIES
         "${CMAKE_CURRENT_SOURCE_DIR}/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
-if(MOSAIC_QT_QPA_RESOURCES)
-    target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_QT_QPA_RESOURCES})
-endif()
 if(MOSAIC_DEVELOPMENT_TEAM)
     set_target_properties(mosaic_mobile_host PROPERTIES
         XCODE_ATTRIBUTE_CODE_SIGN_STYLE Automatic
