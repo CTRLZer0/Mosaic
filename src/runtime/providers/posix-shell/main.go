@@ -42,11 +42,11 @@ typedef struct MosaicCommandBrokerV1 {
     MosaicBrokerRunFunction run;
 } MosaicCommandBrokerV1;
 
-extern int mosaicShellWrite(uintptr_t handle, int stream, const void* bytes, size_t length);
+extern int mosaicShellWrite(uintptr_t handle, int stream, void* bytes, size_t length);
 
 static int mosaic_shell_write_bridge(void* context, MosaicBrokerStream stream,
                                      const void* bytes, size_t length) {
-    return mosaicShellWrite((uintptr_t)context, (int)stream, bytes, length);
+    return mosaicShellWrite((uintptr_t)context, (int)stream, (void*)bytes, length);
 }
 
 static int mosaic_shell_broker_run(MosaicCommandBrokerV1* broker,
