@@ -4,9 +4,10 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: native Metal/OpenGLES/CoreGraphics probing plus optional ANGLE and
- * MoltenVK framework discovery without hard runtime dependencies.
+ * Module: native Metal/OpenGLES/CoreGraphics probing plus optional ANGLE,
+ * MoltenVK and Dawn framework discovery without hard runtime dependencies.
  * Changelog:
+ * - 2026-08-30: add optional Dawn/WebGPU framework probing.
  * - 2026-08-30: add runtime probing and symbol resolution for Apple backends.
  * - 2026-08-27: use Apple's native GPU device when available.
  */
@@ -95,6 +96,21 @@ void* moltenVKHandle() {
     return handle;
 }
 
+void* dawnHandle() {
+    static std::once_flag once;
+    static void* handle = nullptr;
+    std::call_once(once, [] {
+        if (dlsym(RTLD_DEFAULT, "wgpuCreateInstance") != nullptr) {
+            handle = RTLD_DEFAULT;
+            return;
+        }
+        handle = openBundledFramework(@"Dawn", @"Dawn");
+        if (handle == nullptr) handle = openBundledFramework(@"WebGPU", @"WebGPU");
+        if (handle == nullptr) handle = dlopen("libwebgpu_dawn.dylib", RTLD_LAZY | RTLD_LOCAL);
+    });
+    return handle;
+}
+
 void* symbolFromHandle(void* handle, std::string_view symbol) {
     if (handle == nullptr || symbol.empty()) return nullptr;
     std::string owned(symbol);
@@ -134,6 +150,10 @@ bool GraphicsBridge::moltenVKAvailable() {
     return symbolFromHandle(moltenVKHandle(), "vkGetInstanceProcAddr") != nullptr;
 }
 
+bool GraphicsBridge::dawnAvailable() {
+    return symbolFromHandle(dawnHandle(), "wgpuCreateInstance") != nullptr;
+}
+
 void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view symbol) {
     switch (backend) {
         case Backend::NativeMetal:
@@ -146,6 +166,8 @@ void* GraphicsBridge::resolveBackendSymbol(Backend backend, std::string_view sym
             return symbolFromHandle(openGLESHandle(), symbol);
         case Backend::NativeCoreGraphics:
             return symbolFromHandle(coreGraphicsHandle(), symbol);
+        case Backend::DawnMetal:
+            return symbolFromHandle(dawnHandle(), symbol);
         case Backend::SoftwareRaster:
         case Backend::Headless:
             return nullptr;
