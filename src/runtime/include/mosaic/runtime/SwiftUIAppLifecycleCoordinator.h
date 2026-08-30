@@ -7,6 +7,7 @@
  * Module: binds SwiftUI App.main ownership to Mosaic's existing application
  * session and scene backends without introducing a parallel lifecycle model.
  * Changelog:
+ * - 2026-08-30: map guest scene instance ids to authoritative SwiftUISceneIDs.
  * - 2026-08-30: initial App.main ownership and scene lifecycle coordination.
  */
 #pragma once
@@ -36,9 +37,15 @@ struct SwiftUIAppLifecycleSnapshot {
     uint64_t revision = 0;
 };
 
-/// Stores only SwiftUI-specific bootstrap ownership. Application lifecycle,
-/// window state and scene geometry remain authoritative in
-/// ApplicationSessionManager, WorkspaceManager and WindowServer.
+struct SwiftUISceneInstanceBinding {
+    ApplicationSessionID sessionID = 0;
+    uint64_t guestInstanceID = 0;
+    SwiftUISceneID sceneID = 0;
+};
+
+/// Stores only SwiftUI-specific bootstrap ownership and guest-to-core identity
+/// bindings. Application lifecycle, window state and scene geometry remain
+/// authoritative in ApplicationSessionManager, WorkspaceManager and WindowServer.
 class SwiftUIAppLifecycleCoordinator {
 public:
     SwiftUIAppLifecycleCoordinator(ApplicationSessionManager& sessions,
@@ -63,6 +70,23 @@ public:
                              SwiftUISceneDescriptor descriptor,
                              SwiftUISceneID& outSceneID);
 
+    /// Bind the facade/runner's 64-bit scene instance identity to the scene id
+    /// produced by SwiftUISceneCoordinator. Only this identity mapping is kept;
+    /// frame/focus/visibility remain in WindowServer.
+    core::Status createSceneInstance(ApplicationSessionID sessionID,
+                                     uint64_t guestInstanceID,
+                                     SwiftUISceneDescriptor descriptor,
+                                     SwiftUISceneID& outSceneID);
+    core::Status mutateSceneInstance(ApplicationSessionID sessionID,
+                                     uint64_t guestInstanceID,
+                                     windowserver::WindowMutation mutation);
+    core::Status closeSceneInstance(ApplicationSessionID sessionID,
+                                    uint64_t guestInstanceID);
+
+    std::optional<SwiftUISceneInstanceBinding> sceneInstance(
+        ApplicationSessionID sessionID,
+        uint64_t guestInstanceID) const;
+
     core::Status suspend(ApplicationSessionID sessionID);
     core::Status resume(ApplicationSessionID sessionID);
     core::Status terminate(
@@ -76,11 +100,16 @@ private:
     static core::Status missing(ApplicationSessionID id);
     SwiftUIAppLifecycleSnapshot* findLocked(ApplicationSessionID id);
     const SwiftUIAppLifecycleSnapshot* findLocked(ApplicationSessionID id) const;
+    SwiftUISceneInstanceBinding* findSceneBindingLocked(
+        ApplicationSessionID sessionID, uint64_t guestInstanceID);
+    const SwiftUISceneInstanceBinding* findSceneBindingLocked(
+        ApplicationSessionID sessionID, uint64_t guestInstanceID) const;
 
     ApplicationSessionManager& sessions_;
     SwiftUISceneCoordinator& scenes_;
     mutable std::mutex mutex_;
     std::vector<SwiftUIAppLifecycleSnapshot> applications_;
+    std::vector<SwiftUISceneInstanceBinding> sceneBindings_;
 };
 
 const char* swiftUIAppMainOwnershipName(SwiftUIAppMainOwnership ownership) noexcept;
