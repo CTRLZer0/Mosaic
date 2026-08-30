@@ -6,12 +6,14 @@
  *
  * Module: portable backend capabilities and deterministic guest-API routing.
  * Changelog:
+ * - 2026-08-30: add Dawn/WebGPU and per-guest-API backend ranking.
  * - 2026-08-30: add multi-backend capability descriptions and selection.
  * - 2026-08-27: expose the real host Metal device capability.
  */
 #include <mosaic/graphics/GraphicsBridge.h>
 
 #include <array>
+#include <initializer_list>
 #include <limits>
 
 namespace mosaic::graphics {
@@ -32,7 +34,7 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .offscreen = true,
                 .compute = true,
                 .sharedContexts = true,
-                .externalMemory = true,
+                .externalMemory = false,
                 .nativeHostAPI = true,
             };
         case Backend::Angle:
@@ -76,7 +78,7 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .offscreen = true,
                 .compute = false,
                 .sharedContexts = false,
-                .externalMemory = true,
+                .externalMemory = false,
                 .nativeHostAPI = true,
             };
         case Backend::SoftwareRaster:
@@ -103,6 +105,17 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
                 .translationLayer = false,
                 .software = false,
             };
+        case Backend::DawnMetal:
+            return {
+                .guestAPIs = apiMask({GraphicsAPI::WebGPU}),
+                .presentation = true,
+                .offscreen = true,
+                .compute = true,
+                .sharedContexts = false,
+                .externalMemory = false,
+                .nativeHostAPI = false,
+                .translationLayer = true,
+            };
     }
     return {};
 }
@@ -110,14 +123,53 @@ BackendCapabilities capabilitiesFor(Backend backend) noexcept {
 int priorityFor(Backend backend) noexcept {
     switch (backend) {
         case Backend::NativeMetal: return 100;
-        case Backend::Angle: return 95;
-        case Backend::MoltenVK: return 95;
-        case Backend::NativeOpenGLES: return 80;
-        case Backend::NativeCoreGraphics: return 85;
+        case Backend::Angle: return 90;
+        case Backend::MoltenVK: return 90;
+        case Backend::NativeOpenGLES: return 90;
+        case Backend::NativeCoreGraphics: return 90;
         case Backend::SoftwareRaster: return 25;
         case Backend::Headless: return 0;
+        case Backend::DawnMetal: return 90;
     }
     return std::numeric_limits<int>::min();
+}
+
+int selectionScore(const BackendInfo& info, const BackendRequirements& requirements) noexcept {
+    int score = info.priority;
+    switch (requirements.guestAPI) {
+        case GraphicsAPI::Metal:
+            if (info.backend == Backend::NativeMetal) score += 40;
+            break;
+        case GraphicsAPI::OpenGL:
+            // ANGLE is the preferred desktop-GL compatibility backend when it
+            // is bundled; the native GLES path remains the dependency-free fallback.
+            if (info.backend == Backend::Angle) score += 40;
+            if (info.backend == Backend::NativeOpenGLES) score += 20;
+            break;
+        case GraphicsAPI::OpenGLES:
+            if (info.backend == Backend::NativeOpenGLES) score += 40;
+            if (info.backend == Backend::Angle) score += 20;
+            break;
+        case GraphicsAPI::Vulkan:
+            if (info.backend == Backend::MoltenVK) score += 40;
+            break;
+        case GraphicsAPI::Quartz2D:
+            if (info.backend == Backend::NativeCoreGraphics) score += 40;
+            break;
+        case GraphicsAPI::Raster:
+            if (info.backend == Backend::NativeCoreGraphics) score += 30;
+            if (info.backend == Backend::SoftwareRaster) score += 10;
+            break;
+        case GraphicsAPI::WebGPU:
+            if (info.backend == Backend::DawnMetal) score += 40;
+            break;
+        case GraphicsAPI::Unknown:
+            if (info.capabilities.nativeHostAPI) score += 10;
+            if (info.capabilities.translationLayer) score -= 10;
+            if (info.capabilities.software) score -= 20;
+            break;
+    }
+    return score;
 }
 
 }  // namespace
@@ -133,6 +185,7 @@ bool GraphicsBridge::supportsBackend(Backend backend) {
         case Backend::MoltenVK: return moltenVKAvailable();
         case Backend::NativeOpenGLES: return nativeOpenGLESAvailable();
         case Backend::NativeCoreGraphics: return nativeCoreGraphicsAvailable();
+        case Backend::DawnMetal: return dawnAvailable();
         case Backend::SoftwareRaster:
         case Backend::Headless:
             return true;
@@ -151,7 +204,7 @@ BackendInfo GraphicsBridge::backendInfo(Backend backend) {
 }
 
 std::vector<BackendInfo> GraphicsBridge::enumerateBackends() {
-    static constexpr std::array kBackends = {
+    static constexpr std::array<Backend, kGraphicsBackendCount> kBackends = {
         Backend::NativeMetal,
         Backend::Angle,
         Backend::MoltenVK,
@@ -159,6 +212,7 @@ std::vector<BackendInfo> GraphicsBridge::enumerateBackends() {
         Backend::NativeCoreGraphics,
         Backend::SoftwareRaster,
         Backend::Headless,
+        Backend::DawnMetal,
     };
 
     std::vector<BackendInfo> result;
@@ -192,12 +246,13 @@ std::optional<Backend> GraphicsBridge::selectBackend(
     if (backendSatisfies(backend_, requirements)) return backend_;
 
     std::optional<Backend> selected;
-    int selectedPriority = std::numeric_limits<int>::min();
+    int selectedScore = std::numeric_limits<int>::min();
     for (const auto& info : enumerateBackends()) {
         if (!backendSatisfies(info.backend, requirements)) continue;
-        if (!selected.has_value() || info.priority > selectedPriority) {
+        const int score = selectionScore(info, requirements);
+        if (!selected.has_value() || score > selectedScore) {
             selected = info.backend;
-            selectedPriority = info.priority;
+            selectedScore = score;
         }
     }
     return selected;
@@ -212,8 +267,21 @@ std::string_view GraphicsBridge::backendName(Backend backend) noexcept {
         case Backend::NativeCoreGraphics: return "coregraphics";
         case Backend::SoftwareRaster: return "software-raster";
         case Backend::Headless: return "headless";
+        case Backend::DawnMetal: return "dawn-metal";
     }
     return "unknown";
+}
+
+std::optional<Backend> GraphicsBridge::backendFromName(std::string_view name) noexcept {
+    if (name == "metal" || name == "native-metal") return Backend::NativeMetal;
+    if (name == "angle" || name == "angle-metal") return Backend::Angle;
+    if (name == "moltenvk" || name == "moltenvk-metal" || name == "vulkan") return Backend::MoltenVK;
+    if (name == "opengles" || name == "gles" || name == "eagl") return Backend::NativeOpenGLES;
+    if (name == "coregraphics" || name == "quartz" || name == "quartz2d") return Backend::NativeCoreGraphics;
+    if (name == "software" || name == "software-raster") return Backend::SoftwareRaster;
+    if (name == "headless") return Backend::Headless;
+    if (name == "dawn" || name == "dawn-metal" || name == "webgpu") return Backend::DawnMetal;
+    return std::nullopt;
 }
 
 std::string_view GraphicsBridge::graphicsAPIName(GraphicsAPI api) noexcept {
@@ -225,6 +293,7 @@ std::string_view GraphicsBridge::graphicsAPIName(GraphicsAPI api) noexcept {
         case GraphicsAPI::Vulkan: return "vulkan";
         case GraphicsAPI::Quartz2D: return "quartz2d";
         case GraphicsAPI::Raster: return "raster";
+        case GraphicsAPI::WebGPU: return "webgpu";
     }
     return "unknown";
 }
@@ -235,6 +304,7 @@ bool GraphicsBridge::nativeOpenGLESAvailable() { return false; }
 bool GraphicsBridge::nativeCoreGraphicsAvailable() { return false; }
 bool GraphicsBridge::angleAvailable() { return false; }
 bool GraphicsBridge::moltenVKAvailable() { return false; }
+bool GraphicsBridge::dawnAvailable() { return false; }
 void* GraphicsBridge::resolveBackendSymbol(Backend, std::string_view) { return nullptr; }
 void* GraphicsBridge::forwardMetalDevice() { return nullptr; }
 #endif
