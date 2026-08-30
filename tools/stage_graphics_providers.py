@@ -7,6 +7,9 @@
 # Copies prebuilt permissive graphics providers into one or more AOT runner
 # bundles. XCFramework inputs are resolved to the iOS-device arm64 slice and
 # all copied providers are validated before the existing Mosaic signing phase.
+#
+# Changelog:
+# - 2026-08-30: validate provider-specific public exports before and after staging.
 
 from __future__ import annotations
 
@@ -27,6 +30,11 @@ _PROVIDER_NAMES = {
     "angle": "ANGLE",
     "moltenvk": "MoltenVK",
     "dawn": "Dawn",
+}
+_REQUIRED_PROVIDER_SYMBOLS = {
+    "angle": {"eglInitialize", "eglCreateContext", "eglGetProcAddress"},
+    "moltenvk": {"vkGetInstanceProcAddr"},
+    "dawn": {"wgpuCreateInstance"},
 }
 _SAFE_EXECUTABLE = re.compile(r"^[A-Za-z0-9._+-]{1,128}$")
 _MAX_FRAMEWORK_BYTES = 512 * 1024 * 1024
@@ -150,6 +158,38 @@ def validate_macho_ios_arm64(executable: pathlib.Path) -> None:
         fail(f"provider is not an iOS-device binary: {executable}")
 
 
+def exported_symbols(executable: pathlib.Path) -> set[str]:
+    nm = subprocess.run(
+        ["xcrun", "nm", "-gjU", str(executable)],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if nm.returncode != 0:
+        fail(f"unable to inspect exported symbols in {executable}: {nm.stderr.strip()}")
+    result: set[str] = set()
+    for raw in nm.stdout.splitlines():
+        symbol = raw.strip()
+        if not symbol:
+            continue
+        if symbol.startswith("_"):
+            symbol = symbol[1:]
+        result.add(symbol)
+    return result
+
+
+def validate_provider_exports(provider: str, executable: pathlib.Path) -> None:
+    required = _REQUIRED_PROVIDER_SYMBOLS[provider]
+    exports = exported_symbols(executable)
+    missing = sorted(required - exports)
+    if missing:
+        fail(
+            f"{provider}: provider binary is missing required export(s): "
+            + ", ".join(missing)
+        )
+
+
 def resolve_artifact(provider: str, source: pathlib.Path) -> FrameworkArtifact:
     source = source.resolve()
     if source.suffix == ".xcframework" and source.is_dir():
@@ -162,6 +202,7 @@ def resolve_artifact(provider: str, source: pathlib.Path) -> FrameworkArtifact:
     directory_size(framework)
     executable = executable_for_framework(framework)
     validate_macho_ios_arm64(executable)
+    validate_provider_exports(provider, executable)
     return FrameworkArtifact(provider, source, framework, executable)
 
 
@@ -184,6 +225,7 @@ def copy_framework(artifact: FrameworkArtifact, runner: pathlib.Path) -> pathlib
         )
         copied_executable = executable_for_framework(temporary)
         validate_macho_ios_arm64(copied_executable)
+        validate_provider_exports(artifact.provider, copied_executable)
         if destination.exists():
             if destination.is_symlink() or not destination.is_dir():
                 fail(f"unsafe existing provider destination: {destination}")
