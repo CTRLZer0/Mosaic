@@ -9,6 +9,7 @@
  * bootstrap without changing behavior until a verified Mosaic lifecycle bridge
  * takes ownership.
  * Changelog:
+ * - 2026-08-30: make lifecycle handoff explicit: managed >0, fallback 0, reject <0.
  * - 2026-08-30: interpose SwiftUI.App.main with the exact Swift calling ABI.
  * - 2026-08-30: prepare shared Metal capture and expose bootstrap-state ABI.
  * - 2026-08-30: initial host-SwiftUI re-export anchor.
@@ -153,22 +154,31 @@ void __attribute__((swiftcall)) MosaicSwiftUIAppMainInterposer(
     MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_INTERPOSED);
     setenv("MOSAIC_SWIFTUI_APP_MAIN_INTERCEPTED", "1", 1);
 
-    MosaicRunnerSwiftUIAppMainBridgeV1 bridge =
-        (MosaicRunnerSwiftUIAppMainBridgeV1)dlsym(
-            RTLD_DEFAULT, "MosaicRunnerHandleSwiftUIAppMainV1");
-    if (bridge != NULL) {
-        MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_BRIDGE_READY);
-        if (bridge(appMetadata, appWitnessTable, swiftContext) != 0) {
-            return;
-        }
-    }
-
+    // Resolve the transparent fallback before transferring lifecycle state to
+    // the runner. If the host implementation is unavailable, do not let the
+    // host believe a fallback session has become runnable.
     MosaicSwiftUIAppMainFunction* original = MosaicResolveHostSwiftUIAppMain();
     if (original == NULL || original == MosaicSwiftUIAppMainInterposer) {
         fprintf(stderr,
                 "[MosaicSwiftUI] fatal: host SwiftUI App.main could not be resolved\n");
         fflush(stderr);
         abort();
+    }
+
+    MosaicRunnerSwiftUIAppMainBridgeV1 bridge =
+        (MosaicRunnerSwiftUIAppMainBridgeV1)dlsym(
+            RTLD_DEFAULT, "MosaicRunnerHandleSwiftUIAppMainV1");
+    if (bridge != NULL) {
+        MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_BRIDGE_READY);
+        const int bridgeResult = bridge(appMetadata, appWitnessTable, swiftContext);
+        if (bridgeResult > 0) {
+            return;
+        }
+        if (bridgeResult < 0) {
+            fprintf(stderr,
+                    "[MosaicSwiftUI] lifecycle bridge rejected App.main; using host fallback\n");
+            fflush(stderr);
+        }
     }
 
     MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_HOST_FALLBACK);
