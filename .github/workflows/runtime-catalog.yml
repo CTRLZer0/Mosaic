@@ -12,6 +12,12 @@ concurrency:
   group: mosaic-runtime-catalog
   cancel-in-progress: false
 
+env:
+  # The application consumes a public catalog because this source repository
+  # is private. Configure a fine-grained PAT with contents:write on this one
+  # repository as the MOSAIC_PACKAGES_TOKEN secret.
+  PACKAGE_REPOSITORY: CTRLZer0/Mosaic-Packages
+
 jobs:
   bootstrap-runtime:
     name: Publish bootstrap runtime packages
@@ -42,18 +48,19 @@ jobs:
 
       - name: Download existing catalog
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MOSAIC_PACKAGES_TOKEN }}
         shell: bash
         run: |
+          test -n "$GH_TOKEN" || { echo "MOSAIC_PACKAGES_TOKEN is required" >&2; exit 1; }
           mkdir -p .build/runtime-catalog
-          gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
+          gh release download runtime-catalog -R "$PACKAGE_REPOSITORY" -p catalog.txt -D .build/runtime-catalog || true
 
       - name: Generate bootstrap package metadata
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .build/runtime-catalog
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-catalog"
+          base="https://github.com/${PACKAGE_REPOSITORY}/releases/download/runtime-catalog"
 
           curl_asset="$(basename "$MOSAIC_CURL_PACKAGE")"
           python3 scripts/runtime_publish.py \
@@ -135,15 +142,16 @@ jobs:
 
       - name: Publish stable runtime-catalog release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MOSAIC_PACKAGES_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! gh release view runtime-catalog >/dev/null 2>&1; then
-            gh release create runtime-catalog --title "Mosaic Runtime Catalog" \
+          test -n "$GH_TOKEN" || { echo "MOSAIC_PACKAGES_TOKEN is required" >&2; exit 1; }
+          if ! gh release view runtime-catalog -R "$PACKAGE_REPOSITORY" >/dev/null 2>&1; then
+            gh release create runtime-catalog -R "$PACKAGE_REPOSITORY" --title "Mosaic Runtime Catalog" \
               --notes "Machine-managed runtime/toolchain catalog used by Mosaic bootstrap."
           fi
-          gh release upload runtime-catalog \
+          gh release upload runtime-catalog -R "$PACKAGE_REPOSITORY" \
             "$MOSAIC_CURL_PACKAGE" \
             "$MOSAIC_POSIX_TOOLS_PACKAGE" \
             "$MOSAIC_POSIX_SHELL_PACKAGE" \

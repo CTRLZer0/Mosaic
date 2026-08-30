@@ -22,6 +22,9 @@ concurrency:
   group: mosaic-toolchain-${{ inputs.package }}
   cancel-in-progress: false
 
+env:
+  PACKAGE_REPOSITORY: CTRLZer0/Mosaic-Packages
+
 jobs:
   publish:
     runs-on: macos-15
@@ -41,17 +44,18 @@ jobs:
 
       - name: Download existing catalog
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MOSAIC_PACKAGES_TOKEN }}
         shell: bash
         run: |
+          test -n "$GH_TOKEN" || { echo "MOSAIC_PACKAGES_TOKEN is required" >&2; exit 1; }
           mkdir -p .build/runtime-catalog
-          gh release download runtime-catalog -p catalog.txt -D .build/runtime-catalog || true
+          gh release download runtime-catalog -R "$PACKAGE_REPOSITORY" -p catalog.txt -D .build/runtime-catalog || true
 
       - name: Generate package manifest
         shell: bash
         run: |
           set -euo pipefail
-          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/runtime-catalog"
+          base="https://github.com/${PACKAGE_REPOSITORY}/releases/download/runtime-catalog"
           name="${{ inputs.package }}.manifest"
           args=(
             --artifact "$MOSAIC_PACKAGE_FILE"
@@ -77,15 +81,16 @@ jobs:
 
       - name: Publish package and catalog
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MOSAIC_PACKAGES_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! gh release view runtime-catalog >/dev/null 2>&1; then
-            gh release create runtime-catalog --title "Mosaic Runtime Catalog" \
+          test -n "$GH_TOKEN" || { echo "MOSAIC_PACKAGES_TOKEN is required" >&2; exit 1; }
+          if ! gh release view runtime-catalog -R "$PACKAGE_REPOSITORY" >/dev/null 2>&1; then
+            gh release create runtime-catalog -R "$PACKAGE_REPOSITORY" --title "Mosaic Runtime Catalog" \
               --notes "Machine-managed runtime/toolchain catalog used by Mosaic."
           fi
-          gh release upload runtime-catalog \
+          gh release upload runtime-catalog -R "$PACKAGE_REPOSITORY" \
             "$MOSAIC_PACKAGE_FILE" \
             ".build/runtime-catalog/${{ inputs.package }}.manifest" \
             .build/runtime-catalog/catalog.txt \

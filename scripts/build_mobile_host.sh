@@ -22,6 +22,7 @@ RUNNER_SLOTS=(0 1 2 3)
 VFS_GROUP="group.dev.mosaic.vfs"
 FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
 BOOTSTRAP_RUNTIME_DIR="${MOSAIC_BOOTSTRAP_RUNTIME_OUTPUT:-$ROOT/.build/bootstrap-runtimes}"
+PUBLIC_PACKAGE_CATALOG="https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
 
 cd "$ROOT"
 
@@ -35,10 +36,12 @@ if [ ! -d build-ios ]; then
         -DMOSAIC_BUILD_EXAMPLES=OFF \
         -DMOSAIC_BUILD_HOST_TOOLS=OFF \
         -DMOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=OFF \
+        -DMOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="$PUBLIC_PACKAGE_CATALOG" \
         -DMOSAIC_DEVELOPMENT_TEAM="$TEAM"
 else
     cmake -B build-ios \
-        -DMOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=OFF > /dev/null
+        -DMOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=OFF \
+        -DMOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="$PUBLIC_PACKAGE_CATALOG" > /dev/null
 fi
 
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"

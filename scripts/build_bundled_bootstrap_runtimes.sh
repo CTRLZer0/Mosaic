@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="${MOSAIC_BOOTSTRAP_RUNTIME_OUTPUT:-$ROOT/.build/bootstrap-runtimes}"
 PACKAGE_OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
-BASE_URL="https://github.com/CTRLZer0/Mosaic/releases/download/runtime-catalog"
+BASE_URL="https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog"
 mkdir -p "$PACKAGE_OUT"
 rm -rf "$OUT"
 mkdir -p "$OUT"

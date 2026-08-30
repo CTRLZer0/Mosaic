@@ -2,6 +2,9 @@
 
 Mosaic can discover installable runtimes, compilers, SDKs and command-line tools from multiple HTTPS catalog sources.
 
+The built-in source is the public [`CTRLZer0/Mosaic-Packages`](https://github.com/CTRLZer0/Mosaic-Packages)
+release catalog, so it remains reachable even when the Mosaic source repository is private.
+
 The terminal exposes the same catalog-backed package manager used by Settings:
 
 ```sh
