@@ -1,18 +1,17 @@
+/*
+ * Mosaic — compatibility name for the service broker.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
 #pragma once
 
-#include <memory>
-#include <string>
+#include <mosaic/xpc/ServiceBroker.h>
 
 namespace mosaic::xpc {
 
-struct Connection {
-    std::string serviceName;
-    bool established = false;
-};
-
-class XPCBridge {
-public:
-    std::shared_ptr<Connection> connect(const std::string& serviceName);
-};
+// Keep the public name used by the runtime while the IPC layer transitions
+// from the original monolithic XPCBridge implementation to ServiceBroker.
+using XPCBridgeConfig = ServiceBrokerConfig;
+using XPCBridge = ServiceBroker;
 
 }  // namespace mosaic::xpc
