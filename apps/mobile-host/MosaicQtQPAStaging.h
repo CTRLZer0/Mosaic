@@ -3,9 +3,8 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Stages an exact-minor Mosaic Qt platform plugin into a temporary guest bundle
- * before the normal Mach-O patch/sign pass. Unknown/missing Qt ABI families are
- * deliberately left on qcocoa rather than approximated.
+ * Exact-minor Qt platform-plugin substitution. Unknown/missing Qt ABI families
+ * deliberately remain on qcocoa rather than being approximated.
  */
 #pragma once
 
@@ -13,10 +12,18 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Replaces every qcocoa platform plugin in `guestBundleURL` with the exact
-/// packaged Mosaic Qt QPA facade when a supported Qt minor can be proven from
-/// the guest Mach-O metadata. Returns NO only for a staging failure after a
-/// compatible facade was selected; unsupported/missing facades are safe no-ops.
+/// Returns the exact packaged Mosaic QPA Mach-O when `guestDylib` is qcocoa and
+/// its QtCore load command proves a supported, packaged minor ABI. Returns nil
+/// for non-qcocoa images and for unsupported/missing families. The returned
+/// bytes are still an ordinary macOS/arm64 Qt plugin; the caller must feed them
+/// through Mosaic's normal iOS Mach-O patch/sign pipeline.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICQtQPAReplacementForGuestDylib(
+    NSData* guestDylib,
+    NSString* _Nullable * _Nullable diagnostic);
+
+/// Filesystem staging helper retained for tooling/tests. Normal guest launch
+/// uses the byte-level substitution above from the dependency patch pipeline,
+/// avoiding a second filesystem mutation pass.
 FOUNDATION_EXPORT BOOL MOSAICStageQtPlatformBackend(
     NSURL* guestBundleURL,
     void (^ _Nullable outputHandler)(NSString* line),
