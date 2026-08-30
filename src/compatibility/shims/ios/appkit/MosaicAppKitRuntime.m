@@ -3,10 +3,13 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: selector diagnostics and ABI-safe adaptive optional-surface fallback.
+ * Module: semantic Objective-C dispatch, ABI diagnostics and explicit
+ * diagnostic-only unknown-selector fallback.
  * Changelog:
- * - 2026-08-30 — consume class-specific macOS ABI catalogs and advertise safely forwardable selectors.
- * - 2026-08-30 — infer missing selector ABIs from the live Objective-C runtime and fail soft only when unambiguous.
+ * - 2026-08-30 — require executable semantic contracts before advertising unknown selectors.
+ * - 2026-08-30 — make adaptive ABI zero-return fallback opt-in diagnostics only.
+ * - 2026-08-30 — consume class-specific macOS ABI catalogs for diagnostics.
+ * - 2026-08-30 — infer missing selector ABIs from the live Objective-C runtime when requested.
  * - 2026-08-29 — load Qt OpenGL drawable-view, palette and exact NSOpenGL contracts.
  * - 2026-08-29 — disable expensive Qt plugin/QPA tracing unless Mosaic diagnostics are explicitly enabled.
  * - 2026-08-29 — load the multi-window Qt lifecycle bridge.
@@ -57,8 +60,8 @@ static BOOL MosaicLegacyPermissiveFallbackEnabled(void) {
         enabled = value != NULL && strcmp(value, "1") == 0 ? 1 : 0;
         if (enabled) {
             fprintf(stderr,
-                    "[MosaicAppKit] WARNING: permissive selector fallback is enabled; "
-                    "unknown selector ABIs are not guaranteed safe\n");
+                    "[MosaicAppKit] WARNING: legacy permissive selector fallback is enabled; "
+                    "this is diagnostics-only and may violate guest semantics\n");
             fflush(stderr);
         }
     }
@@ -69,9 +72,15 @@ static BOOL MosaicAdaptiveABIFallbackEnabled(void) {
     static int enabled = -1;
     if (enabled < 0) {
         const char* value = getenv("MOSAIC_APPKIT_ADAPTIVE_ABI_FALLBACK");
-        enabled = value == NULL ||
-                  !(strcmp(value, "0") == 0 || strcmp(value, "off") == 0 ||
-                    strcmp(value, "no") == 0 || strcmp(value, "false") == 0);
+        enabled = value != NULL &&
+                  (strcmp(value, "1") == 0 || strcmp(value, "true") == 0 ||
+                   strcmp(value, "on") == 0 || strcmp(value, "yes") == 0);
+        if (enabled) {
+            fprintf(stderr,
+                    "[MosaicAppKit] WARNING: adaptive ABI fallback is enabled; "
+                    "ABI discovery is not semantic compatibility and zero returns may crash guests\n");
+            fflush(stderr);
+        }
     }
     return enabled != 0;
 }
@@ -265,6 +274,8 @@ static NSMethodSignature* MosaicAdaptiveMethodSignature(Class targetClass,
     return [NSMethodSignature signatureWithObjCTypes:((NSString*)value).UTF8String];
 }
 
+#include "MosaicAppKitSemanticRuntime.inc"
+
 static void MosaicReturnZero(NSInvocation* invocation) {
     const NSUInteger length = invocation.methodSignature.methodReturnLength;
     if (length == 0) return;
@@ -275,65 +286,104 @@ static void MosaicReturnZero(NSInvocation* invocation) {
     }
 }
 
+static void MosaicTraceDiagnosticZeroReturn(Class targetClass, SEL selector) {
+    fprintf(stderr,
+            "[MosaicAppKit] DIAGNOSTIC zero-return fallback class=%s selector=%s\n",
+            targetClass != Nil ? class_getName(targetClass) : "<nil>",
+            selector != NULL ? sel_getName(selector) : "<none>");
+    fflush(stderr);
+}
+
 @implementation MOSAICAppKitStub
 - (BOOL)respondsToSelector:(SEL)selector {
     if ([super respondsToSelector:selector]) return YES;
+    if (MOSAICSemanticExecutableMethodSignature(self.class, selector, NO) != nil) return YES;
     return MosaicAdaptiveMethodSignature(self.class, selector, NO) != nil;
 }
 
 + (BOOL)respondsToSelector:(SEL)selector {
     if ([super respondsToSelector:selector]) return YES;
+    if (MOSAICSemanticExecutableMethodSignature(self, selector, YES) != nil) return YES;
     return MosaicAdaptiveMethodSignature(self, selector, YES) != nil;
 }
 
 + (BOOL)instancesRespondToSelector:(SEL)selector {
     if ([super instancesRespondToSelector:selector]) return YES;
+    if (MOSAICSemanticExecutableMethodSignature(self, selector, NO) != nil) return YES;
     return MosaicAdaptiveMethodSignature(self, selector, NO) != nil;
 }
 
 - (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
     if (signature != nil) return signature;
-    signature = MosaicAdaptiveMethodSignature(self.class, selector, NO);
+
+    signature = MOSAICSemanticExecutableMethodSignature(self.class, selector, NO);
     if (signature != nil) {
-        MosaicTraceAppKit("adaptive selector", self.class, selector);
+        MosaicTraceAppKit("semantic selector", self.class, selector);
         return signature;
     }
-    MosaicTraceAppKit("missing selector", self.class, selector);
+
+    signature = MosaicAdaptiveMethodSignature(self.class, selector, NO);
+    if (signature != nil) {
+        MosaicTraceAppKit("diagnostic adaptive selector", self.class, selector);
+        return signature;
+    }
+
+    MosaicTraceAppKit("missing semantic selector", self.class, selector);
+    MOSAICSemanticReportMissingContract(self.class, selector, NO);
     return MosaicLegacyPermissiveFallbackEnabled()
         ? MosaicLegacyFallbackSignature(selector)
         : nil;
 }
 
 - (void)forwardInvocation:(NSInvocation*)invocation {
+    if (MOSAICSemanticForwardInvocation(self, invocation, NO)) return;
+
     if (MosaicAdaptiveMethodSignature(self.class, invocation.selector, NO) != nil ||
         MosaicLegacyPermissiveFallbackEnabled()) {
+        MosaicTraceDiagnosticZeroReturn(self.class, invocation.selector);
         MosaicReturnZero(invocation);
         return;
     }
+
+    MOSAICSemanticReportMissingContract(self.class, invocation.selector, NO);
     [self doesNotRecognizeSelector:invocation.selector];
 }
 
 + (NSMethodSignature*)methodSignatureForSelector:(SEL)selector {
     NSMethodSignature* signature = [super methodSignatureForSelector:selector];
     if (signature != nil) return signature;
-    signature = MosaicAdaptiveMethodSignature(self, selector, YES);
+
+    signature = MOSAICSemanticExecutableMethodSignature(self, selector, YES);
     if (signature != nil) {
-        MosaicTraceAppKit("adaptive class selector", self, selector);
+        MosaicTraceAppKit("semantic class selector", self, selector);
         return signature;
     }
-    MosaicTraceAppKit("missing class selector", self, selector);
+
+    signature = MosaicAdaptiveMethodSignature(self, selector, YES);
+    if (signature != nil) {
+        MosaicTraceAppKit("diagnostic adaptive class selector", self, selector);
+        return signature;
+    }
+
+    MosaicTraceAppKit("missing semantic class selector", self, selector);
+    MOSAICSemanticReportMissingContract(self, selector, YES);
     return MosaicLegacyPermissiveFallbackEnabled()
         ? MosaicLegacyFallbackSignature(selector)
         : nil;
 }
 
 + (void)forwardInvocation:(NSInvocation*)invocation {
+    if (MOSAICSemanticForwardInvocation(self, invocation, YES)) return;
+
     if (MosaicAdaptiveMethodSignature(self, invocation.selector, YES) != nil ||
         MosaicLegacyPermissiveFallbackEnabled()) {
+        MosaicTraceDiagnosticZeroReturn(self, invocation.selector);
         MosaicReturnZero(invocation);
         return;
     }
+
+    MOSAICSemanticReportMissingContract(self, invocation.selector, YES);
     [self doesNotRecognizeSelector:invocation.selector];
 }
 @end
