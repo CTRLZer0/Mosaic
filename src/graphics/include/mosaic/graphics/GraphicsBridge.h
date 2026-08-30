@@ -7,6 +7,7 @@
  * Module: guest-API to host-backend capability discovery, deterministic
  * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-08-30: distinguish host discovery from guest-ABI readiness.
  * - 2026-08-30: expose ranked fallback chains and backend exclusion masks.
  * - 2026-08-30: add optional Dawn/WebGPU-to-Metal backend discovery.
  * - 2026-08-30: separate guest graphics APIs from host backends and add
@@ -66,6 +67,9 @@ struct BackendCapabilities {
     bool nativeHostAPI = false;
     bool translationLayer = false;
     bool software = false;
+    // Host discovery only proves that a provider can be loaded. Selection is
+    // allowed only when Mosaic also exposes the guest ABI/context contract.
+    bool guestRuntimeReady = true;
 };
 
 struct BackendInfo {
