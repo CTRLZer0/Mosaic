@@ -52,8 +52,14 @@ target_compile_definitions(qmosaic PRIVATE
     MOSAIC_QT_QPA_FAMILY="${MOSAIC_QT_QPA_FAMILY}"
     MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}"
     MOSAIC_QT_QPA_VERSION_MAJOR=${Qt6_VERSION_MAJOR}
-    MOSAIC_QT_QPA_VERSION_MINOR=${Qt6_VERSION_MINOR})
+    MOSAIC_QT_QPA_VERSION_MINOR=${Qt6_VERSION_MINOR}
+    # Keep Qt 6 deprecated QPA enumerators visible through 6.11. This is a
+    # source-compatibility choice for our common implementation, not permission
+    # to load the binary into a different Qt minor ABI.
+    QT_DISABLE_DEPRECATED_UP_TO=0x000000)
 
+target_include_directories(qmosaic BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(qmosaic PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/core/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/graphics/include")
