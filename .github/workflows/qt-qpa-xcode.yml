@@ -6,6 +6,7 @@ on:
       - "tools/mosaic-qt-qpa/**"
       - "apps/mobile-host/**"
       - "src/compatibility/**"
+      - "ios/MosaicAOT/**"
       - ".github/workflows/qt-qpa-xcode.yml"
   push:
     branches:
@@ -14,6 +15,7 @@ on:
       - "tools/mosaic-qt-qpa/**"
       - "apps/mobile-host/**"
       - "src/compatibility/**"
+      - "ios/MosaicAOT/**"
       - ".github/workflows/qt-qpa-xcode.yml"
   workflow_dispatch:
 
@@ -22,10 +24,11 @@ permissions:
 
 jobs:
   qpa-xcode:
-    # macos-15 currently fails at runner provisioning for this repository
-    # (runner_id=0, no steps/log). macos-14 still provides Xcode/CMake and is
-    # sufficient for the native QPA compile gate we need here.
-    runs-on: macos-14
+    # Mosaic's successful macOS CI jobs use this hosted image. Keep this gate on
+    # the same provisionable runner instead of accepting a zero-step failure as
+    # evidence about the QPA itself.
+    runs-on: macos-26
+    timeout-minutes: 30
     env:
       MOSAIC_QT_SMOKE_VERSION: 6.8.3
     steps:
@@ -49,6 +52,17 @@ jobs:
           xcodebuild -version
           cmake --version
           clang --version
+
+      - name: iPhoneOS OpenGL presentation bridge syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            src/compatibility/shims/ios/appkit/MosaicAppKitOpenGLSurface.m
 
       - name: Install exact Qt SDK
         shell: bash
