@@ -24,7 +24,6 @@ NS_ASSUME_NONNULL_BEGIN
 static NSString* const kDockButtonEntryIDPrefix = @"dev.mosaic.dock.app.";
 static const CGFloat kDockIconSize = 52.0;
 static const NSInteger kMaximumVerticalDockApplications = 6;
-static const NSInteger kMaximumHorizontalDockApplications = 9;
 
 static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     Class glassClass = NSClassFromString(@"UIGlassEffect");
@@ -191,8 +190,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     ]];
 
     _edge = MOSAICDesktopAppearance.sharedAppearance.dockEdge;
-    self.stackView.axis = _edge == MOSAICDockEdgeBottom
-        ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    self.stackView.axis = UILayoutConstraintAxisVertical;
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(layoutStoreChanged:)
                                                name:MOSAICDesktopLayoutDidChangeNotification
@@ -232,8 +230,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 - (void)setEdge:(MOSAICDockEdge)edge {
     if (_edge == edge) return;
     _edge = edge;
-    self.stackView.axis = edge == MOSAICDockEdgeBottom
-        ? UILayoutConstraintAxisHorizontal : UILayoutConstraintAxisVertical;
+    self.stackView.axis = UILayoutConstraintAxisVertical;
     [self reloadApplications];
 }
 
@@ -264,13 +261,8 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     UIView* separator = [[UIView alloc] initWithFrame:CGRectZero];
     separator.translatesAutoresizingMaskIntoConstraints = NO;
     separator.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.65];
-    if (self.edge == MOSAICDockEdgeBottom) {
-        [separator.widthAnchor constraintEqualToConstant:1.0].active = YES;
-        [separator.heightAnchor constraintEqualToConstant:42.0].active = YES;
-    } else {
-        [separator.widthAnchor constraintEqualToConstant:42.0].active = YES;
-        [separator.heightAnchor constraintEqualToConstant:1.0].active = YES;
-    }
+    [separator.widthAnchor constraintEqualToConstant:42.0].active = YES;
+    [separator.heightAnchor constraintEqualToConstant:1.0].active = YES;
     return separator;
 }
 
@@ -303,8 +295,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 
     NSArray<MOSAICLibraryEntry*>* pinned = MOSAICDesktopLayoutStore.sharedStore.pinnedDockEntries;
     NSArray<MOSAICLibraryEntry*>* running = [self runningUnpinnedEntries];
-    NSInteger maximum = self.edge == MOSAICDockEdgeBottom
-        ? kMaximumHorizontalDockApplications : kMaximumVerticalDockApplications;
+    NSInteger maximum = kMaximumVerticalDockApplications;
     NSInteger used = 0;
     for (MOSAICLibraryEntry* entry in pinned) {
         if (used >= maximum) break;
@@ -323,11 +314,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     UIView* spacer = [[UIView alloc] initWithFrame:CGRectZero];
     spacer.translatesAutoresizingMaskIntoConstraints = NO;
     [self.stackView addArrangedSubview:spacer];
-    if (self.edge == MOSAICDockEdgeBottom) {
-        [spacer.widthAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
-    } else {
-        [spacer.heightAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
-    }
+    [spacer.heightAnchor constraintGreaterThanOrEqualToConstant:4.0].active = YES;
     [self.stackView addArrangedSubview:self.spacesButton];
     [self.stackView addArrangedSubview:self.edgeButton];
     [self.stackView addArrangedSubview:self.settingsButton];

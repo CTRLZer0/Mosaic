@@ -188,7 +188,6 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
             case MOSAICDockRowEdge: {
                 NSString* value = @"Sinistra";
                 if (self.appearance.dockEdge == MOSAICDockEdgeRight) value = @"Destra";
-                if (self.appearance.dockEdge == MOSAICDockEdgeBottom) value = @"In basso";
                 return [self valueCellWithTitle:@"Posizione" value:value];
             }
             case MOSAICDockRowAutoHide:
@@ -355,17 +354,15 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     if (indexPath.section == MOSAICAppearanceSectionDock) {
         if (indexPath.row == MOSAICDockRowEdge) {
             NSString* current = self.appearance.dockEdge == MOSAICDockEdgeLeft ? @"Sinistra"
-                : self.appearance.dockEdge == MOSAICDockEdgeRight ? @"Destra" : @"In basso";
+                : @"Destra";
             [self showChoiceWithTitle:@"Posizione dock"
-                              options:@[ @"Sinistra", @"Destra", @"In basso" ]
+                              options:@[ @"Sinistra", @"Destra" ]
                              selected:current
                                source:source
                               handler:^(NSString* value) {
                 [self performLocalAppearanceMutation:^{
                     if ([value isEqualToString:@"Destra"]) {
                         self.appearance.dockEdge = MOSAICDockEdgeRight;
-                    } else if ([value isEqualToString:@"In basso"]) {
-                        self.appearance.dockEdge = MOSAICDockEdgeBottom;
                     } else {
                         self.appearance.dockEdge = MOSAICDockEdgeLeft;
                     }
