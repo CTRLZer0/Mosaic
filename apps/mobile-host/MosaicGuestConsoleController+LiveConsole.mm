@@ -7,6 +7,10 @@
  *         appends incrementally to TextKit instead of rebuilding UITextView
  *         contents for every line.
  * Changelog:
+ * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
+ * - 2026-08-30: preserve Qt window identity for per-window-safe HUD frame accounting.
+ * - 2026-08-30: batch HUD telemetry on the existing parser to avoid per-frame main-thread dispatches.
+ * - 2026-08-30: attach the performance HUD to the existing PR19 presentation/output pass.
  * - 2026-08-30: route native Qt window surfaces to the per-window compositor.
  * - 2026-08-29: initial implementation with bounded backlog and 30 Hz UI flush.
  */
@@ -14,6 +18,7 @@
 
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicLogManager.h"
+#import "MosaicPerformanceHUD.h"
 
 #import <objc/runtime.h>
 #include <stdlib.h>
@@ -26,6 +31,7 @@ static const NSUInteger kMosaicLiveConsoleRetainedPendingCharacters = 256 * 1024
 static const NSUInteger kMosaicLiveConsoleTextHighWaterCharacters = 160000;
 static const NSUInteger kMosaicLiveConsoleTextTargetCharacters = 120000;
 static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumulatorKey;
+static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
 @interface MOSAICLiveConsoleAccumulator : NSObject
 @property(nonatomic, strong) NSLock* lock;
@@ -119,6 +125,8 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
 - (void)mosaic_liveAppendLine:(NSString*)line;
 - (void)mosaic_enqueueLiveConsoleText:(NSString*)text;
 - (void)mosaic_flushLiveConsole;
+- (nullable MosaicPerformanceHUDView*)mosaic_performanceHUD;
+- (void)mosaic_installPerformanceHUD;
 @end
 
 @implementation MosaicGuestConsoleController (LiveConsole)
@@ -159,11 +167,37 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
     return accumulator;
 }
 
+- (nullable MosaicPerformanceHUDView*)mosaic_performanceHUD {
+    return objc_getAssociatedObject(self, kMosaicPerformanceHUDKey);
+}
+
+- (void)mosaic_installPerformanceHUD {
+    if ([self mosaic_performanceHUD] != nil) return;
+
+    MosaicPerformanceHUDView* hud = [[MosaicPerformanceHUDView alloc]
+        initWithAppName:self.appName.length > 0 ? self.appName : @"Guest"
+            previewMode:NO];
+    [self.view addSubview:hud];
+    [NSLayoutConstraint activateConstraints:@[
+        [hud.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [hud.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [hud.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [hud.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+    objc_setAssociatedObject(self, kMosaicPerformanceHUDKey,
+                             hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 - (void)mosaic_liveViewDidLoad {
     [self mosaic_liveViewDidLoad];
     // TextKit otherwise tends to lay out the entire retained console after
     // edits. The live view only needs the currently visible portion.
     self.consoleView.layoutManager.allowsNonContiguousLayout = YES;
+
+    // PR #19 already owns the one authoritative guest presentation swizzle.
+    // Install the HUD here rather than adding another swizzle or touching the
+    // Cocoa/Metal/Qt framebuffer/compositor path.
+    [self mosaic_installPerformanceHUD];
 }
 
 - (void)mosaic_enqueueLiveConsoleText:(NSString*)text {
@@ -210,6 +244,10 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
     static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
+    MosaicPerformanceHUDView* performanceHUD = [self mosaic_performanceHUD];
+    BOOL hudEnabled = performanceHUD != nil &&
+        [NSUserDefaults.standardUserDefaults boolForKey:MOSAICPerformanceHUDEnabledKey];
+    NSMutableString* hudTelemetry = hudEnabled ? [NSMutableString string] : nil;
     NSMutableString* ordinary = [NSMutableString string];
 
     void (^flushOrdinary)(void) = ^{
@@ -220,10 +258,25 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
         [self mosaic_enqueueLiveConsoleText:batch];
     };
 
+    void (^appendHUDLine)(NSString*) = ^(NSString* line) {
+        if (hudTelemetry == nil || line.length == 0) return;
+        if (hudTelemetry.length > 0) [hudTelemetry appendString:@"\n"];
+        [hudTelemetry appendString:line];
+    };
+
     NSArray<NSString*>* lines = [output componentsSeparatedByCharactersInSet:
         NSCharacterSet.newlineCharacterSet];
     for (NSString* line in lines) {
         if (line.length == 0) continue;
+
+        // Reuse PR #19's existing line parser and copy only what each metric
+        // needs. Large UI JSON/frame paths never get duplicated into the HUD.
+        if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
+        else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
+        else if ([line hasPrefix:qtWindowMarker]) appendHUDLine(line);
+        else if ([line hasPrefix:marker]) appendHUDLine(marker);
+        else if ([line hasPrefix:@"[MosaicRunner] heartbeat"] ||
+                 [line hasPrefix:@"[MosaicRunner] slot="]) appendHUDLine(line);
 
         if ([line hasPrefix:frameMarker]) {
             flushOrdinary();
@@ -314,6 +367,8 @@ static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumul
         if (ordinary.length > 0) [ordinary appendString:@"\n"];
         [ordinary appendString:line];
     }
+
+    if (hudTelemetry.length > 0) [performanceHUD noteGuestOutput:hudTelemetry];
     flushOrdinary();
 }
 

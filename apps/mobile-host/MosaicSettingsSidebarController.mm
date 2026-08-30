@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-30: expose configurable per-app performance HUD settings.
  * - 2026-08-30: add dedicated Device Lab routing.
  * - 2026-08-29: preserve diagnostics and add updateable runtime/toolchain routing.
  * - 2026-08-29: add Mosaic host diagnostics and hang-report routing.
@@ -23,6 +24,7 @@
 #import "MosaicDiagnosticsController.h"
 #import "MosaicLibrarySettingsController.h"
 #import "MosaicLogOverviewController.h"
+#import "MosaicPerformanceSettingsController.h"
 #import "MosaicPhoneHomeEditorController.h"
 #import "MosaicResponsiveSettingsController.h"
 #import "MosaicRuntimeSettingsController.h"
@@ -41,6 +43,7 @@ static NSString* const kRouteCompatibility = @"compatibility";
 static NSString* const kRouteStorage = @"storage";
 static NSString* const kRouteLogs = @"logs";
 static NSString* const kRouteDiagnostics = @"diagnostics";
+static NSString* const kRoutePerformance = @"performance";
 static NSString* const kRouteDeviceLab = @"device-lab";
 static NSString* const kRouteDeveloper = @"developer";
 
@@ -89,6 +92,7 @@ static NSString* const kRouteDeveloper = @"developer";
         @{ @"title" : @"Archiviazione", @"icon" : @"internaldrive", @"route" : kRouteStorage },
         @{ @"title" : @"Log", @"icon" : @"doc.text", @"route" : kRouteLogs },
         @{ @"title" : @"Diagnostica", @"icon" : @"stethoscope", @"route" : kRouteDiagnostics },
+        @{ @"title" : @"Prestazioni", @"icon" : @"gauge.with.dots.needle.50percent", @"route" : kRoutePerformance },
         @{ @"title" : @"Device Lab", @"icon" : @"ipad.and.iphone", @"route" : kRouteDeviceLab },
         @{ @"title" : @"Sviluppatore", @"icon" : @"hammer", @"route" : kRouteDeveloper },
     ]];
@@ -164,6 +168,9 @@ static NSString* const kRouteDeveloper = @"developer";
     }
     if ([route isEqualToString:kRouteCompatibility]) {
         return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeCompatibility];
+    }
+    if ([route isEqualToString:kRoutePerformance]) {
+        return [[MosaicPerformanceSettingsController alloc] init];
     }
     if ([route isEqualToString:kRouteDeviceLab]) {
         return [[MosaicDeviceLabSettingsController alloc] init];
