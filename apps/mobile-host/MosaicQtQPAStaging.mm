@@ -215,7 +215,7 @@ static NSURL* PackagedFacadeForFamily(NSString* family) {
 
 static std::vector<std::string> PackagedFamilies(void) {
     std::vector<std::string> families;
-    for (NSString* family in @[@"6.8", @"6.9", @"6.10", @"6.11"]) {
+    for (NSString* family in @[@"6.5", @"6.6", @"6.7", @"6.8", @"6.9", @"6.10", @"6.11"]) {
         NSURL* facade = PackagedFacadeForFamily(family);
         if (facade != nil && [NSFileManager.defaultManager fileExistsAtPath:facade.path])
             families.emplace_back(family.UTF8String);
