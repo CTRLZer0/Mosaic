@@ -34,9 +34,11 @@ if [ ! -d build-ios ]; then
         -DMOSAIC_BUILD_TESTS=OFF \
         -DMOSAIC_BUILD_EXAMPLES=OFF \
         -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+        -DMOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=OFF \
         -DMOSAIC_DEVELOPMENT_TEAM="$TEAM"
 else
-    cmake -B build-ios > /dev/null
+    cmake -B build-ios \
+        -DMOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=OFF > /dev/null
 fi
 
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
