@@ -7,6 +7,7 @@
  * Module: stable C ABI shared by the SwiftUI facade, runner diagnostics and
  * verified/generated semantic bridges.
  * Changelog:
+ * - 2026-08-30: keep scene kind representation portable across C/ObjC/C++.
  * - 2026-08-30: add one versioned scene publication ABI for semantic bridges.
  * - 2026-08-30: expose ABI-safe SwiftUI App.main interception state.
  * - 2026-08-30: initial bootstrap-state ABI.
@@ -38,12 +39,13 @@ typedef struct MosaicSwiftUICompatStateV1 {
     uint32_t reserved;
 } MosaicSwiftUICompatStateV1;
 
-typedef enum MosaicSwiftUISceneKindV1 : uint32_t {
+typedef uint32_t MosaicSwiftUISceneKindV1;
+enum {
     MOSAIC_SWIFTUI_SCENE_WINDOW_GROUP_V1 = 0,
     MOSAIC_SWIFTUI_SCENE_WINDOW_V1 = 1,
     MOSAIC_SWIFTUI_SCENE_SETTINGS_V1 = 2,
     MOSAIC_SWIFTUI_SCENE_DOCUMENT_V1 = 3,
-} MosaicSwiftUISceneKindV1;
+};
 
 enum {
     MOSAIC_SWIFTUI_SCENE_VISIBLE_V1 = 1u << 0,
