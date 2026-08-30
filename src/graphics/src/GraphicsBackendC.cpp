@@ -7,6 +7,7 @@
  * Module: validates C ABI inputs and forwards them to the typed graphics
  * backend registry without exposing C++ layout or ownership across shims.
  * Changelog:
+ * - 2026-08-30: expose unavailable/discovered/ready backend state.
  * - 2026-08-30: expose discovered-vs-guest-ready state in inventory.
  * - 2026-08-30: apply per-API process policy and expose ranked recovery chains.
  * - 2026-08-30: expose allocation-free inventory and centralize process preference parsing.
@@ -16,6 +17,7 @@
 #include <mosaic/graphics/BackendPolicy.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/graphics/GraphicsBridge.h>
+#include <mosaic/graphics/GraphicsDiagnostics.h>
 
 #include <algorithm>
 #include <optional>
@@ -65,6 +67,15 @@ static uint32_t rawPreference(std::optional<Backend> backend) noexcept {
         : MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
 }
 
+static uint32_t rawRuntimeState(RuntimeState state) noexcept {
+    switch (state) {
+        case RuntimeState::Unavailable: return MOSAICGraphicsRuntimeUnavailable;
+        case RuntimeState::Discovered: return MOSAICGraphicsRuntimeDiscovered;
+        case RuntimeState::Ready: return MOSAICGraphicsRuntimeReady;
+    }
+    return MOSAICGraphicsRuntimeUnavailable;
+}
+
 }  // namespace mosaic::graphics
 
 extern "C" {
@@ -93,6 +104,13 @@ int MOSAICGraphicsBackendGetInfo(uint32_t index, MOSAICGraphicsBackendInfo* info
     info->software = typed.capabilities.software ? 1 : 0;
     info->name = typed.name.data();
     return 1;
+}
+
+uint32_t MOSAICGraphicsBackendGetRuntimeState(uint32_t backend) {
+    const auto parsed = mosaic::graphics::backendFromRaw(backend);
+    if (!parsed.has_value()) return MOSAICGraphicsRuntimeUnavailable;
+    return mosaic::graphics::rawRuntimeState(
+        mosaic::graphics::GraphicsDiagnostics::backend(*parsed).state);
 }
 
 int MOSAICGraphicsBackendIsAvailable(uint32_t backend) {
