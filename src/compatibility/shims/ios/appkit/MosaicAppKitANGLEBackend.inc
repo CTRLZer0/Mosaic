@@ -7,6 +7,7 @@
  * Module: dynamically binds an embedded ANGLE framework and owns EGL
  * display/config/context/pbuffer state for one NSOpenGLContext.
  * Changelog:
+ * - 2026-08-30: request ANGLE's Metal renderer through EGL_EXT_platform_base.
  * - 2026-08-30: initial EGL provider with ES3->ES2 fallback and context sharing.
  */
 
@@ -21,28 +22,10 @@ typedef void* MosaicEGLSurface;
 typedef int32_t MosaicEGLint;
 typedef uint32_t MosaicEGLBoolean;
 
-static const MosaicEGLint kMosaicEGLNone = 0x3038;
-static const MosaicEGLint kMosaicEGLSurfaceType = 0x3033;
-static const MosaicEGLint kMosaicEGLPbufferBit = 0x0001;
-static const MosaicEGLint kMosaicEGLRenderableType = 0x3040;
-static const MosaicEGLint kMosaicEGLOpenGLES2Bit = 0x0004;
-static const MosaicEGLint kMosaicEGLOpenGLES3Bit = 0x0040;
-static const MosaicEGLint kMosaicEGLRedSize = 0x3024;
-static const MosaicEGLint kMosaicEGLGreenSize = 0x3023;
-static const MosaicEGLint kMosaicEGLBlueSize = 0x3022;
-static const MosaicEGLint kMosaicEGLAlphaSize = 0x3021;
-static const MosaicEGLint kMosaicEGLDepthSize = 0x3025;
-static const MosaicEGLint kMosaicEGLStencilSize = 0x3026;
-static const MosaicEGLint kMosaicEGLWidth = 0x3057;
-static const MosaicEGLint kMosaicEGLHeight = 0x3056;
-static const MosaicEGLint kMosaicEGLContextClientVersion = 0x3098;
-static const MosaicEGLint kMosaicEGLOpenGLESAPI = 0x30A0;
-
-static void* MosaicANGLEResolve(const char* symbol) {
-    return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendANGLE, symbol);
-}
-
 typedef MosaicEGLDisplay (*MosaicEGLGetDisplayProc)(void* nativeDisplay);
+typedef MosaicEGLDisplay (*MosaicEGLGetPlatformDisplayProc)(MosaicEGLint platform,
+                                                            void* nativeDisplay,
+                                                            const MosaicEGLint* attributes);
 typedef MosaicEGLBoolean (*MosaicEGLInitializeProc)(MosaicEGLDisplay display,
                                                      MosaicEGLint* major,
                                                      MosaicEGLint* minor);
@@ -73,11 +56,47 @@ typedef MosaicEGLBoolean (*MosaicEGLGetConfigAttribProc)(MosaicEGLDisplay displa
                                                          MosaicEGLint* value);
 typedef void* (*MosaicEGLGetProcAddressProc)(const char* symbol);
 
+static const MosaicEGLint kMosaicEGLNone = 0x3038;
+static const MosaicEGLint kMosaicEGLSurfaceType = 0x3033;
+static const MosaicEGLint kMosaicEGLPbufferBit = 0x0001;
+static const MosaicEGLint kMosaicEGLRenderableType = 0x3040;
+static const MosaicEGLint kMosaicEGLOpenGLES2Bit = 0x0004;
+static const MosaicEGLint kMosaicEGLOpenGLES3Bit = 0x0040;
+static const MosaicEGLint kMosaicEGLRedSize = 0x3024;
+static const MosaicEGLint kMosaicEGLGreenSize = 0x3023;
+static const MosaicEGLint kMosaicEGLBlueSize = 0x3022;
+static const MosaicEGLint kMosaicEGLAlphaSize = 0x3021;
+static const MosaicEGLint kMosaicEGLDepthSize = 0x3025;
+static const MosaicEGLint kMosaicEGLStencilSize = 0x3026;
+static const MosaicEGLint kMosaicEGLWidth = 0x3057;
+static const MosaicEGLint kMosaicEGLHeight = 0x3056;
+static const MosaicEGLint kMosaicEGLContextClientVersion = 0x3098;
+static const MosaicEGLint kMosaicEGLOpenGLESAPI = 0x30A0;
+static const MosaicEGLint kMosaicEGLPlatformANGLE = 0x3202;
+static const MosaicEGLint kMosaicEGLPlatformANGLEType = 0x3203;
+static const MosaicEGLint kMosaicEGLPlatformANGLETypeMetal = 0x3489;
+
+static void* MosaicANGLEResolve(const char* symbol) {
+    return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendANGLE, symbol);
+}
+
 static MosaicEGLDisplay MosaicANGLEDisplay;
 static MosaicEGLConfig MosaicANGLEConfig;
 static MosaicEGLint MosaicANGLEClientVersion;
 static BOOL MosaicANGLEHasDepthStencil;
+static BOOL MosaicANGLEUsingMetal;
 static BOOL MosaicANGLEGlobalReady;
+
+static MosaicEGLGetPlatformDisplayProc MosaicANGLEGetPlatformDisplay(void) {
+    MosaicEGLGetPlatformDisplayProc getPlatformDisplay =
+        (MosaicEGLGetPlatformDisplayProc)MosaicANGLEResolve("eglGetPlatformDisplayEXT");
+    if (getPlatformDisplay != NULL) return getPlatformDisplay;
+    MosaicEGLGetProcAddressProc getProcAddress =
+        (MosaicEGLGetProcAddressProc)MosaicANGLEResolve("eglGetProcAddress");
+    return getProcAddress != NULL
+        ? (MosaicEGLGetPlatformDisplayProc)getProcAddress("eglGetPlatformDisplayEXT")
+        : NULL;
+}
 
 static BOOL MosaicANGLEChooseConfig(MosaicEGLDisplay display,
                                     MosaicEGLint renderableBit,
@@ -129,7 +148,22 @@ static void MosaicANGLEInitializeGlobal(void) {
             (MosaicEGLInitializeProc)MosaicANGLEResolve("eglInitialize");
         if (getDisplay == NULL || initialize == NULL) return;
 
-        MosaicEGLDisplay display = getDisplay(NULL);
+        MosaicEGLDisplay display = NULL;
+        MosaicEGLGetPlatformDisplayProc getPlatformDisplay = MosaicANGLEGetPlatformDisplay();
+        if (getPlatformDisplay != NULL) {
+            const MosaicEGLint metalAttributes[] = {
+                kMosaicEGLPlatformANGLEType,
+                kMosaicEGLPlatformANGLETypeMetal,
+                kMosaicEGLNone,
+            };
+            display = getPlatformDisplay(kMosaicEGLPlatformANGLE, NULL, metalAttributes);
+            MosaicANGLEUsingMetal = display != NULL;
+        }
+        if (display == NULL) {
+            display = getDisplay(NULL);
+            MosaicANGLEUsingMetal = NO;
+        }
+
         MosaicEGLint major = 0;
         MosaicEGLint minor = 0;
         if (display == NULL || !initialize(display, &major, &minor)) return;
@@ -166,6 +200,13 @@ static void MosaicANGLEInitializeGlobal(void) {
         MosaicANGLEClientVersion = version;
         MosaicANGLEHasDepthStencil = hasDepthStencil;
         MosaicANGLEGlobalReady = YES;
+
+        fprintf(stderr,
+                "[MosaicOpenGL] ANGLE initialized renderer=%s EGL=%d.%d GLES=%d depthStencil=%s\n",
+                MosaicANGLEUsingMetal ? "metal" : "default",
+                (int)major, (int)minor, (int)version,
+                hasDepthStencil ? "24/8" : "none");
+        fflush(stderr);
     });
 }
 
@@ -176,6 +217,7 @@ static void MosaicANGLEInitializeGlobal(void) {
 @property(nonatomic, assign) MosaicEGLSurface surface;
 @property(nonatomic, assign) MosaicEGLint clientVersion;
 @property(nonatomic, assign) BOOL hasDepthStencil;
+@property(nonatomic, assign) BOOL usingMetal;
 @property(nonatomic, assign) int width;
 @property(nonatomic, assign) int height;
 @end
@@ -247,6 +289,7 @@ static MOSAICANGLEContextState* MosaicANGLECreateContext(MOSAICANGLEContextState
     state.context = context;
     state.clientVersion = MosaicANGLEClientVersion;
     state.hasDepthStencil = MosaicANGLEHasDepthStencil;
+    state.usingMetal = MosaicANGLEUsingMetal;
     if (!MosaicANGLECreateSurface(state, width, height)) return nil;
     return state;
 }
