@@ -19,9 +19,11 @@ import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
+from typing import NoReturn
 
 
 _NAME_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 _ALLOWED_REPOSITORY_PREFIX = "https://github.com/"
 _MAX_DEPENDENCIES = 32
@@ -31,6 +33,7 @@ _MAX_DEPENDENCIES = 32
 class Dependency:
     name: str
     repository: str
+    ref: str
     revision: str
     license: str
     license_file: str
@@ -39,7 +42,7 @@ class Dependency:
     required: bool
 
 
-def fail(message: str) -> "NoReturn":
+def fail(message: str) -> NoReturn:
     raise RuntimeError(message)
 
 
@@ -58,6 +61,18 @@ def run(arguments: list[str], cwd: pathlib.Path | None = None) -> str:
     return process.stdout.strip()
 
 
+def try_run(arguments: list[str], cwd: pathlib.Path | None = None) -> bool:
+    process = subprocess.run(
+        arguments,
+        cwd=str(cwd) if cwd is not None else None,
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        text=False,
+    )
+    return process.returncode == 0
+
+
 def load_dependencies(lock_path: pathlib.Path) -> list[Dependency]:
     with lock_path.open("rb") as stream:
         document = tomllib.load(stream)
@@ -71,10 +86,13 @@ def load_dependencies(lock_path: pathlib.Path) -> list[Dependency]:
         if not _NAME_RE.fullmatch(name):
             fail(f"invalid dependency name: {name!r}")
         repository = str(raw.get("repository", ""))
+        ref = str(raw.get("ref", ""))
         revision = str(raw.get("revision", "")).lower()
         license_file = str(raw.get("license_file", ""))
         if not repository.startswith(_ALLOWED_REPOSITORY_PREFIX) or not repository.endswith(".git"):
             fail(f"{name}: repository must be an HTTPS GitHub .git URL")
+        if not ref or not _REF_RE.fullmatch(ref) or ref.startswith("-") or ".." in ref.split("/"):
+            fail(f"{name}: invalid source ref")
         if not _REVISION_RE.fullmatch(revision):
             fail(f"{name}: revision must be a full 40-character Git SHA")
         license_path = pathlib.PurePosixPath(license_file)
@@ -84,6 +102,7 @@ def load_dependencies(lock_path: pathlib.Path) -> list[Dependency]:
             Dependency(
                 name=name,
                 repository=repository,
+                ref=ref,
                 revision=revision,
                 license=str(raw.get("license", "unknown")),
                 license_file=license_file,
@@ -126,6 +145,53 @@ def verify_checkout(dependency: Dependency, destination: pathlib.Path) -> None:
         )
 
 
+def fetch_locked_revision(dependency: Dependency, destination: pathlib.Path) -> None:
+    exact_fetch = [
+        "git",
+        "-c",
+        "protocol.version=2",
+        "fetch",
+        "--quiet",
+        "--depth",
+        "1",
+        "--no-tags",
+        "origin",
+        dependency.revision,
+    ]
+    if try_run(exact_fetch, cwd=destination):
+        fetched = run(["git", "rev-parse", "FETCH_HEAD"], cwd=destination).lower()
+        if fetched == dependency.revision:
+            return
+        fail(
+            f"{dependency.name}: exact fetch returned {fetched}, expected {dependency.revision}"
+        )
+
+    # Some Git servers refuse object-id wants even for a reachable commit. The
+    # named ref is only a transport fallback: accept it exclusively when its
+    # fetched tip is still the immutable revision recorded in the lock file.
+    run(
+        [
+            "git",
+            "-c",
+            "protocol.version=2",
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "--no-tags",
+            "origin",
+            dependency.ref,
+        ],
+        cwd=destination,
+    )
+    fetched = run(["git", "rev-parse", "FETCH_HEAD"], cwd=destination).lower()
+    if fetched != dependency.revision:
+        fail(
+            f"{dependency.name}: source ref {dependency.ref!r} moved to {fetched}; "
+            f"the locked revision {dependency.revision} was not fetched"
+        )
+
+
 def materialize(dependency: Dependency, root: pathlib.Path, offline: bool, reset: bool) -> pathlib.Path:
     destination = safe_destination(root, dependency.name)
     current = git_head(destination)
@@ -151,20 +217,7 @@ def materialize(dependency: Dependency, root: pathlib.Path, offline: bool, reset
     try:
         run(["git", "init", "--quiet"], cwd=destination)
         run(["git", "remote", "add", "origin", dependency.repository], cwd=destination)
-        run(
-            [
-                "git",
-                "-c",
-                "protocol.version=2",
-                "fetch",
-                "--quiet",
-                "--depth",
-                "1",
-                "origin",
-                dependency.revision,
-            ],
-            cwd=destination,
-        )
+        fetch_locked_revision(dependency, destination)
         run(["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=destination)
         verify_checkout(dependency, destination)
     except Exception:
@@ -180,6 +233,7 @@ def write_state(root: pathlib.Path, materialized: list[tuple[Dependency, pathlib
             {
                 "name": dependency.name,
                 "repository": dependency.repository,
+                "ref": dependency.ref,
                 "revision": dependency.revision,
                 "license": dependency.license,
                 "license_file": dependency.license_file,
