@@ -1,52 +1,52 @@
 # Virtual IPC Service Boundary
 
-macOS applications frequently treat launchd's bootstrap namespace as part of the operating system ABI. A binary may call `bootstrap_look_up`, `xpc_connection_create`, or `xpc_connection_create_mach_service` with a service name that is valid on macOS but does not exist inside an iOS application sandbox.
+macOS applications treat the launchd bootstrap namespace and named XPC services as part of the operating-system ABI. On iOS/iPadOS those macOS service names are not generally present in the application environment, so Mosaic must virtualize service discovery rather than make compatibility depend on the host namespace.
 
-Mosaic must not make guest compatibility depend on those names accidentally existing on the host. It also should not require broader sandbox entitlements simply to preserve the guest ABI.
+## Architecture
 
-## Design
+The IPC layer is split into three responsibilities:
 
-Mosaic now gives each runner process a **virtual service namespace** owned by `XPCBridge`.
+1. **`ServiceBroker`** owns the process-local service namespace, aliases and policy.
+2. **`ServiceTransport`** owns the mechanics of looking up and retaining Mach service rights.
+3. **Guest ABI adapters** translate imported `bootstrap_look_up` and XPC creation calls into broker operations.
 
-Guest service resolution follows this order:
+This split follows the transport architecture used by the BSD-licensed iXsystems `libxpc` project and its PureDarwin continuation. Mosaic does not import their incomplete XPC object implementation on Apple platforms; native libxpc already provides the object model, dispatch integration, cancellation, reply routing and endpoint primitives.
 
-1. Apply Mosaic's service policy and optional aliases.
-2. Resolve a process-local Mach service or XPC endpoint published by a compatibility backend.
-3. Only when explicitly enabled, try the real host launchd namespace.
-4. Fail deterministically when no compatible endpoint exists.
+Named XPC listeners are therefore represented as native anonymous listeners plus `xpc_endpoint_t` values published in `ServiceBroker`. Clients connect through `xpc_connection_create_from_endpoint`. Only service-name discovery is virtualized.
 
-Host launchd fallback is disabled by default on iOS and iPadOS, including the simulator. macOS host tools retain the fallback for development and compatibility testing.
+## Resolution order
 
-## Mach services
+For a guest service name Mosaic:
 
-`bootstrap_look_up` imports in guest Mach-O images are rebound to Mosaic's compatibility entry point. A local service can be published with:
+1. applies allow/deny policy;
+2. resolves aliases and rejects cycles;
+3. resolves a local Mach service or XPC endpoint published by a compatibility backend;
+4. if explicitly enabled, asks the configured host `ServiceTransport`;
+5. otherwise reports the service as unavailable.
 
-```cpp
-runtime.ipcBridge().registerMachService("dev.mosaic.example", port);
-runtime.ipcBridge().registerAlias("com.apple.example", "dev.mosaic.example");
-```
+The host fallback is disabled by default on iOS/iPadOS and remains injectable for development, tests and future transports.
 
-When the guest asks for `com.apple.example`, Mosaic returns a send right for the registered local port rather than asking iOS launchd for a macOS-only endpoint.
+## Compatibility Engine integration
 
-## XPC services
+This layer is runtime infrastructure, not a catalog of application-specific shims. The semantic compatibility engine should publish reusable service backends into `ServiceBroker` in the same way that it publishes typed bridges or verified recipes for API contracts.
 
-Named XPC clients are rebound at the symbol resolver as well. Mosaic supports two local forms:
+A backend can expose a Mach port directly or publish a native XPC listener/endpoint. The guest continues to use the macOS service name; aliases can map that name to an internal Mosaic provider without exposing unrelated host services.
 
-- a compatibility backend can register an existing anonymous `xpc_endpoint_t`;
-- a guest or backend creating a Mach-service listener is converted into an anonymous XPC listener and published in the virtual namespace.
+## Upstream reuse and provenance
 
-Clients then use `xpc_connection_create_from_endpoint`, so the connection remains a real libxpc connection while service-name discovery no longer crosses the iOS launchd boundary.
+Mosaic intentionally reuses proven open-source work where it reduces implementation surface:
 
-This is intentionally different from faking an `xpc_connection_t` object: message framing, dispatch integration, cancellation, replies, and object ownership remain handled by the platform XPC implementation.
+- **jceel/libxpc / iXsystems libxpc — BSD-2-Clause**: the `ServiceTransport` separation and the Mach lookup/send-right mechanics are adapted from `transports/mach.c`. The derived Mosaic transport retains the upstream BSD notice in source.
+- **PureDarwin/XPC — BSD-2-Clause portions**: used as the Darwin-oriented continuation/reference for the transport/endpoint split. Mosaic keeps Apple's native libxpc implementation where it is more complete.
+- **Apple launchd/libbootstrap — Apache-2.0**: public bootstrap ABI, return-code semantics and name/port binding model are treated as the canonical behavior reference. Mosaic uses the platform bootstrap headers/API instead of vendoring duplicate generated interfaces.
+- **FreeBSD openlaunchd — Apache-2.0**: used as an independent open implementation/reference for the launchd/bootstrap namespace model. The daemon itself is not embedded because Mosaic needs a per-runner service broker, not a general-purpose init system.
+
+This keeps the amount of Mosaic-owned IPC code small while avoiding a hard dependency on the historical implementation details or incompleteness of any one upstream project.
 
 ## Security boundary
 
-The virtual namespace is not a sandbox escape and does not attempt to impersonate privileged iOS services. Service aliases and local endpoints are explicitly controlled by Mosaic. The allow/deny policy is evaluated before alias resolution, and aliases cannot target a denied service.
-
-A macOS service that depends on privileged daemon behavior still needs a Mosaic compatibility backend that implements the required semantics. The existence of a macOS service name alone is never treated as permission to reach an unrelated iOS daemon.
+The broker never interprets a macOS service name as permission to access an unrelated host service. Host lookup is a policy-controlled fallback. On mobile builds it is off by default; compatibility backends must explicitly provide the semantics a guest requires.
 
 ## Process model
 
-The active namespace is scoped to guest execution inside a Mosaic runner. It is enabled before Objective-C `+load` methods and native initializers run and remains active through guest `main`, covering the earliest points at which application code can attempt IPC.
-
-The current implementation is process-local, matching Mosaic's isolated runner model. If Mosaic later supports cooperating guest helper processes, the same namespace can be extended by transporting anonymous XPC endpoints or brokered Mach ports through the runner control channel without changing the guest-facing ABI.
+The active broker is scoped to one guest execution in a Mosaic runner and is installed before Objective-C `+load`, native initializers and guest `main`. A future multi-process guest model can carry brokered Mach rights or XPC endpoints over the runner control channel without changing the guest-facing API.
