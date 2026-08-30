@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: secondary NSWindow/NSView selectors reached during Qt 6.8 QPA bootstrap.
  * Changelog:
+ * - 2026-08-30 — provide the NSApplication dock-tile and NSBeep contracts used by QCocoaIntegration.
  * - 2026-08-29 — cover window creation, view tracking and geometry selectors.
  */
 
@@ -20,6 +21,8 @@ static char MosaicQtAllowedTouchTypesKey;
 static char MosaicQtAutoresizingMaskKey;
 static char MosaicQtAutoresizesSubviewsKey;
 static char MosaicQtTrackingAreasKey;
+static char MosaicQtApplicationDockTileKey;
+static char MosaicQtDockTileBadgeKey;
 
 @interface NSView (MosaicQtCocoaViewBootstrapContract)
 @property(nonatomic, assign) NSInteger focusRingType;
@@ -218,10 +221,35 @@ static char MosaicQtTrackingAreasKey;
 - (NSArray*)windows;
 @end
 
+// Qt uses NSDockTile even on code paths where iOS has no Dock. Preserve the
+// observable AppKit object and scalar geometry contract so icon/badge updates
+// stay harmless rather than falling into an unknown-selector path.
+@interface NSDockTile : NSObject
+@property(nonatomic, copy) NSString* badgeLabel;
+@property(nonatomic, readonly) CGSize size;
+- (void)display;
+@end
+
+@implementation NSDockTile
+- (CGSize)size {
+    // A stable logical icon size is sufficient for Qt's fallback icon raster.
+    return CGSizeMake(128.0, 128.0);
+}
+- (NSString*)badgeLabel {
+    return objc_getAssociatedObject(self, &MosaicQtDockTileBadgeKey);
+}
+- (void)setBadgeLabel:(NSString*)badgeLabel {
+    objc_setAssociatedObject(self, &MosaicQtDockTileBadgeKey, [badgeLabel copy],
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (void)display {}
+@end
+
 @interface NSApplication (MosaicQtCocoaApplicationWindowContract)
 @property(nonatomic, readonly) NSWindow* keyWindow;
 @property(nonatomic, readonly) NSWindow* mainWindow;
 @property(nonatomic, readonly) NSWindow* modalWindow;
+@property(nonatomic, readonly) NSDockTile* dockTile;
 - (void)enumerateWindowsWithOptions:(NSUInteger)options
                          usingBlock:(void (^)(NSWindow* window, BOOL* stop))block;
 @end
@@ -247,6 +275,21 @@ static char MosaicQtTrackingAreasKey;
 
 - (NSWindow*)modalWindow { return nil; }
 
+- (NSDockTile*)dockTile {
+    NSDockTile* tile = objc_getAssociatedObject(self, &MosaicQtApplicationDockTileKey);
+    if (tile == nil) {
+        @synchronized (self) {
+            tile = objc_getAssociatedObject(self, &MosaicQtApplicationDockTileKey);
+            if (tile == nil) {
+                tile = [[NSDockTile alloc] init];
+                objc_setAssociatedObject(self, &MosaicQtApplicationDockTileKey, tile,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+    return tile;
+}
+
 - (void)enumerateWindowsWithOptions:(NSUInteger)options
                          usingBlock:(void (^)(NSWindow* window, BOOL* stop))block {
     (void)options;
@@ -258,3 +301,8 @@ static char MosaicQtTrackingAreasKey;
     }
 }
 @end
+
+// Cocoa's beep has no meaningful system-audio equivalent needed by Qt here.
+// Keep the public C ABI and make it a side-effect-free success path.
+__attribute__((used, visibility("default")))
+void NSBeep(void) {}
