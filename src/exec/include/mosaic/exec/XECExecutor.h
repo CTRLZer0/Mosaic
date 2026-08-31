@@ -7,6 +7,7 @@
  * Module: validates and executes XIR with statically compiled CPU primitives
  * and bounded superinstructions. No runtime CPU machine code is generated.
  * Changelog:
+ * - 2026-09-01: generalize CPU superinstructions into bounded ALU/memory/branch families.
  * - 2026-08-31: initial CPU XEC compiler and executor.
  */
 #pragma once
@@ -22,8 +23,9 @@ namespace mosaic::exec {
 
 enum class XECDispatchKind : uint8_t {
     Scalar = 0,
-    MovePairAdd,
-    LoadAddStore,
+    MovePairBinary,
+    LoadBinaryStore,
+    CompareBranch,
 };
 
 struct XECCompiledProgram {
