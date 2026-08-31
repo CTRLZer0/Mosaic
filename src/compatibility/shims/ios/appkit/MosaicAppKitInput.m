@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
+ * - 2026-08-31 — reuse the generation-bound JSON control lane for hosted WebKit/Wry callbacks.
  * - 2026-08-29 — make input wakeup event-driven, keep a persistent descriptor, and bound flood work.
  * - 2026-08-29 — install generation-bound termination monitor outside the guest UI run loop.
  * - 2026-08-29 — reject non-finite pointer payloads and keep coordinates strictly inside logical bounds.
@@ -18,6 +19,7 @@
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
+#import "MosaicHostedWebKit.inc"
 #import "MosaicAppKitMenuBridge.inc"
 #import "MosaicRunnerTerminationMonitor.m"
 
@@ -227,6 +229,7 @@ static BOOL MosaicEnsureInputStream(NSString* path) {
 @end
 
 static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
+    if (MosaicHostedWebViewHandleControlPayload(payload)) return YES;
     NSString* kind = payload[@"kind"];
     if ([kind isEqualToString:@"menuSnapshot"]) {
         MosaicPublishMainMenuSnapshot();
