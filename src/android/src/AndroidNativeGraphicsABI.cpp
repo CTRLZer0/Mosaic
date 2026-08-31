@@ -3,14 +3,18 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: provider-only Android NDK graphics symbol routing. No EGL/Vulkan
- *         implementation lives here; ANGLE/MoltenVK remain the sole owners.
+ * Module: Android NDK graphics symbol routing. ANGLE/MoltenVK remain the sole
+ *         graphics providers; Android EGL object/window/present semantics are
+ *         terminated in the Mosaic semantic bridge so WindowServer/SurfaceSlot
+ *         cannot be bypassed.
  * Changelog:
+ * - 2026-08-31: resolve complete EGL object model through AndroidEGLSemantic.
  * - 2026-08-31: separate EGL window/context/present semantics from direct ANGLE symbols.
  * - 2026-08-31: initial provider-backed symbol routing.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 
+#include <mosaic/android/AndroidEGLSemantic.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 
 #include <array>
@@ -24,12 +28,7 @@ bool invalidSymbol(std::string_view symbol) noexcept {
 }
 
 bool isEGLSurfaceSemantic(std::string_view symbol) noexcept {
-    // These entry points create/associate/destroy the objects that determine
-    // which AndroidNativeWindow is rendered and when a frame is presented.
-    // Returning ANGLE's raw implementations would bypass Mosaic WindowServer
-    // and SurfaceSlot, so the Android ELF linker must bind them to our semantic
-    // EGL bridge instead.
-    constexpr std::array<std::string_view, 16> kSemanticSymbols = {
+    constexpr std::array<std::string_view, 26> kSemanticSymbols = {
         "eglGetDisplay",
         "eglGetPlatformDisplay",
         "eglGetPlatformDisplayEXT",
@@ -37,6 +36,7 @@ bool isEGLSurfaceSemantic(std::string_view symbol) noexcept {
         "eglTerminate",
         "eglBindAPI",
         "eglChooseConfig",
+        "eglGetConfigAttrib",
         "eglCreateContext",
         "eglDestroyContext",
         "eglCreateWindowSurface",
@@ -46,6 +46,15 @@ bool isEGLSurfaceSemantic(std::string_view symbol) noexcept {
         "eglMakeCurrent",
         "eglSwapBuffers",
         "eglSwapInterval",
+        "eglGetCurrentContext",
+        "eglGetCurrentSurface",
+        "eglGetCurrentDisplay",
+        "eglQuerySurface",
+        "eglQueryContext",
+        "eglQueryString",
+        "eglGetError",
+        "eglGetProcAddress",
+        "eglReleaseThread",
     };
     for (const auto candidate : kSemanticSymbols) {
         if (symbol == candidate) return true;
@@ -94,16 +103,15 @@ AndroidNativeGraphicsSymbolRoute classifyAndroidNativeGraphicsSymbol(
 
 void* resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary library,
                                          std::string_view symbol) noexcept {
-    if (classifyAndroidNativeGraphicsSymbol(library, symbol) !=
-        AndroidNativeGraphicsSymbolRoute::ProviderDirect) {
-        return nullptr;
+    const auto route = classifyAndroidNativeGraphicsSymbol(library, symbol);
+    if (route == AndroidNativeGraphicsSymbolRoute::Unsupported) return nullptr;
+    if (route == AndroidNativeGraphicsSymbolRoute::SemanticSurface) {
+        return resolveAndroidEGLSemanticSymbol(symbol);
     }
 
     const std::string name(symbol);
     switch (library) {
         case AndroidNativeGraphicsLibrary::EGL:
-            // Query/error/config-inspection entry points that do not own the
-            // Mosaic surface lifecycle may be delegated directly to ANGLE.
             return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendANGLE,
                                                       name.c_str());
         case AndroidNativeGraphicsLibrary::GLESv2:
