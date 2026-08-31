@@ -25,16 +25,16 @@ public:
             .diagnostic = "Metal compute is unavailable on this platform",
         };
     }
-
-    [[nodiscard]] std::unique_ptr<GPUExecutionSession> createSession(
-        const SessionDescriptor&,
-        std::string& diagnostic) override {
-        diagnostic = "Metal compute is unavailable on this platform";
-        return nullptr;
-    }
 };
 
 }  // namespace
+
+std::unique_ptr<GPUExecutionSession> createGPUExecutionSession(
+    const SessionDescriptor&,
+    std::string& diagnostic) {
+    diagnostic = "Metal compute is unavailable on this platform";
+    return nullptr;
+}
 
 std::unique_ptr<GPUExecutionEngine> GPUExecutionEngine::create() {
     return std::make_unique<UnavailableGPUExecutionEngine>();
