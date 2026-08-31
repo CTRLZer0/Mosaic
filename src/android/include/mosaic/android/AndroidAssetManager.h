@@ -12,6 +12,7 @@
  * - frameworks/base/libs/androidfw/AssetManager2.cpp
  * - frameworks/native/include/android/asset_manager.h
  * Changelog:
+ * - 2026-09-01: add directory snapshots over the validated APK asset index.
  * - 2026-09-01: initial bounded APK-backed asset manager and cursor contract.
  */
 #pragma once
@@ -20,6 +21,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -70,6 +72,26 @@ private:
     AndroidAssetAccessMode accessMode_ = AndroidAssetAccessMode::Unknown;
 };
 
+class AndroidAssetDirectory {
+public:
+    AndroidAssetDirectory() = default;
+    AndroidAssetDirectory(const AndroidAssetDirectory&) = delete;
+    AndroidAssetDirectory& operator=(const AndroidAssetDirectory&) = delete;
+    AndroidAssetDirectory(AndroidAssetDirectory&&) noexcept = default;
+    AndroidAssetDirectory& operator=(AndroidAssetDirectory&&) noexcept = default;
+
+    /// Returns a stable pointer owned by this directory snapshot or nullptr at
+    /// end-of-directory. The pointer remains valid until the directory dies.
+    const char* nextFileName() noexcept;
+    void rewind() noexcept { cursor_ = 0; }
+    size_t size() const noexcept { return names_.size(); }
+
+private:
+    friend class AndroidAssetManager;
+    std::vector<std::string> names_;
+    size_t cursor_ = 0;
+};
+
 class AndroidAssetManager {
 public:
     AndroidAssetManager() = default;
@@ -85,6 +107,11 @@ public:
                       AndroidAssetAccessMode accessMode,
                       AndroidAsset& out) const;
 
+    /// Snapshots immediate file names below one assets/-relative directory.
+    /// Empty string means the assets/ root. Nested descendants are not flattened.
+    core::Status openDirectory(std::string_view directoryName,
+                               AndroidAssetDirectory& out) const;
+
     const std::filesystem::path& apkPath() const noexcept { return apkPath_; }
     size_t maxAssetBytes() const noexcept { return config_.maxAssetBytes; }
     bool valid() const noexcept { return !apkPath_.empty() && config_.maxAssetBytes != 0; }
@@ -92,6 +119,7 @@ public:
 private:
     std::filesystem::path apkPath_;
     AndroidAssetManagerConfig config_;
+    std::vector<std::string> assetFiles_;
 };
 
 }  // namespace mosaic::android
