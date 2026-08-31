@@ -88,6 +88,18 @@ add_executable(mosaic_input_geometry_test input_geometry_test.cpp)
 target_link_libraries(mosaic_input_geometry_test PRIVATE mosaic::runtime)
 add_test(NAME input_geometry_contracts COMMAND mosaic_input_geometry_test)
 
+add_executable(mosaic_touch_input_engine_test touch_input_engine_test.cpp)
+target_link_libraries(mosaic_touch_input_engine_test PRIVATE mosaic::runtime)
+add_test(NAME touch_input_engine_contracts COMMAND mosaic_touch_input_engine_test)
+
+add_executable(mosaic_touch_input_edge_cases_test touch_input_edge_cases_test.cpp)
+target_link_libraries(mosaic_touch_input_edge_cases_test PRIVATE mosaic::runtime)
+add_test(NAME touch_input_edge_case_contracts COMMAND mosaic_touch_input_edge_cases_test)
+
+add_executable(mosaic_trackpad_input_engine_test trackpad_input_engine_test.cpp)
+target_link_libraries(mosaic_trackpad_input_engine_test PRIVATE mosaic::runtime)
+add_test(NAME trackpad_input_engine_contracts COMMAND mosaic_trackpad_input_engine_test)
+
 add_executable(mosaic_input_ring_test input_ring_test.cpp)
 target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
 add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
