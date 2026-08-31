@@ -155,9 +155,6 @@ core::Status appendGuestPointer(uint8_t guestBaseHostRegister,
     }
     if (!(status = appendWord(status, word, words))) return status;
 
-    // Writing w24 above zero-extends the 32-bit guest VA into x24. Adding it to
-    // the reserved x23 arena base yields the host address without a page-table
-    // lookup or per-access helper call.
     status = AArch64Encoder::addRegister64(
         kGuestAddressScratch, kGuestMemoryBase, kGuestAddressScratch, word);
     return appendWord(status, word, words);
@@ -239,10 +236,15 @@ core::Status appendPushRegisters(uint16_t mask,
 
 core::Status appendPopRegisters(uint16_t mask,
                                 const AOT32RegisterMap& registers,
+                                bool includePC,
                                 std::vector<uint32_t>& words) {
-    if (mask == 0 || (mask & (1U << 15U)) != 0 || (mask & (1U << 13U)) != 0) {
-        return unsupported("AOT32 data emitter only handles POP without PC/SP");
+    const uint16_t allowedMask = includePC ? 0xDFFFU : 0x5FFFU;
+    if (mask == 0 || (mask & (1U << 13U)) != 0 ||
+        (includePC ? (mask & (1U << 15U)) == 0 : (mask & (1U << 15U)) != 0) ||
+        (mask & ~allowedMask) != 0) {
+        return unsupported("AOT32 POP register mask is unsupported");
     }
+
     uint16_t offset = 0;
     core::Status status;
     for (uint8_t guest = 0; guest <= 14U; ++guest) {
@@ -250,6 +252,14 @@ core::Status appendPopRegisters(uint16_t mask,
         uint8_t host = 0;
         if (!(status = resolveRegister(registers, guest, host))) return status;
         if (!(status = appendMemoryTransfer(AOT32IROp::LoadWord, host,
+                                             AOT32ExecutionABI::kGuestSP,
+                                             offset, words))) return status;
+        offset = static_cast<uint16_t>(offset + 4U);
+    }
+
+    if (includePC) {
+        if (!(status = appendMemoryTransfer(AOT32IROp::LoadWord,
+                                             kGuestAddressScratch,
                                              AOT32ExecutionABI::kGuestSP,
                                              offset, words))) return status;
         offset = static_cast<uint16_t>(offset + 4U);
@@ -349,7 +359,7 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             if ((instruction.registerMask() & (1U << 15U)) != 0) {
                 return invalid("terminal POP with PC reached AOT32 data emitter");
             }
-            return appendPopRegisters(instruction.registerMask(), registers, sequence);
+            return appendPopRegisters(instruction.registerMask(), registers, false, sequence);
 
         case AOT32IROp::BranchDirect:
         case AOT32IROp::CallDirect:
@@ -427,6 +437,16 @@ core::Status AOT32AArch64Emitter::emit(const AOT32IRBlock& block,
             if (index + 1U != block.instructions.size()) {
                 return invalid("AOT32 basic block contains instructions after its terminal");
             }
+
+            if (instruction.op == AOT32IROp::PopRegisters) {
+                std::vector<uint32_t> sequence;
+                sequence.reserve(48);
+                status = appendPopRegisters(instruction.registerMask(), registers, true, sequence);
+                if (!status) return status;
+                status = appendPredicated(instruction.condition, sequence, out.words);
+                if (!status) return status;
+            }
+
             out.hasTerminal = true;
             out.terminal = instruction;
             continue;
