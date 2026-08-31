@@ -41,6 +41,14 @@ enum class AOT32IROp : uint8_t {
     CompareImmediate,
     AddRegister,
     SubRegister,
+    LoadWord,
+    StoreWord,
+    LoadByte,
+    StoreByte,
+    LoadHalfword,
+    StoreHalfword,
+    PushRegisters,
+    PopRegisters,
     BranchDirect,
     CallDirect,
     BranchRegister,
@@ -78,7 +86,8 @@ struct AOT32IRInstruction {
     uint32_t guestPC = 0;
     uint8_t guestSize = 0;
 
-    // ARM-style normalized operands. Unused register fields are 0xff.
+    // ARM-style normalized operands. For loads/stores rd is the value register
+    // and rn is the guest base address register. Unused register fields are 0xff.
     uint8_t rd = kAOT32InvalidRegister;
     uint8_t rn = kAOT32InvalidRegister;
     uint8_t rm = kAOT32InvalidRegister;
@@ -88,19 +97,27 @@ struct AOT32IRInstruction {
     uint32_t targetPC = 0;
     // Sequential successor for conditional control flow.
     uint32_t fallthroughPC = 0;
-    // Arithmetic immediate, SVC/SWI immediate, or ITSTATE encoding.
+    // Arithmetic/memory offset, SVC immediate, ITSTATE, or register mask.
+    // Signed memory offsets are stored in two's-complement form.
     uint32_t immediate = 0;
+
+    int32_t signedImmediate() const { return static_cast<int32_t>(immediate); }
+    uint16_t registerMask() const { return static_cast<uint16_t>(immediate & 0xFFFFU); }
 
     bool isControlFlow() const {
         return op == AOT32IROp::BranchDirect || op == AOT32IROp::CallDirect ||
                op == AOT32IROp::BranchRegister || op == AOT32IROp::CallRegister ||
-               op == AOT32IROp::SupervisorCall;
+               op == AOT32IROp::SupervisorCall ||
+               (op == AOT32IROp::PopRegisters && (registerMask() & (1U << 15U)) != 0);
     }
 
     bool hasFallthrough() const {
         if (op == AOT32IROp::CallDirect || op == AOT32IROp::CallRegister ||
             op == AOT32IROp::SupervisorCall) {
             return true;
+        }
+        if (op == AOT32IROp::PopRegisters && (registerMask() & (1U << 15U)) != 0) {
+            return false;
         }
         return condition != AOT32Condition::Always;
     }
