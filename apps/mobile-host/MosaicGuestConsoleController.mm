@@ -323,7 +323,10 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.consoleView.textColor = UIColor.whiteColor;
     self.consoleView.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
     self.consoleView.editable = NO;
-    self.consoleView.selectable = YES;
+    // This is a live diagnostic surface, not an editor. Selection keeps
+    // TextKit selection/layout state alive while the background runner is
+    // replacing the bounded tail and has caused UIKit crashes during scroll.
+    self.consoleView.selectable = NO;
     self.consoleView.alwaysBounceVertical = YES;
     self.consoleView.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
     self.consoleView.autocorrectionType = UITextAutocorrectionTypeNo;

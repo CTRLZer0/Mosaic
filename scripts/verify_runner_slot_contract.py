@@ -74,13 +74,13 @@ def verify_entitlements(root: Path) -> None:
         if actual_id != expected_id:
             fail(f"{path}: application-identifier {actual_id!r} != {expected_id!r}")
         groups = entitlements.get("com.apple.security.application-groups", [])
-        expected_group = f"{GROUP_PREFIX}{slot}"
-        if groups != [expected_group]:
-            fail(f"{path}: slot must expose only {expected_group!r}, got {groups!r}")
-        if VFS_GROUP in groups:
-            fail(f"{path}: runner slots must not receive the File Provider VFS group")
+        expected_groups = [f"{GROUP_PREFIX}{slot}", VFS_GROUP]
+        if groups != expected_groups:
+            fail(f"{path}: slot must expose {expected_groups!r}, got {groups!r}")
         if LEGACY_GROUP in groups:
             fail(f"{path}: legacy shared app-group is forbidden")
+        if entitlements.get("get-task-allow") is not True:
+            fail(f"{path}: get-task-allow is required for file-backed AOT mappings")
 
 
 def verify_xcodegen(root: Path) -> None:
@@ -95,7 +95,9 @@ def verify_xcodegen(root: Path) -> None:
         require(text, f"  MosaicAOTSlot{slot}:\n", path)
         require(text, f"PRODUCT_BUNDLE_IDENTIFIER: {EXTENSION_PREFIX}{slot}", path)
         require(text, f"path: MosaicAOTSlot{slot}.entitlements", path)
+        require(text, "get-task-allow: true", path)
         require(text, f"- {GROUP_PREFIX}{slot}", path)
+        require(text, f"- {VFS_GROUP}", path)
 
 
 def verify_build_packaging(root: Path) -> None:
@@ -105,8 +107,9 @@ def verify_build_packaging(root: Path) -> None:
     require(text, 'MosaicAOTSlot${slot}', path)
     require(text, 'ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements', path)
     require(text, 'require_profile_group "$runner_profile"', path)
+    require(text, 'require_profile_get_task_allow "$runner_profile"', path)
     require(text, 'codesign --verify --deep --strict', path)
-    if 'cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOT.appex"' in text:
+    if "MosaicAOT.appex" in text:
         fail(f"{path}: legacy MosaicAOT.appex packaging path is forbidden")
 
 
@@ -120,21 +123,40 @@ def verify_host_transport(root: Path) -> None:
     launch = root / "apps/mobile-host/MosaicLaunch.mm"
     launch_text = read_text(launch)
     require(launch_text, "acquireLeaseForAppKey", launch)
-    require(launch_text, "MOSAICRunnerTransportKey(lease.slotIndex, lease.generation)", launch)
-    require(launch_text, '@"runnerSlot" : @(lease.slotIndex)', launch)
-    require(launch_text, '@"runnerGeneration" : @(lease.generation)', launch)
-    require(launch_text, "ValidatedGuestArguments(arguments, &error)", launch)
-    require(launch_text, '@"guestArguments" : guestArguments ?: @[]', launch)
-    require(launch_text, "validatedArguments, startedAt", launch)
-    require(launch_text, "kMaxGuestArgumentCount = 256", launch)
-    require(launch_text, "kMaxGuestArgumentBytes = 128 * 1024", launch)
-    require(launch_text, "QuarantineRunnerLease", launch)
-    require(launch_text, "RecycleRunnerLease", launch)
+    require(launch_text, "MOSAICValidateGuestArguments(arguments, &error)", launch)
+    require(launch_text, "validatedArguments,\n        startedAt", launch)
+
+    execution = root / "apps/mobile-host/MosaicRunnerExecution.mm"
+    execution_text = read_text(execution)
+    require(execution_text, "MOSAICRunnerTransportKey(lease.slotIndex, lease.generation)", execution)
+    require(execution_text, '@"runnerSlot" : @(lease.slotIndex)', execution)
+    require(execution_text, '@"runnerGeneration" : @(lease.generation)', execution)
+    require(execution_text, '@"guestArguments" : guestArguments ?: @[]', execution)
+    require(execution_text, "MOSAICLaunchPreparedGuestInRunner(", execution)
+    require(execution_text, "QuarantineRunnerLease", execution)
+    require(execution_text, "RecycleRunnerLease", execution)
+
+    validation = root / "apps/mobile-host/MosaicLaunchValidation.mm"
+    validation_text = read_text(validation)
+    require(validation_text, "kMaxGuestArgumentCount = 256", validation)
+    require(validation_text, "kMaxGuestArgumentBytes = 128 * 1024", validation)
 
     input_transport = root / "apps/mobile-host/MosaicInputTransport.mm"
     input_text = read_text(input_transport)
     require(input_text, "MOSAICRunnerAppGroupForInputKey(inputKey)", input_transport)
     require(input_text, "MosaicAppendJSONEvent(appGroup, inputKey", input_transport)
+    if LEGACY_GROUP in input_text or "MOSAICSendGuestInputEventLegacy" in input_text:
+        fail(f"{input_transport}: legacy shared input transport is forbidden")
+
+    coordinator = root / "apps/mobile-host/MosaicRunnerSlotCoordinator.mm"
+    coordinator_text = read_text(coordinator)
+    if LEGACY_GROUP in coordinator_text or "dev.mosaic.Mobile.MosaicAOT\"" in coordinator_text:
+        fail(f"{coordinator}: legacy single-runner fallback is forbidden")
+
+    signer = root / "apps/mobile-host/MosaicSigner.mm"
+    signer_text = read_text(signer)
+    if LEGACY_GROUP in signer_text or "MosaicAOT.appex" in signer_text:
+        fail(f"{signer}: signer must resolve the requested packaged slot only")
 
 
 def verify_runner_identity(root: Path) -> None:
@@ -144,6 +166,8 @@ def verify_runner_identity(root: Path) -> None:
     require(identity_text, f'static let extensionPrefix = "{EXTENSION_PREFIX}"', identity)
     require(identity_text, f'static let groupPrefix = "{GROUP_PREFIX}"', identity)
     require(identity_text, 'let prefix = "s\\(expectedSlot)-g\\(generation)-"', identity)
+    if LEGACY_GROUP in identity_text or "legacyExtensionIdentifier" in identity_text:
+        fail(f"{identity}: legacy runner identity is forbidden")
 
     handler = root / "ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift"
     handler_text = read_text(handler)
@@ -165,8 +189,8 @@ def verify_runner_identity(root: Path) -> None:
         fail(f"{handler}: generic Chromium/no-sandbox argv injection is forbidden")
     if "entry(1, buffer.baseAddress, environ)" in handler_text:
         fail(f"{handler}: guest argc must reflect the validated argv vector")
-    if LEGACY_GROUP in handler_text or VFS_GROUP in handler_text:
-        fail(f"{handler}: runner must never gain legacy/VFS group routing")
+    if LEGACY_GROUP in handler_text:
+        fail(f"{handler}: runner must never gain legacy shared-group routing")
 
 
 def verify_desktop_gate(root: Path) -> None:

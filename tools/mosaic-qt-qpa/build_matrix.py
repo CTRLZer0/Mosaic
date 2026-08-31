@@ -171,6 +171,10 @@ def main() -> int:
     build_root.mkdir(parents=True, exist_ok=True)
     output.mkdir(parents=True, exist_ok=True)
 
+    # The manifest is authoritative. Remove a family left by an older local
+    # SDK so runtime discovery cannot select an unreported/stale facade.
+    shutil.rmtree(output / "MosaicQtQPA", ignore_errors=True)
+
     artifacts: list[dict[str, object]] = []
     for family in SUPPORTED:
         prefix = prefixes.get(family)
@@ -182,6 +186,10 @@ def main() -> int:
             "cmake", "-S", str(source), "-B", str(build),
             "-G", args.generator,
             f"-DCMAKE_PREFIX_PATH={prefix}",
+            # The facade is a host-side macOS module even when Xcode invokes
+            # this custom target as a dependency of the iOS application.
+            # Do not inherit SDKROOT=iphoneos from the parent xcodebuild.
+            "-DCMAKE_OSX_SYSROOT=macosx",
             "-DCMAKE_OSX_ARCHITECTURES=arm64",
             f"-DCMAKE_BUILD_TYPE={args.configuration}",
             f"-DMOSAIC_QT_QPA_EXPECTED_FAMILY={family}",

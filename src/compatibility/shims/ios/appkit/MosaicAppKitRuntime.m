@@ -222,7 +222,7 @@ static void MosaicBuildAdaptiveABIIndex(void) {
         NSMutableDictionary* classCache = MosaicAdaptiveClassSignatures();
         int classCount = objc_getClassList(NULL, 0);
         if (classCount > 0) {
-            Class* classes = calloc((size_t)classCount, sizeof(Class));
+            Class* classes = (Class*)calloc((size_t)classCount, sizeof(Class));
             if (classes != NULL) {
                 classCount = objc_getClassList(classes, classCount);
                 for (int index = 0; index < classCount; ++index) {

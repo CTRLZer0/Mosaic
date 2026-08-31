@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 
+# Qt keeps the private Core/Gui package opt-in for consumers. This facade is
+# deliberately built against that private ABI, so request the exact private
+# targets before loading the public module packages.
+set(QT_FIND_PRIVATE_MODULES ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui)
 
 if(NOT TARGET Qt6::CorePrivate OR NOT TARGET Qt6::GuiPrivate)
@@ -37,12 +41,26 @@ if(NOT MOSAIC_QT_QPA_EXPECTED_FAMILY STREQUAL "" AND
         "MosaicQtQPA expected Qt ${MOSAIC_QT_QPA_EXPECTED_FAMILY}.x but the selected SDK is Qt ${Qt6_VERSION}")
 endif()
 
-add_library(qmosaic MODULE
+add_library(qmosaic_objects OBJECT
     MosaicQtQPA.mm
     MosaicQtInputPump.mm
     MosaicQtClipboardSync.mm
     MosaicQtHostRequestBridge.mm
     metadata.json)
+set_target_properties(qmosaic_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Consume Qt's public/private usage requirements while compiling, but do not
+# link the desktop Qt frameworks into the guest plugin. Older exact-minor SDKs
+# may reference host frameworks removed by a newer macOS SDK (for example AGL
+# in Qt 6.8). The guest already owns matching Qt libraries and all Qt symbols
+# are intentionally resolved there through dynamic_lookup.
+target_link_libraries(qmosaic_objects PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::CorePrivate
+    Qt6::GuiPrivate)
+
+add_library(qmosaic MODULE $<TARGET_OBJECTS:qmosaic_objects>)
 
 set(MOSAIC_QT_QPA_OUTPUT_DIR
     "${CMAKE_BINARY_DIR}/MosaicQtQPA/${MOSAIC_QT_QPA_FAMILY}/platforms")
@@ -56,7 +74,7 @@ set_target_properties(qmosaic PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY_RELWITHDEBINFO "${MOSAIC_QT_QPA_OUTPUT_DIR}"
     LIBRARY_OUTPUT_DIRECTORY_MINSIZEREL "${MOSAIC_QT_QPA_OUTPUT_DIR}")
 
-target_compile_definitions(qmosaic PRIVATE
+target_compile_definitions(qmosaic_objects PRIVATE
     MOSAIC_QT_QPA_FAMILY="${MOSAIC_QT_QPA_FAMILY}"
     MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}"
     MOSAIC_QT_QPA_VERSION_MAJOR=${Qt6_VERSION_MAJOR}
@@ -66,22 +84,18 @@ target_compile_definitions(qmosaic PRIVATE
     # to load the binary into a different Qt minor ABI.
     QT_DISABLE_DEPRECATED_UP_TO=0x000000)
 
-target_include_directories(qmosaic BEFORE PRIVATE
+target_include_directories(qmosaic_objects BEFORE PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_include_directories(qmosaic PRIVATE
+target_include_directories(qmosaic_objects PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/core/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/graphics/include")
 
-target_compile_options(qmosaic PRIVATE
+target_compile_options(qmosaic_objects PRIVATE
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall>
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wextra>
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wpedantic>)
 
 target_link_libraries(qmosaic PRIVATE
-    Qt6::Core
-    Qt6::Gui
-    Qt6::CorePrivate
-    Qt6::GuiPrivate
     "-framework Foundation"
     "-framework CoreFoundation"
     "-framework CoreText"

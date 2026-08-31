@@ -222,7 +222,7 @@ static void MosaicQtConfigureNotifications(MosaicGuestConsoleController* control
     }
 }
 
-- (void)mosaic_qt_setGuestInputKey:(NSString*)inputKey {
+- (void)mosaic_qt_setGuestInputKey:(nullable NSString*)inputKey {
     // Calls the original synthesized setter after method_exchangeImplementations.
     [self mosaic_qt_setGuestInputKey:inputKey];
     MosaicQtConfigureNotifications(self, inputKey);

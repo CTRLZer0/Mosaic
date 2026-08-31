@@ -108,6 +108,15 @@ static void MosaicInstall(Class cls, const char* selectorName, IMP implementatio
     }
 }
 
+static void MosaicInstallClass(Class cls, const char* selectorName, IMP implementation,
+                               const char* types) {
+    if (cls == Nil) return;
+    SEL selector = sel_registerName(selectorName);
+    if (class_getClassMethod(cls, selector) == NULL) {
+        class_addMethod(object_getClass(cls), selector, implementation, types);
+    }
+}
+
 // MARK: - Shared NSControl / NSCell state
 
 static void SetEnabled(id self, SEL _cmd, BOOL value) {
@@ -420,6 +429,32 @@ static void InstallStepperCell(Class cls) {
     MosaicInstall(cls, "increment", (IMP)Increment, "d@:");
 }
 
+// NSScrollerStyleLegacy = 0. Overlay (1) makes QMacStyle treat scrollbars as
+// transient and then draw via -[NSScroller drawKnob], which we do not implement.
+static NSInteger PreferredScrollerStyle(id self, SEL _cmd) {
+    (void)self;
+    (void)_cmd;
+    return 0;
+}
+
+static double ScrollerWidthForControlSizeStyle(id self, SEL _cmd, NSInteger controlSize,
+                                               NSInteger scrollerStyle) {
+    (void)self;
+    (void)_cmd;
+    (void)scrollerStyle;
+    switch (controlSize) {
+        case 1: return 11.0; // NSControlSizeSmall
+        case 2: return 9.0;  // NSControlSizeMini
+        default: return 15.0;
+    }
+}
+
+static void InstallScroller(Class cls) {
+    MosaicInstallClass(cls, "preferredScrollerStyle", (IMP)PreferredScrollerStyle, "q@:");
+    MosaicInstallClass(cls, "scrollerWidthForControlSize:scrollerStyle:",
+                       (IMP)ScrollerWidthForControlSizeStyle, "d@:qq");
+}
+
 @interface MOSAICAppKitControlInstaller : NSObject
 @end
 
@@ -435,5 +470,6 @@ static void InstallStepperCell(Class cls) {
     InstallCell(NSClassFromString(@"NSCell"));
     InstallButtonCell(NSClassFromString(@"NSButtonCell"));
     InstallStepperCell(NSClassFromString(@"NSStepperCell"));
+    InstallScroller(NSClassFromString(@"NSScroller"));
 }
 @end

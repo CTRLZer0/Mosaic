@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-30 — stage the exact-minor Qt QPA package into the app that is actually signed.
+# - 2026-08-30 — embed catalog-verified bootstrap runtime providers in the signed host bundle.
 # - 2026-08-30 — gate WebGPU host routing on verified facade/provider exports in every runner.
 # - 2026-08-30 — prepare locked MWG ABI inputs and stage validated optional GPU providers.
 # - 2026-08-29 — require, sign and embed the VFS File Provider extension.
@@ -23,6 +25,9 @@ VFS_GROUP="group.dev.mosaic.vfs"
 FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
 GRAPHICS_DEPS_ROOT="$ROOT/.build/graphics-deps"
 GRAPHICS_PROVIDER_ARGS=()
+RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt}"
+RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
+QT_QPA_PACKAGE_ROOT="$ROOT/build-ios/qt-qpa-package/MosaicQtQPA"
 
 if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
@@ -163,6 +168,21 @@ require_profile_group() {
     fi
 }
 
+require_profile_get_task_allow() {
+    local profile="$1" label="$2"
+    security cms -D -i "$profile" 2>/dev/null > /tmp/mosaic-profile-entitlements.plist || {
+        echo "$label: provisioning profile non decodificabile." >&2
+        exit 1
+    }
+    local allowed
+    allowed=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' \
+        /tmp/mosaic-profile-entitlements.plist 2>/dev/null || true)
+    if [ "$allowed" != "true" ]; then
+        echo "$label: il provisioning profile non abilita get-task-allow, necessario al caricamento AOT." >&2
+        exit 1
+    fi
+}
+
 OUT_APP="/tmp/MosaicMobile.app"
 RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
 FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
@@ -174,6 +194,22 @@ if [ ! -d build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app ]; then
     exit 1
 fi
 cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
+
+# Stage into the exact bundle this script signs. The stager prefers Xcode's
+# TARGET_BUILD_DIR/WRAPPER_NAME when invoked as a POST_BUILD command and uses
+# this explicit app path for the standalone packaging workflow.
+python3 "$ROOT/scripts/stage_qt_qpa_bundle.py" \
+    --package "$QT_QPA_PACKAGE_ROOT" \
+    --app "$OUT_APP"
+if [ ! -f "$OUT_APP/MosaicQtQPA/manifest.json" ]; then
+    echo "Qt QPA non incorporato nella root iOS del bundle: $OUT_APP/MosaicQtQPA" >&2
+    exit 1
+fi
+python3 "$ROOT/scripts/stage_runtime_providers.py" \
+    --host-app "$OUT_APP" \
+    --catalog-url "$RUNTIME_CATALOG_URL" \
+    --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"
+RUNTIME_PROVIDER_ROOT="$OUT_APP/Mosaic/RuntimeProviders"
 
 for slot in "${RUNNER_SLOTS[@]}"; do
     source_appex="ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOTSlot${slot}.appex"
@@ -351,6 +387,8 @@ for slot in "${RUNNER_SLOTS[@]}"; do
     bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
     runner_profile=$(latest_profile "$bundle_id")
     require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
+    require_profile_group "$runner_profile" "$VFS_GROUP" "Runner Slot${slot}"
+    require_profile_get_task_allow "$runner_profile" "Runner Slot${slot}"
     cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
 
     if [ -d "$APPEX_OUT/Frameworks" ]; then
@@ -400,6 +438,32 @@ if [ ! -d "$OUT_APP/PlugIns/MosaicFileProvider.appex" ]; then
     exit 1
 fi
 
+# iOS can only dlopen native providers shipped inside the signed application.
+# Sign every embedded provider/tool before sealing the outer app bundle, then
+# verify each image independently so a partial runtime package cannot ship.
+runtime_image_count=0
+while IFS= read -r runtime_image; do
+    if ! /usr/bin/file -b "$runtime_image" | grep -Fq 'Mach-O'; then
+        continue
+    fi
+    codesign --force --sign "$IDENTITY" --timestamp=none "$runtime_image"
+    codesign --verify --strict --verbose=2 "$runtime_image"
+    runtime_image_count=$((runtime_image_count + 1))
+done < <(find "$RUNTIME_PROVIDER_ROOT" -type f -print | sort)
+if [ "$runtime_image_count" -eq 0 ]; then
+    echo "Nessuna immagine Mach-O nei provider runtime incorporati." >&2
+    exit 1
+fi
+for provider_entry in \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.curl/lib/CurlProvider.dylib" \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-tools/lib/GenericDarwinCLIProvider.dylib" \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib"; do
+    if [ ! -f "$provider_entry" ]; then
+        echo "Provider runtime bootstrap non incorporato: $provider_entry" >&2
+        exit 1
+    fi
+done
+
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 for slot in "${RUNNER_SLOTS[@]}"; do
     require_profile_group "$HOST_PROFILE" "group.dev.mosaic.runner.slot${slot}" "Mosaic host"
@@ -412,7 +476,7 @@ codesign --force --sign "$IDENTITY" \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 
-echo "Bundle firmato: $OUT_APP (4 runner AOT isolati + Mosaic Drive File Provider)"
+echo "Bundle firmato: $OUT_APP (provider runtime bootstrap + 4 runner AOT isolati + Mosaic Drive File Provider)"
 
 if [ -n "$DEVICE" ]; then
     xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"

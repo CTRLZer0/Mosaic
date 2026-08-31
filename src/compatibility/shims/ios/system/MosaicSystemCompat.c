@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-08-31 — bridge the macOS syslog$DARWIN_EXTSN ABI to iOS vsyslog.
  * - 2026-08-29 — attach broker-backed posix_spawn/wait virtualization.
  * - 2026-08-29 — virtualize desktop userland paths under MOSAIC_CLI_ROOT.
  * - 2026-08-29 — attach the native socket/network policy compatibility surface.
@@ -16,6 +17,8 @@
 #include <unistd.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <syslog.h>
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -107,6 +110,20 @@ FILE* popen(const char* command, const char* mode) {
 __attribute__((used, visibility("default")))
 int pclose(FILE* stream) {
     return mosaic_command_pclose(stream);
+}
+
+// macOS 10.13+ clients bind syslog through this versioned symbol. The iOS
+// shared cache exports only the unversioned entry point, so MSys must provide
+// the desktop spelling explicitly for patched guest libraries.
+__attribute__((used, visibility("default")))
+void mosaic_syslog_darwin_extsn(int priority, const char* format, ...)
+    __asm("_syslog$DARWIN_EXTSN");
+
+void mosaic_syslog_darwin_extsn(int priority, const char* format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    vsyslog(priority, format, arguments);
+    va_end(arguments);
 }
 
 // Private implementation includes keep MosaicSys as one explicit XcodeGen

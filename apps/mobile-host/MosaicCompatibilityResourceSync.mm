@@ -47,7 +47,6 @@ static NSArray<NSString*>* MOSAICRunnerAppGroups(void) {
         @"group.dev.mosaic.runner.slot1",
         @"group.dev.mosaic.runner.slot2",
         @"group.dev.mosaic.runner.slot3",
-        @"group.dev.mosaic.shared",
     ];
 }
 

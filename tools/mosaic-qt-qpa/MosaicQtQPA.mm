@@ -12,6 +12,7 @@
  * This file is intentionally built against the exact guest Qt minor. QPA is a
  * private ABI and must never be treated as cross-minor stable.
  * Changelog:
+ * - 2026-08-31 — composite QOpenGLWidget framebuffers into raster IOSurfaces without Qt's desktop-GL RHI compositor.
  * - 2026-08-30 — route OpenGL swaps through the same per-QWindow IOSurface compositor as raster backing stores.
  */
 #import <CoreFoundation/CoreFoundation.h>
@@ -38,6 +39,9 @@
 #include <QtGui/QWindow>
 #include <QtGui/private/qcoretextfontdatabase_p.h>
 #include <QtGui/private/qeventdispatcher_cf_p.h>
+#include <QtGui/private/qfontengine_coretext_p.h>
+#include <QtGui/private/qwindow_p.h>
+#include <CoreText/CoreText.h>
 #include <qpa/qplatformbackingstore.h>
 #include <qpa/qplatformclipboard.h>
 #include <qpa/qplatforminputcontext.h>
@@ -214,6 +218,8 @@ public:
         }
         IOSurfaceUnlock(surface, 0, nullptr);
         announceWindowSurface(surface, window, image.width(), image.height(), true);
+        std::fprintf(stderr, "[MosaicQtQPA] backing store published id=%u %dx%d\n",
+                     static_cast<unsigned>(IOSurfaceGetID(surface)), image.width(), image.height());
     }
 
 private:
@@ -301,11 +307,26 @@ public:
     QRect geometry() const override { return geometry_; }
     void setVisible(bool visible) override {
         visible_ = visible;
-        QPlatformWindow::setVisible(visible);
-        QWindowSystemInterface::handleExposeEvent(
-            window(), visible ? QRegion(QRect(QPoint(), geometry_.size())) : QRegion());
-        if (visible) requestActivateWindow();
-        else announceWindowSurface(nullptr, window(), 0, 0, true);
+        QWindow* w = window();
+        if (w == nullptr) return;
+
+        // Do not call QPlatformWindow::setVisible: the default implementation
+        // posts a full-rect expose and flushWindowSystemEvents(). Flushing
+        // during QWindowPrivate::destroy() (FreeCAD SplashScreen teardown)
+        // delivers that event against a dying QWindow and SIGSEGVs.
+        if (!visible) {
+            announceWindowSurface(nullptr, w, 0, 0, true);
+            if (QWindowPrivate::get(w)->visibilityOnDestroy) return;
+            QWindowSystemInterface::handleExposeEvent(w, QRegion());
+            return;
+        }
+
+        QWindowSystemInterface::handleExposeEvent(w, QRegion(QRect(QPoint(), geometry_.size())));
+        // Startup (FreeCAD splash/MainWindow) happens before QApplication::exec().
+        // Without a flush the expose sits in the queue, never paints, and the
+        // host only ever sees surface=0 metadata.
+        QWindowSystemInterface::flushWindowSystemEvents();
+        requestActivateWindow();
     }
     bool isExposed() const override { return visible_ && !geometry_.isEmpty(); }
     bool isActive() const override { return QGuiApplication::focusWindow() == window(); }
@@ -335,6 +356,7 @@ public:
         return window()->screen() != nullptr ? window()->screen()->devicePixelRatio() : configuredScale();
     }
     void requestUpdate() override {
+        if (!visible_ || window() == nullptr) return;
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(QRect(QPoint(), geometry_.size())));
     }
 
@@ -358,6 +380,39 @@ public:
     void flush(QWindow* target, const QRegion&, const QPoint&) override {
         publisher_.publish(image_, target != nullptr ? target : window());
     }
+    // Publish the raster backing store without synchronously reading a
+    // QOpenGLWidget. Qt's GPU compositor now initializes successfully on GLES,
+    // but its top-level FBO is still empty on EAGL. Publishing image_ keeps the
+    // complete QWidget chrome usable while the 3D viewport remains a separate
+    // follow-up. Unlike grabFramebuffer(), this does not re-enter composition.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    FlushResult rhiFlush(QWindow* target, qreal sourceDevicePixelRatio,
+                         const QRegion& region, const QPoint& offset,
+                         QPlatformTextureList* textures, bool translucentBackground,
+                         qreal sourceTransformFactor) override {
+        (void)sourceDevicePixelRatio;
+        (void)region;
+        (void)offset;
+        (void)textures;
+        (void)translucentBackground;
+        (void)sourceTransformFactor;
+        publisher_.publish(image_, target != nullptr ? target : window());
+        return FlushSuccess;
+    }
+#else
+    FlushResult rhiFlush(QWindow* target, qreal sourceDevicePixelRatio,
+                         const QRegion& region, const QPoint& offset,
+                         QPlatformTextureList* textures, bool translucentBackground) override {
+        (void)sourceDevicePixelRatio;
+        (void)region;
+        (void)offset;
+        (void)textures;
+        (void)translucentBackground;
+        publisher_.publish(image_, target != nullptr ? target : window());
+        return FlushSuccess;
+    }
+#endif
+    QImage toImage() const override { return image_; }
 
 private:
     QImage image_;
@@ -373,7 +428,16 @@ public:
 
 class MosaicOpenGLContext final : public QPlatformOpenGLContext {
 public:
-    explicit MosaicOpenGLContext(QOpenGLContext* context) : requested_(context->format()) {
+    explicit MosaicOpenGLContext(QOpenGLContext* context)
+        : actual_(context->format()) {
+        // The compatibility facade accepts desktop OpenGL requests from CAD
+        // guests, but the native context below is always backed by EAGL ES 3.
+        // Reporting the desktop request as the actual format makes QRhiGles2
+        // select desktop capabilities and shaders, and prevents QOpenGLWidget
+        // textures from being wrapped by the top-level compositor.
+        actual_.setRenderableType(QSurfaceFormat::OpenGLES);
+        actual_.setVersion(3, 0);
+        actual_.setProfile(QSurfaceFormat::NoProfile);
         Class pixelFormatClass = NSClassFromString(@"NSOpenGLPixelFormat");
         Class contextClass = NSClassFromString(@"NSOpenGLContext");
         if (pixelFormatClass == Nil || contextClass == Nil) return;
@@ -403,7 +467,7 @@ public:
         valid_ = nativeContext_ != nil;
     }
 
-    QSurfaceFormat format() const override { return requested_; }
+    QSurfaceFormat format() const override { return actual_; }
     bool isValid() const override { return valid_; }
     bool isSharing() const override { return valid_ && context() != nullptr && context()->shareContext() != nullptr; }
 
@@ -464,6 +528,16 @@ public:
 
     QFunctionPointer getProcAddress(const char* name) override {
         if (name == nullptr || name[0] == '\0') return nullptr;
+        // These calls carry Mosaic-specific semantics and must not bypass M8:
+        // glBindFramebuffer virtualizes desktop FBO 0 onto the EAGL target,
+        // while glShaderSource translates shaders emitted by desktop guests.
+        // Other entry points still resolve directly to GLES so Qt observes the
+        // real ES capabilities instead of M8's guest-facing desktop identity.
+        if (std::strcmp(name, "glBindFramebuffer") == 0 ||
+            std::strcmp(name, "glShaderSource") == 0) {
+            if (void* wrapper = dlsym(RTLD_DEFAULT, name))
+                return reinterpret_cast<QFunctionPointer>(wrapper);
+        }
         using ResolveFn = void* (*)(const char*);
         auto resolve = reinterpret_cast<ResolveFn>(dlsym(RTLD_DEFAULT, "MosaicOpenGLESResolve"));
         if (resolve != nullptr) {
@@ -479,7 +553,7 @@ private:
             ? ((id (*)(id, SEL))objc_msgSend)((id)contextClass, sel_registerName("currentContext")) : nil;
     }
 
-    QSurfaceFormat requested_;
+    QSurfaceFormat actual_;
     __strong id pixelFormat_ = nil;
     __strong id nativeContext_ = nil;
     bool valid_ = false;
@@ -592,6 +666,11 @@ public:
     const QFont* font(Font type = SystemFont) const override {
         return type == FixedFont ? &fixedFont_ : &systemFont_;
     }
+    QVariant themeHint(ThemeHint hint) const override {
+        if (hint == StyleNames)
+            return QStringList{QStringLiteral("Fusion")};
+        return QPlatformTheme::themeHint(hint);
+    }
 
 private:
     QPalette palette_;
@@ -599,12 +678,37 @@ private:
     QFont fixedFont_;
 };
 
-class QCoreTextFontEngine;
+// QCoreTextFontDatabaseEngineFactory<T> is exported only for Qt's own
+// anonymous-namespace QCoreTextFontEngine. Instantiating it here produces an
+// unresolved fontEngine() and qcocoa/mosaic fails to dlopen. Use the exported
+// QCoreTextFontEngine type from the private header instead.
+class MosaicFontDatabase final : public QCoreTextFontDatabase {
+public:
+    QFontEngine* fontEngine(const QFontDef& fontDef, void* handle) override {
+        if (handle == nullptr) return nullptr;
+        const auto descriptor = static_cast<CTFontDescriptorRef>(handle);
+        const CGFloat size = fontDef.pixelSize > 0.0 ? static_cast<CGFloat>(fontDef.pixelSize)
+                                                     : static_cast<CGFloat>(fontDef.pointSize);
+        QCFType<CTFontRef> ctFont(CTFontCreateWithFontDescriptor(descriptor, size, nullptr));
+        if (ctFont == nullptr) return nullptr;
+        return new QCoreTextFontEngine(ctFont, fontDef);
+    }
+
+    QFontEngine* fontEngine(const QByteArray& fontData,
+                            qreal pixelSize,
+                            QFont::HintingPreference hintingPreference) override {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        return QCoreTextFontEngine::create(fontData, pixelSize, hintingPreference, {});
+#else
+        return QCoreTextFontEngine::create(fontData, pixelSize, hintingPreference);
+#endif
+    }
+};
 
 class MosaicIntegration final : public QPlatformIntegration {
 public:
     MosaicIntegration()
-        : fontDatabase_(std::make_unique<QCoreTextFontDatabaseEngineFactory<QCoreTextFontEngine>>()),
+        : fontDatabase_(std::make_unique<MosaicFontDatabase>()),
           clipboard_(std::make_unique<MosaicClipboard>()),
           inputContext_(std::make_unique<MosaicInputContext>()),
           inputPump_(std::make_unique<MosaicQtInputPump>()) {}
@@ -622,10 +726,16 @@ public:
             screen_ = new MosaicScreen;
             QWindowSystemInterface::handleScreenAdded(screen_, true);
         }
-        inputPump_->start();
         QWindowSystemInterface::handleApplicationStateChanged(Qt::ApplicationActive, true);
+        // QMacStyle calls NSScroller/AppKit drawing APIs the iOS shims do not
+        // implement. Fusion is built into QtWidgets and does not need qcocoa.
+        if (qEnvironmentVariableIsEmpty("QT_STYLE_OVERRIDE"))
+            qputenv("QT_STYLE_OVERRIDE", "Fusion");
+        if (qEnvironmentVariableIsEmpty("QT_WIDGETS_RHI"))
+            qputenv("QT_WIDGETS_RHI", "0");
         std::fprintf(stderr, "[MosaicQtQPA] Qt %s family=%s initialized without qcocoa\n",
                      qVersion(), MOSAIC_QT_QPA_FAMILY);
+        inputPump_->start();
     }
 
     bool hasCapability(Capability capability) const override {

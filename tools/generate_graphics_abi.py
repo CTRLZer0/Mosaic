@@ -69,7 +69,7 @@ def webgpu_symbols(header: bytes) -> list[str]:
     # webgpu.h marks public functions with WGPU_EXPORT. Restricting the scan to
     # one declaration at a time avoids callback typedefs and prose examples.
     pattern = re.compile(
-        r"\bWGPU_EXPORT\b(?P<decl>[^;]*?\b(?P<name>wgpu[A-Za-z0-9_]+)\s*\([^;]*?\))\s*;",
+        r"\bWGPU_EXPORT\b(?P<decl>[^;]*?\b(?P<name>wgpu[A-Za-z0-9_]+)\s*\([^;]*?\)[^;]*?)\s*;",
         flags=re.S,
     )
     symbols = sorted({match.group("name") for match in pattern.finditer(text)})

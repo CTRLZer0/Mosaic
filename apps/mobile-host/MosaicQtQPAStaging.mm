@@ -203,12 +203,27 @@ static NSArray<NSURL*>* CocoaPlatformPlugins(NSURL* bundleURL) {
     return result;
 }
 
-static NSURL* PackagedFacadeForFamily(NSString* family) {
-    if (family.length == 0) return nil;
+static NSURL* PackagedFacadeRoot(void) {
+    NSFileManager* fileManager = NSFileManager.defaultManager;
     NSURL* resources = NSBundle.mainBundle.resourceURL;
     if (resources == nil) return nil;
-    return [[[[resources URLByAppendingPathComponent:@"MosaicQtQPA" isDirectory:YES]
-              URLByAppendingPathComponent:family isDirectory:YES]
+
+    NSURL* direct = [resources URLByAppendingPathComponent:@"MosaicQtQPA" isDirectory:YES];
+    if ([fileManager fileExistsAtPath:direct.path]) return direct;
+
+    // Compatibility lookup if a host build still used a macOS-style Resources/
+    // folder. iOS resourceURL is the .app root, so this is App.app/Resources/.
+    NSURL* nested = [[resources URLByAppendingPathComponent:@"Resources" isDirectory:YES]
+                     URLByAppendingPathComponent:@"MosaicQtQPA" isDirectory:YES];
+    if ([fileManager fileExistsAtPath:nested.path]) return nested;
+    return direct;
+}
+
+static NSURL* PackagedFacadeForFamily(NSString* family) {
+    if (family.length == 0) return nil;
+    NSURL* root = PackagedFacadeRoot();
+    if (root == nil) return nil;
+    return [[[root URLByAppendingPathComponent:family isDirectory:YES]
              URLByAppendingPathComponent:@"platforms" isDirectory:YES]
             URLByAppendingPathComponent:@"libqmosaic.dylib" isDirectory:NO];
 }
@@ -271,7 +286,10 @@ NSData* MOSAICQtQPAReplacementForGuestDylib(NSData* guestDylib,
     const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
     if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
                                 strcasecmp(disabled, "true") == 0)) {
-        if (diagnostic != nullptr) *diagnostic = @"native QPA disabled by process policy";
+        // Explicit diagnostic opt-out intentionally keeps qcocoa. Returning no
+        // diagnostic distinguishes that policy from an unavailable ABI facade,
+        // which guest preparation treats as a fatal integration error.
+        if (diagnostic != nullptr) *diagnostic = nil;
         return nil;
     }
 
@@ -304,7 +322,48 @@ NSData* MOSAICQtQPAReplacementForGuestDylib(NSData* guestDylib,
         return nil;
     }
     if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-        @"Qt %@ qcocoa -> native Mosaic QPA %s", versionText, plan.family.c_str()];
+        @"Qt %@ -> native Mosaic QPA %s", versionText, plan.family.c_str()];
+    return facade;
+}
+
+NSData* MOSAICQtQPAReplacementForGuestBundle(NSURL* guestBundleURL,
+                                              NSString** diagnostic) {
+    if (guestBundleURL == nil) return nil;
+    const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
+    if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
+                                strcasecmp(disabled, "true") == 0)) {
+        if (diagnostic != nullptr) *diagnostic = nil;
+        return nil;
+    }
+
+    const auto version = DetectGuestQtVersion(guestBundleURL);
+    if (!version.has_value()) {
+        if (diagnostic != nullptr) *diagnostic = @"guest QtCore version could not be proven";
+        return nil;
+    }
+
+    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
+    NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
+        version->major, version->minor, version->patch];
+    if (!plan.supportedFamily) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"Qt %@ has no explicit Mosaic QPA ABI family", versionText];
+        return nil;
+    }
+    if (!plan.packagedFacadeAvailable) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"Qt %@ requires unpackaged Mosaic QPA family %s", versionText, plan.family.c_str()];
+        return nil;
+    }
+
+    NSData* facade = FacadeBytesForPlan(plan);
+    if (facade == nil) {
+        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+            @"packaged Mosaic QPA family %s has no valid arm64 image", plan.family.c_str()];
+        return nil;
+    }
+    if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
+        @"Qt %@ -> refreshed native Mosaic QPA %s", versionText, plan.family.c_str()];
     return facade;
 }
 
@@ -323,33 +382,47 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
     NSArray<NSURL*>* cocoaPlugins = CocoaPlatformPlugins(guestBundleURL);
     if (cocoaPlugins.count == 0) return YES;
 
+    const auto failClosed = ^(NSInteger code, NSString* line, NSString* detail) {
+        if (outputHandler != nil) outputHandler(line);
+        if (error != nullptr) *error = StagingError(code, detail);
+        return NO;
+    };
+
     const auto version = DetectGuestQtVersion(guestBundleURL);
     if (!version.has_value()) {
-        if (outputHandler != nil)
-            outputHandler(@"[MosaicQtQPA] qcocoa found but QtCore version could not be proven; keeping qcocoa");
-        return YES;
+        return failClosed(6,
+            @"[MosaicQtQPA] qcocoa found but QtCore version could not be proven",
+            @"Qt Cocoa cannot start because the guest QtCore version could not be proven.");
     }
 
     const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
     NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
         version->major, version->minor, version->patch];
+    NSString* family = [NSString stringWithUTF8String:plan.family.c_str()];
     if (!plan.supportedFamily) {
-        if (outputHandler != nil)
-            outputHandler([NSString stringWithFormat:
-                @"[MosaicQtQPA] Qt %@ has no explicit QPA ABI family; keeping qcocoa", versionText]);
-        return YES;
+        return failClosed(7,
+            [NSString stringWithFormat:@"[MosaicQtQPA] Qt %@ has no explicit QPA ABI family", versionText],
+            [NSString stringWithFormat:
+                @"Qt Cocoa cannot start: Qt %@ has no explicit Mosaic QPA ABI family.", versionText]);
     }
     if (!plan.packagedFacadeAvailable) {
-        if (outputHandler != nil)
-            outputHandler([NSString stringWithFormat:
-                @"[MosaicQtQPA] Qt %@ detected but facade %@ is not packaged; keeping qcocoa",
-                versionText, [NSString stringWithUTF8String:plan.family.c_str()]]);
-        return YES;
+        return failClosed(8,
+            [NSString stringWithFormat:
+                @"[MosaicQtQPA] Qt %@ detected but facade %@ is not packaged", versionText, family],
+            [NSString stringWithFormat:
+                @"Qt Cocoa cannot start without the exact-minor Mosaic QPA facade: Qt %@ requires family %@.",
+                versionText, family]);
     }
 
-    NSString* family = [NSString stringWithUTF8String:plan.family.c_str()];
     NSURL* facade = PackagedFacadeForFamily(family);
-    if (facade == nil) return YES;
+    if (facade == nil || ![NSFileManager.defaultManager fileExistsAtPath:facade.path]) {
+        return failClosed(8,
+            [NSString stringWithFormat:
+                @"[MosaicQtQPA] Qt %@ detected but facade %@ is not packaged", versionText, family],
+            [NSString stringWithFormat:
+                @"Qt Cocoa cannot start without the exact-minor Mosaic QPA facade: Qt %@ requires family %@.",
+                versionText, family]);
+    }
     for (NSURL* plugin in cocoaPlugins) {
         NSError* copyError = nil;
         if (!CopyFacade(facade, plugin, &copyError)) {
@@ -361,9 +434,7 @@ BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,
 
     if (outputHandler != nil) {
         outputHandler([NSString stringWithFormat:
-            @"[MosaicQtQPA] Qt %@ -> native Mosaic QPA %@ (%lu qcocoa replacement%@)",
-            versionText, family, (unsigned long)cocoaPlugins.count,
-            cocoaPlugins.count == 1 ? @"" : @"s"]);
+            @"[MosaicQtQPA] Qt %@ -> native Mosaic QPA %@", versionText, family]);
     }
     return YES;
 }

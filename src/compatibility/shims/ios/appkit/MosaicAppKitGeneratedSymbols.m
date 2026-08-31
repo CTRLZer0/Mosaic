@@ -186,7 +186,6 @@ __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowMo
 __attribute__((used, visibility("default"))) void* const NSAccessibilityWindowResizedNotification = 0;
 __attribute__((used, visibility("default"))) void* const NSApplicationLaunchUserNotificationKey = 0;
 __attribute__((used, visibility("default"))) void* const NSBackgroundColorAttributeName = 0;
-__attribute__((used, visibility("default"))) void* const NSBeep = 0;
 __attribute__((used, visibility("default"))) void* const NSDocumentTypeDocumentAttribute = 0;
 __attribute__((used, visibility("default"))) void* const NSEventTrackingRunLoopMode = 0;
 __attribute__((used, visibility("default"))) void* const NSFontAttributeName = 0;
@@ -247,4 +246,3 @@ __attribute__((used, visibility("default"))) void* const _NSNewKillRingSequence 
 __attribute__((used, visibility("default"))) void* const _NSSetKillRingToYankedState = 0;
 __attribute__((used, visibility("default"))) void* const _NSYankFromKillRing = 0;
 // ===== GENERATED-STUB-BLOCK-END =====
-

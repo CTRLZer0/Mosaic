@@ -10,6 +10,7 @@
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
  * - 2026-08-28 — pass the process environment to guest main entry points.
  * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
+ * - 2026-08-30 — persist guest stdout/stderr directly so abort() cannot drop the log.
  * - 2026-08-28 — append a post-signal backtrace to persistent guest logs.
  */
 
@@ -22,6 +23,12 @@ private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIG
 private let mosaicMaxGuestArgumentCount = 256
 private let mosaicMaxGuestArgumentLength = 16 * 1024
 private let mosaicMaxGuestArgumentBytes = 128 * 1024
+private let mosaicCrashFrameCapacity: Int32 = 64
+nonisolated(unsafe) private let mosaicCrashFrameStorage: UnsafeMutablePointer<UnsafeMutableRawPointer?> = {
+    let storage = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 64)
+    storage.initialize(repeating: nil, count: 64)
+    return storage
+}()
 
 private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
     let fd = mosaicCrashLogFD
@@ -37,17 +44,19 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
         default: message = "[MosaicRunner] guest fatal signal: unknown\n"
         }
         message.withUTF8Buffer { bytes in
-            _ = write(fd, bytes.baseAddress, bytes.count)
-        }
-        let stackHeader = "[MosaicRunner] crash backtrace:\n"
-        stackHeader.withCString { bytes in
-            _ = write(fd, bytes, strlen(bytes))
-        }
-        withUnsafeTemporaryAllocation(of: UnsafeMutableRawPointer?.self, capacity: 64) { frames in
-            let frameCount = backtrace(frames.baseAddress, Int32(frames.count))
-            if frameCount > 0 {
-                backtrace_symbols_fd(frames.baseAddress, frameCount, fd)
+            if let base = bytes.baseAddress {
+                _ = write(fd, base, bytes.count)
             }
+        }
+        let stackHeader: StaticString = "[MosaicRunner] crash backtrace:\n"
+        stackHeader.withUTF8Buffer { bytes in
+            if let base = bytes.baseAddress {
+                _ = write(fd, base, bytes.count)
+            }
+        }
+        let frameCount = backtrace(mosaicCrashFrameStorage, mosaicCrashFrameCapacity)
+        if frameCount > 0 {
+            backtrace_symbols_fd(mosaicCrashFrameStorage, frameCount, fd)
         }
         _ = fsync(fd)
     }
@@ -393,44 +402,33 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
-        let output = try FileHandle(forWritingTo: url)
-        try output.seekToEnd()
-        let crashLogFD = open(url.path, O_WRONLY | O_APPEND)
+        // Write stdout/stderr directly into the persistent log. A pipe plus an
+        // async readability handler loses FreeCAD/Qt lines when abort() runs on
+        // the extension main thread: _exit happens before the handler drains.
+        let crashLogFD = open(url.path, O_WRONLY | O_APPEND | O_CLOEXEC)
         guard crashLogFD >= 0 else {
-            try? output.close()
             throw runnerError("Impossibile aprire il log del runner.")
         }
-        let pipe = Pipe()
         let savedStdout = dup(STDOUT_FILENO)
         let savedStderr = dup(STDERR_FILENO)
         guard savedStdout >= 0, savedStderr >= 0 else {
             close(crashLogFD)
-            try? output.close()
             throw runnerError("Impossibile catturare stdout/stderr del guest.")
         }
 
-        let outputLock = NSLock()
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            guard !data.isEmpty else {
-                handle.readabilityHandler = nil
-                return
-            }
-            outputLock.lock()
-            try? output.write(contentsOf: data)
-            try? output.synchronize()
-            outputLock.unlock()
-        }
-
         fflush(nil)
-        dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
-        dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO)
+        setvbuf(stdout, nil, _IONBF, 0)
+        setvbuf(stderr, nil, _IONBF, 0)
+        dup2(crashLogFD, STDOUT_FILENO)
+        dup2(crashLogFD, STDERR_FILENO)
         installCrashLogging(to: crashLogFD)
 
-        outputLock.lock()
-        try? output.write(contentsOf: Data("[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n".utf8))
-        try? output.synchronize()
-        outputLock.unlock()
+        let banner: StaticString = "[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n"
+        banner.withUTF8Buffer { bytes in
+            if let base = bytes.baseAddress {
+                _ = write(crashLogFD, base, bytes.count)
+            }
+        }
 
         let mainProbe = MainThreadProbe()
         mainProbe.arm(period: 5.0)
@@ -442,28 +440,21 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let elapsed = Int(Date().timeIntervalSince(startedTick))
             let availableMB = os_proc_available_memory() / (1024 * 1024)
             let residentMB = mosaicResidentMemoryMB()
-            outputLock.lock()
-            try? output.write(contentsOf: Data("[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe.count)\n".utf8))
-            try? output.synchronize()
-            outputLock.unlock()
+            let line = "[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe.count)\n"
+            line.withCString { bytes in
+                _ = write(crashLogFD, bytes, strlen(bytes))
+            }
         }
         heartbeat.resume()
 
         defer {
             heartbeat.cancel()
             fflush(nil)
+            restoreCrashLogging()
             dup2(savedStdout, STDOUT_FILENO)
             dup2(savedStderr, STDERR_FILENO)
             close(savedStdout)
             close(savedStderr)
-            try? pipe.fileHandleForWriting.close()
-            usleep(20_000)
-            pipe.fileHandleForReading.readabilityHandler = nil
-            outputLock.lock()
-            try? output.synchronize()
-            outputLock.unlock()
-            try? output.close()
-            restoreCrashLogging()
             close(crashLogFD)
         }
 

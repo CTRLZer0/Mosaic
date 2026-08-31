@@ -102,9 +102,9 @@ extern NSView* MosaicEventView;
 extern NSWindow* MosaicEventWindow;
 void MosaicPollInputEvents(void);
 
-/// Runtime-selected application-group identifier. Strict runner slots set
-/// MOSAIC_RUNNER_APP_GROUP; the fallback exists only for legacy/dev builds.
-NSString* MosaicRunnerApplicationGroupIdentifier(void);
+/// Runtime-selected application-group identifier for the current runner slot.
+/// Returns nil when the process is not running from a packaged slot identity.
+NSString* _Nullable MosaicRunnerApplicationGroupIdentifier(void);
 NSURL* _Nullable MosaicRunnerContainerURL(void);
 
 /// Emits the current NSApplication main menu as a bounded JSON snapshot on the

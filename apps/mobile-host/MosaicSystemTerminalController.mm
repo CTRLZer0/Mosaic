@@ -15,6 +15,7 @@
 
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicTerminalPreferences.h"
+#import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
 
 #include <mosaic/process/CommandRuntime.h>
@@ -342,16 +343,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
                                            NSInteger exitCode))completion {
     [self loadViewIfNeeded];
     NSString* requestedCommand = [command copy];
-    dispatch_async(self.executionQueue, ^{
-        if (getenv("MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR") == NULL) {
-            NSArray<NSError*>* bootstrapErrors =
-                [MosaicToolchainManager.sharedManager ensureBundledBootstrapInstalled];
-            for (NSError* bootstrapError in bootstrapErrors) {
-                NSLog(@"[MosaicTerminalAutomation] bundled bootstrap repair failed: %@",
-                      bootstrapError.localizedDescription);
-            }
-        }
-
+    void (^runCommand)(void) = ^{
         [self reloadInstalledRuntimePackagesIfNeeded];
         mosaic::process::CommandResult result;
         if (self->_runtime == nullptr) {
@@ -372,6 +364,22 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion != nil) completion(stdoutText, stderrText, exitCode);
         });
+    };
+    dispatch_async(self.executionQueue, ^{
+        if (getenv("MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR") != NULL) {
+            runCommand();
+            return;
+        }
+
+        [MosaicToolchainManager.sharedManager ensureBootstrapWithCompletion:^(NSError* error) {
+            dispatch_async(self.executionQueue, ^{
+                if (error != nil) {
+                    NSLog(@"[MosaicTerminalAutomation] bootstrap repair failed: %@",
+                          error.localizedDescription);
+                }
+                runCommand();
+            });
+        }];
     });
 }
 

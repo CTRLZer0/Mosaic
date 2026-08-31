@@ -25,9 +25,10 @@ namespace {
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kDylibCacheVersion = @"21";
-// Bump whenever dependency staging/patch semantics change. Version 17 adds
-// exact-minor Qt QPA substitution to previously cached complete guest bundles.
-static NSString* const kGuestBundleCacheVersion = @"17";
+// Bump whenever dependency staging/patch semantics change. Version 32 keeps
+// Qt's QWidget UI visible through a non-reentrant raster publish while EAGL
+// QOpenGLWidget composition is handled as a separate compatibility step.
+static NSString* const kGuestBundleCacheVersion = @"32";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
@@ -216,6 +217,60 @@ static NSString* GuestBundleCacheKey(NSString* bundlePath) {
     return SafeCacheComponent(raw);
 }
 
+static NSString* GuestBundleCacheFamilyPrefix(NSString* cacheKey) {
+    NSRange marker = [cacheKey rangeOfString:@"-v" options:NSBackwardsSearch];
+    if (marker.location == NSNotFound || marker.location + 2 >= cacheKey.length) return cacheKey;
+    NSString* suffix = [cacheKey substringFromIndex:marker.location + 2];
+    NSCharacterSet* nonDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+    if ([suffix rangeOfCharacterFromSet:nonDigits].location != NSNotFound) return cacheKey;
+    return [cacheKey substringToIndex:marker.location];
+}
+
+static void EvictLeftoverGuestBundleTemps(NSURL* bundlesRoot) {
+    if (bundlesRoot == nil) return;
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSArray<NSURL*>* items = [fileManager contentsOfDirectoryAtURL:bundlesRoot
+        includingPropertiesForKeys:nil options:0 error:nil];
+    for (NSURL* item in items) {
+        NSString* name = item.lastPathComponent;
+        if ([name hasPrefix:@"."] && [name hasSuffix:@".tmp"])
+            [fileManager removeItemAtURL:item error:nil];
+    }
+}
+
+static void EvictStaleGuestBundleCaches(NSURL* bundlesRoot, NSString* cacheKey) {
+    if (bundlesRoot == nil || cacheKey.length == 0) return;
+    EvictLeftoverGuestBundleTemps(bundlesRoot);
+    NSString* family = GuestBundleCacheFamilyPrefix(cacheKey);
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSArray<NSURL*>* items = [fileManager contentsOfDirectoryAtURL:bundlesRoot
+        includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    for (NSURL* item in items) {
+        NSString* name = item.lastPathComponent;
+        if ([name isEqualToString:cacheKey]) continue;
+        if (family.length > 0 && [name hasPrefix:family] &&
+            [name rangeOfString:@"-v"].location != NSNotFound)
+            [fileManager removeItemAtURL:item error:nil];
+    }
+}
+
+static NSURL* ReusableGuestBundleCacheRoot(NSURL* bundlesRoot, NSString* cacheKey) {
+    if (bundlesRoot == nil || cacheKey.length == 0) return nil;
+    NSString* family = GuestBundleCacheFamilyPrefix(cacheKey);
+    if (family.length == 0) return nil;
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSArray<NSURL*>* items = [fileManager contentsOfDirectoryAtURL:bundlesRoot
+        includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    for (NSURL* item in items) {
+        NSString* name = item.lastPathComponent;
+        if ([name isEqualToString:cacheKey] || ![name hasPrefix:family]) continue;
+        if ([fileManager fileExistsAtPath:
+                [item.path stringByAppendingPathComponent:@"Guest.app"]])
+            return item;
+    }
+    return nil;
+}
+
 static BOOL ReplaceFileAtomically(NSData* data,
                                   NSString* path,
                                   NSNumber* permissions,
@@ -343,8 +398,10 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent;
     NSString* executableRelative = [@"Contents/MacOS"
         stringByAppendingPathComponent:executableName ?: @"MosaicGuest"];
+    NSURL* bundlesRoot = [cacheRoot URLByDeletingLastPathComponent];
     if ([readyVersion isEqualToString:kGuestBundleCacheVersion] &&
         [fileManager fileExistsAtPath:[cachedBundle.path stringByAppendingPathComponent:executableRelative]]) {
+        EvictStaleGuestBundleCaches(bundlesRoot, cacheKey);
         MOSAICPreparedGuestBundle* prepared = [[MOSAICPreparedGuestBundle alloc] init];
         prepared.bundleURL = cachedBundle;
         prepared.cacheKey = cacheKey;
@@ -354,18 +411,30 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         return prepared;
     }
 
-    if (outputHandler != nil) outputHandler(@"Prima preparazione del bundle completo nella runner slot…");
-    NSURL* bundlesRoot = [cacheRoot URLByDeletingLastPathComponent];
     if (![fileManager createDirectoryAtURL:bundlesRoot withIntermediateDirectories:YES
                                 attributes:nil error:error]) return nil;
+    EvictLeftoverGuestBundleTemps(bundlesRoot);
+    NSURL* reusableRoot = ReusableGuestBundleCacheRoot(bundlesRoot, cacheKey);
     NSURL* temporaryRoot = [bundlesRoot URLByAppendingPathComponent:
         [NSString stringWithFormat:@".%@.%@.tmp", cacheKey, NSUUID.UUID.UUIDString] isDirectory:YES];
     NSURL* temporaryBundle = [temporaryRoot URLByAppendingPathComponent:@"Guest.app" isDirectory:YES];
     [fileManager removeItemAtURL:temporaryRoot error:nil];
-    if (![fileManager createDirectoryAtURL:temporaryRoot withIntermediateDirectories:YES attributes:nil error:error] ||
-        ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle error:error]) {
-        [fileManager removeItemAtURL:temporaryRoot error:nil];
-        return nil;
+    BOOL reusedPreparedBundle = NO;
+    if (reusableRoot != nil &&
+        [fileManager moveItemAtURL:reusableRoot toURL:temporaryRoot error:nil] &&
+        [fileManager fileExistsAtPath:temporaryBundle.path]) {
+        reusedPreparedBundle = YES;
+        if (outputHandler != nil)
+            outputHandler(@"Aggiornamento QPA sul bundle già preparato, senza ricopiare FreeCAD…");
+    } else if (outputHandler != nil) {
+        outputHandler(@"Prima preparazione del bundle completo nella runner slot…");
+    }
+    if (!reusedPreparedBundle) {
+        if (![fileManager createDirectoryAtURL:temporaryRoot withIntermediateDirectories:YES attributes:nil error:error] ||
+            ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle error:error]) {
+            [fileManager removeItemAtURL:temporaryRoot error:nil];
+            return nil;
+        }
     }
 
     NSString* stagedMain = [temporaryBundle.path stringByAppendingPathComponent:executableRelative];
@@ -382,6 +451,22 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&identityError);
     if (identity == nil) {
         if (error != nullptr) *error = identityError;
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
+    }
+
+    NSString* reusedQPAGiagnostic = nil;
+    NSData* reusedQPAReplacement = reusedPreparedBundle
+        ? MOSAICQtQPAReplacementForGuestBundle(temporaryBundle, &reusedQPAGiagnostic)
+        : nil;
+    if (reusedPreparedBundle && reusedQPAReplacement == nil) {
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                NSLocalizedDescriptionKey : [NSString stringWithFormat:
+                    @"Aggiornamento della facade Qt QPA fallito: %@",
+                    reusedQPAGiagnostic ?: @"facade exact-minor non disponibile"]
+            }];
+        }
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }
@@ -403,6 +488,9 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                 MIN(fileURL.path.length, temporaryBundle.path.length + 1)];
             if ([relative isEqualToString:executableRelative] ||
                 [relative hasPrefix:@"Contents/Resources/Mosaic/"]) continue;
+            if (reusedPreparedBundle &&
+                ![relative.lastPathComponent isEqualToString:@"libqcocoa.dylib"] &&
+                ![relative.lastPathComponent isEqualToString:@"qcocoa.dylib"]) continue;
 
             NSNumber* regular = nil;
             NSNumber* symbolic = nil;
@@ -418,17 +506,37 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
 
             const BOOL executableHandoffImage = info.filetype == MH_EXECUTE;
             NSString* qpaDiagnostic = nil;
+            NSData* qpaReplacement = nil;
             if (!executableHandoffImage) {
-                NSData* qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
-                    image, relative, &qpaDiagnostic);
+                if (reusedPreparedBundle) {
+                    qpaReplacement = reusedQPAReplacement;
+                    qpaDiagnostic = reusedQPAGiagnostic;
+                } else {
+                    qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
+                        image, relative, &qpaDiagnostic);
+                }
                 if (qpaReplacement != nil) {
                     image = qpaReplacement;
                     info = MOSAICParseMachO(image, nil);
                     ++qtQPAReplacementCount;
                     if (outputHandler != nil) {
-                        outputHandler([NSString stringWithFormat:@"[MosaicQtQPA] %@ — %@",
-                            relative.lastPathComponent, qpaDiagnostic ?: @"native QPA selected"]);
+                        outputHandler([NSString stringWithFormat:@"[MosaicQtQPA] %@",
+                            qpaDiagnostic ?: @"native QPA selected"]);
                     }
+                } else if (qpaDiagnostic.length > 0) {
+                    if (outputHandler != nil) {
+                        outputHandler([NSString stringWithFormat:@"[MosaicQtQPA] ERRORE: %@ — %@",
+                            relative.lastPathComponent, qpaDiagnostic]);
+                    }
+                    if (error != nullptr) {
+                        *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                            NSLocalizedDescriptionKey : [NSString stringWithFormat:
+                                @"Qt Cocoa non può essere avviato senza la facade Mosaic exact-minor: %@",
+                                qpaDiagnostic]
+                        }];
+                    }
+                    [fileManager removeItemAtURL:temporaryRoot error:nil];
+                    return nil;
                 }
             }
 
@@ -463,8 +571,12 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                 return nil;
             }
             ++signedDependencyCount;
-            if (outputHandler != nil)
-                outputHandler([NSString stringWithFormat:@"SDK/AOT: preparato %@", relative.lastPathComponent]);
+            if (outputHandler != nil &&
+                (reusedPreparedBundle || signedDependencyCount == 1 ||
+                 signedDependencyCount % 200 == 0)) {
+                outputHandler([NSString stringWithFormat:@"SDK/AOT: preparato %@ (%lu)",
+                    relative.lastPathComponent, (unsigned long)signedDependencyCount]);
+            }
         }
     }
 
@@ -482,6 +594,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }
+    EvictStaleGuestBundleCaches(bundlesRoot, cacheKey);
 
     if (outputHandler != nil) {
         outputHandler([NSString stringWithFormat:
