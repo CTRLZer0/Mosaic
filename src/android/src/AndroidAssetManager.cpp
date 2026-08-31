@@ -7,12 +7,11 @@
  *         reader. Asset bytes are immutable after open and never extracted to
  *         the host filesystem.
  * Changelog:
+ * - 2026-09-01: open assets by cached validated ZIP descriptor instead of rescanning.
  * - 2026-09-01: cache the validated asset-name index and implement directory snapshots.
  * - 2026-09-01: initial bounded open/read/seek/buffer implementation.
  */
 #include <mosaic/android/AndroidAssetManager.h>
-
-#include <mosaic/android/ApkPackage.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -141,11 +140,26 @@ core::Status AndroidAssetManager::create(const std::filesystem::path& apkPath,
     ApkPackageInfo package;
     auto status = inspectApk(normalized, package);
     if (!status) return status;
+    if (package.assetFiles.size() != package.assetEntries.size()) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "Android asset index and descriptors are inconsistent");
+    }
 
-    std::sort(package.assetFiles.begin(), package.assetFiles.end());
+    std::vector<IndexedAsset> assets;
+    assets.reserve(package.assetFiles.size());
+    for (size_t index = 0; index < package.assetFiles.size(); ++index) {
+        assets.push_back(IndexedAsset{
+            std::move(package.assetFiles[index]),
+            std::move(package.assetEntries[index]),
+        });
+    }
+    std::sort(assets.begin(), assets.end(), [](const IndexedAsset& lhs, const IndexedAsset& rhs) {
+        return lhs.name < rhs.name;
+    });
+
     out.apkPath_ = normalized;
     out.config_ = config;
-    out.assetFiles_ = std::move(package.assetFiles);
+    out.assets_ = std::move(assets);
     return core::Status::ok();
 }
 
@@ -159,18 +173,19 @@ core::Status AndroidAssetManager::open(std::string_view assetName,
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "Android asset path is not a safe assets-relative name");
     }
-    if (!std::binary_search(assetFiles_.begin(), assetFiles_.end(), assetName)) {
+
+    const auto iterator = std::lower_bound(
+        assets_.begin(), assets_.end(), assetName,
+        [](const IndexedAsset& indexed, std::string_view requested) {
+            return indexed.name.compare(requested) < 0;
+        });
+    if (iterator == assets_.end() || iterator->name != assetName) {
         return core::Status::error(core::StatusCode::NotFound,
                                    "Android asset is not present in the validated APK asset index");
     }
 
-    std::string entryName;
-    entryName.reserve(kAssetPrefix.size() + assetName.size());
-    entryName.append(kAssetPrefix);
-    entryName.append(assetName);
-
     std::vector<uint8_t> bytes;
-    auto status = readApkEntry(apkPath_, entryName, config_.maxAssetBytes, bytes);
+    auto status = readApkEntry(apkPath_, iterator->entry, config_.maxAssetBytes, bytes);
     if (!status) return status;
 
     out.bytes_ = std::move(bytes);
@@ -194,13 +209,16 @@ core::Status AndroidAssetManager::openDirectory(std::string_view directoryName,
         prefix.push_back('/');
     }
 
-    for (const auto& assetName : assetFiles_) {
+    for (const auto& asset : assets_) {
+        const auto& assetName = asset.name;
         if (!assetName.starts_with(prefix)) continue;
         const std::string_view remainder(assetName.data() + prefix.size(),
                                          assetName.size() - prefix.size());
         if (remainder.empty() || remainder.find('/') != std::string_view::npos) continue;
         out.names_.emplace_back(remainder);
     }
+    // assets_ is already sorted by full relative name. Keep an explicit sort so
+    // this contract remains stable if the index representation changes later.
     std::sort(out.names_.begin(), out.names_.end());
     out.cursor_ = 0;
     return core::Status::ok();
