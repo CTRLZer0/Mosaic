@@ -7,6 +7,7 @@
  * Module: Safe, dependency-light APK/ZIP metadata inspection and bounded entry
  *         access used by the experimental Android runtime bootstrap path.
  * Changelog:
+ * - 2026-08-31: make span support available to bounded reader implementation.
  * - 2026-08-31: add bounded stored/deflated APK entry reads.
  * - 2026-08-31: initial experimental APK inspection contract.
  */
@@ -15,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
