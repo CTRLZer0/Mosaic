@@ -9,7 +9,6 @@
 #include <mosaic/exec/XIRAnalysis.h>
 
 #include <iomanip>
-#include <limits>
 #include <sstream>
 #include <string_view>
 
@@ -44,28 +43,18 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
     std::ostringstream out;
     out << "invalid XIR at instruction " << validation.instructionIndex << ": ";
     switch (validation.error) {
-        case exec::XIRValidationError::None:
-            out << "none";
-            break;
-        case exec::XIRValidationError::EmptyProgram:
-            out << "empty program";
-            break;
-        case exec::XIRValidationError::InvalidOpcode:
-            out << "invalid opcode";
-            break;
-        case exec::XIRValidationError::InvalidRegister:
-            out << "invalid register";
-            break;
-        case exec::XIRValidationError::InvalidBranchTarget:
-            out << "invalid branch target";
-            break;
+        case exec::XIRValidationError::None: out << "none"; break;
+        case exec::XIRValidationError::EmptyProgram: out << "empty program"; break;
+        case exec::XIRValidationError::InvalidOpcode: out << "invalid opcode"; break;
+        case exec::XIRValidationError::InvalidRegister: out << "invalid register"; break;
+        case exec::XIRValidationError::InvalidBranchTarget: out << "invalid branch target"; break;
     }
     return out.str();
 }
 
 void emitInstructionPrefix(std::ostringstream& source) {
-    // Match the CPU interpreter contract: the current instruction counts as
-    // executed even if a memory access subsequently traps.
+    // Match the CPU interpreter contract: an instruction counts as executed
+    // before a memory trap is reported.
     source << "    state.programCounter += 1ul;\n"
            << "    state.steps += 1ul;\n";
 }
@@ -84,7 +73,7 @@ void emitAddressCalculation(std::ostringstream& source,
            << "    }\n"
            << "    const ulong " << addressName << " = " << addressName
            << "_base + " << addressName << "_offset;\n"
-           << "    if (!xec_valid_u64_range(" << addressName << ", memorySize)) {\n"
+           << "    if (!xec_valid_u64_range(" << addressName << ", batch.memorySize)) {\n"
            << "        state.status = 5u;\n"
            << "        return;\n"
            << "    }\n";
@@ -99,54 +88,44 @@ void emitInstruction(std::ostringstream& source,
     switch (opcode) {
         case exec::XIROpcode::Nop:
             break;
-
         case exec::XIROpcode::MoveImmediate:
             source << "    state.registers[" << instruction.destination << "] = "
                    << instruction.immediate << "ul;\n";
             break;
-
         case exec::XIROpcode::Move:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "];\n";
             break;
-
         case exec::XIROpcode::Add:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] + state.registers[" << instruction.source1 << "];\n";
             break;
-
         case exec::XIROpcode::Subtract:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] - state.registers[" << instruction.source1 << "];\n";
             break;
-
         case exec::XIROpcode::BitAnd:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] & state.registers[" << instruction.source1 << "];\n";
             break;
-
         case exec::XIROpcode::BitOr:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] | state.registers[" << instruction.source1 << "];\n";
             break;
-
         case exec::XIROpcode::BitXor:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] ^ state.registers[" << instruction.source1 << "];\n";
             break;
-
         case exec::XIROpcode::ShiftLeft:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] << (state.registers[" << instruction.source1
                    << "] & 63ul);\n";
             break;
-
         case exec::XIROpcode::ShiftRight:
             source << "    state.registers[" << instruction.destination << "] = state.registers["
                    << instruction.source0 << "] >> (state.registers[" << instruction.source1
                    << "] & 63ul);\n";
             break;
-
         case exec::XIROpcode::Load64: {
             const std::string addressName = "load_address_" + std::to_string(instructionIndex);
             emitAddressCalculation(source, instruction.source0, instruction.immediate, addressName);
@@ -154,7 +133,6 @@ void emitInstruction(std::ostringstream& source,
                    << addressName << ");\n";
             break;
         }
-
         case exec::XIROpcode::Store64: {
             const std::string addressName = "store_address_" + std::to_string(instructionIndex);
             emitAddressCalculation(source, instruction.source0, instruction.immediate, addressName);
@@ -162,17 +140,13 @@ void emitInstruction(std::ostringstream& source,
                    << instruction.source1 << "]);\n";
             break;
         }
-
         case exec::XIROpcode::CompareEqual:
             source << "    state.predicate = state.registers[" << instruction.source0
                    << "] == state.registers[" << instruction.source1 << "] ? 1u : 0u;\n";
             break;
-
         case exec::XIROpcode::BranchIf:
-            // Rejected before source generation. Keep this case to make the
-            // switch exhaustive if the XIR enum evolves.
+            // Rejected before source generation.
             break;
-
         case exec::XIROpcode::Halt:
             source << "    state.status = 1u;\n"
                    << "    return;\n";
@@ -230,6 +204,11 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
            << "    uint predicate;\n"
            << "    uint status;\n"
            << "};\n\n"
+           << "struct XECBatchDescriptor {\n"
+           << "    uint submittedContextCount;\n"
+           << "    uint stateCapacity;\n"
+           << "    ulong memorySize;\n"
+           << "};\n\n"
            << "inline bool xec_valid_u64_range(ulong address, ulong memorySize) {\n"
            << "    return address <= memorySize && memorySize - address >= 8ul;\n"
            << "}\n\n"
@@ -247,13 +226,11 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
            << "    device XECMachineState* states [[buffer(0)]],\n"
            << "    device uchar* memory [[buffer(1)]],\n"
            << "    device const uint* contextIndices [[buffer(2)]],\n"
-           << "    constant uint& submittedContextCount [[buffer(3)]],\n"
-           << "    constant uint& stateCapacity [[buffer(4)]],\n"
-           << "    constant ulong& memorySize [[buffer(5)]],\n"
+           << "    constant XECBatchDescriptor& batch [[buffer(3)]],\n"
            << "    uint gid [[thread_position_in_grid]]) {\n"
-           << "    if (gid >= submittedContextCount) return;\n"
+           << "    if (gid >= batch.submittedContextCount) return;\n"
            << "    const uint contextIndex = contextIndices[gid];\n"
-           << "    if (contextIndex >= stateCapacity) return;\n"
+           << "    if (contextIndex >= batch.stateCapacity) return;\n"
            << "    device XECMachineState& state = states[contextIndex];\n"
            << "    if (state.status != 0u) return;\n";
 
