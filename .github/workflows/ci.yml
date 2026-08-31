@@ -48,6 +48,48 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
+  android-core:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Configure experimental Android core
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-android -G Ninja \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_ANDROID=ON \
+            -DMOSAIC_BUILD_TESTS=ON \
+            -DMOSAIC_BUILD_DBT=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
+            -DMOSAIC_WARNINGS_AS_ERRORS=ON
+      - name: Build Android contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-android --target \
+            mosaic_android_apk_package_test \
+            mosaic_android_manifest_test \
+            mosaic_android_dex_test
+      - name: Test Android core
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-android \
+            -R '^android_(apk_package|manifest|dex)_contracts$' \
+            --output-on-failure
+
   swiftpm:
     runs-on: macos-15
     steps:
