@@ -7,6 +7,7 @@
 #include <mosaic/exec/XECAdaptiveCostModel.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <mutex>
@@ -19,13 +20,21 @@ namespace {
     return seed;
 }
 
-[[nodiscard]] XECBackendVariant preferredExplorationVariant(
+[[nodiscard]] std::array<XECBackendVariant, 2> metalExplorationOrder(
+    size_t contextCount) noexcept {
+    if (contextCount == 1) {
+        return {XECBackendVariant::MetalDataflow, XECBackendVariant::MetalHot};
+    }
+    return {XECBackendVariant::MetalHot, XECBackendVariant::MetalDataflow};
+}
+
+[[nodiscard]] XECBackendVariant firstAvailableMetalVariant(
     size_t contextCount,
     const XECVariantAvailability& availability) noexcept {
-    if (contextCount == 1 && availability.metalDataflow)
-        return XECBackendVariant::MetalDataflow;
-    if (availability.metalHot) return XECBackendVariant::MetalHot;
-    if (availability.metalDataflow) return XECBackendVariant::MetalDataflow;
+    for (const auto variant : metalExplorationOrder(contextCount)) {
+        if (variant == XECBackendVariant::MetalHot && availability.metalHot) return variant;
+        if (variant == XECBackendVariant::MetalDataflow && availability.metalDataflow) return variant;
+    }
     return XECBackendVariant::CPU;
 }
 
@@ -130,12 +139,9 @@ bool XECAdaptiveCostModel::recordCompilation(XECBlockKey block,
                                              uint64_t elapsedNanoseconds) {
     if (variant == XECBackendVariant::CPU || elapsedNanoseconds == 0) return false;
     std::unique_lock lock(mutex_);
-    const CompileKey key{block, variant};
-    const auto found = compileCosts_.find(key);
-    if (found == compileCosts_.end())
-        compileCosts_.emplace(key, elapsedNanoseconds);
-    else
-        found->second = std::min(found->second, elapsedNanoseconds);
+    auto& stats = compileCosts_[CompileKey{block, variant}];
+    updateEWMA(stats.ewmaNanoseconds, elapsedNanoseconds, config_.ewmaWeight);
+    if (stats.samples != std::numeric_limits<uint64_t>::max()) ++stats.samples;
     return true;
 }
 
@@ -149,9 +155,13 @@ std::optional<XECCostEstimate> XECAdaptiveCostModel::estimate(
     const auto sample = samples_.find(sampleKey);
     if (sample == samples_.end() || sample->second.samples == 0) return std::nullopt;
 
-    uint64_t compileNanoseconds = 0;
+    double compileNanoseconds = 0.0;
+    uint64_t compileSamples = 0;
     const auto compile = compileCosts_.find(CompileKey{block, variant});
-    if (compile != compileCosts_.end()) compileNanoseconds = compile->second;
+    if (compile != compileCosts_.end()) {
+        compileNanoseconds = compile->second.ewmaNanoseconds;
+        compileSamples = compile->second.samples;
+    }
     return XECCostEstimate{
         .samples = sample->second.samples,
         .estimatedBatchNanoseconds = sample->second.ewmaNanoseconds,
@@ -160,6 +170,7 @@ std::optional<XECCostEstimate> XECAdaptiveCostModel::estimate(
         .estimatedGPUNanoseconds = sample->second.ewmaGPUNanoseconds,
         .bestBatchNanoseconds = sample->second.bestNanoseconds,
         .compilationNanoseconds = compileNanoseconds,
+        .compilationSamples = compileSamples,
     };
 }
 
@@ -171,47 +182,56 @@ XECAdaptiveDecision XECAdaptiveCostModel::decide(
     const XECVariantAvailability& availability) const {
     if (!availability.cpu || contextCount == 0) {
         return {
-            .variant = preferredExplorationVariant(contextCount, availability),
+            .variant = firstAvailableMetalVariant(contextCount, availability),
             .reason = XECAdaptiveDecisionReason::CPUOnly,
         };
     }
 
     const auto cpu = estimate(block, XECBackendVariant::CPU, contextCount);
-    if (!cpu.has_value()) {
+    if (!cpu.has_value() || cpu->samples < config_.minimumSamplesForWinner) {
         return {
             .variant = XECBackendVariant::CPU,
             .reason = XECAdaptiveDecisionReason::CPUWarmup,
         };
     }
 
-    const XECBackendVariant exploration = preferredExplorationVariant(contextCount, availability);
-    if (exploration != XECBackendVariant::CPU &&
-        blockExecutionCount >= config_.explorationAfterExecutions &&
-        !estimate(block, exploration, contextCount).has_value()) {
-        return {
-            .variant = exploration,
-            .reason = XECAdaptiveDecisionReason::Exploration,
-            .probe = true,
-            .estimatedBatchNanoseconds = cpu->estimatedBatchNanoseconds,
-        };
+    // Explore every viable Metal execution model and keep probing a model until
+    // it has enough samples to participate in a winner decision. This avoids a
+    // first-variant bias (for example Dataflow permanently hiding MetalHot at
+    // batch=1) and avoids getting stuck forever with one noisy sample.
+    if (blockExecutionCount >= config_.explorationAfterExecutions) {
+        for (const auto variant : metalExplorationOrder(contextCount)) {
+            if (!variantAvailable(variant, availability)) continue;
+            const auto candidate = estimate(block, variant, contextCount);
+            if (!candidate.has_value() || candidate->samples < config_.minimumSamplesForWinner) {
+                return {
+                    .variant = variant,
+                    .reason = XECAdaptiveDecisionReason::Exploration,
+                    .probe = true,
+                    .estimatedBatchNanoseconds = cpu->estimatedBatchNanoseconds,
+                };
+            }
+        }
     }
 
     XECBackendVariant winner = XECBackendVariant::CPU;
     double winnerCost = cpu->estimatedBatchNanoseconds;
     bool measuredAlternative = false;
 
-    for (const XECBackendVariant variant : {
-             XECBackendVariant::MetalDataflow,
-             XECBackendVariant::MetalHot}) {
+    for (const auto variant : metalExplorationOrder(contextCount)) {
         if (!variantAvailable(variant, availability)) continue;
         const auto candidate = estimate(block, variant, contextCount);
         if (!candidate.has_value() || candidate->samples < config_.minimumSamplesForWinner) continue;
         measuredAlternative = true;
 
         double cost = candidate->estimatedBatchNanoseconds;
-        if (!variantResident(variant, availability) &&
-            candidate->compilationNanoseconds != 0 && expectedRemainingExecutions != 0) {
-            cost += static_cast<double>(candidate->compilationNanoseconds) /
+        if (!variantResident(variant, availability)) {
+            // A nonresident GPU tier with unknown compile cost is never allowed
+            // to win on optimistic assumptions. Exploration must first measure
+            // its compilation path.
+            if (candidate->compilationSamples == 0 || expectedRemainingExecutions == 0)
+                continue;
+            cost += candidate->compilationNanoseconds /
                     static_cast<double>(expectedRemainingExecutions);
         }
         if (cost < winnerCost) {
