@@ -80,20 +80,29 @@ jobs:
           set -euo pipefail
           cmake --build build-android --target \
             mosaic_guest_window_protocol_test \
+            mosaic_surface_slot_file_test \
             mosaic_android_apk_package_test \
             mosaic_android_manifest_test \
             mosaic_android_dex_test \
             mosaic_android_dex_metadata_test \
+            mosaic_android_dex_invoke_test \
+            mosaic_android_execution_test \
+            mosaic_android_execution_ui_test \
             mosaic_android_elf_test \
             mosaic_android_platform_backend_test \
             mosaic_android_activity_window_test \
-            mosaic_android_runtime_session_test
+            mosaic_android_runtime_session_test \
+            mosaic_android_graphics_surface_test \
+            mosaic_android_runtime_graphics_test \
+            mosaic_android_native_graphics_abi_test \
+            mosaic_android_native_window_test \
+            mosaic_android_surfaceview_session_test
       - name: Test Android core
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build-android \
-            -R '^(guest_window_protocol|android_(apk_package|manifest|dex|dex_metadata|elf|platform_backend|activity_window|runtime_session))_contracts$' \
+            -R '^(guest_window_protocol|surface_slot_file|android_(apk_package|manifest|dex|dex_metadata|dex_invoke|execution|execution_ui|elf|platform_backend|activity_window|runtime_session|graphics_surface|runtime_graphics|native_graphics_abi|native_window|surfaceview_session))_contracts$' \
             --output-on-failure
 
   swiftpm:
