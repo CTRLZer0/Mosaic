@@ -5,6 +5,7 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: route Mosaic-owned Android framework UI directly to Native Metal.
  * - 2026-08-31: prefer existing ANGLE/MoltenVK Metal providers and IOSurface presentation.
  * - 2026-08-31: accept the host WindowServer instead of creating parallel production state.
  * - 2026-08-31: bound window geometry before integer protocol conversion.
@@ -70,6 +71,7 @@ bool frameCoordinate(double value, int64_t& output) {
 
 uint32_t graphicsAPI(AndroidGraphicsAPI api) {
     switch (api) {
+        case AndroidGraphicsAPI::PlatformUI: return MOSAICGraphicsAPIMetal;
         case AndroidGraphicsAPI::OpenGLES: return MOSAICGraphicsAPIOpenGLES;
         case AndroidGraphicsAPI::Vulkan: return MOSAICGraphicsAPIVulkan;
         case AndroidGraphicsAPI::Raster: return MOSAICGraphicsAPIRaster;
@@ -83,6 +85,8 @@ uint32_t preferredBackend(AndroidGraphicsAPI api) noexcept {
     // The generic graphics registry still validates availability, quarantine
     // and runtime readiness and supplies its own fallback chain.
     switch (api) {
+        case AndroidGraphicsAPI::PlatformUI:
+            return MOSAICGraphicsBackendNativeMetal;
         case AndroidGraphicsAPI::OpenGLES:
             return MOSAICGraphicsBackendANGLE;
         case AndroidGraphicsAPI::Vulkan:
