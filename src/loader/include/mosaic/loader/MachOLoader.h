@@ -13,10 +13,21 @@ namespace mosaic::loader {
 class MappedImage;
 
 enum class Architecture {
+    Armv7,
+    Armv7s,
     Arm64,
     Arm64e,
     X86_64,
 };
+
+constexpr bool is32BitArchitecture(Architecture architecture) {
+    return architecture == Architecture::Armv7 || architecture == Architecture::Armv7s;
+}
+
+constexpr bool isArmArchitecture(Architecture architecture) {
+    return architecture == Architecture::Armv7 || architecture == Architecture::Armv7s ||
+           architecture == Architecture::Arm64 || architecture == Architecture::Arm64e;
+}
 
 enum class ImageType {
     Executable,
