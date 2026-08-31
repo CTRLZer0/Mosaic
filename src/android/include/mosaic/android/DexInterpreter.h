@@ -9,6 +9,7 @@
  *         without importing ART's VM/JIT/GC runtime.
  * AOSP reference: platform/art/runtime/interpreter, platform/art/libdexfile/dex.
  * Changelog:
+ * - 2026-08-31: delegate invoke-* dispatch through a runtime-neutral semantic boundary.
  * - 2026-08-31: initial register frame, decoder and baseline interpreter API.
  */
 #pragma once
@@ -51,10 +52,40 @@ struct DexResult {
     uint64_t bits = 0;
 };
 
+enum class DexInvokeKind : uint8_t {
+    Virtual,
+    Super,
+    Direct,
+    Static,
+    Interface,
+};
+
+/// Fully decoded invoke-* request. `argumentWords` are the raw 32-bit Dalvik
+/// register words in call order; wide arguments therefore occupy two entries.
+/// The span is valid only for the duration of `DexInterpreterDelegate::invoke`.
+struct DexInvokeRequest {
+    DexInvokeKind kind = DexInvokeKind::Virtual;
+    uint32_t methodIndex = 0;
+    uint32_t dexPc = 0;
+    std::span<const DexRegister> argumentWords;
+};
+
+/// Runtime-neutral semantic boundary for calls leaving the current method.
+/// Android framework dispatch, app-to-app interpreted calls and JNI/native
+/// dispatch are selected above the bytecode engine instead of being hardcoded
+/// into opcode handling.
+class DexInterpreterDelegate {
+public:
+    virtual ~DexInterpreterDelegate() = default;
+    virtual core::Status invoke(const DexInvokeRequest& request,
+                                DexResult& result) = 0;
+};
+
 enum class DexInterpreterExit : uint8_t {
     Returned,
     UnhandledOpcode,
     InvalidInstruction,
+    RuntimeError,
     StepLimitExceeded,
 };
 
@@ -71,9 +102,16 @@ core::Status parseDexCodeItem(std::span<const uint8_t> dex,
                               uint32_t codeItemOffset,
                               DexCodeItemView& out);
 
-/// Executes the self-contained baseline opcode subset. Framework method calls,
-/// object resolution and JNI are deliberately not guessed here: those will be
-/// delegated through the Android semantic runtime/backend boundary.
+/// Executes the baseline opcode subset and delegates invoke-* semantics when a
+/// delegate is supplied. A missing delegate keeps invoke opcodes unsupported,
+/// preserving the fail-closed behavior of the original bootstrap interpreter.
+core::Status interpretDexCode(const DexCodeItemView& code,
+                              DexFrame& frame,
+                              DexInterpreterDelegate* delegate,
+                              uint64_t maxSteps,
+                              DexInterpreterOutcome& out);
+
+/// Compatibility overload for self-contained methods with no external calls.
 core::Status interpretDexCode(const DexCodeItemView& code,
                               DexFrame& frame,
                               uint64_t maxSteps,
