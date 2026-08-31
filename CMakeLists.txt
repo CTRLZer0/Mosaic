@@ -120,6 +120,12 @@ if(MOSAIC_BUILD_TESTS)
         add_executable(mosaic_android_elf_test tests/unit/android_elf_test.cpp)
         target_link_libraries(mosaic_android_elf_test PRIVATE mosaic::android)
         add_test(NAME android_elf_contracts COMMAND mosaic_android_elf_test)
+
+        add_executable(mosaic_android_platform_backend_test
+            tests/unit/android_platform_backend_test.cpp)
+        target_link_libraries(mosaic_android_platform_backend_test PRIVATE mosaic::android)
+        add_test(NAME android_platform_backend_contracts
+            COMMAND mosaic_android_platform_backend_test)
     endif()
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
