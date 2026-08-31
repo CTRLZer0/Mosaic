@@ -4,9 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: composes the desktop WebKit ABI over Mosaic's single native iPadOS
- *         WKWebView provider. Rust/Wry is one consumer; the contracts remain
- *         framework-level and reusable by Objective-C, Swift, C++ and other
- *         WebKit wrappers.
+ *         WKWebView provider. Rust/Wry is one consumer; Objective-C, Swift,
+ *         C++, legacy WebView and other system-WebKit wrappers share it.
  */
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
@@ -34,5 +33,6 @@
 #undef MosaicHostedWebViewHandleControlPayload
 
 #include "MosaicHostedWebKitAuthentication.inc"
+#include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicRustBlockingRunLoop.inc"
