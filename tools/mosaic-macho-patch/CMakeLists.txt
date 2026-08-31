@@ -16,7 +16,8 @@ mosaic_enable_warnings(mosaic_macho_patch)
 
 set(MOSAIC_MACHO_PATH_TEST_SOURCES
     path_rewrite_test.mm
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/src/packaging/macho/MosaicMachO.mm)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/src/packaging/macho/MosaicMachO.mm
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/src/packaging/macho/MosaicNativeEmbeddedMachO.mm)
 add_executable(mosaic_macho_path_rewrite_test ${MOSAIC_MACHO_PATH_TEST_SOURCES})
 target_include_directories(mosaic_macho_path_rewrite_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/include/packaging/macho)
