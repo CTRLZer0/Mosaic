@@ -5,15 +5,19 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
  * - 2026-08-31: keep Android device-protected storage inside the existing writable app root.
  * - 2026-08-31: reuse WindowServer for Android window/focus/input state.
  * - 2026-08-31: compose ApplicationContainer, VFS, sandbox, process transport and graphics.
  */
 #include <mosaic/android/AndroidPlatformBackend.h>
 
+#include <mosaic/core/GuestWindowProtocol.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 
+#include <cmath>
 #include <filesystem>
+#include <limits>
 #include <utility>
 
 namespace mosaic::android {
@@ -51,6 +55,14 @@ core::Status ensurePrivateDirectory(const fs::path& path) {
                                    "Android private storage root is not a real directory");
     }
     return core::Status::ok();
+}
+
+bool frameCoordinate(double value, int64_t& output) {
+    if (!std::isfinite(value) ||
+        value < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
+        value > static_cast<double>(std::numeric_limits<int64_t>::max())) return false;
+    output = static_cast<int64_t>(std::llround(value));
+    return true;
 }
 
 uint32_t graphicsAPI(AndroidGraphicsAPI api) {
@@ -274,6 +286,41 @@ windowserver::WindowSnapshot MosaicAndroidBackend::windowSnapshot() const {
 bool MosaicAndroidBackend::routeWindowInput(const input::InputEvent& event,
                                             const AndroidWindowInputHandler& handler) const {
     return windowServer_ != nullptr && windowServer_->routeInput(event, handler);
+}
+
+process::ProcessIOStatus MosaicAndroidBackend::publishWindowSurface(
+    const AndroidWindowSurface& surface) {
+    if (config_.transport == nullptr || windowServer_ == nullptr)
+        return process::ProcessIOStatus::Closed;
+
+    const auto descriptor = windowServer_->window(surface.windowID);
+    if (!descriptor.has_value() || descriptor->zOrder >
+            static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+        return process::ProcessIOStatus::Invalid;
+    }
+
+    core::GuestWindowSurfaceUpdate update;
+    update.surfaceID = surface.surfaceID;
+    update.surfaceWidth = surface.surfaceWidth;
+    update.surfaceHeight = surface.surfaceHeight;
+    update.inputKey = surface.inputKey;
+    update.windowID = descriptor->id;
+    if (!frameCoordinate(descriptor->frame.x, update.x) ||
+        !frameCoordinate(descriptor->frame.y, update.y) ||
+        !frameCoordinate(descriptor->frame.width, update.width) ||
+        !frameCoordinate(descriptor->frame.height, update.height)) {
+        return process::ProcessIOStatus::Invalid;
+    }
+    update.zOrder = static_cast<int64_t>(descriptor->zOrder);
+    update.visible = descriptor->visible;
+    update.alive = surface.alive;
+    update.screenWidth = surface.screenWidth;
+    update.screenHeight = surface.screenHeight;
+
+    std::string line = core::encodeGuestWindowSurfaceUpdate(update);
+    if (line.empty()) return process::ProcessIOStatus::Invalid;
+    line.push_back('\n');
+    return config_.transport->writeOutput(process::ProcessStream::Stdout, line);
 }
 
 }  // namespace mosaic::android
