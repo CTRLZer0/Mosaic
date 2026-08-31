@@ -1,0 +1,85 @@
+/*
+ * Mosaic — Android Activity window lifecycle bridge.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: maps Activity visibility/focus/resize/surface lifecycle onto Mosaic's
+ *         existing WindowServer and generic guest-window presentation protocol.
+ *         It owns no parallel Android window model.
+ * Changelog:
+ * - 2026-08-31: initial Activity-to-WindowServer lifecycle bridge.
+ */
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include <mosaic/android/AndroidPlatformBackend.h>
+#include <mosaic/core/Status.h>
+
+namespace mosaic::android {
+
+enum class AndroidActivityWindowState : uint8_t {
+    Created,
+    Started,
+    Resumed,
+    Paused,
+    Stopped,
+    Destroyed,
+};
+
+struct AndroidActivityWindowConfig {
+    std::string title;
+    std::string inputKey;
+    windowserver::WindowFrame initialFrame;
+    uint32_t screenWidth = 0;
+    uint32_t screenHeight = 0;
+};
+
+/// Lightweight semantic owner for one Android Activity top-level window.
+///
+/// The session deliberately stores only lifecycle state and the WindowServer
+/// identity returned by AndroidPlatformBackend. Logical geometry, z-order,
+/// visibility, focus and hit testing remain authoritative in WindowServer.
+class AndroidActivityWindowSession {
+public:
+    AndroidActivityWindowSession() = default;
+
+    static core::Status create(AndroidPlatformBackend& backend,
+                               AndroidActivityWindowConfig config,
+                               AndroidActivityWindowSession& out);
+
+    core::Status start();
+    core::Status resume();
+    core::Status pause();
+    core::Status stop();
+    core::Status resize(windowserver::WindowFrame frame);
+
+    /// Publishes the latest Android backing surface. Geometry, visibility and
+    /// z-order are resolved by AndroidPlatformBackend from WindowServer.
+    core::Status presentSurface(uint32_t surfaceID,
+                                uint32_t surfaceWidth,
+                                uint32_t surfaceHeight);
+
+    /// Publishes a dead-window tombstone before deleting WindowServer state so
+    /// the shared host compositor cannot retain a stale IOSurface view.
+    core::Status destroy();
+
+    AndroidWindowID windowID() const noexcept { return windowID_; }
+    AndroidActivityWindowState state() const noexcept { return state_; }
+    bool valid() const noexcept {
+        return backend_ != nullptr && windowID_ != 0 && state_ != AndroidActivityWindowState::Destroyed;
+    }
+
+private:
+    core::Status publishMetadata(bool alive);
+    core::Status mutateAndPublish(windowserver::WindowMutation mutation,
+                                  AndroidActivityWindowState nextState);
+
+    AndroidPlatformBackend* backend_ = nullptr;
+    AndroidActivityWindowConfig config_;
+    AndroidWindowID windowID_ = 0;
+    AndroidActivityWindowState state_ = AndroidActivityWindowState::Destroyed;
+};
+
+}  // namespace mosaic::android
