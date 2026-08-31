@@ -8,6 +8,7 @@
  * selection. Superinstructions are used only when their interior PCs are not
  * branch targets, preserving arbitrary valid entry points.
  * Changelog:
+ * - 2026-09-01: generalize signed superinstructions across ALU, memory and compare/branch families.
  * - 2026-08-31: initial scalar and two three-op superinstruction paths.
  */
 #include <mosaic/exec/XECExecutor.h>
@@ -20,7 +21,6 @@ namespace mosaic::exec {
 namespace {
 
 constexpr uint32_t kRegisterCount = 32;
-constexpr uint8_t kSuperinstructionLength = 3;
 
 [[nodiscard]] bool validRegister(uint32_t index) noexcept {
     return index < kRegisterCount;
@@ -60,6 +60,53 @@ void setStatus(XECMachineState& state, XECStatus status) noexcept {
 void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
     state.programCounter = pc + 1;
     ++state.steps;
+}
+
+[[nodiscard]] bool isOpcode(const XIRInstruction& instruction, XIROpcode opcode) noexcept {
+    return instruction.opcode == static_cast<uint32_t>(opcode);
+}
+
+[[nodiscard]] bool isBinaryALU(XIROpcode opcode) noexcept {
+    switch (opcode) {
+        case XIROpcode::Add:
+        case XIROpcode::Subtract:
+        case XIROpcode::BitAnd:
+        case XIROpcode::BitOr:
+        case XIROpcode::BitXor:
+        case XIROpcode::ShiftLeft:
+        case XIROpcode::ShiftRight:
+            return true;
+        default:
+            return false;
+    }
+}
+
+[[nodiscard]] uint64_t executeBinaryALU(XIROpcode opcode,
+                                        uint64_t lhs,
+                                        uint64_t rhs) noexcept {
+    switch (opcode) {
+        case XIROpcode::Add: return lhs + rhs;
+        case XIROpcode::Subtract: return lhs - rhs;
+        case XIROpcode::BitAnd: return lhs & rhs;
+        case XIROpcode::BitOr: return lhs | rhs;
+        case XIROpcode::BitXor: return lhs ^ rhs;
+        case XIROpcode::ShiftLeft: return lhs << (rhs & 63U);
+        case XIROpcode::ShiftRight: return lhs >> (rhs & 63U);
+        default: return 0;
+    }
+}
+
+[[nodiscard]] uint8_t dispatchLength(XECDispatchKind kind) noexcept {
+    switch (kind) {
+        case XECDispatchKind::MovePairBinary:
+        case XECDispatchKind::LoadBinaryStore:
+            return 3;
+        case XECDispatchKind::CompareBranch:
+            return 2;
+        case XECDispatchKind::Scalar:
+            return 1;
+    }
+    return 1;
 }
 
 [[nodiscard]] bool executeScalar(std::span<const XIRInstruction> program,
@@ -106,18 +153,9 @@ void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
                 setStatus(state, XECStatus::InvalidRegister);
                 return false;
             }
-            const uint64_t lhs = state.registers[op.source0];
-            const uint64_t rhs = state.registers[op.source1];
-            switch (static_cast<XIROpcode>(op.opcode)) {
-                case XIROpcode::Add: state.registers[op.destination] = lhs + rhs; break;
-                case XIROpcode::Subtract: state.registers[op.destination] = lhs - rhs; break;
-                case XIROpcode::BitAnd: state.registers[op.destination] = lhs & rhs; break;
-                case XIROpcode::BitOr: state.registers[op.destination] = lhs | rhs; break;
-                case XIROpcode::BitXor: state.registers[op.destination] = lhs ^ rhs; break;
-                case XIROpcode::ShiftLeft: state.registers[op.destination] = lhs << (rhs & 63); break;
-                case XIROpcode::ShiftRight: state.registers[op.destination] = lhs >> (rhs & 63); break;
-                default: break;
-            }
+            const auto opcode = static_cast<XIROpcode>(op.opcode);
+            state.registers[op.destination] = executeBinaryALU(
+                opcode, state.registers[op.source0], state.registers[op.source1]);
             return true;
         }
 
@@ -178,12 +216,12 @@ void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
     return false;
 }
 
-[[nodiscard]] bool executeMovePairAdd(std::span<const XIRInstruction> program,
-                                      XECMachineState& state) {
+[[nodiscard]] bool executeMovePairBinary(std::span<const XIRInstruction> program,
+                                         XECMachineState& state) {
     const uint64_t pc = state.programCounter;
     const auto& first = program[static_cast<size_t>(pc)];
     const auto& second = program[static_cast<size_t>(pc + 1)];
-    const auto& add = program[static_cast<size_t>(pc + 2)];
+    const auto& binary = program[static_cast<size_t>(pc + 2)];
 
     beginInstruction(state, pc);
     if (!validRegister(first.destination)) {
@@ -200,20 +238,23 @@ void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
     state.registers[second.destination] = second.immediate;
 
     beginInstruction(state, pc + 2);
-    if (!validRegister(add.destination) || !validRegister(add.source0) || !validRegister(add.source1)) {
+    const auto opcode = static_cast<XIROpcode>(binary.opcode);
+    if (!isBinaryALU(opcode) || !validRegister(binary.destination) ||
+        !validRegister(binary.source0) || !validRegister(binary.source1)) {
         setStatus(state, XECStatus::InvalidRegister);
         return false;
     }
-    state.registers[add.destination] = state.registers[add.source0] + state.registers[add.source1];
+    state.registers[binary.destination] = executeBinaryALU(
+        opcode, state.registers[binary.source0], state.registers[binary.source1]);
     return true;
 }
 
-[[nodiscard]] bool executeLoadAddStore(std::span<const XIRInstruction> program,
-                                       std::span<std::byte> memory,
-                                       XECMachineState& state) {
+[[nodiscard]] bool executeLoadBinaryStore(std::span<const XIRInstruction> program,
+                                          std::span<std::byte> memory,
+                                          XECMachineState& state) {
     const uint64_t pc = state.programCounter;
     const auto& load = program[static_cast<size_t>(pc)];
-    const auto& add = program[static_cast<size_t>(pc + 1)];
+    const auto& binary = program[static_cast<size_t>(pc + 1)];
     const auto& store = program[static_cast<size_t>(pc + 2)];
 
     beginInstruction(state, pc);
@@ -230,11 +271,14 @@ void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
     state.registers[load.destination] = load64(memory, loadAddress);
 
     beginInstruction(state, pc + 1);
-    if (!validRegister(add.destination) || !validRegister(add.source0) || !validRegister(add.source1)) {
+    const auto opcode = static_cast<XIROpcode>(binary.opcode);
+    if (!isBinaryALU(opcode) || !validRegister(binary.destination) ||
+        !validRegister(binary.source0) || !validRegister(binary.source1)) {
         setStatus(state, XECStatus::InvalidRegister);
         return false;
     }
-    state.registers[add.destination] = state.registers[add.source0] + state.registers[add.source1];
+    state.registers[binary.destination] = executeBinaryALU(
+        opcode, state.registers[binary.source0], state.registers[binary.source1]);
 
     beginInstruction(state, pc + 2);
     if (!validRegister(store.source0) || !validRegister(store.source1)) {
@@ -251,8 +295,28 @@ void beginInstruction(XECMachineState& state, uint64_t pc) noexcept {
     return true;
 }
 
-[[nodiscard]] bool isOpcode(const XIRInstruction& instruction, XIROpcode opcode) noexcept {
-    return instruction.opcode == static_cast<uint32_t>(opcode);
+[[nodiscard]] bool executeCompareBranch(std::span<const XIRInstruction> program,
+                                        XECMachineState& state) {
+    const uint64_t pc = state.programCounter;
+    const auto& compare = program[static_cast<size_t>(pc)];
+    const auto& branch = program[static_cast<size_t>(pc + 1)];
+
+    beginInstruction(state, pc);
+    if (!validRegister(compare.source0) || !validRegister(compare.source1)) {
+        setStatus(state, XECStatus::InvalidRegister);
+        return false;
+    }
+    state.predicate = state.registers[compare.source0] == state.registers[compare.source1] ? 1U : 0U;
+
+    beginInstruction(state, pc + 1);
+    if (state.predicate != 0) {
+        if (branch.immediate >= program.size()) {
+            setStatus(state, XECStatus::InvalidBranchTarget);
+            return false;
+        }
+        state.programCounter = branch.immediate;
+    }
+    return true;
 }
 
 }  // namespace
@@ -281,31 +345,48 @@ bool XECCompiler::compile(std::span<const XIRInstruction> source,
             branchTarget[static_cast<size_t>(instruction.immediate)] = true;
     }
 
-    for (size_t pc = 0; pc + 2 < source.size(); ++pc) {
-        if (branchTarget[pc + 1] || branchTarget[pc + 2]) continue;
+    for (size_t pc = 0; pc < source.size();) {
+        if (pc + 2 < source.size() && !branchTarget[pc + 1] && !branchTarget[pc + 2]) {
+            const auto& a = source[pc];
+            const auto& b = source[pc + 1];
+            const auto& c = source[pc + 2];
+            const auto cOpcode = static_cast<XIROpcode>(c.opcode);
+            const auto bOpcode = static_cast<XIROpcode>(b.opcode);
 
-        const auto& a = source[pc];
-        const auto& b = source[pc + 1];
-        const auto& c = source[pc + 2];
+            const bool binaryConsumesMovePair =
+                isBinaryALU(cOpcode) &&
+                ((c.source0 == a.destination && c.source1 == b.destination) ||
+                 (c.source0 == b.destination && c.source1 == a.destination));
+            if (isOpcode(a, XIROpcode::MoveImmediate) &&
+                isOpcode(b, XIROpcode::MoveImmediate) && binaryConsumesMovePair) {
+                output.dispatchByPC[pc] = XECDispatchKind::MovePairBinary;
+                ++output.superinstructionCount;
+                pc += 3;
+                continue;
+            }
 
-        if (isOpcode(a, XIROpcode::MoveImmediate) &&
-            isOpcode(b, XIROpcode::MoveImmediate) &&
-            isOpcode(c, XIROpcode::Add) &&
-            c.source0 == a.destination && c.source1 == b.destination) {
-            output.dispatchByPC[pc] = XECDispatchKind::MovePairAdd;
+            const bool binaryConsumesLoad =
+                isBinaryALU(bOpcode) &&
+                (b.source0 == a.destination || b.source1 == a.destination);
+            if (isOpcode(a, XIROpcode::Load64) && binaryConsumesLoad &&
+                isOpcode(c, XIROpcode::Store64) && c.source1 == b.destination) {
+                output.dispatchByPC[pc] = XECDispatchKind::LoadBinaryStore;
+                ++output.superinstructionCount;
+                pc += 3;
+                continue;
+            }
+        }
+
+        if (pc + 1 < source.size() && !branchTarget[pc + 1] &&
+            isOpcode(source[pc], XIROpcode::CompareEqual) &&
+            isOpcode(source[pc + 1], XIROpcode::BranchIf)) {
+            output.dispatchByPC[pc] = XECDispatchKind::CompareBranch;
             ++output.superinstructionCount;
             pc += 2;
             continue;
         }
 
-        if (isOpcode(a, XIROpcode::Load64) &&
-            isOpcode(b, XIROpcode::Add) &&
-            isOpcode(c, XIROpcode::Store64) &&
-            b.source0 == a.destination && c.source1 == b.destination) {
-            output.dispatchByPC[pc] = XECDispatchKind::LoadAddStore;
-            ++output.superinstructionCount;
-            pc += 2;
-        }
+        ++pc;
     }
 
     return true;
@@ -341,16 +422,24 @@ XECExecutionResult XECCPUExecutor::execute(const XECCompiledProgram& program,
 
         const size_t pc = static_cast<size_t>(state.programCounter);
         const XECDispatchKind dispatch = program.dispatchByPC[pc];
+        const uint8_t required = dispatchLength(dispatch);
         const uint64_t remaining = instructionBudget - consumed;
         const uint64_t beforeSteps = state.steps;
 
-        if (remaining >= kSuperinstructionLength && pc + 2 < instructions.size()) {
-            if (dispatch == XECDispatchKind::MovePairAdd) {
-                (void)executeMovePairAdd(instructions, state);
-            } else if (dispatch == XECDispatchKind::LoadAddStore) {
-                (void)executeLoadAddStore(instructions, memory, state);
-            } else {
-                (void)executeScalar(instructions, memory, state);
+        if (dispatch != XECDispatchKind::Scalar && remaining >= required &&
+            pc + required <= instructions.size()) {
+            switch (dispatch) {
+                case XECDispatchKind::MovePairBinary:
+                    (void)executeMovePairBinary(instructions, state);
+                    break;
+                case XECDispatchKind::LoadBinaryStore:
+                    (void)executeLoadBinaryStore(instructions, memory, state);
+                    break;
+                case XECDispatchKind::CompareBranch:
+                    (void)executeCompareBranch(instructions, state);
+                    break;
+                case XECDispatchKind::Scalar:
+                    break;
             }
         } else {
             (void)executeScalar(instructions, memory, state);
