@@ -15,6 +15,7 @@ using mosaic::exec::XIRInstruction;
 using mosaic::exec::XIROpcode;
 using mosaic::gpuexec::MetalHotBlockError;
 using mosaic::gpuexec::buildMetalHotBlockSource;
+using mosaic::gpuexec::buildMetalRegisterDataflowSource;
 
 namespace {
 
@@ -51,6 +52,8 @@ int main() {
     assert(first.block.readsMemory);
     assert(first.block.writesMemory);
     assert(!first.block.halts);
+    assert(!first.block.dataflowParallel);
+    assert(first.block.threadgroupWidth == 1);
     assert(first.block.functionName.find("mosaic_xec_hot_") == 0);
     assert(first.block.source.find("switch") == std::string::npos);
     assert(first.block.source.find("while") == std::string::npos);
@@ -63,6 +66,42 @@ int main() {
     assert(second.block.contentHash == first.block.contentHash);
     assert(second.block.functionName == first.block.functionName);
     assert(second.block.source == first.block.source);
+
+    const std::array wideRegisterBlock = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::MoveImmediate, 1, 0, 0, 2),
+        op(XIROpcode::MoveImmediate, 2, 0, 0, 3),
+        op(XIROpcode::MoveImmediate, 3, 0, 0, 4),
+        op(XIROpcode::Add, 4, 0, 1),
+        op(XIROpcode::Add, 5, 2, 3),
+        op(XIROpcode::BitXor, 6, 4, 5),
+    };
+
+    const auto flow = buildMetalRegisterDataflowSource(wideRegisterBlock);
+    assert(flow.succeeded());
+    assert(flow.block.dataflowParallel);
+    assert(flow.block.threadgroupWidth == 4);
+    assert(!flow.block.readsMemory);
+    assert(!flow.block.writesMemory);
+    assert(flow.block.functionName.find("mosaic_xec_flow_") == 0);
+    assert(flow.block.source.find("threadgroup_position_in_grid") != std::string::npos);
+    assert(flow.block.source.find("thread_index_in_threadgroup") != std::string::npos);
+    assert(flow.block.source.find("threadgroup_barrier(mem_device)") != std::string::npos);
+    assert(flow.block.source.find("switch") == std::string::npos);
+    assert(flow.block.source.find("while") == std::string::npos);
+
+    const auto memoryFlow = buildMetalRegisterDataflowSource(straightLine);
+    assert(!memoryFlow.succeeded());
+    assert(memoryFlow.error == MetalHotBlockError::DataflowUnavailable);
+
+    const std::array serialOnly = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::Move, 1, 0),
+        op(XIROpcode::Add, 2, 1, 0),
+    };
+    const auto noParallelism = buildMetalRegisterDataflowSource(serialOnly);
+    assert(!noParallelism.succeeded());
+    assert(noParallelism.error == MetalHotBlockError::DataflowUnavailable);
 
     const std::array branching = {
         op(XIROpcode::CompareEqual, 0, 0, 1),
