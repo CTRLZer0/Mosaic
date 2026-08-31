@@ -7,9 +7,10 @@
 ![Target: iOS / iPadOS](https://img.shields.io/badge/Target-iOS%20%2F%20iPadOS-2f6feb?style=flat-square)
 ![Guest: ARM64 / ARM64e](https://img.shields.io/badge/Guest-ARM64%20%2F%20ARM64e-8a63d2?style=flat-square)
 ![Runtime: Darwin](https://img.shields.io/badge/Runtime-Darwin-0ea5e9?style=flat-square)
+![XEC: heterogeneous execution](https://img.shields.io/badge/XEC-heterogeneous%20execution-7c3aed?style=flat-square)
 ![Status: experimental](https://img.shields.io/badge/Status-experimental-f59e0b?style=flat-square)
 
-[Overview](#overview) · [Architecture](#architecture) · [Project status](#project-status) · [Build](#build) · [Documentation](#documentation)
+[Overview](#overview) · [Mosaic XEC](#mosaic-xec) · [Architecture](#architecture) · [Project status](#project-status) · [Build](#build) · [Documentation](#documentation)
 
 </div>
 
@@ -35,6 +36,64 @@ routing, compatibility overlays, and targeted API translation.
 > loader, execution, and UI-translation paths with controlled applications and test
 > fixtures. Broad third-party macOS application compatibility is **not** expected yet.
 
+## Mosaic XEC
+
+**Mosaic XEC — eXecution Compilation** is Mosaic's experimental heterogeneous dynamic
+execution technology for workloads that would normally depend on JIT compilation,
+dynamic binary translation, or software virtualization.
+
+XEC does **not** attempt to bypass iOS executable-memory policy and does not treat GPU
+memory as executable CPU memory. Dynamically produced machine code remains ordinary
+non-executable data. Mosaic lowers that code into a portable execution representation
+(**XIR**) and selects an execution tier that is already permitted by the platform.
+
+```text
+dynamic guest code / virtual CPU
+              │
+              ▼
+      Virtual JIT Gateway
+              │
+              ▼
+             XIR
+              │
+      execution scheduler
+       /       │        \
+      /        │         \
+ CPU XEC    AOT/native   Metal XEC
+ superops       tier        tier
+      \         │          /
+       \        │         /
+        └── shared state ─┘
+```
+
+The CPU tier uses statically compiled and signed primitives/superinstructions instead of
+creating new executable pages. The Metal tier treats XIR and guest state as data, using
+public Metal compute/runtime-compilation facilities for workloads that benefit from GPU
+execution. On Apple Silicon, persistent shared resources can allow the CPU and GPU tiers
+to operate on the same execution state without designing around a discrete-VRAM copy
+model.
+
+The long-term **Virtual JIT Gateway** virtualizes the behavior expected by JIT consumers:
+a guest may produce dynamic machine-code bytes in a logical code region, while Mosaic
+tracks that region as RW/NX data, invalidates translations when it changes, and routes
+execution through XEC rather than making those bytes directly executable by the CPU.
+
+XEC is being designed as a reusable substrate rather than an emulator-specific hack. The
+same execution fabric is intended to support future Hypervisor.framework compatibility,
+x86_64/other-ISA DBT, emulators, virtual CPUs, WASM engines, and language runtimes whose
+dynamic-code boundary can be adapted to Mosaic.
+
+> [!NOTE]
+> XEC is research in progress, not a claim that GPU execution universally outperforms a
+> conventional JIT. Serial branch-heavy work may remain better suited to the CPU tier;
+> Metal promotion must be driven by profiling and measured break-even points. The design
+> deliberately uses only public platform mechanisms and does not require jailbreak-only
+> executable-memory techniques.
+
+The current prototype lives behind `MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC=ON`. See
+[`docs/design/gpu-dynamic-execution.md`](docs/design/gpu-dynamic-execution.md) for the
+execution tiers, safety model, Virtual JIT Gateway, and benchmark questions.
+
 ## Architecture
 
 Mosaic is an **application compatibility layer**, not a full-system emulator.
@@ -53,6 +112,11 @@ Framework routing
     │
     ▼
 AppKit and runtime translation
+    │
+    ├──► AOT/native execution
+    └──► XEC research substrate
+            ├── CPU superinstruction tier
+            └── Metal execution tier
     │
     ▼
 UIKit · CoreGraphics · QuartzCore · Metal
@@ -81,7 +145,8 @@ At a high level, Mosaic:
 - provides Objective-C, Foundation, and AppKit compatibility layers where APIs differ;
 - translates supported AppKit UI concepts into native UIKit objects on iOS/iPadOS;
 - separates guest lifecycle/window state from the mobile desktop presenter;
-- supports file-backed AOT execution while optional translation research remains isolated.
+- supports file-backed AOT execution while optional translation research remains isolated;
+- develops **Mosaic XEC** as a JIT-less heterogeneous execution substrate for dynamic-code workloads.
 
 Mosaic does **not** attempt to package or reproduce macOS itself. The goal is to preserve
 as much native execution as possible while adapting the application-facing environment.
@@ -98,7 +163,9 @@ as much native execution as possible while adapting the application-facing envir
 | iOS / iPadOS desktop shell | **In development**, with dock/wallpaper/library-window presentation |
 | Multi-application lifecycle/workspaces | **In development**, state model and contracts implemented |
 | File-backed AOT execution | **Implemented**, still evolving |
-| Device JIT integration | **Experimental / isolated** |
+| Mosaic XEC / XIR | **Experimental research**, initial Metal execution contract implemented |
+| Virtual JIT Gateway | **Design / prototype work** |
+| Device JIT integration | **Experimental / isolated legacy research** |
 | x86_64 dynamic binary translation | **Experimental / optional** |
 | Broad real-world application compatibility | **Not yet a project claim** |
 
@@ -129,6 +196,18 @@ ctest --test-dir build --output-on-failure
 The host build is the fastest way to exercise the loader, compatibility layers, tooling,
 and end-to-end application fixtures.
 
+### XEC research build
+
+```bash
+cmake -B build-xec -G Ninja \
+  -DMOSAIC_BUILD_TESTS=ON \
+  -DMOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC=ON
+cmake --build build-xec
+```
+
+XEC remains explicitly opt-in while its correctness, performance, thermal behavior,
+watchdog limits, and physical-device behavior are measured.
+
 ### iOS / iPadOS host
 
 For a signed device build:
@@ -145,6 +224,7 @@ user-facing `MosaicMobile.app` container.
 | Path | Purpose |
 |---|---|
 | `src/` | Runtime, loader, routing, compatibility layers, execution, graphics, and media |
+| `src/gpuexec/` | Experimental Mosaic XEC/XIR and Metal dynamic-execution research |
 | `apps/`, `ios/` | iOS/iPadOS host application and platform integration |
 | `swift/MosaicKit/` | Swift runtime overlay |
 | `tools/` | API diffing, shim generation, differential testing, and host utilities |
@@ -159,6 +239,8 @@ project documentation and ADRs rather than on the front page.
 
 ## Documentation
 
+- **[Mosaic XEC dynamic execution design](docs/design/gpu-dynamic-execution.md)** — XIR,
+  heterogeneous CPU/Metal tiers, Virtual JIT Gateway, safety model, and benchmark plan.
 - **[Workstreams and milestones](docs/WORKSTREAMS.md)** — component ownership, dependencies,
   and development milestones.
 - **[Architecture Decision Records](docs/adr/)** — architectural choices and their rationale.
@@ -176,7 +258,9 @@ validated against native macOS where practical, isolated behind clear subsystem 
 and introduced without silently replacing host functionality that can already be reused.
 
 The project is intentionally **native-first**: emulation and translation are tools for the
-parts that require them, not the default answer for the entire stack.
+parts that require them, not the default answer for the entire stack. XEC follows the same
+principle: the runtime should continue forwarding or executing natively whenever possible
+and invoke heterogeneous execution only for dynamic-code boundaries that actually need it.
 
 ## Acknowledgements
 
