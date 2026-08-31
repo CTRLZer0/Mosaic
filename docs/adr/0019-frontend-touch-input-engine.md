@@ -69,7 +69,7 @@ Held-button movement receives a modest precision scale so resize handles, slider
 
 The engine integrates movement directly in normalized `[0, 1]` content coordinates and reports the **effective** delta after edge clipping, preventing cursor overshoot from contaminating frontend state.
 
-Timestamp handling is fail-soft. Duplicate or out-of-order callbacks use precision behavior instead of manufacturing artificial speed. An out-of-order timestamp is not promoted to the timing anchor, so the next monotonic sample recovers velocity from the last trustworthy timestamp.
+Timestamp handling is fail-soft. Duplicate or out-of-order callbacks use precision behavior instead of manufacturing artificial speed. An out-of-order timestamp is not promoted to the timing anchor, so the next monotonic sample recovers velocity from the last trustworthy timestamp. Gesture end/cancel/failure also clears timing history while preserving the logical cursor, preventing acceleration state from leaking into the next pan.
 
 Two-finger trackpad scrolling uses the same source-neutral policy layer. Tiny perpendicular wobble is removed only when one axis clearly dominates; intentional diagonal scrolling remains two-dimensional. Scroll direction and gain are policy values rather than controller-specific sign flips.
 
