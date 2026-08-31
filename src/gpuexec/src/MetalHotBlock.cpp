@@ -7,6 +7,7 @@
 #include <mosaic/gpuexec/MetalHotBlock.h>
 
 #include <mosaic/exec/XIRAnalysis.h>
+#include <mosaic/exec/XIRDataflow.h>
 
 #include <iomanip>
 #include <sstream>
@@ -16,6 +17,7 @@ namespace mosaic::gpuexec {
 namespace {
 
 constexpr size_t kMaximumHotBlockInstructions = 4096;
+constexpr size_t kMaximumDataflowWidth = 32;
 constexpr uint64_t kFNVOffsetBasis = 1469598103934665603ULL;
 constexpr uint64_t kFNVPrime = 1099511628211ULL;
 
@@ -52,9 +54,40 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
     return out.str();
 }
 
+void emitSharedTypes(std::ostringstream& source) {
+    source << "#include <metal_stdlib>\n"
+           << "using namespace metal;\n\n"
+           << "struct XECMachineState {\n"
+           << "    ulong registers[32];\n"
+           << "    ulong programCounter;\n"
+           << "    ulong steps;\n"
+           << "    uint predicate;\n"
+           << "    uint status;\n"
+           << "};\n\n"
+           << "struct XECBatchDescriptor {\n"
+           << "    uint submittedContextCount;\n"
+           << "    uint stateCapacity;\n"
+           << "    ulong memorySize;\n"
+           << "};\n\n";
+}
+
+void emitMemoryHelpers(std::ostringstream& source) {
+    source << "inline bool xec_valid_u64_range(ulong address, ulong memorySize) {\n"
+           << "    return address <= memorySize && memorySize - address >= 8ul;\n"
+           << "}\n\n"
+           << "inline ulong xec_load_u64(device const uchar* memory, ulong address) {\n"
+           << "    ulong value = 0ul;\n"
+           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
+           << "        value |= ((ulong)memory[address + byteIndex]) << (byteIndex * 8u);\n"
+           << "    return value;\n"
+           << "}\n\n"
+           << "inline void xec_store_u64(device uchar* memory, ulong address, ulong value) {\n"
+           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
+           << "        memory[address + byteIndex] = (uchar)((value >> (byteIndex * 8u)) & 0xfful);\n"
+           << "}\n\n";
+}
+
 void emitInstructionPrefix(std::ostringstream& source) {
-    // Match the CPU interpreter contract: an instruction counts as executed
-    // before a memory trap is reported.
     source << "    state.programCounter += 1ul;\n"
            << "    state.steps += 1ul;\n";
 }
@@ -79,9 +112,9 @@ void emitAddressCalculation(std::ostringstream& source,
            << "    }\n";
 }
 
-void emitInstruction(std::ostringstream& source,
-                     const exec::XIRInstruction& instruction,
-                     size_t instructionIndex) {
+void emitSerialInstruction(std::ostringstream& source,
+                           const exec::XIRInstruction& instruction,
+                           size_t instructionIndex) {
     const auto opcode = static_cast<exec::XIROpcode>(instruction.opcode);
     emitInstructionPrefix(source);
 
@@ -145,13 +178,124 @@ void emitInstruction(std::ostringstream& source,
                    << "] == state.registers[" << instruction.source1 << "] ? 1u : 0u;\n";
             break;
         case exec::XIROpcode::BranchIf:
-            // Rejected before source generation.
             break;
         case exec::XIROpcode::Halt:
             source << "    state.status = 1u;\n"
                    << "    return;\n";
             break;
     }
+}
+
+void emitDataflowInstruction(std::ostringstream& source,
+                             const exec::XIRInstruction& instruction) {
+    switch (static_cast<exec::XIROpcode>(instruction.opcode)) {
+        case exec::XIROpcode::Nop:
+            break;
+        case exec::XIROpcode::MoveImmediate:
+            source << "state.registers[" << instruction.destination << "] = "
+                   << instruction.immediate << "ul;";
+            break;
+        case exec::XIROpcode::Move:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "];";
+            break;
+        case exec::XIROpcode::Add:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] + state.registers[" << instruction.source1 << "];";
+            break;
+        case exec::XIROpcode::Subtract:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] - state.registers[" << instruction.source1 << "];";
+            break;
+        case exec::XIROpcode::BitAnd:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] & state.registers[" << instruction.source1 << "];";
+            break;
+        case exec::XIROpcode::BitOr:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] | state.registers[" << instruction.source1 << "];";
+            break;
+        case exec::XIROpcode::BitXor:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] ^ state.registers[" << instruction.source1 << "];";
+            break;
+        case exec::XIROpcode::ShiftLeft:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] << (state.registers[" << instruction.source1
+                   << "] & 63ul);";
+            break;
+        case exec::XIROpcode::ShiftRight:
+            source << "state.registers[" << instruction.destination << "] = state.registers["
+                   << instruction.source0 << "] >> (state.registers[" << instruction.source1
+                   << "] & 63ul);";
+            break;
+        case exec::XIROpcode::CompareEqual:
+            source << "state.predicate = state.registers[" << instruction.source0
+                   << "] == state.registers[" << instruction.source1 << "] ? 1u : 0u;";
+            break;
+        case exec::XIROpcode::Load64:
+        case exec::XIROpcode::Store64:
+        case exec::XIROpcode::BranchIf:
+        case exec::XIROpcode::Halt:
+            break;
+    }
+}
+
+[[nodiscard]] std::string makeFunctionName(uint64_t contentHash,
+                                           bool dataflowParallel) {
+    std::ostringstream functionName;
+    functionName << (dataflowParallel ? "mosaic_xec_flow_" : "mosaic_xec_hot_")
+                 << std::hex << std::setw(16) << std::setfill('0') << contentHash;
+    return functionName.str();
+}
+
+[[nodiscard]] MetalHotBlockSource buildDataflowSource(
+    std::span<const exec::XIRInstruction> program,
+    const exec::XIRDataflowPlan& plan,
+    uint64_t contentHash) {
+    MetalHotBlockSource block;
+    block.contentHash = contentHash;
+    block.functionName = makeFunctionName(contentHash, true);
+    block.instructionCount = program.size();
+    block.dataflowParallel = true;
+    block.threadgroupWidth = static_cast<uint32_t>(plan.maximumParallelWidth);
+
+    std::ostringstream source;
+    emitSharedTypes(source);
+    source << "kernel void " << block.functionName << "(\n"
+           << "    device XECMachineState* states [[buffer(0)]],\n"
+           << "    device uchar* memory [[buffer(1)]],\n"
+           << "    device const uint* contextIndices [[buffer(2)]],\n"
+           << "    constant XECBatchDescriptor& batch [[buffer(3)]],\n"
+           << "    uint groupIndex [[threadgroup_position_in_grid]],\n"
+           << "    uint lane [[thread_index_in_threadgroup]]) {\n"
+           << "    (void)memory;\n"
+           << "    if (groupIndex >= batch.submittedContextCount) return;\n"
+           << "    const uint contextIndex = contextIndices[groupIndex];\n"
+           << "    if (contextIndex >= batch.stateCapacity) return;\n"
+           << "    device XECMachineState& state = states[contextIndex];\n"
+           << "    if (state.status != 0u) return;\n";
+
+    for (size_t waveIndex = 0; waveIndex < plan.waves.size(); ++waveIndex) {
+        const auto& wave = plan.waves[waveIndex];
+        for (size_t laneIndex = 0; laneIndex < wave.instructionIndices.size(); ++laneIndex) {
+            const uint32_t instructionIndex = wave.instructionIndices[laneIndex];
+            source << "    if (lane == " << laneIndex << "u) { ";
+            emitDataflowInstruction(source, program[instructionIndex]);
+            source << " }\n";
+        }
+        if (waveIndex + 1 < plan.waves.size())
+            source << "    threadgroup_barrier(mem_device);\n";
+    }
+
+    source << "    threadgroup_barrier(mem_device);\n"
+           << "    if (lane == 0u) {\n"
+           << "        state.programCounter += " << program.size() << "ul;\n"
+           << "        state.steps += " << program.size() << "ul;\n"
+           << "    }\n"
+           << "}\n";
+    block.source = source.str();
+    return block;
 }
 
 }  // namespace
@@ -191,38 +335,26 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
     }
 
     const uint64_t contentHash = hashXIR(program);
-    std::ostringstream functionName;
-    functionName << "mosaic_xec_hot_" << std::hex << std::setw(16) << std::setfill('0') << contentHash;
+    const auto dataflow = exec::buildRegisterDataflowPlan(program);
+    if (dataflow.succeeded() && dataflow.plan.parallel() &&
+        dataflow.plan.maximumParallelWidth <= kMaximumDataflowWidth) {
+        result.block = buildDataflowSource(program, dataflow.plan, contentHash);
+        return result;
+    }
+
+    result.block.contentHash = contentHash;
+    result.block.functionName = makeFunctionName(contentHash, false);
+    result.block.instructionCount = program.size();
+    result.block.readsMemory = profile.readsMemory();
+    result.block.writesMemory = profile.writesMemory();
+    result.block.halts = sawHalt;
+    result.block.dataflowParallel = false;
+    result.block.threadgroupWidth = 1;
 
     std::ostringstream source;
-    source << "#include <metal_stdlib>\n"
-           << "using namespace metal;\n\n"
-           << "struct XECMachineState {\n"
-           << "    ulong registers[32];\n"
-           << "    ulong programCounter;\n"
-           << "    ulong steps;\n"
-           << "    uint predicate;\n"
-           << "    uint status;\n"
-           << "};\n\n"
-           << "struct XECBatchDescriptor {\n"
-           << "    uint submittedContextCount;\n"
-           << "    uint stateCapacity;\n"
-           << "    ulong memorySize;\n"
-           << "};\n\n"
-           << "inline bool xec_valid_u64_range(ulong address, ulong memorySize) {\n"
-           << "    return address <= memorySize && memorySize - address >= 8ul;\n"
-           << "}\n\n"
-           << "inline ulong xec_load_u64(device const uchar* memory, ulong address) {\n"
-           << "    ulong value = 0ul;\n"
-           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
-           << "        value |= ((ulong)memory[address + byteIndex]) << (byteIndex * 8u);\n"
-           << "    return value;\n"
-           << "}\n\n"
-           << "inline void xec_store_u64(device uchar* memory, ulong address, ulong value) {\n"
-           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
-           << "        memory[address + byteIndex] = (uchar)((value >> (byteIndex * 8u)) & 0xfful);\n"
-           << "}\n\n"
-           << "kernel void " << functionName.str() << "(\n"
+    emitSharedTypes(source);
+    emitMemoryHelpers(source);
+    source << "kernel void " << result.block.functionName << "(\n"
            << "    device XECMachineState* states [[buffer(0)]],\n"
            << "    device uchar* memory [[buffer(1)]],\n"
            << "    device const uint* contextIndices [[buffer(2)]],\n"
@@ -235,19 +367,10 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
            << "    if (state.status != 0u) return;\n";
 
     for (size_t index = 0; index < program.size(); ++index)
-        emitInstruction(source, program[index], index);
+        emitSerialInstruction(source, program[index], index);
 
     source << "}\n";
-
-    result.block = {
-        .contentHash = contentHash,
-        .functionName = functionName.str(),
-        .source = source.str(),
-        .instructionCount = program.size(),
-        .readsMemory = profile.readsMemory(),
-        .writesMemory = profile.writesMemory(),
-        .halts = sawHalt,
-    };
+    result.block.source = source.str();
     return result;
 }
 
