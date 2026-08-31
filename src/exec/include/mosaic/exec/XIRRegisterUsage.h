@@ -25,6 +25,7 @@ struct XIRRegisterUsage {
     uint32_t liveInMask = 0;
     bool readsPredicate = false;
     bool writesPredicate = false;
+    bool predicateLiveIn = false;
 
     [[nodiscard]] bool readsRegister(uint32_t index) const noexcept {
         return index < 32 && (readMask & (uint32_t{1} << index)) != 0;
