@@ -6,6 +6,7 @@
  * Module: Activity lifecycle adaptation over Mosaic WindowServer and the shared
  *         guest-window surface transport.
  * Changelog:
+ * - 2026-08-31: remember tombstone delivery across retirement retries.
  * - 2026-08-31: make Activity retirement one-way until tombstone delivery completes.
  * - 2026-08-31: preserve WindowServer lifecycle state under presentation backpressure.
  * - 2026-08-31: initial Activity visibility/focus/resize/surface lifecycle.
@@ -97,6 +98,7 @@ core::Status AndroidActivityWindowSession::publishMetadata(bool alive) {
                                           alive ? "Android Activity metadata publication"
                                                 : "Android Activity tombstone publication");
     presentationDirty_ = !status;
+    if (!alive && status) tombstoneDelivered_ = true;
     return status;
 }
 
@@ -201,6 +203,7 @@ core::Status AndroidActivityWindowSession::destroy() {
     if (backend_ == nullptr || windowID_ == 0) {
         presentationDirty_ = false;
         retirementPending_ = false;
+        tombstoneDelivered_ = false;
         state_ = AndroidActivityWindowState::Destroyed;
         return core::Status::ok();
     }
@@ -211,11 +214,8 @@ core::Status AndroidActivityWindowSession::destroy() {
 
     // Keep WindowServer state alive while the tombstone is encoded so the
     // publication derives its final geometry/z-order from the authoritative
-    // descriptor. If flushPresentation already delivered it, do not duplicate.
-    if (presentationDirty_) {
-        auto status = publishMetadata(false);
-        if (!status) return status;
-    } else {
+    // descriptor. A successful flushPresentation() may have delivered it.
+    if (!tombstoneDelivered_) {
         auto status = publishMetadata(false);
         if (!status) return status;
     }
@@ -227,6 +227,7 @@ core::Status AndroidActivityWindowSession::destroy() {
     backend_ = nullptr;
     presentationDirty_ = false;
     retirementPending_ = false;
+    tombstoneDelivered_ = false;
     state_ = AndroidActivityWindowState::Destroyed;
     return core::Status::ok();
 }
