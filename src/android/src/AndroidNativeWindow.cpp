@@ -6,11 +6,13 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
+ * - 2026-08-31: auto-retain registered production backend for by-reference creation.
  * - 2026-08-31: retain production backend ownership and propagate it to GPU surfaces.
  * - 2026-08-31: initial bounded RGBA/RGBX lock/post and GPU target routing.
  */
 #include <mosaic/android/AndroidNativeWindow.h>
 
+#include <mosaic/android/AndroidBackendOwnership.h>
 #include <mosaic/core/GuestWindowProtocol.h>
 
 #include <algorithm>
@@ -21,18 +23,14 @@
 
 namespace mosaic::android {
 namespace {
-
 constexpr uint32_t kMaximumExtent = 8192u;
 constexpr size_t kMaximumCPUBufferBytes = 128u * 1024u * 1024u;
-
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
-
 bool validExtent(uint32_t width, uint32_t height) noexcept {
     return width > 0 && height > 0 && width <= kMaximumExtent && height <= kMaximumExtent;
 }
-
 size_t bufferBytes(uint32_t width, uint32_t height) noexcept {
     if (!validExtent(width, height)) return 0;
     const size_t rowBytes = static_cast<size_t>(width) * 4u;
@@ -40,13 +38,11 @@ size_t bufferBytes(uint32_t width, uint32_t height) noexcept {
     const size_t bytes = rowBytes * static_cast<size_t>(height);
     return bytes <= kMaximumCPUBufferBytes ? bytes : 0;
 }
-
 bool windowExists(const AndroidPlatformBackend& backend, AndroidWindowID id) {
     const auto snapshot = backend.windowSnapshot();
     return std::any_of(snapshot.windows.begin(), snapshot.windows.end(),
                        [&](const auto& window) { return window.id == id; });
 }
-
 }  // namespace
 
 bool AndroidNativeWindow::validFormat(AndroidNativeWindowFormat format) noexcept {
@@ -57,7 +53,8 @@ bool AndroidNativeWindow::validFormat(AndroidNativeWindowFormat format) noexcept
 core::Status AndroidNativeWindow::create(AndroidPlatformBackend& backend,
                                          AndroidNativeWindowConfig config,
                                          AndroidNativeWindow& out) {
-    return createInternal(backend, {}, std::move(config), out);
+    auto owner = retainAndroidBackendOwner(&backend);
+    return createInternal(backend, std::move(owner), std::move(config), out);
 }
 
 core::Status AndroidNativeWindow::create(std::shared_ptr<AndroidPlatformBackend> backend,
@@ -68,27 +65,21 @@ core::Status AndroidNativeWindow::create(std::shared_ptr<AndroidPlatformBackend>
     return createInternal(reference, std::move(backend), std::move(config), out);
 }
 
-core::Status AndroidNativeWindow::createInternal(
-    AndroidPlatformBackend& backend,
-    std::shared_ptr<AndroidPlatformBackend> owner,
-    AndroidNativeWindowConfig config,
-    AndroidNativeWindow& out) {
-    if (config.windowID == 0 || !windowExists(backend, config.windowID)) {
+core::Status AndroidNativeWindow::createInternal(AndroidPlatformBackend& backend,
+                                                 std::shared_ptr<AndroidPlatformBackend> owner,
+                                                 AndroidNativeWindowConfig config,
+                                                 AndroidNativeWindow& out) {
+    if (config.windowID == 0 || !windowExists(backend, config.windowID))
         return invalid("Android native window requires an existing Mosaic WindowServer identity");
-    }
     if (!validExtent(config.width, config.height) || !validFormat(config.format) ||
         config.screenWidth == 0 || config.screenHeight == 0 ||
         config.screenWidth > core::kGuestWindowMaximumExtent ||
         config.screenHeight > core::kGuestWindowMaximumExtent ||
-        !core::isGuestWindowProtocolToken(config.inputKey) ||
-        bufferBytes(config.width, config.height) == 0) {
+        !core::isGuestWindowProtocolToken(config.inputKey) || bufferBytes(config.width, config.height) == 0)
         return invalid("Android native window configuration is invalid or exceeds bounds");
-    }
 
     std::lock_guard<std::mutex> lock(out.mutex_);
-    if (out.locked_) {
-        return invalid("Android native window cannot be recreated while a buffer is locked");
-    }
+    if (out.locked_) return invalid("Android native window cannot be recreated while a buffer is locked");
     out.backendOwner_ = std::move(owner);
     out.backend_ = &backend;
     out.config_ = std::move(config);
@@ -97,26 +88,15 @@ core::Status AndroidNativeWindow::createInternal(
     return core::Status::ok();
 }
 
-core::Status AndroidNativeWindow::setBuffersGeometry(uint32_t width,
-                                                      uint32_t height,
+core::Status AndroidNativeWindow::setBuffersGeometry(uint32_t width, uint32_t height,
                                                       AndroidNativeWindowFormat format) {
-    if (!validExtent(width, height) || !validFormat(format) ||
-        bufferBytes(width, height) == 0) {
+    if (!validExtent(width, height) || !validFormat(format) || bufferBytes(width, height) == 0)
         return invalid("Android native window buffer geometry is invalid");
-    }
-
     std::lock_guard<std::mutex> lock(mutex_);
-    if (backend_ == nullptr || config_.windowID == 0) {
-        return invalid("Android native window is detached");
-    }
-    if (locked_) {
-        return invalid("Android native window geometry cannot change while locked");
-    }
-    config_.width = width;
-    config_.height = height;
-    config_.format = format;
-    androidPixels_.clear();
-    bgraPixels_.clear();
+    if (backend_ == nullptr || config_.windowID == 0) return invalid("Android native window is detached");
+    if (locked_) return invalid("Android native window geometry cannot change while locked");
+    config_.width = width; config_.height = height; config_.format = format;
+    androidPixels_.clear(); bgraPixels_.clear();
     return core::Status::ok();
 }
 
@@ -131,33 +111,22 @@ core::Status AndroidNativeWindow::ensureStagingLocked() {
 core::Status AndroidNativeWindow::lock(AndroidNativeWindowBuffer& out) {
     out = {};
     std::lock_guard<std::mutex> lockGuard(mutex_);
-    if (backend_ == nullptr || config_.windowID == 0) {
-        return invalid("Android native window is detached");
-    }
+    if (backend_ == nullptr || config_.windowID == 0) return invalid("Android native window is detached");
     if (locked_) return invalid("Android native window buffer is already locked");
-
     auto status = ensureStagingLocked();
     if (!status) return status;
     locked_ = true;
-    out.width = config_.width;
-    out.height = config_.height;
-    out.stride = config_.width;
-    out.format = config_.format;
-    out.bits = androidPixels_.data();
+    out.width = config_.width; out.height = config_.height; out.stride = config_.width;
+    out.format = config_.format; out.bits = androidPixels_.data();
     return core::Status::ok();
 }
 
 core::Status AndroidNativeWindow::unlockAndPost() {
     std::unique_lock<std::mutex> lockGuard(mutex_);
-    if (!locked_ || backend_ == nullptr || config_.windowID == 0) {
+    if (!locked_ || backend_ == nullptr || config_.windowID == 0)
         return invalid("Android native window unlock/post requires a locked buffer");
-    }
     auto status = ensureStagingLocked();
-    if (!status) {
-        locked_ = false;
-        return status;
-    }
-
+    if (!status) { locked_ = false; return status; }
     const bool forceOpaque = config_.format == AndroidNativeWindowFormat::RGBX8888;
     for (size_t index = 0; index < androidPixels_.size(); index += 4u) {
         bgraPixels_[index] = androidPixels_[index + 2u];
@@ -165,13 +134,7 @@ core::Status AndroidNativeWindow::unlockAndPost() {
         bgraPixels_[index + 2u] = androidPixels_[index];
         bgraPixels_[index + 3u] = forceOpaque ? 255u : androidPixels_[index + 3u];
     }
-
-    // Keep the lock through publication. This guarantees setBuffersGeometry
-    // cannot reallocate the backing vectors while publishWindowBGRA consumes
-    // the span. The production backend owner, when present, also stays retained
-    // by this object independently from AndroidRuntimeSession lifetime.
-    status = backend_->publishWindowBGRA(
-        config_.windowID,
+    status = backend_->publishWindowBGRA(config_.windowID,
         std::span<const uint8_t>(bgraPixels_.data(), bgraPixels_.size()),
         config_.width, config_.height, config_.width * 4u,
         config_.inputKey, config_.screenWidth, config_.screenHeight);
@@ -193,21 +156,13 @@ core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
     AndroidNativeWindowConfig config;
     {
         std::lock_guard<std::mutex> lockGuard(mutex_);
-        if (backend_ == nullptr || config_.windowID == 0) {
-            return invalid("Android native window is detached");
-        }
-        backend = backend_;
-        owner = backendOwner_;
-        config = config_;
+        if (backend_ == nullptr || config_.windowID == 0) return invalid("Android native window is detached");
+        backend = backend_; owner = backendOwner_; config = config_;
     }
-
     AndroidGraphicsSurfaceConfig graphics;
-    graphics.api = api;
-    graphics.windowID = config.windowID;
-    graphics.width = config.width;
-    graphics.height = config.height;
-    graphics.screenWidth = config.screenWidth;
-    graphics.screenHeight = config.screenHeight;
+    graphics.api = api; graphics.windowID = config.windowID;
+    graphics.width = config.width; graphics.height = config.height;
+    graphics.screenWidth = config.screenWidth; graphics.screenHeight = config.screenHeight;
     graphics.inputKey = config.inputKey;
     return owner ? AndroidGraphicsSurface::create(std::move(owner), std::move(graphics), out)
                  : AndroidGraphicsSurface::create(*backend, std::move(graphics), out);
