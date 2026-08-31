@@ -9,6 +9,7 @@
  *         If the guest does not implement the selector, the host deliberately
  *         leaves iOS WebKit's built-in file picker authoritative.
  * Changelog:
+ * - 2026-08-31: harden staged upload leaf names and keep guest paths out of host messages.
  * - 2026-08-31: add capability negotiation, upload-panel forwarding and close callback.
  */
 
@@ -46,9 +47,10 @@ static void MosaicHostedFileUploadSetUIDelegate(id self, SEL selector, id delega
 static NSString* MosaicHostedUploadSafeLeaf(NSString* name) {
     NSString* candidate = name.lastPathComponent;
     if (candidate.length == 0) candidate = @"upload";
-    NSCharacterSet* unsafe = [NSCharacterSet characterSetWithCharactersInString:@"/:\\\0"];
+    NSCharacterSet* unsafe = [NSCharacterSet characterSetWithCharactersInString:@"/:\\"];
     NSArray<NSString*>* pieces = [candidate componentsSeparatedByCharactersInSet:unsafe];
     candidate = [pieces componentsJoinedByString:@"_"];
+    while ([candidate hasPrefix:@"."]) candidate = [candidate substringFromIndex:1];
     if (candidate.length > 128) candidate = [candidate substringToIndex:128];
     return candidate.length > 0 ? candidate : @"upload";
 }
