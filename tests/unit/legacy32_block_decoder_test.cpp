@@ -50,6 +50,61 @@ int main() {
     }
 
     {
+        // ITE EQ; MOV r0,#1; MOV r1,#2; B +0.
+        // The two MOV encodings normally write NZ outside IT, but IT suppresses
+        // their flag writes and assigns EQ then NE predicates respectively.
+        constexpr std::array<uint8_t, 8> code = {
+            0x0C, 0xBF,
+            0x01, 0x20,
+            0x02, 0x21,
+            0x00, 0xE0,
+        };
+        AOT32IRBlock block;
+        const auto status = AOT32BlockDecoder::decode(code, 0x3000U,
+                                                       AOT32BlockMode::Thumb, 8, block);
+        assert(status);
+        assert(block.instructions.size() == 4U);
+        assert(block.instructions[0].op == AOT32IROp::It);
+        assert(block.instructions[1].op == AOT32IROp::MoveImmediate);
+        assert(block.instructions[1].condition == AOT32Condition::Equal);
+        assert(block.instructions[1].flagsWritten == 0U);
+        assert(block.instructions[2].op == AOT32IROp::MoveImmediate);
+        assert(block.instructions[2].condition == AOT32Condition::NotEqual);
+        assert(block.instructions[2].flagsWritten == 0U);
+        assert(block.instructions[3].condition == AOT32Condition::Always);
+    }
+
+    {
+        // IT EQ; CMP r0,#0. CMP always writes NZCV even while predicated.
+        constexpr std::array<uint8_t, 6> code = {
+            0x08, 0xBF,
+            0x00, 0x28,
+            0x00, 0xE0,
+        };
+        AOT32IRBlock block;
+        const auto status = AOT32BlockDecoder::decode(code, 0x4000U,
+                                                       AOT32BlockMode::Thumb, 8, block);
+        assert(status);
+        assert(block.instructions[1].op == AOT32IROp::CompareImmediate);
+        assert(block.instructions[1].condition == AOT32Condition::Equal);
+        assert(block.instructions[1].flagsWritten == kAOT32FlagsNZCV);
+    }
+
+    {
+        // A branch is only legal as the final instruction of an IT block. Here
+        // ITE EQ still has two governed instructions, so branching immediately
+        // must fail closed during preparation.
+        constexpr std::array<uint8_t, 6> code = {
+            0x0C, 0xBF,
+            0x00, 0xE0,
+            0x00, 0xBF,
+        };
+        AOT32IRBlock block;
+        assert(!AOT32BlockDecoder::decode(code, 0x5000U,
+                                           AOT32BlockMode::Thumb, 8, block));
+    }
+
+    {
         // Thumb-2 prefix without its second halfword must fail as truncated.
         constexpr std::array<uint8_t, 2> code = {0x00, 0xF0};
         AOT32IRBlock block;
@@ -71,7 +126,7 @@ int main() {
 
     {
         constexpr std::array<uint8_t, 4> unsupported = {
-            0x00, 0x20, // MOVS r0,#0 -- not implemented yet
+            0x00, 0x40, // ANDS r0,r0 -- not implemented yet
             0x00, 0xE0,
         };
         AOT32IRBlock block;
