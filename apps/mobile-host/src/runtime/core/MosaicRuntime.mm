@@ -5,6 +5,7 @@
  *
  * Module: presentation-neutral bridge to analysis, planning and preparation.
  * Changelog:
+ * - 2026-08-31: expose native iOS/iPadOS runner readiness without synthetic AOT artifacts.
  * - 2026-08-31: resolve both macOS and native iOS/iPadOS bundle executables.
  * - 2026-08-27: route AOT generation through the shared preparation service.
  */
@@ -42,6 +43,14 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
     return [bundlePath stringByAppendingPathComponent:kAOTRelativePath];
 }
 
+static BOOL NativeMobileBundle(NSString* bundlePath) {
+    if (bundlePath.length == 0) return NO;
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    return status && application.isNativeMobileApplication();
+}
+
 static NSString* ArchitectureName(mosaic::loader::Architecture architecture) {
     if (architecture == mosaic::loader::Architecture::Arm64e) {
         return @"arm64e";
@@ -63,8 +72,6 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
     return count;
 }
 
-/// Loads the AOT provider and runs preflight, filling `plan` and returning
-/// the provider (kept alive because the plan references its images).
 [[maybe_unused]] static std::shared_ptr<mosaic::aot::AOTExecutionProvider> LoadAndPreflight(
     NSString* bundlePath, mosaic::runtime::LaunchPlan& plan,
     mosaic::core::Status& status) {
@@ -77,9 +84,7 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
     auto provider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
     const std::string aotFile(aotPath.fileSystemRepresentation);
     status = provider->loadImage(aotFile);
-    if (!status) {
-        return nullptr;
-    }
+    if (!status) return nullptr;
     mosaic::runtime::ApplicationRuntime runtime(provider);
     const std::string path(bundlePath.fileSystemRepresentation);
     status = runtime.preflight(path, plan);
@@ -118,8 +123,6 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath) {
 }
 
 #if 0
-// Percorso legacy (mantenuto come riferimento, non più usato dall'app):
-// esecuzione in-process dell'immagine AOT via mmap + fixup + mprotect.
 MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
     MOSAICExecutionOutcome* outcome = [[MOSAICExecutionOutcome alloc] init];
     NSDate* startedAt = [NSDate date];
@@ -168,6 +171,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
 #endif
 
 BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error) {
+    if (NativeMobileBundle(bundlePath)) return YES;
     mosaic::aot::AOTPreparationResult preparation;
     const mosaic::core::Status status = mosaic::aot::AOTPreparationService().ensureForBundle(
         std::string(bundlePath.fileSystemRepresentation), preparation);
@@ -195,11 +199,7 @@ static NSString* GuestExecutablePath(NSString* bundlePath) {
 
 NSString* MOSAICDetectArchitecture(NSString* bundlePath) {
     NSString* executablePath = GuestExecutablePath(bundlePath);
-    if (executablePath == nil) {
-        return nil;
-    }
-    // Keep mobile detection on the same FAT/thin-slice parser used by the
-    // loader so architecture selection cannot drift between UI and runtime.
+    if (executablePath == nil) return nil;
     mosaic::loader::ImageInfo image;
     const mosaic::core::Status status = mosaic::loader::MachOLoader().inspectImage(
         std::string(executablePath.fileSystemRepresentation), image);
@@ -244,10 +244,6 @@ NSString* ISO8601DateString(NSDate* date) {
     return [formatter stringFromDate:date] ?: @"";
 }
 
-/// Profile packs are shipped as resources so the mobile analyzer uses the
-/// same declarative data as the desktop tools. Resolve the directory on each
-/// request: importing or replacing a profile pack is immediately reflected in
-/// the next analysis without restarting Mosaic.
 bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& database) {
     NSMutableArray<NSString*>* candidates = [NSMutableArray array];
     NSString* directory = [[NSBundle mainBundle]
@@ -263,9 +259,7 @@ bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& dat
     NSFileManager* fileManager = NSFileManager.defaultManager;
     for (NSString* path in candidates) {
         BOOL isDirectory = NO;
-        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) {
-            continue;
-        }
+        if (![fileManager fileExistsAtPath:path isDirectory:&isDirectory] || !isDirectory) continue;
         const mosaic::core::Status status = database.loadDirectory(
             std::string(path.fileSystemRepresentation));
         if (status) return true;
@@ -307,9 +301,6 @@ bool AnalyzeBundle(NSString* bundlePath,
     return true;
 }
 
-/// A read-only provider description used by the UI planner. The real launch
-/// path still owns provider lifecycles; keeping this snapshot provider local
-/// prevents opening files or enabling JIT merely by viewing a detail screen.
 class FrontendProvider final : public mosaic::exec::ExecutionProvider {
 public:
     FrontendProvider(mosaic::exec::ProviderKind kind, const char* name,
@@ -339,10 +330,14 @@ private:
 
 mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
     auto registry = std::make_unique<mosaic::exec::ProviderRegistry>();
-    const bool aotReady = [NSFileManager.defaultManager
+    const bool nativeMobile = NativeMobileBundle(bundlePath);
+    const bool aotArtifactReady = [NSFileManager.defaultManager
         fileExistsAtPath:AOTImagePathForBundle(bundlePath)];
+    const bool launchPreparationReady = nativeMobile || aotArtifactReady;
     registry->registerProvider(std::make_shared<FrontendProvider>(
-        mosaic::exec::ProviderKind::AOT, "AOT", true, aotReady, false));
+        mosaic::exec::ProviderKind::AOT,
+        nativeMobile ? "Native iOS/iPadOS" : "AOT",
+        true, launchPreparationReady, false));
 #if TARGET_OS_OSX || TARGET_OS_SIMULATOR
     const bool nativeAvailable = true;
 #else
@@ -374,13 +369,9 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         }];
     }
     NSMutableArray* findings = [NSMutableArray arrayWithCapacity:report.findings.size()];
-    for (const auto& finding : report.findings) {
-        [findings addObject:StringFromUTF8(finding)];
-    }
+    for (const auto& finding : report.findings) [findings addObject:StringFromUTF8(finding)];
     NSMutableArray* dependencies = [NSMutableArray arrayWithCapacity:report.dependencies.size()];
-    for (const auto& dependency : report.dependencies) {
-        [dependencies addObject:StringFromUTF8(dependency)];
-    }
+    for (const auto& dependency : report.dependencies) [dependencies addObject:StringFromUTF8(dependency)];
 
     NSMutableDictionary* dependencySummary = [NSMutableDictionary dictionary];
     for (const auto& dependency : report.dependencyRecords) {
@@ -395,6 +386,7 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
     NSNumber* aotSize = aotAttributes[NSFileSize] ?: @0;
     NSDate* aotModifiedAt = aotAttributes[NSFileModificationDate];
     NSString* architecture = ArchitectureName(report.architecture);
+    BOOL nativeMobile = NativeMobileBundle(bundlePath);
     return @{
         @"bundleIdentifier" : StringFromUTF8(report.identity.bundleIdentifier),
         @"executable" : StringFromUTF8(report.identity.executableName),
@@ -418,6 +410,8 @@ NSDictionary* ReportDictionary(const mosaic::compatibility::CompatibilityReport&
         @"aotImageSize" : aotSize,
         @"aotImageModifiedAt" : aotModifiedAt ? ISO8601DateString(aotModifiedAt) : @"",
         @"dependencySummary" : dependencySummary,
+        @"nativeMobileRuntime" : @(nativeMobile),
+        @"platform" : nativeMobile ? @"iOS / iPadOS" : @"macOS",
     };
 }
 
@@ -434,13 +428,15 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
     mosaic::compatibility::CompatibilityReport report;
     bool profilePackLoaded = false;
     if (!AnalyzeBundle(bundlePath, report, error, &profilePackLoaded)) return nil;
+    const BOOL nativeMobile = NativeMobileBundle(bundlePath);
     std::unique_ptr<mosaic::exec::ProviderRegistry> providers(
         FrontendProviderRegistry(bundlePath));
     mosaic::runtime::ApplicationRuntime runtime;
     report.executionPreference = UserExecutionPreference(report.executionPreference);
     mosaic::runtime::ExecutionPlan plan = runtime.planExecution(report, *providers);
+
     NSString* forced = [NSUserDefaults.standardUserDefaults objectForKey:@"MOSAICForcedProvider"];
-    if ([forced isKindOfClass:NSString.class] && ![forced isEqualToString:@"Auto"]) {
+    if (!nativeMobile && [forced isKindOfClass:NSString.class] && ![forced isEqualToString:@"Auto"]) {
         mosaic::exec::ProviderKind forcedKind = mosaic::exec::ProviderKind::Unknown;
         if ([forced isEqualToString:@"AOT"]) forcedKind = mosaic::exec::ProviderKind::AOT;
         else if ([forced isEqualToString:@"Native"]) forcedKind = mosaic::exec::ProviderKind::Native;
@@ -458,8 +454,25 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
             break;
         }
     }
-    NSString* nextAction = @"Avvia l'app con il provider selezionato.";
-    if (plan.requiresPreparation) {
+
+    if (nativeMobile) {
+        // Preserve the existing ProviderKind ABI used by current mobile UI
+        // consumers while advertising the concrete path by name/flags. The
+        // launcher dispatches from ApplicationBundle layout and never attempts
+        // to consume an AOT image for this bundle.
+        plan.provider = mosaic::exec::ProviderKind::AOT;
+        plan.providerName = "Native iOS/iPadOS";
+        plan.available = true;
+        plan.requiresPreparation = false;
+        plan.usesJIT = false;
+        plan.rationale =
+            "Native Apple mobile bundle: use the signed generation-bound runner slot, shared VFS, IOSurface compositor and Mosaic input transport.";
+    }
+
+    NSString* nextAction = nativeMobile
+        ? @"Avvia nativamente nella runner slot isolata."
+        : @"Avvia l'app con il provider selezionato.";
+    if (!nativeMobile && plan.requiresPreparation) {
         nextAction = @"L'immagine AOT verrà generata automaticamente al primo avvio.";
     } else if (!plan.available || plan.provider == mosaic::exec::ProviderKind::Unknown) {
         nextAction = @"Nessun provider pronto: verifica compatibilità e dipendenze.";
@@ -498,6 +511,7 @@ NSDictionary* MOSAICExecutionPlanForBundle(NSString* bundlePath, NSError** error
         @"aotImagePresent" : analysis[@"aotImagePresent"] ?: @NO,
         @"candidates" : candidates,
         @"compatibilityState" : CompatibilityStateLabel(report.state),
+        @"nativeMobileRuntime" : @(nativeMobile),
     };
 }
 
@@ -511,9 +525,7 @@ MOSAICRuntimeSummary* MOSAICRuntimeSummaryForBundle(NSString* bundlePath) {
     mosaic::runtime::LaunchPlan plan;
     mosaic::core::Status status;
     auto provider = LoadAndPreflight(bundlePath, plan, status);
-    if (!provider) {
-        return nil;
-    }
+    if (!provider) return nil;
 
     MOSAICRuntimeSummary* summary = [[MOSAICRuntimeSummary alloc] init];
     summary.displayName = [NSString stringWithUTF8String:plan.application.displayName.c_str()];
