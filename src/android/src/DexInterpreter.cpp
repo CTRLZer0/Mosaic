@@ -4,13 +4,14 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Bounds-checked baseline interpreter for self-contained Dalvik/DEX
- *         register operations, constants, branches, invokes and returns.
+ * Module: Bounds-checked baseline interpreter for Dalvik/DEX register
+ *         operations, constants, objects, branches, invokes and returns.
  * AOSP references:
  * - platform/art/runtime/interpreter/interpreter_switch_impl.*
  * - platform/art/libdexfile/dex/instruction.*
  * - source.android.com/docs/core/runtime/dalvik-bytecode
  * Changelog:
+ * - 2026-08-31: delegate const-string/new-instance and implement move-object forms.
  * - 2026-08-31: decode invoke 35c/3rc, delegate calls and implement move-result semantics.
  * - 2026-08-31: initial baseline interpreter and code_item reader.
  */
@@ -78,6 +79,24 @@ core::Status invalidInstruction(DexInterpreterOutcome& out,
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
 
+core::Status missingDelegate(DexInterpreterOutcome& out,
+                             uint32_t pc,
+                             uint8_t opcode,
+                             std::string_view message) {
+    out.exit = DexInterpreterExit::UnhandledOpcode;
+    out.dexPc = pc;
+    out.opcode = opcode;
+    return core::Status::error(core::StatusCode::Unsupported, message);
+}
+
+void markRuntimeError(DexInterpreterOutcome& out,
+                      uint32_t pc,
+                      uint8_t opcode) {
+    out.exit = DexInterpreterExit::RuntimeError;
+    out.dexPc = pc;
+    out.opcode = opcode;
+}
+
 bool branchTarget(uint32_t pc, int64_t delta, size_t instructionCount, uint32_t& target) {
     const int64_t destination = static_cast<int64_t>(pc) + delta;
     if (destination < 0 || destination >= static_cast<int64_t>(instructionCount)) return false;
@@ -108,11 +127,8 @@ core::Status dispatchInvoke(DexInterpreterDelegate* delegate,
                             DexResult& result,
                             DexInterpreterOutcome& out) {
     if (delegate == nullptr) {
-        out.exit = DexInterpreterExit::UnhandledOpcode;
-        out.dexPc = pc;
-        out.opcode = opcode;
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "DEX invoke requires a runtime delegate");
+        return missingDelegate(out, pc, opcode,
+                               "DEX invoke requires a runtime delegate");
     }
 
     DexInvokeRequest request;
@@ -122,11 +138,45 @@ core::Status dispatchInvoke(DexInterpreterDelegate* delegate,
     request.argumentWords = arguments;
     result = {};
     auto status = delegate->invoke(request, result);
-    if (!status) {
-        out.exit = DexInterpreterExit::RuntimeError;
-        out.dexPc = pc;
-        out.opcode = opcode;
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchString(DexInterpreterDelegate* delegate,
+                            uint8_t opcode,
+                            uint32_t pc,
+                            uint32_t stringIndex,
+                            DexRegister& result,
+                            DexInterpreterOutcome& out) {
+    if (delegate == nullptr) {
+        return missingDelegate(out, pc, opcode,
+                               "DEX const-string requires a runtime delegate");
     }
+    DexStringRequest request;
+    request.stringIndex = stringIndex;
+    request.dexPc = pc;
+    result = 0;
+    auto status = delegate->loadString(request, result);
+    if (!status) markRuntimeError(out, pc, opcode);
+    return status;
+}
+
+core::Status dispatchNewInstance(DexInterpreterDelegate* delegate,
+                                 uint8_t opcode,
+                                 uint32_t pc,
+                                 uint32_t typeIndex,
+                                 DexRegister& result,
+                                 DexInterpreterOutcome& out) {
+    if (delegate == nullptr) {
+        return missingDelegate(out, pc, opcode,
+                               "DEX new-instance requires a runtime delegate");
+    }
+    DexTypeRequest request;
+    request.typeIndex = typeIndex;
+    request.dexPc = pc;
+    result = 0;
+    auto status = delegate->newInstance(request, result);
+    if (!status) markRuntimeError(out, pc, opcode);
     return status;
 }
 
@@ -175,10 +225,6 @@ core::Status parseDexCodeItem(std::span<const uint8_t> dex,
                                    "DEX code_item instructions exceed file bounds");
     }
 
-    // The host is little-endian on supported Apple targets, but avoid exposing
-    // an unaligned uint16_t span into arbitrary package bytes. code_item is
-    // required to be 4-byte aligned and insns begins at +16, so the cast is
-    // aligned after the explicit validation above.
     const auto* instructions = reinterpret_cast<const uint16_t*>(
         dex.data() + codeItemOffset + kCodeItemHeaderSize);
     out.instructions = std::span<const uint16_t>(instructions, instructionUnits);
@@ -229,7 +275,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
         out.opcode = opcode;
 
         switch (opcode) {
-            case 0x00: {  // nop (10x). Payload pseudo-instructions are not executable here.
+            case 0x00: {
                 if ((first >> 8u) != 0) {
                     return invalidInstruction(out, pc, opcode,
                                               "DEX payload pseudo-instruction executed as nop");
@@ -237,7 +283,8 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 1;
                 break;
             }
-            case 0x01: {  // move vA, vB (12x)
+            case 0x01:  // move
+            case 0x07: {  // move-object (12x)
                 const uint32_t dst = (first >> 8u) & 0x0fu;
                 const uint32_t src = (first >> 12u) & 0x0fu;
                 if (!validRegister(frame, dst) || !validRegister(frame, src)) {
@@ -247,7 +294,8 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 1;
                 break;
             }
-            case 0x02: {  // move/from16 vAA, vBBBB (22x)
+            case 0x02:  // move/from16
+            case 0x08: {  // move-object/from16 (22x)
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX move/from16");
                 }
@@ -260,7 +308,8 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
-            case 0x03: {  // move/16 vAAAA, vBBBB (32x)
+            case 0x03:  // move/16
+            case 0x09: {  // move-object/16 (32x)
                 if (!validCodeRange(code, pc, 3) || (first >> 8u) != 0) {
                     return invalidInstruction(out, pc, opcode, "malformed DEX move/16");
                 }
@@ -273,7 +322,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
-            case 0x04: {  // move-wide vA, vB (12x)
+            case 0x04: {
                 const uint32_t dst = (first >> 8u) & 0x0fu;
                 const uint32_t src = (first >> 12u) & 0x0fu;
                 if (!validWideRegister(frame, dst) || !validWideRegister(frame, src)) {
@@ -284,9 +333,9 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 1;
                 break;
             }
-            case 0x0a:  // move-result vAA (11x)
-            case 0x0b:  // move-result-wide vAA (11x)
-            case 0x0c: {  // move-result-object vAA (11x)
+            case 0x0a:
+            case 0x0b:
+            case 0x0c: {
                 const uint32_t dst = first >> 8u;
                 if (!pendingInvokeResult.has_value() || pendingResultPc != pc) {
                     return invalidInstruction(out, pc, opcode,
@@ -317,15 +366,15 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 1;
                 break;
             }
-            case 0x0e:  // return-void (10x)
+            case 0x0e:
                 if ((first >> 8u) != 0) {
                     return invalidInstruction(out, pc, opcode, "malformed DEX return-void");
                 }
                 out.exit = DexInterpreterExit::Returned;
                 out.result = {};
                 return core::Status::ok();
-            case 0x0f:  // return vAA (11x)
-            case 0x11: {  // return-object vAA (11x)
+            case 0x0f:
+            case 0x11: {
                 const uint32_t reg = first >> 8u;
                 if (!validRegister(frame, reg)) {
                     return invalidInstruction(out, pc, opcode, "DEX return register exceeds frame");
@@ -335,7 +384,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 out.result.bits = frame.registers[reg];
                 return core::Status::ok();
             }
-            case 0x10: {  // return-wide vAA (11x)
+            case 0x10: {
                 const uint32_t reg = first >> 8u;
                 if (!validWideRegister(frame, reg)) {
                     return invalidInstruction(out, pc, opcode, "DEX return-wide register pair exceeds frame");
@@ -345,7 +394,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 out.result.bits = readWide(frame, reg);
                 return core::Status::ok();
             }
-            case 0x12: {  // const/4 vA, #+B (11n)
+            case 0x12: {
                 const uint32_t dst = (first >> 8u) & 0x0fu;
                 const int32_t literal = signExtend4(first >> 12u);
                 if (!validRegister(frame, dst)) {
@@ -355,7 +404,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 1;
                 break;
             }
-            case 0x13: {  // const/16 vAA, #+BBBB (21s)
+            case 0x13: {
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const/16");
                 }
@@ -368,7 +417,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
-            case 0x14: {  // const vAA, #+BBBBBBBB (31i)
+            case 0x14: {
                 if (!validCodeRange(code, pc, 3)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const");
                 }
@@ -382,7 +431,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
-            case 0x15: {  // const/high16 vAA, #+BBBB0000 (21h)
+            case 0x15: {
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const/high16");
                 }
@@ -394,7 +443,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
-            case 0x16: {  // const-wide/16 vAA, #+BBBB (21s)
+            case 0x16: {
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const-wide/16");
                 }
@@ -407,7 +456,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
-            case 0x17: {  // const-wide/32 vAA, #+BBBBBBBB (31i)
+            case 0x17: {
                 if (!validCodeRange(code, pc, 3)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const-wide/32");
                 }
@@ -422,7 +471,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 3;
                 break;
             }
-            case 0x18: {  // const-wide vAA, #+BBBBBBBBBBBBBBBB (51l)
+            case 0x18: {
                 if (!validCodeRange(code, pc, 5)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const-wide");
                 }
@@ -438,7 +487,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 5;
                 break;
             }
-            case 0x19: {  // const-wide/high16 vAA, #+BBBB000000000000 (21h)
+            case 0x19: {
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX const-wide/high16");
                 }
@@ -451,7 +500,69 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = pc + 2;
                 break;
             }
-            case 0x28: {  // goto +AA (10t)
+            case 0x1a: {  // const-string vAA, string@BBBB (21c)
+                if (!validCodeRange(code, pc, 2)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX const-string");
+                }
+                const uint32_t dst = first >> 8u;
+                if (!validRegister(frame, dst)) {
+                    return invalidInstruction(out, pc, opcode, "DEX const-string register exceeds frame");
+                }
+                DexRegister object = 0;
+                auto status = dispatchString(delegate, opcode, pc,
+                                             code.instructions[pc + 1], object, out);
+                if (!status) return status;
+                if (object == 0) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX const-string runtime returned null reference");
+                }
+                frame.registers[dst] = object;
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x1b: {  // const-string/jumbo vAA, string@BBBBBBBB (31c)
+                if (!validCodeRange(code, pc, 3)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX const-string/jumbo");
+                }
+                const uint32_t dst = first >> 8u;
+                if (!validRegister(frame, dst)) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX const-string/jumbo register exceeds frame");
+                }
+                const uint32_t stringIndex = static_cast<uint32_t>(code.instructions[pc + 1]) |
+                                             (static_cast<uint32_t>(code.instructions[pc + 2]) << 16u);
+                DexRegister object = 0;
+                auto status = dispatchString(delegate, opcode, pc, stringIndex, object, out);
+                if (!status) return status;
+                if (object == 0) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX const-string/jumbo runtime returned null reference");
+                }
+                frame.registers[dst] = object;
+                frame.dexPc = pc + 3;
+                break;
+            }
+            case 0x22: {  // new-instance vAA, type@BBBB (21c)
+                if (!validCodeRange(code, pc, 2)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX new-instance");
+                }
+                const uint32_t dst = first >> 8u;
+                if (!validRegister(frame, dst)) {
+                    return invalidInstruction(out, pc, opcode, "DEX new-instance register exceeds frame");
+                }
+                DexRegister object = 0;
+                auto status = dispatchNewInstance(delegate, opcode, pc,
+                                                  code.instructions[pc + 1], object, out);
+                if (!status) return status;
+                if (object == 0) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX new-instance runtime returned null reference");
+                }
+                frame.registers[dst] = object;
+                frame.dexPc = pc + 2;
+                break;
+            }
+            case 0x28: {
                 const int32_t delta = static_cast<int8_t>(first >> 8u);
                 uint32_t target = 0;
                 if (delta == 0 || !branchTarget(pc, delta, code.instructions.size(), target)) {
@@ -460,7 +571,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = target;
                 break;
             }
-            case 0x29: {  // goto/16 +AAAA (20t)
+            case 0x29: {
                 if (!validCodeRange(code, pc, 2) || (first >> 8u) != 0) {
                     return invalidInstruction(out, pc, opcode, "malformed DEX goto/16");
                 }
@@ -472,7 +583,7 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = target;
                 break;
             }
-            case 0x2a: {  // goto/32 +AAAAAAAA (30t)
+            case 0x2a: {
                 if (!validCodeRange(code, pc, 3) || (first >> 8u) != 0) {
                     return invalidInstruction(out, pc, opcode, "malformed DEX goto/32");
                 }
@@ -487,7 +598,6 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 break;
             }
             case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37: {
-                // if-eq/ne/lt/ge/gt/le vA, vB, +CCCC (22t)
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX if-test");
                 }
@@ -521,7 +631,6 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 break;
             }
             case 0x38: case 0x39: case 0x3a: case 0x3b: case 0x3c: case 0x3d: {
-                // if-eqz/nez/ltz/gez/gtz/lez vAA, +BBBB (21t)
                 if (!validCodeRange(code, pc, 2)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX if-testz");
                 }
@@ -553,7 +662,6 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 break;
             }
             case 0x6e: case 0x6f: case 0x70: case 0x71: case 0x72: {
-                // invoke-kind {vC,vD,vE,vF,vG}, meth@BBBB (35c)
                 if (!validCodeRange(code, pc, 3)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX invoke-kind");
                 }
@@ -594,7 +702,6 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 break;
             }
             case 0x74: case 0x75: case 0x76: case 0x77: case 0x78: {
-                // invoke-kind/range {vCCCC .. vNNNN}, meth@BBBB (3rc)
                 if (!validCodeRange(code, pc, 3)) {
                     return invalidInstruction(out, pc, opcode, "truncated DEX invoke-kind/range");
                 }
