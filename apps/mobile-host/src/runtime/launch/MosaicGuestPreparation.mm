@@ -6,6 +6,7 @@
  * Module: Apple guest executable extraction/signing, dependency preparation,
  * platform-specific compatibility staging and generation-bound runner caching.
  * Changelog:
+ * - 2026-08-31: isolate converted-main path anchoring from the shared Mach-O core and invalidate stale caches.
  * - 2026-08-31: preserve native embedded @executable_path semantics in staged UIKit bundles.
  * - 2026-08-31: add root-layout native iOS/iPadOS preparation to shared runner slots.
  */
@@ -35,11 +36,10 @@ namespace {
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kMacDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kMobileRuntimeDirectory = @".MosaicRuntime";
-static NSString* const kDylibCacheVersion = @"22";
-// Bump whenever dependency staging/patch semantics change. Version 34 keeps
-// native embedded framework/dylib @executable_path references anchored to the
-// staged Guest.app root while secondary Apple bundles remain unmodified.
-static NSString* const kGuestBundleCacheVersion = @"34";
+static NSString* const kDylibCacheVersion = @"23";
+// Version 42 subsumes mainline's safe re-signing cache generation and the
+// native-mobile @executable_path -> loader-relative staging semantics.
+static NSString* const kGuestBundleCacheVersion = @"42";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 struct GuestBundleLayout {
@@ -437,7 +437,9 @@ NSString* MOSAICPrepareSignedGuestDylib(NSString* bundlePath,
     NSError* innerError = nil;
     NSData* machO = GuestExecutableSlice(bundlePath, &innerError);
     if (machO == nil) { if (error != nullptr) *error = innerError; return nil; }
-    NSData* patched = MOSAICPatchGuestMachO(machO, @"main.dylib", &innerError);
+    NSData* converted = MOSAICPatchGuestMachO(machO, @"main.dylib", &innerError);
+    NSData* patched = converted != nil
+        ? MOSAICPatchConvertedGuestExecutablePaths(converted, &innerError) : nil;
     if (patched == nil) { if (error != nullptr) *error = innerError; return nil; }
 
     MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&innerError);
@@ -685,7 +687,9 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             if (executableHandoffImage) {
                 NSString* imageName = [NSString stringWithFormat:@"guest-%@.dylib",
                     relative.lastPathComponent];
-                patched = MOSAICPatchGuestMachO(image, imageName, &patchError);
+                NSData* converted = MOSAICPatchGuestMachO(image, imageName, &patchError);
+                patched = converted != nil
+                    ? MOSAICPatchConvertedGuestExecutablePaths(converted, &patchError) : nil;
             } else if (nativeUIKit) {
                 // Native frameworks target the correct Apple platform already;
                 // only restore @executable_path semantics relative to Guest.app.
