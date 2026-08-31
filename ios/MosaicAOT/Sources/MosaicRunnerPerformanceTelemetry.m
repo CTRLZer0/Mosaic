@@ -3,13 +3,19 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: runner telemetry plus native Apple guest presentation/input adapters.
+ *
+ * Module: runner telemetry plus native Apple guest window/input adapters.
+ * Native UIKit top-levels publish through Mosaic's proven per-window surface
+ * backend (the same host compositor contract used by MosaicQtQPA/FreeCAD), not
+ * through the legacy single-frame guest surface path.
+ *
  * Changelog:
+ * - 2026-08-31: route each native UIWindow through the shared per-window compositor contract.
+ * - 2026-08-31: preserve native window identity, geometry, visibility and z-order across frames.
+ * - 2026-08-31: hit-test Input Ring v3 screen-space events against the native top-level stack.
  * - 2026-08-31: keep failed text sidecars from leaking transport tokens to UIKit.
  * - 2026-08-31: harden native input traversal with no-follow directory FDs.
  * - 2026-08-31: use Input Ring v3 Darwin doorbells for event-driven UIKit input.
- * - 2026-08-31: publish UIKit windows through Mosaic's IOSurface compositor protocol.
- * - 2026-08-31: consume Mosaic input-ring v3 directly for native UIKit interaction.
  * - 2026-08-31: expose native guest main-bundle context for iOS/iPadOS execution.
  * - 2026-08-30: initial process CPU telemetry for the per-app performance HUD.
  */
@@ -25,6 +31,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <notify.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,35 +42,76 @@
 #include <unistd.h>
 
 #include "../../../src/core/include/mosaic/core/InputRing.h"
+#include "../../../src/core/include/mosaic/core/WindowSurfaceProtocol.h"
+
+static const NSUInteger kMosaicNativeInputDrainLimit = 256;
+static const NSUInteger kMosaicNativeTextSidecarMaximumBytes = 1024 * 1024;
+static const CGFloat kMosaicNativeMaximumSurfaceDimension = 4096.0;
+static const NSInteger kMosaicNativePresentationFPS = 30;
+static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
+
+@interface MosaicRunnerNativeWindowState : NSObject {
+@public
+    IOSurfaceRef _surfaces[2];
+}
+@property(nonatomic, weak, nullable) UIWindow* window;
+@property(nonatomic, assign) uint64_t windowID;
+@property(nonatomic, assign) size_t surfaceWidth;
+@property(nonatomic, assign) size_t surfaceHeight;
+@property(nonatomic, assign) NSUInteger nextSurface;
+@property(nonatomic, assign) NSInteger order;
+@property(nonatomic, assign) BOOL announced;
+@property(nonatomic, assign) BOOL lastVisible;
+@property(nonatomic, assign) CGRect lastFrame;
+@property(nonatomic, assign) CGSize lastScreenSize;
+@end
+
+@implementation MosaicRunnerNativeWindowState
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _surfaces[0] = NULL;
+        _surfaces[1] = NULL;
+    }
+    return self;
+}
+- (void)dealloc {
+    for (NSUInteger index = 0; index < 2; ++index) {
+        if (_surfaces[index] != NULL) {
+            CFRelease(_surfaces[index]);
+            _surfaces[index] = NULL;
+        }
+    }
+}
+@end
+
+@interface MosaicRunnerNativeDisplayLinkTarget : NSObject
+- (void)displayLinkFired:(CADisplayLink*)displayLink;
+@end
 
 static dispatch_source_t gMosaicPerformanceTimer;
-static dispatch_source_t gMosaicNativeRuntimeTimer;
 static double gMosaicPreviousCPUSeconds = NAN;
 static double gMosaicPreviousWallSeconds = NAN;
 static NSBundle* gMosaicGuestMainBundle;
-static UIWindow* gMosaicNativeGuestWindow;
+
+static NSMutableDictionary<NSNumber*, MosaicRunnerNativeWindowState*>* gMosaicNativeWindows;
+static NSInteger gMosaicNativeNextWindowOrder;
+static UIWindow* gMosaicNativeKeyWindow;
+static UIWindow* gMosaicNativePointerWindow;
+static UIView* gMosaicPressedView;
+static CGPoint gMosaicLastPointerPoint;
 static id gMosaicWindowVisibleObserver;
 static id gMosaicWindowKeyObserver;
-
-static IOSurfaceRef gMosaicNativeSurfaces[2];
-static size_t gMosaicNativeSurfaceWidth;
-static size_t gMosaicNativeSurfaceHeight;
-static NSUInteger gMosaicNativeSurfaceIndex;
-static BOOL gMosaicNativeSurfaceLogged;
-static NSUInteger gMosaicNativeRuntimeTick;
+static id gMosaicWindowHiddenObserver;
+static CADisplayLink* gMosaicNativeDisplayLink;
+static MosaicRunnerNativeDisplayLinkTarget* gMosaicNativeDisplayLinkTarget;
+static BOOL gMosaicNativeWindowBackendLogged;
 
 static int gMosaicNativeInputFD = -1;
 static MosaicInputRing* gMosaicNativeInputRing;
 static size_t gMosaicNativeInputRingLength;
 static NSString* gMosaicNativeInputKey;
 static int gMosaicNativeInputNotifyToken = -1;
-static UIView* gMosaicPressedView;
-static CGPoint gMosaicLastPointerPoint;
-
-static const NSUInteger kMosaicNativeInputDrainLimit = 256;
-static const NSUInteger kMosaicNativeTextSidecarMaximumBytes = 1024 * 1024;
-static const CGFloat kMosaicNativeMaximumSurfaceDimension = 4096.0;
-static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 
 static BOOL MosaicRunnerIsNativeMobileGuest(void) {
     const char* kind = getenv("MOSAIC_GUEST_KIND");
@@ -72,8 +120,12 @@ static BOOL MosaicRunnerIsNativeMobileGuest(void) {
 
 static BOOL MosaicRunnerSafeName(NSString* value) {
     if (value.length == 0) return NO;
-    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    static NSCharacterSet* allowed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        allowed = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    });
     return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
 
@@ -122,13 +174,289 @@ static NSBundle* MosaicRunnerGuestMainBundle(id self, SEL command) {
     return gMosaicGuestMainBundle;
 }
 
-static void MosaicRunnerRememberGuestWindow(NSNotification* notification) {
+#pragma mark - Shared window backend producer
+
+static uint64_t MosaicRunnerWindowID(UIWindow* window) {
+    return window != nil ? (uint64_t)(uintptr_t)(__bridge void*)window : 0;
+}
+
+static MosaicRunnerNativeWindowState* MosaicRunnerStateForWindow(UIWindow* window, BOOL create) {
+    if (window == nil) return nil;
+    if (gMosaicNativeWindows == nil) {
+        if (!create) return nil;
+        gMosaicNativeWindows = [NSMutableDictionary dictionary];
+    }
+    uint64_t windowID = MosaicRunnerWindowID(window);
+    NSNumber* key = @(windowID);
+    MosaicRunnerNativeWindowState* state = gMosaicNativeWindows[key];
+    if (state == nil && create) {
+        state = [[MosaicRunnerNativeWindowState alloc] init];
+        state.window = window;
+        state.windowID = windowID;
+        state.order = ++gMosaicNativeNextWindowOrder;
+        gMosaicNativeWindows[key] = state;
+    } else if (state != nil) {
+        state.window = window;
+    }
+    return state;
+}
+
+static CGSize MosaicRunnerScreenSize(UIWindow* window) {
+    CGSize size = window.screen.bounds.size;
+    if (size.width <= 0.0 || size.height <= 0.0) size = window.bounds.size;
+    return CGSizeMake(MAX(1.0, size.width), MAX(1.0, size.height));
+}
+
+static CGRect MosaicRunnerWindowFrame(UIWindow* window) {
+    CGRect frame = window.frame;
+    if (CGRectIsNull(frame) || CGRectIsInfinite(frame) ||
+        frame.size.width <= 0.0 || frame.size.height <= 0.0) {
+        frame = CGRectMake(0.0, 0.0,
+                           MAX(1.0, window.bounds.size.width),
+                           MAX(1.0, window.bounds.size.height));
+    }
+    return frame;
+}
+
+static NSInteger MosaicRunnerWindowZOrder(MosaicRunnerNativeWindowState* state) {
+    UIWindow* window = state.window;
+    if (window == nil) return state.order;
+    double level = MIN(MAX((double)window.windowLevel, -10000.0), 10000.0);
+    long long levelBucket = llround(level * 1000.0);
+    return (NSInteger)(levelBucket * 1000000LL + (long long)state.order);
+}
+
+static BOOL MosaicRunnerWindowVisible(UIWindow* window) {
+    return window != nil && !window.hidden && window.alpha > 0.0 &&
+           window.bounds.size.width > 0.0 && window.bounds.size.height > 0.0;
+}
+
+static void MosaicRunnerReleaseWindowSurfaces(MosaicRunnerNativeWindowState* state) {
+    if (state == nil) return;
+    for (NSUInteger index = 0; index < 2; ++index) {
+        if (state->_surfaces[index] != NULL) {
+            CFRelease(state->_surfaces[index]);
+            state->_surfaces[index] = NULL;
+        }
+    }
+    state.surfaceWidth = 0;
+    state.surfaceHeight = 0;
+    state.nextSurface = 0;
+}
+
+static IOSurfaceRef MosaicRunnerCreateWindowSurface(size_t width, size_t height) {
+    if (width == 0 || height == 0 || width > SIZE_MAX / 4 ||
+        height > SIZE_MAX / (width * 4)) return NULL;
+    const size_t bytesPerRow = width * 4;
+    NSDictionary* properties = @{
+        (__bridge NSString*)kIOSurfaceWidth: @(width),
+        (__bridge NSString*)kIOSurfaceHeight: @(height),
+        (__bridge NSString*)kIOSurfaceBytesPerElement: @4,
+        (__bridge NSString*)kIOSurfaceBytesPerRow: @(bytesPerRow),
+        (__bridge NSString*)kIOSurfaceAllocSize: @(bytesPerRow * height),
+        (__bridge NSString*)kIOSurfacePixelFormat: @((uint32_t)0x42475241),
+        (__bridge NSString*)kIOSurfaceIsGlobal: @YES,
+    };
+    return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+
+static BOOL MosaicRunnerPrepareWindowSurfaces(MosaicRunnerNativeWindowState* state,
+                                              size_t width,
+                                              size_t height) {
+    if (state == nil || width == 0 || height == 0) return NO;
+    if (state.surfaceWidth == width && state.surfaceHeight == height &&
+        state->_surfaces[0] != NULL && state->_surfaces[1] != NULL) return YES;
+
+    MosaicRunnerReleaseWindowSurfaces(state);
+    state->_surfaces[0] = MosaicRunnerCreateWindowSurface(width, height);
+    state->_surfaces[1] = MosaicRunnerCreateWindowSurface(width, height);
+    if (state->_surfaces[0] == NULL || state->_surfaces[1] == NULL) {
+        MosaicRunnerReleaseWindowSurfaces(state);
+        return NO;
+    }
+    state.surfaceWidth = width;
+    state.surfaceHeight = height;
+    return YES;
+}
+
+static void MosaicRunnerAnnounceWindow(MosaicRunnerNativeWindowState* state,
+                                       IOSurfaceID surfaceID,
+                                       size_t surfaceWidth,
+                                       size_t surfaceHeight,
+                                       BOOL visible,
+                                       BOOL alive) {
+    if (state == nil || state.windowID == 0) return;
+    NSString* inputKey = MosaicRunnerSafeInputKey();
+    if (inputKey.length == 0) return;
+
+    UIWindow* window = state.window;
+    CGRect frame = window != nil ? MosaicRunnerWindowFrame(window) : state.lastFrame;
+    CGSize screen = window != nil ? MosaicRunnerScreenSize(window) : state.lastScreenSize;
+    if (screen.width <= 0.0 || screen.height <= 0.0) return;
+    state.lastFrame = frame;
+    state.lastScreenSize = screen;
+
+    fprintf(stdout,
+        MOSAIC_WINDOW_SURFACE_MARKER "%u,%zu,%zu,%s,%llu,%lld,%lld,%lld,%lld,%lld,%d,%d,%lld,%lld\n",
+        (unsigned int)surfaceID,
+        surfaceWidth,
+        surfaceHeight,
+        inputKey.UTF8String,
+        (unsigned long long)state.windowID,
+        (long long)llround(CGRectGetMinX(frame)),
+        (long long)llround(CGRectGetMinY(frame)),
+        (long long)MAX(1LL, llround(CGRectGetWidth(frame))),
+        (long long)MAX(1LL, llround(CGRectGetHeight(frame))),
+        (long long)MosaicRunnerWindowZOrder(state),
+        visible ? 1 : 0,
+        alive ? 1 : 0,
+        (long long)MAX(1LL, llround(screen.width)),
+        (long long)MAX(1LL, llround(screen.height)));
+    fflush(stdout);
+}
+
+static void MosaicRunnerPublishWindow(MosaicRunnerNativeWindowState* state) {
+    UIWindow* window = state.window;
+    if (window == nil) {
+        if (state.announced) MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, NO);
+        return;
+    }
+
+    const BOOL visible = MosaicRunnerWindowVisible(window);
+    state.lastFrame = MosaicRunnerWindowFrame(window);
+    state.lastScreenSize = MosaicRunnerScreenSize(window);
+    if (!visible) {
+        if (state.announced && state.lastVisible) {
+            MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, YES);
+        }
+        state.lastVisible = NO;
+        return;
+    }
+
+    CGSize points = window.bounds.size;
+    CGFloat scale = window.screen.scale > 0.0 ? window.screen.scale : 1.0;
+    scale = MIN(MAX(scale, 1.0), 2.0);
+    const CGFloat largest = MAX(points.width * scale, points.height * scale);
+    if (largest > kMosaicNativeMaximumSurfaceDimension) {
+        scale *= kMosaicNativeMaximumSurfaceDimension / largest;
+    }
+    const size_t width = (size_t)MAX(1.0, floor(points.width * scale));
+    const size_t height = (size_t)MAX(1.0, floor(points.height * scale));
+    if (!MosaicRunnerPrepareWindowSurfaces(state, width, height)) return;
+
+    IOSurfaceRef surface = state->_surfaces[state.nextSurface];
+    state.nextSurface = (state.nextSurface + 1u) % 2u;
+    if (surface == NULL || IOSurfaceLock(surface, 0, NULL) != kIOReturnSuccess) return;
+    void* base = IOSurfaceGetBaseAddress(surface);
+    const size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
+    if (base == NULL || bytesPerRow < width * 4) {
+        IOSurfaceUnlock(surface, 0, NULL);
+        return;
+    }
+
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = colorSpace != NULL
+        ? CGBitmapContextCreate(base, width, height, 8, bytesPerRow, colorSpace,
+                               kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst)
+        : NULL;
+    if (colorSpace != NULL) CGColorSpaceRelease(colorSpace);
+    if (context == NULL) {
+        IOSurfaceUnlock(surface, 0, NULL);
+        return;
+    }
+
+    CGContextClearRect(context, CGRectMake(0, 0, width, height));
+    CGContextTranslateCTM(context, 0.0, (CGFloat)height);
+    CGContextScaleCTM(context, scale, -scale);
+    [window.layer renderInContext:context];
+    CGContextFlush(context);
+    CGContextRelease(context);
+    IOSurfaceUnlock(surface, 0, NULL);
+
+    state.announced = YES;
+    state.lastVisible = YES;
+    MosaicRunnerAnnounceWindow(state, IOSurfaceGetID(surface), width, height, YES, YES);
+
+    if (!gMosaicNativeWindowBackendLogged) {
+        gMosaicNativeWindowBackendLogged = YES;
+        fprintf(stderr,
+            "[MosaicUIKit] shared window backend active protocol=%u firstWindow=%llu\n",
+            MOSAIC_WINDOW_SURFACE_PROTOCOL_VERSION,
+            (unsigned long long)state.windowID);
+        fflush(stderr);
+    }
+}
+
+static NSArray<MosaicRunnerNativeWindowState*>* MosaicRunnerWindowStatesInZOrder(BOOL frontToBack) {
+    NSArray<MosaicRunnerNativeWindowState*>* states = gMosaicNativeWindows.allValues ?: @[];
+    return [states sortedArrayUsingComparator:^NSComparisonResult(
+        MosaicRunnerNativeWindowState* left, MosaicRunnerNativeWindowState* right) {
+        NSInteger lz = MosaicRunnerWindowZOrder(left);
+        NSInteger rz = MosaicRunnerWindowZOrder(right);
+        if (lz == rz) return NSOrderedSame;
+        if (frontToBack) return lz > rz ? NSOrderedAscending : NSOrderedDescending;
+        return lz < rz ? NSOrderedAscending : NSOrderedDescending;
+    }];
+}
+
+static void MosaicRunnerPublishNativeWindows(void) {
+    if (!MosaicRunnerIsNativeMobileGuest() || gMosaicNativeWindows.count == 0) return;
+    NSArray<NSNumber*>* keys = [gMosaicNativeWindows.allKeys copy];
+    for (NSNumber* key in keys) {
+        MosaicRunnerNativeWindowState* state = gMosaicNativeWindows[key];
+        if (state.window == nil) {
+            if (state.announced) MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, NO);
+            [gMosaicNativeWindows removeObjectForKey:key];
+            continue;
+        }
+        MosaicRunnerPublishWindow(state);
+    }
+}
+
+static void MosaicRunnerEnsureDisplayLink(void) {
+    if (gMosaicNativeDisplayLink != nil || !MosaicRunnerIsNativeMobileGuest()) return;
+    if (gMosaicNativeDisplayLinkTarget == nil) {
+        gMosaicNativeDisplayLinkTarget = [[MosaicRunnerNativeDisplayLinkTarget alloc] init];
+    }
+    CADisplayLink* displayLink = [CADisplayLink displayLinkWithTarget:gMosaicNativeDisplayLinkTarget
+                                                             selector:@selector(displayLinkFired:)];
+    displayLink.preferredFramesPerSecond = kMosaicNativePresentationFPS;
+    [displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    gMosaicNativeDisplayLink = displayLink;
+}
+
+static void MosaicRunnerRememberGuestWindow(NSNotification* notification, BOOL promote) {
     UIWindow* window = [notification.object isKindOfClass:UIWindow.class]
         ? (UIWindow*)notification.object : nil;
     if (window == nil) return;
-    if (window.windowLevel != UIWindowLevelNormal && gMosaicNativeGuestWindow != nil) return;
-    gMosaicNativeGuestWindow = window;
+    MosaicRunnerNativeWindowState* state = MosaicRunnerStateForWindow(window, YES);
+    if (state == nil) return;
+    if (promote) state.order = ++gMosaicNativeNextWindowOrder;
+    if ([notification.name isEqualToString:UIWindowDidBecomeKeyNotification]) {
+        gMosaicNativeKeyWindow = window;
+    }
+    MosaicRunnerEnsureDisplayLink();
 }
+
+static void MosaicRunnerHideGuestWindow(NSNotification* notification) {
+    UIWindow* window = [notification.object isKindOfClass:UIWindow.class]
+        ? (UIWindow*)notification.object : nil;
+    MosaicRunnerNativeWindowState* state = MosaicRunnerStateForWindow(window, NO);
+    if (state == nil) return;
+    if (state.announced) MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, YES);
+    state.lastVisible = NO;
+    if (gMosaicNativeKeyWindow == window) gMosaicNativeKeyWindow = nil;
+    if (gMosaicNativePointerWindow == window) gMosaicNativePointerWindow = nil;
+}
+
+@implementation MosaicRunnerNativeDisplayLinkTarget
+- (void)displayLinkFired:(CADisplayLink*)displayLink {
+    (void)displayLink;
+    MosaicRunnerPublishNativeWindows();
+}
+@end
+
+#pragma mark - Native input adapter
 
 static UIView* MosaicRunnerFindFirstResponder(UIView* root) {
     if (root == nil) return nil;
@@ -154,16 +482,29 @@ static UIControl* MosaicRunnerControlForView(UIView* view) {
     return nil;
 }
 
-static CGPoint MosaicRunnerWindowPoint(double x, double y) {
-    UIWindow* window = gMosaicNativeGuestWindow;
-    if (window == nil || gMosaicNativeSurfaceWidth == 0 || gMosaicNativeSurfaceHeight == 0) {
-        return CGPointMake((CGFloat)x, (CGFloat)y);
+static UIWindow* MosaicRunnerFrontWindowAtPoint(CGPoint screenPoint) {
+    if (gMosaicNativePointerWindow != nil && MosaicRunnerWindowVisible(gMosaicNativePointerWindow)) {
+        return gMosaicNativePointerWindow;
     }
-    const CGSize bounds = window.bounds.size;
-    const CGFloat mappedX = (CGFloat)(x / (double)gMosaicNativeSurfaceWidth) * bounds.width;
-    const CGFloat mappedY = (CGFloat)(y / (double)gMosaicNativeSurfaceHeight) * bounds.height;
-    return CGPointMake(MIN(MAX(mappedX, 0.0), MAX(0.0, bounds.width - 0.001)),
-                       MIN(MAX(mappedY, 0.0), MAX(0.0, bounds.height - 0.001)));
+    for (MosaicRunnerNativeWindowState* state in MosaicRunnerWindowStatesInZOrder(YES)) {
+        UIWindow* window = state.window;
+        if (!MosaicRunnerWindowVisible(window)) continue;
+        if (CGRectContainsPoint(MosaicRunnerWindowFrame(window), screenPoint)) return window;
+    }
+    if (MosaicRunnerWindowVisible(gMosaicNativeKeyWindow)) return gMosaicNativeKeyWindow;
+    for (MosaicRunnerNativeWindowState* state in MosaicRunnerWindowStatesInZOrder(YES)) {
+        if (MosaicRunnerWindowVisible(state.window)) return state.window;
+    }
+    return nil;
+}
+
+static CGPoint MosaicRunnerLocalPoint(UIWindow* window, CGPoint screenPoint) {
+    if (window == nil) return screenPoint;
+    CGPoint local = [window convertPoint:screenPoint fromWindow:nil];
+    CGSize bounds = window.bounds.size;
+    local.x = MIN(MAX(local.x, 0.0), MAX(0.0, bounds.width - 0.001));
+    local.y = MIN(MAX(local.y, 0.0), MAX(0.0, bounds.height - 0.001));
+    return local;
 }
 
 static NSString* MosaicRunnerInlineText(const MosaicInputRingRecord* record) {
@@ -297,14 +638,38 @@ static void MosaicRunnerCommitCollectionSelection(UIView* target) {
     }
 }
 
+static UIWindow* MosaicRunnerKeyboardWindow(void) {
+    if (MosaicRunnerWindowVisible(gMosaicNativeKeyWindow)) return gMosaicNativeKeyWindow;
+    for (MosaicRunnerNativeWindowState* state in MosaicRunnerWindowStatesInZOrder(YES)) {
+        if (MosaicRunnerWindowVisible(state.window)) return state.window;
+    }
+    return nil;
+}
+
 static void MosaicRunnerDeliverNativeInput(const MosaicInputRingRecord* record) {
-    if (record == NULL || gMosaicNativeGuestWindow == nil) return;
-    UIWindow* window = gMosaicNativeGuestWindow;
-    CGPoint point = MosaicRunnerWindowPoint(record->x, record->y);
-    UIView* hit = [window hitTest:point withEvent:nil];
+    if (record == NULL || !isfinite(record->x) || !isfinite(record->y) ||
+        !isfinite(record->delta_x) || !isfinite(record->delta_y)) return;
+
+    const CGPoint screenPoint = CGPointMake((CGFloat)record->x, (CGFloat)record->y);
+    UIWindow* window = nil;
+    CGPoint point = CGPointZero;
+    UIView* hit = nil;
+    if (record->kind == MOSAIC_INPUT_RING_KIND_KEY_DOWN ||
+        record->kind == MOSAIC_INPUT_RING_KIND_KEY_UP ||
+        record->kind == MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED) {
+        window = MosaicRunnerKeyboardWindow();
+    } else {
+        window = MosaicRunnerFrontWindowAtPoint(screenPoint);
+        point = MosaicRunnerLocalPoint(window, screenPoint);
+        hit = [window hitTest:point withEvent:nil];
+    }
+    if (window == nil) return;
 
     switch (record->kind) {
         case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN: {
+            gMosaicNativePointerWindow = window;
+            MosaicRunnerNativeWindowState* state = MosaicRunnerStateForWindow(window, YES);
+            state.order = ++gMosaicNativeNextWindowOrder;
             gMosaicPressedView = hit;
             gMosaicLastPointerPoint = point;
             UIControl* control = MosaicRunnerControlForView(hit);
@@ -350,6 +715,7 @@ static void MosaicRunnerDeliverNativeInput(const MosaicInputRingRecord* record) 
                 if ([gMosaicPressedView canBecomeFirstResponder]) [gMosaicPressedView becomeFirstResponder];
             }
             gMosaicPressedView = nil;
+            gMosaicNativePointerWindow = nil;
             break;
         }
         case MOSAIC_INPUT_RING_KIND_SCROLL:
@@ -448,8 +814,7 @@ static BOOL MosaicRunnerPrepareRingAt(int directoryFD,
         const uint32_t magic = __atomic_load_n(&ring->magic, __ATOMIC_ACQUIRE);
         munmap(address, length);
         close(fd);
-        // A zero magic can be a host-side ftruncate/initialization race. Retry
-        // on the next drain instead of replacing an inode being initialized.
+        // A zero magic can be a producer-side ftruncate/initialization race.
         if (magic == 0u) return NO;
         if (unlinkat(directoryFD, filename, 0) != 0) return NO;
         return MosaicRunnerCreateFreshRingAt(directoryFD, filename, outputFD, outputRing);
@@ -514,7 +879,7 @@ static BOOL MosaicRunnerAttachNativeInputRing(void) {
     mosaic_input_ring_set_consumer_ready(ring, 1);
     BOOL doorbell = MosaicRunnerInstallNativeInputDoorbell(key);
     fprintf(stderr, "[MosaicUIKit] input ring attached key=%s abi=%u wake=%s\n",
-            key.UTF8String, MOSAIC_INPUT_RING_VERSION, doorbell ? "darwin" : "timer");
+            key.UTF8String, MOSAIC_INPUT_RING_VERSION, doorbell ? "darwin" : "display-link-fallback");
     MosaicRunnerArmNativeInput();
     return YES;
 }
@@ -535,125 +900,62 @@ static void MosaicRunnerDrainNativeInput(void) {
     }
 }
 
-static IOSurfaceRef MosaicRunnerCreateNativeSurface(size_t width, size_t height) {
-    NSDictionary* properties = @{
-        (__bridge NSString*)kIOSurfaceWidth: @(width),
-        (__bridge NSString*)kIOSurfaceHeight: @(height),
-        (__bridge NSString*)kIOSurfaceBytesPerElement: @4,
-        (__bridge NSString*)kIOSurfaceBytesPerRow: @(width * 4),
-        (__bridge NSString*)kIOSurfaceAllocSize: @(width * height * 4),
-        (__bridge NSString*)kIOSurfacePixelFormat: @((uint32_t)0x42475241),
-        (__bridge NSString*)kIOSurfaceIsGlobal: @YES,
-    };
-    return IOSurfaceCreate((__bridge CFDictionaryRef)properties);
-}
-
-static BOOL MosaicRunnerPrepareNativeSurfaces(size_t width, size_t height) {
-    if (width == 0 || height == 0) return NO;
-    if (gMosaicNativeSurfaceWidth == width && gMosaicNativeSurfaceHeight == height &&
-        gMosaicNativeSurfaces[0] != NULL && gMosaicNativeSurfaces[1] != NULL) return YES;
-    for (NSUInteger index = 0; index < 2; ++index) {
-        if (gMosaicNativeSurfaces[index] != NULL) {
-            CFRelease(gMosaicNativeSurfaces[index]);
-            gMosaicNativeSurfaces[index] = NULL;
-        }
-    }
-    for (NSUInteger index = 0; index < 2; ++index) {
-        gMosaicNativeSurfaces[index] = MosaicRunnerCreateNativeSurface(width, height);
-        if (gMosaicNativeSurfaces[index] == NULL) return NO;
-    }
-    gMosaicNativeSurfaceWidth = width;
-    gMosaicNativeSurfaceHeight = height;
-    gMosaicNativeSurfaceIndex = 0;
-    return YES;
-}
-
-static void MosaicRunnerPublishNativeFrame(void) {
-    if (!MosaicRunnerIsNativeMobileGuest()) return;
-    UIWindow* window = gMosaicNativeGuestWindow;
-    NSString* inputKey = MosaicRunnerSafeInputKey();
-    if (window == nil || window.hidden || window.alpha <= 0.0 || inputKey.length == 0) return;
-    CGSize points = window.bounds.size;
-    if (points.width <= 0.0 || points.height <= 0.0) return;
-
-    CGFloat scale = window.screen.scale > 0.0 ? window.screen.scale : 1.0;
-    scale = MIN(scale, 2.0);
-    const CGFloat largest = MAX(points.width * scale, points.height * scale);
-    if (largest > kMosaicNativeMaximumSurfaceDimension) {
-        scale *= kMosaicNativeMaximumSurfaceDimension / largest;
-    }
-    size_t width = (size_t)MAX(1.0, floor(points.width * scale));
-    size_t height = (size_t)MAX(1.0, floor(points.height * scale));
-    if (!MosaicRunnerPrepareNativeSurfaces(width, height)) return;
-
-    gMosaicNativeSurfaceIndex = (gMosaicNativeSurfaceIndex + 1) % 2;
-    IOSurfaceRef surface = gMosaicNativeSurfaces[gMosaicNativeSurfaceIndex];
-    if (IOSurfaceLock(surface, 0, NULL) != kIOReturnSuccess) return;
-    void* base = IOSurfaceGetBaseAddress(surface);
-    size_t bytesPerRow = IOSurfaceGetBytesPerRow(surface);
-    if (base == NULL || bytesPerRow < width * 4) {
-        IOSurfaceUnlock(surface, 0, NULL);
-        return;
-    }
-    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-    CGContextRef context = CGBitmapContextCreate(base, width, height, 8, bytesPerRow,
-        colorSpace, kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
-    CGColorSpaceRelease(colorSpace);
-    if (context == NULL) {
-        IOSurfaceUnlock(surface, 0, NULL);
-        return;
-    }
-    CGContextClearRect(context, CGRectMake(0, 0, width, height));
-    CGContextTranslateCTM(context, 0.0, (CGFloat)height);
-    CGContextScaleCTM(context, scale, -scale);
-    [window.layer renderInContext:context];
-    CGContextFlush(context);
-    CGContextRelease(context);
-    IOSurfaceUnlock(surface, 0, NULL);
-
-    IOSurfaceID surfaceID = IOSurfaceGetID(surface);
-    fprintf(stdout, "__MOSAIC_METAL_SURFACE__%u,%zu,%zu,%s\n",
-            (unsigned int)surfaceID, width, height, inputKey.UTF8String);
-    fflush(stdout);
-    if (!gMosaicNativeSurfaceLogged) {
-        gMosaicNativeSurfaceLogged = YES;
-        fprintf(stderr, "[MosaicUIKit] IOSurface presentation active id=%u size=%zux%zu\n",
-                (unsigned int)surfaceID, width, height);
-    }
-}
+#pragma mark - Native runtime lifecycle
 
 static void MosaicRunnerStartNativeRuntimeBridge(void) {
-    if (gMosaicNativeRuntimeTimer != nil) return;
+    if (gMosaicWindowVisibleObserver != nil) return;
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
     gMosaicWindowVisibleObserver = [center addObserverForName:UIWindowDidBecomeVisibleNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* notification) {
-            MosaicRunnerRememberGuestWindow(notification);
+            MosaicRunnerRememberGuestWindow(notification, YES);
         }];
     gMosaicWindowKeyObserver = [center addObserverForName:UIWindowDidBecomeKeyNotification
         object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* notification) {
-            MosaicRunnerRememberGuestWindow(notification);
+            MosaicRunnerRememberGuestWindow(notification, YES);
         }];
+    gMosaicWindowHiddenObserver = [center addObserverForName:UIWindowDidBecomeHiddenNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* notification) {
+            MosaicRunnerHideGuestWindow(notification);
+        }];
+}
 
-    gMosaicNativeRuntimeTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
-                                                        dispatch_get_main_queue());
-    if (gMosaicNativeRuntimeTimer == nil) return;
-    dispatch_source_set_timer(gMosaicNativeRuntimeTimer,
-                              dispatch_time(DISPATCH_TIME_NOW, 0),
-                              NSEC_PER_SEC / 60,
-                              NSEC_PER_MSEC * 2);
-    dispatch_source_set_event_handler(gMosaicNativeRuntimeTimer, ^{
-        // Input normally arrives through the Darwin doorbell. Keep this drain
-        // as a resilience path for notify registration/post failures.
-        MosaicRunnerDrainNativeInput();
-        ++gMosaicNativeRuntimeTick;
-        if ((gMosaicNativeRuntimeTick & 1u) == 0u) MosaicRunnerPublishNativeFrame();
-    });
-    dispatch_resume(gMosaicNativeRuntimeTimer);
+/// Called after the generation-bound runner environment is installed and before
+/// dyld transfers control to the native application. Keeping activation
+/// separate from main-bundle installation avoids reading stale/missing transport
+/// environment while the runner is still staging the request.
+void MosaicRunnerActivateNativeRuntimeBridge(void) {
+    if (!MosaicRunnerIsNativeMobileGuest()) return;
+    MosaicRunnerStartNativeRuntimeBridge();
+    (void)MosaicRunnerAttachNativeInputRing();
+}
+
+void MosaicRunnerShutdownNativeRuntimeBridge(void) {
+    if (!MosaicRunnerIsNativeMobileGuest()) return;
+    if (gMosaicNativeDisplayLink != nil) {
+        [gMosaicNativeDisplayLink invalidate];
+        gMosaicNativeDisplayLink = nil;
+    }
+    for (MosaicRunnerNativeWindowState* state in gMosaicNativeWindows.allValues) {
+        if (state.announced) MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, NO);
+    }
+    [gMosaicNativeWindows removeAllObjects];
+    gMosaicNativeKeyWindow = nil;
+    gMosaicNativePointerWindow = nil;
+    gMosaicPressedView = nil;
+    MosaicRunnerDetachNativeInputRing();
+
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    if (gMosaicWindowVisibleObserver != nil) [center removeObserver:gMosaicWindowVisibleObserver];
+    if (gMosaicWindowKeyObserver != nil) [center removeObserver:gMosaicWindowKeyObserver];
+    if (gMosaicWindowHiddenObserver != nil) [center removeObserver:gMosaicWindowHiddenObserver];
+    gMosaicWindowVisibleObserver = nil;
+    gMosaicWindowKeyObserver = nil;
+    gMosaicWindowHiddenObserver = nil;
 }
 
 /// Installs the staged native application bundle as Foundation's main bundle
 /// before the guest image is loaded. Runner processes are generation-scoped,
-/// so the override and native adapters cannot leak across application leases.
+/// so the override and window/input adapters cannot leak across leases.
 int MosaicRunnerInstallGuestMainBundle(const char* bundlePath) {
     if (bundlePath == NULL || bundlePath[0] == '\0') return 0;
     NSString* path = [NSString stringWithUTF8String:bundlePath];
@@ -667,6 +969,8 @@ int MosaicRunnerInstallGuestMainBundle(const char* bundlePath) {
     MosaicRunnerStartNativeRuntimeBridge();
     return 1;
 }
+
+#pragma mark - Runner performance telemetry
 
 static double MosaicRunnerTimevalSeconds(struct timeval value) {
     return (double)value.tv_sec + (double)value.tv_usec / 1000000.0;
