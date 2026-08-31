@@ -43,4 +43,5 @@
 #include "MosaicHostedWebKitArtifacts.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
+#include "MosaicHostedWebKitOrdering.inc"
 #include "MosaicRustBlockingRunLoop.inc"
