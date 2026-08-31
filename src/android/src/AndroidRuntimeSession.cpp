@@ -6,6 +6,7 @@
  * Module: validates APK runtime payloads and drives interpreted launcher
  *         lifecycle over Mosaic's existing backend and WindowServer stack.
  * Changelog:
+ * - 2026-08-31: bind launcher Activity objects to the authoritative WindowServer identity before onCreate.
  * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: resolve launcher class ownership and app-side onCreate inheritance during preflight.
  * - 2026-08-31: initial APK preflight and retryable launcher lifecycle.
@@ -95,9 +96,6 @@ core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
         status = findDexClassDefinitionFromApk(apkPath, prepared.launch.dexEntries,
                                                superclass, parent);
         if (!status) {
-            // A superclass outside the APK is a framework/boot-class-path
-            // boundary, not a malformed application. Lifecycle dispatch will
-            // eventually continue through the Android framework runtime.
             if (status.code == core::StatusCode::NotFound) return core::Status::ok();
             return status;
         }
@@ -286,8 +284,6 @@ core::Status AndroidRuntimeSession::ensureLauncherOnCreate() {
     if (!launcherCreated_) return invalid("Android launcher window is not attached for onCreate");
 
     if (!package_.launcherOnCreate.has_value()) {
-        // No application override means dispatch reaches the framework base
-        // Activity implementation directly. There is no app bytecode to run.
         launcherOnCreateExecuted_ = true;
         return core::Status::ok();
     }
@@ -302,7 +298,17 @@ core::Status AndroidRuntimeSession::ensureLauncherOnCreate() {
         if (!status) return status;
     }
 
-    auto status = execution_->executeActivityOnCreate(
+    AndroidActivityWindowBinding binding;
+    binding.windowID = launcher_.windowID();
+    binding.width = config_.screenWidth;
+    binding.height = config_.screenHeight;
+    binding.screenWidth = config_.screenWidth;
+    binding.screenHeight = config_.screenHeight;
+    binding.inputKey = config_.inputKey;
+    auto status = execution_->bindActivityWindow(launcherActivityHandle_, std::move(binding));
+    if (!status) return status;
+
+    status = execution_->executeActivityOnCreate(
         package_.launcherClassDescriptor, *package_.launcherOnCreate,
         launcherActivityHandle_, 0);
     if (!status) return status;
@@ -341,9 +347,6 @@ core::Status AndroidRuntimeSession::launch() {
         return invalid("Android launcher is already retiring");
     }
 
-    // Android's application lifecycle bytecode runs while the logical window is
-    // attached but before it becomes visible/resumed. A failed onCreate cannot
-    // accidentally promote the Activity to foreground state.
     status = ensureLauncherOnCreate();
     if (!status) {
         synchronizeStateFromLauncher();
