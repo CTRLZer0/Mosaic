@@ -7,6 +7,7 @@
  * Module: stable C ABI shared by the SwiftUI facade, runner diagnostics and
  * verified/generated semantic bridges.
  * Changelog:
+ * - 2026-08-31: expose generic App/Body type introspection state.
  * - 2026-08-30: distinguish semantic scene definitions from live instance ids.
  * - 2026-08-30: keep scene kind representation portable across C/ObjC/C++.
  * - 2026-08-30: add one versioned scene publication ABI for semantic bridges.
@@ -31,6 +32,7 @@ enum {
     MOSAIC_SWIFTUI_COMPAT_APP_MAIN_INTERPOSED = 1u << 4,
     MOSAIC_SWIFTUI_COMPAT_APP_MAIN_HOST_FALLBACK = 1u << 5,
     MOSAIC_SWIFTUI_COMPAT_APP_MAIN_BRIDGE_READY = 1u << 6,
+    MOSAIC_SWIFTUI_COMPAT_APP_TYPE_INSPECTED = 1u << 7,
 };
 
 typedef struct MosaicSwiftUICompatStateV1 {
