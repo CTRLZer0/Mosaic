@@ -7,7 +7,7 @@
  * Module: validates and executes XIR with statically compiled CPU primitives
  * and bounded superinstructions. No runtime CPU machine code is generated.
  * Changelog:
- * - 2026-08-31: initial CPU XEC compiler and executor.
+ * - 2026-08-31: attach backend-neutral XIR workload profile to compiled objects.
  */
 #pragma once
 
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include <mosaic/exec/XIR.h>
+#include <mosaic/exec/XIRAnalysis.h>
 
 namespace mosaic::exec {
 
@@ -29,6 +29,7 @@ enum class XECDispatchKind : uint8_t {
 struct XECCompiledProgram {
     std::vector<XIRInstruction> instructions;
     std::vector<XECDispatchKind> dispatchByPC;
+    XIRProgramProfile profile;
     uint32_t superinstructionCount = 0;
 
     [[nodiscard]] bool empty() const noexcept { return instructions.empty(); }
