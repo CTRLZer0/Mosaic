@@ -7,6 +7,7 @@
  * Module: Bounded ZIP central-directory reader for APK discovery. It performs
  *         no extraction and rejects archive features we cannot validate yet.
  * Changelog:
+ * - 2026-09-01: collect unique regular assets/ members during the existing scan.
  * - 2026-08-31: initial bounded APK inspector with DEX/native ABI discovery.
  */
 #include <mosaic/android/ApkPackage.h>
@@ -17,6 +18,7 @@
 #include <fstream>
 #include <limits>
 #include <string_view>
+#include <unordered_set>
 
 namespace mosaic::android {
 namespace {
@@ -26,6 +28,7 @@ constexpr uint32_t kCentralSignature = 0x02014b50u;
 constexpr uint64_t kEocdFixedSize = 22;
 constexpr uint64_t kMaxZipComment = 65535;
 constexpr uint64_t kMaxCentralDirectory = 64ull * 1024ull * 1024ull;
+constexpr std::string_view kAssetsPrefix = "assets/";
 
 uint16_t read16(const uint8_t* bytes) {
     return static_cast<uint16_t>(bytes[0]) |
@@ -87,6 +90,15 @@ bool parseNativeLibrary(std::string_view path, ApkAbi& abi, std::string& soname)
     abi = parseAbi(path.substr(4, abiEnd - 4));
     soname.assign(file);
     return true;
+}
+
+bool parseAssetFile(std::string_view path, std::string& relative) {
+    if (!path.starts_with(kAssetsPrefix) || path.size() <= kAssetsPrefix.size() ||
+        path.ends_with('/')) {
+        return false;
+    }
+    relative.assign(path.substr(kAssetsPrefix.size()));
+    return !relative.empty();
 }
 
 void addAbi(std::vector<ApkAbi>& abis, ApkAbi abi) {
@@ -180,6 +192,7 @@ core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out) 
     uint64_t cursor = centralOffset;
     const uint64_t centralEnd = centralOffset + centralSize;
     std::array<uint8_t, 46> header{};
+    std::unordered_set<std::string> indexedAssets;
     out.entryCount = totalEntries;
 
     for (uint32_t index = 0; index < totalEntries; ++index) {
@@ -225,6 +238,15 @@ core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out) 
 
         if (name == "AndroidManifest.xml") out.hasManifest = true;
         if (isDexName(name)) out.dexFiles.push_back(name);
+
+        std::string assetName;
+        if (parseAssetFile(name, assetName)) {
+            if (!indexedAssets.insert(assetName).second) {
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "APK contains duplicate assets/ file entries");
+            }
+            out.assetFiles.push_back(std::move(assetName));
+        }
 
         ApkAbi abi = ApkAbi::Unknown;
         std::string soname;
