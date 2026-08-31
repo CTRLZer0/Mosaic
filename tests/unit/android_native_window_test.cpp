@@ -6,12 +6,15 @@
  * Module: verifies ANativeWindow-style CPU lock/post and GPU surface creation
  *         preserve one Mosaic WindowServer identity and SurfaceSlot publisher.
  * Changelog:
+ * - 2026-09-01: verify resize-sensitive metadata snapshots cannot tear.
  * - 2026-08-31: initial lock/post/cancel/geometry/GPU routing contracts.
  */
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -154,6 +157,12 @@ int main() {
                 nativeWindow.height() == 1 && !nativeWindow.locked(),
             "native window stores only surface geometry and existing identity");
 
+    const auto initialSnapshot = nativeWindow.snapshot();
+    require(initialSnapshot.windowID == windowID && initialSnapshot.width == 2 &&
+                initialSnapshot.height == 1 &&
+                initialSnapshot.format == android::AndroidNativeWindowFormat::RGBA8888,
+            "native-window snapshot returns identity and geometry from one read");
+
     android::AndroidNativeWindowBuffer buffer;
     require(static_cast<bool>(nativeWindow.lock(buffer)) && nativeWindow.locked() &&
                 buffer.width == 2 && buffer.height == 1 && buffer.stride == 2 &&
@@ -204,6 +213,43 @@ int main() {
             "cancelled native-window buffer produces no SurfaceSlot frame");
     require(!static_cast<bool>(nativeWindow.cancelLockedBuffer()),
             "cancelling without an active buffer fails closed");
+
+    // Alternate two deliberately asymmetric geometries. A torn read would
+    // expose an impossible mixed pair such as 1280x600 or 800x720.
+    require(static_cast<bool>(nativeWindow.setBuffersGeometry(
+                800, 600, android::AndroidNativeWindowFormat::RGBA8888)),
+            "snapshot stress test installs the first geometry");
+    std::atomic<bool> stopSnapshots{false};
+    std::atomic<bool> invalidSnapshot{false};
+    std::thread writer([&] {
+        for (uint32_t iteration = 0; iteration < 2000; ++iteration) {
+            const bool first = (iteration & 1u) == 0;
+            const auto status = nativeWindow.setBuffersGeometry(
+                first ? 800u : 1280u,
+                first ? 600u : 720u,
+                first ? android::AndroidNativeWindowFormat::RGBA8888
+                      : android::AndroidNativeWindowFormat::RGBX8888);
+            if (!status) {
+                invalidSnapshot.store(true, std::memory_order_relaxed);
+                break;
+            }
+        }
+        stopSnapshots.store(true, std::memory_order_release);
+    });
+    while (!stopSnapshots.load(std::memory_order_acquire)) {
+        const auto snapshot = nativeWindow.snapshot();
+        const bool first = snapshot.width == 800 && snapshot.height == 600 &&
+                           snapshot.format == android::AndroidNativeWindowFormat::RGBA8888;
+        const bool second = snapshot.width == 1280 && snapshot.height == 720 &&
+                            snapshot.format == android::AndroidNativeWindowFormat::RGBX8888;
+        if (snapshot.windowID != windowID || (!first && !second)) {
+            invalidSnapshot.store(true, std::memory_order_relaxed);
+            break;
+        }
+    }
+    writer.join();
+    require(!invalidSnapshot.load(std::memory_order_relaxed),
+            "one-lock native-window snapshots never tear across concurrent resize writes");
 
     android::AndroidGraphicsSurface platformSurface;
     require(static_cast<bool>(nativeWindow.createGraphicsSurface(
