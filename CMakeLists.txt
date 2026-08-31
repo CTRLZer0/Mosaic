@@ -106,6 +106,7 @@ if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GPUExecutionTests.cmake")
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME plugin_reference_contracts
