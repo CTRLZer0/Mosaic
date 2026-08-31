@@ -5,6 +5,7 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: reuse WindowServer for Android window/focus/input state.
  * - 2026-08-31: compose ApplicationContainer, VFS, sandbox, process transport and graphics.
  */
 #include <mosaic/android/AndroidPlatformBackend.h>
@@ -21,6 +22,11 @@ namespace fs = std::filesystem;
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+core::Status unavailable(std::string_view service) {
+    return core::Status::error(core::StatusCode::InternalError,
+                               std::string(service) + " backend is unavailable");
 }
 
 bool safeGuestMount(std::string_view path) {
@@ -146,6 +152,7 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     candidate.container_ = std::move(container);
     candidate.sandbox_ = std::move(sandbox);
     candidate.vfs_ = std::move(vfs);
+    candidate.windowServer_ = std::make_unique<windowserver::WindowServer>();
     out = std::move(candidate);
     return core::Status::ok();
 }
@@ -222,6 +229,32 @@ core::Status MosaicAndroidBackend::selectGraphicsBackend(AndroidGraphicsAPI api,
     out.mosaicBackend = backend;
     out.backendName = name != nullptr ? name : "unknown";
     return core::Status::ok();
+}
+
+AndroidWindowID MosaicAndroidBackend::createWindow(std::string title,
+                                                   windowserver::WindowFrame frame) {
+    if (windowServer_ == nullptr) return 0;
+    return windowServer_->createWindow(std::move(title), frame);
+}
+
+core::Status MosaicAndroidBackend::mutateWindow(AndroidWindowID id,
+                                                windowserver::WindowMutation mutation) {
+    if (windowServer_ == nullptr) return unavailable("window server");
+    return windowServer_->mutateWindow(id, std::move(mutation));
+}
+
+core::Status MosaicAndroidBackend::destroyWindow(AndroidWindowID id) {
+    if (windowServer_ == nullptr) return unavailable("window server");
+    return windowServer_->destroyWindow(id);
+}
+
+windowserver::WindowSnapshot MosaicAndroidBackend::windowSnapshot() const {
+    return windowServer_ == nullptr ? windowserver::WindowSnapshot{} : windowServer_->snapshot();
+}
+
+bool MosaicAndroidBackend::routeWindowInput(const input::InputEvent& event,
+                                            const AndroidWindowInputHandler& handler) const {
+    return windowServer_ != nullptr && windowServer_->routeInput(event, handler);
 }
 
 }  // namespace mosaic::android
