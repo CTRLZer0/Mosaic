@@ -7,6 +7,8 @@
  * Module: measured per-block/per-batch backend selection. XEC uses observed
  * latency rather than assuming GPU execution is universally faster than CPU.
  * Changelog:
+ * - 2026-09-01: require enough baseline samples, explore every viable Metal tier,
+ *   and estimate compilation cost with EWMA rather than historical minimum.
  * - 2026-09-01: split end-to-end Metal cost into submission, queue and GPU execution telemetry.
  * - 2026-09-01: initial CPU/Metal-hot/Metal-dataflow auto-tuning model.
  */
@@ -69,7 +71,8 @@ struct XECCostEstimate {
     double estimatedQueueNanoseconds = 0.0;
     double estimatedGPUNanoseconds = 0.0;
     uint64_t bestBatchNanoseconds = 0;
-    uint64_t compilationNanoseconds = 0;
+    double compilationNanoseconds = 0.0;
+    uint64_t compilationSamples = 0;
 };
 
 struct XECAdaptiveDecision {
@@ -147,6 +150,11 @@ private:
         [[nodiscard]] size_t operator()(const CompileKey& key) const noexcept;
     };
 
+    struct CompileStats {
+        uint64_t samples = 0;
+        double ewmaNanoseconds = 0.0;
+    };
+
     [[nodiscard]] static uint32_t contextBucket(size_t contextCount) noexcept;
     [[nodiscard]] bool variantAvailable(XECBackendVariant variant,
                                         const XECVariantAvailability& availability) const noexcept;
@@ -156,7 +164,7 @@ private:
     XECAdaptiveCostConfig config_;
     mutable std::shared_mutex mutex_;
     std::unordered_map<SampleKey, SampleStats, SampleKeyHash> samples_;
-    std::unordered_map<CompileKey, uint64_t, CompileKeyHash> compileCosts_;
+    std::unordered_map<CompileKey, CompileStats, CompileKeyHash> compileCosts_;
 };
 
 }  // namespace mosaic::exec
