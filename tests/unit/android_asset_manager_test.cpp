@@ -5,6 +5,8 @@
  *
  * Module: verifies bounded assets/ reads and guest-facing libandroid.so AAsset
  *         symbols through the semantic resolver rather than direct helpers.
+ * Changelog:
+ * - 2026-09-01: cover indexed AAssetDir root/nested enumeration and rewind.
  */
 #include <mosaic/android/AndroidAssetABI.h>
 
@@ -12,6 +14,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -131,7 +134,10 @@ int main() {
     const auto apk = writeTemp(makeArchive({
         {"AndroidManifest.xml", {}, 0, 0},
         {"assets/data/greeting.txt", payload, 0, 0},
+        {"assets/data/other.bin", {'o'}, 0, 0},
+        {"assets/data/nested/deep.bin", {'d'}, 0, 0},
         {"assets/empty.bin", {}, 0, 0},
+        {"assets/root.txt", {'r'}, 0, 0},
         {"res/raw/not-an-asset.bin", {'x'}, 0, 0},
     }));
 
@@ -140,6 +146,7 @@ int main() {
             "asset manager attaches to one validated APK container");
 
     using Open = void* (*)(AndroidAssetManagerHandle*, const char*, int);
+    using OpenDir = void* (*)(AndroidAssetManagerHandle*, const char*);
     using Read = int (*)(void*, void*, size_t);
     using Seek = int64_t (*)(void*, int64_t, int);
     using Length = int64_t (*)(void*);
@@ -147,8 +154,11 @@ int main() {
     using Allocated = int (*)(void*);
     using OpenFd = int (*)(void*, int64_t*, int64_t*);
     using Close = void (*)(void*);
+    using DirNext = const char* (*)(void*);
+    using DirRewind = void (*)(void*);
 
     const auto open = resolved<Open>("AAssetManager_open");
+    const auto openDir = resolved<OpenDir>("AAssetManager_openDir");
     const auto read = resolved<Read>("AAsset_read");
     const auto seek = resolved<Seek>("AAsset_seek64");
     const auto length = resolved<Length>("AAsset_getLength64");
@@ -157,8 +167,12 @@ int main() {
     const auto allocated = resolved<Allocated>("AAsset_isAllocated");
     const auto openFd = resolved<OpenFd>("AAsset_openFileDescriptor64");
     const auto close = resolved<Close>("AAsset_close");
-    require(open && read && seek && length && remaining && buffer && allocated && openFd && close,
-            "supported libandroid AAsset symbols resolve to guest-callable entry points");
+    const auto dirNext = resolved<DirNext>("AAssetDir_getNextFileName");
+    const auto dirRewind = resolved<DirRewind>("AAssetDir_rewind");
+    const auto dirClose = resolved<Close>("AAssetDir_close");
+    require(open && openDir && read && seek && length && remaining && buffer && allocated &&
+                openFd && close && dirNext && dirRewind && dirClose,
+            "supported libandroid AAsset/AAssetDir symbols resolve to guest-callable entry points");
 
     void* first = open(manager, "data/greeting.txt", 2);
     void* second = open(manager, "data/greeting.txt", 1);
@@ -200,6 +214,42 @@ int main() {
                 buffer(empty) == nullptr,
             "zero-length APK assets remain valid handles");
 
+    void* rootDirectory = openDir(manager, "");
+    require(rootDirectory != nullptr,
+            "AAssetManager_openDir accepts the assets root");
+    const char* rootFirst = dirNext(rootDirectory);
+    const char* rootSecond = dirNext(rootDirectory);
+    require(rootFirst != nullptr && rootSecond != nullptr &&
+                std::string_view(rootFirst) == "empty.bin" &&
+                std::string_view(rootSecond) == "root.txt" &&
+                dirNext(rootDirectory) == nullptr,
+            "root AAssetDir enumerates only immediate files in deterministic order");
+
+    void* dataDirectory = openDir(manager, "data");
+    require(dataDirectory != nullptr &&
+                std::string_view(dirNext(dataDirectory)) == "greeting.txt" &&
+                std::string_view(dirNext(dataDirectory)) == "other.bin" &&
+                dirNext(dataDirectory) == nullptr,
+            "nested AAssetDir does not flatten deeper descendants");
+    dirRewind(dataDirectory);
+    require(std::string_view(dirNext(dataDirectory)) == "greeting.txt",
+            "AAssetDir_rewind restores the snapshot cursor");
+
+    void* deepDirectory = openDir(manager, "data/nested");
+    require(deepDirectory != nullptr &&
+                std::string_view(dirNext(deepDirectory)) == "deep.bin" &&
+                dirNext(deepDirectory) == nullptr,
+            "AAssetDir can enumerate an explicitly opened deeper directory");
+    void* missingDirectory = openDir(manager, "does-not-exist");
+    require(missingDirectory != nullptr && dirNext(missingDirectory) == nullptr,
+            "safe absent directories produce an empty snapshot rather than escaping assets/");
+
+    require(openDir(manager, "../escape") == nullptr &&
+                openDir(manager, "/absolute") == nullptr &&
+                openDir(manager, "data/") == nullptr &&
+                openDir(manager, "assets/data") == nullptr,
+            "directory ABI rejects traversal, absolute, noncanonical and double-prefixed paths");
+
     require(open(manager, "../escape", 0) == nullptr &&
                 open(manager, "/absolute", 0) == nullptr &&
                 open(manager, "assets/data/greeting.txt", 0) == nullptr &&
@@ -208,11 +258,17 @@ int main() {
             "asset ABI fails closed for traversal, absolute, double-prefixed, missing and invalid-mode opens");
 
     require(isAndroidAssetSymbol("AAsset_read") &&
+                isAndroidAssetSymbol("AAssetManager_openDir") &&
+                isAndroidAssetSymbol("AAssetDir_getNextFileName") &&
                 !isAndroidAssetSymbol("AAssetManager_fromJava") &&
                 resolveAndroidAssetSymbol("AAssetManager_fromJava") == nullptr &&
                 resolveAndroidAssetSymbol(std::string_view{"AAsset_read\0escape", 18}) == nullptr,
             "asset symbol resolver exposes only the supported fail-closed ABI surface");
 
+    dirClose(missingDirectory);
+    dirClose(deepDirectory);
+    dirClose(dataDirectory);
+    dirClose(rootDirectory);
     close(empty);
     close(second);
     close(first);
