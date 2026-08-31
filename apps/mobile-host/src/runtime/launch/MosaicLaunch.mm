@@ -7,6 +7,7 @@
  * runner supervision and the local development execution path live in focused
  * translation units behind MosaicLaunchInternal.h.
  * Changelog:
+ * - 2026-08-31: use shared ApplicationBundle platform metadata for native mobile routing.
  * - 2026-08-31: route native iOS/iPadOS apps through the existing slot pipeline without AOT generation.
  */
 #import "MosaicLaunch.h"
@@ -17,16 +18,18 @@
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
+#include <string>
+#include <mosaic/process/ApplicationBundle.h>
+
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
 
 static BOOL IsNativeMobileGuest(NSString* bundlePath) {
-    NSString* infoPath = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
-    NSString* executable = info[@"CFBundleExecutable"];
-    if (executable.length == 0) return NO;
-    return [NSFileManager.defaultManager fileExistsAtPath:
-        [bundlePath stringByAppendingPathComponent:executable]];
+    if (bundlePath.length == 0) return NO;
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    return status && application.isNativeMobileApplication();
 }
 }
 
