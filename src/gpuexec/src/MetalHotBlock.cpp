@@ -249,6 +249,43 @@ void emitDataflowInstruction(std::ostringstream& source,
     return functionName.str();
 }
 
+[[nodiscard]] bool validateHotBlock(std::span<const exec::XIRInstruction> program,
+                                    MetalHotBlockBuildResult& result,
+                                    bool allowHalt) {
+    const auto validation = exec::validateXIR(program);
+    if (!validation.valid()) {
+        result.error = MetalHotBlockError::InvalidXIR;
+        result.diagnostic = validationDiagnostic(validation);
+        return false;
+    }
+    if (program.size() > kMaximumHotBlockInstructions) {
+        result.error = MetalHotBlockError::BlockTooLarge;
+        result.diagnostic = "XIR block exceeds Metal hot-block source limit";
+        return false;
+    }
+
+    const auto profile = exec::analyzeXIR(program);
+    if (profile.branchOps != 0) {
+        result.error = MetalHotBlockError::ContainsBranch;
+        result.diagnostic = "Metal hot-block compiler requires straight-line XIR";
+        return false;
+    }
+
+    bool sawHalt = false;
+    for (size_t index = 0; index < program.size(); ++index) {
+        if (static_cast<exec::XIROpcode>(program[index].opcode) != exec::XIROpcode::Halt) continue;
+        if (!allowHalt || index + 1 != program.size() || sawHalt) {
+            result.error = MetalHotBlockError::InvalidHaltPlacement;
+            result.diagnostic = allowHalt
+                ? "XIR Halt must be the final instruction of a Metal hot block"
+                : "register-dataflow Metal blocks do not support Halt";
+            return false;
+        }
+        sawHalt = true;
+    }
+    return true;
+}
+
 [[nodiscard]] MetalHotBlockSource buildDataflowSource(
     std::span<const exec::XIRInstruction> program,
     const exec::XIRDataflowPlan& plan,
@@ -303,45 +340,18 @@ void emitDataflowInstruction(std::ostringstream& source,
 MetalHotBlockBuildResult buildMetalHotBlockSource(
     std::span<const exec::XIRInstruction> program) {
     MetalHotBlockBuildResult result;
-
-    const auto validation = exec::validateXIR(program);
-    if (!validation.valid()) {
-        result.error = MetalHotBlockError::InvalidXIR;
-        result.diagnostic = validationDiagnostic(validation);
-        return result;
-    }
-    if (program.size() > kMaximumHotBlockInstructions) {
-        result.error = MetalHotBlockError::BlockTooLarge;
-        result.diagnostic = "XIR block exceeds Metal hot-block source limit";
-        return result;
-    }
+    if (!validateHotBlock(program, result, true)) return result;
 
     const auto profile = exec::analyzeXIR(program);
-    if (profile.branchOps != 0) {
-        result.error = MetalHotBlockError::ContainsBranch;
-        result.diagnostic = "Metal hot-block compiler requires straight-line XIR";
-        return result;
-    }
-
     bool sawHalt = false;
-    for (size_t index = 0; index < program.size(); ++index) {
-        if (static_cast<exec::XIROpcode>(program[index].opcode) != exec::XIROpcode::Halt) continue;
-        if (index + 1 != program.size() || sawHalt) {
-            result.error = MetalHotBlockError::InvalidHaltPlacement;
-            result.diagnostic = "XIR Halt must be the final instruction of a Metal hot block";
-            return result;
+    for (const auto& instruction : program) {
+        if (static_cast<exec::XIROpcode>(instruction.opcode) == exec::XIROpcode::Halt) {
+            sawHalt = true;
+            break;
         }
-        sawHalt = true;
     }
 
     const uint64_t contentHash = hashXIR(program);
-    const auto dataflow = exec::buildRegisterDataflowPlan(program);
-    if (dataflow.succeeded() && dataflow.plan.parallel() &&
-        dataflow.plan.maximumParallelWidth <= kMaximumDataflowWidth) {
-        result.block = buildDataflowSource(program, dataflow.plan, contentHash);
-        return result;
-    }
-
     result.block.contentHash = contentHash;
     result.block.functionName = makeFunctionName(contentHash, false);
     result.block.instructionCount = program.size();
@@ -371,6 +381,34 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
 
     source << "}\n";
     result.block.source = source.str();
+    return result;
+}
+
+MetalHotBlockBuildResult buildMetalRegisterDataflowSource(
+    std::span<const exec::XIRInstruction> program) {
+    MetalHotBlockBuildResult result;
+    if (!validateHotBlock(program, result, false)) return result;
+
+    const auto dataflow = exec::buildRegisterDataflowPlan(program);
+    if (!dataflow.succeeded()) {
+        result.error = MetalHotBlockError::DataflowUnavailable;
+        result.diagnostic = dataflow.diagnostic.empty()
+            ? "XIR block cannot be represented as a register-dataflow Metal block"
+            : dataflow.diagnostic;
+        return result;
+    }
+    if (!dataflow.plan.parallel()) {
+        result.error = MetalHotBlockError::DataflowUnavailable;
+        result.diagnostic = "XIR block has no useful register-level parallelism";
+        return result;
+    }
+    if (dataflow.plan.maximumParallelWidth > kMaximumDataflowWidth) {
+        result.error = MetalHotBlockError::DataflowUnavailable;
+        result.diagnostic = "XIR dataflow width exceeds the conservative Metal lane limit";
+        return result;
+    }
+
+    result.block = buildDataflowSource(program, dataflow.plan, hashXIR(program));
     return result;
 }
 
