@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: prevents VFS sandbox, packaging and read-only boundary regressions.
 # Changelog:
+# - 2026-08-31 — follow the modular mobile-host source layout.
 # - 2026-08-29 — verify the principal placeholder implementation uses Apple's URL/item contract.
 # - 2026-08-29 — initial Mosaic Drive contract verifier.
 
@@ -56,7 +57,7 @@ def verify_entitlements(root: Path) -> None:
     if groups != [VFS_GROUP]:
         fail(f"{path}: File Provider must receive only {VFS_GROUP!r}, got {groups!r}")
 
-    host = plist(root / "apps/mobile-host/MosaicMobile.entitlements")
+    host = plist(root / "apps/mobile-host/config/MosaicMobile.entitlements")
     if VFS_GROUP not in host.get("com.apple.security.application-groups", []):
         fail("mobile host is missing the shared VFS app-group")
 
@@ -99,13 +100,13 @@ def verify_shared_storage(root: Path) -> None:
     if "removeItemAtURL:source" in m or "removeItemAtPath:source" in m:
         fail(f"{impl}: bootstrap migration must remain non-destructive")
 
-    library = root / "apps/mobile-host/MosaicLibrary.mm"
+    library = root / "apps/mobile-host/library/MosaicLibrary.mm"
     library_body = text(library)
     require(library, library_body, "MOSAICMigrateLegacyVFSIfNeeded")
     require(library, library_body, "MOSAICSharedVFSApplicationsURL")
     require(library, library_body, "MOSAICSharedVFSAppDataURL")
 
-    vfs = root / "apps/mobile-host/MosaicVirtualFileSystem.mm"
+    vfs = root / "apps/mobile-host/storage/vfs/MosaicVirtualFileSystem.mm"
     vfs_body = text(vfs)
     require(vfs, vfs_body, "MOSAICSharedVFSRootURL")
     require(vfs, vfs_body, "MOSAICSharedVFSFilesURL")
