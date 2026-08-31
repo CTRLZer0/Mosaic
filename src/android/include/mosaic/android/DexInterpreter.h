@@ -9,6 +9,7 @@
  *         without importing ART's VM/JIT/GC runtime.
  * AOSP reference: platform/art/runtime/interpreter, platform/art/libdexfile/dex.
  * Changelog:
+ * - 2026-08-31: delegate const-string and new-instance object creation semantics.
  * - 2026-08-31: delegate invoke-* dispatch through a runtime-neutral semantic boundary.
  * - 2026-08-31: initial register frame, decoder and baseline interpreter API.
  */
@@ -70,15 +71,37 @@ struct DexInvokeRequest {
     std::span<const DexRegister> argumentWords;
 };
 
-/// Runtime-neutral semantic boundary for calls leaving the current method.
-/// Android framework dispatch, app-to-app interpreted calls and JNI/native
-/// dispatch are selected above the bytecode engine instead of being hardcoded
-/// into opcode handling.
+struct DexStringRequest {
+    uint32_t stringIndex = 0;
+    uint32_t dexPc = 0;
+};
+
+struct DexTypeRequest {
+    uint32_t typeIndex = 0;
+    uint32_t dexPc = 0;
+};
+
+/// Runtime-neutral semantic boundary for operations that require class/string
+/// metadata or leave the current method. Android object storage, framework
+/// dispatch and JNI remain above the opcode engine.
 class DexInterpreterDelegate {
 public:
     virtual ~DexInterpreterDelegate() = default;
+
     virtual core::Status invoke(const DexInvokeRequest& request,
                                 DexResult& result) = 0;
+
+    virtual core::Status loadString(const DexStringRequest&,
+                                    DexRegister&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX string resolution is not implemented by runtime delegate");
+    }
+
+    virtual core::Status newInstance(const DexTypeRequest&,
+                                     DexRegister&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX object allocation is not implemented by runtime delegate");
+    }
 };
 
 enum class DexInterpreterExit : uint8_t {
@@ -102,9 +125,9 @@ core::Status parseDexCodeItem(std::span<const uint8_t> dex,
                               uint32_t codeItemOffset,
                               DexCodeItemView& out);
 
-/// Executes the baseline opcode subset and delegates invoke-* semantics when a
-/// delegate is supplied. A missing delegate keeps invoke opcodes unsupported,
-/// preserving the fail-closed behavior of the original bootstrap interpreter.
+/// Executes the baseline opcode subset and delegates semantic operations when
+/// a delegate is supplied. A missing delegate keeps those opcodes unsupported,
+/// preserving fail-closed behavior for self-contained interpreter use.
 core::Status interpretDexCode(const DexCodeItemView& code,
                               DexFrame& frame,
                               DexInterpreterDelegate* delegate,
