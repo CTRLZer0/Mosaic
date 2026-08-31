@@ -14,6 +14,7 @@
  * - platform/frameworks/base/core/java/android/view/SurfaceView.java
  * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-08-31: retain production platform backend through Surface/NDK lifetimes.
  * - 2026-08-31: expose retained Surface native-window ownership for JNI/NDK handles.
  * - 2026-08-31: expose one SurfaceView/Holder/Surface materialization operation.
  * - 2026-08-31: bind SurfaceView/SurfaceHolder/Surface to Mosaic AndroidNativeWindow.
@@ -87,22 +88,25 @@ public:
     AndroidExecutionContext(const AndroidExecutionContext&) = delete;
     AndroidExecutionContext& operator=(const AndroidExecutionContext&) = delete;
 
+    /// Non-owning form retained for isolated contract tests/tools.
     static core::Status create(AndroidExecutionConfig config,
                                AndroidPlatformBackend* backend,
+                               std::shared_ptr<AndroidExecutionContext>& out);
+
+    /// Production form used by AndroidRuntimeSession. Surface/NDK objects created
+    /// by the execution context inherit this ownership, preventing backend UAF
+    /// when native handles outlive their Java Surface or session wrapper.
+    static core::Status create(AndroidExecutionConfig config,
+                               std::shared_ptr<AndroidPlatformBackend> backend,
                                std::shared_ptr<AndroidExecutionContext>& out);
 
     core::Status allocateObject(std::string_view classDescriptor,
                                 AndroidObjectHandle& out);
     const AndroidObjectInfo* object(AndroidObjectHandle handle) const noexcept;
 
-    /// Bind an Activity object to the WindowServer identity already created by
-    /// AndroidRuntimeSession. SurfaceView never creates another top-level window.
     core::Status bindActivityWindow(AndroidObjectHandle activity,
                                     AndroidActivityWindowBinding binding);
 
-    /// Materializes the framework chain used by SurfaceView.getHolder().getSurface().
-    /// The resulting Surface owns one AndroidNativeWindow on the Activity's
-    /// existing WindowServer ID. Repeated calls for the same SurfaceView reuse it.
     core::Status materializeSurfaceView(AndroidObjectHandle context,
                                         AndroidObjectHandle& surfaceView,
                                         AndroidObjectHandle& holder,
@@ -110,10 +114,6 @@ public:
 
     AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) noexcept;
     const AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) const noexcept;
-
-    /// Retains the exact native-window object already associated with a Surface.
-    /// JNI/NDK bridges use this instead of inventing a second native window or
-    /// depending on the execution context's map lifetime through a raw pointer.
     std::shared_ptr<AndroidNativeWindow> retainNativeWindowForSurface(
         AndroidObjectHandle surface) const noexcept;
 
@@ -131,6 +131,7 @@ public:
                                          AndroidObjectHandle savedInstanceState = 0);
 
     AndroidPlatformBackend* backend() const noexcept { return backend_; }
+    bool ownsBackendLifetime() const noexcept { return backendOwner_ != nullptr; }
     size_t loadedDexCount() const noexcept { return dexFiles_.size(); }
 
 private:
@@ -143,6 +144,11 @@ private:
     };
 
     class MethodDelegate;
+
+    static core::Status createInternal(AndroidExecutionConfig config,
+                                       AndroidPlatformBackend* backend,
+                                       std::shared_ptr<AndroidPlatformBackend> owner,
+                                       std::shared_ptr<AndroidExecutionContext>& out);
 
     AndroidObjectInfo* mutableObject(AndroidObjectHandle handle) noexcept;
     core::Status internString(std::string value, AndroidObjectHandle& out);
@@ -187,6 +193,7 @@ private:
     const LoadedDex* dexByName(std::string_view entryName) const noexcept;
 
     AndroidExecutionConfig config_;
+    std::shared_ptr<AndroidPlatformBackend> backendOwner_;
     AndroidPlatformBackend* backend_ = nullptr;
     std::vector<LoadedDex> dexFiles_;
     std::vector<AndroidObjectInfo> objects_;
