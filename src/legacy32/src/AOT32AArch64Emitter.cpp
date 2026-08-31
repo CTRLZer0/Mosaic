@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -23,6 +24,8 @@ constexpr uint8_t kScratchOldFlags = AOT32ExecutionABI::kScratchOldFlags;
 constexpr uint8_t kScratchNewFlags = AOT32ExecutionABI::kScratchNewFlags;
 constexpr uint8_t kAppleReservedRegister = AOT32ExecutionABI::kAppleReserved;
 constexpr uint8_t kScratchMask = AOT32ExecutionABI::kScratchMask;
+constexpr uint8_t kGuestMemoryBase = AOT32ExecutionABI::kGuestMemoryBase;
+constexpr uint8_t kGuestAddressScratch = AOT32ExecutionABI::kGuestAddressScratch;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -129,6 +132,136 @@ core::Status resolveRegister(const AOT32RegisterMap& registers,
     return registers.resolve(guest, host);
 }
 
+core::Status appendGuestPointer(uint8_t guestBaseHostRegister,
+                                int32_t guestOffset,
+                                std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    core::Status status;
+    if (guestOffset >= 0) {
+        if (guestOffset > 0x0FFF) {
+            return unsupported("AOT32 guest memory offset exceeds current immediate lowering");
+        }
+        status = AArch64Encoder::addImmediate32(
+            kGuestAddressScratch, guestBaseHostRegister,
+            static_cast<uint16_t>(guestOffset), false, word);
+    } else {
+        const int64_t magnitude = -static_cast<int64_t>(guestOffset);
+        if (magnitude > 0x0FFF) {
+            return unsupported("AOT32 negative guest memory offset exceeds current immediate lowering");
+        }
+        status = AArch64Encoder::subImmediate32(
+            kGuestAddressScratch, guestBaseHostRegister,
+            static_cast<uint16_t>(magnitude), false, word);
+    }
+    if (!(status = appendWord(status, word, words))) return status;
+
+    // Writing w24 above zero-extends the 32-bit guest VA into x24. Adding it to
+    // the reserved x23 arena base yields the host address without a page-table
+    // lookup or per-access helper call.
+    status = AArch64Encoder::addRegister64(
+        kGuestAddressScratch, kGuestMemoryBase, kGuestAddressScratch, word);
+    return appendWord(status, word, words);
+}
+
+core::Status appendMemoryTransfer(AOT32IROp op,
+                                  uint8_t valueRegister,
+                                  uint8_t baseRegister,
+                                  int32_t guestOffset,
+                                  std::vector<uint32_t>& words) {
+    auto status = appendGuestPointer(baseRegister, guestOffset, words);
+    if (!status) return status;
+
+    uint32_t word = 0;
+    switch (op) {
+        case AOT32IROp::LoadWord:
+            status = AArch64Encoder::loadUnsignedImmediate32(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        case AOT32IROp::StoreWord:
+            status = AArch64Encoder::storeUnsignedImmediate32(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        case AOT32IROp::LoadByte:
+            status = AArch64Encoder::loadUnsignedImmediate8(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        case AOT32IROp::StoreByte:
+            status = AArch64Encoder::storeUnsignedImmediate8(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        case AOT32IROp::LoadHalfword:
+            status = AArch64Encoder::loadUnsignedImmediate16(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        case AOT32IROp::StoreHalfword:
+            status = AArch64Encoder::storeUnsignedImmediate16(
+                valueRegister, kGuestAddressScratch, 0, word);
+            break;
+        default:
+            return invalid("non-memory operation reached AOT32 memory lowering");
+    }
+    return appendWord(status, word, words);
+}
+
+uint8_t registerCount(uint16_t mask) {
+    uint8_t count = 0;
+    for (uint8_t reg = 0; reg < 16U; ++reg) {
+        if ((mask & (static_cast<uint16_t>(1U) << reg)) != 0) ++count;
+    }
+    return count;
+}
+
+core::Status appendPushRegisters(uint16_t mask,
+                                 const AOT32RegisterMap& registers,
+                                 std::vector<uint32_t>& words) {
+    if (mask == 0 || (mask & (1U << 15U)) != 0 || (mask & (1U << 13U)) != 0) {
+        return unsupported("AOT32 PUSH register mask is unsupported");
+    }
+    const uint16_t byteCount = static_cast<uint16_t>(registerCount(mask) * 4U);
+    uint32_t word = 0;
+    auto status = AArch64Encoder::subImmediate32(
+        AOT32ExecutionABI::kGuestSP, AOT32ExecutionABI::kGuestSP,
+        byteCount, false, word);
+    if (!(status = appendWord(status, word, words))) return status;
+
+    uint16_t offset = 0;
+    for (uint8_t guest = 0; guest <= 14U; ++guest) {
+        if ((mask & (static_cast<uint16_t>(1U) << guest)) == 0) continue;
+        uint8_t host = 0;
+        if (!(status = resolveRegister(registers, guest, host))) return status;
+        if (!(status = appendMemoryTransfer(AOT32IROp::StoreWord, host,
+                                             AOT32ExecutionABI::kGuestSP,
+                                             offset, words))) return status;
+        offset = static_cast<uint16_t>(offset + 4U);
+    }
+    return core::Status::ok();
+}
+
+core::Status appendPopRegisters(uint16_t mask,
+                                const AOT32RegisterMap& registers,
+                                std::vector<uint32_t>& words) {
+    if (mask == 0 || (mask & (1U << 15U)) != 0 || (mask & (1U << 13U)) != 0) {
+        return unsupported("AOT32 data emitter only handles POP without PC/SP");
+    }
+    uint16_t offset = 0;
+    core::Status status;
+    for (uint8_t guest = 0; guest <= 14U; ++guest) {
+        if ((mask & (static_cast<uint16_t>(1U) << guest)) == 0) continue;
+        uint8_t host = 0;
+        if (!(status = resolveRegister(registers, guest, host))) return status;
+        if (!(status = appendMemoryTransfer(AOT32IROp::LoadWord, host,
+                                             AOT32ExecutionABI::kGuestSP,
+                                             offset, words))) return status;
+        offset = static_cast<uint16_t>(offset + 4U);
+    }
+
+    uint32_t word = 0;
+    status = AArch64Encoder::addImmediate32(
+        AOT32ExecutionABI::kGuestSP, AOT32ExecutionABI::kGuestSP,
+        offset, false, word);
+    return appendWord(status, word, words);
+}
+
 core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
                                  const AOT32RegisterMap& registers,
                                  std::vector<uint32_t>& sequence) {
@@ -198,6 +331,26 @@ core::Status emitDataInstruction(const AOT32IRInstruction& instruction,
             return appendWord(status, word, sequence);
         }
 
+        case AOT32IROp::LoadWord:
+        case AOT32IROp::StoreWord:
+        case AOT32IROp::LoadByte:
+        case AOT32IROp::StoreByte:
+        case AOT32IROp::LoadHalfword:
+        case AOT32IROp::StoreHalfword:
+            if (!(status = resolveRegister(registers, instruction.rd, rd))) return status;
+            if (!(status = resolveRegister(registers, instruction.rn, rn))) return status;
+            return appendMemoryTransfer(instruction.op, rd, rn,
+                                        instruction.signedImmediate(), sequence);
+
+        case AOT32IROp::PushRegisters:
+            return appendPushRegisters(instruction.registerMask(), registers, sequence);
+
+        case AOT32IROp::PopRegisters:
+            if ((instruction.registerMask() & (1U << 15U)) != 0) {
+                return invalid("terminal POP with PC reached AOT32 data emitter");
+            }
+            return appendPopRegisters(instruction.registerMask(), registers, sequence);
+
         case AOT32IROp::BranchDirect:
         case AOT32IROp::CallDirect:
         case AOT32IROp::BranchRegister:
@@ -231,7 +384,8 @@ core::Status AOT32RegisterMap::validate() const {
         if (host <= AOT32ExecutionABI::kTargetBlockPointer ||
             host == kScratchOldFlags || host == kScratchNewFlags ||
             host == kAppleReservedRegister || host == kScratchMask ||
-            host == AOT32ExecutionABI::kCPSRShadow) {
+            host == AOT32ExecutionABI::kCPSRShadow ||
+            host == kGuestMemoryBase || host == kGuestAddressScratch) {
             return invalid("AOT32 register map collides with runtime/scratch host registers");
         }
         if (used[host]) return invalid("AOT32 register map aliases two guest registers");
@@ -279,7 +433,7 @@ core::Status AOT32AArch64Emitter::emit(const AOT32IRBlock& block,
         }
 
         std::vector<uint32_t> sequence;
-        sequence.reserve(12);
+        sequence.reserve(48);
         status = emitDataInstruction(instruction, registers, sequence);
         if (!status) return status;
         status = appendPredicated(instruction.condition, sequence, out.words);
