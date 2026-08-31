@@ -6,6 +6,7 @@
  * Module: C-compatible AAssetManager/AAsset entry points backed by one
  *         AndroidAssetManager handle. Guest assets never receive host paths.
  * Changelog:
+ * - 2026-09-01: define the opaque manager handle before guest ABI entry points.
  * - 2026-09-01: initial resolver and AAsset lifetime/cursor implementation.
  */
 #include <mosaic/android/AndroidAssetABI.h>
@@ -19,6 +20,11 @@
 #include <span>
 
 namespace mosaic::android {
+
+struct AndroidAssetManagerHandle {
+    AndroidAssetManager manager;
+};
+
 namespace {
 
 struct AndroidAssetHandle {
@@ -130,10 +136,6 @@ void mosaicAAssetClose(AndroidAssetHandle* asset) {
 }
 
 }  // namespace
-
-struct AndroidAssetManagerHandle {
-    AndroidAssetManager manager;
-};
 
 core::Status createAndroidAssetManagerHandle(
     const std::filesystem::path& apkPath,
