@@ -10,6 +10,7 @@
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * - frameworks/base/core/jni/android_view_Surface.cpp
  * Changelog:
+ * - 2026-09-01: centralize internal retained-handle construction.
  * - 2026-09-01: match public ANativeWindow_Buffer prefix/reserved ABI layout.
  */
 #pragma once
@@ -39,6 +40,11 @@ struct AndroidNativeRect {
     int32_t right = 0;
     int32_t bottom = 0;
 };
+
+/// Internal handle constructor shared by framework Surface conversion, WSI
+/// adapters and contract tests. It is not a guest libandroid.so symbol.
+AndroidNativeWindowRef* androidNativeWindowRetain(
+    std::shared_ptr<AndroidNativeWindow> window) noexcept;
 
 AndroidNativeWindowRef* androidNativeWindowFromSurface(
     AndroidExecutionContext& execution,
