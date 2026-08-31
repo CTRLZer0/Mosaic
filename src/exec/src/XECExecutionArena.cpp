@@ -7,6 +7,7 @@
 #include <mosaic/exec/XECExecutionArena.h>
 
 #include <algorithm>
+#include <cstring>
 #include <exception>
 #include <mutex>
 
@@ -99,6 +100,7 @@ bool XECExecutionArena::readGuestMemory(size_t offset,
                                         std::span<std::byte> destination) const {
     std::shared_lock lock(mutex_);
     if (!rangeFits(offset, destination.size(), guestMemory_.size())) return false;
+    if (destination.empty()) return true;
     std::copy_n(guestMemory_.data() + offset, destination.size(), destination.data());
     return true;
 }
@@ -107,6 +109,7 @@ bool XECExecutionArena::writeGuestMemory(size_t offset,
                                          std::span<const std::byte> source) {
     std::unique_lock lock(mutex_);
     if (!rangeFits(offset, source.size(), guestMemory_.size())) return false;
+    if (source.empty()) return true;
     std::copy_n(source.data(), source.size(), guestMemory_.data() + offset);
     advanceGeneration(memoryGeneration_);
     return true;
@@ -153,15 +156,17 @@ XECExecutionResult XECExecutionArena::runCPU(size_t contextIndex,
         };
     }
 
-    const uint64_t beforeSteps = states_[contextIndex].steps;
+    const XECMachineState before = states_[contextIndex];
     auto result = cpuExecutor_.execute(program_, guestMemory_, states_[contextIndex], instructionBudget);
-    if (states_[contextIndex].steps != beforeSteps) {
+    const XECMachineState& after = states_[contextIndex];
+    if (after.steps != before.steps) {
         // Until XIR carries explicit side-effect metadata, conservatively mark
-        // both memory and state dirty after any executed block. Metal mirroring
-        // can use these generations without risking a stale guest store.
+        // memory dirty after any executed instruction. A later effect-analysis
+        // pass can narrow this without risking a stale Metal mirror.
         advanceGeneration(memoryGeneration_);
-        advanceGeneration(stateGeneration_);
     }
+    if (std::memcmp(&before, &after, sizeof(after)) != 0)
+        advanceGeneration(stateGeneration_);
     return result;
 }
 
