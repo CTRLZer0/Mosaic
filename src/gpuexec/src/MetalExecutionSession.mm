@@ -8,6 +8,7 @@
  * XIR interpreter remains as a correctness path; specialized and register-
  * dataflow hot blocks compile asynchronously and use reusable ICBs.
  * Changelog:
+ * - 2026-09-01: harden retained-resource lifetime and ring completion semantics.
  * - 2026-09-01: add dedicated threadgroup ICBs for register-dataflow blocks.
  * - 2026-09-01: preencode reusable indirect compute commands for hot blocks.
  * - 2026-09-01: add async hot-block compilation, shared-event completion, and
@@ -70,9 +71,8 @@ void advanceGeneration(uint64_t& generation) noexcept {
 [[nodiscard]] HotBlockHandle modelHandle(uint64_t contentHash,
                                          bool dataflowParallel) noexcept {
     uint64_t handle = contentHash;
-    if (dataflowParallel) {
+    if (dataflowParallel)
         handle ^= kDataflowHandleSalt + (handle << 6U) + (handle >> 2U);
-    }
     return handle == 0 ? 1 : handle;
 }
 
@@ -541,7 +541,11 @@ public:
         }
         slot->ticket = ticketValue;
 
-        id<MTLCommandBuffer> commandBuffer = [queue_ commandBufferWithUnretainedReferences];
+        // Retained references are intentional. The command buffer owns the ICB
+        // resources through completion even if the session is destroyed after
+        // submit. A future low-overhead queue backend may replace this only with
+        // an equivalent explicit lifetime fence.
+        id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
         if (commandBuffer == nil) {
             slot->ticket = 0;
             diagnostic = "failed to allocate Metal XEC batch command buffer";
@@ -583,7 +587,6 @@ public:
     [[nodiscard]] bool submissionComplete(SubmissionTicket ticket) const override {
         if (!ticket) return false;
         std::lock_guard lock(mutex_);
-        if (completionEvent_ != nil && completionEvent_.signaledValue >= ticket.value) return true;
         if (retiredFailures_.find(ticket.value) != retiredFailures_.end()) return true;
         const InFlightSlot* slot = findSlotLocked(ticket.value);
         if (slot == nullptr) return false;
@@ -605,7 +608,6 @@ public:
             diagnostic = retired->second;
             return true;
         }
-        if (completionEvent_ != nil && completionEvent_.signaledValue >= ticket.value) return true;
 
         const InFlightSlot* slot = findSlotLocked(ticket.value);
         if (slot == nullptr) {
@@ -830,7 +832,6 @@ private:
 
     [[nodiscard]] bool slotCompletedLocked(const InFlightSlot& slot) const {
         if (slot.ticket == 0) return true;
-        if (completionEvent_ != nil && completionEvent_.signaledValue >= slot.ticket) return true;
         std::lock_guard completionLock(slot.completion->mutex);
         return slot.completion->completed;
     }
