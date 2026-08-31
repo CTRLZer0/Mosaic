@@ -36,9 +36,11 @@ enum class AOT32IROp : uint8_t {
     Nop,
     It,
     MoveImmediate,
+    MoveRegister,
     AddImmediate,
     SubImmediate,
     CompareImmediate,
+    CompareRegister,
     AddRegister,
     SubRegister,
     LoadWord,
@@ -87,8 +89,8 @@ struct AOT32IRInstruction {
     uint32_t guestPC = 0;
     uint8_t guestSize = 0;
 
-    // ARM-style normalized operands. For loads/stores rd is the value register
-    // and rn is the guest base address register. Unused register fields are 0xff.
+    // ARM-style normalized operands. For loads/stores rd is the value register,
+    // rn is the base register and rm optionally carries a register offset.
     uint8_t rd = kAOT32InvalidRegister;
     uint8_t rn = kAOT32InvalidRegister;
     uint8_t rm = kAOT32InvalidRegister;
