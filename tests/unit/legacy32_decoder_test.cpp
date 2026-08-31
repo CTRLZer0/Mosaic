@@ -44,7 +44,7 @@ int main() {
         const auto status = Arm32Decoder::decodeArm(0x1000U, 0xE12FFF1EU, ir);
         assert(status);
         assert(ir.op == AOT32IROp::BranchRegister);
-        assert(ir.registerIndex == 14U);
+        assert(ir.rm == 14U);
         assert(ir.targetMode == AOT32TargetMode::FromAddressBit0);
     }
 
@@ -52,7 +52,7 @@ int main() {
         const auto status = Arm32Decoder::decodeArm(0x1000U, 0xE12FFF33U, ir);
         assert(status);
         assert(ir.op == AOT32IROp::CallRegister);
-        assert(ir.registerIndex == 3U);
+        assert(ir.rm == 3U);
     }
 
     {
@@ -79,6 +79,65 @@ int main() {
     }
 
     {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x237FU, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::MoveImmediate);
+        assert(ir.rd == 3U);
+        assert(ir.immediate == 0x7FU);
+        assert(ir.flagsWritten == kAOT32FlagsNZ);
+        assert(ir.flagPolicy == AOT32FlagPolicy::OutsideIT);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x2A10U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::CompareImmediate);
+        assert(ir.rn == 2U);
+        assert(ir.immediate == 0x10U);
+        assert(ir.flagsWritten == kAOT32FlagsNZCV);
+        assert(ir.flagPolicy == AOT32FlagPolicy::Always);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x3105U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::AddImmediate);
+        assert(ir.rd == 1U && ir.rn == 1U);
+        assert(ir.immediate == 5U);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x3905U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::SubImmediate);
+        assert(ir.rd == 1U && ir.rn == 1U);
+        assert(ir.immediate == 5U);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x1888U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::AddRegister);
+        assert(ir.rd == 0U && ir.rn == 1U && ir.rm == 2U);
+        assert(ir.flagsWritten == kAOT32FlagsNZCV);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x1FE3U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::SubImmediate);
+        assert(ir.rd == 3U && ir.rn == 4U);
+        assert(ir.immediate == 7U);
+    }
+
+    {
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0xBF08U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::It);
+        assert(ir.immediate == 0x08U);
+    }
+
+    {
         const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0xE000U, ir);
         assert(status);
         assert(ir.op == AOT32IROp::BranchDirect);
@@ -99,7 +158,7 @@ int main() {
         const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x4770U, ir);
         assert(status);
         assert(ir.op == AOT32IROp::BranchRegister);
-        assert(ir.registerIndex == 14U);
+        assert(ir.rm == 14U);
         assert(ir.targetMode == AOT32TargetMode::FromAddressBit0);
     }
 
@@ -107,7 +166,7 @@ int main() {
         const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x4798U, ir);
         assert(status);
         assert(ir.op == AOT32IROp::CallRegister);
-        assert(ir.registerIndex == 3U);
+        assert(ir.rm == 3U);
     }
 
     {
@@ -158,9 +217,15 @@ int main() {
     assert(Arm32Decoder::thumbInstructionSize(0xF800U) == 4U);
 
     {
-        // MOVS r0,#0 is deliberately not implemented yet; unsupported
-        // semantics must fail during preparation instead of being guessed.
-        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x2000U, ir);
+        // ANDS r0,r0 is not implemented yet; unsupported semantics must fail
+        // during preparation instead of being guessed.
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0x4000U, ir);
+        assert(!status);
+    }
+
+    {
+        // Invalid first condition in IT.
+        const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0xBFF8U, ir);
         assert(!status);
     }
 
