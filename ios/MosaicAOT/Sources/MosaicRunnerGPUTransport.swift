@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: connects the isolated runner to the anonymous host GPU endpoint and
- * installs the generic indexed C shared-surface callbacks used by graphics
- * providers. GLES uses index zero; swapchain providers may bind several slots.
+ * installs indexed C shared-surface callbacks. Present waits for an explicit
+ * host-Metal consumption acknowledgement, preventing IOSurface reuse races.
  */
 import Foundation
 import IOSurface
@@ -19,7 +19,8 @@ private protocol MosaicGuestGPUTransportXPC {
                        height: UInt32)
     func presentWindowID(_ windowID: UInt64,
                          surfaceIndex: UInt32,
-                         generation: UInt32)
+                         generation: UInt32,
+                         withReply reply: @escaping (Bool) -> Void)
 }
 
 private typealias MosaicSharedSurfaceIndexedBindCallback = @convention(c) (
@@ -92,10 +93,30 @@ private final class MosaicRunnerGPUClient: @unchecked Sendable {
                  generation: UInt32) -> Bool {
         guard windowID != 0, surfaceIndex < 8, generation != 0,
               let proxy = proxy() else { return false }
+
+        // FIFO safety baseline. The host replies from the Metal command-buffer
+        // completion handler, not merely when XPC receives the message. A short
+        // bounded wait fails closed so a suspended/dead host cannot wedge guest
+        // graphics forever. MTLSharedEvent will later replace this CPU wait.
+        let semaphore = DispatchSemaphore(value: 0)
+        let resultLock = NSLock()
+        var consumed = false
         proxy.presentWindowID(windowID,
                               surfaceIndex: surfaceIndex,
-                              generation: generation)
-        return true
+                              generation: generation) { value in
+            resultLock.lock()
+            consumed = value
+            resultLock.unlock()
+            semaphore.signal()
+        }
+        guard semaphore.wait(timeout: .now() + 2.0) == .success else {
+            markDisconnected()
+            return false
+        }
+        resultLock.lock()
+        let result = consumed
+        resultLock.unlock()
+        return result
     }
 
     func invalidate() {
