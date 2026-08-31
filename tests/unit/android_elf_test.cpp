@@ -7,10 +7,12 @@
  * Module: Synthetic ELF64/AArch64 shared-object coverage for load-segment and
  *         DT_NEEDED/DT_SONAME validation.
  * Changelog:
+ * - 2026-08-31: make standard algorithm dependency explicit.
  * - 2026-08-31: initial Android ELF inspection tests.
  */
 #include <mosaic/android/AndroidElf.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <string>
@@ -64,15 +66,15 @@ std::vector<uint8_t> makeElf(std::string_view dependency = "libc.so", bool textR
     bytes[1] = 'E';
     bytes[2] = 'L';
     bytes[3] = 'F';
-    bytes[4] = 2;  // ELFCLASS64
-    bytes[5] = 1;  // little endian
-    bytes[6] = 1;  // current version
-    bytes[7] = 0;  // System V ABI; Android accepts the generic ABI tag
-    write16(bytes, 16, 3);    // ET_DYN
-    write16(bytes, 18, 183);  // EM_AARCH64
+    bytes[4] = 2;
+    bytes[5] = 1;
+    bytes[6] = 1;
+    bytes[7] = 0;
+    write16(bytes, 16, 3);
+    write16(bytes, 18, 183);
     write32(bytes, 20, 1);
     write64(bytes, 24, 0);
-    write64(bytes, 32, 64);   // e_phoff
+    write64(bytes, 32, 64);
     write64(bytes, 40, 0);
     write32(bytes, 48, 0);
     write16(bytes, 52, 64);
@@ -82,10 +84,9 @@ std::vector<uint8_t> makeElf(std::string_view dependency = "libc.so", bool textR
     write16(bytes, 60, 0);
     write16(bytes, 62, 0);
 
-    // PT_LOAD: map the complete fixture at `base`.
     size_t ph = 64;
     write32(bytes, ph, 1);
-    write32(bytes, ph + 4, 5);  // R|X
+    write32(bytes, ph + 4, 5);
     write64(bytes, ph + 8, 0);
     write64(bytes, ph + 16, base);
     write64(bytes, ph + 24, base);
@@ -93,10 +94,9 @@ std::vector<uint8_t> makeElf(std::string_view dependency = "libc.so", bool textR
     write64(bytes, ph + 40, fileSize);
     write64(bytes, ph + 48, 0x1000);
 
-    // PT_DYNAMIC lives inside the load segment.
     ph += 56;
     write32(bytes, ph, 2);
-    write32(bytes, ph + 4, 6);  // R|W
+    write32(bytes, ph + 4, 6);
     write64(bytes, ph + 8, dynamicOffset);
     write64(bytes, ph + 16, base + dynamicOffset);
     write64(bytes, ph + 24, base + dynamicOffset);
@@ -105,14 +105,14 @@ std::vector<uint8_t> makeElf(std::string_view dependency = "libc.so", bool textR
     write64(bytes, ph + 48, 8);
 
     size_t dyn = dynamicOffset;
-    writeDynamic(bytes, dyn, 5, base + stringOffset); dyn += 16;  // DT_STRTAB
-    writeDynamic(bytes, dyn, 10, strings.size()); dyn += 16;      // DT_STRSZ
-    writeDynamic(bytes, dyn, 14, 0); dyn += 16;                   // DT_SONAME
-    writeDynamic(bytes, dyn, 1, neededOffset); dyn += 16;         // DT_NEEDED
+    writeDynamic(bytes, dyn, 5, base + stringOffset); dyn += 16;
+    writeDynamic(bytes, dyn, 10, strings.size()); dyn += 16;
+    writeDynamic(bytes, dyn, 14, 0); dyn += 16;
+    writeDynamic(bytes, dyn, 1, neededOffset); dyn += 16;
     if (textRel) {
-        writeDynamic(bytes, dyn, 22, 0); dyn += 16;                // DT_TEXTREL
+        writeDynamic(bytes, dyn, 22, 0); dyn += 16;
     }
-    writeDynamic(bytes, dyn, 0, 0);                               // DT_NULL
+    writeDynamic(bytes, dyn, 0, 0);
 
     std::copy(strings.begin(), strings.end(), bytes.begin() + stringOffset);
     return bytes;
@@ -147,7 +147,7 @@ int main() {
     assert(unsafeStatus.code == mosaic::core::StatusCode::IntegrityFailure);
 
     auto wrongArchitecture = valid;
-    write16(wrongArchitecture, 18, 62);  // EM_X86_64
+    write16(wrongArchitecture, 18, 62);
     AndroidElfInfo wrongArchitectureInfo;
     const auto architectureStatus = inspectAndroidElf(wrongArchitecture, wrongArchitectureInfo);
     assert(!architectureStatus);
