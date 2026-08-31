@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: owns native iPadOS WKWebView instances for desktop WebKit guests and
- *         bridges the existing generation-bound Mosaic control plane.
+ * Module: owns native iPadOS WKWebView instances for desktop system-WebKit
+ *         guests and bridges the existing generation-bound Mosaic control plane.
  * Changelog:
+ * - 2026-08-31: fold slot-bound sidecars, idempotent handlers and exact no-arg ABI into core.
  * - 2026-08-31: initial hosted WebKit provider for Wry/Tauri guests.
  */
 
@@ -284,7 +285,20 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
 
 - (void)addMessageHandlerRecord:(NSDictionary*)record state:(MOSAICHostedWebViewState*)state {
     NSString* name = [record[@"name"] isKindOfClass:NSString.class] ? record[@"name"] : nil;
-    if (name.length == 0 || state.userContentController == nil || state.messageHandlers[name] != nil) return;
+    if (name.length == 0 || state.userContentController == nil) return;
+
+    // A child WKWebView may inherit a user-content controller containing the
+    // opener's handler. Replace it before binding the same logical name to the
+    // child state so callbacks never route to a stale parent generation.
+    SEL removeSelector = sel_registerName("removeScriptMessageHandlerForName:");
+    if ([state.userContentController respondsToSelector:removeSelector]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                state.userContentController, removeSelector, name);
+        } @catch (__unused NSException* exception) {}
+    }
+    [state.messageHandlers removeObjectForKey:name];
+
     MOSAICHostedScriptMessageHandler* handler = [MOSAICHostedScriptMessageHandler new];
     handler.manager = self;
     handler.state = state;
@@ -353,14 +367,16 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
 }
 
 - (NSData*)consumeSidecar:(NSString*)relative inputKey:(NSString*)inputKey expectedLength:(NSUInteger)expectedLength {
-    NSString* safeKey = inputKey.length > 0 ? inputKey : @"";
-    NSString* prefix = [NSString stringWithFormat:@"MosaicRunner/webview-sidecars/%@/", safeKey];
-    if (safeKey.length == 0 || ![relative hasPrefix:prefix]) return nil;
+    NSString* safeKey = inputKey.length > 0 ? inputKey : nil;
+    NSString* prefix = safeKey.length > 0
+        ? [NSString stringWithFormat:@"MosaicRunner/webview-sidecars/%@/", safeKey] : nil;
+    if (safeKey.length == 0 || relative.length == 0 || ![relative hasPrefix:prefix]) return nil;
     NSString* leaf = [relative substringFromIndex:prefix.length];
     if (leaf.length == 0 || [leaf containsString:@"/"] || [leaf containsString:@".."] ||
         ![leaf.pathExtension isEqualToString:@"bin"]) return nil;
 
-    NSString* group = MOSAICRunnerAppGroupForInputKey(inputKey) ?: @"group.dev.mosaic.shared";
+    NSString* group = MOSAICRunnerAppGroupForInputKey(safeKey);
+    if (group.length == 0) return nil;
     NSURL* groupURL = [NSFileManager.defaultManager
         containerURLForSecurityApplicationGroupIdentifier:group];
     if (groupURL == nil) return nil;
@@ -388,7 +404,11 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
 
     if ([op isEqualToString:@"destroy"]) [self destroyState:state];
     else if ([op isEqualToString:@"addUserScript"]) [self addUserScriptRecord:record state:state];
-    else if ([op isEqualToString:@"removeAllUserScripts"]) MosaicHostedSendObject(state.userContentController, "removeAllUserScripts", nil);
+    else if ([op isEqualToString:@"removeAllUserScripts"]) {
+        SEL selector = sel_registerName("removeAllUserScripts");
+        if ([state.userContentController respondsToSelector:selector])
+            ((void (*)(id, SEL))objc_msgSend)(state.userContentController, selector);
+    }
     else if ([op isEqualToString:@"addScriptMessageHandler"]) [self addMessageHandlerRecord:record state:state];
     else if ([op isEqualToString:@"removeScriptMessageHandler"]) {
         NSString* name = [record[@"name"] isKindOfClass:NSString.class] ? record[@"name"] : nil;
