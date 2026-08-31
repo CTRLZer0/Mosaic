@@ -1,9 +1,11 @@
-name: GPU Execution Prototype
+name: Mosaic XEC
 
 on:
   pull_request:
     paths:
+      - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'tests/unit/xec_*_test.cpp'
       - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
@@ -11,10 +13,13 @@ on:
   push:
     branches: [main]
     paths:
+      - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'tests/unit/xec_*_test.cpp'
       - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
+      - '.github/workflows/gpu-exec.yml'
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ env:
   CMAKE_GENERATOR: Ninja
 
 jobs:
-  metal-gpu-exec:
+  xec:
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -38,9 +43,9 @@ jobs:
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
 
-      - name: Configure experimental GPU execution
+      - name: Configure Mosaic XEC
         run: >-
-          cmake -B build-gpuexec -G Ninja
+          cmake -B build-xec -G Ninja
           -DMOSAIC_BUILD_TESTS=ON
           -DMOSAIC_BUILD_DBT=OFF
           -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
@@ -48,7 +53,12 @@ jobs:
           -DMOSAIC_WARNINGS_AS_ERRORS=ON
 
       - name: Build
-        run: cmake --build build-gpuexec
+        run: cmake --build build-xec
 
-      - name: GPU execution contract
-        run: ctest --test-dir build-gpuexec -R gpu_execution_engine_contracts --output-on-failure
+      - name: XEC contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-xec \
+            -R '^(xec_.*|gpu_execution_engine_contracts)$' \
+            --output-on-failure
