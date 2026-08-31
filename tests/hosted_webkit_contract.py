@@ -48,6 +48,7 @@ host = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebView.inc")
 host_header = read(HOST_INCLUDE / "MosaicGuestConsoleController+HostedWebView.h")
 host_module = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebView.mm")
 host_core = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCore.inc")
+host_edges = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewEdgeCases.inc")
 host_config = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewConfiguration.inc")
 host_new_windows = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewNewWindows.inc")
 host_modern_js = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc")
@@ -190,6 +191,14 @@ for token in (
 forbid(guest_frames, "frameURL", "frame identity must not be URL-based")
 require(host_frames, "not a logical frame across callbacks", "transient frame semantics")
 require(host_frames, "MosaicHostedSendInvalidFrameResult", "evicted frame fail-closed")
+require(host_frames, "MosaicHostedArmDecisionFallback", "frame-aware navigation fallback")
+require(host_frames, "shouldPerformDownload", "frame-aware navigation download semantics")
+require(host_frames,
+        "webView:decidePolicyForNavigationAction:decisionHandler:",
+        "frame-aware native navigation delegate")
+forbid(host_frames, "mosaic_frameSnapshotDecideNavigationAction",
+       "navigation manager must have one owner")
+require(host_edges, "mosaic_decideNavigationAction", "authoritative navigation manager")
 
 # Modern JS stays native. The old frameURL record remains only as a fail-closed
 # compatibility path; current guest calls use frameToken through the snapshot bridge.
