@@ -1,4 +1,7 @@
 # Mosaic Milestones
+# 2026-08-26 — FreeCAD running on IpadOS!
+<img width="2816" height="1940" alt="image" src="https://github.com/user-attachments/assets/1a5280e5-a348-4328-8468-ffa6ab77bcf3" />
+
 
 ## 2026-08-26 — First AppKit window on iPadOS
 
