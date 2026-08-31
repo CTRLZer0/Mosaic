@@ -12,6 +12,7 @@
  * - platform/art/libdexfile/dex
  * - platform/frameworks/base/core/java/android/app/Activity.java
  * Changelog:
+ * - 2026-08-31: cache method/type/string lookups after validated DEX load.
  * - 2026-08-31: add string/view semantic object state for basic Activity content.
  * - 2026-08-31: initial recursive app/framework invoke executor.
  */
@@ -105,12 +106,28 @@ private:
     struct LoadedDex {
         std::string entryName;
         std::vector<uint8_t> bytes;
+
+        // DEX is checksum/structure validated once when the execution context
+        // is created. Cache semantic pool lookups so hot invokes/constants do
+        // not repeatedly walk and checksum the same image.
+        mutable std::unordered_map<uint32_t, DexMethodReference> methodReferences;
+        mutable std::unordered_map<uint32_t, std::string> typeDescriptors;
+        mutable std::unordered_map<uint32_t, AndroidObjectHandle> stringObjects;
     };
 
     class MethodDelegate;
 
     AndroidObjectInfo* mutableObject(AndroidObjectHandle handle) noexcept;
     core::Status internString(std::string value, AndroidObjectHandle& out);
+    core::Status cachedMethodReference(const LoadedDex& dex,
+                                       uint32_t methodIndex,
+                                       DexMethodReference& out);
+    core::Status cachedTypeDescriptor(const LoadedDex& dex,
+                                      uint32_t typeIndex,
+                                      std::string& out);
+    core::Status cachedStringObject(const LoadedDex& dex,
+                                    uint32_t stringIndex,
+                                    AndroidObjectHandle& out);
 
     core::Status executeDefinedMethodInternal(const LoadedDex& dex,
                                               const DexMethodDefinition& method,
