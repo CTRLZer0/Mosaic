@@ -36,6 +36,12 @@ int main() {
     assert(AArch64Encoder::subImmediate32(31, 2, 5, true, word));
     assert(word == 0x7100145FU);
 
+    // Host SP frame management for callee-saved x19-x24.
+    assert(AArch64Encoder::subImmediate64(31, 31, 48, false, word));
+    assert(word == 0xD100C3FFU);
+    assert(AArch64Encoder::addImmediate64(31, 31, 48, false, word));
+    assert(word == 0x9100C3FFU);
+
     assert(AArch64Encoder::addRegister32(0, 1, 2, false, word));
     assert(word == 0x0B020020U);
     assert(AArch64Encoder::addRegister32(0, 1, 2, true, word));
@@ -72,8 +78,19 @@ int main() {
     assert(word == 0xB9401003U);
     assert(AArch64Encoder::storeUnsignedImmediate32(20, 0, 56, word));
     assert(word == 0xB9003814U);
-    assert(AArch64Encoder::storeUnsignedImmediate32(17, 1, 20, word));
-    assert(word == 0xB9001431U);
+
+    assert(AArch64Encoder::storeUnsignedImmediate64(19, 31, 0, word));
+    assert(word == 0xF90003F3U);
+    assert(AArch64Encoder::storeUnsignedImmediate64(20, 31, 8, word));
+    assert(word == 0xF90007F4U);
+    assert(AArch64Encoder::storeUnsignedImmediate64(24, 31, 40, word));
+    assert(word == 0xF90017F8U);
+    assert(AArch64Encoder::loadUnsignedImmediate64(19, 31, 0, word));
+    assert(word == 0xF94003F3U);
+    assert(AArch64Encoder::loadUnsignedImmediate64(20, 31, 8, word));
+    assert(word == 0xF94007F4U);
+    assert(AArch64Encoder::loadUnsignedImmediate64(24, 31, 40, word));
+    assert(word == 0xF94017F8U);
 
     assert(AArch64Encoder::branchRegister(5, word));
     assert(word == 0xD61F00A0U);
@@ -94,10 +111,12 @@ int main() {
                                                AOT32Condition::Equal, word));
     assert(!AArch64Encoder::branchConditional(4, AOT32Condition::Always, word));
     assert(!AArch64Encoder::addImmediate32(0, 1, 4096, false, word));
+    assert(!AArch64Encoder::addImmediate64(0, 1, 4096, false, word));
     assert(!AArch64Encoder::movz32(0, 1, 8, word));
     assert(!AArch64Encoder::loadUnsignedImmediate16(0, 1, 3, word));
     assert(!AArch64Encoder::loadUnsignedImmediate32(0, 1, 2, word));
     assert(!AArch64Encoder::storeUnsignedImmediate32(0, 1, 0x4000U, word));
+    assert(!AArch64Encoder::loadUnsignedImmediate64(0, 1, 4, word));
     assert(!AArch64Encoder::branchRegister(32, word));
     assert(!AArch64Encoder::andRegister32(32, 0, 1, word));
 
