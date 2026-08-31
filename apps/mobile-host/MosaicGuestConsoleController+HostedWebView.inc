@@ -6,7 +6,7 @@
  * Module: composes the single native iPadOS WKWebView provider with generic
  *         desktop WebKit lifecycle, UI-delegate, JavaScript/content-world,
  *         downloads/authentication, navigation state, data artifacts,
- *         data-store and deterministic pre-init configuration.
+ *         content rules, data-store and deterministic pre-init configuration.
  */
 
 #include "MosaicGuestConsoleController+HostedWebViewCore.inc"
@@ -20,6 +20,7 @@
 #include "MosaicGuestConsoleController+HostedWebViewAuthentication.inc"
 #include "MosaicGuestConsoleController+HostedWebViewNavigation.inc"
 #include "MosaicGuestConsoleController+HostedWebViewFind.inc"
+#include "MosaicGuestConsoleController+HostedWebViewContentRules.inc"
 #include "MosaicGuestConsoleController+HostedWebViewArtifacts.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConfiguration.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc"
