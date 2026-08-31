@@ -7,6 +7,7 @@
  *         SurfaceSlot transport. Window state remains owned by WindowServer;
  *         this file owns no Android-specific compositor or graphics backend.
  * Changelog:
+ * - 2026-08-31: centralize retryable metadata + slot-path announcement.
  * - 2026-08-31: initial SurfaceSlot-first Android frame path.
  */
 #include <mosaic/android/AndroidPlatformBackend.h>
@@ -59,6 +60,55 @@ fs::path slotRoot(const MosaicAndroidBackendConfig& config,
 }
 
 }  // namespace
+
+core::Status MosaicAndroidBackend::flushWindowPresentation(AndroidWindowID windowID,
+                                                            std::string_view inputKey,
+                                                            uint32_t screenWidth,
+                                                            uint32_t screenHeight,
+                                                            bool alive) {
+    if (config_.transport == nullptr || windowServer_ == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "Android presentation transport is unavailable");
+    }
+    if (!core::isGuestWindowProtocolToken(inputKey) || windowID == 0 ||
+        screenWidth == 0 || screenHeight == 0 ||
+        screenWidth > core::kGuestWindowMaximumExtent ||
+        screenHeight > core::kGuestWindowMaximumExtent) {
+        return invalid("Android presentation metadata is invalid");
+    }
+
+    AndroidWindowSurface metadata;
+    metadata.inputKey.assign(inputKey);
+    metadata.windowID = windowID;
+    metadata.screenWidth = screenWidth;
+    metadata.screenHeight = screenHeight;
+    metadata.alive = alive;
+
+    auto slot = surfaceSlots_.find(windowID);
+    if (alive && slot != surfaceSlots_.end() && slot->second.file.valid()) {
+        metadata.surfaceWidth = slot->second.width;
+        metadata.surfaceHeight = slot->second.height;
+    }
+
+    auto status = transportStatus(
+        publishWindowSurface(metadata),
+        alive ? "Android window metadata publication"
+              : "Android window tombstone publication");
+    if (!status || !alive || slot == surfaceSlots_.end() ||
+        !slot->second.file.valid() || slot->second.announced) {
+        return status;
+    }
+
+    std::string marker = "__MOSAIC_SURFACE__";
+    marker.append(slot->second.file.path().string());
+    marker.push_back('\n');
+    status = transportStatus(
+        config_.transport->writeOutput(process::ProcessStream::Stdout, marker),
+        "Android SurfaceSlot path publication");
+    if (!status) return status;
+    slot->second.announced = true;
+    return core::Status::ok();
+}
 
 core::Status MosaicAndroidBackend::publishWindowBGRA(AndroidWindowID windowID,
                                                      std::span<const uint8_t> pixels,
@@ -126,32 +176,10 @@ core::Status MosaicAndroidBackend::publishWindowBGRA(AndroidWindowID windowID,
     auto status = record.file.publishBGRA(pixels, sourceStride);
     if (!status) return status;
 
-    if (!record.announced) {
-        // Geometry/z-order/focus are still published by WindowServer. The slot
-        // marker carries pixels only and is intentionally runtime-neutral.
-        AndroidWindowSurface metadata;
-        metadata.surfaceWidth = width;
-        metadata.surfaceHeight = height;
-        metadata.inputKey.assign(inputKey);
-        metadata.windowID = windowID;
-        metadata.screenWidth = screenWidth;
-        metadata.screenHeight = screenHeight;
-        metadata.alive = true;
-        status = transportStatus(publishWindowSurface(metadata),
-                                 "Android SurfaceSlot window metadata publication");
-        if (!status) return status;
-
-        std::string marker = "__MOSAIC_SURFACE__";
-        marker.append(record.file.path().string());
-        marker.push_back('\n');
-        status = transportStatus(
-            config_.transport->writeOutput(process::ProcessStream::Stdout, marker),
-            "Android SurfaceSlot path publication");
-        if (!status) return status;
-        record.announced = true;
-    }
-
-    return core::Status::ok();
+    // Steady-state frames stop here: generation is the synchronization signal.
+    // Only first mapping/remap needs a host protocol announcement.
+    if (record.announced) return core::Status::ok();
+    return flushWindowPresentation(windowID, inputKey, screenWidth, screenHeight, true);
 }
 
 }  // namespace mosaic::android
