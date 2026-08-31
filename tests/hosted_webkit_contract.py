@@ -33,6 +33,7 @@ guest_shared_store = read(GUEST_ROOT / "MosaicHostedWebKitSharedDataStore.inc")
 guest_process_pool = read(GUEST_ROOT / "MosaicHostedWebKitProcessPool.inc")
 guest_new_windows = read(GUEST_ROOT / "MosaicHostedWebKitNewWindows.inc")
 guest_modern_js = read(GUEST_ROOT / "MosaicHostedWebKitModernJavaScript.inc")
+guest_frames = read(GUEST_ROOT / "MosaicHostedWebKitFrameSnapshots.inc")
 guest_downloads = read(GUEST_ROOT / "MosaicHostedWebKitDownloads.inc")
 guest_download_resume = read(GUEST_ROOT / "MosaicHostedWebKitDownloadResume.inc")
 guest_upload = read(GUEST_ROOT / "MosaicHostedWebKitFileUpload.inc")
@@ -50,6 +51,7 @@ host_core = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCore.inc
 host_config = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewConfiguration.inc")
 host_new_windows = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewNewWindows.inc")
 host_modern_js = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc")
+host_frames = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewFrameSnapshots.inc")
 host_downloads = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewDownloads.inc")
 host_download_resume = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewDownloadResume.inc")
 host_upload = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewFileUpload.inc")
@@ -71,13 +73,15 @@ if legacy:
 for obsolete in (
     GUEST_ROOT / "MosaicHostedWebKitDataStoreModes.inc",
     HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewDataStoreModes.inc",
+    HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCoreHardening.inc",
 ):
     if ROOT.joinpath(obsolete).exists():
-        raise AssertionError(f"obsolete hosted WebKit mode bridge returned: {obsolete}")
+        raise AssertionError(f"obsolete hosted WebKit layer returned: {obsolete}")
 
 # Core composition: one guest facade and one separately compiled native provider.
 for token in (
     "MosaicHostedWebKitCore.inc",
+    "MosaicHostedWebKitFrameSnapshots.inc",
     "MosaicHostedWebKitSharedDataStore.inc",
     "MosaicHostedWebKitProcessPool.inc",
     "MosaicHostedWebKitNewWindows.inc",
@@ -88,6 +92,7 @@ for token in (
     require(guest, token, "guest composition")
 for token in (
     "MosaicGuestConsoleController+HostedWebViewCore.inc",
+    "MosaicGuestConsoleController+HostedWebViewFrameSnapshots.inc",
     "MosaicGuestConsoleController+HostedWebViewNewWindows.inc",
     "MosaicGuestConsoleController+HostedWebViewDownloadResume.inc",
     "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc",
@@ -164,12 +169,35 @@ require(host_new_windows, "MosaicHostedMaterializeNativeWebViewWithConfiguration
 require(guest_new_windows, "configuration.processPool = source.processPool",
         "child process-pool inheritance")
 
-# Modern JS stays native. Subframe targeting is intentionally not fabricated.
+# WKFrameInfo is a transient WebKit snapshot, not a Mosaic logical-frame model.
+# The exact native snapshot is retained behind an opaque bounded token and is
+# passed back to WebKit for frame-targeted JS; WebKit remains authoritative for
+# javaScriptInvalidFrameTarget when navigation makes that snapshot stale.
+for token in (
+    "mosaicFrameToken", "frameToken", "sourceFrame", "targetFrame",
+    "evaluateJavaScript:inFrame:inContentWorld:completionHandler:",
+    "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
+):
+    require(guest_frames, token, "guest frame snapshots")
+for token in (
+    "MosaicHostedFrameSnapshotLimit = 256", "MosaicHostedRetainFrameSnapshot",
+    "MosaicHostedNativeFrameSnapshot", "frameToken", "sourceFrame", "targetFrame",
+    "MosaicHostedFrameSnapshotPayload",
+    "evaluateJavaScript:inFrame:inContentWorld:completionHandler:",
+    "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:",
+):
+    require(host_frames, token, "host frame snapshots")
+forbid(guest_frames, "frameURL", "frame identity must not be URL-based")
+require(host_frames, "not a logical frame across callbacks", "transient frame semantics")
+require(host_frames, "MosaicHostedSendInvalidFrameResult", "evicted frame fail-closed")
+
+# Modern JS stays native. The old frameURL record remains only as a fail-closed
+# compatibility path; current guest calls use frameToken through the snapshot bridge.
 for token in ("WKContentWorld", "addScriptMessageHandlerWithReply", "callAsyncJavaScript"):
     require(guest_modern_js, token, "guest modern JavaScript")
     require(host_modern_js, token, "host modern JavaScript")
 require(host_modern_js, "non-main WKFrameInfo targeting requires a live native frame identity",
-        "subframe fail-closed")
+        "legacy frameURL fail-closed")
 
 # Large download resume data must not be silently truncated at the inline limit.
 for token in ("webViewDownloadBegan", "webViewDownloadDestination", "webViewDownloadFinished"):
