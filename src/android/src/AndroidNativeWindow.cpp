@@ -6,6 +6,7 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
+ * - 2026-09-01: synchronize metadata reads with geometry/recreation writes.
  * - 2026-08-31: add drawable-only WSI target creation for EGL/Vulkan.
  * - 2026-08-31: auto-retain registered production backend for by-reference creation.
  * - 2026-08-31: retain production backend ownership and propagate it to GPU surfaces.
@@ -193,9 +194,34 @@ core::Status AndroidNativeWindow::createGraphicsDrawable(AndroidGraphicsAPI api,
     return makeGraphicsTarget(api, true, out);
 }
 
+AndroidWindowID AndroidNativeWindow::windowID() const noexcept {
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    return config_.windowID;
+}
+
+uint32_t AndroidNativeWindow::width() const noexcept {
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    return config_.width;
+}
+
+uint32_t AndroidNativeWindow::height() const noexcept {
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    return config_.height;
+}
+
+AndroidNativeWindowFormat AndroidNativeWindow::format() const noexcept {
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    return config_.format;
+}
+
 bool AndroidNativeWindow::locked() const noexcept {
     std::lock_guard<std::mutex> lockGuard(mutex_);
     return locked_;
+}
+
+bool AndroidNativeWindow::ownsBackendLifetime() const noexcept {
+    std::lock_guard<std::mutex> lockGuard(mutex_);
+    return backendOwner_ != nullptr;
 }
 
 }  // namespace mosaic::android
