@@ -9,7 +9,7 @@ else()
         <integer>2</integer>
     </array>")
 endif()
-configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
+configure_file(config/Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
@@ -21,131 +21,194 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS AND NOT CMAKE_GENERATOR STREQUAL
 endif()
 
 set(MOSAIC_MOBILE_HOST_SOURCES
-    main.mm
+    # App bootstrap and onboarding.
+    app/main.mm
+    app/onboarding/MosaicStartupSetupController.mm
+
+    # Shared iOS platform storage glue.
     ../../src/platform/ios/MosaicSharedVFSStorage.m
-    MosaicZip.mm
-    MosaicDiskImage.mm
-    MosaicLibrary.mm
-    MosaicRuntime.mm
-    MosaicRuntimeUpdateService.mm
-    MosaicCompatibilityResourceSync.mm
-    MosaicSourceManagementController.mm
-    MosaicRuntimeSettingsController.mm
-    MosaicToolchainManager.mm
-    MosaicToolchainRefreshScheduler.mm
-    MosaicStartupSetupController.mm
-    MosaicMachO.mm
-    MosaicSigner.mm
-    MosaicCertificate.mm
-    MosaicLaunch.mm
-    MosaicLaunchValidation.mm
-    MosaicGuestPreparation.mm
-    MosaicRunnerExecution.mm
-    MosaicLocalGuestExecution.mm
-    MosaicQtQPAStaging.mm
-    MosaicRunnerTransport.mm
-    MosaicRunnerControl.mm
-    MosaicRunnerResourceManager.mm
-    MosaicInputTransport.mm
-    MosaicAppDetailSheet.mm
-    MosaicGuestConsoleController.mm
-    MosaicGuestConsoleController+LiveConsole.mm
-    MosaicGuestConsoleController+Lifecycle.mm
-    MosaicGuestConsoleController+MenuBridge.mm
-    MosaicGuestConsoleController+RemoteInput.mm
-    MosaicGuestConsoleController+QtBridge.mm
-    MosaicGuestConsoleController+QtWindows.mm
-    MosaicRemoteInputRouter.mm
-    MosaicMetalSurfaceView.mm
-    MosaicTerminalInputBridge.mm
-    MosaicLogManager.mm
-    MosaicLogFiltering.mm
-    MosaicDiagnosticsManager.mm
-    MosaicDiagnosticsController.mm
-    MosaicGraphicsRuntimeDiagnostics.mm
-    MosaicAppLogsController.mm
-    MosaicLogDetailController.mm
-    MosaicLogOverviewController.mm
-    MosaicOptionPickerController.mm
-    MosaicSettingsController.mm
-    MosaicSettingsSidebarController.mm
-    MosaicResponsiveSettingsController.mm
-    MosaicStorageSettingsController.mm
-    MosaicLibrarySettingsController.mm
-    MosaicAppearanceSettingsController.mm
-    MosaicPerformanceHUD.mm
-    MosaicPerformanceSettingsController.mm
-    MosaicAccountService.mm
-    MosaicBuiltInAccountProviders.mm
-    MosaicAccountController.mm
-    MosaicRunnerSlotCoordinator.mm
-    MosaicDeviceLabBridge.mm
-    MosaicDeviceLabBootstrap.mm
-    MosaicDeviceLabSettingsController.mm
-    MosaicDesktopAppearance.mm
-    MosaicDefaultWallpaperView.mm
-    MosaicDesktopLayoutStore.mm
-    MosaicDesktopIconGridView.mm
-    MosaicDesktopCustomizeController.mm
-    MosaicDesktopWindowView.mm
-    MosaicDesktopWindowView+WorkspaceState.mm
-    MosaicDesktopWindowView+MacChrome.mm
-    MosaicDesktopGuestLaunchCoordinator.mm
-    MosaicDesktopController+GuestLifecycle.mm
-    MosaicDesktopSystemWindowLifecycle.mm
-    MosaicDesktopController+DockVisibility.mm
-    MosaicFullscreenGestureCoordinator.mm
-    MosaicWorkspaceCoordinator.mm
-    MosaicWorkspaceCoordinator+FullscreenSpaces.mm
-    MosaicWorkspaceCoordinator+AnimatedPaging.mm
-    MosaicCommandPaletteController.mm
-    MosaicActivityCenter.mm
-    MosaicCompatibilityDoctor.mm
-    MosaicCompatibilityDoctorPickerController.mm
-    MosaicPerformanceCenterController.mm
-    MosaicVirtualFileSystem.mm
-    MosaicVirtualFileSystem+Creation.mm
-    MosaicVFSDestinationPickerController.mm
-    MosaicSystemFilesController.mm
-    MosaicSystemFilesController+Enhancements.mm
-    MosaicPhoneFilesController.mm
-    MosaicPhoneHomeStore.mm
-    MosaicPhoneHomeEditorController.mm
-    MosaicSystemTerminalController.mm
-    MosaicDesktopDockView.mm
-    MosaicDesktopDockView+VisibilityMenu.mm
-    MosaicDesktopController.mm
-    MosaicDesktopExperienceController.mm
-    MosaicDesktopExperienceController+SystemApps.mm
-    MosaicSceneDesktopExperienceController.mm
-    MosaicSceneDesktopExperienceController+NativeFullscreen.mm
-    MosaicExternalDisplayCoordinator.mm
-    MosaicPhoneExternalControlController.mm
-    MosaicPhoneController.mm
-    MosaicPhoneController+GuestLifecycle.mm
-    MosaicPhoneExperienceController.mm
-    MosaicScenePhoneExperienceController.mm
-    MosaicStoreClient.mm
-    MosaicStoreAppDetailController.mm
-    MosaicStoreVisualPolish.mm
-    MosaicStoreController.mm
-    MosaicGridController.mm
-    MosaicGridController+DesktopChrome.mm
-    MosaicGridController+ShortcutRouting.mm
-    MosaicHomeShortcut.mm
-    MosaicShortcutController.mm)
+
+    # Accounts and source/catalog management.
+    accounts/MosaicAccountService.mm
+    accounts/MosaicBuiltInAccountProviders.mm
+    accounts/MosaicAccountController.mm
+    sources/MosaicSourceManagementController.mm
+    toolchain/MosaicToolchainManager.mm
+    toolchain/MosaicToolchainRefreshScheduler.mm
+
+    # Storage and virtual filesystem.
+    storage/MosaicZip.mm
+    storage/MosaicDiskImage.mm
+    storage/vfs/MosaicVirtualFileSystem.mm
+    storage/vfs/MosaicVirtualFileSystem+Creation.mm
+    storage/vfs/MosaicVFSDestinationPickerController.mm
+
+    # Library and store surfaces.
+    library/MosaicLibrary.mm
+    library/MosaicAppDetailSheet.mm
+    store/MosaicStoreClient.mm
+    store/MosaicStoreAppDetailController.mm
+    store/MosaicStoreVisualPolish.mm
+    store/MosaicStoreController.mm
+
+    # Runtime, launch, runner, input, and signing.
+    runtime/MosaicRuntime.mm
+    runtime/MosaicRuntimeUpdateService.mm
+    runtime/execution/MosaicLaunch.mm
+    runtime/execution/MosaicLaunchValidation.mm
+    runtime/execution/MosaicGuestPreparation.mm
+    runtime/execution/MosaicLocalGuestExecution.mm
+    runtime/runner/MosaicRunnerExecution.mm
+    runtime/runner/MosaicRunnerTransport.mm
+    runtime/runner/MosaicRunnerControl.mm
+    runtime/runner/MosaicRunnerResourceManager.mm
+    runtime/runner/MosaicRunnerSlotCoordinator.mm
+    runtime/input/MosaicInputTransport.mm
+    runtime/input/MosaicRemoteInputRouter.mm
+    runtime/signing/MosaicMachO.mm
+    runtime/signing/MosaicSigner.mm
+    runtime/signing/MosaicCertificate.mm
+
+    # Compatibility and Qt staging.
+    compatibility/MosaicCompatibilityResourceSync.mm
+    compatibility/MosaicQtQPAStaging.mm
+    compatibility/MosaicCompatibilityDoctor.mm
+    compatibility/MosaicCompatibilityDoctorPickerController.mm
+
+    # Guest presentation.
+    ui/guest/MosaicGuestConsoleController.mm
+    ui/guest/MosaicGuestConsoleController+LiveConsole.mm
+    ui/guest/MosaicGuestConsoleController+Lifecycle.mm
+    ui/guest/MosaicGuestConsoleController+MenuBridge.mm
+    ui/guest/MosaicGuestConsoleController+RemoteInput.mm
+    ui/guest/MosaicGuestConsoleController+QtBridge.mm
+    ui/guest/MosaicGuestConsoleController+QtWindows.mm
+    ui/guest/MosaicMetalSurfaceView.mm
+
+    # Logging and diagnostics.
+    logging/MosaicLogManager.mm
+    logging/MosaicLogFiltering.mm
+    logging/MosaicAppLogsController.mm
+    logging/MosaicLogDetailController.mm
+    logging/MosaicLogOverviewController.mm
+    diagnostics/MosaicDiagnosticsManager.mm
+    diagnostics/MosaicDiagnosticsController.mm
+    diagnostics/MosaicGraphicsRuntimeDiagnostics.mm
+    diagnostics/performance/MosaicPerformanceHUD.mm
+    diagnostics/performance/MosaicPerformanceSettingsController.mm
+    diagnostics/performance/MosaicPerformanceCenterController.mm
+
+    # Settings.
+    settings/MosaicOptionPickerController.mm
+    settings/MosaicSettingsController.mm
+    settings/MosaicSettingsSidebarController.mm
+    settings/MosaicResponsiveSettingsController.mm
+    settings/MosaicStorageSettingsController.mm
+    settings/MosaicLibrarySettingsController.mm
+    settings/MosaicAppearanceSettingsController.mm
+    settings/MosaicRuntimeSettingsController.mm
+
+    # Device Lab.
+    device-lab/MosaicDeviceLabBridge.mm
+    device-lab/MosaicDeviceLabBootstrap.mm
+    device-lab/MosaicDeviceLabSettingsController.mm
+
+    # Shared UI and home grid.
+    ui/common/MosaicCommandPaletteController.mm
+    ui/common/MosaicActivityCenter.mm
+    ui/home/MosaicGridController.mm
+    ui/home/MosaicGridController+DesktopChrome.mm
+    ui/home/MosaicGridController+ShortcutRouting.mm
+    ui/home/MosaicHomeShortcut.mm
+    ui/home/MosaicShortcutController.mm
+
+    # Desktop experience.
+    ui/desktop/MosaicDesktopAppearance.mm
+    ui/desktop/MosaicDefaultWallpaperView.mm
+    ui/desktop/MosaicDesktopLayoutStore.mm
+    ui/desktop/MosaicDesktopIconGridView.mm
+    ui/desktop/MosaicDesktopCustomizeController.mm
+    ui/desktop/MosaicDesktopWindowView.mm
+    ui/desktop/MosaicDesktopWindowView+WorkspaceState.mm
+    ui/desktop/MosaicDesktopWindowView+MacChrome.mm
+    ui/desktop/MosaicDesktopGuestLaunchCoordinator.mm
+    ui/desktop/MosaicDesktopController+GuestLifecycle.mm
+    ui/desktop/MosaicDesktopSystemWindowLifecycle.mm
+    ui/desktop/MosaicDesktopController+DockVisibility.mm
+    ui/desktop/MosaicFullscreenGestureCoordinator.mm
+    ui/desktop/MosaicWorkspaceCoordinator.mm
+    ui/desktop/MosaicWorkspaceCoordinator+FullscreenSpaces.mm
+    ui/desktop/MosaicWorkspaceCoordinator+AnimatedPaging.mm
+    ui/desktop/MosaicDesktopDockView.mm
+    ui/desktop/MosaicDesktopDockView+VisibilityMenu.mm
+    ui/desktop/MosaicDesktopController.mm
+    ui/desktop/MosaicDesktopExperienceController.mm
+    ui/desktop/MosaicDesktopExperienceController+SystemApps.mm
+    ui/desktop/MosaicSceneDesktopExperienceController.mm
+    ui/desktop/MosaicSceneDesktopExperienceController+NativeFullscreen.mm
+    ui/desktop/MosaicExternalDisplayCoordinator.mm
+
+    # Phone experience.
+    ui/phone/MosaicPhoneFilesController.mm
+    ui/phone/MosaicPhoneHomeStore.mm
+    ui/phone/MosaicPhoneHomeEditorController.mm
+    ui/phone/MosaicPhoneExternalControlController.mm
+    ui/phone/MosaicPhoneController.mm
+    ui/phone/MosaicPhoneController+GuestLifecycle.mm
+    ui/phone/MosaicPhoneExperienceController.mm
+    ui/phone/MosaicScenePhoneExperienceController.mm
+
+    # System files and terminal.
+    system/files/MosaicSystemFilesController.mm
+    system/files/MosaicSystemFilesController+Enhancements.mm
+    system/terminal/MosaicSystemTerminalController.mm
+    system/terminal/MosaicTerminalInputBridge.mm
+    system/terminal/MosaicCLITrampoline.mm)
 
 set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES
     ../../apple/MosaicShared/DeviceLabModels.swift
     ../../apple/MosaicShared/DeviceLabProtocol.swift
     ../../apple/MosaicShared/DeviceLabNetworking.swift
     ../../apple/MosaicShared/DeviceLabSession.swift
-    MosaicDeviceLabService.swift)
+    device-lab/MosaicDeviceLabService.swift)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_SOURCES}
     ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES})
-target_sources(mosaic_mobile_host PRIVATE MosaicEmbeddedExit.c)
+target_sources(mosaic_mobile_host PRIVATE
+    runtime/execution/MosaicEmbeddedExit.c)
+
+# Keep Objective-C imports local and readable after splitting the host into
+# feature modules. Headers continue to use their existing MosaicFoo.h names;
+# only the build system owns knowledge of the physical module layout.
+target_include_directories(mosaic_mobile_host PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/accounts
+    ${CMAKE_CURRENT_SOURCE_DIR}/app
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/onboarding
+    ${CMAKE_CURRENT_SOURCE_DIR}/compatibility
+    ${CMAKE_CURRENT_SOURCE_DIR}/device-lab
+    ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics
+    ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics/performance
+    ${CMAKE_CURRENT_SOURCE_DIR}/library
+    ${CMAKE_CURRENT_SOURCE_DIR}/logging
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/execution
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/input
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/runner
+    ${CMAKE_CURRENT_SOURCE_DIR}/runtime/signing
+    ${CMAKE_CURRENT_SOURCE_DIR}/settings
+    ${CMAKE_CURRENT_SOURCE_DIR}/sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/storage
+    ${CMAKE_CURRENT_SOURCE_DIR}/storage/vfs
+    ${CMAKE_CURRENT_SOURCE_DIR}/store
+    ${CMAKE_CURRENT_SOURCE_DIR}/system/files
+    ${CMAKE_CURRENT_SOURCE_DIR}/system/terminal
+    ${CMAKE_CURRENT_SOURCE_DIR}/toolchain
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/common
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/desktop
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/guest
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/home
+    ${CMAKE_CURRENT_SOURCE_DIR}/ui/phone)
 
 if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
     target_sources(mosaic_mobile_host PRIVATE MosaicTerminalExtensionProcessBridge.swift)
@@ -222,7 +285,7 @@ set_target_properties(mosaic_mobile_host PROPERTIES
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
     XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER
-        "${CMAKE_CURRENT_SOURCE_DIR}/MosaicDeviceLab-Bridging-Header.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/device-lab/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
@@ -231,7 +294,7 @@ if(MOSAIC_DEVELOPMENT_TEAM)
         XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${MOSAIC_DEVELOPMENT_TEAM}"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "dev.mosaic.Mobile"
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS
-            "${CMAKE_CURRENT_SOURCE_DIR}/MosaicMobile.entitlements")
+            "${CMAKE_CURRENT_SOURCE_DIR}/config/MosaicMobile.entitlements")
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
