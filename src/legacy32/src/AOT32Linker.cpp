@@ -109,12 +109,47 @@ core::Status appendStoreConstant(uint32_t value,
     return appendStore(AOT32ExecutionABI::kScratchNewFlags, base, offset, words);
 }
 
+core::Status appendHostSaveFrame(std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = AArch64Encoder::subImmediate64(
+        31U, 31U, AOT32ExecutionABI::kHostSaveAreaBytes, false, word);
+    if (!(status = appendWord(status, word, words))) return status;
+
+    uint16_t offset = 0;
+    for (uint8_t reg = AOT32ExecutionABI::kHostSavedFirst;
+         reg <= AOT32ExecutionABI::kHostSavedLast; ++reg) {
+        status = AArch64Encoder::storeUnsignedImmediate64(reg, 31U, offset, word);
+        if (!(status = appendWord(status, word, words))) return status;
+        offset = static_cast<uint16_t>(offset + sizeof(uint64_t));
+    }
+    return core::Status::ok();
+}
+
+core::Status appendHostRestoreFrame(std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    core::Status status;
+    uint16_t offset = 0;
+    for (uint8_t reg = AOT32ExecutionABI::kHostSavedFirst;
+         reg <= AOT32ExecutionABI::kHostSavedLast; ++reg) {
+        status = AArch64Encoder::loadUnsignedImmediate64(reg, 31U, offset, word);
+        if (!(status = appendWord(status, word, words))) return status;
+        offset = static_cast<uint16_t>(offset + sizeof(uint64_t));
+    }
+
+    status = AArch64Encoder::addImmediate64(
+        31U, 31U, AOT32ExecutionABI::kHostSaveAreaBytes, false, word);
+    return appendWord(status, word, words);
+}
+
 core::Status appendEntryTrampoline(const AOT32RegisterMap& registers,
                                    std::vector<uint32_t>& words) {
+    auto status = appendHostSaveFrame(words);
+    if (!status) return status;
+
     // x3 is the fourth host ABI argument only until guest r0 is loaded into w3.
     // Preserve the direct guest-memory arena base in reserved x23 first.
     uint32_t word = 0;
-    auto status = AArch64Encoder::orrRegister64(
+    status = AArch64Encoder::orrRegister64(
         AOT32ExecutionABI::kGuestMemoryBase, 31U,
         AOT32ExecutionABI::kGuestMemoryArgument, word);
     if (!(status = appendWord(status, word, words))) return status;
@@ -164,7 +199,6 @@ core::Status appendCPSRSpill(AOT32BlockMode mode,
                                            AOT32ExecutionABI::kScratchOldFlags, word);
     if (!(status = appendWord(status, word, words))) return status;
 
-    // Refresh the architectural T bit from the block whose boundary was taken.
     if (!(status = appendConstant32(AOT32ExecutionABI::kScratchNewFlags,
                                     0xFFFFFFDFU, words))) return status;
     status = AArch64Encoder::andRegister32(AOT32ExecutionABI::kCPSRShadow,
@@ -271,6 +305,7 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
                                        AOT32ExecutionABI::kExitPointer,
                                        offsetof(AOT32RuntimeExit, targetMode), words))) return status;
 
+    if (!(status = appendHostRestoreFrame(words))) return status;
     status = AArch64Encoder::returnRegister(AOT32ExecutionABI::kHostLinkRegister, word);
     return appendWord(status, word, words);
 }
