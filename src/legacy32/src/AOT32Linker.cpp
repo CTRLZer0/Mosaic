@@ -218,6 +218,7 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
                               const AOT32RegisterMap& registers,
                               AOT32BlockMode sourceMode,
                               std::vector<uint32_t>& words) {
+    uint32_t word = 0;
     auto status = appendStoreConstant(static_cast<uint32_t>(reason),
                                       AOT32ExecutionABI::kExitPointer,
                                       offsetof(AOT32RuntimeExit, reason), words);
@@ -231,6 +232,11 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
         uint8_t targetRegister = 0;
         if (!(status = registers.resolve(terminal.rm, targetRegister))) return status;
         if (!(status = appendStore(targetRegister,
+                                   AOT32ExecutionABI::kExitPointer,
+                                   offsetof(AOT32RuntimeExit, targetAddress), words))) return status;
+    } else if (terminal.op == AOT32IROp::PopRegisters &&
+               (terminal.registerMask() & (1U << 15U)) != 0) {
+        if (!(status = appendStore(AOT32ExecutionABI::kGuestAddressScratch,
                                    AOT32ExecutionABI::kExitPointer,
                                    offsetof(AOT32RuntimeExit, targetAddress), words))) return status;
     } else if (!(status = appendStoreConstant(0,
@@ -253,12 +259,14 @@ core::Status appendExitRecord(AOT32RuntimeExitReason reason,
                                        AOT32ExecutionABI::kExitPointer,
                                        offsetof(AOT32RuntimeExit, immediate), words))) return status;
 
-    const AOT32TargetMode mode =
-        terminal.op == AOT32IROp::BranchRegister || terminal.op == AOT32IROp::CallRegister
-            ? AOT32TargetMode::FromAddressBit0
-            : (sourceMode == AOT32BlockMode::Thumb
-                   ? AOT32TargetMode::Thumb
-                   : AOT32TargetMode::Arm);
+    const bool dynamicMode = terminal.op == AOT32IROp::BranchRegister ||
+                             terminal.op == AOT32IROp::CallRegister ||
+                             terminal.op == AOT32IROp::PopRegisters;
+    const AOT32TargetMode mode = dynamicMode
+        ? AOT32TargetMode::FromAddressBit0
+        : (sourceMode == AOT32BlockMode::Thumb
+               ? AOT32TargetMode::Thumb
+               : AOT32TargetMode::Arm);
     if (!(status = appendStoreConstant(static_cast<uint32_t>(mode),
                                        AOT32ExecutionABI::kExitPointer,
                                        offsetof(AOT32RuntimeExit, targetMode), words))) return status;
@@ -358,7 +366,13 @@ core::Status appendTerminal(PendingBlock& block,
 
         case AOT32IROp::BranchRegister:
         case AOT32IROp::CallRegister:
-        case AOT32IROp::SupervisorCall: {
+        case AOT32IROp::SupervisorCall:
+        case AOT32IROp::PopRegisters: {
+            if (terminal.op == AOT32IROp::PopRegisters &&
+                (terminal.registerMask() & (1U << 15U)) == 0) {
+                return invalid("AOT32 linker received non-terminal POP");
+            }
+
             AOT32RuntimeExitReason reason = AOT32RuntimeExitReason::IndirectBranch;
             if (terminal.op == AOT32IROp::CallRegister) {
                 reason = AOT32RuntimeExitReason::IndirectCall;
