@@ -1,17 +1,16 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# MetalExecutionSessionV2.mm is a staged replacement under review. Keep it in
-# the tree for focused review without compiling two createGPUExecutionSession
-# definitions into the same archive. The switch happens atomically once the V2
-# Objective-C++ contract is reviewed.
+# Keep the previous persistent-session implementation as a short-lived review
+# reference while V2 receives physical-device validation. Only one file may
+# define createGPUExecutionSession in the archive.
 set_source_files_properties(
-    src/MetalExecutionSessionV2.mm
+    src/MetalExecutionSession.mm
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 if(APPLE)
     set_source_files_properties(
         src/MetalExecutionEngine.mm
-        src/MetalExecutionSession.mm
+        src/MetalExecutionSessionV2.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     find_library(MOSAIC_GPUEXEC_FOUNDATION_FRAMEWORK Foundation REQUIRED)
     find_library(MOSAIC_GPUEXEC_METAL_FRAMEWORK Metal REQUIRED)
@@ -23,6 +22,6 @@ else()
     # hosts, but Objective-C++ Metal implementations must not be compiled.
     set_source_files_properties(
         src/MetalExecutionEngine.mm
-        src/MetalExecutionSession.mm
+        src/MetalExecutionSessionV2.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
 endif()
