@@ -32,7 +32,6 @@ struct Capabilities {
     bool available = false;
     bool runtimeMetalCompilation = false;
     bool sharedStorage = false;
-    bool persistentSessions = false;
     bool indirectCompute = false;
     bool dynamicFunctions = false;
     uint32_t threadExecutionWidth = 0;
@@ -74,15 +73,22 @@ public:
     [[nodiscard]] virtual SessionSnapshot snapshot() const = 0;
 };
 
+[[nodiscard]] std::unique_ptr<GPUExecutionSession> createGPUExecutionSession(
+    const SessionDescriptor& descriptor,
+    std::string& diagnostic);
+
 class GPUExecutionEngine {
 public:
     virtual ~GPUExecutionEngine() = default;
 
     [[nodiscard]] virtual Capabilities capabilities() const = 0;
     [[nodiscard]] virtual RunResult run(const RunRequest& request) = 0;
-    [[nodiscard]] virtual std::unique_ptr<GPUExecutionSession> createSession(
+
+    [[nodiscard]] std::unique_ptr<GPUExecutionSession> createSession(
         const SessionDescriptor& descriptor,
-        std::string& diagnostic) = 0;
+        std::string& diagnostic) const {
+        return createGPUExecutionSession(descriptor, diagnostic);
+    }
 
     [[nodiscard]] static std::unique_ptr<GPUExecutionEngine> create();
 };
