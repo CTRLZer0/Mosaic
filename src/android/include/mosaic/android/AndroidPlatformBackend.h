@@ -7,6 +7,8 @@
  *         reuses Mosaic core services instead of maintaining parallel VFS,
  *         process, graphics or windowing implementations.
  * Changelog:
+ * - 2026-08-31: bind Android graphics selection to Mosaic provider/presentation policy.
+ * - 2026-08-31: allow Android sessions to share the host WindowServer instance.
  * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
  * - 2026-08-31: route Android window identity/focus/input through WindowServer.
  * - 2026-08-31: initial Mosaic-backed platform contract.
@@ -31,9 +33,16 @@ namespace mosaic::android {
 enum class AndroidLogPriority : uint8_t { Verbose, Debug, Info, Warn, Error, Fatal };
 enum class AndroidGraphicsAPI : uint8_t { OpenGLES, Vulkan, Raster };
 
+/// Result of routing an Android graphics API through Mosaic's existing graphics
+/// registry. Android never owns a provider implementation: ANGLE, MoltenVK and
+/// native Mosaic backends remain selected/loaded by mosaic::graphics.
 struct AndroidGraphicsSelection {
     uint32_t mosaicBackend = UINT32_MAX;
     std::string backendName;
+    uint32_t presentationTransport = UINT32_MAX;
+    std::string presentationName;
+    bool hardwareAccelerated = false;
+    bool metalBacked = false;
 };
 
 struct AndroidSystemMount {
@@ -50,6 +59,11 @@ struct MosaicAndroidBackendConfig {
     process::SandboxMode sandboxMode = process::SandboxMode::Strict;
     std::vector<AndroidSystemMount> systemMounts;
     std::shared_ptr<process::ProcessTransport> transport;
+
+    /// Preferred production path: use the same WindowServer already owned by
+    /// the Mosaic workspace/session host. A private instance is created only
+    /// for standalone tests/tools that do not supply a host server.
+    windowserver::WindowServer* windowServer = nullptr;
 };
 
 using AndroidWindowID = windowserver::WindowID;
@@ -81,6 +95,10 @@ public:
                                               std::string_view message) = 0;
     virtual std::vector<process::ProcessSignal> takeSignals(size_t maximum) = 0;
 
+    /// Reuses Mosaic's existing provider registry and presentation bridge.
+    /// OpenGL ES prefers the staged ANGLE-to-Metal provider, Vulkan prefers the
+    /// staged MoltenVK-to-Metal provider, and cross-process presentation uses
+    /// Mosaic's IOSurface transport consumed by the shared Metal compositor.
     virtual core::Status selectGraphicsBackend(AndroidGraphicsAPI api,
                                                bool presentation,
                                                AndroidGraphicsSelection& out) const = 0;
@@ -135,14 +153,17 @@ public:
     const process::ApplicationContainer& container() const noexcept { return container_; }
     const process::SandboxPolicy& sandbox() const noexcept { return sandbox_; }
     const vfs::VirtualFileSystem& vfs() const noexcept { return vfs_; }
-    const windowserver::WindowServer* windowServer() const noexcept { return windowServer_.get(); }
+    const windowserver::WindowServer* windowServer() const noexcept { return windowServer_; }
+    windowserver::WindowServer* windowServer() noexcept { return windowServer_; }
+    bool ownsWindowServer() const noexcept { return ownedWindowServer_ != nullptr; }
 
 private:
     MosaicAndroidBackendConfig config_;
     process::ApplicationContainer container_;
     process::SandboxPolicy sandbox_;
     vfs::VirtualFileSystem vfs_;
-    std::unique_ptr<windowserver::WindowServer> windowServer_;
+    std::unique_ptr<windowserver::WindowServer> ownedWindowServer_;
+    windowserver::WindowServer* windowServer_ = nullptr;
 };
 
 }  // namespace mosaic::android
