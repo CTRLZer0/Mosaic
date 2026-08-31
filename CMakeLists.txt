@@ -34,6 +34,8 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
+    "Build the experimental Android/APK runtime foundation" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -63,6 +65,9 @@ add_subdirectory(src/exec)
 add_subdirectory(src/aot)
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
+endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    add_subdirectory(src/android)
 endif()
 add_subdirectory(src/runtime)
 
@@ -99,6 +104,11 @@ endif()
 
 if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
+    if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+        add_executable(mosaic_android_apk_package_test tests/unit/android_apk_package_test.cpp)
+        target_link_libraries(mosaic_android_apk_package_test PRIVATE mosaic::android)
+        add_test(NAME android_apk_package_contracts COMMAND mosaic_android_apk_package_test)
+    endif()
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
     find_package(Python3 COMPONENTS Interpreter QUIET)
