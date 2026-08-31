@@ -56,7 +56,11 @@
 #include "MosaicHostedWebKitContentRules.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCookieAdvanced
 #include "MosaicHostedWebKitCookieAdvanced.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+#include "MosaicHostedWebKitWebsiteData.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitOrdering.inc"
