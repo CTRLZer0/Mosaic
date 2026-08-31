@@ -79,15 +79,18 @@ jobs:
         run: |
           set -euo pipefail
           cmake --build build-android --target \
+            mosaic_guest_window_protocol_test \
             mosaic_android_apk_package_test \
             mosaic_android_manifest_test \
-            mosaic_android_dex_test
+            mosaic_android_dex_test \
+            mosaic_android_elf_test \
+            mosaic_android_platform_backend_test
       - name: Test Android core
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build-android \
-            -R '^android_(apk_package|manifest|dex)_contracts$' \
+            -R '^(guest_window_protocol|android_(apk_package|manifest|dex|elf|platform_backend))_contracts$' \
             --output-on-failure
 
   swiftpm:
