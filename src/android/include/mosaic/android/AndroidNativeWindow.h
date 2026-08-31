@@ -10,6 +10,7 @@
  * - frameworks/native/libs/nativewindow/include/system/window.h
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-09-01: synchronize native-window metadata snapshots with geometry changes.
  * - 2026-08-31: expose drawable-only graphics creation for EGL WSI.
  * - 2026-08-31: retain production platform backend across acquired NDK handles.
  * - 2026-08-31: initial WindowServer/SurfaceSlot-backed native window contract.
@@ -81,12 +82,15 @@ public:
     core::Status createGraphicsDrawable(AndroidGraphicsAPI api,
                                         AndroidGraphicsSurface& out) const;
 
-    AndroidWindowID windowID() const noexcept { return config_.windowID; }
-    uint32_t width() const noexcept { return config_.width; }
-    uint32_t height() const noexcept { return config_.height; }
-    AndroidNativeWindowFormat format() const noexcept { return config_.format; }
+    /// Metadata reads are synchronized with setBuffersGeometry/createInternal.
+    /// This matters for WSI resize detection: callers never observe a torn
+    /// width/height/format snapshot while another thread changes geometry.
+    AndroidWindowID windowID() const noexcept;
+    uint32_t width() const noexcept;
+    uint32_t height() const noexcept;
+    AndroidNativeWindowFormat format() const noexcept;
     bool locked() const noexcept;
-    bool ownsBackendLifetime() const noexcept { return backendOwner_ != nullptr; }
+    bool ownsBackendLifetime() const noexcept;
 
 private:
     static core::Status createInternal(AndroidPlatformBackend& backend,
