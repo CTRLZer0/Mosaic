@@ -5,6 +5,7 @@
  *
  * Module: trackpad, keyboard and launcher for the external Mosaic desktop.
  * Changelog:
+ * - 2026-08-31: move relative pointer acceleration and scroll filtering into shared runtime policy.
  * - 2026-08-29: add velocity-adaptive precision pointer acceleration.
  * - 2026-08-29: enforce external guest ownership in the controller UI.
  * - 2026-08-29: harden compact/landscape layout and keyboard capture.
@@ -16,23 +17,9 @@
 #import "MosaicLibrary.h"
 #import "MosaicRemoteInputRouter.h"
 
-#include <math.h>
+#include <mosaic/runtime/TrackpadInputEngine.h>
 
 NS_ASSUME_NONNULL_BEGIN
-
-static CGFloat MosaicTrackpadGain(CGPoint velocity) {
-    const CGFloat speed = hypot(velocity.x, velocity.y);
-    if (speed <= 90.0) return 0.48;
-    if (speed <= 420.0) {
-        const CGFloat t = (speed - 90.0) / 330.0;
-        return 0.48 + t * 0.42;
-    }
-    if (speed <= 1200.0) {
-        const CGFloat t = (speed - 420.0) / 780.0;
-        return 0.90 + t * 0.50;
-    }
-    return MIN(1.72, 1.40 + (speed - 1200.0) / 5000.0);
-}
 
 @interface MosaicExternalKeyboardCaptureView : UIView <UIKeyInput>
 @property(nonatomic, copy, nullable) void (^textHandler)(NSString* text);
@@ -63,13 +50,16 @@ static CGFloat MosaicTrackpadGain(CGPoint velocity) {
 @property(nonatomic, strong, nullable) NSTimer* previewTimer;
 @end
 
-@implementation MosaicPhoneExternalControlController
+@implementation MosaicPhoneExternalControlController {
+    mosaic::runtime::TrackpadInputEngine _trackpadEngine;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
     self.title = @"Display";
     self.normalizedCursor = CGPointMake(0.5, 0.5);
+    _trackpadEngine.reset({0.5, 0.5});
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone
                              target:self action:@selector(doneTapped)];
@@ -237,6 +227,7 @@ static CGFloat MosaicTrackpadGain(CGPoint velocity) {
     [self.previewTimer invalidate];
     self.previewTimer = nil;
     [self releaseHeldButtons];
+    _trackpadEngine.reset({(double)self.normalizedCursor.x, (double)self.normalizedCursor.y});
 }
 
 - (void)viewDidLayoutSubviews {
@@ -302,16 +293,37 @@ static CGFloat MosaicTrackpadGain(CGPoint velocity) {
 }
 
 - (void)pointerPan:(UIPanGestureRecognizer*)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan && gesture.state != UIGestureRecognizerStateChanged) return;
+    if (gesture.state == UIGestureRecognizerStateEnded ||
+        gesture.state == UIGestureRecognizerStateCancelled ||
+        gesture.state == UIGestureRecognizerStateFailed) {
+        // Clear timing history without moving the logical cursor. A future pan
+        // starts at precision gain even if UIKit reuses recognizer instances.
+        _trackpadEngine.reset({(double)self.normalizedCursor.x,
+                               (double)self.normalizedCursor.y});
+        return;
+    }
+    if (gesture.state != UIGestureRecognizerStateBegan &&
+        gesture.state != UIGestureRecognizerStateChanged) return;
+
     CGPoint translation = [gesture translationInView:self.trackpadView];
     [gesture setTranslation:CGPointZero inView:self.trackpadView];
     CGSize size = self.trackpadView.bounds.size;
     if (size.width <= 1.0 || size.height <= 1.0) return;
 
-    const CGFloat gain = MosaicTrackpadGain([gesture velocityInView:self.trackpadView]);
-    self.normalizedCursor = CGPointMake(
-        MIN(1.0, MAX(0.0, self.normalizedCursor.x + translation.x / size.width * gain)),
-        MIN(1.0, MAX(0.0, self.normalizedCursor.y + translation.y / size.height * gain)));
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        _trackpadEngine.reset({(double)self.normalizedCursor.x,
+                               (double)self.normalizedCursor.y});
+    }
+
+    const mosaic::runtime::TrackpadPointerResult movement = _trackpadEngine.move(
+        {(double)translation.x, (double)translation.y},
+        {(double)size.width, (double)size.height},
+        CACurrentMediaTime(),
+        (uint32_t)self.heldButtons);
+    if (!movement.valid || !movement.changed) return;
+
+    self.normalizedCursor = CGPointMake((CGFloat)movement.normalizedPoint.x,
+                                        (CGFloat)movement.normalizedPoint.y);
     self.cursorView.center = CGPointMake(size.width * self.normalizedCursor.x,
                                          size.height * self.normalizedCursor.y);
     [MosaicRemoteInputRouter.sharedRouter sendPointerPhase:@"mouseMove"
@@ -320,10 +332,14 @@ static CGFloat MosaicTrackpadGain(CGPoint velocity) {
 
 - (void)scrollPan:(UIPanGestureRecognizer*)gesture {
     if (gesture.state != UIGestureRecognizerStateChanged) return;
-    CGPoint delta = [gesture translationInView:self.trackpadView];
+    CGPoint rawDelta = [gesture translationInView:self.trackpadView];
     [gesture setTranslation:CGPointZero inView:self.trackpadView];
+    const mosaic::runtime::TrackpadScrollResult scroll = _trackpadEngine.scroll(
+        {(double)rawDelta.x, (double)rawDelta.y});
+    if (!scroll.valid || !scroll.changed) return;
     [MosaicRemoteInputRouter.sharedRouter sendScrollAtNormalizedPoint:self.normalizedCursor
-                                                               deltaX:delta.x deltaY:-delta.y];
+                                                               deltaX:(CGFloat)scroll.delta.x
+                                                               deltaY:(CGFloat)scroll.delta.y];
 }
 
 - (void)primaryTap:(UITapGestureRecognizer*)gesture {
