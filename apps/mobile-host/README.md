@@ -6,11 +6,12 @@
 
 - `include/` — headers grouped by functional area and category.
 - `src/` — implementations grouped with the same functional taxonomy as `include/`.
+- `cmake/` — explicit source manifests split by functional ownership.
 - `config/` — bundle metadata and signing configuration.
 - `Resources/` — resources copied into the mobile bundle.
-- `CMakeLists.txt` — target definition and explicit source registration.
+- `CMakeLists.txt` — target definition, resources, frameworks, and assembly of the source manifests.
 
-`MosaicMobile.entitlements` at the root is a compatibility symlink to `config/MosaicMobile.entitlements` for existing packaging/CI consumers. New code must reference the canonical `config/` path; the alias can be removed once those external consumers are migrated.
+`config/MosaicMobile.entitlements` is the canonical signing configuration. The root `MosaicMobile.entitlements` compatibility alias is retained only for the standalone packaging script until that consumer is migrated.
 
 ## Organization rules
 
@@ -19,7 +20,7 @@
 3. Source-only implementation units still belong in the functional `src/` category that owns their behavior.
 4. Keep tightly related categories/extensions together. For example, `MosaicDesktopWindowView` and its windowing categories live under `ui/desktop/windowing`, while runner transport/resource coordination lives under `runtime/runner`.
 5. Prefer domain ownership over file type or UI technology when deciding where a component belongs.
-6. Add executable sources explicitly to `MOSAIC_MOBILE_HOST_SOURCES`. Merely placing an implementation in `src/` must not silently enable dormant or experimental code.
+6. Register executable sources explicitly in the appropriate `cmake/sources/*.cmake` manifest. Merely placing an implementation in `src/` must not silently enable dormant or experimental code.
 7. Header directories are discovered recursively by CMake so existing basename imports remain valid while the physical tree stays modular.
 
-The intended result is that a contributor can locate a component from its responsibility first, then find its header and implementation at equivalent paths in `include/` and `src/`.
+The intended result is that a contributor can locate a component from its responsibility first, then find its header and implementation at equivalent paths in `include/` and `src/`, with the build manifest for that responsibility kept separately from target configuration.
