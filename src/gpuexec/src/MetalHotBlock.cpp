@@ -3,14 +3,24 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: validated lowering from straight-line XIR into specialized Metal
+ * kernels. Linear blocks keep guest registers in private shader registers;
+ * register-dataflow blocks use a cooperative threadgroup register file.
+ * Changelog:
+ * - 2026-09-01: eliminate per-op device-memory register traffic in hot blocks.
+ * - 2026-09-01: add explicit register-dataflow Metal lowering.
+ * - 2026-09-01: introduce specialized Metal hot-block source generation.
  */
 #include <mosaic/gpuexec/MetalHotBlock.h>
 
 #include <mosaic/exec/XIRAnalysis.h>
 #include <mosaic/exec/XIRDataflow.h>
+#include <mosaic/exec/XIRRegisterUsage.h>
 
 #include <iomanip>
 #include <sstream>
+#include <string>
 #include <string_view>
 
 namespace mosaic::gpuexec {
@@ -38,6 +48,14 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
         hashWord(hash, instruction.source1);
         hashWord(hash, instruction.immediate);
     }
+    return hash == 0 ? 1 : hash;
+}
+
+[[nodiscard]] uint64_t dataflowHash(uint64_t contentHash) noexcept {
+    // Execution model is part of artifact identity. The same XIR can coexist as
+    // a scalar-per-context pipeline and a threadgroup-dataflow pipeline.
+    uint64_t hash = contentHash;
+    hashWord(hash, 0x5845432d464c4f57ULL);  // "XEC-FLOW"
     return hash == 0 ? 1 : hash;
 }
 
@@ -87,156 +105,227 @@ void emitMemoryHelpers(std::ostringstream& source) {
            << "}\n\n";
 }
 
-void emitInstructionPrefix(std::ostringstream& source) {
-    source << "    state.programCounter += 1ul;\n"
-           << "    state.steps += 1ul;\n";
+[[nodiscard]] std::string privateRegister(uint32_t index) {
+    return "r" + std::to_string(index);
 }
 
-void emitAddressCalculation(std::ostringstream& source,
-                            uint32_t baseRegister,
-                            uint64_t immediate,
-                            std::string_view addressName) {
-    source << "    const ulong " << addressName << "_base = state.registers["
-           << baseRegister << "];\n"
+void emitPrivateRegisterDeclarations(std::ostringstream& source,
+                                     const exec::XIRRegisterUsage& usage) {
+    const uint32_t materialized = usage.liveInMask | usage.writeMask;
+    for (uint32_t index = 0; index < 32; ++index) {
+        const uint32_t bit = uint32_t{1} << index;
+        if ((materialized & bit) == 0) continue;
+        source << "    ulong " << privateRegister(index) << " = ";
+        if ((usage.liveInMask & bit) != 0)
+            source << "state.registers[" << index << "]";
+        else
+            source << "0ul";
+        source << ";\n";
+    }
+    source << "    ulong localPC = state.programCounter;\n"
+           << "    ulong localSteps = state.steps;\n"
+           << "    uint localPredicate = ";
+    if (usage.predicateLiveIn)
+        source << "state.predicate";
+    else
+        source << "0u";
+    source << ";\n"
+           << "    uint localStatus = 0u;\n";
+}
+
+void emitPrivateCommit(std::ostringstream& source,
+                       uint32_t writtenMask,
+                       bool predicateWritten) {
+    for (uint32_t index = 0; index < 32; ++index) {
+        const uint32_t bit = uint32_t{1} << index;
+        if ((writtenMask & bit) == 0) continue;
+        source << "    state.registers[" << index << "] = " << privateRegister(index) << ";\n";
+    }
+    if (predicateWritten) source << "    state.predicate = localPredicate;\n";
+    source << "    state.programCounter = localPC;\n"
+           << "    state.steps = localSteps;\n"
+           << "    state.status = localStatus;\n";
+}
+
+void emitPrivateTrap(std::ostringstream& source,
+                     uint32_t writtenMask,
+                     bool predicateWritten,
+                     uint32_t status) {
+    source << "        localStatus = " << status << "u;\n";
+    emitPrivateCommit(source, writtenMask, predicateWritten);
+    source << "        return;\n";
+}
+
+void emitPrivateInstructionPrefix(std::ostringstream& source) {
+    source << "    localPC += 1ul;\n"
+           << "    localSteps += 1ul;\n";
+}
+
+void emitPrivateAddressCalculation(std::ostringstream& source,
+                                   uint32_t baseRegister,
+                                   uint64_t immediate,
+                                   std::string_view addressName,
+                                   uint32_t writtenMask,
+                                   bool predicateWritten) {
+    source << "    const ulong " << addressName << "_base = "
+           << privateRegister(baseRegister) << ";\n"
            << "    const ulong " << addressName << "_offset = " << immediate << "ul;\n"
-           << "    if (" << addressName
-           << "_base > (0xfffffffffffffffful - " << addressName << "_offset)) {\n"
-           << "        state.status = 5u;\n"
-           << "        return;\n"
-           << "    }\n"
+           << "    if (" << addressName << "_base > (0xfffffffffffffffful - "
+           << addressName << "_offset)) {\n";
+    emitPrivateTrap(source, writtenMask, predicateWritten, 5);
+    source << "    }\n"
            << "    const ulong " << addressName << " = " << addressName
            << "_base + " << addressName << "_offset;\n"
-           << "    if (!xec_valid_u64_range(" << addressName << ", batch.memorySize)) {\n"
-           << "        state.status = 5u;\n"
-           << "        return;\n"
-           << "    }\n";
+           << "    if (!xec_valid_u64_range(" << addressName << ", batch.memorySize)) {\n";
+    emitPrivateTrap(source, writtenMask, predicateWritten, 5);
+    source << "    }\n";
 }
 
-void emitSerialInstruction(std::ostringstream& source,
-                           const exec::XIRInstruction& instruction,
-                           size_t instructionIndex) {
+void emitPrivateSerialInstruction(std::ostringstream& source,
+                                  const exec::XIRInstruction& instruction,
+                                  size_t instructionIndex,
+                                  uint32_t& writtenMask,
+                                  bool& predicateWritten) {
     const auto opcode = static_cast<exec::XIROpcode>(instruction.opcode);
-    emitInstructionPrefix(source);
+    emitPrivateInstructionPrefix(source);
 
     switch (opcode) {
         case exec::XIROpcode::Nop:
             break;
         case exec::XIROpcode::MoveImmediate:
-            source << "    state.registers[" << instruction.destination << "] = "
+            source << "    " << privateRegister(instruction.destination) << " = "
                    << instruction.immediate << "ul;\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::Move:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::Add:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] + state.registers[" << instruction.source1 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " + "
+                   << privateRegister(instruction.source1) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::Subtract:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] - state.registers[" << instruction.source1 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " - "
+                   << privateRegister(instruction.source1) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::BitAnd:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] & state.registers[" << instruction.source1 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " & "
+                   << privateRegister(instruction.source1) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::BitOr:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] | state.registers[" << instruction.source1 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " | "
+                   << privateRegister(instruction.source1) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::BitXor:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] ^ state.registers[" << instruction.source1 << "];\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " ^ "
+                   << privateRegister(instruction.source1) << ";\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::ShiftLeft:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] << (state.registers[" << instruction.source1
-                   << "] & 63ul);\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " << ("
+                   << privateRegister(instruction.source1) << " & 63ul);\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::ShiftRight:
-            source << "    state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] >> (state.registers[" << instruction.source1
-                   << "] & 63ul);\n";
+            source << "    " << privateRegister(instruction.destination) << " = "
+                   << privateRegister(instruction.source0) << " >> ("
+                   << privateRegister(instruction.source1) << " & 63ul);\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         case exec::XIROpcode::Load64: {
             const std::string addressName = "load_address_" + std::to_string(instructionIndex);
-            emitAddressCalculation(source, instruction.source0, instruction.immediate, addressName);
-            source << "    state.registers[" << instruction.destination << "] = xec_load_u64(memory, "
-                   << addressName << ");\n";
+            emitPrivateAddressCalculation(source, instruction.source0, instruction.immediate,
+                                          addressName, writtenMask, predicateWritten);
+            source << "    " << privateRegister(instruction.destination)
+                   << " = xec_load_u64(memory, " << addressName << ");\n";
+            writtenMask |= uint32_t{1} << instruction.destination;
             break;
         }
         case exec::XIROpcode::Store64: {
             const std::string addressName = "store_address_" + std::to_string(instructionIndex);
-            emitAddressCalculation(source, instruction.source0, instruction.immediate, addressName);
-            source << "    xec_store_u64(memory, " << addressName << ", state.registers["
-                   << instruction.source1 << "]);\n";
+            emitPrivateAddressCalculation(source, instruction.source0, instruction.immediate,
+                                          addressName, writtenMask, predicateWritten);
+            source << "    xec_store_u64(memory, " << addressName << ", "
+                   << privateRegister(instruction.source1) << ");\n";
             break;
         }
         case exec::XIROpcode::CompareEqual:
-            source << "    state.predicate = state.registers[" << instruction.source0
-                   << "] == state.registers[" << instruction.source1 << "] ? 1u : 0u;\n";
+            source << "    localPredicate = " << privateRegister(instruction.source0)
+                   << " == " << privateRegister(instruction.source1) << " ? 1u : 0u;\n";
+            predicateWritten = true;
             break;
         case exec::XIROpcode::BranchIf:
+            // Rejected by validateHotBlock().
             break;
         case exec::XIROpcode::Halt:
-            source << "    state.status = 1u;\n"
-                   << "    return;\n";
+            source << "    localStatus = 1u;\n";
+            emitPrivateCommit(source, writtenMask, predicateWritten);
+            source << "    return;\n";
             break;
     }
 }
 
-void emitDataflowInstruction(std::ostringstream& source,
-                             const exec::XIRInstruction& instruction) {
+void emitThreadgroupInstruction(std::ostringstream& source,
+                                const exec::XIRInstruction& instruction) {
+    auto reg = [](uint32_t index) { return "localRegisters[" + std::to_string(index) + "]"; };
     switch (static_cast<exec::XIROpcode>(instruction.opcode)) {
         case exec::XIROpcode::Nop:
             break;
         case exec::XIROpcode::MoveImmediate:
-            source << "state.registers[" << instruction.destination << "] = "
-                   << instruction.immediate << "ul;";
+            source << reg(instruction.destination) << " = " << instruction.immediate << "ul;";
             break;
         case exec::XIROpcode::Move:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0) << ";";
             break;
         case exec::XIROpcode::Add:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] + state.registers[" << instruction.source1 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " + " << reg(instruction.source1) << ";";
             break;
         case exec::XIROpcode::Subtract:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] - state.registers[" << instruction.source1 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " - " << reg(instruction.source1) << ";";
             break;
         case exec::XIROpcode::BitAnd:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] & state.registers[" << instruction.source1 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " & " << reg(instruction.source1) << ";";
             break;
         case exec::XIROpcode::BitOr:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] | state.registers[" << instruction.source1 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " | " << reg(instruction.source1) << ";";
             break;
         case exec::XIROpcode::BitXor:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] ^ state.registers[" << instruction.source1 << "];";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " ^ " << reg(instruction.source1) << ";";
             break;
         case exec::XIROpcode::ShiftLeft:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] << (state.registers[" << instruction.source1
-                   << "] & 63ul);";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " << (" << reg(instruction.source1) << " & 63ul);";
             break;
         case exec::XIROpcode::ShiftRight:
-            source << "state.registers[" << instruction.destination << "] = state.registers["
-                   << instruction.source0 << "] >> (state.registers[" << instruction.source1
-                   << "] & 63ul);";
+            source << reg(instruction.destination) << " = " << reg(instruction.source0)
+                   << " >> (" << reg(instruction.source1) << " & 63ul);";
             break;
         case exec::XIROpcode::CompareEqual:
-            source << "state.predicate = state.registers[" << instruction.source0
-                   << "] == state.registers[" << instruction.source1 << "] ? 1u : 0u;";
+            source << "localPredicate = " << reg(instruction.source0) << " == "
+                   << reg(instruction.source1) << " ? 1u : 0u;";
             break;
         case exec::XIROpcode::Load64:
         case exec::XIROpcode::Store64:
         case exec::XIROpcode::BranchIf:
         case exec::XIROpcode::Halt:
+            // Rejected by the register-dataflow planner.
             break;
     }
 }
@@ -291,12 +380,13 @@ void emitDataflowInstruction(std::ostringstream& source,
     const exec::XIRDataflowPlan& plan,
     uint64_t contentHash) {
     MetalHotBlockSource block;
-    block.contentHash = contentHash;
-    block.functionName = makeFunctionName(contentHash, true);
+    block.contentHash = dataflowHash(contentHash);
+    block.functionName = makeFunctionName(block.contentHash, true);
     block.instructionCount = program.size();
     block.dataflowParallel = true;
     block.threadgroupWidth = static_cast<uint32_t>(plan.maximumParallelWidth);
 
+    const auto usage = exec::analyzeXIRRegisterUsage(program);
     std::ostringstream source;
     emitSharedTypes(source);
     source << "kernel void " << block.functionName << "(\n"
@@ -311,23 +401,50 @@ void emitDataflowInstruction(std::ostringstream& source,
            << "    const uint contextIndex = contextIndices[groupIndex];\n"
            << "    if (contextIndex >= batch.stateCapacity) return;\n"
            << "    device XECMachineState& state = states[contextIndex];\n"
-           << "    if (state.status != 0u) return;\n";
+           << "    threadgroup ulong localRegisters[32];\n"
+           << "    threadgroup uint localPredicate;\n"
+           << "    threadgroup uint active;\n"
+           << "    if (lane == 0u) {\n"
+           << "        active = state.status == 0u ? 1u : 0u;\n"
+           << "        localPredicate = 0u;\n"
+           << "    }\n";
+
+    // Distribute live-in loads across the actual threadgroup width. No lane
+    // count assumption is required even when a block exposes only two lanes.
+    uint32_t assignment = 0;
+    for (uint32_t index = 0; index < 32; ++index) {
+        const uint32_t bit = uint32_t{1} << index;
+        if ((usage.liveInMask & bit) == 0) continue;
+        source << "    if (lane == " << (assignment % block.threadgroupWidth) << "u) "
+               << "localRegisters[" << index << "] = state.registers[" << index << "];\n";
+        ++assignment;
+    }
+    source << "    threadgroup_barrier(mem_threadgroup);\n"
+           << "    if (active == 0u) return;\n";
 
     for (size_t waveIndex = 0; waveIndex < plan.waves.size(); ++waveIndex) {
         const auto& wave = plan.waves[waveIndex];
         for (size_t laneIndex = 0; laneIndex < wave.instructionIndices.size(); ++laneIndex) {
             const uint32_t instructionIndex = wave.instructionIndices[laneIndex];
             source << "    if (lane == " << laneIndex << "u) { ";
-            emitDataflowInstruction(source, program[instructionIndex]);
+            emitThreadgroupInstruction(source, program[instructionIndex]);
             source << " }\n";
         }
-        if (waveIndex + 1 < plan.waves.size())
-            source << "    threadgroup_barrier(mem_device);\n";
+        source << "    threadgroup_barrier(mem_threadgroup);\n";
     }
 
+    assignment = 0;
+    for (uint32_t index = 0; index < 32; ++index) {
+        const uint32_t bit = uint32_t{1} << index;
+        if ((usage.writeMask & bit) == 0) continue;
+        source << "    if (lane == " << (assignment % block.threadgroupWidth) << "u) "
+               << "state.registers[" << index << "] = localRegisters[" << index << "];\n";
+        ++assignment;
+    }
     source << "    threadgroup_barrier(mem_device);\n"
-           << "    if (lane == 0u) {\n"
-           << "        state.programCounter += " << program.size() << "ul;\n"
+           << "    if (lane == 0u) {\n";
+    if (usage.writesPredicate) source << "        state.predicate = localPredicate;\n";
+    source << "        state.programCounter += " << program.size() << "ul;\n"
            << "        state.steps += " << program.size() << "ul;\n"
            << "    }\n"
            << "}\n";
@@ -343,6 +460,7 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
     if (!validateHotBlock(program, result, true)) return result;
 
     const auto profile = exec::analyzeXIR(program);
+    const auto usage = exec::analyzeXIRRegisterUsage(program);
     bool sawHalt = false;
     for (const auto& instruction : program) {
         if (static_cast<exec::XIROpcode>(instruction.opcode) == exec::XIROpcode::Halt) {
@@ -375,10 +493,14 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
            << "    if (contextIndex >= batch.stateCapacity) return;\n"
            << "    device XECMachineState& state = states[contextIndex];\n"
            << "    if (state.status != 0u) return;\n";
+    emitPrivateRegisterDeclarations(source, usage);
 
+    uint32_t writtenMask = 0;
+    bool predicateWritten = false;
     for (size_t index = 0; index < program.size(); ++index)
-        emitSerialInstruction(source, program[index], index);
+        emitPrivateSerialInstruction(source, program[index], index, writtenMask, predicateWritten);
 
+    if (!sawHalt) emitPrivateCommit(source, writtenMask, predicateWritten);
     source << "}\n";
     result.block.source = source.str();
     return result;
