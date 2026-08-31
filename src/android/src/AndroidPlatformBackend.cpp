@@ -5,6 +5,7 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: bound window geometry before integer protocol conversion.
  * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
  * - 2026-08-31: keep Android device-protected storage inside the existing writable app root.
  * - 2026-08-31: reuse WindowServer for Android window/focus/input state.
@@ -58,9 +59,8 @@ core::Status ensurePrivateDirectory(const fs::path& path) {
 }
 
 bool frameCoordinate(double value, int64_t& output) {
-    if (!std::isfinite(value) ||
-        value < static_cast<double>(std::numeric_limits<int64_t>::min()) ||
-        value > static_cast<double>(std::numeric_limits<int64_t>::max())) return false;
+    constexpr double limit = static_cast<double>(core::kGuestWindowMaximumCoordinate);
+    if (!std::isfinite(value) || value < -limit || value > limit) return false;
     output = static_cast<int64_t>(std::llround(value));
     return true;
 }
