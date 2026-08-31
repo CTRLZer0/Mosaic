@@ -4,25 +4,60 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: verifies that Android runtime services terminate in Mosaic's existing
- *         VFS/sandbox/process/window-server/graphics substrate instead of parallel code.
+ *         VFS/sandbox/process/window-server/graphics/SurfaceSlot substrate.
  * Changelog:
- * - 2026-08-31: prove first Activity resolves NativeMetal + IOSurface through Mosaic graphics.
- * - 2026-08-31: require host WindowServer injection and existing IOSurface presentation policy.
- * - 2026-08-31: verify Android surface publication uses generic window protocol.
+ * - 2026-08-31: prove SurfaceSlot is the primary Android cross-runner frame transport.
+ * - 2026-08-31: prove first Activity resolves NativeMetal through Mosaic graphics.
+ * - 2026-08-31: require host WindowServer injection and generic window protocol.
  * - 2026-08-31: initial backend reuse and window routing contracts.
  */
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <unistd.h>
 
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/core/GuestWindowProtocol.h>
-#include <mosaic/graphics/PresentationBridge.h>
+#include <mosaic/core/SurfaceSlot.h>
 
 #include "TestSupport.h"
+
+namespace {
+
+std::vector<uint8_t> readAll(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(input),
+                                std::istreambuf_iterator<char>());
+}
+
+MosaicSurfaceSlotHeader readHeader(const std::vector<uint8_t>& bytes) {
+    MosaicSurfaceSlotHeader header{};
+    require(bytes.size() >= sizeof(header), "SurfaceSlot file contains a complete header");
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    return header;
+}
+
+std::span<const uint8_t> publishedPixels(const std::vector<uint8_t>& bytes,
+                                         const MosaicSurfaceSlotHeader& header) {
+    const size_t offset = MosaicSurfaceSlotPixelOffsetForGeneration(
+        header.generation, header.height, header.stride, bytes.size());
+    const size_t count = MosaicSurfaceSlotBufferBytes(header.height, header.stride);
+    require(offset <= bytes.size() && count <= bytes.size() - offset,
+            "SurfaceSlot published generation stays within mapped bytes");
+    return std::span<const uint8_t>(bytes.data() + offset, count);
+}
+
+}  // namespace
 
 int main() {
     using namespace mosaic;
@@ -31,6 +66,7 @@ int main() {
         ("mosaic-android-backend-test-" + std::to_string(getpid()));
     const auto packageRoot = root / "package";
     const auto systemRoot = root / "system";
+    const auto surfaceRoot = root / "shared-surfaces";
     std::filesystem::create_directories(packageRoot);
     std::filesystem::create_directories(systemRoot / "bin");
 
@@ -42,6 +78,7 @@ int main() {
     config.packageRoot = packageRoot.string();
     config.transport = transport;
     config.windowServer = &sharedWindowServer;
+    config.surfaceSlotRoot = surfaceRoot.string();
     config.systemMounts.push_back({"/system", systemRoot.string(), true});
 
     android::MosaicAndroidBackend backend;
@@ -49,6 +86,8 @@ int main() {
             "Android backend composes Mosaic core services");
     require(backend.windowServer() == &sharedWindowServer && !backend.ownsWindowServer(),
             "production-style Android backend reuses the host Mosaic WindowServer instance");
+    require(backend.surfaceSlotRoot() == surfaceRoot.string(),
+            "Android backend retains the host-provided shared SurfaceSlot root");
     require(backend.platformGraphicsSelection() == nullptr,
             "Android graphics pipeline remains lazy until UI becomes presentable");
 
@@ -106,21 +145,6 @@ int main() {
                 backend.takeSignals(1).size() == 1,
             "Android runtime signals reuse ProcessTransport queues");
 
-#if defined(__APPLE__)
-    graphics::PresentationRequirements presentationRequirements;
-    presentationRequirements.requireGPU = true;
-    presentationRequirements.requireCrossProcess = true;
-    presentationRequirements.preferZeroCopy = true;
-    presentationRequirements.preferLowLatency = true;
-    presentationRequirements.allowCPUReadback = false;
-    presentationRequirements.allowHeadless = false;
-    const auto presentation = graphics::PresentationBridge::selectTransport(
-        presentationRequirements);
-    require(presentation.has_value() &&
-                *presentation == graphics::PresentationTransport::IOSurface,
-            "Android cross-process GPU presentation reuses Mosaic IOSurface transport");
-#endif
-
     const auto activity = backend.createWindow("MainActivity", {20, 30, 640, 480});
     require(activity != 0, "Android Activity creates a Mosaic WindowServer window");
     require(sharedWindowServer.window(activity).has_value(),
@@ -129,9 +153,10 @@ int main() {
 #if defined(__APPLE__)
     const auto* platformGraphics = backend.platformGraphicsSelection();
     require(platformGraphics != nullptr && platformGraphics->hardwareAccelerated &&
-                platformGraphics->metalBacked && platformGraphics->backendName == "metal" &&
-                platformGraphics->presentationName == "iosurface",
-            "first Android Activity resolves Mosaic NativeMetal plus IOSurface presentation");
+                platformGraphics->metalBacked && platformGraphics->backendName == "metal",
+            "first Android Activity resolves Mosaic NativeMetal hardware rendering");
+    require(platformGraphics->presentationName.empty(),
+            "cross-runner Android presentation is SurfaceSlot, not a second IOSurface policy");
 #endif
 
     windowserver::WindowMutation activityState;
@@ -164,35 +189,97 @@ int main() {
                 }) && routed,
             "Android keyboard delivery follows Mosaic WindowServer focus");
 
-    android::AndroidWindowSurface surface;
-    surface.surfaceID = 77;
-    surface.surfaceWidth = 1280;
-    surface.surfaceHeight = 960;
-    surface.inputKey = "slot0-gen1";
-    surface.windowID = activity;
-    surface.screenWidth = 1194;
-    surface.screenHeight = 834;
-    require(backend.publishWindowSurface(surface) == process::ProcessIOStatus::Accepted,
-            "Android backing surface publishes through Mosaic process transport");
+    // Retain direct IOSurface metadata as a compatibility path, but prove that
+    // it still derives all logical window state from the shared WindowServer.
+    android::AndroidWindowSurface directSurface;
+    directSurface.surfaceID = 77;
+    directSurface.surfaceWidth = 1280;
+    directSurface.surfaceHeight = 960;
+    directSurface.inputKey = "slot0-gen1";
+    directSurface.windowID = activity;
+    directSurface.screenWidth = 1194;
+    directSurface.screenHeight = 834;
+    require(backend.publishWindowSurface(directSurface) == process::ProcessIOStatus::Accepted,
+            "optional direct surface metadata uses Mosaic process transport");
 
-    const auto surfaceChunk = transport->takeOutputChunk(4096);
-    core::GuestWindowSurfaceUpdate published;
-    require(surfaceChunk.has_value() &&
-                surfaceChunk->stream == process::ProcessStream::Stdout &&
-                core::decodeGuestWindowSurfaceLine(surfaceChunk->data, published) &&
-                published.surfaceID == surface.surfaceID &&
-                published.windowID == activity &&
-                published.x == 20 && published.y == 30 &&
-                published.width == 640 && published.height == 480 &&
-                published.visible && published.alive && published.zOrder > 0,
-            "surface record derives geometry/visibility/z-order from shared Mosaic WindowServer");
+    const auto directChunk = transport->takeOutputChunk(4096);
+    core::GuestWindowSurfaceUpdate directPublished;
+    require(directChunk.has_value() &&
+                core::decodeGuestWindowSurfaceLine(directChunk->data, directPublished) &&
+                directPublished.surfaceID == directSurface.surfaceID &&
+                directPublished.windowID == activity &&
+                directPublished.x == 20 && directPublished.y == 30 &&
+                directPublished.width == 640 && directPublished.height == 480 &&
+                directPublished.visible && directPublished.alive && directPublished.zOrder > 0,
+            "direct surface record still derives state from Mosaic WindowServer");
 
-    android::AndroidWindowSurface forged = surface;
+    const std::array<uint8_t, 16> firstFrame = {
+        1, 2, 3, 255, 4, 5, 6, 255,
+        7, 8, 9, 255, 10, 11, 12, 255,
+    };
+    require(static_cast<bool>(backend.publishWindowBGRA(
+                activity, firstFrame, 2, 2, 8, "slot0-gen1", 1194, 834)),
+            "Android primary frame path publishes through Mosaic SurfaceSlot");
+
+    const auto firstSlotOutput = transport->takeOutputChunk(8192);
+    require(firstSlotOutput.has_value(),
+            "first SurfaceSlot publication announces window metadata and slot path");
+    const std::string& firstOutput = firstSlotOutput->data;
+    const size_t firstNewline = firstOutput.find('\n');
+    require(firstNewline != std::string::npos,
+            "SurfaceSlot announcement follows a complete generic window record");
+    core::GuestWindowSurfaceUpdate slotMetadata;
+    require(core::decodeGuestWindowSurfaceLine(firstOutput.substr(0, firstNewline), slotMetadata) &&
+                slotMetadata.windowID == activity && slotMetadata.surfaceID == 0 &&
+                slotMetadata.surfaceWidth == 2 && slotMetadata.surfaceHeight == 2 &&
+                slotMetadata.x == 20 && slotMetadata.y == 30 &&
+                slotMetadata.width == 640 && slotMetadata.height == 480,
+            "SurfaceSlot metadata remains WindowServer-authoritative");
+
+    constexpr std::string_view surfaceMarker = "__MOSAIC_SURFACE__";
+    const size_t marker = firstOutput.find(surfaceMarker, firstNewline + 1);
+    require(marker != std::string::npos,
+            "SurfaceSlot path uses Mosaic's existing runtime-neutral marker");
+    const size_t pathStart = marker + surfaceMarker.size();
+    const size_t pathEnd = firstOutput.find('\n', pathStart);
+    const std::filesystem::path slotPath = firstOutput.substr(
+        pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+    require(slotPath.parent_path() == surfaceRoot && std::filesystem::is_regular_file(slotPath),
+            "Android writes into the host-provided shared SurfaceSlot directory");
+
+    auto firstSlot = readAll(slotPath);
+    auto firstHeader = readHeader(firstSlot);
+    require(MosaicSurfaceSlotHeaderIsValid(&firstHeader, firstSlot.size()) &&
+                firstHeader.window_key == activity && firstHeader.width == 2 &&
+                firstHeader.height == 2 && firstHeader.generation == 1,
+            "Android SurfaceSlot uses the existing Mosaic header and first generation");
+    require(std::equal(firstFrame.begin(), firstFrame.end(),
+                       publishedPixels(firstSlot, firstHeader).begin()),
+            "first Android SurfaceSlot generation contains the submitted BGRA frame");
+
+    const std::array<uint8_t, 16> secondFrame = {
+        21, 22, 23, 255, 24, 25, 26, 255,
+        27, 28, 29, 255, 30, 31, 32, 255,
+    };
+    require(static_cast<bool>(backend.publishWindowBGRA(
+                activity, secondFrame, 2, 2, 8, "slot0-gen1", 1194, 834)),
+            "subsequent Android frames reuse the existing SurfaceSlot mapping");
+    require(transport->pendingOutputBytes() == 0,
+            "steady-state SurfaceSlot frames do not emit per-frame stdout traffic");
+
+    auto secondSlot = readAll(slotPath);
+    auto secondHeader = readHeader(secondSlot);
+    require(secondHeader.generation == 2 &&
+                std::equal(secondFrame.begin(), secondFrame.end(),
+                           publishedPixels(secondSlot, secondHeader).begin()),
+            "second Android frame advances generation and selects alternate buffer");
+
+    android::AndroidWindowSurface forged = directSurface;
     forged.inputKey = "invalid,key";
     require(backend.publishWindowSurface(forged) == process::ProcessIOStatus::Invalid,
             "Android surface protocol rejects unsafe transport tokens");
 
-    android::AndroidWindowSurface missing = surface;
+    android::AndroidWindowSurface missing = directSurface;
     missing.windowID = activity + 1000;
     require(backend.publishWindowSurface(missing) == process::ProcessIOStatus::Invalid,
             "Android cannot publish a surface for a window absent from WindowServer");
@@ -200,6 +287,8 @@ int main() {
     require(static_cast<bool>(backend.destroyWindow(activity)) &&
                 sharedWindowServer.snapshot().windows.empty(),
             "Android Activity destruction removes authoritative shared Mosaic window state");
+    require(!std::filesystem::exists(slotPath),
+            "destroying an Android window retires its transient SurfaceSlot file");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);
