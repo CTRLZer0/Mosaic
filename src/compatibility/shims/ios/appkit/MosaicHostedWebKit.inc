@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: composes the baseline hosted WebKit ABI with Rust/Wry lifecycle,
- *         native data-store, deterministic creation-configuration and
- *         blocking-run-loop contracts.
+ * Module: composes the desktop WebKit ABI over Mosaic's single native iPadOS
+ *         WKWebView provider. Rust/Wry is one consumer; the contracts remain
+ *         framework-level and reusable by Objective-C, Swift, C++ and other
+ *         WebKit wrappers.
  */
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
@@ -16,6 +17,10 @@
 #include "MosaicHostedWebKitEdgeCases.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCookies
 #include "MosaicHostedWebKitCookies.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+#include "MosaicHostedWebKitUIDelegate.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicRustBlockingRunLoop.inc"
