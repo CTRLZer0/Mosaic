@@ -7,6 +7,7 @@
  * Module: Standard DEX header, checksum and section-bound verifier used by the
  *         Android runtime bootstrap before bytecode parsing/execution.
  * Changelog:
+ * - 2026-08-31: enforce section alignment/non-overlap and defer DEX v41 containers.
  * - 2026-08-31: initial DEX structural verifier.
  */
 #include <mosaic/android/DexFile.h>
@@ -18,12 +19,13 @@
 #include <array>
 #include <cctype>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace mosaic::android {
 namespace {
 
-constexpr size_t kDexHeaderSize = 0x70;
+constexpr uint32_t kDexHeaderSize = 0x70u;
 constexpr uint32_t kDexEndianConstant = 0x12345678u;
 constexpr size_t kMaxDexBytes = 256u * 1024u * 1024u;
 
@@ -38,8 +40,15 @@ bool addWouldOverflow(uint64_t lhs, uint64_t rhs) {
     return rhs > std::numeric_limits<uint64_t>::max() - lhs;
 }
 
+struct SectionRange {
+    uint32_t begin = 0;
+    uint32_t end = 0;
+    const char* name = nullptr;
+};
+
 core::Status validateSection(uint32_t count, uint32_t offset, uint32_t itemSize,
-                             uint32_t fileSize, const char* name) {
+                             uint32_t fileSize, const char* name,
+                             std::vector<SectionRange>& ranges) {
     if (count == 0) {
         if (offset != 0) {
             return core::Status::error(core::StatusCode::InvalidFormat,
@@ -47,14 +56,28 @@ core::Status validateSection(uint32_t count, uint32_t offset, uint32_t itemSize,
         }
         return core::Status::ok();
     }
-    if (offset == 0) {
+    if (offset < kDexHeaderSize || (offset & 3u) != 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
-                                   std::string("DEX ") + name + " section has zero offset");
+                                   std::string("DEX ") + name + " section has invalid alignment/offset");
     }
     const uint64_t bytes = static_cast<uint64_t>(count) * itemSize;
     if (addWouldOverflow(offset, bytes) || static_cast<uint64_t>(offset) + bytes > fileSize) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    std::string("DEX ") + name + " section exceeds file bounds");
+    }
+    ranges.push_back(SectionRange{offset, static_cast<uint32_t>(offset + bytes), name});
+    return core::Status::ok();
+}
+
+core::Status validateNoOverlap(std::vector<SectionRange> ranges) {
+    std::sort(ranges.begin(), ranges.end(), [](const SectionRange& lhs, const SectionRange& rhs) {
+        return lhs.begin < rhs.begin;
+    });
+    for (size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].begin < ranges[i - 1].end) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                std::string("DEX sections overlap: ") + ranges[i - 1].name + " / " + ranges[i].name);
+        }
     }
     return core::Status::ok();
 }
@@ -72,7 +95,7 @@ uint32_t adler32Of(std::span<const uint8_t> bytes) {
     return static_cast<uint32_t>(value);
 }
 
-bool dexVersionIsSupported(const uint8_t* bytes, std::string& version) {
+bool decodeDexVersion(const uint8_t* bytes, std::string& version) {
     if (bytes[0] != 'd' || bytes[1] != 'e' || bytes[2] != 'x' || bytes[3] != '\n' || bytes[7] != 0) {
         return false;
     }
@@ -80,8 +103,12 @@ bool dexVersionIsSupported(const uint8_t* bytes, std::string& version) {
         if (!std::isdigit(static_cast<unsigned char>(bytes[i]))) return false;
     }
     version.assign(reinterpret_cast<const char*>(bytes + 4), 3);
+    return true;
+}
+
+bool classicDexVersionSupported(std::string_view version) {
     return version == "035" || version == "037" || version == "038" ||
-           version == "039" || version == "040" || version == "041";
+           version == "039" || version == "040";
 }
 
 }  // namespace
@@ -91,9 +118,19 @@ core::Status inspectDex(std::span<const uint8_t> bytes, DexFileInfo& out) {
     if (bytes.size() < kDexHeaderSize) {
         return core::Status::error(core::StatusCode::InvalidFormat, "DEX image is smaller than its header");
     }
+    if (bytes.size() > std::numeric_limits<uint32_t>::max()) {
+        return core::Status::error(core::StatusCode::Unsupported, "DEX image exceeds 32-bit format bounds");
+    }
 
-    if (!dexVersionIsSupported(bytes.data(), out.version)) {
-        return core::Status::error(core::StatusCode::Unsupported, "DEX magic/version is unsupported");
+    if (!decodeDexVersion(bytes.data(), out.version)) {
+        return core::Status::error(core::StatusCode::InvalidFormat, "DEX magic/version is malformed");
+    }
+    if (out.version == "041") {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX v041 container format requires a dedicated parser");
+    }
+    if (!classicDexVersionSupported(out.version)) {
+        return core::Status::error(core::StatusCode::Unsupported, "DEX version is unsupported");
     }
 
     out.checksum = read32(bytes.data() + 8);
@@ -129,40 +166,61 @@ core::Status inspectDex(std::span<const uint8_t> bytes, DexFileInfo& out) {
         return core::Status::error(core::StatusCode::Unsupported, "reverse-endian DEX images are unsupported");
     }
 
+    std::vector<SectionRange> ranges;
     if ((linkSize == 0) != (linkOffset == 0)) {
         return core::Status::error(core::StatusCode::InvalidFormat, "DEX link section size/offset is inconsistent");
     }
-    if (linkSize != 0 &&
-        (addWouldOverflow(linkOffset, linkSize) || static_cast<uint64_t>(linkOffset) + linkSize > out.fileSize)) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "DEX link section exceeds file bounds");
-    }
-    if (mapOffset != 0 && mapOffset >= out.fileSize) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "DEX map offset lies outside file");
+    if (linkSize != 0) {
+        if (linkOffset < kDexHeaderSize || (linkOffset & 3u) != 0 ||
+            addWouldOverflow(linkOffset, linkSize) ||
+            static_cast<uint64_t>(linkOffset) + linkSize > out.fileSize) {
+            return core::Status::error(core::StatusCode::InvalidFormat, "DEX link section exceeds file bounds");
+        }
+        ranges.push_back(SectionRange{linkOffset, static_cast<uint32_t>(linkOffset + linkSize), "link"});
     }
 
-    for (const auto& section : std::array{
-             std::array<uint32_t, 3>{out.stringCount, stringOffset, 4},
-             std::array<uint32_t, 3>{out.typeCount, typeOffset, 4},
-             std::array<uint32_t, 3>{out.protoCount, protoOffset, 12},
-             std::array<uint32_t, 3>{out.fieldCount, fieldOffset, 8},
-             std::array<uint32_t, 3>{out.methodCount, methodOffset, 8},
-             std::array<uint32_t, 3>{out.classCount, classOffset, 32},
+    struct FixedSection {
+        uint32_t count;
+        uint32_t offset;
+        uint32_t itemSize;
+        const char* name;
+    };
+    for (const FixedSection section : std::array{
+             FixedSection{out.stringCount, stringOffset, 4, "string_ids"},
+             FixedSection{out.typeCount, typeOffset, 4, "type_ids"},
+             FixedSection{out.protoCount, protoOffset, 12, "proto_ids"},
+             FixedSection{out.fieldCount, fieldOffset, 8, "field_ids"},
+             FixedSection{out.methodCount, methodOffset, 8, "method_ids"},
+             FixedSection{out.classCount, classOffset, 32, "class_defs"},
          }) {
-        const char* name = section[2] == 32 ? "class_defs" :
-                           section[2] == 12 ? "proto_ids" :
-                           section[2] == 8 ? "member_ids" : "id";
-        const auto status = validateSection(section[0], section[1], section[2], out.fileSize, name);
+        const auto status = validateSection(section.count, section.offset, section.itemSize,
+                                            out.fileSize, section.name, ranges);
         if (!status) return status;
     }
 
     if ((out.dataSize == 0) != (out.dataOffset == 0)) {
         return core::Status::error(core::StatusCode::InvalidFormat, "DEX data section size/offset is inconsistent");
     }
-    if (out.dataSize != 0 &&
-        (out.dataOffset < kDexHeaderSize || addWouldOverflow(out.dataOffset, out.dataSize) ||
-         static_cast<uint64_t>(out.dataOffset) + out.dataSize > out.fileSize)) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "DEX data section exceeds file bounds");
+    if (out.dataSize != 0) {
+        if (out.dataOffset < kDexHeaderSize || (out.dataOffset & 3u) != 0 ||
+            (out.dataSize & 3u) != 0 || addWouldOverflow(out.dataOffset, out.dataSize) ||
+            static_cast<uint64_t>(out.dataOffset) + out.dataSize > out.fileSize) {
+            return core::Status::error(core::StatusCode::InvalidFormat, "DEX data section exceeds file bounds");
+        }
+        ranges.push_back(SectionRange{out.dataOffset,
+                                      static_cast<uint32_t>(out.dataOffset + out.dataSize), "data"});
     }
+
+    if (mapOffset != 0) {
+        if ((mapOffset & 3u) != 0 || out.dataSize == 0 || mapOffset < out.dataOffset ||
+            mapOffset >= static_cast<uint64_t>(out.dataOffset) + out.dataSize) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "DEX map offset does not point into data section");
+        }
+    }
+
+    const auto overlapStatus = validateNoOverlap(std::move(ranges));
+    if (!overlapStatus) return overlapStatus;
 
     const uint32_t actualChecksum = adler32Of(bytes.subspan(12));
     if (actualChecksum != out.checksum) {
