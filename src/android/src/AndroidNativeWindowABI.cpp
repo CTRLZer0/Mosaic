@@ -5,6 +5,8 @@
  *
  * Module: retained opaque handles over AndroidNativeWindow. No window, buffer
  *         queue, graphics provider or presentation transport is reimplemented.
+ * Changelog:
+ * - 2026-09-01: centralize retained-handle construction for Surface/JNI/WSI users.
  */
 #include <mosaic/android/AndroidNativeWindowABI.h>
 
@@ -45,19 +47,23 @@ struct AndroidNativeWindowRef {
     std::shared_ptr<AndroidNativeWindow> window;
 };
 
-AndroidNativeWindowRef* androidNativeWindowFromSurface(
-    AndroidExecutionContext& execution,
-    AndroidObjectHandle surface) noexcept {
-    auto retained = execution.retainNativeWindowForSurface(surface);
-    if (!retained) return nullptr;
+AndroidNativeWindowRef* androidNativeWindowRetain(
+    std::shared_ptr<AndroidNativeWindow> window) noexcept {
+    if (!window) return nullptr;
     auto* ref = new (std::nothrow) AndroidNativeWindowRef;
     if (ref == nullptr) return nullptr;
-    ref->window = std::move(retained);
+    ref->window = std::move(window);
     {
         std::lock_guard lock(registryMutex());
         registry().insert(ref);
     }
     return ref;
+}
+
+AndroidNativeWindowRef* androidNativeWindowFromSurface(
+    AndroidExecutionContext& execution,
+    AndroidObjectHandle surface) noexcept {
+    return androidNativeWindowRetain(execution.retainNativeWindowForSurface(surface));
 }
 
 bool androidNativeWindowAcquire(AndroidNativeWindowRef* window) noexcept {
