@@ -15,6 +15,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace mosaic::gpuexec;
 
@@ -131,7 +132,6 @@ int main() {
     assert(afterFirst.memoryGeneration != loaded.memoryGeneration);
     assert(afterFirst.stateGeneration != loaded.stateGeneration);
 
-    // General hot block: no XIR fetch/decode loop, one GPU thread per context.
     const std::array hotBlock = {
         op(Opcode::MoveImmediate, 0, 0, 0, 11),
         op(Opcode::MoveImmediate, 1, 0, 0, 31),
@@ -166,6 +166,12 @@ int main() {
 
     assert(waitForSubmission(*session, ticket, diagnostic));
 
+    SubmissionMetrics firstMetrics{};
+    assert(session->submissionMetrics(ticket, firstMetrics));
+    assert(firstMetrics.submittedContexts == contexts.size());
+    assert(firstMetrics.dispatchCapacity == 2);
+    assert(firstMetrics.endToEndNanoseconds > 0);
+
     MachineState state1{};
     MachineState state2{};
     assert(session->readState(1, state1));
@@ -183,8 +189,6 @@ int main() {
     assert(afterBatch.memoryGeneration == afterFirst.memoryGeneration);
     assert(afterBatch.stateGeneration != afterFirst.stateGeneration);
 
-    // Single-context acceleration: independent instructions in one guest block
-    // occupy separate lanes of one threadgroup and synchronize by dependency wave.
     const std::array flowBlock = {
         op(Opcode::MoveImmediate, 0, 0, 0, 1),
         op(Opcode::MoveImmediate, 1, 0, 0, 2),
@@ -239,5 +243,48 @@ int main() {
 
     assert(!session->readMemory(1, memory));
     assert(!session->resetState(4));
+
+    // Dedicated one-slot session verifies lazy bucket geometry and that a
+    // completed ticket remains observable after its physical ring slot is reused.
+    auto bucketSession = engine->createSession({
+        .maxProgramInstructions = hotBlock.size(),
+        .guestMemoryBytes = 0,
+        .contextCount = 32,
+        .maxInFlightBatches = 1,
+    }, diagnostic);
+    assert(bucketSession != nullptr);
+
+    HotBlockHandle bucketHandle = 0;
+    assert(bucketSession->prepareHotBlock(hotBlock, bucketHandle, diagnostic));
+    assert(waitForCompilation(*bucketSession, bucketHandle, "bucketed Metal hot block"));
+
+    std::vector<uint32_t> seventeen(17);
+    for (uint32_t index = 0; index < seventeen.size(); ++index) seventeen[index] = index;
+    SubmissionTicket oldTicket{};
+    assert(bucketSession->submitHotBlock(bucketHandle, seventeen, oldTicket, diagnostic));
+    assert(waitForSubmission(*bucketSession, oldTicket, diagnostic));
+
+    SubmissionMetrics oldMetrics{};
+    assert(bucketSession->submissionMetrics(oldTicket, oldMetrics));
+    assert(oldMetrics.submittedContexts == 17);
+    assert(oldMetrics.dispatchCapacity == 32);
+
+    const std::array<uint32_t, 1> nextContext = {31};
+    SubmissionTicket newTicket{};
+    assert(bucketSession->submitHotBlock(bucketHandle, nextContext, newTicket, diagnostic));
+    assert(waitForSubmission(*bucketSession, newTicket, diagnostic));
+
+    // Submitting new work forces the single slot to retire oldTicket. The
+    // bounded retired-ticket history must preserve successful completion data.
+    assert(bucketSession->submissionComplete(oldTicket));
+    SubmissionMetrics retiredMetrics{};
+    assert(bucketSession->submissionMetrics(oldTicket, retiredMetrics));
+    assert(retiredMetrics.submittedContexts == 17);
+    assert(retiredMetrics.dispatchCapacity == 32);
+
+    SubmissionMetrics newMetrics{};
+    assert(bucketSession->submissionMetrics(newTicket, newMetrics));
+    assert(newMetrics.submittedContexts == 1);
+    assert(newMetrics.dispatchCapacity == 1);
     return 0;
 }
