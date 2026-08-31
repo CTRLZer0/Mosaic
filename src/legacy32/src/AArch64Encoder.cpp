@@ -55,7 +55,6 @@ core::Status encodeThreeRegister(uint32_t opcode,
     if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
         return invalid(errorMessage);
     }
-    // Shifted-register form with LSL #0.
     word = opcode | (static_cast<uint32_t>(rm) << 16U) |
            (static_cast<uint32_t>(rn) << 5U) | rd;
     return core::Status::ok();
@@ -72,6 +71,25 @@ core::Status encodeMoveWide(uint32_t opcode,
     }
     word = opcode | (static_cast<uint32_t>(shift / 16U) << 21U) |
            (static_cast<uint32_t>(immediate) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status encodeLoadStoreUnsigned32(uint32_t opcode,
+                                       uint8_t rt,
+                                       uint8_t rn,
+                                       uint16_t byteOffset,
+                                       uint32_t& word) {
+    if (!validRegister(rt) || !validRegister(rn)) {
+        return invalid("AArch64 load/store register is out of range");
+    }
+    if ((byteOffset & 3U) != 0) {
+        return invalid("AArch64 32-bit load/store offset is not 4-byte aligned");
+    }
+    const uint32_t scaled = byteOffset / 4U;
+    if (scaled > 0x0FFFU) {
+        return invalid("AArch64 32-bit load/store offset exceeds imm12 range");
+    }
+    word = opcode | (scaled << 10U) | (static_cast<uint32_t>(rn) << 5U) | rt;
     return core::Status::ok();
 }
 
@@ -177,6 +195,20 @@ core::Status AArch64Encoder::movk32(uint8_t rd,
                                     uint8_t shift,
                                     uint32_t& word) {
     return encodeMoveWide(0x72800000U, rd, immediate, shift, word);
+}
+
+core::Status AArch64Encoder::loadUnsignedImmediate32(uint8_t rt,
+                                                     uint8_t rn,
+                                                     uint16_t byteOffset,
+                                                     uint32_t& word) {
+    return encodeLoadStoreUnsigned32(0xB9400000U, rt, rn, byteOffset, word);
+}
+
+core::Status AArch64Encoder::storeUnsignedImmediate32(uint8_t rt,
+                                                      uint8_t rn,
+                                                      uint16_t byteOffset,
+                                                      uint32_t& word) {
+    return encodeLoadStoreUnsigned32(0xB9000000U, rt, rn, byteOffset, word);
 }
 
 core::Status AArch64Encoder::branchRegister(uint8_t rn, uint32_t& word) {
