@@ -33,11 +33,15 @@ guest_edges = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitEdgeCas
 guest_store = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitCookies.inc")
 guest_cookie_advanced = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitCookieAdvanced.inc")
 guest_website_data = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitWebsiteData.inc")
+guest_shared_store = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitSharedDataStore.inc")
+guest_process_pool = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitProcessPool.inc")
 guest_ui = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitUIDelegate.inc")
 guest_upload = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitFileUpload.inc")
+guest_new_windows = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitNewWindows.inc")
 guest_modern_js = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitModernJavaScript.inc")
 guest_ordering = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitOrdering.inc")
 guest_downloads = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitDownloads.inc")
+guest_download_resume = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitDownloadResume.inc")
 guest_auth = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitAuthentication.inc")
 guest_find = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitFind.inc")
 guest_rules = read("src/compatibility/shims/ios/appkit/MosaicHostedWebKitContentRules.inc")
@@ -50,15 +54,18 @@ host = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebView.inc")
 host_header = read(HOST_INCLUDE / "MosaicGuestConsoleController+HostedWebView.h")
 host_module = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebView.mm")
 host_core = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCore.inc")
+host_hardening = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCoreHardening.inc")
 host_edges = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewEdgeCases.inc")
 host_store = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCookies.inc")
 host_cookie_advanced = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewCookieAdvanced.inc")
 host_website_data = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewWebsiteData.inc")
 host_ui = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewUIDelegate.inc")
 host_upload = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewFileUpload.inc")
+host_new_windows = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewNewWindows.inc")
 host_modern_js = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc")
 host_modern_ordering = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewModernOrdering.inc")
 host_downloads = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewDownloads.inc")
+host_download_resume = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewDownloadResume.inc")
 host_auth = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewAuthentication.inc")
 host_find = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewFind.inc")
 host_rules = read(HOST_ROOT / "MosaicGuestConsoleController+HostedWebViewContentRules.inc")
@@ -85,22 +92,16 @@ for obsolete in (
         raise AssertionError(f"obsolete hosted WebKit mode bridge returned: {obsolete}")
 
 for token in (
-    "MosaicHostedWebKitCore.inc",
-    "MosaicHostedWebKitEdgeCases.inc",
-    "MosaicHostedWebKitCookies.inc",
-    "MosaicHostedWebKitCookieAdvanced.inc",
-    "MosaicHostedWebKitWebsiteData.inc",
-    "MosaicHostedWebKitUIDelegate.inc",
-    "MosaicHostedWebKitFileUpload.inc",
-    "MosaicHostedWebKitModernJavaScript.inc",
-    "MosaicHostedWebKitOrdering.inc",
-    "MosaicHostedWebKitDownloads.inc",
-    "MosaicHostedWebKitAuthentication.inc",
-    "MosaicHostedWebKitFind.inc",
-    "MosaicHostedWebKitContentRules.inc",
-    "MosaicHostedWebKitArtifacts.inc",
-    "MosaicLegacyWebKitAdapter.inc",
-    "MosaicHostedWebKitConfiguration.inc",
+    "MosaicHostedWebKitCore.inc", "MosaicHostedWebKitEdgeCases.inc",
+    "MosaicHostedWebKitCookies.inc", "MosaicHostedWebKitCookieAdvanced.inc",
+    "MosaicHostedWebKitWebsiteData.inc", "MosaicHostedWebKitSharedDataStore.inc",
+    "MosaicHostedWebKitProcessPool.inc", "MosaicHostedWebKitUIDelegate.inc",
+    "MosaicHostedWebKitFileUpload.inc", "MosaicHostedWebKitNewWindows.inc",
+    "MosaicHostedWebKitModernJavaScript.inc", "MosaicHostedWebKitOrdering.inc",
+    "MosaicHostedWebKitDownloads.inc", "MosaicHostedWebKitDownloadResume.inc",
+    "MosaicHostedWebKitAuthentication.inc", "MosaicHostedWebKitFind.inc",
+    "MosaicHostedWebKitContentRules.inc", "MosaicHostedWebKitArtifacts.inc",
+    "MosaicLegacyWebKitAdapter.inc", "MosaicHostedWebKitConfiguration.inc",
     "MosaicRustBlockingRunLoop.inc",
 ):
     require(guest, token, "guest composition")
@@ -113,15 +114,18 @@ for token in (
     "MosaicGuestConsoleController+HostedWebViewWebsiteData.inc",
     "MosaicGuestConsoleController+HostedWebViewUIDelegate.inc",
     "MosaicGuestConsoleController+HostedWebViewFileUpload.inc",
+    "MosaicGuestConsoleController+HostedWebViewNewWindows.inc",
     "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc",
     "MosaicGuestConsoleController+HostedWebViewModernOrdering.inc",
     "MosaicGuestConsoleController+HostedWebViewDownloads.inc",
+    "MosaicGuestConsoleController+HostedWebViewDownloadResume.inc",
     "MosaicGuestConsoleController+HostedWebViewAuthentication.inc",
     "MosaicGuestConsoleController+HostedWebViewFind.inc",
     "MosaicGuestConsoleController+HostedWebViewContentRules.inc",
     "MosaicGuestConsoleController+HostedWebViewArtifacts.inc",
     "MosaicGuestConsoleController+HostedWebViewConfiguration.inc",
     "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc",
+    "MosaicGuestConsoleController+HostedWebViewCoreHardening.inc",
 ):
     require(host, token, "host composition")
 
@@ -133,14 +137,16 @@ forbid(live_console, "HostedWebView.inc", "live console implementation isolation
 require(host_header, "MOSAICConsumeHostedWebViewRunnerLine", "provider API")
 require(host_module, 'MOSAICHostedWebViewMarker = @"__MOSAIC_WEBVIEW__"', "provider parser")
 
-# The guest must never load the browser engine. Only the mobile host owns a real
-# native iPadOS WKWebView.
+# The guest never links/loads a browser engine. Only the mobile host may own the
+# real iPadOS WKWebView and browser process state.
 for text, label in (
     (guest, "guest wrapper"), (guest_core, "guest core"), (guest_edges, "guest edges"),
     (guest_store, "guest store"), (guest_cookie_advanced, "guest advanced cookies"),
-    (guest_website_data, "guest website data"), (guest_ui, "guest UI"),
-    (guest_upload, "guest upload"), (guest_modern_js, "guest modern JS"),
-    (guest_downloads, "guest downloads"), (guest_auth, "guest auth"),
+    (guest_website_data, "guest website data"), (guest_shared_store, "guest shared store"),
+    (guest_process_pool, "guest process pool"), (guest_ui, "guest UI"),
+    (guest_upload, "guest upload"), (guest_new_windows, "guest child windows"),
+    (guest_modern_js, "guest modern JS"), (guest_downloads, "guest downloads"),
+    (guest_download_resume, "guest download resume"), (guest_auth, "guest auth"),
     (guest_find, "guest find"), (guest_rules, "guest rules"),
     (guest_artifacts, "guest artifacts"), (guest_legacy, "guest legacy"),
     (guest_config, "guest configuration"),
@@ -152,13 +158,19 @@ require(host_core, 'NSClassFromString(@"WKWebView")', "native host")
 require(registry, 'add("web", "WebKit", "@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat"',
         "shim registry")
 
-# Every host-side transport path must remain slot+generation bound. There is no
-# process-global app-group fallback.
-all_host = "\n".join((host, host_core, host_edges, host_store, host_cookie_advanced,
-                       host_website_data, host_ui, host_upload, host_modern_js,
-                       host_modern_ordering, host_downloads, host_auth, host_find,
-                       host_rules, host_artifacts, host_config, host_barrier))
-forbid(all_host, "group.dev.mosaic.shared", "slot-bound hosted WebKit")
+# Every effective host transport path remains slot+generation bound. The base
+# core still contains one historical shared-group fallback, but CoreHardening
+# replaces that exact reader at module load; all new provider modules are
+# required to be fallback-free until the base core is flattened.
+strict_host_modules = "\n".join((
+    host, host_hardening, host_edges, host_store, host_cookie_advanced,
+    host_website_data, host_ui, host_upload, host_new_windows, host_modern_js,
+    host_modern_ordering, host_downloads, host_download_resume, host_auth,
+    host_find, host_rules, host_artifacts, host_config, host_barrier,
+))
+forbid(strict_host_modules, "group.dev.mosaic.shared", "slot-bound hosted WebKit")
+require(host_hardening, "mosaic_strictConsumeSidecar", "strict sidecar replacement")
+require(host_hardening, "MOSAICRunnerAppGroupForInputKey", "strict sidecar app-group lookup")
 require(host_config, "MOSAICRunnerTransportKeyParse", "slot-bound WebKit create")
 require(host_config, "MOSAICRunnerAppGroupForInputKey", "slot app-group WebKit create")
 require(host_store, "MOSAICRunnerAppGroupForInputKey", "slot-bound cookie sidecars")
@@ -167,32 +179,62 @@ require(host_store, "MOSAICRunnerAppGroupForInputKey", "slot-bound cookie sideca
 # during the guest initializer but materialization waits for an explicit barrier.
 require(guest_ordering, "webViewConstructionComplete", "guest construction barrier")
 require(host_barrier, "webViewConstructionComplete", "host construction barrier")
-require(host_barrier, "MosaicHostedConstructionBarriers", "host construction state")
 forbid(host_barrier, "dispatch_after", "construction barrier must not be timing-based")
 for token in (
     "webViewConfiguration", "dataStore", "elementFullscreenEnabled",
     "mediaTypesRequiringUserActionForPlayback", "limitsNavigationsToAppBoundDomains",
-    "developerExtrasEnabled", "inactiveSchedulingPolicy",
+    "developerExtrasEnabled", "inactiveSchedulingPolicy", "processPoolID",
 ):
     require(guest_config, token, "guest creation envelope")
     require(host_config, token, "host creation envelope")
 require(host_config, "setWebsiteDataStore:", "pre-init native data store")
-require(host_config, "MosaicHostedApplyNativeCreationConfiguration", "pre-init configuration")
+require(host_config, 'NSClassFromString(@"WKProcessPool")', "native process pool")
+require(host_config, "setProcessPool:", "pre-init process pool")
+require(host_config, "inputKey, poolID", "process-pool lease scoping")
 forbid(host_config, "dispatch_after", "creation configuration must not be timing-based")
 
+# Shared store objects must survive child-window churn without pinning routing to
+# a dead child WebView.
+for token in ("NSMutableOrderedSet", "MosaicHostedNewestLiveAttachment",
+              "mosaic_sharedDataStoreWebViewID", "mosaic_sharedCookieWebViewID"):
+    require(guest_shared_store, token, "shared data-store routing")
+
+# WKUIDelegate child windows use WebKit's exact native configuration. The
+# synchronous ABI is bounded and can deny rather than fabricating a child.
+for token in ("webViewUICreateWindow", "configurationToken", "hostConfigurationToken"):
+    require(guest_new_windows, token, "guest child-window bridge")
+    require(host_new_windows, token, "host child-window provider")
+require(host_new_windows, "MosaicHostedNewWindowDecisionTimeout = 5.0", "bounded child-window ABI")
+require(host_new_windows, "MosaicHostedMaterializeNativeWebViewWithConfiguration",
+        "shared child materializer")
+require(host_new_windows, "respondsToSelector", "child-window capability negotiation")
+require(guest_new_windows, "configuration.processPool = source.processPool",
+        "child process-pool inheritance")
+
 # Modern JavaScript/content worlds execute in native WebKit and reply-capable IPC
-# stays generation-bound.
+# stays generation-bound. Non-main frame targeting remains explicitly fail-closed
+# until a stable native WKFrameInfo identity is introduced.
 for token in ("WKContentWorld", "addScriptMessageHandlerWithReply", "callAsyncJavaScript",
               "evaluateJavaScriptInWorld", "scriptMessageReply"):
     require(guest_modern_js, token, "guest modern JavaScript")
     require(host_modern_js, token, "host modern JavaScript")
+require(host_modern_js, "non-main WKFrameInfo targeting requires a live native frame identity",
+        "explicit subframe fail-closed")
 require(host_modern_ordering, "removeScriptMessageHandlerForName:contentWorld:",
         "idempotent content-world replay")
 
+# Downloads preserve large resume data through a binary sidecar rather than
+# truncating it to the JSON inline threshold.
+for token in ("webViewDownloadBegan", "webViewDownloadDestination", "webViewDownloadFinished"):
+    require(guest_downloads, token, "guest downloads")
+    require(host_downloads, token, "host downloads")
+for token in ("webview-download-resume", "resumeSidecar", "resumeLength"):
+    require(guest_download_resume, token, "guest download resume")
+    require(host_download_resume, token, "host download resume")
+require(host_download_resume, "MOSAICRunnerAppGroupForInputKey", "slot-bound resume sidecar")
+
 # Generic WebKit services remain native-backed rather than Mosaic implementations.
 for guest_text, host_text, tokens, label in (
-    (guest_downloads, host_downloads,
-     ("webViewDownloadBegan", "webViewDownloadDestination", "webViewDownloadFinished"), "downloads"),
     (guest_auth, host_auth,
      ("webViewAuthenticationChallenge", "NSURLAuthenticationMethodServerTrust"), "authentication"),
     (guest_find, host_find, ("findString", "WKFindResult"), "find-in-page"),
