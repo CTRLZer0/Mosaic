@@ -44,6 +44,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_jit_bridge_test PRIVATE mosaic::exec)
     add_test(NAME xec_jit_bridge_contracts COMMAND mosaic_xec_jit_bridge_test)
 
+    add_executable(mosaic_xec_arm64_gateway_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_arm64_gateway_test.cpp")
+    target_link_libraries(mosaic_xec_arm64_gateway_test PRIVATE mosaic::exec)
+    add_test(NAME xec_arm64_gateway_contracts COMMAND mosaic_xec_arm64_gateway_test)
+
     add_executable(mosaic_dynamic_execution_intent_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/dynamic_execution_intent_test.cpp")
     target_link_libraries(mosaic_dynamic_execution_intent_test PRIVATE mosaic::process)
