@@ -17,3 +17,7 @@ add_test(NAME macho32_inspector_contracts COMMAND mosaic_macho32_inspector_test)
 add_executable(mosaic_legacy32_objc_bridge_test legacy32_objc_bridge_test.cpp)
 target_link_libraries(mosaic_legacy32_objc_bridge_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_objc_bridge_contracts COMMAND mosaic_legacy32_objc_bridge_test)
+
+add_executable(mosaic_legacy32_aot32_image_test legacy32_aot32_image_test.cpp)
+target_link_libraries(mosaic_legacy32_aot32_image_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_aot32_image_contracts COMMAND mosaic_legacy32_aot32_image_test)
