@@ -45,7 +45,9 @@ forbid(presentation, "owner.view insertSubview", "parallel root presentation")
 require(qt_windows, "mosaic_qtHostFrameForLogicalFrame", "WindowServer geometry")
 for token in (
     "MosaicHostedWebViewPresentationMetadata",
+    "MOSAICHostedWebViewPresentationContext",
     "logicalFrame",
+    "logicalScreenSize",
     "mosaic_qtHostFrameForLogicalFrame:metadata.logicalFrame",
     "screenSize:screenSize",
 ):
@@ -54,6 +56,30 @@ require(presentation, "if (state.fillsHostView) return canvas.bounds;",
         "fullscreen canvas geometry")
 forbid(presentation, "MIN(bounds.width", "duplicated scaling formula")
 forbid(presentation, "MAX(bounds.width", "duplicated scaling formula")
+forbid(presentation, "CGSizeMake(1400", "fallback logical screen duplication")
+
+# AppKit's normal state presenter knows the real guest dimensions but rebuilds
+# guestCanvasView. Hosted WebKit must capture those dimensions and restore its
+# native views in the same call instead of depending on a later layout tick.
+for token in (
+    "mosaic_webkitPresentGuestState",
+    "[state[@\"width\"] doubleValue]",
+    "[state[@\"height\"] doubleValue]",
+    "MosaicHostedRememberLogicalSize(manager, logicalSize)",
+    "method_exchangeImplementations(currentState, replacementState)",
+):
+    require(presentation, token, "AppKit state integration")
+
+# A WebKit-only root view may be the first source of logical dimensions. This
+# must be explicit and bounded to a single origin-aligned root, not inherited
+# accidentally from MosaicGuestConsoleController's historical 1400x900 default.
+for token in (
+    "self.states.count == 1",
+    "fabs(CGRectGetMinX(metadata.logicalFrame)) <= 1.0",
+    "fabs(CGRectGetMinY(metadata.logicalFrame)) <= 1.0",
+    "MosaicHostedRememberLogicalSize(self, metadata.logicalFrame.size)",
+):
+    require(presentation, token, "WebKit root logical-size bootstrap")
 
 # Rotation, split view and host resizing must be driven by the WindowServer
 # layout pass instead of a competing viewDidLayoutSubviews override.
