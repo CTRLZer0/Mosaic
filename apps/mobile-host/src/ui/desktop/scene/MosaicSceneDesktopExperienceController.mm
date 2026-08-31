@@ -3,9 +3,12 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: scene-local guest focus, dedicated fullscreen Spaces and authoritative
- *         terminal presentation cleanup.
+ * Module: scene-local guest focus, in-place fullscreen presentation and
+ *         authoritative terminal presentation cleanup.
  * Changelog:
+ * - 2026-08-31: integrate fullscreen directly into the scene controller and
+ *               forbid three-finger desktop paging.
+ * - 2026-08-31: keep fullscreen applications on their current desktop.
  * - 2026-08-29: fall back safely when the workspace has reached its Space limit.
  * - 2026-08-29: remove dedicated fullscreen Spaces on both zoom exit and process termination.
  * - 2026-08-29: move fullscreen guests into dedicated Spaces and page them with three fingers.
@@ -63,6 +66,12 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 @interface MosaicSceneDesktopExperienceController (NativeFullscreenTouchReveal)
+- (void)mosaic_installNativeFullscreenPresentation;
+- (void)mosaic_layoutNativeFullscreenWindows;
+- (void)mosaic_finishNativeFullscreenTransitionForWindow:(MosaicDesktopWindowView*)window
+                                                 entering:(BOOL)entering
+                                             initialFrame:(CGRect)initialFrame;
+- (BOOL)mosaic_hasActiveNativeFullscreenWindow;
 - (BOOL)mosaic_revealFullscreenChromeForTouch;
 @end
 
@@ -70,28 +79,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, weak, nullable) MosaicGuestConsoleController* sceneFocusedGuestController;
 @property(nonatomic, copy, nullable) NSString* sceneFocusedEntryID;
 @property(nonatomic, copy, nullable) NSString* runnerFocusOwnerKey;
-@property(nonatomic, strong) NSMutableDictionary<NSString*, NSNumber*>* fullscreenReturnSpaces;
 @end
 
 @implementation MosaicSceneDesktopExperienceController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.fullscreenReturnSpaces = [NSMutableDictionary dictionary];
+    [self mosaic_installNativeFullscreenPresentation];
 
-    // Three-finger paging remains available, but the coordinator clamps at
-    // the first/last desktop so swiping can never wrap or create a Space.
+    // A downward three-finger gesture normally maps to Show Desktop. When an
+    // in-place fullscreen window is active, reveal its enlarged,
+    // touch-friendly toolbar instead.
     __weak __typeof__(self) weakSelf = self;
-    self.fullscreenGestureCoordinator.horizontalGestureHandler = ^(NSInteger direction) {
-        __strong __typeof__(weakSelf) self = weakSelf;
-        if (self == nil) return;
-        if (direction == 0) return;
-        [self.workspaceCoordinator cycleSpaceByOffset:direction];
-    };
-
-    // A downward three-finger gesture normally maps to Show Desktop. When a
-    // dedicated fullscreen window owns the current Space, let the scene use
-    // that gesture to reveal its enlarged, touch-friendly toolbar instead.
     self.fullscreenGestureCoordinator.verticalGestureHandler = ^(NSInteger direction) {
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
@@ -101,6 +100,24 @@ NS_ASSUME_NONNULL_BEGIN
             [self.workspaceCoordinator showDesktop];
         }
     };
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self mosaic_layoutNativeFullscreenWindows];
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return [self mosaic_hasActiveNativeFullscreenWindow] || [super prefersStatusBarHidden];
+}
+
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return [self mosaic_hasActiveNativeFullscreenWindow];
+}
+
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return [self mosaic_hasActiveNativeFullscreenWindow] ? UIRectEdgeAll
+                                                         : [super preferredScreenEdgesDeferringSystemGestures];
 }
 
 - (NSInteger)mosaic_spaceIndexForWindow:(MosaicDesktopWindowView*)window {
@@ -174,18 +191,6 @@ NS_ASSUME_NONNULL_BEGIN
         liveController.completionHandler = nil;
         liveController.terminationHandler = nil;
 
-        NSString* windowKey = liveWindow.windowIdentifier.length > 0
-            ? liveWindow.windowIdentifier : liveWindow.representedEntryID;
-        NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
-        if (returnNumber != nil && self.workspaceCoordinator.spaceCount > 1) {
-            NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:liveWindow];
-            NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
-                                        self.workspaceCoordinator.spaceCount - 1);
-            [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
-                                 preferredDestinationIndex:returnSpace];
-        }
-        [self.fullscreenReturnSpaces removeObjectForKey:windowKey ?: @""];
-
         if (self.sceneFocusedGuestController == liveController) {
             [self publishFocusedGuest:nil entryID:nil];
         }
@@ -207,6 +212,7 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)desktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window {
+    if (window.isZoomed) [self desktopWindowDidRequestToggleZoom:window];
     MosaicGuestConsoleController* guest = [self guestControllerForWindow:window];
     [super desktopWindowDidRequestMinimize:window];
     if (guest != nil && guest == self.sceneFocusedGuestController) {
@@ -215,46 +221,21 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window {
-    BOOL guestWindow = window.representedEntryID.length > 0;
-    BOOL enteringFullscreen = guestWindow && !window.isZoomed;
-    NSInteger originSpace = self.workspaceCoordinator.currentSpaceIndex;
+    if (window == nil) return;
+    BOOL entering = !window.isZoomed;
+    CGRect initialFrame = window.frame;
 
+    // The base window manager remains the single owner of the restore frame.
+    // Native fullscreen then applies an explicit full-display presentation on
+    // the same desktop, without creating, moving or deleting a Space.
     [super desktopWindowDidRequestToggleZoom:window];
-    if (!guestWindow) return;
-
-    NSString* windowKey = window.windowIdentifier.length > 0
-        ? window.windowIdentifier : window.representedEntryID;
-    if (enteringFullscreen) {
-        NSInteger previousCount = self.workspaceCoordinator.spaceCount;
-        self.fullscreenReturnSpaces[windowKey] = @(originSpace);
-        [self.workspaceCoordinator addSpace];
-        if (self.workspaceCoordinator.spaceCount == previousCount) {
-            // Space capacity is exhausted. Keep the normal zoomed presentation
-            // in-place, but do not record it as a dedicated Space or tear down
-            // an unrelated desktop when the user restores the window.
-            [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
-            return;
-        }
-        [self.workspaceCoordinator moveWindow:window
-                                  toSpaceIndex:self.workspaceCoordinator.currentSpaceIndex];
-        [self.workspaceCoordinator applyCurrentSpaceVisibility];
-        [super desktopWindowDidRequestFocus:window];
-        return;
-    }
-
-    NSNumber* returnNumber = self.fullscreenReturnSpaces[windowKey];
-    if (returnNumber == nil || self.workspaceCoordinator.spaceCount <= 1) return;
-
-    NSInteger fullscreenSpace = [self mosaic_spaceIndexForWindow:window];
-    NSInteger returnSpace = MIN(MAX(returnNumber.integerValue, 0),
-                                self.workspaceCoordinator.spaceCount - 1);
-    [self.workspaceCoordinator removeSpaceAtIndex:fullscreenSpace
-                         preferredDestinationIndex:returnSpace];
-    [self.fullscreenReturnSpaces removeObjectForKey:windowKey];
-    [super desktopWindowDidRequestFocus:window];
+    [self mosaic_finishNativeFullscreenTransitionForWindow:window
+                                                   entering:entering
+                                               initialFrame:initialFrame];
 }
 
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window {
+    if (window.isZoomed) [self desktopWindowDidRequestToggleZoom:window];
     MosaicGuestConsoleController* guest = [self guestControllerForWindow:window];
     if (guest == nil) {
         [super desktopWindowDidRequestClose:window];

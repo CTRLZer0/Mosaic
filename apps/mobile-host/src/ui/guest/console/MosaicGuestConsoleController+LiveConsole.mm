@@ -122,6 +122,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
+- (void)mosaic_presentGuestSurfaceAtPath:(NSString*)path;
 - (void)mosaic_presentQtWindowSurfaceWithID:(uint32_t)surfaceID
                                       width:(NSUInteger)surfaceWidth
                                      height:(NSUInteger)surfaceHeight
@@ -289,6 +290,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
     static NSString* const marker = @"__MOSAIC_UI__";
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+    static NSString* const surfaceMarker = @"__MOSAIC_SURFACE__";
     static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
@@ -320,6 +322,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         // Reuse PR #19's existing line parser and copy only what each metric
         // needs. Large UI JSON/frame paths never get duplicated into the HUD.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
+        else if ([line hasPrefix:surfaceMarker]) appendHUDLine(surfaceMarker);
         else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
         else if ([line hasPrefix:qtWindowMarker]) appendHUDLine(line);
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
@@ -333,6 +336,12 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                 [NSString stringWithFormat:@"[MosaicHost] guest frame ricevuto: %@", framePath]
                           toSession:logSessionID];
             [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
+
+        if ([line hasPrefix:surfaceMarker]) {
+            flushOrdinary();
+            [self mosaic_presentGuestSurfaceAtPath:[line substringFromIndex:surfaceMarker.length]];
             continue;
         }
 

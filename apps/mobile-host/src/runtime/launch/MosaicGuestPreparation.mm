@@ -25,10 +25,10 @@ namespace {
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kDylibCacheVersion = @"21";
-// Bump whenever dependency staging/patch semantics change. Version 32 keeps
-// Qt's QWidget UI visible through a non-reentrant raster publish while EAGL
-// QOpenGLWidget composition is handled as a separate compatibility step.
-static NSString* const kGuestBundleCacheVersion = @"32";
+// Bump whenever dependency staging/patch semantics change. Version 41
+// copies only the signed code region when resigning guest Mach-O images, so
+// already-signed FreeCAD dylibs cannot overflow the prepared signature buffer.
+static NSString* const kGuestBundleCacheVersion = @"41";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {

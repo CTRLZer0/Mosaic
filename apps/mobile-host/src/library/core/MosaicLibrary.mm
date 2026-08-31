@@ -14,7 +14,7 @@
 #import "MosaicDiskImage.h"
 #import "MosaicRuntime.h"
 #import "MosaicZip.h"
-#import "../../src/platform/ios/MosaicSharedVFSStorage.h"
+#import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 
 NS_ASSUME_NONNULL_BEGIN
 

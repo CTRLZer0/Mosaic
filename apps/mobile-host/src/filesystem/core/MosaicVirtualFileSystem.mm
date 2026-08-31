@@ -12,7 +12,7 @@
 #import "MosaicVirtualFileSystem.h"
 
 #import "MosaicLibrary.h"
-#import "../../src/platform/ios/MosaicSharedVFSStorage.h"
+#import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
