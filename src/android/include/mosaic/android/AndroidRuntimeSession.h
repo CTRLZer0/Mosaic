@@ -5,9 +5,10 @@
  *
  * Module: joins APK/DEX/ELF preflight, interpreted lifecycle execution, the
  *         Mosaic-backed Android platform services and launcher Activity window
- *         lifecycle into one runtime session. Windowing, transport, VFS and
- *         sandbox state remain owned by existing Mosaic subsystems.
+ *         lifecycle into one runtime session. Windowing, graphics transport,
+ *         VFS and sandbox state remain owned by existing Mosaic subsystems.
  * Changelog:
+ * - 2026-08-31: expose SurfaceSlot-first launcher frame publication.
  * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: retain launcher class ownership and resolved app-side onCreate override.
  * - 2026-08-31: initial prepared-package and launcher-session contract.
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -108,9 +110,19 @@ public:
     core::Status resume();
     core::Status stop();
     core::Status resizeLauncher(windowserver::WindowFrame frame);
+
+    /// Compatibility path for direct IOSurface publication.
     core::Status presentLauncherSurface(uint32_t surfaceID,
                                         uint32_t surfaceWidth,
                                         uint32_t surfaceHeight);
+
+    /// Primary cross-runner path. Publishes one launcher BGRA frame into the
+    /// existing Mosaic SurfaceSlot transport consumed by the shared Metal host.
+    core::Status presentLauncherBGRA(std::span<const uint8_t> pixels,
+                                     uint32_t width,
+                                     uint32_t height,
+                                     uint32_t sourceStride);
+
     core::Status flushPresentation();
 
     /// Drives the launcher through pause/stop/destroy. Each step is retryable;
