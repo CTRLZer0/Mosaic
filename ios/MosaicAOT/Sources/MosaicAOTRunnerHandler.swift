@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared Apple guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-31 — align Foundation and CoreFoundation main-bundle context for native guests.
  * - 2026-08-31 — activate/shutdown the shared per-window backend inside the generation-bound launch scope.
  * - 2026-08-31 — bootstrap native iOS/iPadOS apps in the existing generation-bound runner.
  * - 2026-08-31 — bind native Documents/Library state to the shared per-app VFS AppData root.
@@ -18,6 +19,9 @@ import Foundation
 
 @_silgen_name("MosaicRunnerInstallGuestMainBundle")
 private func MosaicRunnerInstallGuestMainBundle(_ bundlePath: UnsafePointer<CChar>) -> Int32
+
+@_silgen_name("MosaicAOTInstallGuestCFBundle")
+private func MosaicAOTInstallGuestCFBundle(_ bundlePath: UnsafePointer<CChar>) -> Int32
 
 @_silgen_name("MosaicRunnerActivateNativeRuntimeBridge")
 private func MosaicRunnerActivateNativeRuntimeBridge()
@@ -184,11 +188,17 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
             if nativeMobileGuest {
                 try configureNativeMobileDataContainer(for: guestBundleURL)
-                let installed = guestBundleURL.path.withCString {
+                let installedFoundation = guestBundleURL.path.withCString {
                     MosaicRunnerInstallGuestMainBundle($0)
                 }
-                guard installed != 0 else {
-                    throw runnerError("Impossibile installare il bundle iOS/iPadOS come main bundle del runner.")
+                guard installedFoundation != 0 else {
+                    throw runnerError("Impossibile installare il bundle iOS/iPadOS come main bundle Foundation.")
+                }
+                let installedCoreFoundation = guestBundleURL.path.withCString {
+                    MosaicAOTInstallGuestCFBundle($0)
+                }
+                guard installedCoreFoundation != 0 else {
+                    throw runnerError("Impossibile installare il bundle iOS/iPadOS come main bundle CoreFoundation.")
                 }
             }
 
