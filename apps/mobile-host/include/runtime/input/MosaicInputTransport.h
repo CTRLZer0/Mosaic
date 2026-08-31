@@ -5,6 +5,7 @@
  *
  * Module: typed host input contract and mmap transport routing for guest events.
  * Changelog:
+ * - 2026-08-31: carry frontend-resolved multi-click count without growing the ABI.
  * - 2026-08-29: document ordered bounded sidecars for large text commits.
  * - 2026-08-29: add a fixed-layout typed event API that avoids NSDictionary on hot paths.
  * - 2026-08-29: clarify lossless text and degraded fallback semantics.
@@ -40,7 +41,10 @@ typedef struct MOSAICGuestInputEvent {
     uint32_t modifiers;
     uint32_t keyCode;
     uint8_t isRepeat;
-    uint8_t reserved[3];
+    /// Frontend-resolved click sequence count for pointer transitions. Zero is
+    /// accepted from legacy producers and normalized to one for button events.
+    uint8_t clickCount;
+    uint8_t reserved[2];
     double x;
     double y;
     double deltaX;
@@ -56,34 +60,17 @@ _Static_assert(sizeof(MOSAICGuestInputEvent) == 56,
 #endif
 
 typedef NS_ENUM(NSInteger, MOSAICFastInputResult) {
-    /// Event cannot use the normal binary data plane. Examples include invalid
-    /// UTF-8 or text beyond the bounded sidecar limit; callers may use the
-    /// compatibility JSON channel as a degraded fallback.
     MOSAICFastInputResultUnsupported = 0,
-    /// Record was published to the mmap ring.
     MOSAICFastInputResultSent = 1,
-    /// A move/scroll sample was intentionally shed under ring backpressure.
     MOSAICFastInputResultDroppedCoalescible = 2,
-    /// Ring/app-group/sidecar setup is unavailable or a critical transition
-    /// could not be queued. Use the compatibility JSON channel.
     MOSAICFastInputResultUnavailable = 3,
 };
 
-/// Sends one normalized pointer/scroll/key event. The normal path copies this
-/// POD record directly into the mmap ring. UTF-8 text <=96 bytes is inline;
-/// larger text up to the transport bound is written to a session-scoped
-/// sidecar and referenced by the FIFO ring record, preserving ordering with
-/// subsequent keys. NSDictionary/JSON is constructed only for degraded
-/// transport failure or unsupported payloads. `characters` should be nil/empty
-/// for pointer and scroll.
 FOUNDATION_EXPORT BOOL MOSAICSendGuestTypedInputEvent(
     NSString* inputKey,
     const MOSAICGuestInputEvent* event,
     NSString* _Nullable characters);
 
-/// Internal data-plane primitive. Product UI should call the policy-owning
-/// typed entry point above. This is exposed for transport tests and the future
-/// runner-slot migration where the app-group comes from a generation lease.
 FOUNDATION_EXPORT MOSAICFastInputResult MOSAICSendGuestFastInputRecord(
     NSString* appGroupIdentifier,
     NSString* inputKey,
