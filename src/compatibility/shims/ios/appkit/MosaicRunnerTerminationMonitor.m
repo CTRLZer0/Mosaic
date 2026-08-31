@@ -5,6 +5,7 @@
  *
  * Module: observes generation-bound process-stop requests outside the guest UI run loop.
  * Changelog:
+ * - 2026-08-31: add a generation-bound Darwin wake-up alongside vnode monitoring.
  * - 2026-08-29: replace steady-state polling with a vnode-driven control source.
  * - 2026-08-29: self-arm after trusted runner environment becomes available.
  * - 2026-08-29: make monitor idempotent and explicitly armable after trusted env setup.
@@ -14,6 +15,7 @@
 
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -21,6 +23,7 @@
 
 static dispatch_source_t MosaicRunnerTerminationSource;
 static dispatch_source_t MosaicRunnerTerminationBootstrapTimer;
+static int MosaicRunnerTerminationNotifyToken = -1;
 static NSObject* MosaicRunnerTerminationLock;
 
 static void MosaicEnsureTerminationLock(void) {
@@ -166,6 +169,21 @@ void MosaicInstallRunnerTerminationMonitor(void) {
                 close(requestDirectoryFD);
             });
             MosaicRunnerTerminationSource = source;
+            NSString* wakeName = [@"dev.mosaic.terminate." stringByAppendingString:inputKey];
+            const int notifyStatus = notify_register_dispatch(
+                wakeName.UTF8String,
+                &MosaicRunnerTerminationNotifyToken,
+                queue,
+                ^(int token) {
+                    (void)token;
+                    @autoreleasepool {
+                        MosaicConsumeTerminationRequest(
+                            requestDirectoryFD, responseURL, slot, generation);
+                    }
+                });
+            if (notifyStatus != NOTIFY_STATUS_OK) {
+                MosaicRunnerTerminationNotifyToken = -1;
+            }
             if (MosaicRunnerTerminationBootstrapTimer != nil) {
                 dispatch_source_cancel(MosaicRunnerTerminationBootstrapTimer);
                 MosaicRunnerTerminationBootstrapTimer = nil;

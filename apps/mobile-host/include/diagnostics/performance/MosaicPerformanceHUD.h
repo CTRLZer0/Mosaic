@@ -57,6 +57,7 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICPerformanceHUDPreferencesDidCha
 /// Feed ordinary runner output. Heartbeats supply runner CPU/RSS/headroom and
 /// frame/UI markers feed the rolling presentation-rate estimator.
 - (void)noteGuestOutput:(NSString*)output;
+- (void)notePresentedFrame;
 
 /// Re-read NSUserDefaults immediately. Settings uses this for a live preview;
 /// runtime instances also listen to MOSAICPerformanceHUDPreferencesDidChangeNotification.

@@ -657,6 +657,12 @@ NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
     // tooling tolerates an unaligned dataoff, but AMFI rejects a dynamically
     // loaded iOS image with errno=1 even when every hash verifies. Preserve
     // the padding as part of the signed code region.
+    if (info.codeLimit > UINT32_MAX - 15) {
+        if (error != nullptr) {
+            *error = MachOError(@"Immagine troppo grande per una firma Mach-O a 32 bit.");
+        }
+        return nil;
+    }
     const uint32_t dataOffset = Align16(info.codeLimit);
     const uint32_t reservedSize = Align16(signatureSpace);
     const uint64_t newLength = (uint64_t)dataOffset + reservedSize;
@@ -671,7 +677,13 @@ NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
     // blob is written with MOSAICWriteCodeSignature. The header is final NOW so
     // code hashes computed afterwards cover the exact bytes on disk.
     NSMutableData* prepared = [NSMutableData dataWithLength:(NSUInteger)newLength];
-    memcpy(prepared.mutableBytes, machO.bytes, machO.length);
+    // When the input is already signed, codeLimit is the old LC_CODE_SIGNATURE
+    // dataoff. The replacement CMS can be smaller than the original one, so
+    // newLength may legitimately be shorter than machO.length. Copy only the
+    // signed code region and discard the old signature blob; copying the whole
+    // input would write past `prepared` and corrupt the process heap while a
+    // large guest (for example FreeCAD) is being staged.
+    memcpy(prepared.mutableBytes, machO.bytes, (size_t)info.codeLimit);
     uint8_t* bytes = (uint8_t*)prepared.mutableBytes;
     struct mach_header_64* header = (struct mach_header_64*)bytes;
 
@@ -679,9 +691,15 @@ NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,
     if (info.linkEditCommandOffset != 0) {
         struct segment_command_64* linkEdit =
             (struct segment_command_64*)(bytes + info.linkEditCommandOffset);
-        const uint64_t growth = newLength - machO.length;
-        linkEdit->vmsize = AlignPage(info.linkEditVMSize + growth);
-        linkEdit->filesize = newLength - info.linkEditFileOffset;
+        if (info.linkEditFileOffset > newLength) {
+            if (error != nullptr) {
+                *error = MachOError(@"Segmento __LINKEDIT oltre la nuova immagine firmata.");
+            }
+            return nil;
+        }
+        const uint64_t linkEditFileSize = newLength - info.linkEditFileOffset;
+        linkEdit->filesize = linkEditFileSize;
+        linkEdit->vmsize = AlignPage(linkEditFileSize);
     }
 
     // Add the LC_CODE_SIGNATURE load command (or update the existing one).
@@ -721,7 +739,9 @@ NSData* MOSAICWriteCodeSignature(NSData* preparedImage, NSData* blob, NSError** 
         }
         return nil;
     }
-    if (info.codeLimit + blob.length > preparedImage.length) {
+    if (blob.length > info.codeSignatureDataSize ||
+        info.codeLimit > preparedImage.length ||
+        blob.length > preparedImage.length - info.codeLimit) {
         if (error != nullptr) {
             *error = MachOError(@"Blob di firma più grande dello spazio riservato.");
         }
