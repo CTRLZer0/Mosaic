@@ -34,6 +34,7 @@ enum class AOT32Condition : uint8_t {
 
 enum class AOT32IROp : uint8_t {
     Nop,
+    It,
     MoveImmediate,
     AddImmediate,
     SubImmediate,
@@ -53,6 +54,12 @@ enum class AOT32TargetMode : uint8_t {
     FromAddressBit0,
 };
 
+enum class AOT32FlagPolicy : uint8_t {
+    Never,
+    Always,
+    OutsideIT,
+};
+
 constexpr uint8_t kAOT32FlagN = 1U << 0U;
 constexpr uint8_t kAOT32FlagZ = 1U << 1U;
 constexpr uint8_t kAOT32FlagC = 1U << 2U;
@@ -66,6 +73,7 @@ struct AOT32IRInstruction {
     AOT32Condition condition = AOT32Condition::Always;
     AOT32BlockMode sourceMode = AOT32BlockMode::Arm;
     AOT32TargetMode targetMode = AOT32TargetMode::Arm;
+    AOT32FlagPolicy flagPolicy = AOT32FlagPolicy::Never;
 
     uint32_t guestPC = 0;
     uint8_t guestSize = 0;
@@ -80,7 +88,7 @@ struct AOT32IRInstruction {
     uint32_t targetPC = 0;
     // Sequential successor for conditional control flow.
     uint32_t fallthroughPC = 0;
-    // Arithmetic immediate, SVC/SWI immediate, or future opcode-specific data.
+    // Arithmetic immediate, SVC/SWI immediate, or ITSTATE encoding.
     uint32_t immediate = 0;
 
     bool isControlFlow() const {
