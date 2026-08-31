@@ -6,6 +6,7 @@
  * Module: forwards close/eviction requests to the exact runner generation and
  * consumes lifecycle-only guest control events without creating a second IPC.
  * Changelog:
+ * - 2026-08-31: retain bounded generic SwiftUI App/Body type observations.
  * - 2026-08-30: validate SwiftUI scene instance create/update/close ordering.
  * - 2026-08-30: consume SwiftUI lifecycle events from the shared __MOSAIC_UI__ lane.
  * - 2026-08-29: debounce duplicate close requests while allowing timed retries.
@@ -26,9 +27,13 @@ static const void* kMosaicLastTerminationRequestTimeKey =
     &kMosaicLastTerminationRequestTimeKey;
 static const void* kMosaicSwiftUILifecycleEventKey =
     &kMosaicSwiftUILifecycleEventKey;
+static const void* kMosaicSwiftUIAppTypeObservationKey =
+    &kMosaicSwiftUIAppTypeObservationKey;
 static const void* kMosaicSwiftUISceneInstancesKey =
     &kMosaicSwiftUISceneInstancesKey;
 static const NSTimeInterval kMosaicTerminationDebounceInterval = 1.25;
+static const NSUInteger kMosaicSwiftUIAppTypeMaximumBytes = 4 * 1024;
+static const NSUInteger kMosaicSwiftUIBodyTypeMaximumBytes = 32 * 1024;
 
 @interface MosaicGuestConsoleController (LifecyclePrivateAccess)
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
@@ -44,6 +49,14 @@ static BOOL MosaicDecimalString(NSString* value) {
         nonDigits = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
     });
     return [value rangeOfCharacterFromSet:nonDigits].location == NSNotFound;
+}
+
+static BOOL MosaicBoundedUTF8String(id value, NSUInteger maximumBytes, BOOL allowEmpty) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString* string = (NSString*)value;
+    if (!allowEmpty && string.length == 0) return NO;
+    NSUInteger bytes = [string lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    return bytes != NSNotFound && bytes <= maximumBytes;
 }
 
 static BOOL MosaicSwiftUIValidateLifecycleEvent(
@@ -163,6 +176,46 @@ static NSString* MosaicSwiftUIValidatedSceneInstanceID(NSDictionary* state) {
 
     objc_setAssociatedObject(self, kMosaicSwiftUILifecycleEventKey,
                              [state copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if ([kind isEqualToString:@"swiftui-app-type"]) {
+        NSString* bridge = [state[@"bridge"] isKindOfClass:NSString.class]
+            ? state[@"bridge"] : nil;
+        NSString* ownership = [state[@"ownership"] isKindOfClass:NSString.class]
+            ? state[@"ownership"] : nil;
+        NSString* appType = [state[@"appType"] isKindOfClass:NSString.class]
+            ? state[@"appType"] : nil;
+        NSString* bodyType = [state[@"bodyType"] isKindOfClass:NSString.class]
+            ? state[@"bodyType"] : nil;
+        if (![bridge isEqualToString:@"msui-generic-app-v1"] ||
+            ![ownership isEqualToString:@"inspection-only"] ||
+            !MosaicBoundedUTF8String(appType, kMosaicSwiftUIAppTypeMaximumBytes, NO) ||
+            !MosaicBoundedUTF8String(bodyType, kMosaicSwiftUIBodyTypeMaximumBytes, NO)) {
+            [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+                @"SwiftUI App type observation rejected: malformed or oversized payload"];
+            return;
+        }
+
+        // This is intentionally evidence only. Storing the bounded immutable
+        // observation lets diagnostics/differential tooling correlate the
+        // concrete App/Body selected by the guest without converting an ABI
+        // observation into an executable semantic contract.
+        NSDictionary* observation = @{
+            @"bridge" : bridge,
+            @"ownership" : ownership,
+            @"appType" : appType,
+            @"bodyType" : bodyType,
+            @"slot" : @(slot),
+            @"generation" : @(generation),
+        };
+        objc_setAssociatedObject(self, kMosaicSwiftUIAppTypeObservationKey,
+                                 observation, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            [NSString stringWithFormat:@"SwiftUI App type observed: %@ → %@ on Slot%lu/g%llu",
+             appType, bodyType,
+             (unsigned long)slot,
+             (unsigned long long)generation]];
+        return;
+    }
 
     if ([kind isEqualToString:@"swiftui-app-main"]) {
         NSString* bridge = [state[@"bridge"] isKindOfClass:NSString.class]
