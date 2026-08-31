@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: expose explicit register-dataflow preparation.
  * - 2026-09-01: expose register-dataflow hot-block metadata.
  * - 2026-09-01: add asynchronous hot-block compilation and batched submission.
  * - 2026-08-31: add persistent Metal execution sessions.
@@ -39,6 +40,7 @@ struct Capabilities {
     bool sharedEvents = false;
     bool batchedDispatch = false;
     bool hotBlockCompilation = false;
+    bool registerDataflow = false;
     bool indirectCompute = false;
     bool dynamicFunctions = false;
     bool residencySets = false;
@@ -112,9 +114,8 @@ public:
     [[nodiscard]] virtual RunResult run(size_t contextIndex,
                                         uint64_t instructionBudget) = 0;
 
-    /// Begins asynchronous compilation of a straight-line XIR block into a
-    /// specialized Metal kernel. The stable content hash is returned as the
-    /// handle and deduplicates repeated requests.
+    /// Compiles a straight-line block into a direct one-context-per-thread
+    /// Metal kernel. This is the general high-throughput batch path.
     [[nodiscard]] virtual bool prepareHotBlock(std::span<const MicroOp>,
                                                HotBlockHandle&,
                                                std::string& diagnostic) {
@@ -122,13 +123,24 @@ public:
         return false;
     }
 
+    /// Compiles a register-only XIR superblock into dependency waves. One guest
+    /// context maps to one GPU threadgroup; independent instructions inside a
+    /// wave execute on separate lanes. This remains explicit so policy can
+    /// benchmark it independently from the normal batch path.
+    [[nodiscard]] virtual bool prepareRegisterDataflowBlock(std::span<const MicroOp>,
+                                                            HotBlockHandle&,
+                                                            std::string& diagnostic) {
+        diagnostic = "Metal register-dataflow compilation is unavailable";
+        return false;
+    }
+
     [[nodiscard]] virtual HotBlockSnapshot hotBlockSnapshot(HotBlockHandle handle) const {
         return {.handle = handle};
     }
 
-    /// Submits one compiled hot block for multiple independent contexts. The
-    /// call never waits for GPU completion. Context-index storage is owned by a
-    /// preallocated in-flight ring inside the session.
+    /// Submits one compiled hot block for one or more independent contexts. The
+    /// session selects the pre-encoded ICB geometry associated with the block.
+    /// The call never waits for GPU completion.
     [[nodiscard]] virtual bool submitHotBlock(HotBlockHandle,
                                               std::span<const uint32_t>,
                                               SubmissionTicket& ticket,
