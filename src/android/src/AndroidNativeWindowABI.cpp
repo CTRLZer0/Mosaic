@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_set>
 
 namespace mosaic::android {
@@ -29,12 +30,6 @@ std::mutex& registryMutex() {
 std::unordered_set<const AndroidNativeWindowRef*>& registry() {
     static auto* handles = new std::unordered_set<const AndroidNativeWindowRef*>;
     return *handles;
-}
-
-bool registered(const AndroidNativeWindowRef* ref) noexcept {
-    if (ref == nullptr) return false;
-    std::lock_guard lock(registryMutex());
-    return registry().contains(ref);
 }
 
 AndroidNativeWindowFormat decodeFormat(int32_t format, bool& valid) noexcept {
@@ -66,66 +61,78 @@ AndroidNativeWindowRef* androidNativeWindowFromSurface(
 }
 
 bool androidNativeWindowAcquire(AndroidNativeWindowRef* window) noexcept {
-    if (!registered(window)) return false;
-    uint32_t current = window->references.load(std::memory_order_relaxed);
-    while (current != 0 && current != std::numeric_limits<uint32_t>::max()) {
-        if (window->references.compare_exchange_weak(
-                current, current + 1u,
-                std::memory_order_acq_rel,
-                std::memory_order_relaxed)) {
-            return true;
-        }
-    }
-    return false;
+    if (window == nullptr) return false;
+    std::lock_guard lock(registryMutex());
+    if (!registry().contains(window)) return false;
+    const uint32_t current = window->references.load(std::memory_order_relaxed);
+    if (current == 0 || current == std::numeric_limits<uint32_t>::max()) return false;
+    window->references.store(current + 1u, std::memory_order_release);
+    return true;
 }
 
 void androidNativeWindowRelease(AndroidNativeWindowRef* window) noexcept {
-    if (!registered(window)) return;
-    const uint32_t previous = window->references.fetch_sub(1u, std::memory_order_acq_rel);
-    if (previous != 1u) return;
+    if (window == nullptr) return;
+    bool destroy = false;
     {
         std::lock_guard lock(registryMutex());
-        registry().erase(window);
+        if (!registry().contains(window)) return;
+        const uint32_t current = window->references.load(std::memory_order_relaxed);
+        if (current == 0) return;
+        if (current == 1u) {
+            window->references.store(0, std::memory_order_release);
+            registry().erase(window);
+            destroy = true;
+        } else {
+            window->references.store(current - 1u, std::memory_order_release);
+        }
     }
-    delete window;
+    if (destroy) delete window;
+}
+
+std::shared_ptr<AndroidNativeWindow> androidNativeWindowRetainResolved(
+    const AndroidNativeWindowRef* window) noexcept {
+    if (window == nullptr) return {};
+    std::lock_guard lock(registryMutex());
+    if (!registry().contains(window) ||
+        window->references.load(std::memory_order_acquire) == 0) {
+        return {};
+    }
+    return window->window;
 }
 
 bool androidNativeWindowIsValid(const AndroidNativeWindowRef* window) noexcept {
-    return registered(window) && window->references.load(std::memory_order_acquire) != 0 &&
-           window->window != nullptr;
-}
-
-AndroidNativeWindow* androidNativeWindowResolve(AndroidNativeWindowRef* window) noexcept {
-    return androidNativeWindowIsValid(window) ? window->window.get() : nullptr;
+    return static_cast<bool>(androidNativeWindowRetainResolved(window));
 }
 
 int32_t androidNativeWindowWidth(const AndroidNativeWindowRef* window) noexcept {
-    if (!androidNativeWindowIsValid(window)) return 0;
-    const uint32_t value = window->window->width();
+    auto resolved = androidNativeWindowRetainResolved(window);
+    if (!resolved) return 0;
+    const uint32_t value = resolved->width();
     return value <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
         ? static_cast<int32_t>(value) : 0;
 }
 
 int32_t androidNativeWindowHeight(const AndroidNativeWindowRef* window) noexcept {
-    if (!androidNativeWindowIsValid(window)) return 0;
-    const uint32_t value = window->window->height();
+    auto resolved = androidNativeWindowRetainResolved(window);
+    if (!resolved) return 0;
+    const uint32_t value = resolved->height();
     return value <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
         ? static_cast<int32_t>(value) : 0;
 }
 
 int32_t androidNativeWindowFormat(const AndroidNativeWindowRef* window) noexcept {
-    return androidNativeWindowIsValid(window)
-        ? static_cast<int32_t>(window->window->format()) : 0;
+    auto resolved = androidNativeWindowRetainResolved(window);
+    return resolved ? static_cast<int32_t>(resolved->format()) : 0;
 }
 
 core::Status androidNativeWindowSetBuffersGeometry(AndroidNativeWindowRef* window,
                                                    int32_t width,
                                                    int32_t height,
                                                    int32_t format) {
-    auto* resolved = androidNativeWindowResolve(window);
+    auto resolved = androidNativeWindowRetainResolved(window);
     bool formatValid = false;
     const auto decoded = decodeFormat(format, formatValid);
-    if (resolved == nullptr || width <= 0 || height <= 0 || !formatValid) {
+    if (!resolved || width <= 0 || height <= 0 || !formatValid) {
         return invalid("ANativeWindow setBuffersGeometry arguments are invalid");
     }
     return resolved->setBuffersGeometry(static_cast<uint32_t>(width),
@@ -135,8 +142,8 @@ core::Status androidNativeWindowSetBuffersGeometry(AndroidNativeWindowRef* windo
 core::Status androidNativeWindowLock(AndroidNativeWindowRef* window,
                                      AndroidNativeWindowABIBuffer& out) {
     out = {};
-    auto* resolved = androidNativeWindowResolve(window);
-    if (resolved == nullptr) return invalid("ANativeWindow lock handle is invalid");
+    auto resolved = androidNativeWindowRetainResolved(window);
+    if (!resolved) return invalid("ANativeWindow lock handle is invalid");
     AndroidNativeWindowBuffer buffer;
     auto status = resolved->lock(buffer);
     if (!status) return status;
@@ -149,15 +156,15 @@ core::Status androidNativeWindowLock(AndroidNativeWindowRef* window,
 }
 
 core::Status androidNativeWindowUnlockAndPost(AndroidNativeWindowRef* window) {
-    auto* resolved = androidNativeWindowResolve(window);
-    return resolved != nullptr ? resolved->unlockAndPost()
-                               : invalid("ANativeWindow unlock/post handle is invalid");
+    auto resolved = androidNativeWindowRetainResolved(window);
+    return resolved ? resolved->unlockAndPost()
+                    : invalid("ANativeWindow unlock/post handle is invalid");
 }
 
 core::Status androidNativeWindowCancel(AndroidNativeWindowRef* window) {
-    auto* resolved = androidNativeWindowResolve(window);
-    return resolved != nullptr ? resolved->cancelLockedBuffer()
-                               : invalid("ANativeWindow cancel handle is invalid");
+    auto resolved = androidNativeWindowRetainResolved(window);
+    return resolved ? resolved->cancelLockedBuffer()
+                    : invalid("ANativeWindow cancel handle is invalid");
 }
 
 }  // namespace mosaic::android
