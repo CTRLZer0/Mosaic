@@ -32,6 +32,10 @@
 #include "MosaicHostedWebKitDownloads.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadDownloadResume
+#include "MosaicHostedWebKitDownloadResume.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadAuthentication
 #include "MosaicHostedWebKitAuthentication.inc"
 #undef MosaicHostedWebViewHandleControlPayload
