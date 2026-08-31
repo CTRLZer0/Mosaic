@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include <mosaic/android/AndroidExecution.h>
 
@@ -49,8 +50,10 @@ core::Status androidNativeWindowLock(AndroidNativeWindowRef* window,
 core::Status androidNativeWindowUnlockAndPost(AndroidNativeWindowRef* window);
 core::Status androidNativeWindowCancel(AndroidNativeWindowRef* window);
 
-/// Internal semantic bridge used by EGL/Vulkan WSI adapters. Returns nullptr for
-/// forged/released handles without dereferencing untrusted guest pointers.
-AndroidNativeWindow* androidNativeWindowResolve(AndroidNativeWindowRef* window) noexcept;
+/// Internal semantic bridge used by EGL/Vulkan WSI adapters. The shared_ptr is
+/// copied while the handle registry is locked, so a concurrent final release
+/// cannot invalidate the returned native window during the caller's operation.
+std::shared_ptr<AndroidNativeWindow> androidNativeWindowRetainResolved(
+    const AndroidNativeWindowRef* window) noexcept;
 
 }  // namespace mosaic::android
