@@ -11,6 +11,8 @@
  * - 2026-08-31: add bounded native WKFrameInfo snapshot retention and lookup.
  * - 2026-08-31: route classic/modern IPC, UI callbacks, navigation policy and
  *               frame-targeted JavaScript through the snapshot registry.
+ * - 2026-08-31: move frame-aware navigation policy to the native delegate so
+ *               the manager has one authoritative EdgeCases implementation.
  */
 
 static char MosaicHostedFrameSnapshotTokenKey;
@@ -130,10 +132,9 @@ static void MosaicHostedSendInvalidFrameResult(MOSAICHostedWebViewState* state,
 - (void)mosaic_frameSnapshotSendScriptMessage:(id)message
                                          state:(MOSAICHostedWebViewState*)state
                                           name:(NSString*)name;
-- (void)mosaic_frameSnapshotDecideNavigationAction:(id)action
-                                           handler:(id)handler
-                                             state:(MOSAICHostedWebViewState*)state;
 - (void)mosaic_frameSnapshotHandleRecord:(NSDictionary*)record;
+- (void)mosaic_frameSnapshotContentProcessDidTerminateForState:
+    (MOSAICHostedWebViewState*)state;
 @end
 
 @implementation MOSAICHostedWebViewManager (MosaicHostedFrameSnapshotProvider)
@@ -149,43 +150,6 @@ static void MosaicHostedSendInvalidFrameResult(MOSAICHostedWebViewState* state,
     } mutableCopy];
     [event addEntriesFromDictionary:MosaicHostedFrameSnapshotPayload(state, frameInfo)];
     MosaicHostedSendGuestEvent(state, event);
-}
-
-- (void)mosaic_frameSnapshotDecideNavigationAction:(id)action
-                                           handler:(id)handler
-                                             state:(MOSAICHostedWebViewState*)state {
-    if (handler == nil) return;
-    NSURLRequest* request = MosaicHostedSend0(action, "request");
-    NSString* decisionID = NSUUID.UUID.UUIDString;
-    void (^decision)(NSInteger) = [handler copy];
-    state.navigationDecisions[decisionID] = decision;
-    NSMutableDictionary* event = [@{
-        @"kind": @"webViewNavigationPolicy",
-        @"decision": decisionID,
-    } mutableCopy];
-    [event addEntriesFromDictionary:MosaicHostedRequestPayload(request)];
-
-    id sourceFrame = MosaicHostedSend0(action, "sourceFrame");
-    NSDictionary* source = MosaicHostedFrameSnapshotPayload(state, sourceFrame);
-    if (source.count > 0) event[@"sourceFrame"] = source;
-    id targetFrame = MosaicHostedSend0(action, "targetFrame");
-    NSDictionary* target = MosaicHostedFrameSnapshotPayload(state, targetFrame);
-    if (target.count > 0) event[@"targetFrame"] = target;
-
-    if (!MosaicHostedSendGuestEvent(state, event)) {
-        [state.navigationDecisions removeObjectForKey:decisionID];
-        decision(1);
-        return;
-    }
-    __weak MOSAICHostedWebViewState* weakState = state;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(750 * NSEC_PER_MSEC)),
-                   dispatch_get_main_queue(), ^{
-        MOSAICHostedWebViewState* strongState = weakState;
-        void (^pending)(NSInteger) = strongState.navigationDecisions[decisionID];
-        if (pending == nil) return;
-        [strongState.navigationDecisions removeObjectForKey:decisionID];
-        pending(1);
-    });
 }
 
 - (void)mosaic_frameSnapshotHandleRecord:(NSDictionary*)record {
@@ -262,6 +226,50 @@ static void MosaicHostedSendInvalidFrameResult(MOSAICHostedWebViewState* state,
         if (state != nil) MosaicHostedReleaseFrameSnapshots(state);
     }
     [self mosaic_frameSnapshotHandleRecord:record];
+}
+
+- (void)mosaic_frameSnapshotContentProcessDidTerminateForState:
+    (MOSAICHostedWebViewState*)state {
+    MosaicHostedReleaseFrameSnapshots(state);
+    [self mosaic_frameSnapshotContentProcessDidTerminateForState:state];
+}
+@end
+
+@implementation MOSAICHostedNavigationDelegate (MosaicHostedFrameSnapshots)
+- (void)mosaic_frame_webView:(id)webView
+        decidePolicyForNavigationAction:(id)action
+        decisionHandler:(void (^)(NSInteger))decisionHandler {
+    (void)webView;
+    MOSAICHostedWebViewState* state = self.state;
+    if (state == nil || decisionHandler == nil) {
+        if (decisionHandler) decisionHandler(1);
+        return;
+    }
+
+    NSURLRequest* request = MosaicHostedSend0(action, "request");
+    NSString* decisionID = NSUUID.UUID.UUIDString;
+    void (^decision)(NSInteger) = [decisionHandler copy];
+    state.navigationDecisions[decisionID] = decision;
+    NSMutableDictionary* event = [@{
+        @"kind": @"webViewNavigationPolicy",
+        @"decision": decisionID,
+        @"shouldPerformDownload": @(MosaicHostedSendBool0(action, "shouldPerformDownload")),
+    } mutableCopy];
+    [event addEntriesFromDictionary:MosaicHostedRequestPayload(request)];
+
+    NSDictionary* source = MosaicHostedFrameSnapshotPayload(
+        state, MosaicHostedSend0(action, "sourceFrame"));
+    if (source.count > 0) event[@"sourceFrame"] = source;
+    NSDictionary* target = MosaicHostedFrameSnapshotPayload(
+        state, MosaicHostedSend0(action, "targetFrame"));
+    if (target.count > 0) event[@"targetFrame"] = target;
+
+    if (!MosaicHostedSendGuestEvent(state, event)) {
+        [state.navigationDecisions removeObjectForKey:decisionID];
+        decision(1);
+        return;
+    }
+    MosaicHostedArmDecisionFallback(state, decisionID);
 }
 @end
 
@@ -396,18 +404,30 @@ static void MosaicHostedInstallFrameSnapshotProvider(void) {
         if (sendMessage != NULL && framedSendMessage != NULL)
             method_exchangeImplementations(sendMessage, framedSendMessage);
 
-        Method decideAction = class_getInstanceMethod(
-            managerClass, @selector(decideNavigationAction:handler:state:));
-        Method framedDecideAction = class_getInstanceMethod(
-            managerClass, @selector(mosaic_frameSnapshotDecideNavigationAction:handler:state:));
-        if (decideAction != NULL && framedDecideAction != NULL)
-            method_exchangeImplementations(decideAction, framedDecideAction);
-
         Method handle = class_getInstanceMethod(managerClass, @selector(handleRecord:));
         Method framedHandle = class_getInstanceMethod(
             managerClass, @selector(mosaic_frameSnapshotHandleRecord:));
         if (handle != NULL && framedHandle != NULL)
             method_exchangeImplementations(handle, framedHandle);
+
+        Method terminate = class_getInstanceMethod(
+            managerClass, @selector(mosaic_webContentProcessDidTerminateForState:));
+        Method framedTerminate = class_getInstanceMethod(
+            managerClass, @selector(mosaic_frameSnapshotContentProcessDidTerminateForState:));
+        if (terminate != NULL && framedTerminate != NULL)
+            method_exchangeImplementations(terminate, framedTerminate);
+    }
+
+    Class navigationDelegate = NSClassFromString(@"MOSAICHostedNavigationDelegate");
+    if (navigationDelegate != Nil) {
+        Method original = class_getInstanceMethod(
+            navigationDelegate,
+            sel_registerName("webView:decidePolicyForNavigationAction:decisionHandler:"));
+        Method replacement = class_getInstanceMethod(
+            navigationDelegate,
+            @selector(mosaic_frame_webView:decidePolicyForNavigationAction:decisionHandler:));
+        if (original != NULL && replacement != NULL)
+            method_exchangeImplementations(original, replacement);
     }
 
     Class modernHandler = NSClassFromString(@"MOSAICHostedModernMessageHandler");
