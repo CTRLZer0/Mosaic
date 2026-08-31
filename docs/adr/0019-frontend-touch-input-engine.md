@@ -6,24 +6,24 @@ Status: Accepted
 
 Mosaic already has a shared guest-coordinate contract and a low-latency typed input transport, but direct touch semantics still lived inside the UIKit presentation view. Single-touch state, two-finger promotion, cancellation and scroll behavior therefore depended on UIKit gesture recognizers and controller-local flags.
 
-That coupling created three architectural problems:
+The external-display phone controller had a related problem: relative pointer acceleration was calculated directly from `UIPanGestureRecognizer.velocity`, so another controller frontend could not reproduce the same pointer feel without copying UIKit-specific policy.
+
+That coupling created several architectural problems:
 
 - another frontend would have to reimplement touch arbitration and could subtly disagree with iOS;
 - gesture-recognizer state could affect guest pointer lifecycle even though the guest backend only needs normalized pointer/scroll actions;
+- relative pointer acceleration depended on a UIKit-derived velocity rather than source-neutral samples;
 - the most failure-sensitive rules — especially preventing transient clicks during gesture promotion and never stranding a pressed button — were difficult to test without UIKit.
 
 ## Decision
 
-Touch semantics are owned by the platform-neutral `mosaic::runtime::TouchInputEngine`.
+Direct-touch semantics are owned by the platform-neutral `mosaic::runtime::TouchInputEngine`. Relative trackpad movement is owned by the complementary `mosaic::runtime::TrackpadInputEngine`.
 
-Platform adapters provide fixed-layout `TouchSample` frames containing a stable contact id, phase, precise host-space position, timestamp, tool type and optional pressure/radius metadata. The engine owns contact state and emits backend-neutral `TouchAction` records:
+Neither engine imports UIKit, AppKit, Qt, the guest transport or a rendering API.
 
-- `PointerDown`
-- `PointerMove`
-- `PointerUp`
-- `Scroll`
+Platform adapters provide fixed-layout `TouchSample` frames to `TouchInputEngine`, containing a stable contact id, phase, precise host-space position, timestamp, tool type and optional pressure/radius metadata. It emits backend-neutral `PointerDown`, `PointerMove`, `PointerUp` and `Scroll` actions.
 
-The engine is allocation-free and keeps a fixed contact table. It does not import UIKit, AppKit, Qt, the guest transport or a rendering API.
+`TrackpadInputEngine` instead consumes raw relative deltas, source-surface dimensions, a monotonic timestamp and the current held-button mask. It owns normalized cursor integration, velocity derivation, acceleration and scroll filtering.
 
 ### Intent-aware direct pointer
 
@@ -59,6 +59,18 @@ While a stylus is active, incidental finger contacts are ignored by default. A n
 
 Pressure, radius, tool type and timestamps stay in the frontend contract even when the current guest transport only consumes pointer position/buttons. This keeps future native-touch or pressure-aware adapters from requiring another policy redesign.
 
+### Relative trackpad policy
+
+The external-display controller no longer owns the acceleration curve. UIKit supplies only translation samples and a monotonic timestamp; `TrackpadInputEngine` derives speed from those source-neutral values.
+
+The default acceleration curve preserves the previous controller feel: low-speed movement uses precision gain, medium and fast ranges interpolate smoothly, and very high velocity is capped. The first sample of every new gesture deliberately starts at precision gain rather than guessing a platform frame interval or inheriting stale timing from a previous gesture.
+
+Held-button movement receives a modest precision scale so resize handles, sliders, CAD controls and drag targets are easier to place without changing the transport or guest application.
+
+The engine integrates movement directly in normalized `[0, 1]` content coordinates and reports the **effective** delta after edge clipping, preventing cursor overshoot from contaminating frontend state.
+
+Two-finger trackpad scrolling uses the same source-neutral policy layer. Tiny perpendicular wobble is removed only when one axis clearly dominates; intentional diagonal scrolling remains two-dimensional. Scroll direction and gain are policy values rather than controller-specific sign flips.
+
 ### Pointer lifecycle
 
 A committed direct pointer sequence has exactly one down and one matching up. Entering multi-touch closes an already committed drag before scroll begins. Cancellation of an uncommitted intent produces no fake click; cancellation of a committed **primary** pointer emits its matching release.
@@ -67,7 +79,7 @@ Cancellation is contact-specific. A secondary contact being cancelled must never
 
 The transport remains deliberately unaware of these decisions. It receives already-normalized pointer and scroll actions.
 
-### UIKit adapter
+### UIKit adapters
 
 `MosaicGuestInputView` acts as an iOS contact-source adapter:
 
@@ -77,7 +89,9 @@ The transport remains deliberately unaware of these decisions. It receives alrea
 - schedules the engine's short armed-pointer deadline without owning gesture policy;
 - translates returned actions into the existing typed guest input transport.
 
-No `UIPanGestureRecognizer` owns guest scrolling semantics.
+The phone external-display controller similarly treats its pan recognizers as sampling adapters. It no longer consumes recognizer velocity to decide pointer acceleration; translation and timestamp are passed into `TrackpadInputEngine`, and only the resulting normalized cursor/scroll actions are routed to the guest.
+
+No guest backend owns touch or trackpad gesture semantics.
 
 ## Validation
 
@@ -102,11 +116,24 @@ No `UIPanGestureRecognizer` owns guest scrolling semantics.
 - symmetric pinch motion with a stationary centroid never becoming a secondary click;
 - secondary-contact cancellation never releasing an unrelated primary pointer when two-finger scrolling is disabled.
 
+`trackpad_input_engine_contracts` covers:
+
+- precision gain for an un-timed first sample;
+- continuous velocity-based acceleration;
+- high-speed gain bounding;
+- held-button precision scaling;
+- normalized cursor clamping and effective edge delta;
+- duplicate/out-of-order timestamp safety;
+- dominant-axis scroll stabilization without breaking diagonal scrolling;
+- rejection of non-finite samples and malformed source dimensions;
+- policy sanitization.
+
 ## Consequences
 
-- touch behavior is independent of AppKit, Qt and the rendering backend;
-- new frontends can reuse the same gesture policy rather than reproducing UIKit behavior;
+- direct touch and relative trackpad behavior are independent of AppKit, Qt and rendering backends;
+- new frontends can reuse the same input policies rather than reproducing UIKit behavior;
 - desktop-like tap, drag, scroll and secondary-click semantics are decided before the backend sees an event;
 - Apple Pencil/palm arbitration is deterministic and unit-testable outside UIKit;
-- UIKit becomes a source/scheduler adapter instead of the owner of touch semantics;
+- external-display cursor acceleration no longer depends on `UIPanGestureRecognizer.velocity`;
+- UIKit becomes a source/scheduler adapter instead of the owner of interaction semantics;
 - the existing coordinate mapping and mmap input transport remain unchanged and can evolve independently.
