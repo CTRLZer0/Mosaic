@@ -6,6 +6,7 @@
  * Module: verifies package/session composition, launcher lifecycle identity,
  *         generic surface publication and ProcessTransport backpressure.
  * Changelog:
+ * - 2026-08-31: align cached fixture with launcher class/lifecycle preflight.
  * - 2026-08-31: initial runtime-session contracts.
  */
 #include <filesystem>
@@ -41,6 +42,14 @@ mosaic::android::AndroidPreparedPackage preparedPackage() {
     dex.info.fileSize = 0x70;
     dex.info.checksumVerified = true;
     package.dexFiles.push_back(std::move(dex));
+
+    package.launcherClassDescriptor = "Lcom/example/mosaic/runtime/MainActivity;";
+    package.launcherClass.dexEntryName = "classes.dex";
+    package.launcherClass.definition.classIndex = 0;
+    package.launcherClass.definition.accessFlags = 1;
+    package.launcherClass.definition.classDataOffset = 1;
+    package.launcherClass.definition.descriptor = package.launcherClassDescriptor;
+    package.launcherClass.definition.superclassDescriptor = "Landroid/app/Activity;";
     return package;
 }
 
@@ -173,6 +182,24 @@ int main() {
         preparedPackage(), std::move(mismatch), mismatchSession);
     require(!static_cast<bool>(status) && status.code == core::StatusCode::InvalidFormat,
             "runtime rejects a backend container identity that disagrees with manifest package");
+
+    auto staleLauncher = preparedPackage();
+    staleLauncher.launcherClass.definition.descriptor = "Lcom/example/StaleActivity;";
+    android::AndroidRuntimeSession staleSession;
+    status = android::AndroidRuntimeSession::create(
+        std::move(staleLauncher),
+        sessionConfig(root, std::make_shared<process::ProcessTransport>()), staleSession);
+    require(!static_cast<bool>(status) && status.code == core::StatusCode::InvalidFormat,
+            "runtime rejects cached launcher metadata that no longer matches the manifest");
+
+    auto missingDexOwner = preparedPackage();
+    missingDexOwner.launcherClass.dexEntryName = "classes9.dex";
+    android::AndroidRuntimeSession missingDexSession;
+    status = android::AndroidRuntimeSession::create(
+        std::move(missingDexOwner),
+        sessionConfig(root, std::make_shared<process::ProcessTransport>()), missingDexSession);
+    require(!static_cast<bool>(status) && status.code == core::StatusCode::InvalidFormat,
+            "runtime rejects launcher ownership outside the validated DEX set");
 
     // Saturated output must not roll back the WindowServer transition. This is
     // the same invariant used by AndroidActivityWindowSession directly.
