@@ -29,7 +29,6 @@ static const OSType kMOSAICRunnerGPUBGRA = 'BGRA';
 @interface MosaicRunnerGPUBridge () <NSXPCListenerDelegate, MosaicGuestGPUTransportXPC>
 @property(nonatomic, strong) NSXPCListener* listener;
 @property(nonatomic, strong, nullable) NSXPCConnection* connection;
-/// windowID -> surfaceIndex -> IOSurface. At most 8 surfaces per window.
 @property(nonatomic, strong) NSMutableDictionary<NSNumber*, NSMutableDictionary<NSNumber*, IOSurface*>*>* boundSurfaces;
 @property(nonatomic, assign) BOOL invalidated;
 @end
@@ -140,15 +139,21 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
            surfaceIndex:(uint32_t)surfaceIndex
              generation:(uint32_t)generation {
     if (windowID == 0 || surfaceIndex > kMOSAICRunnerGPUMaximumSurfaceIndex || generation == 0) return;
+
+    IOSurface* surface = nil;
     @synchronized (self) {
         NSDictionary<NSNumber*, IOSurface*>* windowSurfaces = self.boundSurfaces[@(windowID)];
-        if (self.invalidated || self.connection == nil ||
-            windowSurfaces[@(surfaceIndex)] == nil) return;
+        if (self.invalidated || self.connection == nil) return;
+        surface = windowSurfaces[@(surfaceIndex)];
+        if (surface == nil) return;
     }
 
     NSDictionary* info = @{
         MOSAICRunnerGPUWindowIDKey: @(windowID),
         MOSAICRunnerGPUSurfaceIndexKey: @(surfaceIndex),
+        MOSAICRunnerGPUSurfaceKey: surface,
+        MOSAICRunnerGPUWidthKey: @(surface.width),
+        MOSAICRunnerGPUHeightKey: @(surface.height),
         MOSAICRunnerGPUGenerationKey: @(generation),
     };
     dispatch_async(dispatch_get_main_queue(), ^{
