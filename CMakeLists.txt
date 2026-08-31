@@ -124,6 +124,12 @@ if(MOSAIC_BUILD_TESTS)
         target_link_libraries(mosaic_android_dex_test PRIVATE mosaic::android ZLIB::ZLIB)
         add_test(NAME android_dex_contracts COMMAND mosaic_android_dex_test)
 
+        add_executable(mosaic_android_dex_metadata_test
+            tests/unit/android_dex_metadata_test.cpp)
+        target_link_libraries(mosaic_android_dex_metadata_test PRIVATE mosaic::android ZLIB::ZLIB)
+        add_test(NAME android_dex_metadata_contracts
+            COMMAND mosaic_android_dex_metadata_test)
+
         add_executable(mosaic_android_elf_test tests/unit/android_elf_test.cpp)
         target_link_libraries(mosaic_android_elf_test PRIVATE mosaic::android)
         add_test(NAME android_elf_contracts COMMAND mosaic_android_elf_test)
