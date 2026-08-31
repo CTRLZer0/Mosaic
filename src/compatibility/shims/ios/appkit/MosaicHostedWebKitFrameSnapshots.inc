@@ -9,12 +9,15 @@
  *
  * Changelog:
  * - 2026-08-31: add frame-snapshot proxies and frame-targeted JavaScript calls.
+ * - 2026-08-31: preserve source/target snapshots on navigation actions.
  */
 
 static char MosaicHostedFrameTokenKey;
 static char MosaicHostedFrameMainKey;
 static char MosaicHostedFrameOriginKey;
 static char MosaicHostedFrameWebViewKey;
+static char MosaicHostedNavigationSourceFrameKey;
+static char MosaicHostedNavigationTargetFrameKey;
 static NSString* const MosaicHostedCurrentFramePayloadThreadKey =
     @"dev.mosaic.hosted-webkit.current-frame-payload";
 
@@ -80,6 +83,57 @@ static NSString* const MosaicHostedCurrentFramePayloadThreadKey =
         frame.securityOrigin = origin;
     }
     return frame;
+}
+@end
+
+static WKFrameInfo* MosaicHostedGuestFrameSnapshotFromRecord(NSDictionary* record,
+                                                             WKWebView* webView) {
+    if (![record isKindOfClass:NSDictionary.class] ||
+        ![record[@"frameToken"] isKindOfClass:NSString.class] ||
+        [record[@"frameToken"] length] == 0) return nil;
+    NSMutableDictionary* threadState = NSThread.currentThread.threadDictionary;
+    id previous = threadState[MosaicHostedCurrentFramePayloadThreadKey];
+    NSMutableDictionary* scoped = [record mutableCopy];
+    if (webView.mosaicWebViewID.length > 0) scoped[@"id"] = webView.mosaicWebViewID;
+    threadState[MosaicHostedCurrentFramePayloadThreadKey] = scoped;
+    WKFrameInfo* frame = [WKFrameInfo new];
+    frame.request = MosaicHostedRequestFromPayload(record) ?:
+        [NSURLRequest requestWithURL:webView.URL ?: [NSURL URLWithString:@"about:blank"]];
+    if (previous != nil) threadState[MosaicHostedCurrentFramePayloadThreadKey] = previous;
+    else [threadState removeObjectForKey:MosaicHostedCurrentFramePayloadThreadKey];
+    return frame;
+}
+
+@interface WKNavigationAction (MosaicHostedFrameSnapshot)
+@property(nonatomic, strong) WKFrameInfo* sourceFrame;
+@property(nonatomic, strong) WKFrameInfo* targetFrame;
+- (instancetype)mosaic_frameSnapshotActionInit;
+@end
+
+@implementation WKNavigationAction (MosaicHostedFrameSnapshot)
+- (WKFrameInfo*)sourceFrame {
+    return objc_getAssociatedObject(self, &MosaicHostedNavigationSourceFrameKey);
+}
+- (void)setSourceFrame:(WKFrameInfo*)frame {
+    objc_setAssociatedObject(self, &MosaicHostedNavigationSourceFrameKey, frame,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (WKFrameInfo*)targetFrame {
+    return objc_getAssociatedObject(self, &MosaicHostedNavigationTargetFrameKey);
+}
+- (void)setTargetFrame:(WKFrameInfo*)frame {
+    objc_setAssociatedObject(self, &MosaicHostedNavigationTargetFrameKey, frame,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+- (instancetype)mosaic_frameSnapshotActionInit {
+    WKNavigationAction* action = [self mosaic_frameSnapshotActionInit];
+    NSDictionary* payload = NSThread.currentThread.threadDictionary[
+        MosaicHostedCurrentFramePayloadThreadKey];
+    if (![payload isKindOfClass:NSDictionary.class]) return action;
+    WKWebView* webView = MosaicHostedWeakWebViewLookup(payload);
+    action.sourceFrame = MosaicHostedGuestFrameSnapshotFromRecord(payload[@"sourceFrame"], webView);
+    action.targetFrame = MosaicHostedGuestFrameSnapshotFromRecord(payload[@"targetFrame"], webView);
+    return action;
 }
 @end
 
@@ -163,9 +217,7 @@ static NSError* MosaicHostedInvalidFrameSnapshotError(void) {
 static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     NSMutableDictionary* threadState = NSThread.currentThread.threadDictionary;
     id previous = threadState[MosaicHostedCurrentFramePayloadThreadKey];
-    BOOL hasFrame = [payload[@"frameToken"] isKindOfClass:NSString.class] &&
-                    [payload[@"frameToken"] length] > 0;
-    if (hasFrame) threadState[MosaicHostedCurrentFramePayloadThreadKey] = payload;
+    threadState[MosaicHostedCurrentFramePayloadThreadKey] = payload ?: @{};
     BOOL handled = MosaicHostedWebViewHandleControlPayloadWebsiteData(payload);
     if (previous != nil) threadState[MosaicHostedCurrentFramePayloadThreadKey] = previous;
     else [threadState removeObjectForKey:MosaicHostedCurrentFramePayloadThreadKey];
@@ -178,6 +230,11 @@ static void MosaicHostedInstallFrameSnapshotContracts(void) {
     if (frameClass != Nil) {
         MosaicHostedInstallExchange(frameClass, @selector(init),
                                     @selector(mosaic_frameSnapshotInit));
+    }
+    Class actionClass = NSClassFromString(@"WKNavigationAction");
+    if (actionClass != Nil) {
+        MosaicHostedInstallExchange(actionClass, @selector(init),
+                                    @selector(mosaic_frameSnapshotActionInit));
     }
     Class webViewClass = NSClassFromString(@"WKWebView");
     if (webViewClass != Nil) {
