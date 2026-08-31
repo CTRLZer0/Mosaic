@@ -25,6 +25,10 @@
 #include "MosaicHostedWebKitUIDelegate.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadModernJavaScript
 #include "MosaicHostedWebKitModernJavaScript.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+#include "MosaicHostedWebKitDownloads.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicRustBlockingRunLoop.inc"
