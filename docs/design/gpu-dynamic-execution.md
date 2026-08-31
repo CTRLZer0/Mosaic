@@ -94,13 +94,51 @@ Metal does not provide EL2 and this design must never be described as hardware v
 
 The engine can directly replace a JIT only when Mosaic controls or can adapt the runtime's code-generation boundary. Good targets include emulators, DBT, virtual CPUs, WASM engines, and language runtimes with an interchangeable backend.
 
-It is not a transparent replacement for an arbitrary application that allocates native machine code and calls it directly. Such applications need either a runtime-specific adapter or execution inside a Mosaic virtual CPU/DBT environment where generated code is treated as guest code and lowered to Mosaic IR.
+It is not automatically a transparent replacement for an arbitrary application that allocates native machine code and calls it directly. Such applications need a runtime-specific adapter or a virtual execution boundary that turns generated machine code back into guest data.
+
+### Virtual JIT gateway
+
+The long-term generic compatibility path should virtualize the *contract* of a JIT rather than trying to recreate executable CPU memory:
+
+```text
+runtime requests dynamic-code storage
+              |
+              v
+      Mosaic virtual JIT region       (RW, never CPU executable)
+              |
+        runtime writes code bytes
+              |
+       generation/cache invalidation
+              |
+   execute transition routed to Mosaic
+              |
+         decode -> Mosaic IR
+              |
+      heterogeneous execution
+       /                    \
+ CPU threaded/AOT tier     Metal tier
+```
+
+A future `VirtualJITRegion` manager should:
+
+1. track guest regions that are logically executable even though the host mapping remains RW/NX;
+2. preserve write/protect/generation semantics expected by the guest runtime;
+3. invalidate decoded IR and optimized blocks when the guest modifies code;
+4. route execution transitions through a statically signed Mosaic gateway;
+5. reconstruct guest register/stack state at each transition;
+6. exit back to native/AOT code when a dynamic trace calls a known host target;
+7. impose instruction/time budgets so a malformed dynamic region cannot monopolize a runner or GPU command queue.
+
+For Mosaic-managed Mach-O guests, the preferred first implementation is AOT rewriting of known indirect control-transfer sites so targets inside a virtual JIT region enter the gateway explicitly. A Mach exception based execute-fault gateway may be investigated separately, but it must not become a product dependency until its iOS sandbox, security, latency, and exception-behavior requirements are validated on physical devices.
+
+This is what makes the GPU execution engine potentially reusable for third-party JIT consumers: the runtime can continue producing its normal machine-code bytes, while Mosaic treats those bytes as a guest ISA and executes them through its own engine.
 
 ## Security model
 
 - Never request or create W+X CPU pages.
 - Never reinterpret `MTLBuffer` contents as host executable code.
 - Guest-provided values are data, not Metal source, in the baseline tier.
+- Generated Metal source in later tiers must be emitted only by Mosaic's validated IR compiler; raw guest text must never be concatenated into shader source.
 - Validate register indices, branch targets, memory ranges, instruction budgets, and buffer sizes on every untrusted execution path.
 - Keep GPU execution behind an explicit experimental feature gate until correctness, watchdog behavior, memory isolation, thermal behavior, and cancellation are tested on physical devices.
 
@@ -117,8 +155,10 @@ A benchmark is required before promoting the backend:
 7. pipeline-cache hit/miss cost;
 8. sustained power/thermal behavior on iPhone and iPad SoCs;
 9. watchdog-safe maximum kernel duration;
-10. performance of memory-heavy, ALU-heavy, SIMD-friendly, and branch-heavy guest blocks separately.
+10. performance of memory-heavy, ALU-heavy, SIMD-friendly, and branch-heavy guest blocks separately;
+11. virtual-JIT gateway transition cost versus interpreter/JIT entry cost;
+12. code-cache invalidation cost for self-modifying or tiered runtimes.
 
 ## Initial prototype
 
-`src/gpuexec` implements Tier 0 behind `MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC`. It deliberately starts with a tiny IR and synchronous execution. The next patch should add persistent contexts and a benchmark harness before adding a Hypervisor.framework facade.
+`src/gpuexec` implements Tier 0 behind `MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC`. It deliberately starts with a tiny IR and synchronous execution. The next patch should add persistent contexts and a benchmark harness before adding either the Hypervisor.framework facade or the Virtual JIT gateway.
