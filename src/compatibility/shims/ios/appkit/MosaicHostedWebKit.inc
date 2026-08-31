@@ -22,6 +22,8 @@
 #include "MosaicHostedWebKitEdgeCases.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#include "MosaicHostedWebKitBackground.inc"
+
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCookies
 #include "MosaicHostedWebKitCookies.inc"
 #undef MosaicHostedWebViewHandleControlPayload
