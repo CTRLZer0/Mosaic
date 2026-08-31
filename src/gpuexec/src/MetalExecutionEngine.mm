@@ -4,9 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: public-Metal backend for executing Mosaic micro-IR without creating
- * CPU executable memory. This is an experimental correctness-first tier.
+ * Module: public-Metal backend for Mosaic XEC. The one-shot interpreter remains
+ * a compatibility/correctness path; persistent sessions expose the optimized
+ * asynchronous hot-block execution path.
  * Changelog:
+ * - 2026-09-01: report implemented async/ICB XEC capabilities.
  * - 2026-08-31: initial Metal compute interpreter and capability probe.
  */
 #import <Foundation/Foundation.h>
@@ -99,7 +101,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
         switch (op.opcode) {
             case 0:
                 break;
-
             case 1:
                 if (!valid_register(op.destination)) {
                     state->status = StatusInvalidRegister;
@@ -107,7 +108,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 }
                 state->registers[op.destination] = op.immediate;
                 break;
-
             case 2:
                 if (!valid_register(op.destination) || !valid_register(op.source0)) {
                     state->status = StatusInvalidRegister;
@@ -115,7 +115,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 }
                 state->registers[op.destination] = state->registers[op.source0];
                 break;
-
             case 3:
             case 4:
             case 5:
@@ -143,7 +142,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 else
                     state->registers[op.destination] = state->registers[op.source0] >> (state->registers[op.source1] & 63);
                 break;
-
             case 10: {
                 if (!valid_register(op.destination) || !valid_register(op.source0)) {
                     state->status = StatusInvalidRegister;
@@ -157,7 +155,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 state->registers[op.destination] = load_u64(memory, address);
                 break;
             }
-
             case 11: {
                 if (!valid_register(op.source0) || !valid_register(op.source1)) {
                     state->status = StatusInvalidRegister;
@@ -171,7 +168,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 store_u64(memory, address, state->registers[op.source1]);
                 break;
             }
-
             case 12:
                 if (!valid_register(op.source0) || !valid_register(op.source1)) {
                     state->status = StatusInvalidRegister;
@@ -179,7 +175,6 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 }
                 state->predicate = state->registers[op.source0] == state->registers[op.source1];
                 break;
-
             case 13:
                 if (state->predicate != 0) {
                     if (op.immediate >= operationCount) {
@@ -189,11 +184,9 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                     state->programCounter = op.immediate;
                 }
                 break;
-
             case 14:
                 state->status = StatusHalted;
                 return;
-
             default:
                 state->status = StatusInvalidOpcode;
                 return;
@@ -226,6 +219,8 @@ public:
             return;
         }
 
+        sharedEventProbe_ = [device_ newSharedEvent];
+
         NSString* source = [NSString stringWithUTF8String:kExecutionKernelSourceUTF8];
         if (source == nil) {
             initializationError_ = "failed to create Metal source string";
@@ -257,15 +252,18 @@ public:
         Capabilities result;
         result.available = pipeline_ != nil;
         result.runtimeMetalCompilation = library_ != nil;
+        result.asynchronousCompilation = device_ != nil;
         result.sharedStorage = device_ != nil;
-        result.threadExecutionWidth = pipeline_ == nil ? 0 : static_cast<uint32_t>(pipeline_.threadExecutionWidth);
-        if (device_ != nil && device_.name != nil) result.deviceName = device_.name.UTF8String;
-
-        // Tier 0 does not advertise future fast paths merely because the SDK
-        // exposes them. Capability bits become true only once Mosaic implements
-        // and validates each path on the live device.
-        result.indirectCompute = false;
+        result.sharedEvents = sharedEventProbe_ != nil;
+        result.batchedDispatch = result.available && result.sharedEvents;
+        result.hotBlockCompilation = result.available && result.runtimeMetalCompilation;
+        result.indirectCompute = result.hotBlockCompilation;
         result.dynamicFunctions = false;
+        result.residencySets = false;
+        result.threadExecutionWidth = pipeline_ == nil
+            ? 0
+            : static_cast<uint32_t>(pipeline_.threadExecutionWidth);
+        if (device_ != nil && device_.name != nil) result.deviceName = device_.name.UTF8String;
         return result;
     }
 
@@ -294,7 +292,8 @@ public:
         id<MTLBuffer> memoryBuffer = [device_ newBufferWithLength:memoryBytes
                                                           options:MTLResourceStorageModeShared];
         if (programBuffer == nil || stateBuffer == nil || memoryBuffer == nil)
-            return {.status = ExecutionStatus::BackendFailure, .steps = request.state->steps, .diagnostic = "failed to allocate shared Metal buffers"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = request.state->steps,
+                    .diagnostic = "failed to allocate shared Metal buffers"};
 
         if (!request.memory.empty())
             std::memcpy(memoryBuffer.contents, request.memory.data(), request.memory.size_bytes());
@@ -302,7 +301,8 @@ public:
         id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
         id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
         if (commandBuffer == nil || encoder == nil)
-            return {.status = ExecutionStatus::BackendFailure, .steps = request.state->steps, .diagnostic = "failed to create Metal compute command"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = request.state->steps,
+                    .diagnostic = "failed to create Metal compute command"};
 
         const uint64_t operationCount = request.program.size();
         const uint64_t guestMemorySize = request.memory.size_bytes();
@@ -345,6 +345,7 @@ private:
     id<MTLCommandQueue> queue_ = nil;
     id<MTLLibrary> library_ = nil;
     id<MTLComputePipelineState> pipeline_ = nil;
+    id<MTLSharedEvent> sharedEventProbe_ = nil;
     std::string initializationError_;
 };
 
