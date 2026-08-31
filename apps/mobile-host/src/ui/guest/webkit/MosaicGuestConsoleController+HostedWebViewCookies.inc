@@ -6,6 +6,7 @@
  * Module: executes guest WKHTTPCookieStore/WKWebsiteDataStore requests against
  *         the exact native data store owned by the host WKWebView.
  * Changelog:
+ * - 2026-08-31: fail closed when a runner input key has no slot app-group mapping.
  * - 2026-08-31: make native WebKit authoritative for cookies and browsing-data
  *               clearing; large cookie snapshots use generation-scoped sidecars.
  */
@@ -59,7 +60,8 @@ static NSString* MosaicHostedWriteJSONSidecar(MOSAICHostedWebViewState* state, i
         ![NSJSONSerialization isValidJSONObject:object]) return nil;
     NSData* data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
     if (data == nil) return nil;
-    NSString* group = MOSAICRunnerAppGroupForInputKey(state.inputKey) ?: @"group.dev.mosaic.shared";
+    NSString* group = MOSAICRunnerAppGroupForInputKey(state.inputKey);
+    if (group.length == 0) return nil;
     NSURL* groupURL = [NSFileManager.defaultManager
         containerURLForSecurityApplicationGroupIdentifier:group];
     if (groupURL == nil) return nil;

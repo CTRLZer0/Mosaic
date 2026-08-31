@@ -7,9 +7,10 @@ on:
       - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
-      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
-      - 'apps/mobile-host/MosaicGuestConsoleController+LiveConsole.mm'
-      - 'apps/mobile-host/CMakeLists.txt'
+      - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
+      - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/cmake/sources/UI.cmake'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
@@ -20,9 +21,10 @@ on:
       - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
-      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
-      - 'apps/mobile-host/MosaicGuestConsoleController+LiveConsole.mm'
-      - 'apps/mobile-host/CMakeLists.txt'
+      - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
+      - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/cmake/sources/UI.cmake'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
@@ -78,11 +80,13 @@ jobs:
         run: |
           set -euo pipefail
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          INCLUDE_FLAGS=()
+          while IFS= read -r dir; do INCLUDE_FLAGS+=("-I${dir}"); done < <(find apps/mobile-host/include -type d | sort)
           xcrun clang++ -x objective-c++ -std=c++20 -fobjc-arc -fblocks -fmodules -fsyntax-only \
             -isysroot "$SDK_PATH" \
             -arch arm64 \
             -miphoneos-version-min=17.4 \
-            -Iapps/mobile-host \
+            "${INCLUDE_FLAGS[@]}" \
             -Isrc \
             -Iinclude \
-            apps/mobile-host/MosaicGuestConsoleController+HostedWebView.mm
+            apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.mm
