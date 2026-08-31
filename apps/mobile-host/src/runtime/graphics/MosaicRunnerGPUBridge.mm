@@ -1,0 +1,147 @@
+/*
+ * Mosaic — isolated runner GPU capability bridge implementation.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: accepts one anonymous XPC connection from the active runner and
+ *         forwards validated IOSurface capabilities/generations to the shared
+ *         guest compositor. Surfaces are never made globally discoverable.
+ */
+#import "MosaicRunnerGPUBridge.h"
+
+#import <IOSurface/IOSurface.h>
+
+NSNotificationName const MOSAICRunnerGPUSharedSurfaceBoundNotification =
+    @"MOSAICRunnerGPUSharedSurfaceBoundNotification";
+NSNotificationName const MOSAICRunnerGPUSharedSurfacePresentedNotification =
+    @"MOSAICRunnerGPUSharedSurfacePresentedNotification";
+NSString* const MOSAICRunnerGPUWindowIDKey = @"windowID";
+NSString* const MOSAICRunnerGPUSurfaceKey = @"surface";
+NSString* const MOSAICRunnerGPUWidthKey = @"width";
+NSString* const MOSAICRunnerGPUHeightKey = @"height";
+NSString* const MOSAICRunnerGPUGenerationKey = @"generation";
+
+static const uint32_t kMOSAICRunnerGPUMaximumExtent = 8192u;
+static const OSType kMOSAICRunnerGPUBGRA = 'BGRA';
+
+@interface MosaicRunnerGPUBridge () <NSXPCListenerDelegate, MosaicGuestGPUTransportXPC>
+@property(nonatomic, strong) NSXPCListener* listener;
+@property(nonatomic, strong, nullable) NSXPCConnection* connection;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber*, IOSurface*>* boundSurfaces;
+@property(nonatomic, assign) BOOL invalidated;
+@end
+
+@implementation MosaicRunnerGPUBridge
+
++ (nullable instancetype)activeBridge {
+    MosaicRunnerGPUBridge* bridge = [[self alloc] init];
+    if (bridge == nil) return nil;
+    bridge.listener = NSXPCListener.anonymousListener;
+    bridge.boundSurfaces = [NSMutableDictionary dictionary];
+    bridge.listener.delegate = bridge;
+    [bridge.listener resume];
+    return bridge;
+}
+
+- (NSXPCListenerEndpoint*)endpoint {
+    return self.listener.endpoint;
+}
+
+- (void)invalidate {
+    NSXPCConnection* connection = nil;
+    @synchronized (self) {
+        if (self.invalidated) return;
+        self.invalidated = YES;
+        connection = self.connection;
+        self.connection = nil;
+        [self.boundSurfaces removeAllObjects];
+    }
+    [connection invalidate];
+    [self.listener invalidate];
+}
+
+- (void)dealloc {
+    [self invalidate];
+}
+
+- (BOOL)listener:(NSXPCListener*)listener
+shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
+    (void)listener;
+    @synchronized (self) {
+        if (self.invalidated || self.connection != nil) return NO;
+
+        NSXPCInterface* interface = [NSXPCInterface
+            interfaceWithProtocol:@protocol(MosaicGuestGPUTransportXPC)];
+        [interface setClasses:[NSSet setWithObject:IOSurface.class]
+                  forSelector:@selector(bindIOSurface:windowID:width:height:)
+                argumentIndex:0
+                      ofReply:NO];
+        newConnection.exportedInterface = interface;
+        newConnection.exportedObject = self;
+        __weak __typeof__(self) weakSelf = self;
+        newConnection.invalidationHandler = ^{
+            __strong __typeof__(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            @synchronized (self) {
+                if (self.connection == newConnection) self.connection = nil;
+                [self.boundSurfaces removeAllObjects];
+            }
+        };
+        newConnection.interruptionHandler = ^{};
+        self.connection = newConnection;
+    }
+    [newConnection resume];
+    return YES;
+}
+
+- (void)bindIOSurface:(IOSurface*)surface
+             windowID:(uint64_t)windowID
+                width:(uint32_t)width
+               height:(uint32_t)height {
+    if (surface == nil || windowID == 0 || width == 0 || height == 0 ||
+        width > kMOSAICRunnerGPUMaximumExtent || height > kMOSAICRunnerGPUMaximumExtent ||
+        surface.width < width || surface.height < height ||
+        surface.bytesPerElement != 4 || surface.bytesPerRow < (size_t)width * 4u ||
+        surface.pixelFormat != kMOSAICRunnerGPUBGRA) {
+        return;
+    }
+
+    @synchronized (self) {
+        if (self.invalidated || self.connection == nil) return;
+        self.boundSurfaces[@(windowID)] = surface;
+    }
+
+    NSDictionary* info = @{
+        MOSAICRunnerGPUWindowIDKey: @(windowID),
+        MOSAICRunnerGPUSurfaceKey: surface,
+        MOSAICRunnerGPUWidthKey: @(width),
+        MOSAICRunnerGPUHeightKey: @(height),
+    };
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:MOSAICRunnerGPUSharedSurfaceBoundNotification
+                          object:self
+                        userInfo:info];
+    });
+}
+
+- (void)presentWindowID:(uint64_t)windowID generation:(uint32_t)generation {
+    if (windowID == 0 || generation == 0) return;
+    @synchronized (self) {
+        if (self.invalidated || self.connection == nil ||
+            self.boundSurfaces[@(windowID)] == nil) return;
+    }
+
+    NSDictionary* info = @{
+        MOSAICRunnerGPUWindowIDKey: @(windowID),
+        MOSAICRunnerGPUGenerationKey: @(generation),
+    };
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:MOSAICRunnerGPUSharedSurfacePresentedNotification
+                          object:self
+                        userInfo:info];
+    });
+}
+
+@end
