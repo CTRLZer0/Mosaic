@@ -7,12 +7,13 @@
  *         reuses Mosaic core services instead of maintaining parallel VFS,
  *         process, graphics, surface or windowing implementations.
  * Changelog:
+ * - 2026-08-31: centralize WindowServer metadata and pending SurfaceSlot announcement retries.
  * - 2026-08-31: make Mosaic SurfaceSlot the primary Android cross-process frame transport.
  * - 2026-08-31: retain the resolved Metal-first platform UI pipeline per backend.
  * - 2026-08-31: distinguish Mosaic-owned Android UI rendering from guest GLES/Vulkan APIs.
  * - 2026-08-31: bind Android graphics selection to Mosaic provider/presentation policy.
  * - 2026-08-31: allow Android sessions to share the host WindowServer instance.
- * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
+ * - 2026-08-31: publish Android surfaces from authoritative WindowServer state.
  * - 2026-08-31: route Android window identity/focus/input through WindowServer.
  * - 2026-08-31: initial Mosaic-backed platform contract.
  */
@@ -39,9 +40,6 @@ namespace mosaic::android {
 
 enum class AndroidLogPriority : uint8_t { Verbose, Debug, Info, Warn, Error, Fatal };
 
-/// Graphics workloads requested by Android semantics. PlatformUI is not an
-/// Android-exposed Metal API: it identifies framework UI that Mosaic itself
-/// renders and therefore may use the native host Metal backend directly.
 enum class AndroidGraphicsAPI : uint8_t {
     PlatformUI,
     OpenGLES,
@@ -49,9 +47,6 @@ enum class AndroidGraphicsAPI : uint8_t {
     Raster,
 };
 
-/// Result of routing an Android graphics workload through Mosaic's existing
-/// graphics registry. Android never owns a provider implementation: ANGLE,
-/// MoltenVK and native Mosaic backends remain selected/loaded by mosaic::graphics.
 struct AndroidGraphicsSelection {
     uint32_t mosaicBackend = UINT32_MAX;
     std::string backendName;
@@ -92,9 +87,6 @@ struct MosaicAndroidBackendConfig {
 using AndroidWindowID = windowserver::WindowID;
 using AndroidWindowInputHandler = windowserver::WindowServer::InputHandler;
 
-/// Optional direct IOSurface metadata. It remains supported for in-process
-/// diagnostics, while cross-runner Android frames use SurfaceSlot so they obey
-/// the same iPadOS-safe transport as Qt/AppKit/GL.
 struct AndroidWindowSurface {
     uint32_t surfaceID = 0;
     uint32_t surfaceWidth = 0;
@@ -118,17 +110,10 @@ public:
                                               std::string_view message) = 0;
     virtual std::vector<process::ProcessSignal> takeSignals(size_t maximum) = 0;
 
-    /// Reuses Mosaic's existing provider registry and presentation bridge.
-    /// Platform UI prefers native Metal, OpenGL ES prefers the staged ANGLE-to-
-    /// Metal provider, Vulkan prefers staged MoltenVK-to-Metal, and cross-process
-    /// presentation terminates in Mosaic's shared Metal presenter.
     virtual core::Status selectGraphicsBackend(AndroidGraphicsAPI api,
                                                bool presentation,
                                                AndroidGraphicsSelection& out) const = 0;
 
-    /// Android Activity/Window semantics terminate in Mosaic's authoritative
-    /// frontend-independent WindowServer. UIKit/Metal remains a presenter, not
-    /// a second owner of identity, focus, z-order or hit testing.
     virtual AndroidWindowID createWindow(std::string title,
                                          windowserver::WindowFrame frame) = 0;
     virtual core::Status mutateWindow(AndroidWindowID id,
@@ -138,15 +123,21 @@ public:
     virtual bool routeWindowInput(const input::InputEvent& event,
                                   const AndroidWindowInputHandler& handler) const = 0;
 
-    /// Publishes metadata over Mosaic's generic guest-window protocol. Window
-    /// geometry/visibility/z-order are always sourced from WindowServer.
+    /// Low-level compatibility path for publishing a concrete IOSurface or a
+    /// metadata-only generic window record. New cross-runner UI should use the
+    /// SurfaceSlot methods below.
     virtual process::ProcessIOStatus publishWindowSurface(
         const AndroidWindowSurface& surface) = 0;
 
-    /// Primary cross-process frame path. Pixels are written into the existing
-    /// Mosaic SurfaceSlot double buffer; only the slot path is announced to the
-    /// host when first created or remapped. Normal frames update generation in
-    /// shared mmap memory and do not emit per-frame stdout protocol traffic.
+    /// Publishes authoritative WindowServer metadata and, when a SurfaceSlot
+    /// exists but has not reached the host yet, announces its path. This is the
+    /// single retry primitive used by lifecycle and frame backpressure paths.
+    virtual core::Status flushWindowPresentation(AndroidWindowID windowID,
+                                                  std::string_view inputKey,
+                                                  uint32_t screenWidth,
+                                                  uint32_t screenHeight,
+                                                  bool alive) = 0;
+
     virtual core::Status publishWindowBGRA(AndroidWindowID windowID,
                                            std::span<const uint8_t> pixels,
                                            uint32_t width,
@@ -184,6 +175,11 @@ public:
                           const AndroidWindowInputHandler& handler) const override;
     process::ProcessIOStatus publishWindowSurface(
         const AndroidWindowSurface& surface) override;
+    core::Status flushWindowPresentation(AndroidWindowID windowID,
+                                          std::string_view inputKey,
+                                          uint32_t screenWidth,
+                                          uint32_t screenHeight,
+                                          bool alive) override;
     core::Status publishWindowBGRA(AndroidWindowID windowID,
                                    std::span<const uint8_t> pixels,
                                    uint32_t width,
