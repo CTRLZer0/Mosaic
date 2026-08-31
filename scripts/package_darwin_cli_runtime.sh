@@ -41,10 +41,10 @@ HOST_CXX="$(xcrun --sdk macosx --find clang++)"
 PATCHER="$WORK/mosaic-macho-patch"
 "$HOST_CXX" \
   -std=c++20 -O2 -fobjc-arc -isysroot "$HOST_SDK" \
-  -I"$ROOT/apps/mobile-host" \
+  -I"$ROOT/apps/mobile-host/include/packaging/macho" \
   -I"$ROOT/src/compatibility/include" \
   "$ROOT/tools/mosaic-macho-patch/main.mm" \
-  "$ROOT/apps/mobile-host/MosaicMachO.mm" \
+  "$ROOT/apps/mobile-host/src/packaging/macho/MosaicMachO.mm" \
   "$ROOT/src/compatibility/src/ShimRegistry.cpp" \
   -framework Foundation \
   -o "$PATCHER"
