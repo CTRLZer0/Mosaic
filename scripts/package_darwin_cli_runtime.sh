@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: Wraps a macOS arm64 tool tree with Mosaic's generic iOS provider.
 # Changelog:
+# - 2026-08-31: follow the modular mobile-host signing layout.
 # - 2026-08-30: convert packaged command executables into loadable iOS dylibs.
 # - 2026-08-29: dereference command symlinks for deterministic ZIP extraction/signing.
 # - 2026-08-29: initial builder.
@@ -41,10 +42,10 @@ HOST_CXX="$(xcrun --sdk macosx --find clang++)"
 PATCHER="$WORK/mosaic-macho-patch"
 "$HOST_CXX" \
   -std=c++20 -O2 -fobjc-arc -isysroot "$HOST_SDK" \
-  -I"$ROOT/apps/mobile-host" \
+  -I"$ROOT/apps/mobile-host/runtime/signing" \
   -I"$ROOT/src/compatibility/include" \
   "$ROOT/tools/mosaic-macho-patch/main.mm" \
-  "$ROOT/apps/mobile-host/MosaicMachO.mm" \
+  "$ROOT/apps/mobile-host/runtime/signing/MosaicMachO.mm" \
   "$ROOT/src/compatibility/src/ShimRegistry.cpp" \
   -framework Foundation \
   -o "$PATCHER"
