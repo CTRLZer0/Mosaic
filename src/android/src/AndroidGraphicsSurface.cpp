@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Metal-first Android surface routing over Mosaic WindowServer,
- *         AngleProvider, secure shared IOSurface transport and SurfaceSlot.
+ *         independent ANGLE drawables, secure shared IOSurface transport and
+ *         SurfaceSlot recovery. EGL context/share-group ownership stays outside
+ *         drawable-only surfaces.
  * Changelog:
+ * - 2026-08-31: split GLES drawable ownership from optional default contexts.
  * - 2026-08-31: render/present GLES directly through a shared IOSurface when available.
  * - 2026-08-31: retain optional platform-backend ownership for native surface lifetimes.
  * - 2026-08-31: add real ANGLE/Metal GLES context and SurfaceSlot presentation.
@@ -83,7 +86,7 @@ size_t frameByteCount(uint32_t width, uint32_t height) noexcept {
 core::Status AndroidGraphicsSurface::create(AndroidPlatformBackend& backend,
                                             AndroidGraphicsSurfaceConfig config,
                                             AndroidGraphicsSurface& out) {
-    return createInternal(backend, {}, std::move(config), out);
+    return createInternal(backend, {}, std::move(config), true, out);
 }
 
 core::Status AndroidGraphicsSurface::create(std::shared_ptr<AndroidPlatformBackend> backend,
@@ -91,13 +94,30 @@ core::Status AndroidGraphicsSurface::create(std::shared_ptr<AndroidPlatformBacke
                                             AndroidGraphicsSurface& out) {
     if (!backend) return invalid("Android graphics surface backend owner is null");
     AndroidPlatformBackend& reference = *backend;
-    return createInternal(reference, std::move(backend), std::move(config), out);
+    return createInternal(reference, std::move(backend), std::move(config), true, out);
+}
+
+core::Status AndroidGraphicsSurface::createDrawable(
+    AndroidPlatformBackend& backend,
+    AndroidGraphicsSurfaceConfig config,
+    AndroidGraphicsSurface& out) {
+    return createInternal(backend, {}, std::move(config), false, out);
+}
+
+core::Status AndroidGraphicsSurface::createDrawable(
+    std::shared_ptr<AndroidPlatformBackend> backend,
+    AndroidGraphicsSurfaceConfig config,
+    AndroidGraphicsSurface& out) {
+    if (!backend) return invalid("Android graphics drawable backend owner is null");
+    AndroidPlatformBackend& reference = *backend;
+    return createInternal(reference, std::move(backend), std::move(config), false, out);
 }
 
 core::Status AndroidGraphicsSurface::createInternal(
     AndroidPlatformBackend& backend,
     std::shared_ptr<AndroidPlatformBackend> owner,
     AndroidGraphicsSurfaceConfig config,
+    bool createDefaultContext,
     AndroidGraphicsSurface& out) {
     if (config.api == AndroidGraphicsAPI::Raster) {
         return unsupported("AndroidGraphicsSurface is reserved for GPU-backed UI/GLES/Vulkan workloads");
@@ -132,54 +152,57 @@ core::Status AndroidGraphicsSurface::createInternal(
         }
 
 #if defined(__APPLE__)
-        // Zero-copy is capability-gated twice: the process must have a secure
-        // host transport and this exact ANGLE build must expose IOSurface-backed
-        // pbuffers. Any failure falls back to the established pbuffer/readback.
         if (MOSAICSharedSurfaceTransportAvailable() &&
             MOSAICAngleProviderSupportsIOSurface()) {
             candidate.sharedSurface_.reset(MOSAICSharedIOSurfaceCreate(
                 candidate.config_.width, candidate.config_.height));
             void* iosurface = MOSAICSharedIOSurfaceGetObject(candidate.sharedSurface_.get());
             if (candidate.sharedSurface_ != nullptr && iosurface != nullptr) {
-                candidate.angleContext_.reset(MOSAICAngleContextCreateWithIOSurface(
-                    MOSAICGraphicsAPIOpenGLES, nullptr, iosurface,
-                    candidate.config_.width, candidate.config_.height));
-                MOSAICAngleContextInfo info{};
-                const bool validContext = candidate.angleContext_ != nullptr &&
-                    MOSAICAngleContextGetInfo(candidate.angleContext_.get(), &info) &&
-                    info.guest_api == MOSAICGraphicsAPIOpenGLES && info.has_surface &&
-                    info.external_iosurface && info.using_metal;
-                if (validContext && MOSAICSharedSurfaceTransportBind(
+                candidate.angleSurface_.reset(MOSAICAngleSurfaceCreateWithIOSurface(
+                    iosurface, candidate.config_.width, candidate.config_.height));
+                MOSAICAngleSurfaceInfo info{};
+                const bool validSurface = candidate.angleSurface_ != nullptr &&
+                    MOSAICAngleSurfaceGetInfo(candidate.angleSurface_.get(), &info) &&
+                    info.width == candidate.config_.width &&
+                    info.height == candidate.config_.height &&
+                    info.external_iosurface;
+                if (validSurface && MOSAICSharedSurfaceTransportBind(
                         candidate.config_.windowID, candidate.sharedSurface_.get())) {
                     candidate.zeroCopyBound_ = true;
                 } else {
-                    candidate.angleContext_.reset();
+                    candidate.angleSurface_.reset();
                     candidate.sharedSurface_.reset();
                 }
             }
         }
 #endif
 
-        if (candidate.angleContext_ == nullptr) {
-            candidate.angleContext_.reset(MOSAICAngleContextCreate(
-                MOSAICGraphicsAPIOpenGLES, nullptr,
+        if (candidate.angleSurface_ == nullptr) {
+            candidate.angleSurface_.reset(MOSAICAngleSurfaceCreate(
                 candidate.config_.width, candidate.config_.height));
         }
-        if (candidate.angleContext_ == nullptr) {
-            return unsupported("Mosaic ANGLE provider could not create the Android GLES context");
+        if (candidate.angleSurface_ == nullptr) {
+            return unsupported("Mosaic ANGLE provider could not create the Android GLES drawable");
         }
 
-        MOSAICAngleContextInfo info{};
-        if (!MOSAICAngleContextGetInfo(candidate.angleContext_.get(), &info) ||
-            info.guest_api != MOSAICGraphicsAPIOpenGLES || !info.has_surface) {
-            return core::Status::error(core::StatusCode::InternalError,
-                                       "Mosaic ANGLE context reported inconsistent state");
-        }
+        if (createDefaultContext) {
+            candidate.angleContext_.reset(MOSAICAngleContextCreateDetached(
+                MOSAICGraphicsAPIOpenGLES, nullptr, 0));
+            if (candidate.angleContext_ == nullptr) {
+                return unsupported("Mosaic ANGLE provider could not create the Android GLES context");
+            }
+            MOSAICAngleContextInfo info{};
+            if (!MOSAICAngleContextGetInfo(candidate.angleContext_.get(), &info) ||
+                info.guest_api != MOSAICGraphicsAPIOpenGLES) {
+                return core::Status::error(core::StatusCode::InternalError,
+                                           "Mosaic ANGLE context reported inconsistent state");
+            }
 #if defined(__APPLE__)
-        if (!info.using_metal) {
-            return unsupported("Android GLES context did not initialize ANGLE's Metal renderer");
-        }
+            if (!info.using_metal) {
+                return unsupported("Android GLES context did not initialize ANGLE's Metal renderer");
+            }
 #endif
+        }
     } else if (candidate.config_.api == AndroidGraphicsAPI::Vulkan) {
         if (!MOSAICGraphicsBackendIsAvailable(MOSAICGraphicsBackendMoltenVK) ||
             MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendMoltenVK,
@@ -199,58 +222,60 @@ core::Status AndroidGraphicsSurface::resize(uint32_t width, uint32_t height) {
     if (width == config_.width && height == config_.height) return core::Status::ok();
 
     if (config_.api == AndroidGraphicsAPI::OpenGLES) {
+        if (angleSurface_ == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Android GLES resize has no ANGLE drawable");
+        }
         if (angleContext_ == nullptr) {
-            return core::Status::error(core::StatusCode::InternalError,
-                                       "Android GLES resize has no ANGLE context");
+            return unsupported(
+                "drawable-only EGL surfaces must be recreated by EGL after native-window resize");
         }
 
-        if (zeroCopyBound_) {
+        SharedSurfacePtr replacementShared;
+        AngleSurfacePtr replacementSurface;
+        bool replacementZeroCopy = false;
+
 #if defined(__APPLE__)
-            if (!MOSAICSharedSurfaceTransportAvailable()) {
-                return core::Status::error(core::StatusCode::Unsupported,
-                                           "Android zero-copy surface transport is unavailable during resize");
+        if (zeroCopyBound_ && MOSAICSharedSurfaceTransportAvailable() &&
+            MOSAICAngleProviderSupportsIOSurface()) {
+            replacementShared.reset(MOSAICSharedIOSurfaceCreate(width, height));
+            void* replacementObject = MOSAICSharedIOSurfaceGetObject(replacementShared.get());
+            if (replacementShared != nullptr && replacementObject != nullptr) {
+                replacementSurface.reset(MOSAICAngleSurfaceCreateWithIOSurface(
+                    replacementObject, width, height));
+                replacementZeroCopy = replacementSurface != nullptr;
             }
-            SharedSurfacePtr replacement(MOSAICSharedIOSurfaceCreate(width, height));
-            void* replacementObject = MOSAICSharedIOSurfaceGetObject(replacement.get());
-            if (replacement == nullptr || replacementObject == nullptr) {
-                return core::Status::error(core::StatusCode::InternalError,
-                                           "Android zero-copy IOSurface resize allocation failed");
-            }
-
-            const uint32_t oldWidth = config_.width;
-            const uint32_t oldHeight = config_.height;
-            void* oldObject = MOSAICSharedIOSurfaceGetObject(sharedSurface_.get());
-            if (!MOSAICAngleContextReplaceIOSurface(angleContext_.get(), replacementObject,
-                                                     width, height)) {
-                return core::Status::error(core::StatusCode::InternalError,
-                                           "ANGLE could not bind the replacement IOSurface");
-            }
-            if (!MOSAICSharedSurfaceTransportBind(config_.windowID, replacement.get())) {
-                if (oldObject != nullptr && MOSAICAngleContextReplaceIOSurface(
-                        angleContext_.get(), oldObject, oldWidth, oldHeight)) {
-                    (void)MOSAICSharedSurfaceTransportBind(config_.windowID,
-                                                           sharedSurface_.get());
-                    return core::Status::error(core::StatusCode::InternalError,
-                                               "host rejected the replacement shared surface");
-                }
-                // Rollback itself failed: retain the replacement because ANGLE
-                // now references it. Report failure without creating a UAF.
-                sharedSurface_ = std::move(replacement);
-                config_.width = width;
-                config_.height = height;
-                sharedGeneration_ = 0;
-                return core::Status::error(core::StatusCode::InternalError,
-                                           "shared surface resize failed after ANGLE replacement");
-            }
-            sharedSurface_ = std::move(replacement);
-            sharedGeneration_ = 0;
-#else
-            return unsupported("Android zero-copy surface resize requires Apple IOSurface");
-#endif
-        } else if (!MOSAICAngleContextResize(angleContext_.get(), width, height)) {
-            return core::Status::error(core::StatusCode::InternalError,
-                                       "Mosaic ANGLE surface resize failed");
         }
+#endif
+        if (replacementSurface == nullptr) {
+            replacementShared.reset();
+            replacementSurface.reset(MOSAICAngleSurfaceCreate(width, height));
+            replacementZeroCopy = false;
+        }
+        if (replacementSurface == nullptr) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Mosaic ANGLE drawable resize allocation failed");
+        }
+
+        if (!MOSAICAngleMakeCurrent(angleContext_.get(), replacementSurface.get(),
+                                    replacementSurface.get())) {
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "Mosaic ANGLE could not bind the resized drawable");
+        }
+
+        if (replacementZeroCopy && !MOSAICSharedSurfaceTransportBind(
+                config_.windowID, replacementShared.get())) {
+            // Roll the provider binding back before releasing replacement storage.
+            (void)MOSAICAngleMakeCurrent(angleContext_.get(), angleSurface_.get(),
+                                         angleSurface_.get());
+            return core::Status::error(core::StatusCode::InternalError,
+                                       "host rejected the replacement shared surface");
+        }
+
+        angleSurface_ = std::move(replacementSurface);
+        sharedSurface_ = std::move(replacementShared);
+        zeroCopyBound_ = replacementZeroCopy;
+        sharedGeneration_ = 0;
     }
 
     config_.width = width;
@@ -260,10 +285,11 @@ core::Status AndroidGraphicsSurface::resize(uint32_t width, uint32_t height) {
 }
 
 core::Status AndroidGraphicsSurface::makeCurrent() {
-    if (config_.api != AndroidGraphicsAPI::OpenGLES || angleContext_ == nullptr) {
-        return unsupported("Android makeCurrent is only valid for an ANGLE GLES surface");
+    if (config_.api != AndroidGraphicsAPI::OpenGLES ||
+        angleContext_ == nullptr || angleSurface_ == nullptr) {
+        return unsupported("Android makeCurrent requires a default ANGLE GLES context and drawable");
     }
-    return MOSAICAngleContextMakeCurrent(angleContext_.get())
+    return MOSAICAngleMakeCurrent(angleContext_.get(), angleSurface_.get(), angleSurface_.get())
         ? core::Status::ok()
         : core::Status::error(core::StatusCode::InternalError,
                               "Mosaic ANGLE makeCurrent failed");
@@ -284,7 +310,7 @@ void* AndroidGraphicsSurface::resolveSymbol(std::string_view symbol) const noexc
     const std::string name(symbol);
     switch (config_.api) {
         case AndroidGraphicsAPI::OpenGLES:
-            return angleContext_ != nullptr ? MOSAICAngleResolveGLSymbol(name.c_str()) : nullptr;
+            return angleSurface_ != nullptr ? MOSAICAngleResolveGLSymbol(name.c_str()) : nullptr;
         case AndroidGraphicsAPI::Vulkan:
             return selection_.mosaicBackend == MOSAICGraphicsBackendMoltenVK
                 ? MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendMoltenVK, name.c_str())
@@ -307,7 +333,7 @@ core::Status AndroidGraphicsSurface::presentBGRA(std::span<const uint8_t> pixels
                                        config_.screenWidth, config_.screenHeight);
 }
 
-core::Status AndroidGraphicsSurface::presentGLESReadback() {
+core::Status AndroidGraphicsSurface::presentGLESReadback(bool ensureDefaultContext) {
     const size_t byteCount = frameByteCount(config_.width, config_.height);
     if (byteCount == 0) {
         return invalid("Android GLES readback size exceeds the bounded SurfaceSlot path");
@@ -322,8 +348,10 @@ core::Status AndroidGraphicsSurface::presentGLESReadback() {
         return unsupported("ANGLE GLES readback entry points are unavailable");
     }
 
-    auto status = makeCurrent();
-    if (!status) return status;
+    if (ensureDefaultContext) {
+        auto status = makeCurrent();
+        if (!status) return status;
+    }
 
     readback_.resize(byteCount);
     (void)getError();
@@ -353,22 +381,27 @@ core::Status AndroidGraphicsSurface::presentGLESReadback() {
 }
 
 core::Status AndroidGraphicsSurface::presentGLESFrame() {
-    if (config_.api != AndroidGraphicsAPI::OpenGLES || angleContext_ == nullptr) {
-        return unsupported("Android GLES presentation requires an ANGLE surface");
+    if (config_.api != AndroidGraphicsAPI::OpenGLES ||
+        angleContext_ == nullptr || angleSurface_ == nullptr) {
+        return unsupported("Android GLES presentation requires a default ANGLE context/drawable");
+    }
+    auto status = makeCurrent();
+    if (!status) return status;
+    return presentCurrentGLESFrame();
+}
+
+core::Status AndroidGraphicsSurface::presentCurrentGLESFrame() {
+    if (config_.api != AndroidGraphicsAPI::OpenGLES || angleSurface_ == nullptr) {
+        return unsupported("Android GLES presentation requires an ANGLE drawable");
     }
 
     if (zeroCopyBound_) {
-        auto status = makeCurrent();
-        if (!status) return status;
-
         using GLFinish = void (*)(void);
         using GLGetError = uint32_t (*)(void);
         auto finish = reinterpret_cast<GLFinish>(resolveSymbol("glFinish"));
         auto getError = reinterpret_cast<GLGetError>(resolveSymbol("glGetError"));
         if (finish != nullptr && getError != nullptr) {
             (void)getError();
-            // Pixel storage is already shared. glFinish is only the first safe
-            // cross-process visibility fence; it performs no readback/copy.
             finish();
             if (getError() == kGLNoError) {
                 ++sharedGeneration_;
@@ -379,12 +412,12 @@ core::Status AndroidGraphicsSurface::presentGLESFrame() {
                 }
             }
         }
-        // A dead/transient capability channel must not turn a rendered frame
-        // into data loss. Readback remains a bounded compatibility fallback.
-        return presentGLESReadback();
+        // Do not repeatedly hit a dead capability channel. The IOSurface-backed
+        // EGL drawable remains valid; readback from it feeds the bounded fallback.
+        zeroCopyBound_ = false;
     }
 
-    return presentGLESReadback();
+    return presentGLESReadback(false);
 }
 
 }  // namespace mosaic::android
