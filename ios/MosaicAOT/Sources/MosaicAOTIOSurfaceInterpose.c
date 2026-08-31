@@ -61,7 +61,7 @@ int MosaicAOTInstallGuestCFBundle(const char* bundlePath) {
         kCFAllocatorDefault, bundlePath);
     if (path == NULL) return 0;
     CFURLRef url = CFURLCreateWithFileSystemPath(
-        kCFAllocatorDefault, path, kCFURLPOSIXPathStyle, true);
+        kCFAllocatorDefault, path, kCFURLPOSIXPathStyle, (Boolean)1);
     CFRelease(path);
     if (url == NULL) return 0;
     CFBundleRef bundle = CFBundleCreate(kCFAllocatorDefault, url);
