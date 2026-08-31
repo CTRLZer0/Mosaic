@@ -8,6 +8,8 @@
  *         authoritative guest-logical -> host mapping already owned there.
  *
  * Changelog:
+ * - 2026-08-31: preserve WebKit across AppKit guest-state rebuilds and track the
+ *               authoritative guest logical size instead of the 1400x900 default.
  * - 2026-08-31: share guestCanvasView geometry/layout with WindowServer surfaces.
  */
 
@@ -19,8 +21,17 @@
 @implementation MOSAICHostedWebViewPresentationMetadata
 @end
 
+@interface MOSAICHostedWebViewPresentationContext : NSObject
+@property(nonatomic, assign) CGSize logicalScreenSize;
+@end
+
+@implementation MOSAICHostedWebViewPresentationContext
+@end
+
 static const void* MosaicHostedWebViewPresentationMetadataKey =
     &MosaicHostedWebViewPresentationMetadataKey;
+static const void* MosaicHostedWebViewPresentationContextKey =
+    &MosaicHostedWebViewPresentationContextKey;
 
 @interface MosaicGuestConsoleController (MosaicHostedWebViewPresentationPrivate)
 @property(nonatomic, strong) UITextView* consoleView;
@@ -33,6 +44,7 @@ static const void* MosaicHostedWebViewPresentationMetadataKey =
 @property(nonatomic, assign) CGSize guestLogicalSize;
 - (CGRect)mosaic_qtHostFrameForLogicalFrame:(CGRect)frame screenSize:(CGSize)screenSize;
 - (void)mosaic_layoutFromWindowServer;
+- (void)presentGuestState:(NSDictionary*)state;
 @end
 
 static MOSAICHostedWebViewPresentationMetadata*
@@ -46,6 +58,30 @@ MosaicHostedPresentationMetadata(MOSAICHostedWebViewState* state) {
                                  metadata, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return metadata;
+}
+
+static MOSAICHostedWebViewPresentationContext*
+MosaicHostedPresentationContext(MOSAICHostedWebViewManager* manager) {
+    if (manager == nil) return nil;
+    MOSAICHostedWebViewPresentationContext* context =
+        objc_getAssociatedObject(manager, MosaicHostedWebViewPresentationContextKey);
+    if (context == nil) {
+        context = [[MOSAICHostedWebViewPresentationContext alloc] init];
+        objc_setAssociatedObject(manager, MosaicHostedWebViewPresentationContextKey,
+                                 context, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return context;
+}
+
+static BOOL MosaicHostedValidLogicalSize(CGSize size) {
+    return isfinite(size.width) && isfinite(size.height) &&
+           size.width > 1.0 && size.height > 1.0;
+}
+
+static void MosaicHostedRememberLogicalSize(MOSAICHostedWebViewManager* manager,
+                                            CGSize size) {
+    if (!MosaicHostedValidLogicalSize(size)) return;
+    MosaicHostedPresentationContext(manager).logicalScreenSize = size;
 }
 
 static void MosaicHostedActivateGuestCanvas(MOSAICHostedWebViewManager* manager) {
@@ -62,17 +98,28 @@ static void MosaicHostedActivateGuestCanvas(MOSAICHostedWebViewManager* manager)
     [owner.activityView stopAnimating];
 }
 
-static CGRect MosaicHostedPresentationFrame(MosaicGuestConsoleController* owner,
+static CGSize MosaicHostedLogicalScreenSize(MOSAICHostedWebViewManager* manager) {
+    MOSAICHostedWebViewPresentationContext* context =
+        MosaicHostedPresentationContext(manager);
+    if (MosaicHostedValidLogicalSize(context.logicalScreenSize))
+        return context.logicalScreenSize;
+
+    MosaicGuestConsoleController* owner = manager.owner;
+    return owner != nil ? owner.guestLogicalSize : CGSizeZero;
+}
+
+static CGRect MosaicHostedPresentationFrame(MOSAICHostedWebViewManager* manager,
                                             MOSAICHostedWebViewState* state,
                                             MOSAICHostedWebViewPresentationMetadata* metadata) {
+    MosaicGuestConsoleController* owner = manager.owner;
     UIView* canvas = owner.guestCanvasView;
     if (canvas == nil || state == nil) return CGRectZero;
     if (state.fillsHostView) return canvas.bounds;
     if (metadata == nil || !metadata.hasLogicalFrame) return state.webView.frame;
 
-    const CGSize screenSize = owner.guestLogicalSize;
+    const CGSize screenSize = MosaicHostedLogicalScreenSize(manager);
     SEL mappingSelector = @selector(mosaic_qtHostFrameForLogicalFrame:screenSize:);
-    if (screenSize.width <= 0.0 || screenSize.height <= 0.0 ||
+    if (!MosaicHostedValidLogicalSize(screenSize) ||
         ![owner respondsToSelector:mappingSelector]) {
         // The WindowServer mapping is the single source of truth. Do not add a
         // second scaling formula here; leaving the last valid frame is safer
@@ -99,12 +146,20 @@ static void MosaicHostedLayoutState(MOSAICHostedWebViewManager* manager,
         metadata.hasLogicalFrame = YES;
     }
 
+    if (!MosaicHostedValidLogicalSize(MosaicHostedLogicalScreenSize(manager)) &&
+        !state.fillsHostView && CGRectGetWidth(metadata.logicalFrame) > 1.0 &&
+        CGRectGetHeight(metadata.logicalFrame) > 1.0) {
+        MosaicHostedRememberLogicalSize(manager, CGSizeMake(
+            MAX(1.0, CGRectGetMaxX(metadata.logicalFrame)),
+            MAX(1.0, CGRectGetMaxY(metadata.logicalFrame))));
+    }
+
     if (state.webView.superview != canvas) {
         [state.webView removeFromSuperview];
         [canvas addSubview:state.webView];
     }
 
-    state.webView.frame = MosaicHostedPresentationFrame(owner, state, metadata);
+    state.webView.frame = MosaicHostedPresentationFrame(manager, state, metadata);
     state.webView.userInteractionEnabled = YES;
 
     // Do not manufacture a parallel z-order. WindowServer surface layers keep
@@ -140,6 +195,18 @@ static void MosaicHostedLayoutAllStates(MOSAICHostedWebViewManager* manager) {
                                             [record[@"width"] doubleValue],
                                             [record[@"height"] doubleValue]);
         metadata.hasLogicalFrame = YES;
+
+        // A single origin-aligned WebView is the usual system-WebKit window
+        // content view (including Wry). Until another graphical path supplies a
+        // more authoritative screen size, let that root view define the logical
+        // canvas instead of inheriting MosaicGuestConsoleController's fallback.
+        if (self.states.count == 1 &&
+            fabs(CGRectGetMinX(metadata.logicalFrame)) <= 1.0 &&
+            fabs(CGRectGetMinY(metadata.logicalFrame)) <= 1.0 &&
+            CGRectGetWidth(metadata.logicalFrame) > 1.0 &&
+            CGRectGetHeight(metadata.logicalFrame) > 1.0) {
+            MosaicHostedRememberLogicalSize(self, metadata.logicalFrame.size);
+        }
     }
 
     // This also catches transactional materialization where the state appears
@@ -150,6 +217,7 @@ static void MosaicHostedLayoutAllStates(MOSAICHostedWebViewManager* manager) {
 
 @interface MosaicGuestConsoleController (MosaicHostedWebViewPresentationLayout)
 - (void)mosaic_webkitLayoutFromWindowServer;
+- (void)mosaic_webkitPresentGuestState:(NSDictionary*)state;
 @end
 
 @implementation MosaicGuestConsoleController (MosaicHostedWebViewPresentationLayout)
@@ -158,7 +226,31 @@ static void MosaicHostedLayoutAllStates(MOSAICHostedWebViewManager* manager) {
     [self mosaic_webkitLayoutFromWindowServer];
     MOSAICHostedWebViewManager* manager =
         objc_getAssociatedObject(self, MosaicHostedWebViewManagerKey);
-    if (manager != nil) MosaicHostedLayoutAllStates(manager);
+    if (manager == nil) return;
+
+    // WindowServer/Metal paths set guestLogicalSize and expose their input view.
+    // When either is active, that screen size supersedes an earlier WebKit-only
+    // root estimate and all hosted WebViews are remapped in the same pass.
+    if ((!self.guestImageView.hidden || !self.guestMetalView.hidden) &&
+        MosaicHostedValidLogicalSize(self.guestLogicalSize)) {
+        MosaicHostedRememberLogicalSize(manager, self.guestLogicalSize);
+    }
+    MosaicHostedLayoutAllStates(manager);
+}
+
+- (void)mosaic_webkitPresentGuestState:(NSDictionary*)state {
+    // The generic AppKit state presenter rebuilds guestCanvasView children. Let
+    // it remain authoritative, then restore hosted WebViews in the same canvas
+    // before returning so a Cocoa state update cannot detach native WebKit.
+    [self mosaic_webkitPresentGuestState:state];
+
+    MOSAICHostedWebViewManager* manager =
+        objc_getAssociatedObject(self, MosaicHostedWebViewManagerKey);
+    if (manager == nil || ![state[@"visible"] boolValue]) return;
+    const CGSize logicalSize = CGSizeMake([state[@"width"] doubleValue],
+                                          [state[@"height"] doubleValue]);
+    MosaicHostedRememberLogicalSize(manager, logicalSize);
+    MosaicHostedLayoutAllStates(manager);
 }
 @end
 
@@ -181,5 +273,11 @@ static void MosaicHostedInstallPresentationProvider(void) {
             ownerClass, @selector(mosaic_webkitLayoutFromWindowServer));
         if (currentLayout != NULL && replacementLayout != NULL)
             method_exchangeImplementations(currentLayout, replacementLayout);
+
+        Method currentState = class_getInstanceMethod(ownerClass, @selector(presentGuestState:));
+        Method replacementState = class_getInstanceMethod(
+            ownerClass, @selector(mosaic_webkitPresentGuestState:));
+        if (currentState != NULL && replacementState != NULL)
+            method_exchangeImplementations(currentState, replacementState);
     }
 }
