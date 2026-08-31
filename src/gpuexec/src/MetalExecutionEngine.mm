@@ -11,19 +11,16 @@
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <TargetConditionals.h>
 
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
-#include <utility>
 
 namespace mosaic::gpuexec {
 namespace {
 
-static NSString* const kExecutionKernelSource = @R"METAL(
+static constexpr const char* kExecutionKernelSourceUTF8 = R"METAL(
 #include <metal_stdlib>
 using namespace metal;
 
@@ -100,10 +97,10 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
         ++executed;
 
         switch (op.opcode) {
-            case 0: // Nop
+            case 0:
                 break;
 
-            case 1: // MoveImmediate
+            case 1:
                 if (!valid_register(op.destination)) {
                     state->status = StatusInvalidRegister;
                     return;
@@ -111,7 +108,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 state->registers[op.destination] = op.immediate;
                 break;
 
-            case 2: // Move
+            case 2:
                 if (!valid_register(op.destination) || !valid_register(op.source0)) {
                     state->status = StatusInvalidRegister;
                     return;
@@ -119,13 +116,13 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 state->registers[op.destination] = state->registers[op.source0];
                 break;
 
-            case 3: // Add
-            case 4: // Subtract
-            case 5: // BitAnd
-            case 6: // BitOr
-            case 7: // BitXor
-            case 8: // ShiftLeft
-            case 9: // ShiftRight
+            case 3:
+            case 4:
+            case 5:
+            case 6:
+            case 7:
+            case 8:
+            case 9:
                 if (!valid_register(op.destination) || !valid_register(op.source0) ||
                     !valid_register(op.source1)) {
                     state->status = StatusInvalidRegister;
@@ -147,7 +144,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                     state->registers[op.destination] = state->registers[op.source0] >> (state->registers[op.source1] & 63);
                 break;
 
-            case 10: { // Load64
+            case 10: {
                 if (!valid_register(op.destination) || !valid_register(op.source0)) {
                     state->status = StatusInvalidRegister;
                     return;
@@ -161,7 +158,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 break;
             }
 
-            case 11: { // Store64
+            case 11: {
                 if (!valid_register(op.source0) || !valid_register(op.source1)) {
                     state->status = StatusInvalidRegister;
                     return;
@@ -175,7 +172,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 break;
             }
 
-            case 12: // CompareEqual
+            case 12:
                 if (!valid_register(op.source0) || !valid_register(op.source1)) {
                     state->status = StatusInvalidRegister;
                     return;
@@ -183,7 +180,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 state->predicate = state->registers[op.source0] == state->registers[op.source1];
                 break;
 
-            case 13: // BranchIf
+            case 13:
                 if (state->predicate != 0) {
                     if (op.immediate >= operationCount) {
                         state->status = StatusInvalidBranchTarget;
@@ -193,7 +190,7 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                 }
                 break;
 
-            case 14: // Halt
+            case 14:
                 state->status = StatusHalted;
                 return;
 
@@ -229,9 +226,15 @@ public:
             return;
         }
 
+        NSString* source = [NSString stringWithUTF8String:kExecutionKernelSourceUTF8];
+        if (source == nil) {
+            initializationError_ = "failed to create Metal source string";
+            return;
+        }
+
         NSError* error = nil;
         MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-        library_ = [device_ newLibraryWithSource:kExecutionKernelSource options:options error:&error];
+        library_ = [device_ newLibraryWithSource:source options:options error:&error];
         if (library_ == nil) {
             initializationError_ = error.localizedDescription.UTF8String ?: "Metal source compilation failed";
             return;
@@ -258,10 +261,9 @@ public:
         result.threadExecutionWidth = pipeline_ == nil ? 0 : static_cast<uint32_t>(pipeline_.threadExecutionWidth);
         if (device_ != nil && device_.name != nil) result.deviceName = device_.name.UTF8String;
 
-        // Function tables and indirect compute are intentionally left false in
-        // tier 0. They become capability bits only once the corresponding fast
-        // paths are implemented and validated instead of being inferred from an
-        // SDK version.
+        // Tier 0 does not advertise future fast paths merely because the SDK
+        // exposes them. Capability bits become true only once Mosaic implements
+        // and validates each path on the live device.
         result.indirectCompute = false;
         result.dynamicFunctions = false;
         return result;
