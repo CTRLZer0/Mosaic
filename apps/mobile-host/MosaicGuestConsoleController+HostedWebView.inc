@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: composes the single native iPadOS WKWebView provider with generic
- *         desktop WebKit lifecycle, UI-delegate, navigation, data-store and
- *         deterministic pre-init configuration handling.
+ *         desktop WebKit lifecycle, UI-delegate, JavaScript/content-world,
+ *         navigation, data-store and deterministic pre-init configuration.
  */
 
 #include "MosaicGuestConsoleController+HostedWebViewCore.inc"
 #include "MosaicGuestConsoleController+HostedWebViewEdgeCases.inc"
 #include "MosaicGuestConsoleController+HostedWebViewCookies.inc"
 #include "MosaicGuestConsoleController+HostedWebViewUIDelegate.inc"
+#include "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConfiguration.inc"
