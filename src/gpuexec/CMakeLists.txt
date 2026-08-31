@@ -7,4 +7,8 @@ if(APPLE)
     target_link_libraries(mosaic_gpuexec PUBLIC
         "${MOSAIC_GPUEXEC_FOUNDATION_FRAMEWORK}"
         "${MOSAIC_GPUEXEC_METAL_FRAMEWORK}")
+else()
+    # The module still exposes a deterministic unavailable backend on non-Apple
+    # hosts, but the Objective-C++ Metal implementation must not be compiled.
+    set_source_files_properties(src/MetalExecutionEngine.mm PROPERTIES HEADER_FILE_ONLY TRUE)
 endif()
