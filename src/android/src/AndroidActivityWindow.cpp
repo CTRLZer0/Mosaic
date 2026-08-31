@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Activity lifecycle adaptation over Mosaic WindowServer and the shared
- *         guest-window surface transport.
+ *         guest-window/SurfaceSlot presentation transport.
  * Changelog:
+ * - 2026-08-31: retry pending SurfaceSlot announcement with lifecycle metadata.
  * - 2026-08-31: remember tombstone delivery across retirement retries.
  * - 2026-08-31: make Activity retirement one-way until tombstone delivery completes.
  * - 2026-08-31: preserve WindowServer lifecycle state under presentation backpressure.
@@ -88,15 +89,8 @@ core::Status AndroidActivityWindowSession::publishMetadata(bool alive) {
                                    "Android Activity window session is detached");
     }
 
-    AndroidWindowSurface metadata;
-    metadata.inputKey = config_.inputKey;
-    metadata.windowID = windowID_;
-    metadata.screenWidth = config_.screenWidth;
-    metadata.screenHeight = config_.screenHeight;
-    metadata.alive = alive;
-    const auto status = publicationStatus(backend_->publishWindowSurface(metadata),
-                                          alive ? "Android Activity metadata publication"
-                                                : "Android Activity tombstone publication");
+    const auto status = backend_->flushWindowPresentation(
+        windowID_, config_.inputKey, config_.screenWidth, config_.screenHeight, alive);
     presentationDirty_ = !status;
     if (!alive && status) tombstoneDelivered_ = true;
     return status;
@@ -110,9 +104,6 @@ core::Status AndroidActivityWindowSession::mutateAndPublish(
     auto status = backend_->mutateWindow(windowID_, std::move(mutation));
     if (!status) return status;
 
-    // WindowServer is the authoritative state owner. Advance lifecycle state as
-    // soon as its atomic mutation succeeds; host transport backpressure only
-    // marks presentation dirty and must never create a second logical truth.
     state_ = nextState;
     return publishMetadata(true);
 }
@@ -184,7 +175,7 @@ core::Status AndroidActivityWindowSession::presentSurface(uint32_t surfaceID,
     surface.screenHeight = config_.screenHeight;
     surface.alive = true;
     const auto status = publicationStatus(backend_->publishWindowSurface(surface),
-                                          "Android Activity surface publication");
+                                          "Android Activity direct surface publication");
     presentationDirty_ = !status;
     return status;
 }
@@ -208,13 +199,11 @@ core::Status AndroidActivityWindowSession::destroy() {
         return core::Status::ok();
     }
 
-    // Retirement is one-way. Once requested, normal lifecycle/surface methods
-    // stop accepting work even if the tombstone is temporarily backpressured.
     retirementPending_ = true;
 
-    // Keep WindowServer state alive while the tombstone is encoded so the
-    // publication derives its final geometry/z-order from the authoritative
-    // descriptor. A successful flushPresentation() may have delivered it.
+    // The tombstone is published while WindowServer still owns final geometry
+    // and z-order. Only after successful delivery does destroyWindow retire the
+    // transient SurfaceSlot file and the authoritative window identity.
     if (!tombstoneDelivered_) {
         auto status = publishMetadata(false);
         if (!status) return status;
