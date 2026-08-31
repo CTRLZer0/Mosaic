@@ -6,9 +6,13 @@ on:
       - 'ios/MosaicAOT/**'
       - 'apps/mobile-host/src/runtime/**'
       - 'apps/mobile-host/src/library/**'
+      - 'apps/mobile-host/src/packaging/macho/**'
       - 'src/process/**'
       - 'src/core/include/mosaic/core/InputRing.h'
       - 'src/core/include/mosaic/core/WindowSurfaceProtocol.h'
+      - 'tools/mosaic-macho-patch/**'
+      - 'tools/mosaic-signer-test/**'
+      - 'CMakeLists.txt'
       - '.github/workflows/native-mobile-runtime.yml'
 
 permissions:
@@ -51,6 +55,19 @@ jobs:
             -arch arm64 \
             -miphoneos-version-min=17.4 \
             ios/MosaicAOT/Sources/MosaicAOTIOSurfaceInterpose.c
+
+      - name: Guest Mach-O loader path contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/native-mobile-contract \
+            -DMOSAIC_BUILD_TESTS=ON \
+            -DMOSAIC_BUILD_HOST_TOOLS=ON \
+            -DMOSAIC_BUILD_EXAMPLES=OFF
+          cmake --build build/native-mobile-contract \
+            --target mosaic_macho_path_rewrite_test --parallel 2
+          ctest --test-dir build/native-mobile-contract \
+            -R '^macho_guest_loader_path_contracts$' --output-on-failure
 
       - name: Build isolated runner slot without signing
         shell: bash
