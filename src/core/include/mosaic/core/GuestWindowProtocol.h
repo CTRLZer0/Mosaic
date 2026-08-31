@@ -7,6 +7,7 @@
  *         Qt, Android and future runtime providers publish the same record so
  *         the host can keep one parser and one window presentation path.
  * Changelog:
+ * - 2026-08-31: accept LF/CRLF records directly from ProcessTransport.
  * - 2026-08-31: introduce generic surface marker with legacy Qt decoding.
  */
 #pragma once
@@ -153,6 +154,8 @@ inline std::string encodeGuestWindowSurfaceUpdate(const GuestWindowSurfaceUpdate
 
 inline bool decodeGuestWindowSurfaceLine(std::string_view line,
                                          GuestWindowSurfaceUpdate& output) noexcept {
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
+
     std::string_view payload;
     if (line.starts_with(kGuestWindowSurfaceMarker)) {
         payload = line.substr(kGuestWindowSurfaceMarker.size());
