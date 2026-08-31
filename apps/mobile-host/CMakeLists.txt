@@ -42,7 +42,6 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicGuestPreparation.mm
     MosaicRunnerExecution.mm
     MosaicLocalGuestExecution.mm
-    MosaicLegacyInputTransport.mm
     MosaicQtQPAStaging.mm
     MosaicRunnerTransport.mm
     MosaicRunnerControl.mm
@@ -51,6 +50,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     MosaicAppDetailSheet.mm
     MosaicGuestConsoleController.mm
     MosaicGuestConsoleController+LiveConsole.mm
+    MosaicGuestConsoleController+HostedWebView.mm
     MosaicGuestConsoleController+Lifecycle.mm
     MosaicGuestConsoleController+MenuBridge.mm
     MosaicGuestConsoleController+RemoteInput.mm
@@ -179,6 +179,8 @@ set(MOSAIC_QT_QPA_PACKAGE_ROOT "${CMAKE_BINARY_DIR}/qt-qpa-package")
 set(MOSAIC_QT_QPA_MANIFEST
     "${MOSAIC_QT_QPA_PACKAGE_ROOT}/MosaicQtQPA/manifest.json")
 set(MOSAIC_QT_QPA_TOOL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/mosaic-qt-qpa")
+set(MOSAIC_QT_QPA_STAGER
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/stage_qt_qpa_bundle.py")
 
 add_custom_command(
     OUTPUT "${MOSAIC_QT_QPA_MANIFEST}"
@@ -198,20 +200,20 @@ add_custom_command(
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtClipboardSync.mm"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtHostRequestBridge.mm"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/metadata.json"
+        "${MOSAIC_QT_QPA_STAGER}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
     COMMENT "Building native Mosaic Qt QPA facade matrix"
     VERBATIM)
 add_custom_target(mosaic_qt_qpa_facades DEPENDS "${MOSAIC_QT_QPA_MANIFEST}")
 add_dependencies(mosaic_mobile_host mosaic_qt_qpa_facades)
 
+# TARGET_BUNDLE_DIR still contains a literal ${EFFECTIVE_PLATFORM_NAME} with
+# the Xcode generator. The stager resolves TARGET_BUILD_DIR/WRAPPER_NAME and
+# writes MosaicQtQPA at the iOS .app root, not into a ghost Resources/ folder.
 add_custom_command(TARGET mosaic_mobile_host POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory
-        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources"
-    COMMAND "${CMAKE_COMMAND}" -E rm -rf
-        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources/MosaicQtQPA"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${MOSAIC_QT_QPA_PACKAGE_ROOT}/MosaicQtQPA"
-        "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Resources/MosaicQtQPA"
+    COMMAND "${Python3_EXECUTABLE}" "${MOSAIC_QT_QPA_STAGER}"
+        --package "${MOSAIC_QT_QPA_PACKAGE_ROOT}/MosaicQtQPA"
+        --app "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>"
     COMMENT "Embedding native Mosaic Qt QPA facades"
     VERBATIM)
 
@@ -234,10 +236,6 @@ if(MOSAIC_DEVELOPMENT_TEAM)
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-# Preserve the JSONL implementation as the slow/control-plane writer while the
-# hot path uses the mmap transport owned by MosaicInputTransport.mm.
-set_source_files_properties(MosaicLaunch.mm PROPERTIES
-    COMPILE_DEFINITIONS "MOSAICSendGuestInputEvent=MOSAICSendGuestInputEventLegacy")
 target_compile_definitions(mosaic_mobile_host PRIVATE
     MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
