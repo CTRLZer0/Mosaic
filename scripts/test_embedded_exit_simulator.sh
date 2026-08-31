@@ -35,11 +35,11 @@ compile_platform() {
   xcrun --sdk "$sdk" clang \
     $triple_flags \
     -isysroot "$sysroot" \
-    -I apps/mobile-host \
+    -I apps/mobile-host/runtime/execution \
     -Wl,-exported_symbol,_mosaic_embedded_exit_install \
     -Wl,-exported_symbol,_mosaic_embedded_exit_run \
     -o "$dest/host" \
-    apps/mobile-host/MosaicEmbeddedExit.c \
+    apps/mobile-host/runtime/execution/MosaicEmbeddedExit.c \
     tests/embedded-exit/host.c
 }
 
