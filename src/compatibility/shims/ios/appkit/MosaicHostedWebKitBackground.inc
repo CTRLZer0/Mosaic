@@ -3,19 +3,19 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: forwards the desktop WKWebView background surface as reviewed typed
- *         values. NSColor remains the guest-side AppKit representation; the
- *         host reconstructs a native UIColor and applies it to WKWebView.
+ * Module: forwards the public desktop WKWebView under-page background surface
+ *         as reviewed RGBA values. NSColor remains the guest-side AppKit color
+ *         representation; the host reconstructs a native UIColor.
  *
  * Changelog:
- * - 2026-08-31: add typed drawsBackground and underPageBackgroundColor bridge.
+ * - 2026-08-31: add typed underPageBackgroundColor forwarding.
  */
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <math.h>
 
 static char MosaicHostedUnderPageBackgroundColorKey;
-static char MosaicHostedDrawsBackgroundKey;
 
 static BOOL MosaicHostedColorComponent(id color, const char* selectorName, CGFloat* value) {
     if (color == nil || value == NULL) return NO;
@@ -43,8 +43,6 @@ static NSDictionary* MosaicHostedColorPayload(id color) {
 @interface WKWebView (MosaicHostedBackground)
 - (void)mosaic_setUnderPageBackgroundColor:(id)color;
 - (id)underPageBackgroundColor;
-- (void)setDrawsBackground:(BOOL)value;
-- (BOOL)drawsBackground;
 @end
 
 @implementation WKWebView (MosaicHostedBackground)
@@ -62,22 +60,6 @@ static NSDictionary* MosaicHostedColorPayload(id color) {
 
 - (id)underPageBackgroundColor {
     return objc_getAssociatedObject(self, &MosaicHostedUnderPageBackgroundColorKey);
-}
-
-- (void)setDrawsBackground:(BOOL)value {
-    objc_setAssociatedObject(self, &MosaicHostedDrawsBackgroundKey, @(value),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (self.mosaicWebViewID.length == 0) return;
-    MosaicHostedWebViewPublish(@{
-        @"op": @"setDrawsBackground",
-        @"id": self.mosaicWebViewID,
-        @"value": @(value),
-    });
-}
-
-- (BOOL)drawsBackground {
-    NSNumber* value = objc_getAssociatedObject(self, &MosaicHostedDrawsBackgroundKey);
-    return value != nil ? value.boolValue : YES;
 }
 @end
 
