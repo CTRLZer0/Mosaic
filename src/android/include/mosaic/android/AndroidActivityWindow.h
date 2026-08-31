@@ -7,6 +7,7 @@
  *         existing WindowServer and generic guest-window presentation protocol.
  *         It owns no parallel Android window model.
  * Changelog:
+ * - 2026-08-31: make tombstone/retirement one-way across transport backpressure.
  * - 2026-08-31: track host-presentation backpressure without reverting WindowServer state.
  * - 2026-08-31: initial Activity-to-WindowServer lifecycle bridge.
  */
@@ -62,8 +63,8 @@ public:
                                 uint32_t surfaceWidth,
                                 uint32_t surfaceHeight);
 
-    /// Retries a metadata-only host update after ProcessTransport backpressure.
-    /// Lifecycle state remains authoritative in WindowServer while dirty.
+    /// Retries the pending metadata/tombstone after ProcessTransport
+    /// backpressure. Lifecycle state remains authoritative in WindowServer.
     core::Status flushPresentation();
 
     /// Publishes a dead-window tombstone before deleting WindowServer state so
@@ -73,8 +74,10 @@ public:
     AndroidWindowID windowID() const noexcept { return windowID_; }
     AndroidActivityWindowState state() const noexcept { return state_; }
     bool presentationDirty() const noexcept { return presentationDirty_; }
+    bool retirementPending() const noexcept { return retirementPending_; }
     bool valid() const noexcept {
-        return backend_ != nullptr && windowID_ != 0 && state_ != AndroidActivityWindowState::Destroyed;
+        return backend_ != nullptr && windowID_ != 0 &&
+               state_ != AndroidActivityWindowState::Destroyed && !retirementPending_;
     }
 
 private:
@@ -87,6 +90,7 @@ private:
     AndroidWindowID windowID_ = 0;
     AndroidActivityWindowState state_ = AndroidActivityWindowState::Destroyed;
     bool presentationDirty_ = false;
+    bool retirementPending_ = false;
 };
 
 }  // namespace mosaic::android
