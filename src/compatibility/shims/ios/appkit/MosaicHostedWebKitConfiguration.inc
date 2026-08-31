@@ -3,12 +3,13 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: snapshots the desktop Wry WebKit configuration after the Mosaic
- *         facade has assigned its WebView identity. The host buffers the
- *         preceding create/scripts records until this envelope arrives, then
- *         configures the one native iPadOS WKWebView before materialization.
+ * Module: snapshots the desktop WebKit configuration after the Mosaic facade
+ *         has assigned its WebView identity. The host buffers the preceding
+ *         create/scripts records until this envelope arrives, then configures
+ *         the one native iPadOS WKWebView before materialization.
  *
  * Changelog:
+ * - 2026-08-31: preserve explicit WKProcessPool sharing through an opaque ID.
  * - 2026-08-31: replace timed data-store negotiation with a deterministic,
  *               allowlisted creation-configuration envelope.
  */
@@ -127,6 +128,8 @@ static NSDictionary<NSString*, id>* MosaicHostedAllowlistedValues(
     if (mediaTypes != nil) envelope[@"mediaTypesRequiringUserActionForPlayback"] = mediaTypes;
     NSNumber* appBound = objc_getAssociatedObject(liveConfiguration, &MosaicHostedAppBoundDomainsKey);
     if (appBound != nil) envelope[@"limitsNavigationsToAppBoundDomains"] = appBound;
+    NSString* processPoolID = MosaicHostedProcessPoolIdentifier(liveConfiguration.processPool);
+    if (processPoolID.length > 0) envelope[@"processPoolID"] = processPoolID;
 
     MosaicHostedWebViewPublish(@{
         @"op": @"webViewConfiguration",
