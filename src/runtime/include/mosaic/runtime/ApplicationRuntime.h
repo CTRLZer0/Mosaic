@@ -9,6 +9,7 @@
 
 #include <mosaic/appkit/AppKitCompat.h>
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
+#include <mosaic/compatibility/SemanticContract.h>
 #include <mosaic/core/Status.h>
 #include <mosaic/exec/ExecutableMemory.h>
 #include <mosaic/exec/ExecutionProvider.h>
@@ -22,6 +23,7 @@
 #include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/routing/FrameworkRouter.h>
 #include <mosaic/runtime/ExecutionPlanner.h>
+#include <mosaic/runtime/SwiftUIBootstrap.h>
 
 namespace mosaic::runtime {
 
@@ -100,6 +102,12 @@ struct ExecutionResult {
     int exitCode = 0;
 };
 
+struct SwiftUISemanticConfiguration {
+    size_t registeredSymbols = 0;
+    size_t skippedUnverified = 0;
+    size_t skippedUnsupported = 0;
+};
+
 class ApplicationRuntime {
 public:
     ApplicationRuntime();
@@ -121,8 +129,28 @@ public:
     /// policy as the native launch path.
     ExecutionPlan planExecution(const compatibility::CompatibilityReport& report,
                                 const exec::ProviderRegistry& providers) const;
+
+    /// Resolve SwiftUI bootstrap through the same report and ShimRegistry used
+    /// by compatibility analysis and Mach-O rewriting. Frontends therefore do
+    /// not need a second SwiftUI policy implementation.
+    SwiftUIBootstrapPlan planSwiftUIBootstrap(
+        const compatibility::CompatibilityReport& report,
+        const compatibility::ShimRegistry& registry,
+        const SwiftUIBootstrapCapabilities& capabilities = {}) const {
+        return SwiftUIBootstrapPlanner().plan(report.swiftRuntime, registry, capabilities);
+    }
+
     void addRoute(const std::string& installName, routing::Route route);
     void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
+
+    /// Materialize verified Swift/SwiftUI contracts into the existing
+    /// compatibilitySymbols_ channel consumed by the Mach-O fixup resolver.
+    /// No second symbol resolver is introduced.
+    core::Status configureSwiftUISemantics(
+        const compatibility::SemanticContractRegistry& registry,
+        SwiftUISemanticConfiguration* out = nullptr);
+    std::optional<uint64_t> compatibilitySymbolAddressFor(
+        std::string_view symbolName) const;
 
 private:
     core::Status prepareAtAddresses(
@@ -143,6 +171,7 @@ private:
     appkit::AppKitCompat appKit_;
     std::shared_ptr<exec::ExecutionProvider> executionProvider_;
     std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
+    std::vector<std::shared_ptr<void>> semanticRuntimeLibraries_;
 };
 
 }  // namespace mosaic::runtime

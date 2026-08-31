@@ -6,6 +6,8 @@
  * Module: public launch entry point. Validation, signing/staging, isolated
  * runner supervision and the local development execution path live in focused
  * translation units behind MosaicLaunchInternal.h.
+ * Changelog:
+ * - 2026-08-30: enforce shared-backend SwiftUI bootstrap before AOT staging.
  */
 #import "MosaicLaunch.h"
 
@@ -15,8 +17,52 @@
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
+#include <mosaic/compatibility/CompatibilityAnalyzer.h>
+#include <mosaic/compatibility/ShimRegistry.h>
+#include <mosaic/runtime/ApplicationRuntime.h>
+
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
+
+bool ValidateSwiftUIBootstrap(NSString* bundlePath,
+                              NSString** failureReason,
+                              NSString** routeSummary) {
+    const auto registry = mosaic::compatibility::ShimRegistry::makeDefault();
+    mosaic::compatibility::CompatibilityAnalyzer analyzer(nullptr, registry);
+    mosaic::compatibility::CompatibilityReport report;
+    const auto status = analyzer.analyze(
+        std::string(bundlePath.fileSystemRepresentation), report);
+    if (!status) {
+        if (failureReason != nullptr) {
+            *failureReason = status.message.empty()
+                ? @"Analisi compatibilità SwiftUI non riuscita."
+                : [NSString stringWithUTF8String:status.message.c_str()];
+        }
+        return false;
+    }
+    if (!report.swiftRuntime.usesSwiftUI) return true;
+
+    mosaic::runtime::ApplicationRuntime runtime;
+    const auto plan = runtime.planSwiftUIBootstrap(report, registry);
+    if (routeSummary != nullptr) {
+        *routeSummary = [NSString stringWithFormat:
+            @"SwiftUI: %s • Metal condiviso • WindowServer/Workspace • Input transport • lifecycle sessione",
+            mosaic::runtime::swiftUIBootstrapDispositionName(plan.disposition)];
+    }
+    if (plan.ready) return true;
+
+    NSMutableArray<NSString*>* blockers = [NSMutableArray arrayWithCapacity:plan.blockers.size()];
+    for (const auto& blocker : plan.blockers) {
+        NSString* value = [NSString stringWithUTF8String:blocker.c_str()];
+        if (value.length > 0) [blockers addObject:value];
+    }
+    if (failureReason != nullptr) {
+        *failureReason = blockers.count > 0
+            ? [blockers componentsJoinedByString:@"; "]
+            : @"Il percorso SwiftUI condiviso non è pronto.";
+    }
+    return false;
+}
 }
 
 @implementation MOSAICGuestLaunchResult
@@ -38,6 +84,21 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
+
+    NSString* swiftUIFailure = nil;
+    NSString* swiftUIRoute = nil;
+    if (!ValidateSwiftUIBootstrap(bundlePath, &swiftUIFailure, &swiftUIRoute)) {
+        result.ran = NO;
+        result.title = @"Bootstrap SwiftUI non disponibile";
+        result.message = swiftUIFailure ?: @"Il guest richiede un percorso SwiftUI non verificato.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        if (outputHandler != nil) {
+            outputHandler([NSString stringWithFormat:@"[MosaicSwiftUI] avvio bloccato: %@",
+                result.message]);
+        }
+        return result;
+    }
+    if (swiftUIRoute.length > 0 && outputHandler != nil) outputHandler(swiftUIRoute);
 
     NSString* architecture = MOSAICDetectArchitecture(bundlePath);
     if (MOSAICArchitectureIsSupported(architecture)) {
