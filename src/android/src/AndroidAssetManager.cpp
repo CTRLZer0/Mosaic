@@ -7,6 +7,7 @@
  *         reader. Asset bytes are immutable after open and never extracted to
  *         the host filesystem.
  * Changelog:
+ * - 2026-09-01: cache the validated asset-name index and implement directory snapshots.
  * - 2026-09-01: initial bounded open/read/seek/buffer implementation.
  */
 #include <mosaic/android/AndroidAssetManager.h>
@@ -40,8 +41,9 @@ bool validAccessMode(AndroidAssetAccessMode mode) noexcept {
     return false;
 }
 
-bool validRelativeAssetName(std::string_view name) noexcept {
-    if (name.empty() || name.front() == '/' || name.front() == '\\' ||
+bool validRelativeAssetPath(std::string_view name, bool allowEmpty) noexcept {
+    if (name.empty()) return allowEmpty;
+    if (name.front() == '/' || name.front() == '\\' || name.ends_with('/') ||
         name.find('\0') != std::string_view::npos ||
         name.find('\\') != std::string_view::npos ||
         name.starts_with(kAssetPrefix)) {
@@ -110,6 +112,11 @@ int64_t AndroidAsset::seek(int64_t offset, int whence) noexcept {
     return target;
 }
 
+const char* AndroidAssetDirectory::nextFileName() noexcept {
+    if (cursor_ >= names_.size()) return nullptr;
+    return names_[cursor_++].c_str();
+}
+
 core::Status AndroidAssetManager::create(const std::filesystem::path& apkPath,
                                          AndroidAssetManagerConfig config,
                                          AndroidAssetManager& out) {
@@ -135,8 +142,10 @@ core::Status AndroidAssetManager::create(const std::filesystem::path& apkPath,
     auto status = inspectApk(normalized, package);
     if (!status) return status;
 
+    std::sort(package.assetFiles.begin(), package.assetFiles.end());
     out.apkPath_ = normalized;
     out.config_ = config;
+    out.assetFiles_ = std::move(package.assetFiles);
     return core::Status::ok();
 }
 
@@ -146,9 +155,13 @@ core::Status AndroidAssetManager::open(std::string_view assetName,
     out = {};
     if (!valid()) return invalid("Android asset manager is detached");
     if (!validAccessMode(accessMode)) return invalid("Android asset access mode is invalid");
-    if (!validRelativeAssetName(assetName)) {
+    if (!validRelativeAssetPath(assetName, false)) {
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "Android asset path is not a safe assets-relative name");
+    }
+    if (!std::binary_search(assetFiles_.begin(), assetFiles_.end(), assetName)) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "Android asset is not present in the validated APK asset index");
     }
 
     std::string entryName;
@@ -163,6 +176,33 @@ core::Status AndroidAssetManager::open(std::string_view assetName,
     out.bytes_ = std::move(bytes);
     out.cursor_ = 0;
     out.accessMode_ = accessMode;
+    return core::Status::ok();
+}
+
+core::Status AndroidAssetManager::openDirectory(std::string_view directoryName,
+                                                AndroidAssetDirectory& out) const {
+    out = {};
+    if (!valid()) return invalid("Android asset manager is detached");
+    if (!validRelativeAssetPath(directoryName, true)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Android asset directory is not a safe assets-relative path");
+    }
+
+    std::string prefix;
+    if (!directoryName.empty()) {
+        prefix.assign(directoryName);
+        prefix.push_back('/');
+    }
+
+    for (const auto& assetName : assetFiles_) {
+        if (!assetName.starts_with(prefix)) continue;
+        const std::string_view remainder(assetName.data() + prefix.size(),
+                                         assetName.size() - prefix.size());
+        if (remainder.empty() || remainder.find('/') != std::string_view::npos) continue;
+        out.names_.emplace_back(remainder);
+    }
+    std::sort(out.names_.begin(), out.names_.end());
+    out.cursor_ = 0;
     return core::Status::ok();
 }
 
