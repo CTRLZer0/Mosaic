@@ -46,13 +46,14 @@ core::Status encodeAddSubImmediate(uint32_t opcode,
     return core::Status::ok();
 }
 
-core::Status encodeAddSubRegister(uint32_t opcode,
-                                  uint8_t rd,
-                                  uint8_t rn,
-                                  uint8_t rm,
-                                  uint32_t& word) {
+core::Status encodeThreeRegister(uint32_t opcode,
+                                 uint8_t rd,
+                                 uint8_t rn,
+                                 uint8_t rm,
+                                 const char* errorMessage,
+                                 uint32_t& word) {
     if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
-        return invalid("AArch64 add/sub register operand is out of range");
+        return invalid(errorMessage);
     }
     // Shifted-register form with LSL #0.
     word = opcode | (static_cast<uint32_t>(rm) << 16U) |
@@ -133,8 +134,9 @@ core::Status AArch64Encoder::addRegister32(uint8_t rd,
                                            uint8_t rm,
                                            bool setFlags,
                                            uint32_t& word) {
-    return encodeAddSubRegister(setFlags ? 0x2B000000U : 0x0B000000U,
-                                rd, rn, rm, word);
+    return encodeThreeRegister(setFlags ? 0x2B000000U : 0x0B000000U,
+                               rd, rn, rm,
+                               "AArch64 add register operand is out of range", word);
 }
 
 core::Status AArch64Encoder::subRegister32(uint8_t rd,
@@ -142,8 +144,25 @@ core::Status AArch64Encoder::subRegister32(uint8_t rd,
                                            uint8_t rm,
                                            bool setFlags,
                                            uint32_t& word) {
-    return encodeAddSubRegister(setFlags ? 0x6B000000U : 0x4B000000U,
-                                rd, rn, rm, word);
+    return encodeThreeRegister(setFlags ? 0x6B000000U : 0x4B000000U,
+                               rd, rn, rm,
+                               "AArch64 sub register operand is out of range", word);
+}
+
+core::Status AArch64Encoder::andRegister32(uint8_t rd,
+                                           uint8_t rn,
+                                           uint8_t rm,
+                                           uint32_t& word) {
+    return encodeThreeRegister(0x0A000000U, rd, rn, rm,
+                               "AArch64 AND register operand is out of range", word);
+}
+
+core::Status AArch64Encoder::orrRegister32(uint8_t rd,
+                                           uint8_t rn,
+                                           uint8_t rm,
+                                           uint32_t& word) {
+    return encodeThreeRegister(0x2A000000U, rd, rn, rm,
+                               "AArch64 ORR register operand is out of range", word);
 }
 
 core::Status AArch64Encoder::movz32(uint8_t rd,
