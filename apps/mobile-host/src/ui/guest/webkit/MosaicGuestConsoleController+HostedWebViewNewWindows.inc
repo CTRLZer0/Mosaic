@@ -10,6 +10,7 @@
  *         guest delegate returns a child facade.
  * Changelog:
  * - 2026-08-31: add bounded synchronous child-window/configuration adoption.
+ * - 2026-08-31: preserve source/target WKFrameInfo snapshots for popup actions.
  */
 
 static char MosaicHostedNativePopupConfigurationsKey;
@@ -147,6 +148,12 @@ static BOOL MosaicHostedNewWindowRespondsToSelector(id self, SEL selector) {
         event[@"shouldPerformDownload"] = @(
             ((BOOL (*)(id, SEL))objc_msgSend)(action, downloadSelector));
     }
+    NSDictionary* sourceFrame = MosaicHostedFrameSnapshotPayload(
+        state, MosaicHostedSend0(action, "sourceFrame"));
+    if (sourceFrame.count > 0) event[@"sourceFrame"] = sourceFrame;
+    NSDictionary* targetFrame = MosaicHostedFrameSnapshotPayload(
+        state, MosaicHostedSend0(action, "targetFrame"));
+    if (targetFrame.count > 0) event[@"targetFrame"] = targetFrame;
 
     id result = MosaicHostedWaitForSynchronousUIDecision(
         state, event, MosaicHostedNewWindowDecisionTimeout);
