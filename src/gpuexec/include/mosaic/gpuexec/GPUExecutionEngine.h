@@ -48,6 +48,7 @@ struct SessionSnapshot {
     size_t programInstructions = 0;
     size_t guestMemoryBytes = 0;
     size_t contextCount = 0;
+    bool programWritesMemory = false;
     uint64_t programGeneration = 0;
     uint64_t memoryGeneration = 0;
     uint64_t stateGeneration = 0;
