@@ -7,6 +7,7 @@
  * Module: measured per-block/per-batch backend selection. XEC uses observed
  * latency rather than assuming GPU execution is universally faster than CPU.
  * Changelog:
+ * - 2026-09-01: model Metal function-stitching as an independent execution tier.
  * - 2026-09-01: require enough baseline samples, explore every viable Metal tier,
  *   and estimate compilation cost with EWMA rather than historical minimum.
  * - 2026-09-01: split end-to-end Metal cost into submission, queue and GPU execution telemetry.
@@ -28,6 +29,7 @@ enum class XECBackendVariant : uint8_t {
     CPU = 0,
     MetalHot,
     MetalDataflow,
+    MetalStitched,
 };
 
 enum class XECAdaptiveDecisionReason : uint8_t {
@@ -44,6 +46,8 @@ struct XECVariantAvailability {
     bool metalDataflow = false;
     bool metalHotResident = false;
     bool metalDataflowResident = false;
+    bool metalStitched = false;
+    bool metalStitchedResident = false;
 };
 
 struct XECAdaptiveCostConfig {
