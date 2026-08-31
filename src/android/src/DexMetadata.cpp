@@ -8,6 +8,7 @@
  *         Android semantic runtime.
  * AOSP references: platform/art/libdexfile/dex/dex_file.* and dex_file_types.h.
  * Changelog:
+ * - 2026-08-31: resolve arbitrary method_idx identities through the shared metadata parser.
  * - 2026-08-31: constrain variable metadata to the DEX data section and validate cumulative indexes.
  * - 2026-08-31: initial class/prototype/method and multidex resolution.
  */
@@ -252,33 +253,57 @@ core::Status classDefinitionValidated(std::span<const uint8_t> dex,
     return notFound("DEX class definition was not found");
 }
 
-core::Status methodIdentity(std::span<const uint8_t> dex,
-                            uint32_t methodIndex,
-                            uint32_t expectedClassIndex,
-                            std::string& classDescriptor,
-                            std::string& name,
-                            std::string& prototype) {
+core::Status methodReferenceValidated(std::span<const uint8_t> dex,
+                                      uint32_t methodIndex,
+                                      DexMethodReference& out) {
     const uint32_t methodCount = read32(dex.data() + kMethodIdsSizeOffset);
     const uint32_t methodOffset = read32(dex.data() + kMethodIdsOffsetOffset);
-    if (methodIndex >= methodCount) return invalid("DEX encoded method index exceeds method_ids");
+    if (methodIndex >= methodCount) return invalid("DEX method index exceeds method_ids");
 
     const size_t itemOffset = static_cast<size_t>(methodOffset) +
                               static_cast<size_t>(methodIndex) * 8u;
     if (!rangeWithin(itemOffset, 8, dex.size())) {
         return invalid("DEX method_id item exceeds file bounds");
     }
+
     const uint16_t classIndex = read16(dex.data() + itemOffset);
     const uint16_t protoIndex = read16(dex.data() + itemOffset + 2);
     const uint32_t nameIndex = read32(dex.data() + itemOffset + 4);
+
+    DexMethodReference reference;
+    reference.methodIndex = methodIndex;
+    auto status = readTypeDescriptor(dex, classIndex, reference.classDescriptor);
+    if (!status) return status;
+    status = readDexString(dex, nameIndex, reference.name);
+    if (!status) return status;
+    status = readPrototypeDescriptor(dex, protoIndex, reference.prototypeDescriptor);
+    if (!status) return status;
+    out = std::move(reference);
+    return core::Status::ok();
+}
+
+core::Status methodIdentity(std::span<const uint8_t> dex,
+                            uint32_t methodIndex,
+                            uint32_t expectedClassIndex,
+                            std::string& classDescriptor,
+                            std::string& name,
+                            std::string& prototype) {
+    const uint32_t methodOffset = read32(dex.data() + kMethodIdsOffsetOffset);
+    const size_t itemOffset = static_cast<size_t>(methodOffset) +
+                              static_cast<size_t>(methodIndex) * 8u;
+    const uint16_t classIndex = rangeWithin(itemOffset, 2, dex.size())
+        ? read16(dex.data() + itemOffset) : 0xffffu;
     if (classIndex != expectedClassIndex) {
         return invalid("DEX class_data references a method owned by another class");
     }
 
-    auto status = readTypeDescriptor(dex, classIndex, classDescriptor);
+    DexMethodReference reference;
+    auto status = methodReferenceValidated(dex, methodIndex, reference);
     if (!status) return status;
-    status = readDexString(dex, nameIndex, name);
-    if (!status) return status;
-    return readPrototypeDescriptor(dex, protoIndex, prototype);
+    classDescriptor = std::move(reference.classDescriptor);
+    name = std::move(reference.name);
+    prototype = std::move(reference.prototypeDescriptor);
+    return core::Status::ok();
 }
 
 core::Status skipEncodedFields(std::span<const uint8_t> dex,
@@ -415,6 +440,16 @@ core::Status makeDexTypeDescriptor(std::string_view javaName,
     }
     out.push_back(';');
     return core::Status::ok();
+}
+
+core::Status resolveDexMethodReference(std::span<const uint8_t> dex,
+                                       uint32_t methodIndex,
+                                       DexMethodReference& out) {
+    out = {};
+    DexFileInfo info;
+    auto status = inspectDex(dex, info);
+    if (!status) return status;
+    return methodReferenceValidated(dex, methodIndex, out);
 }
 
 core::Status findDexClassDefinition(std::span<const uint8_t> dex,
