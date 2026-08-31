@@ -1,6 +1,7 @@
 # Explicit guest, desktop, phone, and shared UI sources.
 list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/ui/guest/windowing/MosaicGuestWindowCompositor.mm
+    src/ui/guest/windowing/MosaicGuestConsoleController+GuestWindows.mm
     src/ui/guest/console/MosaicGuestConsoleController.mm
     src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm
     src/ui/guest/console/MosaicGuestConsoleController+Lifecycle.mm
