@@ -40,8 +40,26 @@ int main() {
     assert(decision.variant == XECBackendVariant::MetalDataflow);
     assert(decision.probe);
 
-    assert(model.recordExecution(block, XECBackendVariant::MetalDataflow, 1, 60));
-    assert(model.recordExecution(block, XECBackendVariant::MetalDataflow, 1, 60));
+    assert(model.recordExecutionTiming(
+        block, XECBackendVariant::MetalDataflow, 1,
+        {.endToEndNanoseconds = 60,
+         .submissionNanoseconds = 10,
+         .queueNanoseconds = 15,
+         .gpuNanoseconds = 30}));
+    assert(model.recordExecutionTiming(
+        block, XECBackendVariant::MetalDataflow, 1,
+        {.endToEndNanoseconds = 60,
+         .submissionNanoseconds = 8,
+         .queueNanoseconds = 12,
+         .gpuNanoseconds = 32}));
+
+    const auto timing = model.estimate(block, XECBackendVariant::MetalDataflow, 1);
+    assert(timing.has_value());
+    assert(timing->estimatedBatchNanoseconds == 60.0);
+    assert(timing->estimatedSubmissionNanoseconds > 0.0);
+    assert(timing->estimatedQueueNanoseconds > 0.0);
+    assert(timing->estimatedGPUNanoseconds > 0.0);
+
     decision = model.decide(block, 1, 10, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalDataflow);
     assert(decision.reason == XECAdaptiveDecisionReason::MeasuredWinner);
@@ -58,8 +76,18 @@ int main() {
     assert(decision.variant == XECBackendVariant::MetalHot);
     assert(decision.probe);
 
-    assert(model.recordExecution(block, XECBackendVariant::MetalHot, 32, 900));
-    assert(model.recordExecution(block, XECBackendVariant::MetalHot, 32, 950));
+    assert(model.recordExecutionTiming(
+        block, XECBackendVariant::MetalHot, 32,
+        {.endToEndNanoseconds = 900,
+         .submissionNanoseconds = 70,
+         .queueNanoseconds = 100,
+         .gpuNanoseconds = 650}));
+    assert(model.recordExecutionTiming(
+        block, XECBackendVariant::MetalHot, 32,
+        {.endToEndNanoseconds = 950,
+         .submissionNanoseconds = 65,
+         .queueNanoseconds = 110,
+         .gpuNanoseconds = 690}));
     decision = model.decide(block, 32, 20, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalHot);
 
