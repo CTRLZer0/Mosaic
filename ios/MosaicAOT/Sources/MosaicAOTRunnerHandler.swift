@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-31 — install the generation-bound anonymous GPU surface transport.
  * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
@@ -153,12 +154,15 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             .appendingPathComponent("\(requestID).log")
         let startedAt = Date()
 
+        // The endpoint is capability-scoped to this lease. If absent or if the
+        // connection fails, the C graphics layer simply reports transport
+        // unavailable and continues through SurfaceSlot/readback.
+        mosaicInstallRunnerGPUTransport(
+            endpoint: request["gpuSurfaceEndpoint"] as? NSXPCListenerEndpoint
+        )
+
         do {
             let guestArguments = try validatedGuestArguments(request: request)
-            // The app-group is host-sanitized after confirmed termination, but
-            // the extension also has a private container invisible to the host.
-            // Purge it before every accepted generation so cached guest images,
-            // files and marker state can never cross application leases.
             try resetPrivateGenerationRoot(generation: generation)
             try prepareOutput(at: outputURL)
             try writeProgress(
@@ -206,10 +210,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 let openglShimPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks/MC.framework/MC").path
                 setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
-                // Compatibility providers are signed inside this runner
-                // extension. Expose their immutable directory to the C
-                // sandbox fast path so the guest can load the shims without
-                // widening access to arbitrary container paths.
                 let runnerFrameworksPath = Bundle.main.bundleURL
                     .appendingPathComponent("Frameworks", isDirectory: true).path
                 setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
@@ -324,10 +324,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.completeRequest(returningItems: nil)
-            // A completed extension request is not guaranteed to destroy the
-            // PlugInKit process. Force process teardown after publishing the
-            // terminal state: the next generation must start with a fresh heap,
-            // dyld namespace, Objective-C registry and compatibility globals.
+            mosaicUninstallRunnerGPUTransport()
             fflush(nil)
             _exit(0)
         } catch {
@@ -339,6 +336,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.cancelRequest(withError: error)
+            mosaicUninstallRunnerGPUTransport()
             fflush(nil)
             _exit(1)
         }
@@ -402,9 +400,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
-        // Write stdout/stderr directly into the persistent log. A pipe plus an
-        // async readability handler loses FreeCAD/Qt lines when abort() runs on
-        // the extension main thread: _exit happens before the handler drains.
         let crashLogFD = open(url.path, O_WRONLY | O_APPEND | O_CLOEXEC)
         guard crashLogFD >= 0 else {
             throw runnerError("Impossibile aprire il log del runner.")
