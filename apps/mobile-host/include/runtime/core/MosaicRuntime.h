@@ -5,6 +5,7 @@
  *
  * Module: presentation-neutral bridge to analysis, planning and preparation.
  * Changelog:
+ * - 2026-08-31: expose shared bundle minimum-system-version preflight.
  * - 2026-08-27: route AOT generation through the shared preparation service.
  */
 #import <Foundation/Foundation.h>
@@ -47,6 +48,13 @@ FOUNDATION_EXPORT NSString* _Nullable MOSAICDetectArchitecture(NSString* bundleP
 
 /// Returns whether the architecture can be executed by this host.
 FOUNDATION_EXPORT BOOL MOSAICArchitectureIsSupported(NSString* architecture);
+
+/// Checks the minimum system version parsed by the shared ApplicationBundle
+/// inspector against the current Apple OS. A missing/malformed requirement is
+/// treated as non-blocking and returned in `minimumVersion` when available.
+FOUNDATION_EXPORT BOOL MOSAICSystemMeetsBundleMinimumVersion(
+    NSString* bundlePath,
+    NSString* _Nullable * _Nullable minimumVersion);
 
 /// Returns the structured compatibility report produced by Mosaic's shared
 /// analyzer. Values are presentation-neutral so the same report can power the
