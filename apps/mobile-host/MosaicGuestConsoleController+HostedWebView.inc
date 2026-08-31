@@ -19,6 +19,7 @@
 #include "MosaicGuestConsoleController+HostedWebViewDownloads.inc"
 #include "MosaicGuestConsoleController+HostedWebViewAuthentication.inc"
 #include "MosaicGuestConsoleController+HostedWebViewNavigation.inc"
+#include "MosaicGuestConsoleController+HostedWebViewFind.inc"
 #include "MosaicGuestConsoleController+HostedWebViewArtifacts.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConfiguration.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc"
