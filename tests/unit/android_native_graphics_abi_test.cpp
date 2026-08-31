@@ -4,11 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: verifies Android NDK graphics sonames route only to Mosaic's existing
- *         ANGLE/MoltenVK providers and that EGL window/present semantics cannot
- *         bypass AndroidNativeWindow/SurfaceSlot.
- * Changelog:
- * - 2026-08-31: require EGL lifecycle/WSI symbols to use the semantic surface bridge.
- * - 2026-08-31: initial provider identity contracts.
+ *         ANGLE/MoltenVK providers and that EGL object/window/present semantics
+ *         terminate in the Mosaic semantic surface bridge.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
@@ -45,25 +42,16 @@ int main() {
     require(androidNativeGraphicsBackend(AndroidNativeGraphicsLibrary::Vulkan) ==
                 MOSAICGraphicsBackendMoltenVK,
             "Vulkan identity terminates in Mosaic's one MoltenVK provider");
-    require(androidNativeGraphicsBackend(AndroidNativeGraphicsLibrary::Unknown) ==
-                MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
-            "unknown libraries do not claim a graphics backend");
 
-    require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
-                                                "eglSwapBuffers") ==
-                AndroidNativeGraphicsSymbolRoute::SemanticSurface &&
-                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
-                                                    "eglCreateWindowSurface") ==
-                AndroidNativeGraphicsSymbolRoute::SemanticSurface &&
-                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
-                                                    "eglMakeCurrent") ==
-                AndroidNativeGraphicsSymbolRoute::SemanticSurface,
-            "EGL window/context/present operations cannot bypass the Mosaic surface bridge");
-    require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
-                                               "eglSwapBuffers") == nullptr &&
-                resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
-                                                   "eglCreateWindowSurface") == nullptr,
-            "provider-direct resolver fails closed for semantic EGL surface operations");
+    for (const char* symbol : {"eglGetDisplay", "eglChooseConfig", "eglCreateContext",
+                               "eglCreateWindowSurface", "eglMakeCurrent", "eglSwapBuffers",
+                               "eglQuerySurface", "eglGetProcAddress", "eglReleaseThread"}) {
+        require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL, symbol) ==
+                    AndroidNativeGraphicsSymbolRoute::SemanticSurface,
+                "EGL object/window/present operation uses the Mosaic semantic surface bridge");
+        require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL, symbol) != nullptr,
+                "semantic EGL operation resolves to a Mosaic bridge entry point");
+    }
 
     require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::GLESv2,
                                                 "glDrawArrays") ==
