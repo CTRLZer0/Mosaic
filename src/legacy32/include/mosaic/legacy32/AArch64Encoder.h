@@ -47,6 +47,10 @@ public:
                                       uint8_t rm,
                                       bool setFlags,
                                       uint32_t& word);
+    static core::Status addRegister64(uint8_t rd,
+                                      uint8_t rn,
+                                      uint8_t rm,
+                                      uint32_t& word);
     static core::Status andRegister32(uint8_t rd,
                                       uint8_t rn,
                                       uint8_t rm,
@@ -69,6 +73,22 @@ public:
                                uint8_t shift,
                                uint32_t& word);
 
+    static core::Status loadUnsignedImmediate8(uint8_t rt,
+                                               uint8_t rn,
+                                               uint16_t byteOffset,
+                                               uint32_t& word);
+    static core::Status storeUnsignedImmediate8(uint8_t rt,
+                                                uint8_t rn,
+                                                uint16_t byteOffset,
+                                                uint32_t& word);
+    static core::Status loadUnsignedImmediate16(uint8_t rt,
+                                                uint8_t rn,
+                                                uint16_t byteOffset,
+                                                uint32_t& word);
+    static core::Status storeUnsignedImmediate16(uint8_t rt,
+                                                 uint8_t rn,
+                                                 uint16_t byteOffset,
+                                                 uint32_t& word);
     static core::Status loadUnsignedImmediate32(uint8_t rt,
                                                 uint8_t rn,
                                                 uint16_t byteOffset,
