@@ -6,18 +6,22 @@
  * Module: validates APK runtime payloads and drives one launcher Activity over
  *         Mosaic's existing Android backend and WindowServer infrastructure.
  * Changelog:
+ * - 2026-08-31: resolve launcher class ownership and app-side onCreate inheritance during preflight.
  * - 2026-08-31: initial APK preflight and retryable launcher lifecycle.
  */
 #include <mosaic/android/AndroidRuntimeSession.h>
 
 #include <mosaic/core/GuestWindowProtocol.h>
 
-#include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <utility>
 
 namespace mosaic::android {
 namespace {
+
+constexpr size_t kMaximumLauncherHierarchyDepth = 256;
+constexpr std::string_view kActivityOnCreatePrototype = "(Landroid/os/Bundle;)V";
 
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -39,6 +43,68 @@ bool sameEntryOrder(const std::vector<std::string>& expected,
         if (expected[index] != prepared[index].entryName) return false;
     }
     return true;
+}
+
+bool dexEntryExists(const AndroidPreparedPackage& package, std::string_view entry) {
+    for (const auto& dex : package.dexFiles) {
+        if (dex.entryName == entry) return true;
+    }
+    return false;
+}
+
+core::Status resolveLauncherLifecycle(const std::filesystem::path& apkPath,
+                                      AndroidPreparedPackage& prepared) {
+    auto status = makeDexTypeDescriptor(prepared.launch.targetActivity,
+                                        prepared.launcherClassDescriptor);
+    if (!status) return status;
+
+    status = findDexClassDefinitionFromApk(apkPath, prepared.launch.dexEntries,
+                                           prepared.launcherClassDescriptor,
+                                           prepared.launcherClass);
+    if (!status) {
+        if (status.code == core::StatusCode::NotFound) {
+            return core::Status::error(core::StatusCode::Unsupported,
+                "Android launcher class is not defined in the base APK DEX set");
+        }
+        return status;
+    }
+
+    std::unordered_set<std::string> visited;
+    DexApkClassDefinition current = prepared.launcherClass;
+    for (size_t depth = 0; depth < kMaximumLauncherHierarchyDepth; ++depth) {
+        if (!visited.insert(current.definition.descriptor).second) {
+            return invalid("Android launcher class hierarchy contains a cycle");
+        }
+
+        DexApkMethodDefinition method;
+        status = findDexDefinedMethodFromApk(apkPath, prepared.launch.dexEntries,
+                                             current.definition.descriptor,
+                                             "onCreate", kActivityOnCreatePrototype,
+                                             method);
+        if (status) {
+            prepared.launcherOnCreate = std::move(method);
+            return core::Status::ok();
+        }
+        if (status.code != core::StatusCode::NotFound) return status;
+
+        const std::string& superclass = current.definition.superclassDescriptor;
+        if (superclass.empty()) return core::Status::ok();
+
+        DexApkClassDefinition parent;
+        status = findDexClassDefinitionFromApk(apkPath, prepared.launch.dexEntries,
+                                               superclass, parent);
+        if (!status) {
+            // A superclass outside the APK is a framework/boot-class-path
+            // boundary, not a malformed application. Lifecycle dispatch will
+            // eventually continue through the Android framework runtime.
+            if (status.code == core::StatusCode::NotFound) return core::Status::ok();
+            return status;
+        }
+        current = std::move(parent);
+    }
+
+    return core::Status::error(core::StatusCode::Unsupported,
+                               "Android launcher class hierarchy exceeds runtime depth limit");
 }
 
 }  // namespace
@@ -75,6 +141,9 @@ core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
         prepared.nativeLibraries.push_back(std::move(library));
     }
 
+    status = resolveLauncherLifecycle(apkPath, prepared);
+    if (!status) return status;
+
     out = std::move(prepared);
     return core::Status::ok();
 }
@@ -103,6 +172,26 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
     for (const auto& dex : package.dexFiles) {
         if (!dex.info.checksumVerified || dex.info.version.empty()) {
             return invalid("Android prepared package contains an unverified DEX image");
+        }
+    }
+
+    std::string expectedLauncherDescriptor;
+    auto status = makeDexTypeDescriptor(package.launch.targetActivity,
+                                        expectedLauncherDescriptor);
+    if (!status) return status;
+    if (package.launcherClassDescriptor != expectedLauncherDescriptor ||
+        package.launcherClass.definition.descriptor != expectedLauncherDescriptor ||
+        package.launcherClass.dexEntryName.empty() ||
+        !dexEntryExists(package, package.launcherClass.dexEntryName)) {
+        return invalid("Android prepared launcher class metadata is inconsistent");
+    }
+    if (package.launcherOnCreate.has_value()) {
+        const auto& entry = *package.launcherOnCreate;
+        if (entry.dexEntryName.empty() || !dexEntryExists(package, entry.dexEntryName) ||
+            entry.method.name != "onCreate" ||
+            entry.method.prototypeDescriptor != kActivityOnCreatePrototype ||
+            entry.method.classDescriptor.empty()) {
+            return invalid("Android prepared launcher onCreate metadata is inconsistent");
         }
     }
 
@@ -148,7 +237,7 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
     }
 
     auto backend = std::make_unique<MosaicAndroidBackend>();
-    auto status = MosaicAndroidBackend::create(config.backend, *backend);
+    status = MosaicAndroidBackend::create(config.backend, *backend);
     if (!status) return status;
 
     AndroidRuntimeSession candidate;
