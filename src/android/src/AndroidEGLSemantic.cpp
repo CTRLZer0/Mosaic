@@ -10,6 +10,7 @@
  * - frameworks/native/opengl/libs/EGL
  * - frameworks/native/libs/nativewindow
  * Changelog:
+ * - 2026-08-31: remove hidden per-surface contexts; EGL owns all context lifetime.
  * - 2026-08-31: implement real ANGLE context share groups and multi-surface binding.
  * - 2026-08-31: route EGL window surfaces through drawable-only Mosaic targets.
  */
@@ -392,30 +393,13 @@ EGLSurface mosaicEGLCreateWindowSurface(EGLDisplay display,
 
     auto surface = std::make_shared<SemanticSurface>();
     surface->nativeWindow = std::move(retainedWindow);
-
-    AndroidGraphicsSurfaceConfig graphicsConfig;
-    graphicsConfig.api = AndroidGraphicsAPI::OpenGLES;
-    graphicsConfig.windowID = surface->nativeWindow->windowID();
-    graphicsConfig.width = surface->nativeWindow->width();
-    graphicsConfig.height = surface->nativeWindow->height();
-    graphicsConfig.screenWidth = surface->nativeWindow->width();
-    graphicsConfig.screenHeight = surface->nativeWindow->height();
-
-    // Reuse the NativeWindow's established WindowServer/backend binding instead
-    // of manufacturing a second window or provider. Its helper fills the exact
-    // transport/screen identity that belongs to the Android Surface.
-    auto status = surface->nativeWindow->createGraphicsSurface(
+    auto status = surface->nativeWindow->createGraphicsDrawable(
         AndroidGraphicsAPI::OpenGLES, surface->graphics);
-    if (!status || !surface->graphics.hasGLESDrawable()) {
+    if (!status || !surface->graphics.hasGLESDrawable() || surface->graphics.hasGLESContext()) {
         setError(kEGLBadAlloc);
         return nullptr;
     }
 
-    // createGraphicsSurface is the general convenience path and may have built
-    // a default context. Recreate as drawable-only through the same backend is
-    // not possible without exposing backend internals from NativeWindow, so the
-    // default context is harmless but intentionally never made current here.
-    // The real EGLContext below owns all guest-visible context/share semantics.
     SemanticSurface* key = surface.get();
     {
         std::lock_guard lock(objectMutex());
