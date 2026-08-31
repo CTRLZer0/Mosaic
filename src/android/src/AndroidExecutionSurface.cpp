@@ -11,6 +11,7 @@
  * - frameworks/base/core/java/android/view/Surface.java
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-08-31: add reusable SurfaceView/Holder/Surface materialization.
  * - 2026-08-31: initial Activity -> SurfaceView -> Surface -> ANativeWindow binding.
  */
 #include <mosaic/android/AndroidExecution.h>
@@ -33,8 +34,15 @@ core::Status AndroidExecutionContext::bindActivityWindow(
     AndroidObjectHandle activity,
     AndroidActivityWindowBinding binding) {
     auto* activityObject = mutableObject(activity);
-    if (activityObject == nullptr || activityObject->kind != AndroidObjectKind::Activity) {
-        return invalid("Android Activity window binding requires an Activity object");
+    if (activityObject == nullptr) {
+        return invalid("Android Activity window binding requires a valid object");
+    }
+    // App-defined Activity subclasses are allocated before executeActivityOnCreate
+    // marks their semantic kind. Binding the already-created WindowServer window
+    // is itself sufficient evidence that this object is the Activity instance.
+    if (activityObject->kind != AndroidObjectKind::Activity &&
+        activityObject->kind != AndroidObjectKind::Generic) {
+        return invalid("Android Activity window binding received an incompatible object");
     }
     if (backend_ == nullptr || binding.windowID == 0 || binding.width == 0 ||
         binding.height == 0 || binding.screenWidth == 0 || binding.screenHeight == 0 ||
@@ -54,6 +62,7 @@ core::Status AndroidExecutionContext::bindActivityWindow(
         return invalid("Android Activity binding references a window absent from Mosaic WindowServer");
     }
 
+    activityObject->kind = AndroidObjectKind::Activity;
     activityWindows_[activity] = std::move(binding);
     return core::Status::ok();
 }
@@ -97,7 +106,6 @@ core::Status AndroidExecutionContext::ensureSurfaceForView(
         if (holder == nullptr) return invalid("Android SurfaceHolder allocation lost its handle");
         holder->kind = AndroidObjectKind::SurfaceHolder;
         holder->contextHandle = view->contextHandle;
-        holder->relatedHandle = surfaceView;
         view = mutableObject(surfaceView);
         if (view == nullptr) return invalid("Android SurfaceView handle became invalid");
         view->relatedHandle = holderHandle;
@@ -135,6 +143,37 @@ core::Status AndroidExecutionContext::ensureSurfaceForView(
     if (holder == nullptr) return invalid("Android SurfaceHolder handle became invalid");
     holder->relatedHandle = surfaceHandle;
     surfaceOut = surfaceHandle;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::materializeSurfaceView(
+    AndroidObjectHandle context,
+    AndroidObjectHandle& surfaceView,
+    AndroidObjectHandle& holder,
+    AndroidObjectHandle& surface) {
+    surfaceView = 0;
+    holder = 0;
+    surface = 0;
+    const auto* contextObject = object(context);
+    if (contextObject == nullptr || contextObject->kind != AndroidObjectKind::Activity ||
+        !activityWindows_.contains(context)) {
+        return invalid("Android SurfaceView requires a WindowServer-bound Activity Context");
+    }
+
+    auto status = allocateObject("Landroid/view/SurfaceView;", surfaceView);
+    if (!status) return status;
+    auto* view = mutableObject(surfaceView);
+    if (view == nullptr) return invalid("Android SurfaceView allocation lost its handle");
+    view->kind = AndroidObjectKind::SurfaceView;
+    view->contextHandle = context;
+
+    status = ensureSurfaceForView(surfaceView, surface);
+    if (!status) return status;
+    view = mutableObject(surfaceView);
+    if (view == nullptr || view->relatedHandle == 0) {
+        return invalid("Android SurfaceView did not retain its SurfaceHolder");
+    }
+    holder = view->relatedHandle;
     return core::Status::ok();
 }
 
