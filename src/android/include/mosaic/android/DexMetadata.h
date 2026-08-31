@@ -7,6 +7,7 @@
  *         prototypes and encoded class_data methods. This is the metadata
  *         bridge between APK launch descriptors and the bytecode interpreter.
  * Changelog:
+ * - 2026-08-31: expose arbitrary method_idx resolution for invoke dispatch.
  * - 2026-08-31: expose multidex class ownership lookup for launcher preflight.
  * - 2026-08-31: initial class hierarchy and defined-method lookup contract.
  */
@@ -29,6 +30,13 @@ struct DexClassDefinition {
     uint32_t classDataOffset = 0;
     std::string descriptor;
     std::string superclassDescriptor;
+};
+
+struct DexMethodReference {
+    uint32_t methodIndex = 0;
+    std::string classDescriptor;
+    std::string name;
+    std::string prototypeDescriptor;
 };
 
 struct DexMethodDefinition {
@@ -56,6 +64,12 @@ struct DexApkMethodDefinition {
 /// `L...;` descriptors are preserved when already well formed.
 core::Status makeDexTypeDescriptor(std::string_view javaName,
                                    std::string& out);
+
+/// Resolves one method_id entry into the semantic identity needed by invoke
+/// dispatch. The DEX image is structurally/checksum validated before lookup.
+core::Status resolveDexMethodReference(std::span<const uint8_t> dex,
+                                       uint32_t methodIndex,
+                                       DexMethodReference& out);
 
 /// Looks up one concrete class_def in a fully validated classic DEX image.
 core::Status findDexClassDefinition(std::span<const uint8_t> dex,
