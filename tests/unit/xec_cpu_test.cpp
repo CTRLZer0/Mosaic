@@ -48,9 +48,9 @@ int main() {
     std::string diagnostic;
     assert(XECCompiler::compile(program, compiled, diagnostic));
     assert(diagnostic.empty());
-    assert(compiled.superinstructionCount == 1);
+    assert(compiled.superinstructionCount == 2);
 
-    std::array<std::byte, 8> memory{};
+    std::array<std::byte, 16> memory{};
     XECMachineState state{};
     XECCPUExecutor executor;
     const auto result = executor.execute(compiled, memory, state, 64);
@@ -64,6 +64,43 @@ int main() {
     uint64_t stored = 0;
     std::memcpy(&stored, memory.data(), sizeof(stored));
     assert(stored == 12);
+
+    // The memory family fuses Load + any supported binary ALU + Store while
+    // preserving exact guest instruction accounting.
+    uint64_t initial = 0xf0f0;
+    std::memcpy(memory.data(), &initial, sizeof(initial));
+    const std::array memoryFamily = {
+        op(XIROpcode::Load64, 0, 3),
+        op(XIROpcode::BitXor, 1, 0, 2),
+        op(XIROpcode::Store64, 0, 3, 1, 8),
+        op(XIROpcode::Halt),
+    };
+    assert(XECCompiler::compile(memoryFamily, compiled, diagnostic));
+    assert(compiled.superinstructionCount == 1);
+    state = {};
+    state.registers[2] = 0x0ff0;
+    const auto memoryResult = executor.execute(compiled, memory, state, 16);
+    assert(memoryResult.status == XECStatus::Halted);
+    uint64_t transformed = 0;
+    std::memcpy(&transformed, memory.data() + 8, sizeof(transformed));
+    assert(transformed == (initial ^ 0x0ff0));
+    assert(state.steps == 4);
+
+    // Budget boundaries must never execute a partial superinstruction as one
+    // unit; the executor falls back to scalar semantics for precise accounting.
+    const std::array budgetProgram = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::MoveImmediate, 1, 0, 0, 2),
+        op(XIROpcode::BitOr, 2, 0, 1),
+        op(XIROpcode::Halt),
+    };
+    assert(XECCompiler::compile(budgetProgram, compiled, diagnostic));
+    assert(compiled.superinstructionCount == 1);
+    state = {};
+    const auto budget = executor.execute(compiled, memory, state, 2);
+    assert(budget.status == XECStatus::BudgetExhausted);
+    assert(state.steps == 2);
+    assert(state.programCounter == 2);
 
     // Address addition must fail before UINT64 overflow can wrap back into the arena.
     const std::array overflowProgram = {
