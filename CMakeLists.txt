@@ -142,6 +142,12 @@ if(MOSAIC_BUILD_TESTS)
         add_test(NAME android_execution_contracts
             COMMAND mosaic_android_execution_test)
 
+        add_executable(mosaic_android_execution_ui_test
+            tests/unit/android_execution_ui_test.cpp)
+        target_link_libraries(mosaic_android_execution_ui_test PRIVATE mosaic::android ZLIB::ZLIB)
+        add_test(NAME android_execution_ui_contracts
+            COMMAND mosaic_android_execution_ui_test)
+
         add_executable(mosaic_android_elf_test tests/unit/android_elf_test.cpp)
         target_link_libraries(mosaic_android_elf_test PRIVATE mosaic::android)
         add_test(NAME android_elf_contracts COMMAND mosaic_android_elf_test)
