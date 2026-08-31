@@ -21,3 +21,8 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/input/MosaicInputTransport.mm
     src/runtime/input/MosaicRemoteInputRouter.mm
 )
+
+if(MOSAIC_BUILD_LEGACY32)
+    list(APPEND MOSAIC_MOBILE_HOST_SOURCES
+        src/runtime/legacy32/MosaicObjC32HostRuntime.mm)
+endif()
