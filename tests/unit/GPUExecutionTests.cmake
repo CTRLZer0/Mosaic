@@ -39,6 +39,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_virtual_jit_test PRIVATE mosaic::exec)
     add_test(NAME xec_virtual_jit_contracts COMMAND mosaic_xec_virtual_jit_test)
 
+    add_executable(mosaic_dynamic_execution_intent_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/dynamic_execution_intent_test.cpp")
+    target_link_libraries(mosaic_dynamic_execution_intent_test PRIVATE mosaic::process)
+    add_test(NAME dynamic_execution_intent_contracts COMMAND mosaic_dynamic_execution_intent_test)
+
     add_executable(mosaic_xec_metal_hot_block_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_metal_hot_block_test.cpp")
     target_link_libraries(mosaic_xec_metal_hot_block_test PRIVATE mosaic::gpuexec)
