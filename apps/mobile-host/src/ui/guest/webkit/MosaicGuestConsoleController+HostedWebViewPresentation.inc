@@ -8,6 +8,8 @@
  *         authoritative guest-logical -> host mapping already owned there.
  *
  * Changelog:
+ * - 2026-08-31: keep hosted WebKit at the conservative back of guestCanvasView
+ *               until Mosaic has explicit cross-family guest ordering semantics.
  * - 2026-08-31: reject the controller's historical logical-size fallback; only
  *               AppKit state, active surfaces or the first root WebView may own it.
  * - 2026-08-31: preserve WebKit across AppKit guest-state rebuilds and track the
@@ -163,7 +165,10 @@ static void MosaicHostedLayoutState(MOSAICHostedWebViewManager* manager,
 
     if (state.webView.superview != canvas) {
         [state.webView removeFromSuperview];
-        [canvas addSubview:state.webView];
+        // Cross-family ordering is not part of the current protocol. Insert at
+        // the back so reattaching WebKit after an AppKit-state rebuild cannot
+        // silently cover native AppKit controls or WindowServer/input surfaces.
+        [canvas insertSubview:state.webView atIndex:0];
     }
 
     state.webView.frame = MosaicHostedPresentationFrame(manager, state, metadata);
