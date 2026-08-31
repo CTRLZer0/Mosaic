@@ -41,3 +41,7 @@ add_test(NAME legacy32_aarch64_emitter_contracts COMMAND mosaic_legacy32_aarch64
 add_executable(mosaic_legacy32_graph_builder_test legacy32_graph_builder_test.cpp)
 target_link_libraries(mosaic_legacy32_graph_builder_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_graph_builder_contracts COMMAND mosaic_legacy32_graph_builder_test)
+
+add_executable(mosaic_legacy32_linker_test legacy32_linker_test.cpp)
+target_link_libraries(mosaic_legacy32_linker_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_linker_contracts COMMAND mosaic_legacy32_linker_test)
