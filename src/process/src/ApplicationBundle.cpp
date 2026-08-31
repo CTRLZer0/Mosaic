@@ -1,3 +1,12 @@
+/*
+ * Mosaic — Apple application bundle inspection.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: validates Apple application bundles and resolves their main executable.
+ * Changelog:
+ * - 2026-08-31: distinguish macOS Contents bundles from root-layout iOS/iPadOS bundles.
+ */
 #include <mosaic/process/ApplicationBundle.h>
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -86,9 +95,11 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
 
     auto infoPlist = bundle / "Contents" / "Info.plist";
     auto executableDirectory = bundle / "Contents" / "MacOS";
+    ApplicationBundleLayout layout = ApplicationBundleLayout::MacOSContents;
     if (!std::filesystem::is_regular_file(infoPlist, error)) {
         infoPlist = bundle / "Info.plist";
         executableDirectory = bundle;
+        layout = ApplicationBundleLayout::AppleMobileRoot;
     }
     if (!std::filesystem::is_regular_file(infoPlist, error)) {
         return core::Status::error(core::StatusCode::NotFound,
@@ -126,6 +137,7 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
         parsed.displayName = bundle.stem().string();
     }
     parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+    parsed.layout = layout;
 
     if (parsed.bundleIdentifier.empty()) {
         return invalid("Info.plist is missing CFBundleIdentifier");
