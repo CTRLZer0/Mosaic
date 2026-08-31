@@ -7,6 +7,7 @@
  * runner supervision and the local development execution path live in focused
  * translation units behind MosaicLaunchInternal.h.
  * Changelog:
+ * - 2026-08-31: reject native-mobile architecture/minimum-OS mismatches before leasing a runner.
  * - 2026-08-31: use shared ApplicationBundle platform metadata for native mobile routing.
  * - 2026-08-31: route native iOS/iPadOS apps through the existing slot pipeline without AOT generation.
  */
@@ -55,10 +56,38 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
 
     const BOOL nativeMobileGuest = IsNativeMobileGuest(bundlePath);
     NSString* architecture = MOSAICDetectArchitecture(bundlePath);
+    if (nativeMobileGuest && !MOSAICArchitectureIsSupported(architecture)) {
+        result.ran = NO;
+        result.title = @"Architettura iOS/iPadOS non supportata";
+        result.message = architecture.length > 0
+            ? [NSString stringWithFormat:
+                @"Il bundle usa %@; la runner nativa richiede ARM64/ARM64e.", architecture]
+            : @"Non è stato possibile determinare un'architettura ARM64 eseguibile per il bundle.";
+        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+        return result;
+    }
+
+    if (nativeMobileGuest) {
+        NSString* minimumVersion = nil;
+        if (!MOSAICSystemMeetsBundleMinimumVersion(bundlePath, &minimumVersion)) {
+            NSOperatingSystemVersion host = NSProcessInfo.processInfo.operatingSystemVersion;
+            result.ran = NO;
+            result.title = @"Versione iOS/iPadOS non compatibile";
+            result.message = [NSString stringWithFormat:
+                @"Questa app richiede iOS/iPadOS %@ o successivo. Il sistema corrente è %ld.%ld.%ld.",
+                minimumVersion ?: @"più recente",
+                (long)host.majorVersion,
+                (long)host.minorVersion,
+                (long)host.patchVersion];
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            return result;
+        }
+    }
+
     if (MOSAICArchitectureIsSupported(architecture)) {
         if (nativeMobileGuest) {
             if (outputHandler != nil) {
-                outputHandler(@"Guest iOS/iPadOS ARM64: preparazione nativa nella runner slot…");
+                outputHandler(@"Guest iOS/iPadOS ARM64: preflight superato; preparazione nativa nella runner slot…");
             }
         } else {
             if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
