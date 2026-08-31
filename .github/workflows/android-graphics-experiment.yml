@@ -13,6 +13,7 @@ on:
       - 'tests/unit/android_native_graphics_abi_test.cpp'
       - 'tests/unit/android_native_window_test.cpp'
       - 'tests/unit/android_asset_manager_test.cpp'
+      - 'tests/unit/android_libandroid_abi_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
   pull_request:
@@ -26,6 +27,7 @@ on:
       - 'tests/unit/android_native_graphics_abi_test.cpp'
       - 'tests/unit/android_native_window_test.cpp'
       - 'tests/unit/android_asset_manager_test.cpp'
+      - 'tests/unit/android_libandroid_abi_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
 
@@ -64,7 +66,7 @@ jobs:
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
             -DMOSAIC_WARNINGS_AS_ERRORS=ON
 
-      - name: Build Android graphics and asset contracts
+      - name: Build Android graphics and native contracts
         shell: bash
         run: |
           set -euo pipefail
@@ -72,14 +74,15 @@ jobs:
             mosaic_shared_surface_transport_test \
             mosaic_android_native_graphics_abi_test \
             mosaic_android_native_window_test \
-            mosaic_android_asset_manager_test
+            mosaic_android_asset_manager_test \
+            mosaic_android_libandroid_abi_test
 
-      - name: Run Android graphics and asset contracts
+      - name: Run Android graphics and native contracts
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build-android-graphics \
-            -R '^(shared_surface_transport|android_(native_graphics_abi|native_window|asset_manager))_contracts$' \
+            -R '^(shared_surface_transport|android_(native_graphics_abi|native_window|asset_manager|libandroid_abi))_contracts$' \
             --output-on-failure
 
       - name: Type-check AOT GPU XPC client
