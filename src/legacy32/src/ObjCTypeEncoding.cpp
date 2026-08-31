@@ -85,11 +85,15 @@ core::Status ObjCTypeEncoding::parseType(std::string_view encoding, size_t& curs
             out = primitive(BridgeValueKind::SignedInteger, 4, 4, code); break;
         case 'I': case 'L':
             out = primitive(BridgeValueKind::UnsignedInteger, 4, 4, code); break;
-        case 'q': out = primitive(BridgeValueKind::SignedInteger, 8, 8, code); break;
-        case 'Q': out = primitive(BridgeValueKind::UnsignedInteger, 8, 8, code); break;
+        // Apple's historical ARM iOS ABI intentionally caps natural alignment
+        // for scalar types larger than four bytes at four bytes. This differs
+        // from generic AAPCS32 and must be preserved when marshalling structs
+        // and call frames from an ARMv7 guest.
+        case 'q': out = primitive(BridgeValueKind::SignedInteger, 8, 4, code); break;
+        case 'Q': out = primitive(BridgeValueKind::UnsignedInteger, 8, 4, code); break;
         case 'f': out = primitive(BridgeValueKind::Float, 4, 4, code); break;
         case 'd': case 'D':
-            out = primitive(BridgeValueKind::Double, 8, 8, code); break;
+            out = primitive(BridgeValueKind::Double, 8, 4, code); break;
         case 'B': out = primitive(BridgeValueKind::Bool, 1, 1, code); break;
         case '*': out = primitive(BridgeValueKind::CString, 4, 4, code); break;
         case '#': out = primitive(BridgeValueKind::Class, 4, 4, code); break;
@@ -123,9 +127,9 @@ core::Status ObjCTypeEncoding::parseType(std::string_view encoding, size_t& curs
                 return invalid("Objective-C aggregate type encoding is unterminated");
             }
             out.kind = BridgeValueKind::Aggregate;
-            // Aggregate layout is intentionally deferred to the AAPCS32 layout
-            // engine. Host NSGetSizeAndAlignment cannot be used because it would
-            // return ARM64 layout for structures whose guest ABI is ARM32.
+            // Aggregate layout is intentionally deferred to the Apple ARM32
+            // layout engine. Host NSGetSizeAndAlignment cannot be used because
+            // it reports the ARM64 host ABI, not the guest's historical iOS ABI.
             out.guestSize = 0;
             out.guestAlignment = 1;
             out.encoding.assign(encoding.substr(start, cursor - start));
