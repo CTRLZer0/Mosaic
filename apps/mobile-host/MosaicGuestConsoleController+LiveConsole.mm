@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: batches verbose guest stdout/stderr before it reaches UIKit and
- *         appends incrementally to TextKit instead of rebuilding UITextView
- *         contents for every line.
+ *         publishes bounded snapshots without mutating TextKit during scroll.
  * Changelog:
- * - 2026-08-31: route hosted WebKit records through the existing PR19 presentation parser.
+ * - 2026-08-31: route hosted WebKit records to the separately compiled provider.
+ * - 2026-08-30: pause TextKit publication during scroll and bound UI snapshots.
  * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
  * - 2026-08-30: preserve Qt window identity for per-window-safe HUD frame accounting.
+ * - 2026-08-30: keep crash backtraces and huge guest dumps off TextKit.
  * - 2026-08-30: batch HUD telemetry on the existing parser to avoid per-frame main-thread dispatches.
  * - 2026-08-30: attach the performance HUD to the existing PR19 presentation/output pass.
  * - 2026-08-30: route native Qt window surfaces to the per-window compositor.
@@ -18,20 +19,38 @@
 #import "MosaicGuestConsoleController.h"
 
 #import "MosaicDiagnosticsManager.h"
+#import "MosaicGuestConsoleController+HostedWebView.h"
 #import "MosaicLogManager.h"
 #import "MosaicPerformanceHUD.h"
-#import "MosaicGuestConsoleController+HostedWebView.inc"
 
 #import <objc/runtime.h>
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-static const NSTimeInterval kMosaicLiveConsoleFlushInterval = 1.0 / 30.0;
-static const NSUInteger kMosaicLiveConsoleMaximumPendingCharacters = 512 * 1024;
-static const NSUInteger kMosaicLiveConsoleRetainedPendingCharacters = 256 * 1024;
-static const NSUInteger kMosaicLiveConsoleTextHighWaterCharacters = 160000;
-static const NSUInteger kMosaicLiveConsoleTextTargetCharacters = 120000;
+static const NSTimeInterval kMosaicLiveConsoleFlushInterval = 1.0 / 15.0;
+static const NSTimeInterval kMosaicLiveConsoleScrollRetryInterval = 0.20;
+static const NSUInteger kMosaicLiveConsoleMaximumPendingCharacters = 128 * 1024;
+static const NSUInteger kMosaicLiveConsoleRetainedPendingCharacters = 64 * 1024;
+static const NSUInteger kMosaicLiveConsoleTextMaximumCharacters = 48 * 1024;
+static const NSUInteger kMosaicLiveConsoleDisplayChunkMaximumCharacters = 8 * 1024;
+
+static NSString* MOSAICLiveConsoleDisplayText(NSString* text) {
+    if (text.length == 0) return text;
+    if ([text containsString:@"[MosaicRunner] crash backtrace:"] ||
+        [text containsString:@"[MosaicRunner] guest fatal signal:"]) {
+        return @"[MosaicRunner] guest fatal signal catturato; backtrace completo nel log persistito.";
+    }
+    if ([text containsString:@"SDK/AOT: preparato"] && text.length > 400) {
+        return @"[Mosaic] Preparazione dipendenze in corso; il dettaglio resta nel log persistito.";
+    }
+    if (text.length > kMosaicLiveConsoleDisplayChunkMaximumCharacters) {
+        return [NSString stringWithFormat:
+            @"[Mosaic] Blocco di output (%lu caratteri) ridotto in console; il log persistito resta completo.",
+            (unsigned long)text.length];
+    }
+    return text;
+}
 static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumulatorKey;
 static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
@@ -127,6 +146,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 - (void)mosaic_liveAppendLine:(NSString*)line;
 - (void)mosaic_enqueueLiveConsoleText:(NSString*)text;
 - (void)mosaic_flushLiveConsole;
+- (void)mosaic_scheduleLiveConsoleRetry;
 - (nullable MosaicPerformanceHUDView*)mosaic_performanceHUD;
 - (void)mosaic_installPerformanceHUD;
 @end
@@ -192,9 +212,10 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
 - (void)mosaic_liveViewDidLoad {
     [self mosaic_liveViewDidLoad];
-    // TextKit otherwise tends to lay out the entire retained console after
-    // edits. The live view only needs the currently visible portion.
-    self.consoleView.layoutManager.allowsNonContiguousLayout = YES;
+    // Keep TextKit's layout contiguous. Prefix deletion combined with
+    // non-contiguous layout can leave stale line fragments while UIScrollView
+    // is decelerating (observed as _NSLayoutTreeLineFragment... crashes).
+    self.consoleView.layoutManager.allowsNonContiguousLayout = NO;
 
     // PR #19 already owns the one authoritative guest presentation swizzle.
     // Install the HUD here rather than adding another swizzle or touching the
@@ -202,7 +223,18 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     [self mosaic_installPerformanceHUD];
 }
 
+- (void)mosaic_scheduleLiveConsoleRetry {
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(kMosaicLiveConsoleScrollRetryInterval * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self != nil) [self mosaic_flushLiveConsole];
+    });
+}
+
 - (void)mosaic_enqueueLiveConsoleText:(NSString*)text {
+    text = MOSAICLiveConsoleDisplayText(text);
     if (text.length == 0) return;
     MOSAICLiveConsoleAccumulator* accumulator = [self mosaic_liveConsoleAccumulator];
     if (![accumulator enqueueText:text]) return;
@@ -218,6 +250,22 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
 - (void)mosaic_flushLiveConsole {
     NSAssert(NSThread.isMainThread, @"Live console flush must run on the main thread");
+
+    UITextView* textView = self.consoleView;
+    if (textView != nil && !textView.hidden) {
+        CGFloat visibleBottom = textView.contentOffset.y + CGRectGetHeight(textView.bounds) -
+                                textView.adjustedContentInset.bottom;
+        BOOL pinnedToBottom = textView.contentSize.height <= CGRectGetHeight(textView.bounds) + 1.0 ||
+                              visibleBottom >= textView.contentSize.height - 48.0;
+        // Never mutate TextKit while UIScrollView owns an active gesture or
+        // while the reader is inspecting older output. The accumulator stays
+        // bounded and the complete stream is already persisted to disk.
+        if (textView.tracking || textView.dragging || textView.decelerating || !pinnedToBottom) {
+            [self mosaic_scheduleLiveConsoleRetry];
+            return;
+        }
+    }
+
     BOOL backlogTrimmed = NO;
     NSString* text = [[self mosaic_liveConsoleAccumulator] drainBacklogTrimmed:&backlogTrimmed];
     if (text.length == 0) return;
@@ -245,7 +293,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
     static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
-    static NSString* const webViewMarker = @"__MOSAIC_WEBVIEW__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
     MosaicPerformanceHUDView* performanceHUD = [self mosaic_performanceHUD];
     BOOL hudEnabled = performanceHUD != nil &&
@@ -258,7 +305,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         NSString* batch = [ordinary copy];
         [ordinary setString:@""];
         [logManager appendLine:batch toSession:logSessionID];
-        [self mosaic_enqueueLiveConsoleText:batch];
+        [self mosaic_enqueueLiveConsoleText:MOSAICLiveConsoleDisplayText(batch)];
     };
 
     void (^appendHUDLine)(NSString*) = ^(NSString* line) {
@@ -272,6 +319,15 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     for (NSString* line in lines) {
         if (line.length == 0) continue;
 
+        // Hosted WebKit is another protocol record on the authoritative runner
+        // output parser. The provider itself is compiled independently so
+        // console/TextKit fixes do not drag the whole WebKit implementation into
+        // this translation unit or require a competing output swizzle.
+        if (MOSAICConsumeHostedWebViewRunnerLine(self, line)) {
+            flushOrdinary();
+            continue;
+        }
+
         // Reuse PR #19's existing line parser and copy only what each metric
         // needs. Large UI JSON/frame paths never get duplicated into the HUD.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
@@ -280,20 +336,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
         else if ([line hasPrefix:@"[MosaicRunner] heartbeat"] ||
                  [line hasPrefix:@"[MosaicRunner] slot="]) appendHUDLine(line);
-
-        if ([line hasPrefix:webViewMarker]) {
-            flushOrdinary();
-            NSData* data = [[line substringFromIndex:webViewMarker.length]
-                dataUsingEncoding:NSUTF8StringEncoding];
-            NSDictionary* record = data != nil
-                ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            if ([record isKindOfClass:NSDictionary.class]) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [self mosaic_handleHostedWebViewRecord:record];
-                });
-            }
-            continue;
-        }
 
         if ([line hasPrefix:frameMarker]) {
             flushOrdinary();
@@ -404,42 +446,43 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     BOOL pinnedToBottom = textView.contentSize.height <= CGRectGetHeight(textView.bounds) + 1.0 ||
                           visibleBottom >= textView.contentSize.height - 48.0;
 
-    NSString* addition = [line hasSuffix:@"\n"] ? line : [line stringByAppendingString:@"\n"];
-    NSMutableAttributedString* storage = textView.textStorage;
-    UIFont* font = textView.font ?: [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
-    UIColor* color = textView.textColor ?: UIColor.whiteColor;
-
-    [storage beginEditing];
-    [storage appendAttributedString:[[NSAttributedString alloc]
-        initWithString:addition
-            attributes:@{ NSFontAttributeName : font,
-                          NSForegroundColorAttributeName : color }]];
-
-    if (storage.length > kMosaicLiveConsoleTextHighWaterCharacters) {
-        NSUInteger desiredDrop = storage.length > kMosaicLiveConsoleTextTargetCharacters
-            ? storage.length - kMosaicLiveConsoleTextTargetCharacters : 0;
-        NSString* plain = storage.string;
-        NSUInteger dropLength = desiredDrop;
-        if (desiredDrop < plain.length) {
-            NSRange searchRange = NSMakeRange(desiredDrop, plain.length - desiredDrop);
-            NSRange newline = [plain rangeOfString:@"\n" options:0 range:searchRange];
-            if (newline.location != NSNotFound) {
-                dropLength = NSMaxRange(newline);
-            } else if (desiredDrop < plain.length) {
-                dropLength = NSMaxRange([plain rangeOfComposedCharacterSequenceAtIndex:desiredDrop]);
-            }
-        }
-        if (dropLength > 0 && dropLength <= storage.length) {
-            [storage deleteCharactersInRange:NSMakeRange(0, dropLength)];
-        }
+    if (textView.tracking || textView.dragging || textView.decelerating || !pinnedToBottom) {
+        [self mosaic_enqueueLiveConsoleText:line];
+        return;
     }
-    [storage endEditing];
 
-    // Do not steal the reader's position if they intentionally scrolled up to
-    // inspect earlier output. Auto-follow resumes naturally once they return
-    // close to the bottom.
-    if (pinnedToBottom && textView.window != nil && storage.length > 0) {
-        [textView scrollRangeToVisible:NSMakeRange(storage.length - 1, 1)];
+    NSString* addition = [line hasSuffix:@"\n"] ? line : [line stringByAppendingString:@"\n"];
+    NSString* updated = [(textView.text ?: @"") stringByAppendingString:addition];
+    if (updated.length > kMosaicLiveConsoleTextMaximumCharacters) {
+        NSUInteger desiredStart = updated.length - kMosaicLiveConsoleTextMaximumCharacters;
+        NSRange newline = [updated rangeOfString:@"\n" options:0
+                                          range:NSMakeRange(desiredStart,
+                                                            updated.length - desiredStart)];
+        NSUInteger start = desiredStart;
+        if (newline.location != NSNotFound && NSMaxRange(newline) < updated.length) {
+            start = NSMaxRange(newline);
+        }
+        start = [updated rangeOfComposedCharacterSequenceAtIndex:start].location;
+        updated = [updated substringFromIndex:start];
+    }
+
+    // Replace the bounded snapshot atomically. Avoid incremental prefix edits:
+    // TextKit 1 may recalculate stale line fragments at endEditing while a
+    // UIScrollView pan is ending on iPadOS 27.
+    textView.text = updated;
+
+    if (pinnedToBottom && textView.window != nil && updated.length > 0) {
+        __weak UITextView* weakTextView = textView;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITextView* liveTextView = weakTextView;
+            if (liveTextView == nil || liveTextView.window == nil || liveTextView.tracking ||
+                liveTextView.dragging || liveTextView.decelerating) return;
+            CGFloat maximumY = MAX(-liveTextView.adjustedContentInset.top,
+                liveTextView.contentSize.height - CGRectGetHeight(liveTextView.bounds) +
+                liveTextView.adjustedContentInset.bottom);
+            [liveTextView setContentOffset:CGPointMake(liveTextView.contentOffset.x, maximumY)
+                                  animated:NO];
+        });
     }
 }
 
