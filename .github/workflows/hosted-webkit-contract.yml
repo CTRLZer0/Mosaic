@@ -6,8 +6,9 @@ on:
       - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
-      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*.inc'
+      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
       - 'apps/mobile-host/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/CMakeLists.txt'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
@@ -17,8 +18,9 @@ on:
       - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
-      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*.inc'
+      - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
       - 'apps/mobile-host/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/CMakeLists.txt'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
@@ -58,7 +60,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-      - name: Compile hosted WebKit facade against iPhoneOS
+      - name: Compile hosted WebKit guest facade against iPhoneOS
         shell: bash
         run: |
           set -euo pipefail
@@ -69,3 +71,16 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
+      - name: Compile hosted WebKit mobile-host provider against iPhoneOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang++ -x objective-c++ -std=c++20 -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            -Iapps/mobile-host \
+            -Isrc \
+            -Iinclude \
+            apps/mobile-host/MosaicGuestConsoleController+HostedWebView.mm
