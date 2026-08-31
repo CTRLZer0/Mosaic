@@ -7,6 +7,8 @@
  *         forwards guest-observable asynchronous UI decisions over the
  *         generation-bound control lane.
  * Changelog:
+ * - 2026-08-31: attach the provider explicitly to live native WebViews and
+ *               retain typed fallback values for cancellation/timeout.
  * - 2026-08-31: add JavaScript dialog and media-permission forwarding.
  */
 
@@ -14,7 +16,7 @@ static char MosaicHostedUIDelegateKey;
 static char MosaicHostedUIPendingDecisionsKey;
 static const NSTimeInterval MosaicHostedUIDecisionTimeout = 10.0;
 
-static NSMutableDictionary<NSString*, id>* MosaicHostedUIPendingDecisions(
+static NSMutableDictionary<NSString*, NSDictionary*>* MosaicHostedUIPendingDecisions(
     MOSAICHostedWebViewState* state) {
     NSMutableDictionary* pending = objc_getAssociatedObject(state, &MosaicHostedUIPendingDecisionsKey);
     if (pending == nil) {
@@ -51,7 +53,10 @@ static BOOL MosaicHostedQueueUIDecision(MOSAICHostedWebViewState* state,
     if (state == nil || event == nil || resolver == nil) return NO;
     NSString* requestID = NSUUID.UUID.UUIDString;
     event[@"request"] = requestID;
-    MosaicHostedUIPendingDecisions(state)[requestID] = [resolver copy];
+    MosaicHostedUIPendingDecisions(state)[requestID] = @{
+        @"resolver": [resolver copy],
+        @"fallback": fallbackValue ?: NSNull.null,
+    };
     if (!MosaicHostedSendGuestEvent(state, event)) {
         [MosaicHostedUIPendingDecisions(state) removeObjectForKey:requestID];
         resolver(fallbackValue);
@@ -63,11 +68,13 @@ static BOOL MosaicHostedQueueUIDecision(MOSAICHostedWebViewState* state,
                                  (int64_t)(MosaicHostedUIDecisionTimeout * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         MOSAICHostedWebViewState* strongState = weakState;
-        void (^pending)(id) = requestID.length > 0
+        NSDictionary* pending = requestID.length > 0
             ? MosaicHostedUIPendingDecisions(strongState)[requestID] : nil;
         if (pending == nil) return;
         [MosaicHostedUIPendingDecisions(strongState) removeObjectForKey:requestID];
-        pending(fallbackValue);
+        void (^block)(id) = pending[@"resolver"];
+        id fallback = pending[@"fallback"];
+        if (block != nil) block(fallback == NSNull.null ? nil : fallback);
     });
     return YES;
 }
@@ -166,12 +173,13 @@ static void MosaicHostedInstallNativeUIDelegate(MOSAICHostedWebViewState* state)
 
 static void MosaicHostedCancelPendingUIDecisions(MOSAICHostedWebViewState* state) {
     if (state == nil) return;
-    NSDictionary* pending = [MosaicHostedUIPendingDecisions(state) copy];
+    NSDictionary<NSString*, NSDictionary*>* pending = [MosaicHostedUIPendingDecisions(state) copy];
     [MosaicHostedUIPendingDecisions(state) removeAllObjects];
-    [pending enumerateKeysAndObjectsUsingBlock:^(NSString* key, id block, BOOL* stop) {
+    [pending enumerateKeysAndObjectsUsingBlock:^(NSString* key, NSDictionary* entry, BOOL* stop) {
         (void)key; (void)stop;
-        void (^resolver)(id) = block;
-        if (resolver) resolver(NSNull.null);
+        void (^resolver)(id) = entry[@"resolver"];
+        id fallback = entry[@"fallback"];
+        if (resolver != nil) resolver(fallback == NSNull.null ? nil : fallback);
     }];
 }
 
@@ -182,27 +190,41 @@ static void MosaicHostedCancelPendingUIDecisions(MOSAICHostedWebViewState* state
 @implementation MOSAICHostedWebViewManager (MosaicHostedUIDelegateProvider)
 - (void)mosaic_uiHandleRecord:(NSDictionary*)record {
     NSString* op = [record[@"op"] isKindOfClass:NSString.class] ? record[@"op"] : nil;
+    MOSAICHostedWebViewState* state = [self stateForRecord:record];
+
     if ([op isEqualToString:@"uiDecision"]) {
-        MOSAICHostedWebViewState* state = [self stateForRecord:record];
         NSString* inputKey = [record[@"inputKey"] isKindOfClass:NSString.class]
             ? record[@"inputKey"] : nil;
         NSString* requestID = [record[@"request"] isKindOfClass:NSString.class]
             ? record[@"request"] : nil;
         if (state == nil || inputKey.length == 0 ||
             ![inputKey isEqualToString:state.inputKey] || requestID.length == 0) return;
-        void (^resolver)(id) = MosaicHostedUIPendingDecisions(state)[requestID];
-        if (resolver == nil) return;
+        NSDictionary* pending = MosaicHostedUIPendingDecisions(state)[requestID];
+        if (pending == nil) return;
         [MosaicHostedUIPendingDecisions(state) removeObjectForKey:requestID];
+        void (^resolver)(id) = pending[@"resolver"];
         id value = record[@"value"];
-        resolver(value == NSNull.null ? nil : value);
+        if (resolver != nil) resolver(value == NSNull.null ? nil : value);
         return;
     }
 
-    if ([op isEqualToString:@"destroy"]) {
-        MOSAICHostedWebViewState* state = [self stateForRecord:record];
-        if (state != nil) MosaicHostedCancelPendingUIDecisions(state);
-    }
+    // Creation is finalized by the outer deterministic configuration provider,
+    // so the first post-create record may be navigation/script setup. Attach the
+    // native UIDelegate before forwarding any such operation into WKWebView.
+    if (state != nil && ![op isEqualToString:@"destroy"])
+        MosaicHostedInstallNativeUIDelegate(state);
+
+    if ([op isEqualToString:@"destroy"] && state != nil)
+        MosaicHostedCancelPendingUIDecisions(state);
+
     [self mosaic_uiHandleRecord:record];
+
+    // If an inner provider materialized the state while processing this record,
+    // attach immediately rather than waiting for the next guest command.
+    if (![op isEqualToString:@"destroy"]) {
+        MOSAICHostedWebViewState* materialized = [self stateForRecord:record];
+        if (materialized != nil) MosaicHostedInstallNativeUIDelegate(materialized);
+    }
 }
 @end
 
