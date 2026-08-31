@@ -1,0 +1,54 @@
+name: GPU Execution Prototype
+
+on:
+  pull_request:
+    paths:
+      - 'src/gpuexec/**'
+      - 'tests/unit/gpu_execution_engine_test.cpp'
+      - 'tests/unit/GPUExecutionTests.cmake'
+      - 'CMakeLists.txt'
+      - '.github/workflows/gpu-exec.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/gpuexec/**'
+      - 'tests/unit/gpu_execution_engine_test.cpp'
+      - 'tests/unit/GPUExecutionTests.cmake'
+      - 'CMakeLists.txt'
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_GENERATOR: Ninja
+
+jobs:
+  metal-gpu-exec:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Configure experimental GPU execution
+        run: >-
+          cmake -B build-gpuexec -G Ninja
+          -DMOSAIC_BUILD_TESTS=ON
+          -DMOSAIC_BUILD_DBT=OFF
+          -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+          -DMOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC=ON
+          -DMOSAIC_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build-gpuexec
+
+      - name: GPU execution contract
+        run: ctest --test-dir build-gpuexec -R gpu_execution_engine_contracts --output-on-failure
