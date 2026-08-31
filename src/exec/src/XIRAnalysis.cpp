@@ -10,6 +10,89 @@
 #include <vector>
 
 namespace mosaic::exec {
+namespace {
+
+[[nodiscard]] bool validRegister(uint32_t index) noexcept {
+    return index < 32;
+}
+
+[[nodiscard]] XIRValidationResult invalid(
+    XIRValidationError error,
+    size_t instructionIndex) noexcept {
+    return {.error = error, .instructionIndex = instructionIndex};
+}
+
+}  // namespace
+
+XIRValidationResult validateXIR(std::span<const XIRInstruction> program) noexcept {
+    if (program.empty()) return invalid(XIRValidationError::EmptyProgram, 0);
+
+    for (size_t index = 0; index < program.size(); ++index) {
+        const auto& instruction = program[index];
+        switch (static_cast<XIROpcode>(instruction.opcode)) {
+            case XIROpcode::Nop:
+            case XIROpcode::Halt:
+                break;
+
+            case XIROpcode::MoveImmediate:
+                if (!validRegister(instruction.destination))
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                break;
+
+            case XIROpcode::Move:
+                if (!validRegister(instruction.destination) ||
+                    !validRegister(instruction.source0)) {
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                }
+                break;
+
+            case XIROpcode::Add:
+            case XIROpcode::Subtract:
+            case XIROpcode::BitAnd:
+            case XIROpcode::BitOr:
+            case XIROpcode::BitXor:
+            case XIROpcode::ShiftLeft:
+            case XIROpcode::ShiftRight:
+                if (!validRegister(instruction.destination) ||
+                    !validRegister(instruction.source0) ||
+                    !validRegister(instruction.source1)) {
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                }
+                break;
+
+            case XIROpcode::Load64:
+                if (!validRegister(instruction.destination) ||
+                    !validRegister(instruction.source0)) {
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                }
+                break;
+
+            case XIROpcode::Store64:
+                if (!validRegister(instruction.source0) ||
+                    !validRegister(instruction.source1)) {
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                }
+                break;
+
+            case XIROpcode::CompareEqual:
+                if (!validRegister(instruction.source0) ||
+                    !validRegister(instruction.source1)) {
+                    return invalid(XIRValidationError::InvalidRegister, index);
+                }
+                break;
+
+            case XIROpcode::BranchIf:
+                if (instruction.immediate >= program.size())
+                    return invalid(XIRValidationError::InvalidBranchTarget, index);
+                break;
+
+            default:
+                return invalid(XIRValidationError::InvalidOpcode, index);
+        }
+    }
+
+    return {};
+}
 
 XIREffect effectsForInstruction(const XIRInstruction& instruction) noexcept {
     switch (static_cast<XIROpcode>(instruction.opcode)) {
