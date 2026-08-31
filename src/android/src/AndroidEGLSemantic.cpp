@@ -11,16 +11,16 @@
 
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 #include <mosaic/android/AndroidNativeWindowABI.h>
+#include <mosaic/graphics/AngleProvider.h>
 
-#include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 
 namespace mosaic::android {
 namespace {
@@ -89,26 +89,24 @@ std::mutex& objectMutex() {
     return *mutex;
 }
 
-std::unordered_set<SemanticContext*>& contexts() {
-    static auto* values = new std::unordered_set<SemanticContext*>;
+std::unordered_map<SemanticContext*, std::shared_ptr<SemanticContext>>& contexts() {
+    static auto* values = new std::unordered_map<SemanticContext*, std::shared_ptr<SemanticContext>>;
     return *values;
 }
 
-std::unordered_set<SemanticSurface*>& surfaces() {
-    static auto* values = new std::unordered_set<SemanticSurface*>;
+std::unordered_map<SemanticSurface*, std::shared_ptr<SemanticSurface>>& surfaces() {
+    static auto* values = new std::unordered_map<SemanticSurface*, std::shared_ptr<SemanticSurface>>;
     return *values;
 }
 
 thread_local EGLint gLastError = kEGLSuccess;
-thread_local SemanticContext* gCurrentContext = nullptr;
-thread_local SemanticSurface* gCurrentDrawSurface = nullptr;
-thread_local SemanticSurface* gCurrentReadSurface = nullptr;
+thread_local std::shared_ptr<SemanticContext> gCurrentContext;
+thread_local std::shared_ptr<SemanticSurface> gCurrentDrawSurface;
+thread_local std::shared_ptr<SemanticSurface> gCurrentReadSurface;
 thread_local bool gBoundGLES = true;
 thread_local EGLint gSwapInterval = 1;
 
-void setError(EGLint error) noexcept {
-    gLastError = error;
-}
+void setError(EGLint error) noexcept { gLastError = error; }
 
 bool validDisplay(EGLDisplay display) noexcept {
     return display == static_cast<void*>(&gDisplayToken);
@@ -118,18 +116,20 @@ bool validConfig(EGLConfig config) noexcept {
     return config == static_cast<void*>(&gConfigToken);
 }
 
-SemanticContext* retainedContext(EGLContext context) noexcept {
-    if (context == nullptr) return nullptr;
-    auto* candidate = static_cast<SemanticContext*>(context);
+std::shared_ptr<SemanticContext> retainContext(EGLContext context) noexcept {
+    if (context == nullptr) return {};
+    auto* key = static_cast<SemanticContext*>(context);
     std::lock_guard lock(objectMutex());
-    return contexts().contains(candidate) ? candidate : nullptr;
+    const auto iterator = contexts().find(key);
+    return iterator == contexts().end() ? std::shared_ptr<SemanticContext>{} : iterator->second;
 }
 
-SemanticSurface* retainedSurface(EGLSurface surface) noexcept {
-    if (surface == nullptr) return nullptr;
-    auto* candidate = static_cast<SemanticSurface*>(surface);
+std::shared_ptr<SemanticSurface> retainSurface(EGLSurface surface) noexcept {
+    if (surface == nullptr) return {};
+    auto* key = static_cast<SemanticSurface*>(surface);
     std::lock_guard lock(objectMutex());
-    return surfaces().contains(candidate) ? candidate : nullptr;
+    const auto iterator = surfaces().find(key);
+    return iterator == surfaces().end() ? std::shared_ptr<SemanticSurface>{} : iterator->second;
 }
 
 template <typename Function>
@@ -253,24 +253,25 @@ EGLContext mosaicEGLCreateContext(EGLDisplay display,
         setError(kEGLBadMatch);
         return nullptr;
     }
-    // Shared contexts require AngleProvider to expose shared-context creation at
-    // this semantic level. Fail closed until that association is explicit.
     if (shareContext != nullptr) {
-        if (retainedContext(shareContext) == nullptr) setError(kEGLBadContext);
-        else setError(kEGLBadMatch);
+        setError(retainContext(shareContext) ? kEGLBadMatch : kEGLBadContext);
         return nullptr;
     }
 
     EGLint version = 2;
     if (attributes != nullptr) {
+        bool terminated = false;
         for (size_t index = 0; index < 64; index += 2) {
             const EGLint key = attributes[index];
-            if (key == kEGLNone) break;
-            if (index + 1 >= 64) {
-                setError(kEGLBadAttribute);
-                return nullptr;
+            if (key == kEGLNone) {
+                terminated = true;
+                break;
             }
             if (key == kEGLContextClientVersion) version = attributes[index + 1];
+        }
+        if (!terminated) {
+            setError(kEGLBadAttribute);
+            return nullptr;
         }
     }
     if (version != 2 && version != 3) {
@@ -278,18 +279,15 @@ EGLContext mosaicEGLCreateContext(EGLDisplay display,
         return nullptr;
     }
 
-    auto* context = new (std::nothrow) SemanticContext;
-    if (context == nullptr) {
-        setError(kEGLBadAlloc);
-        return nullptr;
-    }
+    auto context = std::make_shared<SemanticContext>();
     context->clientVersion = version;
+    SemanticContext* key = context.get();
     {
         std::lock_guard lock(objectMutex());
-        contexts().insert(context);
+        contexts().emplace(key, context);
     }
     setError(kEGLSuccess);
-    return context;
+    return key;
 }
 
 EGLBoolean mosaicEGLDestroyContext(EGLDisplay display, EGLContext context) {
@@ -297,24 +295,19 @@ EGLBoolean mosaicEGLDestroyContext(EGLDisplay display, EGLContext context) {
         setError(kEGLBadDisplay);
         return kEGLFalse;
     }
-    auto* candidate = static_cast<SemanticContext*>(context);
-    if (candidate == nullptr) {
+    auto retained = retainContext(context);
+    if (!retained) {
         setError(kEGLBadContext);
+        return kEGLFalse;
+    }
+    if (gCurrentContext == retained) {
+        setError(kEGLBadAccess);
         return kEGLFalse;
     }
     {
         std::lock_guard lock(objectMutex());
-        if (!contexts().contains(candidate)) {
-            setError(kEGLBadContext);
-            return kEGLFalse;
-        }
-        if (candidate == gCurrentContext) {
-            setError(kEGLBadAccess);
-            return kEGLFalse;
-        }
-        contexts().erase(candidate);
+        contexts().erase(retained.get());
     }
-    delete candidate;
     setError(kEGLSuccess);
     return kEGLTrue;
 }
@@ -338,25 +331,21 @@ EGLSurface mosaicEGLCreateWindowSurface(EGLDisplay display,
         return nullptr;
     }
 
-    auto* surface = new (std::nothrow) SemanticSurface;
-    if (surface == nullptr) {
-        setError(kEGLBadAlloc);
-        return nullptr;
-    }
+    auto surface = std::make_shared<SemanticSurface>();
     surface->nativeWindow = std::move(retainedWindow);
     auto status = surface->nativeWindow->createGraphicsSurface(
         AndroidGraphicsAPI::OpenGLES, surface->graphics);
     if (!status) {
-        delete surface;
         setError(kEGLBadAlloc);
         return nullptr;
     }
+    SemanticSurface* key = surface.get();
     {
         std::lock_guard lock(objectMutex());
-        surfaces().insert(surface);
+        surfaces().emplace(key, surface);
     }
     setError(kEGLSuccess);
-    return surface;
+    return key;
 }
 
 EGLSurface mosaicEGLCreatePlatformWindowSurface(EGLDisplay display,
@@ -371,24 +360,19 @@ EGLBoolean mosaicEGLDestroySurface(EGLDisplay display, EGLSurface surface) {
         setError(kEGLBadDisplay);
         return kEGLFalse;
     }
-    auto* candidate = static_cast<SemanticSurface*>(surface);
-    if (candidate == nullptr) {
+    auto retained = retainSurface(surface);
+    if (!retained) {
         setError(kEGLBadSurface);
+        return kEGLFalse;
+    }
+    if (gCurrentDrawSurface == retained || gCurrentReadSurface == retained) {
+        setError(kEGLBadAccess);
         return kEGLFalse;
     }
     {
         std::lock_guard lock(objectMutex());
-        if (!surfaces().contains(candidate)) {
-            setError(kEGLBadSurface);
-            return kEGLFalse;
-        }
-        if (candidate == gCurrentDrawSurface || candidate == gCurrentReadSurface) {
-            setError(kEGLBadAccess);
-            return kEGLFalse;
-        }
-        surfaces().erase(candidate);
+        surfaces().erase(retained.get());
     }
-    delete candidate;
     setError(kEGLSuccess);
     return kEGLTrue;
 }
@@ -402,41 +386,38 @@ EGLBoolean mosaicEGLMakeCurrent(EGLDisplay display,
         return kEGLFalse;
     }
     if (draw == nullptr && read == nullptr && context == nullptr) {
-        if (gCurrentDrawSurface != nullptr) {
+        if (gCurrentDrawSurface) {
             auto status = gCurrentDrawSurface->graphics.clearCurrent();
             if (!status) {
                 setError(kEGLBadAccess);
                 return kEGLFalse;
             }
         }
-        if (gCurrentContext != nullptr) gCurrentContext->boundSurface = nullptr;
-        gCurrentContext = nullptr;
-        gCurrentDrawSurface = nullptr;
-        gCurrentReadSurface = nullptr;
+        if (gCurrentContext) gCurrentContext->boundSurface = nullptr;
+        gCurrentContext.reset();
+        gCurrentDrawSurface.reset();
+        gCurrentReadSurface.reset();
         setError(kEGLSuccess);
         return kEGLTrue;
     }
 
-    auto* semanticContext = retainedContext(context);
-    auto* drawSurface = retainedSurface(draw);
-    auto* readSurface = retainedSurface(read);
-    if (semanticContext == nullptr) {
+    auto semanticContext = retainContext(context);
+    auto drawSurface = retainSurface(draw);
+    auto readSurface = retainSurface(read);
+    if (!semanticContext) {
         setError(kEGLBadContext);
         return kEGLFalse;
     }
-    if (drawSurface == nullptr || readSurface == nullptr) {
+    if (!drawSurface || !readSurface) {
         setError(kEGLBadSurface);
         return kEGLFalse;
     }
-    // Current AndroidGraphicsSurface owns one ANGLE context/pbuffer. Supporting
-    // distinct read/draw surfaces requires the provider to split context and
-    // drawable ownership; keep the first implementation explicit and safe.
     if (drawSurface != readSurface) {
         setError(kEGLBadMatch);
         return kEGLFalse;
     }
     if (semanticContext->boundSurface != nullptr &&
-        semanticContext->boundSurface != drawSurface) {
+        semanticContext->boundSurface != drawSurface.get()) {
         setError(kEGLBadMatch);
         return kEGLFalse;
     }
@@ -445,10 +426,10 @@ EGLBoolean mosaicEGLMakeCurrent(EGLDisplay display,
         setError(kEGLBadAccess);
         return kEGLFalse;
     }
-    semanticContext->boundSurface = drawSurface;
-    gCurrentContext = semanticContext;
-    gCurrentDrawSurface = drawSurface;
-    gCurrentReadSurface = readSurface;
+    semanticContext->boundSurface = drawSurface.get();
+    gCurrentContext = std::move(semanticContext);
+    gCurrentDrawSurface = std::move(drawSurface);
+    gCurrentReadSurface = std::move(readSurface);
     setError(kEGLSuccess);
     return kEGLTrue;
 }
@@ -458,12 +439,12 @@ EGLBoolean mosaicEGLSwapBuffers(EGLDisplay display, EGLSurface surface) {
         setError(kEGLBadDisplay);
         return kEGLFalse;
     }
-    auto* semanticSurface = retainedSurface(surface);
-    if (semanticSurface == nullptr) {
+    auto semanticSurface = retainSurface(surface);
+    if (!semanticSurface) {
         setError(kEGLBadSurface);
         return kEGLFalse;
     }
-    if (semanticSurface != gCurrentDrawSurface || gCurrentContext == nullptr) {
+    if (semanticSurface != gCurrentDrawSurface || !gCurrentContext) {
         setError(kEGLBadSurface);
         return kEGLFalse;
     }
@@ -491,19 +472,17 @@ EGLBoolean mosaicEGLSwapInterval(EGLDisplay display, EGLint interval) {
     return kEGLTrue;
 }
 
-EGLContext mosaicEGLGetCurrentContext() {
-    return gCurrentContext;
-}
+EGLContext mosaicEGLGetCurrentContext() { return gCurrentContext.get(); }
 
 EGLSurface mosaicEGLGetCurrentSurface(EGLint selector) {
-    if (selector == kEGLDraw) return gCurrentDrawSurface;
-    if (selector == kEGLRead) return gCurrentReadSurface;
+    if (selector == kEGLDraw) return gCurrentDrawSurface.get();
+    if (selector == kEGLRead) return gCurrentReadSurface.get();
     setError(kEGLBadParameter);
     return nullptr;
 }
 
 EGLDisplay mosaicEGLGetCurrentDisplay() {
-    return gCurrentContext != nullptr ? static_cast<void*>(&gDisplayToken) : nullptr;
+    return gCurrentContext ? static_cast<void*>(&gDisplayToken) : nullptr;
 }
 
 EGLBoolean mosaicEGLQuerySurface(EGLDisplay display,
@@ -514,8 +493,8 @@ EGLBoolean mosaicEGLQuerySurface(EGLDisplay display,
         setError(kEGLBadDisplay);
         return kEGLFalse;
     }
-    auto* semanticSurface = retainedSurface(surface);
-    if (semanticSurface == nullptr) {
+    auto semanticSurface = retainSurface(surface);
+    if (!semanticSurface) {
         setError(kEGLBadSurface);
         return kEGLFalse;
     }
@@ -541,8 +520,8 @@ EGLBoolean mosaicEGLQueryContext(EGLDisplay display,
         setError(kEGLBadDisplay);
         return kEGLFalse;
     }
-    auto* semanticContext = retainedContext(context);
-    if (semanticContext == nullptr) {
+    auto semanticContext = retainContext(context);
+    if (!semanticContext) {
         setError(kEGLBadContext);
         return kEGLFalse;
     }
@@ -598,17 +577,17 @@ void* mosaicEGLGetProcAddress(const char* symbol) {
 }
 
 EGLBoolean mosaicEGLReleaseThread() {
-    if (gCurrentDrawSurface != nullptr) {
+    if (gCurrentDrawSurface) {
         auto status = gCurrentDrawSurface->graphics.clearCurrent();
         if (!status) {
             setError(kEGLBadAccess);
             return kEGLFalse;
         }
     }
-    if (gCurrentContext != nullptr) gCurrentContext->boundSurface = nullptr;
-    gCurrentContext = nullptr;
-    gCurrentDrawSurface = nullptr;
-    gCurrentReadSurface = nullptr;
+    if (gCurrentContext) gCurrentContext->boundSurface = nullptr;
+    gCurrentContext.reset();
+    gCurrentDrawSurface.reset();
+    gCurrentReadSurface.reset();
     setError(kEGLSuccess);
     return kEGLTrue;
 }
