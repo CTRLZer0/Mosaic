@@ -1,0 +1,79 @@
+/*
+ * Mosaic — AArch64 AOT32 encoder contracts.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/legacy32/AArch64Encoder.h>
+
+#include <cassert>
+#include <cstdint>
+
+using namespace mosaic::legacy32;
+
+int main() {
+    uint32_t word = 0;
+
+    assert(AArch64Encoder::nop() == 0xD503201FU);
+
+    assert(AArch64Encoder::branch(4, word));
+    assert(word == 0x14000001U);
+    assert(AArch64Encoder::branch(-4, word));
+    assert(word == 0x17FFFFFFU);
+    assert(AArch64Encoder::branchLink(8, word));
+    assert(word == 0x94000002U);
+
+    assert(AArch64Encoder::branchConditional(8, AOT32Condition::Equal, word));
+    assert(word == 0x54000040U);
+    assert(AArch64Encoder::branchConditional(-4, AOT32Condition::NotEqual, word));
+    assert(word == 0x54FFFFE1U);
+
+    assert(AArch64Encoder::addImmediate32(1, 2, 5, false, word));
+    assert(word == 0x11001441U);
+    assert(AArch64Encoder::addImmediate32(1, 2, 5, true, word));
+    assert(word == 0x31001441U);
+    assert(AArch64Encoder::subImmediate32(3, 4, 7, false, word));
+    assert(word == 0x51001C83U);
+    // CMP w2,#5 is the SUBS-immediate alias with Rd=WZR (31).
+    assert(AArch64Encoder::subImmediate32(31, 2, 5, true, word));
+    assert(word == 0x7100145FU);
+
+    assert(AArch64Encoder::addRegister32(0, 1, 2, false, word));
+    assert(word == 0x0B020020U);
+    assert(AArch64Encoder::addRegister32(0, 1, 2, true, word));
+    assert(word == 0x2B020020U);
+    assert(AArch64Encoder::subRegister32(0, 1, 2, false, word));
+    assert(word == 0x4B020020U);
+    assert(AArch64Encoder::subRegister32(0, 1, 2, true, word));
+    assert(word == 0x6B020020U);
+
+    assert(AArch64Encoder::movz32(3, 0x1234U, 0, word));
+    assert(word == 0x52824683U);
+    assert(AArch64Encoder::movz32(3, 0x1234U, 16, word));
+    assert(word == 0x52A24683U);
+    assert(AArch64Encoder::movk32(3, 0x5678U, 0, word));
+    assert(word == 0x728ACF03U);
+
+    assert(AArch64Encoder::branchRegister(5, word));
+    assert(word == 0xD61F00A0U);
+    assert(AArch64Encoder::branchLinkRegister(5, word));
+    assert(word == 0xD63F00A0U);
+    assert(AArch64Encoder::returnRegister(30, word));
+    assert(word == 0xD65F03C0U);
+
+    assert(AArch64Encoder::readNZCV(3, word));
+    assert(word == 0xD53B4203U);
+    assert(AArch64Encoder::writeNZCV(3, word));
+    assert(word == 0xD51B4203U);
+
+    // Fail closed rather than silently truncate fields.
+    assert(!AArch64Encoder::branch(2, word));
+    assert(!AArch64Encoder::branch(int64_t{1} << 27, word));
+    assert(!AArch64Encoder::branchConditional(int64_t{1} << 20,
+                                               AOT32Condition::Equal, word));
+    assert(!AArch64Encoder::branchConditional(4, AOT32Condition::Always, word));
+    assert(!AArch64Encoder::addImmediate32(0, 1, 4096, false, word));
+    assert(!AArch64Encoder::movz32(0, 1, 8, word));
+    assert(!AArch64Encoder::branchRegister(32, word));
+
+    return 0;
+}
