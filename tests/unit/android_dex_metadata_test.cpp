@@ -6,6 +6,7 @@
  * Module: builds a compact but structurally valid DEX class and verifies
  *         class/prototype/class_data resolution through executable code_item.
  * Changelog:
+ * - 2026-08-31: fix synthetic type_list sizing before indexed writes.
  * - 2026-08-31: initial launcher onCreate resolution contract.
  */
 #include <cstdint>
@@ -106,8 +107,6 @@ std::vector<uint8_t> makeLifecycleDex() {
 
     align4(bytes);
     const uint32_t parametersOffset = static_cast<uint32_t>(bytes.size());
-    write32(bytes, bytes.size(), 0);  // grows below before direct indexed writes
-    // Undo the placeholder technique by sizing the type_list explicitly.
     bytes.resize(parametersOffset + 8, 0);
     write32(bytes, parametersOffset, 1);
     write16(bytes, parametersOffset + 4, 3);  // Bundle type_idx.
