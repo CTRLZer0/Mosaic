@@ -18,6 +18,7 @@ on:
       - 'tests/hosted_webkit_contract.py'
       - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
       - 'tests/hosted_webkit_presentation_contract.py'
+      - 'tests/hosted_webkit_lease_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
   push:
     branches: [main]
@@ -37,6 +38,7 @@ on:
       - 'tests/hosted_webkit_contract.py'
       - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
       - 'tests/hosted_webkit_presentation_contract.py'
+      - 'tests/hosted_webkit_lease_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
 
 permissions:
@@ -62,6 +64,7 @@ jobs:
           python3 tests/hosted_webkit_contract.py
           python3 tests/hosted_webkit_desktop_bootstrap_contract.py
           python3 tests/hosted_webkit_presentation_contract.py
+          python3 tests/hosted_webkit_lease_contract.py
 
   iphoneos-facade-syntax:
     runs-on: macos-15
