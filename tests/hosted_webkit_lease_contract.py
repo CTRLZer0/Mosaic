@@ -72,4 +72,18 @@ for token in (
 ):
     require(core, token, "core lease defense")
 
+# No feature adapter may resurrect the old permissive convention where a
+# missing inputKey silently became the current generation. Adapters that need a
+# local defense use the same central predicate as the public entrypoint.
+for path in sorted(APPKIT.glob("MosaicHostedWebKit*.inc")):
+    text = read(path)
+    forbid(text, ": expectedKey;", f"permissive lease fallback in {path.name}")
+
+edge_cases = read(APPKIT / "MosaicHostedWebKitEdgeCases.inc")
+cookies = read(APPKIT / "MosaicHostedWebKitCookies.inc")
+require(edge_cases, "MosaicHostedWebViewPayloadMatchesCurrentLease(payload)",
+        "edge callback defense")
+require(cookies, "MosaicHostedWebViewPayloadMatchesCurrentLease(payload)",
+        "cookie/data-store callback defense")
+
 print("hosted system-WebKit generation lease contract: OK")
