@@ -7,6 +7,7 @@
  *         guest while making the host WKWebsiteDataStore the only persistent
  *         source of truth for browsing data and cookies.
  * Changelog:
+ * - 2026-08-31: reuse the composed generation-lease gate for cookie/data callbacks.
  * - 2026-08-31: forward cookie get/set/delete and browsing-data clearing to
  *               the generation-bound native WKWebView data store.
  */
@@ -288,10 +289,7 @@ static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     if ([kind isEqualToString:@"webViewCookieResult"] ||
         [kind isEqualToString:@"webViewCookieAck"] ||
         [kind isEqualToString:@"webViewDataStoreAck"]) {
-        NSString* expectedKey = MosaicHostedWebViewInputKey();
-        NSString* suppliedKey = [payload[@"inputKey"] isKindOfClass:NSString.class]
-            ? payload[@"inputKey"] : expectedKey;
-        if (suppliedKey.length > 0 && ![suppliedKey isEqualToString:expectedKey]) return YES;
+        if (!MosaicHostedWebViewPayloadMatchesCurrentLease(payload)) return YES;
         WKWebView* webView = MosaicHostedWeakWebViewLookup(payload);
         if (webView == nil) return YES;
         if ([kind isEqualToString:@"webViewDataStoreAck"])
