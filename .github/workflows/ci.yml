@@ -87,7 +87,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Validate extension plists
         run: |
-          plutil -lint apps/mobile-host/MosaicMobile.entitlements
+          plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
           plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
           plutil -lint ios/MosaicFileProvider/Sources/Info.plist
       - name: Device Lab wire and crypto contracts
