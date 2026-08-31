@@ -7,6 +7,8 @@
  */
 #include <mosaic/legacy32/ObjC32ABICatalog.h>
 
+#include <utility>
+
 #include <mosaic/legacy32/ObjCTypeEncoding.h>
 
 namespace mosaic::legacy32 {
@@ -41,13 +43,17 @@ core::Status ObjC32ABICatalog::add(ObjC32MethodABI descriptor) {
     auto status = ObjCTypeEncoding::parseMethod(descriptor.guestEncoding, parsed);
     if (!status) return status;
 
-    auto mapKey = key(descriptor.className, descriptor.selector, descriptor.classMethod);
-    auto [it, inserted] = entries_.emplace(std::move(mapKey), std::move(descriptor));
-    if (!inserted) {
-        if (it->second.guestEncoding == descriptor.guestEncoding) return core::Status::ok();
+    const auto mapKey = key(descriptor.className, descriptor.selector, descriptor.classMethod);
+    auto existing = entries_.find(mapKey);
+    if (existing != entries_.end()) {
+        if (existing->second.guestEncoding == descriptor.guestEncoding) {
+            return core::Status::ok();
+        }
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "Objective-C ABI catalog contains conflicting signatures");
     }
+
+    entries_.emplace(mapKey, std::move(descriptor));
     return core::Status::ok();
 }
 
