@@ -8,6 +8,7 @@
  *         lifecycle into one runtime session. Windowing, graphics transport,
  *         VFS and sandbox state remain owned by existing Mosaic subsystems.
  * Changelog:
+ * - 2026-08-31: attach Metal/GLES/Vulkan graphics targets to launcher WindowID.
  * - 2026-08-31: expose SurfaceSlot-first launcher frame publication.
  * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: retain launcher class ownership and resolved app-side onCreate override.
@@ -26,6 +27,7 @@
 #include <mosaic/android/AndroidActivityWindow.h>
 #include <mosaic/android/AndroidElf.h>
 #include <mosaic/android/AndroidExecution.h>
+#include <mosaic/android/AndroidGraphicsSurface.h>
 #include <mosaic/android/AndroidLaunch.h>
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/android/DexFile.h>
@@ -116,12 +118,29 @@ public:
                                         uint32_t surfaceWidth,
                                         uint32_t surfaceHeight);
 
-    /// Primary cross-runner path. Publishes one launcher BGRA frame into the
-    /// existing Mosaic SurfaceSlot transport consumed by the shared Metal host.
+    /// Attaches one GPU workload to the launcher's existing WindowServer ID.
+    /// PlatformUI -> NativeMetal, OpenGLES -> shared AngleProvider -> Metal,
+    /// Vulkan -> existing MoltenVK -> Metal. Reconfiguring never creates or
+    /// owns a second logical window.
+    core::Status configureLauncherGraphics(AndroidGraphicsAPI api,
+                                           uint32_t pixelWidth,
+                                           uint32_t pixelHeight);
+
+    /// Primary framework-UI cross-runner path. Lazily attaches PlatformUI and
+    /// publishes the BGRA frame through the shared SurfaceSlot transport.
     core::Status presentLauncherBGRA(std::span<const uint8_t> pixels,
                                      uint32_t width,
                                      uint32_t height,
                                      uint32_t sourceStride);
+
+    AndroidGraphicsSurface* launcherGraphicsSurface() noexcept {
+        return state_ != AndroidRuntimeSessionState::Terminated
+            ? launcherGraphics_.get() : nullptr;
+    }
+    const AndroidGraphicsSurface* launcherGraphicsSurface() const noexcept {
+        return state_ != AndroidRuntimeSessionState::Terminated
+            ? launcherGraphics_.get() : nullptr;
+    }
 
     core::Status flushPresentation();
 
@@ -158,6 +177,7 @@ private:
     std::unique_ptr<MosaicAndroidBackend> backend_;
     std::shared_ptr<AndroidExecutionContext> execution_;
     AndroidActivityWindowSession launcher_;
+    std::unique_ptr<AndroidGraphicsSurface> launcherGraphics_;
     AndroidObjectHandle launcherActivityHandle_ = 0;
     bool launcherOnCreateExecuted_ = false;
     bool launcherCreated_ = false;
