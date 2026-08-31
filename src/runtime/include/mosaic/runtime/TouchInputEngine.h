@@ -5,6 +5,7 @@
  *
  * Module: allocation-free touch contact arbitration and gesture semantics.
  * Changelog:
+ * - 2026-08-31: add intent-aware pointer commit, secondary tap and palm/stylus arbitration.
  * - 2026-08-31: initial frontend-owned touch state machine.
  */
 #pragma once
@@ -63,40 +64,43 @@ struct TouchAction {
 };
 
 struct TouchPolicy {
-    /// Number of simultaneous contacts retained by the engine. The storage is
-    /// fixed at compile time; a smaller value can be selected to reject noisy
-    /// or accidental extra contacts without allocating.
     std::size_t maxContacts = 10;
-
-    /// Two or more contacts become a scroll gesture. The pointer-down generated
-    /// by direct touch is closed before the first scroll delta is emitted.
     bool twoFingerScroll = true;
 
-    /// Platform adapters report deltas in host points. Keep gain here rather
-    /// than in a backend so all frontends share the same gesture semantics.
+    /// Finger contacts remain uncommitted very briefly. A second finger that
+    /// arrives during this chord window can become a gesture without leaking a
+    /// transient left click into the guest. Movement commits immediately.
+    double directCommitDelay = 0.045;
+    double directCommitDistance = 1.25;
+
+    /// Stylus contact is latency-sensitive and already has strong intent, so it
+    /// bypasses the finger chord window by default.
+    bool stylusImmediate = true;
+
+    /// Large new finger contacts are treated as palms. Existing contacts are
+    /// never discarded solely because their radius changes during a gesture.
+    double palmMajorRadius = 30.0;
+    bool ignoreFingerWhileStylusActive = true;
+    bool preferStylusOnContact = true;
+
+    /// Two-finger motion must cross a tiny intent threshold before scrolling.
+    /// Once active, the first emitted delta includes the full motion from the
+    /// gesture origin, so no real movement is lost.
+    double scrollActivationDistance = 2.0;
     double scrollGainX = 1.0;
     double scrollGainY = 1.0;
-
-    /// UIKit-style screen coordinates grow downward. Guests currently consume
-    /// positive vertical wheel deltas in the opposite direction.
     bool invertScrollY = true;
-
-    /// Ignore numerically insignificant centroid changes while retaining every
-    /// real sub-pixel movement above machine noise. This is not a touch slop or
-    /// dead zone and therefore does not reduce precision.
     double scrollEpsilon = 1e-7;
+
+    /// A stationary, short two-finger chord becomes a secondary click. This is
+    /// decided before any scroll action is emitted.
+    bool twoFingerTapSecondaryClick = true;
+    double secondaryTapMaxDuration = 0.32;
 };
 
 /// Frontend-owned touch state machine. It has no knowledge of UIKit, AppKit,
 /// Qt, the guest transport, or any rendering backend. Adapters feed contact
-/// frames and translate the returned actions into their local event protocol.
-///
-/// Important invariants:
-/// - a direct pointer sequence has exactly one down and one matching up;
-/// - entering multi-touch scrolling closes an active pointer sequence first;
-/// - after a multi-touch gesture collapses to one finger, that remaining finger
-///   is suppressed until all contacts are released, preventing phantom clicks;
-/// - all storage is fixed-size and processing is allocation-free.
+/// frames and translate returned actions into their local event protocol.
 class TouchInputEngine {
 public:
     static constexpr std::size_t kStorageContacts = 10;
@@ -118,49 +122,76 @@ public:
 
     void reset() noexcept {
         contacts_ = {};
-        mode_ = Mode::Idle;
-        primaryId_ = 0;
-        pointerDown_ = false;
-        suppressUntilAllReleased_ = false;
-        scrollCentroidValid_ = false;
-        scrollCentroid_ = {};
+        resetInteractionState();
     }
 
     bool pointerSequenceActive() const noexcept { return pointerDown_; }
+    bool pointerIntentArmed() const noexcept { return mode_ == Mode::ArmedPointer; }
     std::size_t activeContactCount() const noexcept { return activeCount(); }
+
+    /// Monotonic timestamp at which an armed finger should be committed even if
+    /// it remains stationary. Zero means no frontend wakeup is required.
+    double nextCommitDeadline() const noexcept {
+        if (mode_ != Mode::ArmedPointer) return 0.0;
+        return primaryStartTimestamp_ + policy_.directCommitDelay;
+    }
+
+    /// Lets a frontend timer commit a stationary press without embedding any
+    /// scheduler or platform run-loop dependency in the engine itself.
+    Result advanceTime(double timestamp) noexcept {
+        Result result{};
+        if (!std::isfinite(timestamp) || mode_ != Mode::ArmedPointer) return result;
+        const Contact* primary = findConst(primaryId_);
+        if (primary == nullptr || !primary->active) return result;
+        if (timestamp + 1e-9 < nextCommitDeadline()) return result;
+        commitArmedPointer(result, *primary, timestamp, false);
+        return result;
+    }
 
     Result processFrame(const TouchSample* samples, std::size_t sampleCount) noexcept {
         Result result{};
         if (samples == nullptr || sampleCount == 0) return result;
 
+        bool frameBeginsStylus = false;
+        double newestTimestamp = 0.0;
+        for (std::size_t i = 0; i < sampleCount; ++i) {
+            const TouchSample& sample = samples[i];
+            if (!validSample(sample)) continue;
+            newestTimestamp = std::max(newestTimestamp, sample.timestamp);
+            frameBeginsStylus |= sample.phase == TouchPhase::Began &&
+                                sample.tool == TouchTool::Stylus;
+        }
+
+        if (frameBeginsStylus && policy_.preferStylusOnContact && !hasActiveStylus()) {
+            preemptNonStylusForStylus(result, newestTimestamp);
+        }
+
         const std::size_t beforeCount = activeCount();
         const Mode beforeMode = mode_;
         const InputPoint beforeCentroid = centroid();
-        const bool beforeCentroidValid = beforeCount >= 2;
 
         bool primaryMoved = false;
         bool primaryEnded = false;
+        bool primaryCancelled = false;
         InputPoint primaryTerminalPoint{};
         TouchTool primaryTerminalTool = TouchTool::Unknown;
         double primaryTerminalPressure = 0.0;
         double primaryTerminalTimestamp = 0.0;
         bool anyBegan = false;
         bool anyCancelled = false;
-        double newestTimestamp = 0.0;
 
         for (std::size_t i = 0; i < sampleCount; ++i) {
             const TouchSample& sample = samples[i];
             if (!validSample(sample)) continue;
-            newestTimestamp = std::max(newestTimestamp, sample.timestamp);
-            anyBegan |= sample.phase == TouchPhase::Began;
-            anyCancelled |= sample.phase == TouchPhase::Cancelled;
 
             Contact* contact = find(sample.id);
             if (sample.phase == TouchPhase::Began) {
+                if (shouldRejectNewContact(sample, frameBeginsStylus)) continue;
                 if (contact == nullptr) contact = allocate(sample.id);
                 if (contact == nullptr) continue;
                 update(*contact, sample);
                 contact->active = true;
+                anyBegan = true;
                 continue;
             }
 
@@ -170,12 +201,14 @@ public:
                 primaryMoved |= sample.phase == TouchPhase::Moved;
                 if (sample.phase == TouchPhase::Ended || sample.phase == TouchPhase::Cancelled) {
                     primaryEnded = true;
+                    primaryCancelled = sample.phase == TouchPhase::Cancelled;
                     primaryTerminalPoint = sample.point;
                     primaryTerminalTool = sample.tool;
                     primaryTerminalPressure = sample.pressure;
                     primaryTerminalTimestamp = sample.timestamp;
                 }
             }
+            anyCancelled |= sample.phase == TouchPhase::Cancelled;
             if (sample.phase == TouchPhase::Ended || sample.phase == TouchPhase::Cancelled) {
                 contact->active = false;
             }
@@ -185,11 +218,14 @@ public:
 
         if (anyCancelled && pointerDown_) {
             const Contact* primary = findConst(primaryId_);
-            const InputPoint point = primaryEnded ? primaryTerminalPoint
-                : (primary != nullptr ? primary->point : InputPoint{});
-            emit(result, TouchActionKind::PointerUp, point, {}, 0, 0,
-                 primaryEnded ? primaryTerminalTool : (primary != nullptr ? primary->tool : TouchTool::Unknown),
-                 primaryEnded ? primaryTerminalPressure : (primary != nullptr ? primary->pressure : 0.0),
+            emit(result, TouchActionKind::PointerUp,
+                 primaryEnded ? primaryTerminalPoint :
+                     (primary != nullptr ? primary->point : primaryStartPoint_),
+                 {}, 0, 0,
+                 primaryEnded ? primaryTerminalTool :
+                     (primary != nullptr ? primary->tool : primaryTool_),
+                 primaryEnded ? primaryTerminalPressure :
+                     (primary != nullptr ? primary->pressure : 0.0),
                  primaryEnded ? primaryTerminalTimestamp : newestTimestamp);
             pointerDown_ = false;
         }
@@ -197,21 +233,22 @@ public:
         if (policy_.twoFingerScroll && afterCount >= 2) {
             if (beforeMode == Mode::DirectPointer && pointerDown_) {
                 const Contact* primary = findConst(primaryId_);
-                const InputPoint point = primary != nullptr ? primary->point : primaryTerminalPoint;
-                emit(result, TouchActionKind::PointerUp, point, {}, 0, 0,
-                     primary != nullptr ? primary->tool : primaryTerminalTool,
-                     primary != nullptr ? primary->pressure : primaryTerminalPressure,
+                emit(result, TouchActionKind::PointerUp,
+                     primary != nullptr ? primary->point : primaryStartPoint_,
+                     {}, 0, 0,
+                     primary != nullptr ? primary->tool : primaryTool_,
+                     primary != nullptr ? primary->pressure : 0.0,
                      newestTimestamp);
                 pointerDown_ = false;
             }
+            const InputPoint now = centroid();
+            if (beforeMode != Mode::Scroll) {
+                beginScrollGesture(now, newestTimestamp);
+            } else {
+                updateScrollGesture(result, now, beforeCentroid, newestTimestamp);
+            }
             mode_ = Mode::Scroll;
             suppressUntilAllReleased_ = true;
-            const InputPoint now = centroid();
-            if (beforeCentroidValid && beforeMode == Mode::Scroll && scrollCentroidValid_) {
-                emitScrollIfNeeded(result, now, scrollCentroid_, newestTimestamp);
-            } else if (beforeCentroidValid && beforeMode == Mode::Scroll) {
-                emitScrollIfNeeded(result, now, beforeCentroid, newestTimestamp);
-            }
             scrollCentroid_ = now;
             scrollCentroidValid_ = true;
             return result;
@@ -220,9 +257,8 @@ public:
         if (beforeMode == Mode::Scroll || mode_ == Mode::Scroll) {
             scrollCentroidValid_ = false;
             if (afterCount == 0) {
-                mode_ = Mode::Idle;
-                suppressUntilAllReleased_ = false;
-                primaryId_ = 0;
+                finishScrollGesture(result, newestTimestamp);
+                resetInteractionState();
             } else {
                 mode_ = Mode::Suppressed;
                 suppressUntilAllReleased_ = true;
@@ -232,21 +268,59 @@ public:
 
         if (suppressUntilAllReleased_) {
             if (afterCount == 0) {
-                suppressUntilAllReleased_ = false;
-                mode_ = Mode::Idle;
-                primaryId_ = 0;
+                finishScrollGesture(result, newestTimestamp);
+                resetInteractionState();
             }
             return result;
         }
 
-        if (beforeCount == 0 && afterCount == 1 && anyBegan) {
+        if (beforeCount == 0 && afterCount >= 1 && anyBegan) {
             const Contact* primary = firstActive();
             if (primary != nullptr) {
                 primaryId_ = primary->id;
-                mode_ = Mode::DirectPointer;
-                pointerDown_ = true;
-                emit(result, TouchActionKind::PointerDown, primary->point, {}, 1, 0,
-                     primary->tool, primary->pressure, primary->timestamp);
+                primaryStartPoint_ = primary->point;
+                primaryStartTimestamp_ = primary->timestamp;
+                primaryTool_ = primary->tool;
+                const bool immediate =
+                    (primary->tool == TouchTool::Stylus && policy_.stylusImmediate) ||
+                    primary->tool == TouchTool::IndirectPointer ||
+                    policy_.directCommitDelay <= 0.0;
+                if (immediate) {
+                    mode_ = Mode::DirectPointer;
+                    pointerDown_ = true;
+                    emit(result, TouchActionKind::PointerDown, primary->point, {}, 1, 0,
+                         primary->tool, primary->pressure, primary->timestamp);
+                } else {
+                    mode_ = Mode::ArmedPointer;
+                }
+            }
+            return result;
+        }
+
+        if (mode_ == Mode::ArmedPointer) {
+            if (primaryEnded || afterCount == 0) {
+                if (!primaryCancelled && primaryEnded) {
+                    emit(result, TouchActionKind::PointerDown, primaryStartPoint_, {}, 1, 0,
+                         primaryTerminalTool, primaryTerminalPressure,
+                         primaryTerminalTimestamp);
+                    emit(result, TouchActionKind::PointerUp, primaryTerminalPoint, {}, 0, 0,
+                         primaryTerminalTool, primaryTerminalPressure,
+                         primaryTerminalTimestamp);
+                }
+                resetDirectPointer(afterCount != 0);
+                return result;
+            }
+
+            if (primaryMoved) {
+                const Contact* primary = findConst(primaryId_);
+                if (primary != nullptr) {
+                    const double travel = distance(primary->point, primaryStartPoint_);
+                    const bool movedEnough = travel >= policy_.directCommitDistance;
+                    const bool waitedEnough = primary->timestamp + 1e-9 >= nextCommitDeadline();
+                    if (movedEnough || waitedEnough) {
+                        commitArmedPointer(result, *primary, primary->timestamp, true);
+                    }
+                }
             }
             return result;
         }
@@ -255,17 +329,18 @@ public:
             if (primaryEnded || afterCount == 0) {
                 if (pointerDown_) {
                     const Contact* primary = findConst(primaryId_);
-                    const InputPoint point = primaryEnded ? primaryTerminalPoint
-                        : (primary != nullptr ? primary->point : InputPoint{});
-                    emit(result, TouchActionKind::PointerUp, point, {}, 0, 0,
-                         primaryEnded ? primaryTerminalTool : (primary != nullptr ? primary->tool : TouchTool::Unknown),
-                         primaryEnded ? primaryTerminalPressure : (primary != nullptr ? primary->pressure : 0.0),
+                    emit(result, TouchActionKind::PointerUp,
+                         primaryEnded ? primaryTerminalPoint :
+                             (primary != nullptr ? primary->point : primaryStartPoint_),
+                         {}, 0, 0,
+                         primaryEnded ? primaryTerminalTool :
+                             (primary != nullptr ? primary->tool : primaryTool_),
+                         primaryEnded ? primaryTerminalPressure :
+                             (primary != nullptr ? primary->pressure : 0.0),
                          primaryEnded ? primaryTerminalTimestamp : newestTimestamp);
                 }
                 pointerDown_ = false;
-                primaryId_ = 0;
-                mode_ = afterCount == 0 ? Mode::Idle : Mode::Suppressed;
-                suppressUntilAllReleased_ = afterCount != 0;
+                resetDirectPointer(afterCount != 0);
                 return result;
             }
 
@@ -283,6 +358,7 @@ public:
 private:
     enum class Mode : std::uint8_t {
         Idle,
+        ArmedPointer,
         DirectPointer,
         Scroll,
         Suppressed,
@@ -300,18 +376,60 @@ private:
 
     static TouchPolicy sanitize(TouchPolicy policy) noexcept {
         policy.maxContacts = std::clamp<std::size_t>(policy.maxContacts, 1, kStorageContacts);
+        sanitizeNonNegative(policy.directCommitDelay, 0.045);
+        sanitizeNonNegative(policy.directCommitDistance, 1.25);
+        sanitizeNonNegative(policy.palmMajorRadius, 30.0);
+        sanitizeNonNegative(policy.scrollActivationDistance, 2.0);
         if (!std::isfinite(policy.scrollGainX)) policy.scrollGainX = 1.0;
         if (!std::isfinite(policy.scrollGainY)) policy.scrollGainY = 1.0;
-        if (!std::isfinite(policy.scrollEpsilon) || policy.scrollEpsilon < 0.0) {
-            policy.scrollEpsilon = 1e-7;
-        }
+        sanitizeNonNegative(policy.scrollEpsilon, 1e-7);
+        sanitizeNonNegative(policy.secondaryTapMaxDuration, 0.32);
         return policy;
     }
 
+    static void sanitizeNonNegative(double& value, double fallback) noexcept {
+        if (!std::isfinite(value) || value < 0.0) value = fallback;
+    }
+
     static bool validSample(const TouchSample& sample) noexcept {
-        return sample.id != 0 && std::isfinite(sample.point.x) && std::isfinite(sample.point.y) &&
-               std::isfinite(sample.timestamp) && std::isfinite(sample.pressure) &&
-               std::isfinite(sample.majorRadius);
+        return sample.id != 0 && std::isfinite(sample.point.x) &&
+               std::isfinite(sample.point.y) && std::isfinite(sample.timestamp) &&
+               std::isfinite(sample.pressure) && std::isfinite(sample.majorRadius);
+    }
+
+    bool shouldRejectNewContact(const TouchSample& sample,
+                                bool frameBeginsStylus) const noexcept {
+        if (sample.tool != TouchTool::Finger) return false;
+        if (policy_.palmMajorRadius > 0.0 &&
+            sample.majorRadius >= policy_.palmMajorRadius) return true;
+        if (policy_.ignoreFingerWhileStylusActive &&
+            (hasActiveStylus() || frameBeginsStylus)) return true;
+        return false;
+    }
+
+    bool hasActiveStylus() const noexcept {
+        for (const Contact& contact : contacts_) {
+            if (contact.active && contact.tool == TouchTool::Stylus) return true;
+        }
+        return false;
+    }
+
+    void preemptNonStylusForStylus(Result& result, double timestamp) noexcept {
+        bool removed = false;
+        if (pointerDown_) {
+            const Contact* primary = findConst(primaryId_);
+            emit(result, TouchActionKind::PointerUp,
+                 primary != nullptr ? primary->point : primaryStartPoint_, {}, 0, 0,
+                 primary != nullptr ? primary->tool : primaryTool_,
+                 primary != nullptr ? primary->pressure : 0.0, timestamp);
+        }
+        for (Contact& contact : contacts_) {
+            if (contact.active && contact.tool != TouchTool::Stylus) {
+                contact.active = false;
+                removed = true;
+            }
+        }
+        if (removed) resetInteractionState(false);
     }
 
     Contact* find(std::uint64_t id) noexcept {
@@ -329,9 +447,7 @@ private:
     }
 
     Contact* allocate(std::uint64_t id) noexcept {
-        std::size_t retained = 0;
-        for (const Contact& contact : contacts_) retained += contact.active ? 1u : 0u;
-        if (retained >= policy_.maxContacts) return nullptr;
+        if (activeCount() >= policy_.maxContacts) return nullptr;
         for (Contact& contact : contacts_) {
             if (!contact.active) {
                 contact = {};
@@ -379,6 +495,60 @@ private:
         return center;
     }
 
+    static double distance(InputPoint a, InputPoint b) noexcept {
+        return std::hypot(a.x - b.x, a.y - b.y);
+    }
+
+    void commitArmedPointer(Result& result,
+                            const Contact& primary,
+                            double timestamp,
+                            bool includeMove) noexcept {
+        if (mode_ != Mode::ArmedPointer) return;
+        emit(result, TouchActionKind::PointerDown, primaryStartPoint_, {}, 1, 0,
+             primary.tool, primary.pressure, timestamp);
+        pointerDown_ = true;
+        mode_ = Mode::DirectPointer;
+        if (includeMove && distance(primary.point, primaryStartPoint_) > 0.0) {
+            emit(result, TouchActionKind::PointerMove, primary.point, {}, 1, 0,
+                 primary.tool, primary.pressure, timestamp);
+        }
+    }
+
+    void beginScrollGesture(InputPoint centroidPoint, double timestamp) noexcept {
+        scrollStartCentroid_ = centroidPoint;
+        scrollCentroid_ = centroidPoint;
+        scrollCentroidValid_ = true;
+        scrollStartTimestamp_ = timestamp;
+        scrollActivated_ = false;
+        secondaryTapCandidate_ = policy_.twoFingerTapSecondaryClick;
+    }
+
+    void updateScrollGesture(Result& result,
+                             InputPoint now,
+                             InputPoint beforeCentroid,
+                             double timestamp) noexcept {
+        if (!scrollActivated_) {
+            const double travel = distance(now, scrollStartCentroid_);
+            if (travel < policy_.scrollActivationDistance) return;
+            scrollActivated_ = true;
+            secondaryTapCandidate_ = false;
+            emitScrollIfNeeded(result, now, scrollStartCentroid_, timestamp);
+            return;
+        }
+        const InputPoint previous = scrollCentroidValid_ ? scrollCentroid_ : beforeCentroid;
+        emitScrollIfNeeded(result, now, previous, timestamp);
+    }
+
+    void finishScrollGesture(Result& result, double timestamp) noexcept {
+        if (!secondaryTapCandidate_ || scrollActivated_ || !std::isfinite(timestamp)) return;
+        const double duration = std::max(0.0, timestamp - scrollStartTimestamp_);
+        if (duration > policy_.secondaryTapMaxDuration) return;
+        emit(result, TouchActionKind::PointerDown, scrollStartCentroid_, {}, 2, 1,
+             TouchTool::Finger, 0.0, timestamp);
+        emit(result, TouchActionKind::PointerUp, scrollStartCentroid_, {}, 0, 1,
+             TouchTool::Finger, 0.0, timestamp);
+    }
+
     void emitScrollIfNeeded(Result& result,
                             InputPoint now,
                             InputPoint previous,
@@ -394,6 +564,33 @@ private:
              TouchTool::Finger, 0.0, timestamp);
     }
 
+    void resetDirectPointer(bool suppress) noexcept {
+        mode_ = suppress ? Mode::Suppressed : Mode::Idle;
+        primaryId_ = 0;
+        primaryStartPoint_ = {};
+        primaryStartTimestamp_ = 0.0;
+        primaryTool_ = TouchTool::Unknown;
+        pointerDown_ = false;
+        suppressUntilAllReleased_ = suppress;
+    }
+
+    void resetInteractionState(bool clearContacts = false) noexcept {
+        if (clearContacts) contacts_ = {};
+        mode_ = Mode::Idle;
+        primaryId_ = 0;
+        primaryStartPoint_ = {};
+        primaryStartTimestamp_ = 0.0;
+        primaryTool_ = TouchTool::Unknown;
+        pointerDown_ = false;
+        suppressUntilAllReleased_ = false;
+        scrollCentroidValid_ = false;
+        scrollCentroid_ = {};
+        scrollStartCentroid_ = {};
+        scrollStartTimestamp_ = 0.0;
+        scrollActivated_ = false;
+        secondaryTapCandidate_ = false;
+    }
+
     static void emit(Result& result,
                      TouchActionKind kind,
                      InputPoint point,
@@ -405,14 +602,7 @@ private:
                      double timestamp) noexcept {
         if (result.count >= result.actions.size()) return;
         result.actions[result.count++] = {
-            kind,
-            point,
-            delta,
-            buttons,
-            button,
-            tool,
-            pressure,
-            timestamp,
+            kind, point, delta, buttons, button, tool, pressure, timestamp,
         };
     }
 
@@ -420,10 +610,17 @@ private:
     std::array<Contact, kStorageContacts> contacts_{};
     Mode mode_ = Mode::Idle;
     std::uint64_t primaryId_ = 0;
+    InputPoint primaryStartPoint_{};
+    double primaryStartTimestamp_ = 0.0;
+    TouchTool primaryTool_ = TouchTool::Unknown;
     bool pointerDown_ = false;
     bool suppressUntilAllReleased_ = false;
     bool scrollCentroidValid_ = false;
     InputPoint scrollCentroid_{};
+    InputPoint scrollStartCentroid_{};
+    double scrollStartTimestamp_ = 0.0;
+    bool scrollActivated_ = false;
+    bool secondaryTapCandidate_ = false;
 };
 
 }  // namespace mosaic::runtime
