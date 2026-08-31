@@ -6,6 +6,7 @@
  * Module: C-compatible AAssetManager/AAsset entry points backed by one
  *         AndroidAssetManager handle. Guest assets never receive host paths.
  * Changelog:
+ * - 2026-09-01: expose AAssetDir open/next/rewind/close over indexed snapshots.
  * - 2026-09-01: define the opaque manager handle before guest ABI entry points.
  * - 2026-09-01: initial resolver and AAsset lifetime/cursor implementation.
  */
@@ -31,7 +32,12 @@ struct AndroidAssetHandle {
     AndroidAsset asset;
 };
 
+struct AndroidAssetDirectoryHandle {
+    AndroidAssetDirectory directory;
+};
+
 using AAssetManagerOpenFn = AndroidAssetHandle* (*)(AndroidAssetManagerHandle*, const char*, int);
+using AAssetManagerOpenDirFn = AndroidAssetDirectoryHandle* (*)(AndroidAssetManagerHandle*, const char*);
 using AAssetReadFn = int (*)(AndroidAssetHandle*, void*, size_t);
 using AAssetSeekFn = int64_t (*)(AndroidAssetHandle*, int64_t, int);
 using AAssetLengthFn = int64_t (*)(AndroidAssetHandle*);
@@ -39,10 +45,15 @@ using AAssetBufferFn = const void* (*)(AndroidAssetHandle*);
 using AAssetAllocatedFn = int (*)(AndroidAssetHandle*);
 using AAssetOpenFdFn = int (*)(AndroidAssetHandle*, int64_t*, int64_t*);
 using AAssetCloseFn = void (*)(AndroidAssetHandle*);
+using AAssetDirNextFn = const char* (*)(AndroidAssetDirectoryHandle*);
+using AAssetDirRewindFn = void (*)(AndroidAssetDirectoryHandle*);
+using AAssetDirCloseFn = void (*)(AndroidAssetDirectoryHandle*);
 
 AndroidAssetHandle* mosaicAAssetManagerOpen(AndroidAssetManagerHandle* manager,
                                             const char* filename,
                                             int mode);
+AndroidAssetDirectoryHandle* mosaicAAssetManagerOpenDir(AndroidAssetManagerHandle* manager,
+                                                        const char* directoryName);
 int mosaicAAssetRead(AndroidAssetHandle* asset, void* buffer, size_t count);
 int64_t mosaicAAssetSeek(AndroidAssetHandle* asset, int64_t offset, int whence);
 int64_t mosaicAAssetGetLength(AndroidAssetHandle* asset);
@@ -53,6 +64,9 @@ int mosaicAAssetOpenFileDescriptor(AndroidAssetHandle* asset,
                                    int64_t* start,
                                    int64_t* length);
 void mosaicAAssetClose(AndroidAssetHandle* asset);
+const char* mosaicAAssetDirGetNextFileName(AndroidAssetDirectoryHandle* directory);
+void mosaicAAssetDirRewind(AndroidAssetDirectoryHandle* directory);
+void mosaicAAssetDirClose(AndroidAssetDirectoryHandle* directory);
 
 template <typename Function>
 void* functionAddress(Function function) noexcept {
@@ -79,6 +93,19 @@ AndroidAssetHandle* mosaicAAssetManagerOpen(AndroidAssetManagerHandle* manager,
     auto* handle = new (std::nothrow) AndroidAssetHandle;
     if (handle == nullptr) return nullptr;
     const auto status = manager->manager.open(filename, accessModeFromInt(mode), handle->asset);
+    if (!status) {
+        delete handle;
+        return nullptr;
+    }
+    return handle;
+}
+
+AndroidAssetDirectoryHandle* mosaicAAssetManagerOpenDir(AndroidAssetManagerHandle* manager,
+                                                        const char* directoryName) {
+    if (manager == nullptr || directoryName == nullptr) return nullptr;
+    auto* handle = new (std::nothrow) AndroidAssetDirectoryHandle;
+    if (handle == nullptr) return nullptr;
+    const auto status = manager->manager.openDirectory(directoryName, handle->directory);
     if (!status) {
         delete handle;
         return nullptr;
@@ -135,6 +162,18 @@ void mosaicAAssetClose(AndroidAssetHandle* asset) {
     delete asset;
 }
 
+const char* mosaicAAssetDirGetNextFileName(AndroidAssetDirectoryHandle* directory) {
+    return directory != nullptr ? directory->directory.nextFileName() : nullptr;
+}
+
+void mosaicAAssetDirRewind(AndroidAssetDirectoryHandle* directory) {
+    if (directory != nullptr) directory->directory.rewind();
+}
+
+void mosaicAAssetDirClose(AndroidAssetDirectoryHandle* directory) {
+    delete directory;
+}
+
 }  // namespace
 
 core::Status createAndroidAssetManagerHandle(
@@ -161,8 +200,9 @@ void destroyAndroidAssetManagerHandle(AndroidAssetManagerHandle* handle) noexcep
 }
 
 bool isAndroidAssetSymbol(std::string_view symbol) noexcept {
-    constexpr std::array<std::string_view, 12> kSymbols = {
+    constexpr std::array<std::string_view, 16> kSymbols = {
         "AAssetManager_open",
+        "AAssetManager_openDir",
         "AAsset_read",
         "AAsset_seek",
         "AAsset_seek64",
@@ -174,6 +214,9 @@ bool isAndroidAssetSymbol(std::string_view symbol) noexcept {
         "AAsset_isAllocated",
         "AAsset_openFileDescriptor",
         "AAsset_openFileDescriptor64",
+        "AAssetDir_getNextFileName",
+        "AAssetDir_rewind",
+        "AAssetDir_close",
     };
     if (symbol == "AAsset_close") return true;
     return std::find(kSymbols.begin(), kSymbols.end(), symbol) != kSymbols.end();
@@ -182,6 +225,7 @@ bool isAndroidAssetSymbol(std::string_view symbol) noexcept {
 void* resolveAndroidAssetSymbol(std::string_view symbol) noexcept {
     if (symbol.empty() || symbol.find('\0') != std::string_view::npos) return nullptr;
     if (symbol == "AAssetManager_open") return functionAddress<AAssetManagerOpenFn>(&mosaicAAssetManagerOpen);
+    if (symbol == "AAssetManager_openDir") return functionAddress<AAssetManagerOpenDirFn>(&mosaicAAssetManagerOpenDir);
     if (symbol == "AAsset_read") return functionAddress<AAssetReadFn>(&mosaicAAssetRead);
     if (symbol == "AAsset_seek" || symbol == "AAsset_seek64") {
         return functionAddress<AAssetSeekFn>(&mosaicAAssetSeek);
@@ -198,6 +242,9 @@ void* resolveAndroidAssetSymbol(std::string_view symbol) noexcept {
         return functionAddress<AAssetOpenFdFn>(&mosaicAAssetOpenFileDescriptor);
     }
     if (symbol == "AAsset_close") return functionAddress<AAssetCloseFn>(&mosaicAAssetClose);
+    if (symbol == "AAssetDir_getNextFileName") return functionAddress<AAssetDirNextFn>(&mosaicAAssetDirGetNextFileName);
+    if (symbol == "AAssetDir_rewind") return functionAddress<AAssetDirRewindFn>(&mosaicAAssetDirRewind);
+    if (symbol == "AAssetDir_close") return functionAddress<AAssetDirCloseFn>(&mosaicAAssetDirClose);
     return nullptr;
 }
 
