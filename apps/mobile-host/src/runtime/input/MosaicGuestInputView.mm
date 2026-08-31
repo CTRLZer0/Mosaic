@@ -5,6 +5,7 @@
  *
  * Module: UIKit touch/keyboard sampling and scheduling for guest input.
  * Changelog:
+ * - 2026-08-31: preserve transparent overlay hit-testing for WindowServer/Metal surfaces.
  * - 2026-08-31: extract adapter from MosaicGuestConsoleController.
  */
 #import "MosaicGuestInputView.h"
@@ -73,6 +74,11 @@ static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
+        // Input is an overlay above Metal/WindowServer surfaces, never a visual
+        // backing layer. UIImageView/CALayer default opacity would hide them.
+        self.opaque = NO;
+        self.layer.opaque = NO;
+        self.backgroundColor = UIColor.clearColor;
         self.multipleTouchEnabled = YES;
         self.userInteractionEnabled = YES;
         if (@available(iOS 13.0, *)) {
@@ -162,6 +168,11 @@ static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
 }
 
 - (BOOL)canBecomeFirstResponder { return YES; }
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent* _Nullable)event {
+    (void)event;
+    return CGRectContainsPoint(self.bounds, point);
+}
 
 - (UIView* _Nullable)inputView {
     // Keep the view first responder so a hardware keyboard/trackpad can feed
