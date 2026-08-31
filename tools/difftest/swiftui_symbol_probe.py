@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Collect deterministic SwiftUI ABI observations from a macOS Swift fixture.
+"""Collect deterministic SwiftUI ABI observations from a macOS oracle corpus.
 
-This probe is deliberately discovery-only. It records symbols emitted by the
-installed Apple toolchain and never labels them semantically executable; the
-SemanticContractRegistry still requires HostExact/DifferentiallyVerified/BuiltIn
-trust before runtime routing may consume an observation.
+The default corpus is Mosaic Compatibility Studio, a real repository-owned
+SwiftUI macOS application. Focused source fixtures and prebuilt binaries remain
+available for narrow probes. Observations are discovery-only and never become
+executable semantic contracts without the normal Mosaic trust promotion path.
 """
 
 from __future__ import annotations
@@ -20,23 +20,42 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+DEFAULT_CORPUS = "compatibility-studio"
 SWIFT_SYMBOL_RE = re.compile(r"(?:^|\s)(?P<symbol>_?\$[sS][^\s]+)$")
+
+
+def repository_root() -> Path:
+    script = Path(__file__).resolve()
+    for parent in script.parents:
+        if (parent / "macos" / "project.yml").is_file():
+            return parent
+    return Path.cwd()
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="mosaic-swiftui-symbol-probe", description=__doc__)
-    parser.add_argument("--fixture", required=True, type=Path, help="SwiftUI Swift source fixture")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--fixture", type=Path, help="compile one focused SwiftUI Swift source fixture")
+    source.add_argument("--binary", type=Path, help="inspect an already-built macOS executable")
+    source.add_argument(
+        "--corpus",
+        choices=[DEFAULT_CORPUS],
+        help=f"repository-owned oracle corpus (default: {DEFAULT_CORPUS})",
+    )
+    parser.add_argument("--repo-root", type=Path, default=repository_root(),
+                        help="Mosaic repository root used by repository-owned corpora")
     parser.add_argument("--output", type=Path, help="write JSON observation to this path")
-    parser.add_argument("--deployment-target", default="13.0", help="macOS deployment target")
-    parser.add_argument("--keep-binary", type=Path, help="optionally copy the compiled probe binary")
+    parser.add_argument("--deployment-target", default="14.0", help="macOS deployment target")
+    parser.add_argument("--keep-binary", type=Path, help="optionally copy the inspected binary")
     return parser.parse_args(argv)
 
 
-def run(command: list[str], *, text: bool = True) -> str:
+def run(command: list[str], *, cwd: Path | None = None, text: bool = True) -> str:
     completed = subprocess.run(
         command,
         check=False,
+        cwd=str(cwd) if cwd is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=text,
@@ -62,8 +81,6 @@ def parse_nm_undefined(output: str) -> list[str]:
         stripped = line.strip()
         if not stripped:
             continue
-        # `nm -u` normally emits only the symbol, while some tool versions add
-        # an undefined marker. Match the final Swift-mangled token in either form.
         match = SWIFT_SYMBOL_RE.search(stripped)
         if match is None:
             continue
@@ -78,20 +95,26 @@ def demangle(symbols: Iterable[str]) -> dict[str, str]:
     for symbol in symbols:
         candidate = symbol[1:] if symbol.startswith("_$") else symbol
         text = run(xcrun("swift-demangle", candidate)).strip()
-        # swift-demangle commonly prints `$s... ---> Human.Name`; retain only
-        # the stable human-readable side when available.
         result[symbol] = text.split("--->", 1)[-1].strip() if text else ""
     return result
 
 
 def toolchain_metadata() -> dict[str, str]:
-    metadata: dict[str, str] = {}
-    metadata["macOS"] = platform.mac_ver()[0]
-    metadata["machine"] = platform.machine()
-    metadata["sdkVersion"] = run(xcrun("--sdk", "macosx", "--show-sdk-version")).strip()
-    metadata["sdkPath"] = run(xcrun("--sdk", "macosx", "--show-sdk-path")).strip()
-    metadata["swiftVersion"] = run(xcrun("swiftc", "--version")).splitlines()[0].strip()
-    return metadata
+    return {
+        "macOS": platform.mac_ver()[0],
+        "machine": platform.machine(),
+        "sdkVersion": run(xcrun("--sdk", "macosx", "--show-sdk-version")).strip(),
+        "sdkPath": run(xcrun("--sdk", "macosx", "--show-sdk-path")).strip(),
+        "swiftVersion": run(xcrun("swiftc", "--version")).splitlines()[0].strip(),
+        "xcodeVersion": " | ".join(run(["xcodebuild", "-version"]).splitlines()),
+    }
+
+
+def require_macos_toolchain() -> None:
+    if platform.system() != "Darwin":
+        raise RuntimeError("SwiftUI symbol probing requires macOS/Xcode")
+    if shutil.which("xcrun") is None or shutil.which("xcodebuild") is None:
+        raise RuntimeError("Xcode command-line tools are unavailable")
 
 
 def build_fixture(fixture: Path, output: Path, deployment_target: str) -> None:
@@ -104,30 +127,101 @@ def build_fixture(fixture: Path, output: Path, deployment_target: str) -> None:
         "-O",
         "-target",
         target,
-        str(fixture),
+        str(fixture.resolve()),
         "-o",
         str(output),
     ))
 
 
-def observe(fixture: Path, deployment_target: str, keep_binary: Path | None) -> dict[str, object]:
-    if platform.system() != "Darwin":
-        raise RuntimeError("SwiftUI symbol probing requires macOS/Xcode")
-    if shutil.which("xcrun") is None:
-        raise RuntimeError("xcrun is unavailable; install/select Xcode first")
+def build_compatibility_studio(repo_root: Path, temporary: Path) -> Path:
+    spec = repo_root.resolve() / "macos" / "project.yml"
+    if not spec.is_file():
+        raise RuntimeError(f"Compatibility Studio project spec is missing: {spec}")
+    if shutil.which("xcodegen") is None:
+        raise RuntimeError("xcodegen is required to build the Compatibility Studio oracle corpus")
 
-    with tempfile.TemporaryDirectory(prefix="mosaic-swiftui-probe-") as temporary:
-        binary = Path(temporary) / "SwiftUISceneProbe"
-        build_fixture(fixture.resolve(), binary, deployment_target)
+    project = temporary / "MosaicCompatibilityStudio.xcodeproj"
+    derived_data = temporary / "DerivedData"
+    run([
+        "xcodegen",
+        "generate",
+        "--spec",
+        str(spec),
+        "--project",
+        str(project),
+    ])
+    run([
+        "xcodebuild",
+        "-project",
+        str(project),
+        "-scheme",
+        "CompatibilityStudio",
+        "-configuration",
+        "Release",
+        "-derivedDataPath",
+        str(derived_data),
+        "CODE_SIGNING_ALLOWED=NO",
+        "CODE_SIGNING_REQUIRED=NO",
+        "build",
+    ])
+
+    products = derived_data / "Build" / "Products"
+    candidates = sorted(products.rglob("Mosaic Compatibility Studio.app"))
+    for application in candidates:
+        executable = application / "Contents" / "MacOS" / "Mosaic Compatibility Studio"
+        if executable.is_file():
+            return executable
+    raise RuntimeError("Compatibility Studio built successfully but its executable was not found")
+
+
+def resolve_oracle_binary(
+    args: argparse.Namespace,
+    temporary: Path,
+) -> tuple[Path, dict[str, str]]:
+    if args.fixture is not None:
+        output = temporary / "SwiftUISceneProbe"
+        build_fixture(args.fixture, output, args.deployment_target)
+        return output, {
+            "kind": "fixture",
+            "name": args.fixture.name,
+        }
+
+    if args.binary is not None:
+        binary = args.binary.resolve()
+        if not binary.is_file():
+            raise RuntimeError(f"binary does not exist: {binary}")
+        return binary, {
+            "kind": "binary",
+            "name": binary.name,
+        }
+
+    corpus = args.corpus or DEFAULT_CORPUS
+    if corpus != DEFAULT_CORPUS:
+        raise RuntimeError(f"unsupported SwiftUI oracle corpus: {corpus}")
+    binary = build_compatibility_studio(args.repo_root, temporary)
+    return binary, {
+        "kind": "corpus",
+        "name": DEFAULT_CORPUS,
+        "project": "macos/project.yml",
+        "target": "CompatibilityStudio",
+        "binary": binary.name,
+    }
+
+
+def observe(args: argparse.Namespace) -> dict[str, object]:
+    require_macos_toolchain()
+
+    with tempfile.TemporaryDirectory(prefix="mosaic-swiftui-probe-") as temporary_name:
+        temporary = Path(temporary_name)
+        binary, source = resolve_oracle_binary(args, temporary)
         nm_output = run(xcrun("nm", "-u", str(binary)))
         symbols = parse_nm_undefined(nm_output)
         demangled = demangle(symbols)
 
-        if keep_binary is not None:
-            keep_binary.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(binary, keep_binary)
+        if args.keep_binary is not None:
+            args.keep_binary.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(binary, args.keep_binary)
 
-    metadata = toolchain_metadata()
     observations = [
         {
             "framework": "SwiftUI",
@@ -141,9 +235,9 @@ def observe(fixture: Path, deployment_target: str, keep_binary: Path | None) -> 
     return {
         "schema": SCHEMA_VERSION,
         "kind": "swiftui-abi-observation",
-        "fixture": fixture.name,
-        "deploymentTarget": deployment_target,
-        "toolchain": metadata,
+        "source": source,
+        "deploymentTarget": args.deployment_target,
+        "toolchain": toolchain_metadata(),
         "observations": observations,
     }
 
@@ -151,7 +245,7 @@ def observe(fixture: Path, deployment_target: str, keep_binary: Path | None) -> 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        payload = observe(args.fixture, args.deployment_target, args.keep_binary)
+        payload = observe(args)
     except (OSError, RuntimeError) as error:
         print(f"swiftui probe: {error}", file=sys.stderr)
         return 2
