@@ -7,6 +7,7 @@
  *         top-level windows, preserving the WindowServer/Metal path validated
  *         by Qt and FreeCAD.
  * Changelog:
+ * - 2026-08-31: adapt SurfaceSlot pacing between 30/60 FPS by mapped frame cost.
  * - 2026-08-31: consume double-buffered SurfaceSlot frames with paced Metal presentation.
  * - 2026-08-31: extracted from the Qt QPA host compositor.
  */
@@ -24,6 +25,10 @@
 #include <unistd.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+static const size_t kMosaicHeavySurfaceSlotBytes = 12u * 1024u * 1024u;
+static const NSInteger kMosaicInteractiveSurfaceFPS = 60;
+static const NSInteger kMosaicHeavySurfaceFPS = 30;
 
 @class MosaicGuestWindowCompositor;
 
@@ -71,6 +76,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong, nullable) CADisplayLink* displayLink;
 @property(nonatomic, strong, nullable) MosaicGuestSurfaceTickProxy* tickProxy;
 - (void)tickSurfaceSlots:(nullable CADisplayLink*)link;
+- (void)updateSurfaceDisplayLinkPacing;
 @end
 
 @implementation MosaicGuestSurfaceTickProxy
@@ -174,6 +180,7 @@ NS_ASSUME_NONNULL_BEGIN
             [record.surfaceView removeFromSuperview];
             [self.records removeObjectForKey:key];
         }
+        [self updateSurfaceDisplayLinkPacing];
         [self layoutSurfaces];
         return;
     }
@@ -231,21 +238,59 @@ NS_ASSUME_NONNULL_BEGIN
     return YES;
 }
 
+- (void)updateSurfaceDisplayLinkPacing {
+    CADisplayLink* link = self.displayLink;
+    if (link == nil) return;
+
+    size_t aggregateBytes = 0;
+    NSUInteger mappedCount = 0;
+    for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
+        if (record.slotBytes == NULL || record.slotLength < sizeof(MosaicSurfaceSlotHeader)) continue;
+        const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(record.slotBytes);
+        if (!MosaicSurfaceSlotHeaderIsValid(header, record.slotLength)) continue;
+        const size_t bytes = MosaicSurfaceSlotBufferBytes(header->height, header->stride);
+        if (bytes == 0) continue;
+        ++mappedCount;
+        if (aggregateBytes > SIZE_MAX - bytes) {
+            aggregateBytes = SIZE_MAX;
+            break;
+        }
+        aggregateBytes += bytes;
+    }
+
+    const BOOL heavy = mappedCount > 2 || aggregateBytes > kMosaicHeavySurfaceSlotBytes;
+    const NSInteger target = heavy ? kMosaicHeavySurfaceFPS : kMosaicInteractiveSurfaceFPS;
+    if (@available(iOS 15.0, *)) {
+        const NSInteger displayMaximum = MAX(30, self.canvasView.window.screen.maximumFramesPerSecond);
+        const NSInteger boundedTarget = MIN(target, displayMaximum);
+        if (heavy) {
+            link.preferredFrameRateRange = CAFrameRateRangeMake(20.0, 30.0, 30.0);
+        } else {
+            link.preferredFrameRateRange = CAFrameRateRangeMake(30.0,
+                                                                (float)boundedTarget,
+                                                                (float)boundedTarget);
+        }
+    } else {
+        link.preferredFramesPerSecond = target;
+    }
+}
+
 - (void)ensureSurfaceDisplayLink {
-    if (self.displayLink != nil) return;
+    if (self.displayLink != nil) {
+        [self updateSurfaceDisplayLinkPacing];
+        return;
+    }
     MosaicGuestSurfaceTickProxy* proxy = [[MosaicGuestSurfaceTickProxy alloc] init];
     proxy.compositor = self;
     CADisplayLink* link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
-    // SurfaceSlot requires a CPU copy into the host Metal texture. Reuse the
-    // stable FreeCAD pacing instead of chasing ProMotion and starving input.
-    if (@available(iOS 15.0, *)) {
-        link.preferredFrameRateRange = CAFrameRateRangeMake(20.0, 30.0, 30.0);
-    } else {
-        link.preferredFramesPerSecond = 30;
-    }
+    // The display link runs only in NSDefaultRunLoopMode, so UIKit tracking
+    // naturally pauses expensive full-frame copies during active gestures.
+    // Small/medium Android surfaces target 60 FPS; large Retina/multi-window
+    // guests retain the FreeCAD-proven 30 FPS protection.
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSDefaultRunLoopMode];
     self.tickProxy = proxy;
     self.displayLink = link;
+    [self updateSurfaceDisplayLinkPacing];
 }
 
 - (void)presentSurfaceSlotAtPath:(NSString*)path {
