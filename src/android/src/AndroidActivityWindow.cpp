@@ -6,6 +6,7 @@
  * Module: Activity lifecycle adaptation over Mosaic WindowServer and the shared
  *         guest-window surface transport.
  * Changelog:
+ * - 2026-08-31: preserve WindowServer lifecycle state under presentation backpressure.
  * - 2026-08-31: initial Activity visibility/focus/resize/surface lifecycle.
  */
 #include <mosaic/android/AndroidActivityWindow.h>
@@ -91,9 +92,11 @@ core::Status AndroidActivityWindowSession::publishMetadata(bool alive) {
     metadata.screenWidth = config_.screenWidth;
     metadata.screenHeight = config_.screenHeight;
     metadata.alive = alive;
-    return publicationStatus(backend_->publishWindowSurface(metadata),
-                             alive ? "Android Activity metadata publication"
-                                   : "Android Activity tombstone publication");
+    const auto status = publicationStatus(backend_->publishWindowSurface(metadata),
+                                          alive ? "Android Activity metadata publication"
+                                                : "Android Activity tombstone publication");
+    if (alive) presentationDirty_ = !status;
+    return status;
 }
 
 core::Status AndroidActivityWindowSession::mutateAndPublish(
@@ -101,22 +104,15 @@ core::Status AndroidActivityWindowSession::mutateAndPublish(
     AndroidActivityWindowState nextState) {
     if (!valid()) return invalid("Android Activity window session is not active");
 
-    const auto before = backend_->windowSnapshot();
     auto status = backend_->mutateWindow(windowID_, std::move(mutation));
     if (!status) return status;
 
-    status = publishMetadata(true);
-    if (!status) {
-        // Publication failure must not leave lifecycle state claiming a
-        // transition the host presenter has not observed. WindowServer remains
-        // authoritative; the caller can retry publication/transition.
-        state_ = state_;
-        return status;
-    }
-
-    (void)before;
+    // WindowServer is the authoritative state owner. Advance lifecycle state as
+    // soon as its atomic mutation succeeds; host transport backpressure only
+    // marks presentation dirty and must never create a second logical truth.
     state_ = nextState;
-    return core::Status::ok();
+    status = publishMetadata(true);
+    return status;
 }
 
 core::Status AndroidActivityWindowSession::start() {
@@ -185,28 +181,41 @@ core::Status AndroidActivityWindowSession::presentSurface(uint32_t surfaceID,
     surface.screenWidth = config_.screenWidth;
     surface.screenHeight = config_.screenHeight;
     surface.alive = true;
-    return publicationStatus(backend_->publishWindowSurface(surface),
-                             "Android Activity surface publication");
+    const auto status = publicationStatus(backend_->publishWindowSurface(surface),
+                                          "Android Activity surface publication");
+    presentationDirty_ = !status;
+    return status;
+}
+
+core::Status AndroidActivityWindowSession::flushPresentation() {
+    if (!valid()) return invalid("Android Activity presentation retry requires an active window");
+    if (!presentationDirty_) return core::Status::ok();
+    return publishMetadata(true);
 }
 
 core::Status AndroidActivityWindowSession::destroy() {
     if (state_ == AndroidActivityWindowState::Destroyed) return core::Status::ok();
     if (backend_ == nullptr || windowID_ == 0) {
+        presentationDirty_ = false;
         state_ = AndroidActivityWindowState::Destroyed;
         return core::Status::ok();
     }
 
     // Keep WindowServer state alive while the tombstone is encoded so the
     // publication derives its final geometry/z-order from the authoritative
-    // descriptor. Only then remove the logical window.
+    // descriptor. A backpressured tombstone is retried before logical removal.
     auto status = publishMetadata(false);
-    if (!status) return status;
+    if (!status) {
+        presentationDirty_ = true;
+        return status;
+    }
 
     status = backend_->destroyWindow(windowID_);
     if (!status) return status;
 
     windowID_ = 0;
     backend_ = nullptr;
+    presentationDirty_ = false;
     state_ = AndroidActivityWindowState::Destroyed;
     return core::Status::ok();
 }
