@@ -8,6 +8,7 @@
  *         Windowing, transport, VFS and sandbox state remain owned by the
  *         existing Mosaic subsystems.
  * Changelog:
+ * - 2026-08-31: retain launcher class ownership and resolved app-side onCreate override.
  * - 2026-08-31: initial prepared-package and launcher-session contract.
  */
 #pragma once
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,7 @@
 #include <mosaic/android/AndroidLaunch.h>
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/android/DexFile.h>
+#include <mosaic/android/DexMetadata.h>
 #include <mosaic/core/Status.h>
 
 namespace mosaic::android {
@@ -43,11 +46,19 @@ struct AndroidPreparedPackage {
     AndroidLaunchDescriptor launch;
     std::vector<AndroidPreparedDex> dexFiles;
     std::vector<AndroidPreparedNativeLibrary> nativeLibraries;
+
+    std::string launcherClassDescriptor;
+    DexApkClassDefinition launcherClass;
+
+    /// First app-defined override of Activity.onCreate(Bundle) encountered
+    /// while walking launcher -> app superclass chain. Empty means lifecycle
+    /// dispatch reaches the framework boundary without an application override.
+    std::optional<DexApkMethodDefinition> launcherOnCreate;
 };
 
 /// Fully validates the portions of an APK consumed by the current runtime:
-/// compiled manifest/launch metadata, every DEX image, and every selected
-/// arm64-v8a ELF shared object.
+/// compiled manifest/launch metadata, every DEX image, every selected
+/// arm64-v8a ELF shared object, and launcher class/lifecycle ownership.
 core::Status prepareAndroidRuntimePackage(const std::filesystem::path& apkPath,
                                           AndroidPreparedPackage& out);
 
