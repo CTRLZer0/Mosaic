@@ -3,10 +3,11 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: protocol-neutral SurfaceSlot/IOSurface presentation for guest
- *         top-level windows, preserving the WindowServer/Metal path validated
- *         by Qt and FreeCAD.
+ * Module: protocol-neutral shared-IOSurface/SurfaceSlot presentation for guest
+ *         top-level windows. Capability-shared GPU surfaces are sampled
+ *         directly; SurfaceSlot remains the automatic CPU/failure fallback.
  * Changelog:
+ * - 2026-08-31: consume per-runner XPC IOSurface capabilities without pixel copies.
  * - 2026-08-31: adapt SurfaceSlot pacing between 30/60 FPS by mapped frame cost.
  * - 2026-08-31: consume double-buffered SurfaceSlot frames with paced Metal presentation.
  * - 2026-08-31: extracted from the Qt QPA host compositor.
@@ -14,9 +15,11 @@
 #import "MosaicGuestWindowCompositor.h"
 
 #import "MosaicMetalSurfaceView.h"
+#import "MosaicRunnerGPUBridge.h"
 
 #include <mosaic/core/SurfaceSlot.h>
 
+#import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <fcntl.h>
@@ -47,6 +50,8 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
 @property(nonatomic, assign) size_t slotLength;
 @property(nonatomic, assign) int slotFd;
 @property(nonatomic, assign) uint32_t lastGeneration;
+@property(nonatomic, assign) uint32_t lastSharedGeneration;
+@property(nonatomic, assign) BOOL usesSharedSurface;
 - (void)unmapSlot;
 @end
 
@@ -92,11 +97,17 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         _canvasView = canvasView;
         _inputOverlayView = inputOverlayView;
         _records = [NSMutableDictionary dictionary];
+        NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+        [center addObserver:self selector:@selector(sharedSurfaceBound:)
+                       name:MOSAICRunnerGPUSharedSurfaceBoundNotification object:nil];
+        [center addObserver:self selector:@selector(sharedSurfacePresented:)
+                       name:MOSAICRunnerGPUSharedSurfacePresentedNotification object:nil];
     }
     return self;
 }
 
 - (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [self.displayLink invalidate];
 }
 
@@ -176,6 +187,8 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     if (!alive) {
         if (record != nil) {
             [record unmapSlot];
+            record.usesSharedSurface = NO;
+            record.lastSharedGeneration = 0;
             [record.surfaceView clearSurface];
             [record.surfaceView removeFromSuperview];
             [self.records removeObjectForKey:key];
@@ -185,9 +198,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         return;
     }
 
-    // Keep metadata even before pixels arrive. This is required by SurfaceSlot:
-    // the slot marker contains only a file path/window key, while geometry and
-    // z-order remain authoritative in the WindowServer-derived window record.
     if (record == nil) {
         record = [[MosaicGuestWindowSurfaceRecord alloc] init];
         self.records[key] = record;
@@ -200,11 +210,81 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     record.zOrder = zOrder;
     record.visible = visible;
 
-    if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0) {
+    if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0 &&
+        !record.usesSharedSurface) {
         MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
         [view presentIOSurfaceWithID:surfaceID width:surfaceWidth height:surfaceHeight];
     }
     [self layoutSurfaces];
+}
+
+- (void)ensureFallbackRecordForWindowID:(uint64_t)windowID {
+    if (windowID == 0 || self.records[@(windowID)] != nil) return;
+    const CGSize screen = self.logicalScreenSize.width > 0.0 && self.logicalScreenSize.height > 0.0
+        ? self.logicalScreenSize : CGSizeMake(1194.0, 834.0);
+    [self presentSurfaceWithID:0
+                         width:0
+                        height:0
+                      windowID:windowID
+                  logicalFrame:CGRectMake(0.0, 0.0, screen.width, screen.height)
+                        zOrder:0
+                       visible:YES
+                         alive:YES
+             logicalScreenSize:screen];
+}
+
+- (void)sharedSurfaceBound:(NSNotification*)notification {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf sharedSurfaceBound:notification]; });
+        return;
+    }
+    NSDictionary* info = notification.userInfo;
+    NSNumber* windowNumber = info[MOSAICRunnerGPUWindowIDKey];
+    IOSurface* surface = info[MOSAICRunnerGPUSurfaceKey];
+    NSNumber* widthNumber = info[MOSAICRunnerGPUWidthKey];
+    NSNumber* heightNumber = info[MOSAICRunnerGPUHeightKey];
+    const uint64_t windowID = windowNumber.unsignedLongLongValue;
+    const NSUInteger width = widthNumber.unsignedIntegerValue;
+    const NSUInteger height = heightNumber.unsignedIntegerValue;
+    if (windowID == 0 || surface == nil || width == 0 || height == 0) return;
+
+    [self ensureFallbackRecordForWindowID:windowID];
+    MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
+    if (record == nil) return;
+
+    // Preserve the mapped slot as an automatic emergency fallback, but record
+    // its current generation so stale CPU pixels cannot immediately preempt the
+    // newly bound zero-copy surface.
+    if (record.slotBytes != NULL && record.slotLength >= sizeof(MosaicSurfaceSlotHeader)) {
+        const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(record.slotBytes);
+        if (MosaicSurfaceSlotHeaderIsValid(header, record.slotLength)) {
+            record.lastGeneration = __atomic_load_n(
+                const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE);
+        }
+    }
+
+    MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
+    [view bindSharedIOSurface:surface width:width height:height];
+    record.usesSharedSurface = YES;
+    record.lastSharedGeneration = 0;
+    [self layoutSurfaces];
+}
+
+- (void)sharedSurfacePresented:(NSNotification*)notification {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf sharedSurfacePresented:notification]; });
+        return;
+    }
+    NSDictionary* info = notification.userInfo;
+    const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
+    const uint32_t generation = [info[MOSAICRunnerGPUGenerationKey] unsignedIntValue];
+    MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
+    if (windowID == 0 || generation == 0 || record == nil ||
+        !record.usesSharedSurface || generation == record.lastSharedGeneration) return;
+    [record.surfaceView presentCurrentSurface];
+    record.lastSharedGeneration = generation;
 }
 
 - (BOOL)mapSurfaceSlot:(MosaicGuestWindowSurfaceRecord*)record path:(NSString*)path {
@@ -234,7 +314,9 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     record.slotBytes = address;
     record.slotLength = length;
     record.slotPath = path;
-    record.lastGeneration = 0;
+    record.lastGeneration = record.usesSharedSurface
+        ? __atomic_load_n(const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE)
+        : 0;
     return YES;
 }
 
@@ -283,10 +365,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     MosaicGuestSurfaceTickProxy* proxy = [[MosaicGuestSurfaceTickProxy alloc] init];
     proxy.compositor = self;
     CADisplayLink* link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
-    // The display link runs only in NSDefaultRunLoopMode, so UIKit tracking
-    // naturally pauses expensive full-frame copies during active gestures.
-    // Small/medium Android surfaces target 60 FPS; large Retina/multi-window
-    // guests retain the FreeCAD-proven 30 FPS protection.
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSDefaultRunLoopMode];
     self.tickProxy = proxy;
     self.displayLink = link;
@@ -301,7 +379,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     }
     if (path.length == 0) return;
 
-    // Read only the header first to identify the already-announced window.
     const int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     struct stat attributes = {};
@@ -320,23 +397,8 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     munmap(headerAddress, length);
     if (windowKey == 0) return;
 
+    [self ensureFallbackRecordForWindowID:windowKey];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowKey)];
-    if (record == nil) {
-        // Normally metadata arrives first. Keep a bounded full-screen fallback
-        // for older adapters that announce the slot before their window record.
-        const CGSize screen = self.logicalScreenSize.width > 0.0 && self.logicalScreenSize.height > 0.0
-            ? self.logicalScreenSize : CGSizeMake(1194.0, 834.0);
-        [self presentSurfaceWithID:0
-                             width:0
-                            height:0
-                          windowID:windowKey
-                      logicalFrame:CGRectMake(0.0, 0.0, screen.width, screen.height)
-                            zOrder:0
-                           visible:YES
-                             alive:YES
-                 logicalScreenSize:screen];
-        record = self.records[@(windowKey)];
-    }
     if (record == nil || ![self mapSurfaceSlot:record path:path]) return;
 
     (void)[self ensureSurfaceViewForRecord:record];
@@ -358,6 +420,16 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         const uint32_t generation = __atomic_load_n(
             const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE);
         if (generation == 0 || generation == record.lastGeneration) continue;
+
+        // A fresh CPU generation after a shared capability was bound means the
+        // guest deliberately fell back (for example XPC interruption). Switch
+        // modes automatically; no relaunch or separate window state is needed.
+        if (record.usesSharedSurface) {
+            record.usesSharedSurface = NO;
+            record.lastSharedGeneration = 0;
+            [record.surfaceView clearSurface];
+        }
+
         const size_t bufferBytes = MosaicSurfaceSlotBufferBytes(header->height, header->stride);
         const size_t offset = MosaicSurfaceSlotPixelOffsetForGeneration(
             generation, header->height, header->stride, record.slotLength);
@@ -399,8 +471,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     UIView* inputOverlayView = self.inputOverlayView;
     if (self.hasWindows && canvasView != nil && inputOverlayView != nil &&
         inputOverlayView.superview == canvasView) {
-        // One transparent overlay keeps input in guest screen space while all
-        // runtime-specific windows retain their own z-order underneath.
         [canvasView bringSubviewToFront:inputOverlayView];
     }
 }
@@ -416,6 +486,8 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     self.tickProxy = nil;
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
         [record unmapSlot];
+        record.usesSharedSurface = NO;
+        record.lastSharedGeneration = 0;
         [record.surfaceView clearSurface];
         [record.surfaceView removeFromSuperview];
     }
