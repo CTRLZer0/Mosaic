@@ -116,6 +116,37 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         return core::Status::ok();
     }
 
+    // Single data transfer, immediate offset. Start with the common pre-indexed
+    // no-writeback form; writeback/post-index and PC-relative data semantics are
+    // kept fail-closed until their exact architectural behavior is lowered.
+    if ((instruction & 0x0C000000U) == 0x04000000U &&
+        (instruction & 0x02000000U) == 0) {
+        const bool preIndexed = (instruction & 0x01000000U) != 0;
+        const bool addOffset = (instruction & 0x00800000U) != 0;
+        const bool byteTransfer = (instruction & 0x00400000U) != 0;
+        const bool writeback = (instruction & 0x00200000U) != 0;
+        const bool load = (instruction & 0x00100000U) != 0;
+        const uint8_t rn = static_cast<uint8_t>((instruction >> 16U) & 0xFU);
+        const uint8_t rd = static_cast<uint8_t>((instruction >> 12U) & 0xFU);
+        if (!preIndexed || writeback) {
+            return unsupported("ARM load/store writeback and post-index are not implemented yet");
+        }
+        if (rn == 15U || rd == 15U) {
+            return unsupported("ARM load/store involving PC requires dedicated PC semantics");
+        }
+        const int32_t magnitude = static_cast<int32_t>(instruction & 0x0FFFU);
+        const int32_t offset = addOffset ? magnitude : -magnitude;
+        out.rn = rn;
+        out.rd = rd;
+        out.immediate = static_cast<uint32_t>(offset);
+        if (byteTransfer) {
+            out.op = load ? AOT32IROp::LoadByte : AOT32IROp::StoreByte;
+        } else {
+            out.op = load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
+        }
+        return core::Status::ok();
+    }
+
     // B / BL immediate, ARM A1. PC observed by the instruction is guestPC+8.
     if ((instruction & 0x0E000000U) == 0x0A000000U) {
         const bool link = (instruction & 0x01000000U) != 0;
@@ -224,6 +255,77 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
             out.op = subtract ? AOT32IROp::SubRegister : AOT32IROp::AddRegister;
             out.rm = operand;
         }
+        return core::Status::ok();
+    }
+
+    // STR/LDR word and STRB/LDRB immediate T1. The guest address calculation is
+    // kept explicit in IR so the AArch64 emitter can use the direct x23 arena.
+    if ((instruction & 0xE000U) == 0x6000U) {
+        const uint8_t op = static_cast<uint8_t>((instruction >> 11U) & 0x3U);
+        const uint32_t imm5 = (instruction >> 6U) & 0x1FU;
+        out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
+        out.rd = static_cast<uint8_t>(instruction & 0x7U);
+        switch (op) {
+            case 0:
+                out.op = AOT32IROp::StoreWord;
+                out.immediate = imm5 << 2U;
+                break;
+            case 1:
+                out.op = AOT32IROp::LoadWord;
+                out.immediate = imm5 << 2U;
+                break;
+            case 2:
+                out.op = AOT32IROp::StoreByte;
+                out.immediate = imm5;
+                break;
+            case 3:
+                out.op = AOT32IROp::LoadByte;
+                out.immediate = imm5;
+                break;
+        }
+        return core::Status::ok();
+    }
+
+    // STRH/LDRH immediate T1.
+    if ((instruction & 0xF000U) == 0x8000U) {
+        const bool load = (instruction & 0x0800U) != 0;
+        out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
+        out.rd = static_cast<uint8_t>(instruction & 0x7U);
+        out.immediate = ((instruction >> 6U) & 0x1FU) << 1U;
+        out.op = load ? AOT32IROp::LoadHalfword : AOT32IROp::StoreHalfword;
+        return core::Status::ok();
+    }
+
+    // SP-relative STR/LDR T1.
+    if ((instruction & 0xF000U) == 0x9000U) {
+        const bool load = (instruction & 0x0800U) != 0;
+        out.rn = 13U;
+        out.rd = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
+        out.immediate = (instruction & 0x00FFU) << 2U;
+        out.op = load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
+        return core::Status::ok();
+    }
+
+    // PUSH/POP T1. Keep the complete architectural register mask in IR. POP
+    // including PC is a control-flow boundary and will be resolved through the
+    // immutable AOT32 dispatcher after the stack state has been restored.
+    if ((instruction & 0xFE00U) == 0xB400U) {
+        uint16_t mask = static_cast<uint16_t>(instruction & 0x00FFU);
+        if ((instruction & 0x0100U) != 0) mask |= static_cast<uint16_t>(1U << 14U);
+        if (mask == 0) return unsupported("Thumb PUSH has an empty register list");
+        out.op = AOT32IROp::PushRegisters;
+        out.immediate = mask;
+        return core::Status::ok();
+    }
+    if ((instruction & 0xFE00U) == 0xBC00U) {
+        uint16_t mask = static_cast<uint16_t>(instruction & 0x00FFU);
+        if ((instruction & 0x0100U) != 0) mask |= static_cast<uint16_t>(1U << 15U);
+        if (mask == 0) return unsupported("Thumb POP has an empty register list");
+        out.op = AOT32IROp::PopRegisters;
+        out.immediate = mask;
+        out.targetMode = (mask & (1U << 15U)) != 0
+            ? AOT32TargetMode::FromAddressBit0
+            : AOT32TargetMode::Thumb;
         return core::Status::ok();
     }
 
