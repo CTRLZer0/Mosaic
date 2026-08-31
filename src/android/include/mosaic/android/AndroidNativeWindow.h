@@ -10,11 +10,13 @@
  * - frameworks/native/libs/nativewindow/include/system/window.h
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-08-31: retain production platform backend across acquired NDK handles.
  * - 2026-08-31: initial WindowServer/SurfaceSlot-backed native window contract.
  */
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -26,8 +28,6 @@
 
 namespace mosaic::android {
 
-/// Android's common 32-bit CPU window formats. Values intentionally match the
-/// platform/native-window ABI so the later C facade does not need translation.
 enum class AndroidNativeWindowFormat : int32_t {
     RGBA8888 = 1,
     RGBX8888 = 2,
@@ -46,35 +46,35 @@ struct AndroidNativeWindowConfig {
 struct AndroidNativeWindowBuffer {
     uint32_t width = 0;
     uint32_t height = 0;
-    uint32_t stride = 0;  // pixels, matching ANativeWindow_Buffer
+    uint32_t stride = 0;
     AndroidNativeWindowFormat format = AndroidNativeWindowFormat::RGBA8888;
     void* bits = nullptr;
 };
 
-/// This is deliberately not SurfaceFlinger or BufferQueue. The authoritative
-/// top-level identity already exists in Mosaic WindowServer. A CPU producer is
-/// given one bounded staging buffer; unlockAndPost converts Android RGBA/RGBX to
-/// Mosaic's BGRA SurfaceSlot contract. GPU producers use createGraphicsSurface.
 class AndroidNativeWindow {
 public:
     AndroidNativeWindow() = default;
     AndroidNativeWindow(const AndroidNativeWindow&) = delete;
     AndroidNativeWindow& operator=(const AndroidNativeWindow&) = delete;
 
+    /// Non-owning path for stack-backed contract tests/tools.
     static core::Status create(AndroidPlatformBackend& backend,
+                               AndroidNativeWindowConfig config,
+                               AndroidNativeWindow& out);
+
+    /// Production path. Acquired ANativeWindow handles retain this backend until
+    /// their final release, preventing session teardown from leaving a dangling
+    /// publisher pointer while still allowing WindowServer to reject dead IDs.
+    static core::Status create(std::shared_ptr<AndroidPlatformBackend> backend,
                                AndroidNativeWindowConfig config,
                                AndroidNativeWindow& out);
 
     core::Status setBuffersGeometry(uint32_t width,
                                     uint32_t height,
                                     AndroidNativeWindowFormat format);
-
     core::Status lock(AndroidNativeWindowBuffer& out);
     core::Status unlockAndPost();
     core::Status cancelLockedBuffer();
-
-    /// Creates a provider-backed GPU target on this same WindowServer window.
-    /// No native-window implementation is duplicated for EGL/Vulkan.
     core::Status createGraphicsSurface(AndroidGraphicsAPI api,
                                        AndroidGraphicsSurface& out) const;
 
@@ -83,11 +83,17 @@ public:
     uint32_t height() const noexcept { return config_.height; }
     AndroidNativeWindowFormat format() const noexcept { return config_.format; }
     bool locked() const noexcept;
+    bool ownsBackendLifetime() const noexcept { return backendOwner_ != nullptr; }
 
 private:
+    static core::Status createInternal(AndroidPlatformBackend& backend,
+                                       std::shared_ptr<AndroidPlatformBackend> owner,
+                                       AndroidNativeWindowConfig config,
+                                       AndroidNativeWindow& out);
     static bool validFormat(AndroidNativeWindowFormat format) noexcept;
     core::Status ensureStagingLocked();
 
+    std::shared_ptr<AndroidPlatformBackend> backendOwner_;
     AndroidPlatformBackend* backend_ = nullptr;
     AndroidNativeWindowConfig config_;
     mutable std::mutex mutex_;
