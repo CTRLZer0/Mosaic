@@ -44,6 +44,34 @@ bool waitBounded(Predicate&& predicate, std::chrono::seconds timeout) {
     return predicate();
 }
 
+bool waitForCompilation(GPUExecutionSession& session,
+                        HotBlockHandle handle,
+                        std::string_view label) {
+    if (!waitBounded([&] {
+            return session.hotBlockSnapshot(handle).state != HotBlockState::Compiling;
+        }, std::chrono::seconds(10))) {
+        std::cerr << label << " compilation timed out\n";
+        return false;
+    }
+    const auto snapshot = session.hotBlockSnapshot(handle);
+    if (snapshot.state == HotBlockState::Failed) {
+        std::cerr << label << " compilation failed: " << snapshot.diagnostic << '\n';
+        return false;
+    }
+    return snapshot.state == HotBlockState::Ready;
+}
+
+bool waitForSubmission(GPUExecutionSession& session,
+                       SubmissionTicket ticket,
+                       std::string& diagnostic) {
+    if (!waitBounded([&] { return session.submissionComplete(ticket); },
+                     std::chrono::seconds(10))) {
+        diagnostic = "Metal XEC submission timed out";
+        return false;
+    }
+    return session.submissionDiagnostic(ticket, diagnostic) && diagnostic.empty();
+}
+
 }  // namespace
 
 int main() {
@@ -70,8 +98,6 @@ int main() {
         .maxInFlightBatches = 3,
     }, diagnostic);
 
-    // Metal can be unavailable on a headless/virtualized CI host. That is a
-    // platform capability outcome, not a contract failure.
     if (!session) {
         std::cout << "persistent Metal XEC session unavailable: " << diagnostic << '\n';
         return 0;
@@ -85,8 +111,7 @@ int main() {
     assert(loaded.guestMemoryBytes == 8);
     assert(loaded.contextCount == 4);
 
-    // Preserve the legacy interpreter as a correctness oracle while the hot
-    // path evolves.
+    // Keep the serial XIR kernel as an oracle, not as the performance path.
     const auto first = session->run(0, 64);
     assert(first.completed());
 
@@ -106,8 +131,7 @@ int main() {
     assert(afterFirst.memoryGeneration != loaded.memoryGeneration);
     assert(afterFirst.stateGeneration != loaded.stateGeneration);
 
-    // A hot block contains no XIR fetch/decode loop. One GPU thread executes
-    // the specialized block for each context index in the submitted batch.
+    // General hot block: no XIR fetch/decode loop, one GPU thread per context.
     const std::array hotBlock = {
         op(Opcode::MoveImmediate, 0, 0, 0, 11),
         op(Opcode::MoveImmediate, 1, 0, 0, 31),
@@ -118,19 +142,13 @@ int main() {
     HotBlockHandle hotHandle = 0;
     assert(session->prepareHotBlock(hotBlock, hotHandle, diagnostic));
     assert(hotHandle != 0);
-
-    assert(waitBounded([&] {
-        return session->hotBlockSnapshot(hotHandle).state != HotBlockState::Compiling;
-    }, std::chrono::seconds(10)));
+    assert(waitForCompilation(*session, hotHandle, "Metal hot block"));
 
     const auto compiled = session->hotBlockSnapshot(hotHandle);
-    if (compiled.state == HotBlockState::Failed) {
-        std::cerr << "Metal hot-block compilation failed: " << compiled.diagnostic << '\n';
-        return 1;
-    }
-    assert(compiled.state == HotBlockState::Ready);
     assert(compiled.instructionCount == hotBlock.size());
     assert(!compiled.writesMemory);
+    assert(!compiled.dataflowParallel);
+    assert(compiled.threadgroupWidth == 1);
 
     MachineState fresh{};
     assert(session->writeState(1, fresh));
@@ -142,15 +160,11 @@ int main() {
     assert(ticket);
     assert(ticket.contextCount == contexts.size());
 
-    // CPU access is rejected while the GPU can still mutate shared state.
     MachineState inFlightState{};
     if (!session->submissionComplete(ticket))
         assert(!session->readState(1, inFlightState));
 
-    assert(waitBounded([&] { return session->submissionComplete(ticket); },
-                       std::chrono::seconds(10)));
-    assert(session->submissionDiagnostic(ticket, diagnostic));
-    assert(diagnostic.empty());
+    assert(waitForSubmission(*session, ticket, diagnostic));
 
     MachineState state1{};
     MachineState state2{};
@@ -166,14 +180,58 @@ int main() {
     }
 
     const auto afterBatch = session->snapshot();
-    assert(afterBatch.hotBlockCount >= 1);
-    assert(afterBatch.compilingHotBlockCount == 0);
-    assert(afterBatch.inFlightBatches == 0);
     assert(afterBatch.memoryGeneration == afterFirst.memoryGeneration);
     assert(afterBatch.stateGeneration != afterFirst.stateGeneration);
 
-    // Duplicate contexts would race on the same register state and are rejected
-    // before command submission.
+    // Single-context acceleration: independent instructions in one guest block
+    // occupy separate lanes of one threadgroup and synchronize by dependency wave.
+    const std::array flowBlock = {
+        op(Opcode::MoveImmediate, 0, 0, 0, 1),
+        op(Opcode::MoveImmediate, 1, 0, 0, 2),
+        op(Opcode::MoveImmediate, 2, 0, 0, 3),
+        op(Opcode::MoveImmediate, 3, 0, 0, 4),
+        op(Opcode::Add, 4, 0, 1),
+        op(Opcode::Add, 5, 2, 3),
+        op(Opcode::BitXor, 6, 4, 5),
+    };
+
+    HotBlockHandle flowHandle = 0;
+    assert(session->prepareRegisterDataflowBlock(flowBlock, flowHandle, diagnostic));
+    assert(flowHandle != 0);
+    assert(flowHandle != hotHandle);
+    assert(waitForCompilation(*session, flowHandle, "Metal dataflow block"));
+
+    const auto flowSnapshot = session->hotBlockSnapshot(flowHandle);
+    assert(flowSnapshot.dataflowParallel);
+    assert(flowSnapshot.threadgroupWidth == 4);
+    assert(!flowSnapshot.readsMemory);
+    assert(!flowSnapshot.writesMemory);
+
+    assert(session->writeState(3, fresh));
+    const std::array<uint32_t, 1> oneContext = {3};
+    SubmissionTicket flowTicket{};
+    assert(session->submitHotBlock(flowHandle, oneContext, flowTicket, diagnostic));
+    assert(waitForSubmission(*session, flowTicket, diagnostic));
+
+    MachineState flowState{};
+    assert(session->readState(3, flowState));
+    assert(flowState.registers[0] == 1);
+    assert(flowState.registers[1] == 2);
+    assert(flowState.registers[2] == 3);
+    assert(flowState.registers[3] == 4);
+    assert(flowState.registers[4] == 3);
+    assert(flowState.registers[5] == 7);
+    assert(flowState.registers[6] == (3ULL ^ 7ULL));
+    assert(flowState.programCounter == flowBlock.size());
+    assert(flowState.steps == flowBlock.size());
+
+    const auto afterFlow = session->snapshot();
+    assert(afterFlow.hotBlockCount >= 2);
+    assert(afterFlow.compilingHotBlockCount == 0);
+    assert(afterFlow.inFlightBatches == 0);
+    assert(afterFlow.memoryGeneration == afterBatch.memoryGeneration);
+    assert(afterFlow.stateGeneration != afterBatch.stateGeneration);
+
     const std::array<uint32_t, 2> duplicateContexts = {1, 1};
     SubmissionTicket rejected{};
     assert(!session->submitHotBlock(hotHandle, duplicateContexts, rejected, diagnostic));
