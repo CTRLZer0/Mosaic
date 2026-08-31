@@ -8,6 +8,7 @@
  * activates Mosaic's existing presentation path and exposes verified lifecycle
  * boundaries without introducing a parallel transport/runtime stack.
  * Changelog:
+ * - 2026-08-31: inspect App/Body through a compiler-owned generic Swift thunk.
  * - 2026-08-30: retain bridge exports under dead-strip and fail closed on scene-id exhaustion.
  * - 2026-08-30: route versioned scene create/update/close through one runner callback.
  * - 2026-08-30: make lifecycle handoff explicit: managed >0, fallback 0, reject <0.
@@ -48,6 +49,18 @@ typedef void __attribute__((swiftcall)) MosaicSwiftUIAppMainFunction(
     const void* appMetadata,
     const void* appWitnessTable,
     void* swiftContext __attribute__((swift_context)));
+
+/*
+ * Implemented in MosaicSwiftUIAppIntrospection.swift. A generic Swift function
+ * with one explicit `A.Type` parameter receives the explicit metatype followed
+ * by hidden generic metadata and the `A: SwiftUI.App` witness table. Keeping the
+ * call in swiftcall lets Swift itself resolve A.Body instead of Mosaic decoding
+ * witness-table offsets.
+ */
+extern int32_t __attribute__((swiftcall)) MosaicSwiftUIInspectAppTypeV1(
+    const void* explicitAppType,
+    const void* appMetadata,
+    const void* appWitnessTable);
 
 enum {
     MOSAIC_SWIFTUI_SCENE_ACTION_CREATE_V1 = 1,
@@ -315,15 +328,28 @@ void __attribute__((swiftcall)) MosaicSwiftUIAppMainInterposer(
     MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_INTERPOSED);
     setenv("MOSAIC_SWIFTUI_APP_MAIN_INTERCEPTED", "1", 1);
 
-    // Resolve the transparent fallback before transferring lifecycle state to
-    // the runner. If the host implementation is unavailable, do not let the
-    // host believe a fallback session has become runnable.
+    // Resolve the transparent fallback before touching richer generic metadata.
+    // If the host implementation is unavailable, do not publish a partially
+    // accepted SwiftUI bootstrap to the runner/host control plane.
     MosaicSwiftUIAppMainFunction* original = MosaicResolveHostSwiftUIAppMain();
     if (original == NULL || original == MosaicSwiftUIAppMainInterposer) {
         fprintf(stderr,
                 "[MosaicSwiftUI] fatal: host SwiftUI App.main could not be resolved\n");
         fflush(stderr);
         abort();
+    }
+
+    const int32_t typeInspection = MosaicSwiftUIInspectAppTypeV1(
+        appMetadata,
+        appMetadata,
+        appWitnessTable);
+    if (typeInspection > 0) {
+        MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_TYPE_INSPECTED);
+    } else {
+        fprintf(stderr,
+                "[MosaicSwiftUI] generic App type inspection unavailable result=%d\n",
+                typeInspection);
+        fflush(stderr);
     }
 
     MosaicRunnerSwiftUIAppMainBridgeV1 bridge =
