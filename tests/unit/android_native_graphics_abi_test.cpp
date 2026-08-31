@@ -7,6 +7,7 @@
  *         ANGLE/MoltenVK providers while EGL and Vulkan WSI semantics terminate
  *         in Mosaic's semantic bridges instead of bypassing WindowServer.
  * Changelog:
+ * - 2026-09-01: cover Vulkan instance/device bookkeeping and WSI interception.
  * - 2026-09-01: cover Vulkan Android-surface/swapchain/proc-address interception.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
@@ -56,18 +57,23 @@ int main() {
     }
 
     for (const char* symbol : {"vkEnumerateInstanceExtensionProperties", "vkCreateInstance",
-                               "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
-                               "vkCreateAndroidSurfaceKHR", "vkDestroySurfaceKHR",
+                               "vkDestroyInstance", "vkEnumeratePhysicalDevices", "vkCreateDevice",
+                               "vkGetInstanceProcAddr", "vkGetDeviceProcAddr", "vkGetDeviceQueue",
+                               "vkGetDeviceQueue2", "vkDestroyDevice", "vkCreateAndroidSurfaceKHR",
+                               "vkDestroySurfaceKHR", "vkGetPhysicalDeviceSurfaceSupportKHR",
                                "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+                               "vkGetPhysicalDeviceSurfaceCapabilities2KHR",
                                "vkGetPhysicalDeviceSurfaceFormatsKHR",
-                               "vkCreateSwapchainKHR", "vkDestroySwapchainKHR",
-                               "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR",
-                               "vkAcquireNextImage2KHR", "vkQueuePresentKHR"}) {
+                               "vkGetPhysicalDeviceSurfaceFormats2KHR",
+                               "vkGetPhysicalDeviceSurfacePresentModesKHR", "vkCreateSwapchainKHR",
+                               "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR",
+                               "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR",
+                               "vkQueuePresentKHR"}) {
         require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan, symbol) ==
                     AndroidNativeGraphicsSymbolRoute::SemanticSurface,
-                "Android Vulkan WSI/proc-address operation uses the Mosaic semantic bridge");
+                "Android Vulkan WSI/bookkeeping operation uses the Mosaic semantic bridge");
         require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan, symbol) != nullptr,
-                "semantic Vulkan WSI operation resolves without consulting MoltenVK directly");
+                "semantic Vulkan operation resolves without consulting MoltenVK directly");
     }
 
     require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::GLESv2,
@@ -78,8 +84,11 @@ int main() {
                 AndroidNativeGraphicsSymbolRoute::ProviderDirect &&
                 classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
                                                     "vkCreateImage") ==
+                AndroidNativeGraphicsSymbolRoute::ProviderDirect &&
+                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
+                                                    "vkQueueSubmit") ==
                 AndroidNativeGraphicsSymbolRoute::ProviderDirect,
-            "guest rendering commands remain direct provider calls to ANGLE/MoltenVK");
+            "guest rendering/submission commands remain direct provider calls to ANGLE/MoltenVK");
 
     require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Unknown,
                                                "eglGetDisplay") == nullptr &&
