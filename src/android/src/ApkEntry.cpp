@@ -7,6 +7,8 @@
  * Module: Bounded random access to one APK ZIP member with local/central header
  *         cross-checks, raw DEFLATE support and CRC-32 verification.
  * Changelog:
+ * - 2026-08-31: reject duplicate requested members and chunk CRC accounting.
+ * - 2026-08-31: support valid zero-length raw DEFLATE streams.
  * - 2026-08-31: initial bounded APK entry reader.
  */
 #include <mosaic/android/ApkPackage.h>
@@ -18,6 +20,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace mosaic::android {
 namespace {
@@ -136,6 +139,7 @@ core::Status locateEntry(std::ifstream& input, uint64_t fileSize,
     uint64_t cursor = centralOffset;
     const uint64_t centralEnd = centralOffset + centralSize;
     std::array<uint8_t, 46> header{};
+    bool found = false;
     for (uint32_t index = 0; index < totalEntries; ++index) {
         if (cursor > centralEnd || centralEnd - cursor < header.size()) {
             return core::Status::error(core::StatusCode::InvalidFormat, "APK central directory is truncated");
@@ -164,41 +168,42 @@ core::Status locateEntry(std::ifstream& input, uint64_t fileSize,
             return core::Status::error(core::StatusCode::IntegrityFailure, "APK contains an unsafe archive path");
         }
         if (name == requested) {
+            if (found) {
+                return core::Status::error(core::StatusCode::IntegrityFailure,
+                                           "APK contains duplicate requested entries");
+            }
+            found = true;
             out.flags = read16(header.data() + 8);
             out.method = read16(header.data() + 10);
             out.crc = read32(header.data() + 16);
             out.compressedSize = read32(header.data() + 20);
             out.uncompressedSize = read32(header.data() + 24);
             out.localOffset = read32(header.data() + 42);
-            return core::Status::ok();
         }
         cursor += recordSize;
     }
-    return core::Status::error(core::StatusCode::NotFound, "APK entry was not found");
+    return found ? core::Status::ok()
+                 : core::Status::error(core::StatusCode::NotFound, "APK entry was not found");
 }
 
 core::Status inflateRaw(const std::vector<uint8_t>& compressed, size_t expected,
                         std::vector<uint8_t>& out) {
-    out.assign(expected, 0);
-    if (expected == 0) {
-        if (!compressed.empty()) {
-            return core::Status::error(core::StatusCode::InvalidFormat, "zero-size APK entry has compressed payload");
-        }
-        return core::Status::ok();
-    }
     if (compressed.size() > static_cast<size_t>(std::numeric_limits<uInt>::max()) ||
-        out.size() > static_cast<size_t>(std::numeric_limits<uInt>::max())) {
+        expected > static_cast<size_t>(std::numeric_limits<uInt>::max())) {
         return core::Status::error(core::StatusCode::Unsupported, "APK DEFLATE member exceeds zlib single-stream range");
     }
 
+    std::vector<uint8_t> buffer(expected == 0 ? 1u : expected, 0);
     z_stream stream{};
     if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
         return core::Status::error(core::StatusCode::InternalError, "zlib raw inflater initialization failed");
     }
-    stream.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(compressed.data()));
+    stream.next_in = compressed.empty()
+        ? Z_NULL
+        : const_cast<Bytef*>(reinterpret_cast<const Bytef*>(compressed.data()));
     stream.avail_in = static_cast<uInt>(compressed.size());
-    stream.next_out = reinterpret_cast<Bytef*>(out.data());
-    stream.avail_out = static_cast<uInt>(out.size());
+    stream.next_out = reinterpret_cast<Bytef*>(buffer.data());
+    stream.avail_out = static_cast<uInt>(buffer.size());
     const int result = inflate(&stream, Z_FINISH);
     const bool valid = result == Z_STREAM_END && stream.total_out == expected && stream.avail_in == 0;
     inflateEnd(&stream);
@@ -206,7 +211,22 @@ core::Status inflateRaw(const std::vector<uint8_t>& compressed, size_t expected,
         out.clear();
         return core::Status::error(core::StatusCode::InvalidFormat, "APK DEFLATE payload does not match declared size");
     }
+    buffer.resize(expected);
+    out = std::move(buffer);
     return core::Status::ok();
+}
+
+uint32_t crc32Of(std::span<const uint8_t> bytes) {
+    uLong value = crc32(0L, Z_NULL, 0);
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const size_t count = std::min<size_t>(
+            bytes.size() - offset, static_cast<size_t>(std::numeric_limits<uInt>::max()));
+        value = crc32(value, reinterpret_cast<const Bytef*>(bytes.data() + offset),
+                      static_cast<uInt>(count));
+        offset += count;
+    }
+    return static_cast<uint32_t>(value);
 }
 
 }  // namespace
@@ -286,11 +306,7 @@ core::Status readApkEntry(const std::filesystem::path& path,
         if (!status) return status;
     }
 
-    const uLong crc = crc32(0L, Z_NULL, 0);
-    const uLong actual = crc32(crc,
-        out.empty() ? Z_NULL : reinterpret_cast<const Bytef*>(out.data()),
-        static_cast<uInt>(out.size()));
-    if (static_cast<uint32_t>(actual) != entry.crc) {
+    if (crc32Of(out) != entry.crc) {
         out.clear();
         return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry CRC-32 mismatch");
     }
