@@ -47,7 +47,6 @@ void initialize(AOT32IRInstruction& out,
 int32_t decodeThumbBranch25(uint16_t upper, uint16_t lower) {
     // Thumb-2 B.W / BL immediate layout:
     // S:I1:I2:imm10:imm11:0, with I1=~(J1^S), I2=~(J2^S).
-    // This matches the AArch32 relocation layout used by established toolchains.
     const uint32_t sign = (upper >> 10U) & 1U;
     const uint32_t j1 = (lower >> 13U) & 1U;
     const uint32_t j2 = (lower >> 11U) & 1U;
@@ -107,13 +106,13 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
     if ((instruction & 0x0FFFFFF0U) == 0x012FFF10U) {
         out.op = AOT32IROp::BranchRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
-        out.registerIndex = static_cast<uint8_t>(instruction & 0xFU);
+        out.rm = static_cast<uint8_t>(instruction & 0xFU);
         return core::Status::ok();
     }
     if ((instruction & 0x0FFFFFF0U) == 0x012FFF30U) {
         out.op = AOT32IROp::CallRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
-        out.registerIndex = static_cast<uint8_t>(instruction & 0xFU);
+        out.rm = static_cast<uint8_t>(instruction & 0xFU);
         return core::Status::ok();
     }
 
@@ -154,8 +153,77 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
 
+    // BF00 is NOP. Other BFxx encodings with a non-zero mask are IT; hints
+    // with a zero mask remain unsupported except for NOP so they cannot be
+    // silently conflated with IT state.
     if (instruction == 0xBF00U) {
         out.op = AOT32IROp::Nop;
+        return core::Status::ok();
+    }
+    if ((instruction & 0xFF00U) == 0xBF00U && (instruction & 0x000FU) != 0) {
+        const uint8_t firstCondition = static_cast<uint8_t>((instruction >> 4U) & 0xFU);
+        const uint8_t mask = static_cast<uint8_t>(instruction & 0xFU);
+        if (firstCondition == 0xFU || (firstCondition == 0xEU && mask != 0x8U)) {
+            return unsupported("invalid or reserved Thumb IT encoding");
+        }
+        out.op = AOT32IROp::It;
+        out.immediate = instruction & 0x00FFU;
+        return core::Status::ok();
+    }
+
+    // Format 3: MOV/CMP/ADD/SUB with an 8-bit immediate. On ARMv7 Thumb,
+    // MOV/ADD/SUB update flags only outside an IT block; CMP always writes NZCV.
+    if ((instruction & 0xE000U) == 0x2000U) {
+        const uint8_t op = static_cast<uint8_t>((instruction >> 11U) & 0x3U);
+        const uint8_t reg = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
+        out.immediate = instruction & 0x00FFU;
+        switch (op) {
+            case 0:
+                out.op = AOT32IROp::MoveImmediate;
+                out.rd = reg;
+                out.flagsWritten = kAOT32FlagsNZ;
+                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
+                break;
+            case 1:
+                out.op = AOT32IROp::CompareImmediate;
+                out.rn = reg;
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::Always;
+                break;
+            case 2:
+                out.op = AOT32IROp::AddImmediate;
+                out.rd = reg;
+                out.rn = reg;
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
+                break;
+            case 3:
+                out.op = AOT32IROp::SubImmediate;
+                out.rd = reg;
+                out.rn = reg;
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
+                break;
+        }
+        return core::Status::ok();
+    }
+
+    // Format 2: ADD/SUB register or 3-bit immediate.
+    if ((instruction & 0xF800U) == 0x1800U) {
+        const bool immediate = (instruction & 0x0400U) != 0;
+        const bool subtract = (instruction & 0x0200U) != 0;
+        const uint8_t operand = static_cast<uint8_t>((instruction >> 6U) & 0x7U);
+        out.rd = static_cast<uint8_t>(instruction & 0x7U);
+        out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
+        out.flagsWritten = kAOT32FlagsNZCV;
+        out.flagPolicy = AOT32FlagPolicy::OutsideIT;
+        if (immediate) {
+            out.op = subtract ? AOT32IROp::SubImmediate : AOT32IROp::AddImmediate;
+            out.immediate = operand;
+        } else {
+            out.op = subtract ? AOT32IROp::SubRegister : AOT32IROp::AddRegister;
+            out.rm = operand;
+        }
         return core::Status::ok();
     }
 
@@ -163,13 +231,13 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
     if ((instruction & 0xFF87U) == 0x4700U) {
         out.op = AOT32IROp::BranchRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
-        out.registerIndex = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
+        out.rm = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
         return core::Status::ok();
     }
     if ((instruction & 0xFF87U) == 0x4780U) {
         out.op = AOT32IROp::CallRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
-        out.registerIndex = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
+        out.rm = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
         return core::Status::ok();
     }
 
