@@ -4,9 +4,10 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Bounded random access to one APK ZIP member with local/central header
+ * Module: Bounded random access to APK ZIP members with local/central metadata
  *         cross-checks, raw DEFLATE support and CRC-32 verification.
  * Changelog:
+ * - 2026-09-01: add cached-descriptor reads that skip repeated central-directory scans.
  * - 2026-08-31: reject duplicate requested members and chunk CRC accounting.
  * - 2026-08-31: support valid zero-length raw DEFLATE streams.
  * - 2026-08-31: initial bounded APK entry reader.
@@ -33,6 +34,8 @@ constexpr uint64_t kMaxZipComment = 65535;
 constexpr uint64_t kMaxCentralDirectory = 64ull * 1024ull * 1024ull;
 constexpr uint16_t kStored = 0;
 constexpr uint16_t kDeflate = 8;
+constexpr uint16_t kEncryptedFlag = 0x0001u;
+constexpr uint16_t kDataDescriptorFlag = 0x0008u;
 
 uint16_t read16(const uint8_t* bytes) {
     return static_cast<uint16_t>(bytes[0]) |
@@ -79,17 +82,9 @@ core::Status readAt(std::ifstream& input, uint64_t offset, void* destination, si
     return core::Status::ok();
 }
 
-struct LocatedEntry {
-    uint16_t flags = 0;
-    uint16_t method = 0;
-    uint32_t crc = 0;
-    uint32_t compressedSize = 0;
-    uint32_t uncompressedSize = 0;
-    uint32_t localOffset = 0;
-};
-
 core::Status locateEntry(std::ifstream& input, uint64_t fileSize,
-                         std::string_view requested, LocatedEntry& out) {
+                         std::string_view requested, ApkEntryDescriptor& out) {
+    out = {};
     if (!pathIsSafe(requested)) {
         return core::Status::error(core::StatusCode::IntegrityFailure, "unsafe APK entry name requested");
     }
@@ -173,14 +168,19 @@ core::Status locateEntry(std::ifstream& input, uint64_t fileSize,
                                            "APK contains duplicate requested entries");
             }
             found = true;
+            out.path = name;
             out.flags = read16(header.data() + 8);
-            out.method = read16(header.data() + 10);
-            out.crc = read32(header.data() + 16);
+            out.compressionMethod = read16(header.data() + 10);
+            out.crc32 = read32(header.data() + 16);
             out.compressedSize = read32(header.data() + 20);
             out.uncompressedSize = read32(header.data() + 24);
-            out.localOffset = read32(header.data() + 42);
+            out.localHeaderOffset = read32(header.data() + 42);
         }
         cursor += recordSize;
+    }
+    if (cursor != centralEnd) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "APK central-directory size does not match entries");
     }
     return found ? core::Status::ok()
                  : core::Status::error(core::StatusCode::NotFound, "APK entry was not found");
@@ -229,6 +229,126 @@ uint32_t crc32Of(std::span<const uint8_t> bytes) {
     return static_cast<uint32_t>(value);
 }
 
+core::Status readDescriptor(std::ifstream& input,
+                            uint64_t fileSize,
+                            const ApkEntryDescriptor& entry,
+                            size_t maxUncompressedBytes,
+                            std::vector<uint8_t>& out) {
+    out.clear();
+    if (!pathIsSafe(entry.path)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "cached APK entry path is unsafe");
+    }
+    if ((entry.flags & kEncryptedFlag) != 0) {
+        return core::Status::error(core::StatusCode::Unsupported, "encrypted APK entries are unsupported");
+    }
+    if (entry.compressionMethod != kStored && entry.compressionMethod != kDeflate) {
+        return core::Status::error(core::StatusCode::Unsupported, "APK compression method is unsupported");
+    }
+    if (entry.compressedSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+        entry.uncompressedSize > static_cast<uint64_t>(std::numeric_limits<size_t>::max()) ||
+        entry.uncompressedSize > maxUncompressedBytes ||
+        entry.compressedSize > UINT32_MAX || entry.uncompressedSize > UINT32_MAX ||
+        entry.localHeaderOffset > UINT32_MAX) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "APK entry exceeds non-ZIP64 or configured host limits");
+    }
+
+    std::array<uint8_t, 30> local{};
+    auto status = readAt(input, entry.localHeaderOffset, local.data(), local.size());
+    if (!status) return status;
+    if (read32(local.data()) != kLocalSignature) {
+        return core::Status::error(core::StatusCode::InvalidFormat, "APK local-header signature mismatch");
+    }
+
+    const uint16_t localFlags = read16(local.data() + 6);
+    const uint16_t localMethod = read16(local.data() + 8);
+    const uint32_t localCrc = read32(local.data() + 14);
+    const uint32_t localCompressedSize = read32(local.data() + 18);
+    const uint32_t localUncompressedSize = read32(local.data() + 22);
+    const uint16_t localNameLength = read16(local.data() + 26);
+    const uint16_t localExtraLength = read16(local.data() + 28);
+    if (localFlags != entry.flags || localMethod != entry.compressionMethod) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "APK local/central flags or method differ");
+    }
+    if ((entry.flags & kDataDescriptorFlag) == 0 &&
+        (localCrc != entry.crc32 || localCompressedSize != entry.compressedSize ||
+         localUncompressedSize != entry.uncompressedSize)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "APK local/central size or CRC metadata differ");
+    }
+
+    std::string localName(localNameLength, '\0');
+    if (localNameLength != 0) {
+        status = readAt(input, entry.localHeaderOffset + local.size(),
+                        localName.data(), localName.size());
+        if (!status) return status;
+    }
+    if (localName != entry.path) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "APK local/central entry names differ");
+    }
+
+    uint64_t payloadOffset = entry.localHeaderOffset;
+    if (addWouldOverflow(payloadOffset, local.size())) {
+        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry payload offset overflow");
+    }
+    payloadOffset += local.size();
+    if (addWouldOverflow(payloadOffset, localNameLength)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry payload offset overflow");
+    }
+    payloadOffset += localNameLength;
+    if (addWouldOverflow(payloadOffset, localExtraLength)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry payload offset overflow");
+    }
+    payloadOffset += localExtraLength;
+    if (addWouldOverflow(payloadOffset, entry.compressedSize) ||
+        payloadOffset + entry.compressedSize > fileSize) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "APK entry payload lies outside archive");
+    }
+
+    std::vector<uint8_t> compressed(static_cast<size_t>(entry.compressedSize));
+    if (!compressed.empty()) {
+        status = readAt(input, payloadOffset, compressed.data(), compressed.size());
+        if (!status) return status;
+    }
+    if (entry.compressionMethod == kStored) {
+        if (entry.compressedSize != entry.uncompressedSize) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "stored APK entry size mismatch");
+        }
+        out = std::move(compressed);
+    } else {
+        status = inflateRaw(compressed, static_cast<size_t>(entry.uncompressedSize), out);
+        if (!status) return status;
+    }
+
+    if (crc32Of(out) != entry.crc32) {
+        out.clear();
+        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry CRC-32 mismatch");
+    }
+    return core::Status::ok();
+}
+
+core::Status openApk(const std::filesystem::path& path,
+                     std::ifstream& input,
+                     uint64_t& fileSize) {
+    input = std::ifstream(path, std::ios::binary);
+    if (!input.is_open()) {
+        return core::Status::error(core::StatusCode::NotFound, "APK could not be opened");
+    }
+    input.seekg(0, std::ios::end);
+    const std::streamoff end = input.tellg();
+    if (end < 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "APK size could not be determined");
+    }
+    fileSize = static_cast<uint64_t>(end);
+    return core::Status::ok();
+}
+
 }  // namespace
 
 core::Status readApkEntry(const std::filesystem::path& path,
@@ -236,81 +356,27 @@ core::Status readApkEntry(const std::filesystem::path& path,
                           size_t maxUncompressedBytes,
                           std::vector<uint8_t>& out) {
     out.clear();
-    std::ifstream input(path, std::ios::binary);
-    if (!input.is_open()) return core::Status::error(core::StatusCode::NotFound, "APK could not be opened");
-    input.seekg(0, std::ios::end);
-    const std::streamoff end = input.tellg();
-    if (end < 0) return core::Status::error(core::StatusCode::InvalidFormat, "APK size could not be determined");
-    const uint64_t fileSize = static_cast<uint64_t>(end);
-
-    LocatedEntry entry;
-    auto status = locateEntry(input, fileSize, entryName, entry);
+    std::ifstream input;
+    uint64_t fileSize = 0;
+    auto status = openApk(path, input, fileSize);
     if (!status) return status;
-    if ((entry.flags & 0x1u) != 0) {
-        return core::Status::error(core::StatusCode::Unsupported, "encrypted APK entries are unsupported");
-    }
-    if (entry.method != kStored && entry.method != kDeflate) {
-        return core::Status::error(core::StatusCode::Unsupported, "APK compression method is unsupported");
-    }
-    if (entry.uncompressedSize > maxUncompressedBytes) {
-        return core::Status::error(core::StatusCode::Unsupported, "APK entry exceeds configured output limit");
-    }
 
-    std::array<uint8_t, 30> local{};
-    status = readAt(input, entry.localOffset, local.data(), local.size());
+    ApkEntryDescriptor entry;
+    status = locateEntry(input, fileSize, entryName, entry);
     if (!status) return status;
-    if (read32(local.data()) != kLocalSignature) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "APK local-header signature mismatch");
-    }
-    const uint16_t localFlags = read16(local.data() + 6);
-    const uint16_t localMethod = read16(local.data() + 8);
-    const uint16_t localNameLength = read16(local.data() + 26);
-    const uint16_t localExtraLength = read16(local.data() + 28);
-    if ((localFlags & 0x1u) != 0 || localMethod != entry.method) {
-        return core::Status::error(core::StatusCode::IntegrityFailure, "APK local/central entry metadata mismatch");
-    }
+    return readDescriptor(input, fileSize, entry, maxUncompressedBytes, out);
+}
 
-    std::string localName(localNameLength, '\0');
-    if (localNameLength != 0) {
-        status = readAt(input, static_cast<uint64_t>(entry.localOffset) + local.size(),
-                        localName.data(), localName.size());
-        if (!status) return status;
-    }
-    if (localName != entryName) {
-        return core::Status::error(core::StatusCode::IntegrityFailure, "APK local/central entry names differ");
-    }
-
-    uint64_t payloadOffset = entry.localOffset;
-    if (addWouldOverflow(payloadOffset, local.size()) ||
-        addWouldOverflow(payloadOffset + local.size(), localNameLength) ||
-        addWouldOverflow(payloadOffset + local.size() + localNameLength, localExtraLength)) {
-        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry payload offset overflow");
-    }
-    payloadOffset += local.size() + localNameLength + localExtraLength;
-    if (addWouldOverflow(payloadOffset, entry.compressedSize) || payloadOffset + entry.compressedSize > fileSize) {
-        return core::Status::error(core::StatusCode::InvalidFormat, "APK entry payload lies outside archive");
-    }
-
-    std::vector<uint8_t> compressed(entry.compressedSize);
-    if (!compressed.empty()) {
-        status = readAt(input, payloadOffset, compressed.data(), compressed.size());
-        if (!status) return status;
-    }
-    if (entry.method == kStored) {
-        if (entry.compressedSize != entry.uncompressedSize) {
-            return core::Status::error(core::StatusCode::IntegrityFailure, "stored APK entry size mismatch");
-        }
-        out = std::move(compressed);
-    } else {
-        status = inflateRaw(compressed, entry.uncompressedSize, out);
-        if (!status) return status;
-    }
-
-    if (crc32Of(out) != entry.crc) {
-        out.clear();
-        return core::Status::error(core::StatusCode::IntegrityFailure, "APK entry CRC-32 mismatch");
-    }
-    return core::Status::ok();
+core::Status readApkEntry(const std::filesystem::path& path,
+                          const ApkEntryDescriptor& entry,
+                          size_t maxUncompressedBytes,
+                          std::vector<uint8_t>& out) {
+    out.clear();
+    std::ifstream input;
+    uint64_t fileSize = 0;
+    auto status = openApk(path, input, fileSize);
+    if (!status) return status;
+    return readDescriptor(input, fileSize, entry, maxUncompressedBytes, out);
 }
 
 }  // namespace mosaic::android
