@@ -57,6 +57,13 @@ int main() {
     assert(AArch64Encoder::movk32(3, 0x5678U, 0, word));
     assert(word == 0x728ACF03U);
 
+    assert(AArch64Encoder::loadUnsignedImmediate32(3, 0, 16, word));
+    assert(word == 0xB9401003U);
+    assert(AArch64Encoder::storeUnsignedImmediate32(20, 0, 56, word));
+    assert(word == 0xB9003814U);
+    assert(AArch64Encoder::storeUnsignedImmediate32(17, 1, 20, word));
+    assert(word == 0xB9001431U);
+
     assert(AArch64Encoder::branchRegister(5, word));
     assert(word == 0xD61F00A0U);
     assert(AArch64Encoder::branchLinkRegister(5, word));
@@ -77,6 +84,8 @@ int main() {
     assert(!AArch64Encoder::branchConditional(4, AOT32Condition::Always, word));
     assert(!AArch64Encoder::addImmediate32(0, 1, 4096, false, word));
     assert(!AArch64Encoder::movz32(0, 1, 8, word));
+    assert(!AArch64Encoder::loadUnsignedImmediate32(0, 1, 2, word));
+    assert(!AArch64Encoder::storeUnsignedImmediate32(0, 1, 0x4000U, word));
     assert(!AArch64Encoder::branchRegister(32, word));
     assert(!AArch64Encoder::andRegister32(32, 0, 1, word));
 
