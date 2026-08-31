@@ -7,6 +7,7 @@
  *         reuses Mosaic core services instead of maintaining parallel VFS,
  *         process, graphics or windowing implementations.
  * Changelog:
+ * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
  * - 2026-08-31: route Android window identity/focus/input through WindowServer.
  * - 2026-08-31: initial Mosaic-backed platform contract.
  */
@@ -54,6 +55,20 @@ struct MosaicAndroidBackendConfig {
 using AndroidWindowID = windowserver::WindowID;
 using AndroidWindowInputHandler = windowserver::WindowServer::InputHandler;
 
+/// Surface-only data supplied by Android graphics/window semantics. Logical
+/// geometry, visibility and z-order intentionally do not live here: they are
+/// read from Mosaic WindowServer at publication time.
+struct AndroidWindowSurface {
+    uint32_t surfaceID = 0;
+    uint32_t surfaceWidth = 0;
+    uint32_t surfaceHeight = 0;
+    std::string inputKey;
+    AndroidWindowID windowID = 0;
+    uint32_t screenWidth = 0;
+    uint32_t screenHeight = 0;
+    bool alive = true;
+};
+
 class AndroidPlatformBackend {
 public:
     virtual ~AndroidPlatformBackend() = default;
@@ -81,6 +96,12 @@ public:
     virtual windowserver::WindowSnapshot windowSnapshot() const = 0;
     virtual bool routeWindowInput(const input::InputEvent& event,
                                   const AndroidWindowInputHandler& handler) const = 0;
+
+    /// Publishes an Android backing surface over Mosaic's generic guest-window
+    /// protocol. Window geometry/visibility/z-order are sourced from the same
+    /// WindowServer instance used for focus and input routing.
+    virtual process::ProcessIOStatus publishWindowSurface(
+        const AndroidWindowSurface& surface) = 0;
 };
 
 class MosaicAndroidBackend final : public AndroidPlatformBackend {
@@ -108,6 +129,8 @@ public:
     windowserver::WindowSnapshot windowSnapshot() const override;
     bool routeWindowInput(const input::InputEvent& event,
                           const AndroidWindowInputHandler& handler) const override;
+    process::ProcessIOStatus publishWindowSurface(
+        const AndroidWindowSurface& surface) override;
 
     const process::ApplicationContainer& container() const noexcept { return container_; }
     const process::SandboxPolicy& sandbox() const noexcept { return sandbox_; }
