@@ -4,10 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: protocol-neutral host compositor for IOSurface-backed guest windows.
- *         Qt, Android and future runtimes share this path instead of creating
- *         framework-specific presentation stacks.
+ * Module: protocol-neutral host compositor for guest windows. Qt, Android and
+ *         future runtimes share the same WindowServer geometry and Metal
+ *         presenter whether pixels arrive through IOSurface or SurfaceSlot.
  * Changelog:
+ * - 2026-08-31: consume toolkit-neutral SurfaceSlot frames in the shared compositor.
  * - 2026-08-31: extract the FreeCAD-validated per-window compositor from Qt.
  */
 #pragma once
@@ -25,8 +26,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL hasWindows;
 @property(nonatomic, readonly) CGSize logicalScreenSize;
 
-/// Publishes one guest top-level surface. Metadata-only updates are accepted
-/// before the first IOSurface arrives; view allocation remains lazy.
+/// Publishes one guest top-level surface/metadata record. Metadata-only updates
+/// are retained before the first backing store arrives; Metal view allocation
+/// remains lazy.
 - (void)presentSurfaceWithID:(uint32_t)surfaceID
                        width:(NSUInteger)surfaceWidth
                       height:(NSUInteger)surfaceHeight
@@ -37,11 +39,16 @@ NS_ASSUME_NONNULL_BEGIN
                        alive:(BOOL)alive
            logicalScreenSize:(CGSize)logicalScreenSize;
 
+/// Maps the existing Mosaic SurfaceSlot file for a previously announced guest
+/// window and samples new generations into the same Metal presenter used by
+/// IOSurface-backed windows.
+- (void)presentSurfaceSlotAtPath:(NSString*)path;
+
 /// Recomputes guest-to-host geometry after split-view, rotation or host window
 /// size changes while preserving guest coordinates and stacking.
 - (void)layoutSurfaces;
 
-/// Releases every IOSurface-backed guest window owned by the compositor.
+/// Releases every IOSurface/SurfaceSlot guest window owned by the compositor.
 - (void)clearSurfaces;
 
 @end
