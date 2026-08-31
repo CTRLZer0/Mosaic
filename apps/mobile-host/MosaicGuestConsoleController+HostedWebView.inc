@@ -13,6 +13,7 @@
 #include "MosaicGuestConsoleController+HostedWebViewEdgeCases.inc"
 #include "MosaicGuestConsoleController+HostedWebViewCookies.inc"
 #include "MosaicGuestConsoleController+HostedWebViewCookieAdvanced.inc"
+#include "MosaicGuestConsoleController+HostedWebViewWebsiteData.inc"
 #include "MosaicGuestConsoleController+HostedWebViewUIDelegate.inc"
 #include "MosaicGuestConsoleController+HostedWebViewFileUpload.inc"
 #include "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc"
