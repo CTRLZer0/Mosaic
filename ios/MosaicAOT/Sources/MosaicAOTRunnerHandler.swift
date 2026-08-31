@@ -1,21 +1,22 @@
 /*
- * Mosaic — AOT guest runner extension
+ * Mosaic — isolated Apple guest runner extension
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: loads prepared guest images and provides their process ABI bridge.
+ * Module: loads prepared Apple guest images and provides their process ABI bridge.
  * Changelog:
- * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
- * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
+ * - 2026-08-31 — bootstrap native iOS/iPadOS apps in the existing generation-bound runner.
+ * - 2026-08-31 — bind native Documents/Library state to the shared per-app VFS AppData root.
+ * - 2026-08-29 — validate/forward guest argv and wipe private runner state per generation.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
- * - 2026-08-28 — pass the process environment to guest main entry points.
- * - 2026-08-28 — disable Qt's macOS foreground transform inside iOS guests.
  * - 2026-08-30 — persist guest stdout/stderr directly so abort() cannot drop the log.
- * - 2026-08-28 — append a post-signal backtrace to persistent guest logs.
  */
 
 import Darwin
 import Foundation
+
+@_silgen_name("MosaicRunnerInstallGuestMainBundle")
+private func MosaicRunnerInstallGuestMainBundle(_ bundlePath: UnsafePointer<CChar>) -> Int32
 
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
@@ -24,6 +25,7 @@ private let mosaicMaxGuestArgumentCount = 256
 private let mosaicMaxGuestArgumentLength = 16 * 1024
 private let mosaicMaxGuestArgumentBytes = 128 * 1024
 private let mosaicCrashFrameCapacity: Int32 = 64
+private let mosaicVFSAppGroupIdentifier = "group.dev.mosaic.vfs"
 nonisolated(unsafe) private let mosaicCrashFrameStorage: UnsafeMutablePointer<UnsafeMutableRawPointer?> = {
     let storage = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 64)
     storage.initialize(repeating: nil, count: 64)
@@ -44,20 +46,14 @@ private let mosaicCrashHandler: @convention(c) (Int32) -> Void = { signal in
         default: message = "[MosaicRunner] guest fatal signal: unknown\n"
         }
         message.withUTF8Buffer { bytes in
-            if let base = bytes.baseAddress {
-                _ = write(fd, base, bytes.count)
-            }
+            if let base = bytes.baseAddress { _ = write(fd, base, bytes.count) }
         }
         let stackHeader: StaticString = "[MosaicRunner] crash backtrace:\n"
         stackHeader.withUTF8Buffer { bytes in
-            if let base = bytes.baseAddress {
-                _ = write(fd, base, bytes.count)
-            }
+            if let base = bytes.baseAddress { _ = write(fd, base, bytes.count) }
         }
         let frameCount = backtrace(mosaicCrashFrameStorage, mosaicCrashFrameCapacity)
-        if frameCount > 0 {
-            backtrace_symbols_fd(mosaicCrashFrameStorage, frameCount, fd)
-        }
+        if frameCount > 0 { backtrace_symbols_fd(mosaicCrashFrameStorage, frameCount, fd) }
         _ = fsync(fd)
     }
     _exit(128 + signal)
@@ -105,12 +101,7 @@ private func mosaicResidentMemoryMB() -> UInt64 {
     )
     let result = withUnsafeMutablePointer(to: &info) { pointer in
         pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            task_info(
-                mach_task_self_,
-                task_flavor_t(MACH_TASK_BASIC_INFO),
-                $0,
-                &count
-            )
+            task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
         }
     }
     guard result == KERN_SUCCESS else { return 0 }
@@ -152,18 +143,20 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             .appendingPathComponent("MosaicRunner/output", isDirectory: true)
             .appendingPathComponent("\(requestID).log")
         let startedAt = Date()
+        let nativeMobileGuest = !executableRelativePath.hasPrefix("Contents/MacOS/")
 
         do {
             let guestArguments = try validatedGuestArguments(request: request)
-            // The app-group is host-sanitized after confirmed termination, but
-            // the extension also has a private container invisible to the host.
-            // Purge it before every accepted generation so cached guest images,
-            // files and marker state can never cross application leases.
-            try resetPrivateGenerationRoot(generation: generation)
+            try resetPrivateGenerationState(
+                generation: generation,
+                nativeMobileGuest: nativeMobileGuest
+            )
             try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
-                message: "Preparazione del guest nel runner isolato…",
+                message: nativeMobileGuest
+                    ? "Preparazione dell'app iOS/iPadOS nel runner isolato…"
+                    : "Preparazione del guest nel runner isolato…",
                 startedAt: startedAt,
                 to: responseURL
             )
@@ -171,70 +164,89 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 sourceBundlePath: sourceBundlePath,
                 groupURL: groupURL,
                 cacheKey: bundleCacheKey,
-                executableRelativePath: executableRelativePath
+                executableRelativePath: executableRelativePath,
+                nativeMobileGuest: nativeMobileGuest
             )
+            let guestBundleURL = nativeMobileGuest
+                ? executableURL.deletingLastPathComponent()
+                : executableURL
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+                    .deletingLastPathComponent()
+            let runnerBundleURL = Bundle.main.bundleURL
+
+            if nativeMobileGuest {
+                try configureNativeMobileDataContainer(for: guestBundleURL)
+                let installed = guestBundleURL.path.withCString {
+                    MosaicRunnerInstallGuestMainBundle($0)
+                }
+                guard installed != 0 else {
+                    throw runnerError("Impossibile installare il bundle iOS/iPadOS come main bundle del runner.")
+                }
+            }
+
             try writeProgress(
                 phase: "dlopen",
-                message: "Firma accettata; caricamento Mach-O con dyld…",
+                message: nativeMobileGuest
+                    ? "Firma accettata; caricamento dell'app nativa con dyld…"
+                    : "Firma accettata; caricamento Mach-O con dyld…",
                 startedAt: startedAt,
                 to: responseURL
             )
             let runGuest: () throws -> Int32 = {
-                if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
-                    for (key, value) in guestEnvironment {
-                        setenv(key, value, 1)
-                    }
+                if let guestEnvironment = request["guestEnvironment"] as? [String: String],
+                   !nativeMobileGuest {
+                    for (key, value) in guestEnvironment { setenv(key, value, 1) }
                 }
 
                 setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)
                 setenv("MOSAIC_RUNNER_SLOT", String(identity.slotIndex), 1)
                 setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
                 setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
-                let guestBundleURL = executableURL
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
-                    .deletingLastPathComponent()
                 setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
+                setenv("MOSAIC_GUEST_KIND", nativeMobileGuest ? "uikit" : "macos", 1)
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
 
-                if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
-                    setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
-                }
-                setenv("QT_DEBUG_PLUGINS", "1", 1)
-                setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
+                if !nativeMobileGuest {
+                    if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
+                        setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
+                    }
+                    setenv("QT_DEBUG_PLUGINS", "1", 1)
+                    setenv("QT_LOGGING_RULES", "qt.qpa.*=true", 1)
 
-                let openglShimPath = Bundle.main.bundleURL
-                    .appendingPathComponent("Frameworks/MC.framework/MC").path
-                setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
-                // Compatibility providers are signed inside this runner
-                // extension. Expose their immutable directory to the C
-                // sandbox fast path so the guest can load the shims without
-                // widening access to arbitrary container paths.
-                let runnerFrameworksPath = Bundle.main.bundleURL
-                    .appendingPathComponent("Frameworks", isDirectory: true).path
-                setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
+                    let openglShimPath = runnerBundleURL
+                        .appendingPathComponent("Frameworks/MC.framework/MC").path
+                    setenv("MOSAIC_OPENGL_SHIM_PATH", openglShimPath, 1)
+                    let runnerFrameworksPath = runnerBundleURL
+                        .appendingPathComponent("Frameworks", isDirectory: true).path
+                    setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
+                }
 
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
-                let guestWorkingDirectory = executableURL.deletingLastPathComponent().path
+                let guestWorkingDirectory = nativeMobileGuest
+                    ? guestBundleURL.path
+                    : executableURL.deletingLastPathComponent().path
                 guard FileManager.default.changeCurrentDirectoryPath(guestWorkingDirectory) else {
                     throw self.runnerError(
                         "Impossibile impostare la directory del guest: \(guestWorkingDirectory)"
                     )
                 }
-                defer {
-                    _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory)
-                }
+                defer { _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory) }
 
                 return try self.captureOutput(to: outputURL) {
                     try? self.writeProgress(
                         phase: "running",
-                        message: "Runner isolato; caricamento del guest…",
+                        message: nativeMobileGuest
+                            ? "Runner isolato; bootstrap UIKit dell'app…"
+                            : "Runner isolato; caricamento del guest…",
                         startedAt: startedAt,
                         to: responseURL
                     )
 
-                    let loadedShims = self.installCompatibilityShims()
-                    let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
+                    let loadedShims = nativeMobileGuest
+                        ? ["UIKit[native]"]
+                        : self.installCompatibilityShims()
+                    let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) mode=\(nativeMobileGuest ? "uikit" : "macos") cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
                     }
@@ -263,7 +275,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         UnsafeMutablePointer<UnsafePointer<CChar>?>?
                     ) -> Int32
                     let entry = unsafeBitCast(symbol, to: GuestMain.self)
-                    let glfwGetError = dlsym(handle, "glfwGetError").map {
+                    let glfwGetError = nativeMobileGuest ? nil : dlsym(handle, "glfwGetError").map {
                         unsafeBitCast($0, to: GuestGLFWGetError.self)
                     }
 
@@ -277,13 +289,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         }
                         arguments.append(duplicated)
                     }
-                    defer {
-                        for argument in arguments { free(argument) }
-                    }
+                    defer { for argument in arguments { free(argument) } }
                     arguments.append(nil)
                     try self.writeProgress(
                         phase: "running",
-                        message: "Entry point avviato nel runner AOT (main thread).",
+                        message: nativeMobileGuest
+                            ? "Entry point iOS/iPadOS avviato nel runner (main thread)."
+                            : "Entry point avviato nel runner AOT (main thread).",
                         startedAt: startedAt,
                         to: responseURL
                     )
@@ -294,8 +306,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
                         let errorCode = glfwGetError(&description)
-                        let message = description.map { String(cString: $0) }
-                            ?? "nessuna descrizione"
+                        let message = description.map { String(cString: $0) } ?? "nessuna descrizione"
                         let diagnostic = String(
                             format: "[MosaicRunner] GLFW error 0x%08X: %@\n",
                             errorCode,
@@ -324,10 +335,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 "runnerGeneration": generation,
             ], to: responseURL)
             context.completeRequest(returningItems: nil)
-            // A completed extension request is not guaranteed to destroy the
-            // PlugInKit process. Force process teardown after publishing the
-            // terminal state: the next generation must start with a fresh heap,
-            // dyld namespace, Objective-C registry and compatibility globals.
             fflush(nil)
             _exit(0)
         } catch {
@@ -370,19 +377,102 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         return arguments
     }
 
-    private func resetPrivateGenerationRoot(generation: UInt64) throws {
+    private func resetPrivateGenerationState(
+        generation: UInt64,
+        nativeMobileGuest: Bool
+    ) throws {
         let fileManager = FileManager.default
-        let root = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .appendingPathComponent("Documents/MosaicRunner", isDirectory: true)
-        if fileManager.fileExists(atPath: root.path) {
-            try fileManager.removeItem(at: root)
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let root = nativeMobileGuest
+            ? home.appendingPathComponent("MosaicRunner", isDirectory: true)
+            : home.appendingPathComponent("Documents/MosaicRunner", isDirectory: true)
+        if fileManager.fileExists(atPath: root.path) { try fileManager.removeItem(at: root) }
+
+        if nativeMobileGuest {
+            // Previous generations may have left these as symlinks into another
+            // app's VFS data root. Remove the links/directories before staging;
+            // configureNativeMobileDataContainer installs the new generation's
+            // isolated bindings after the guest bundle is available.
+            for name in ["Documents", "Library"] {
+                let url = home.appendingPathComponent(name, isDirectory: true)
+                if fileManager.fileExists(atPath: url.path) ||
+                    (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+                    try? fileManager.removeItem(at: url)
+                }
+                try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+            }
         }
+
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         try String(generation).write(
             to: root.appendingPathComponent("generation"),
             atomically: true,
             encoding: .utf8
         )
+    }
+
+    private func configureNativeMobileDataContainer(for guestBundleURL: URL) throws {
+        let fileManager = FileManager.default
+        let infoURL = guestBundleURL.appendingPathComponent("Info.plist")
+        guard let info = NSDictionary(contentsOf: infoURL) as? [String: Any],
+              let bundleIdentifier = info["CFBundleIdentifier"] as? String,
+              !bundleIdentifier.isEmpty
+        else {
+            throw runnerError("Il bundle iOS/iPadOS non espone un CFBundleIdentifier valido.")
+        }
+        guard let vfsContainer = fileManager.containerURL(
+            forSecurityApplicationGroupIdentifier: mosaicVFSAppGroupIdentifier
+        ) else {
+            throw runnerError("Il VFS condiviso non è disponibile nella runner slot.")
+        }
+
+        let vfsRoot = vfsContainer.appendingPathComponent("MosaicVFS", isDirectory: true)
+        let indexURL = vfsRoot
+            .appendingPathComponent("Applications", isDirectory: true)
+            .appendingPathComponent(".library.json")
+        guard let indexData = try? Data(contentsOf: indexURL),
+              let records = try? JSONSerialization.jsonObject(with: indexData) as? [[String: Any]],
+              let record = records.first(where: {
+                  ($0["bundleIdentifier"] as? String) == bundleIdentifier &&
+                  (($0["guestKind"] as? NSNumber)?.intValue ?? 0) == 1
+              }),
+              let entryID = record["id"] as? String,
+              !entryID.isEmpty
+        else {
+            throw runnerError("Metadata AppData non trovati per \(bundleIdentifier).")
+        }
+
+        let dataRoot = vfsRoot
+            .appendingPathComponent("AppData", isDirectory: true)
+            .appendingPathComponent(entryID, isDirectory: true)
+        let persistentDocuments = dataRoot.appendingPathComponent("Documents", isDirectory: true)
+        let persistentLibrary = dataRoot.appendingPathComponent("Library", isDirectory: true)
+        let persistentTemporary = dataRoot.appendingPathComponent("tmp", isDirectory: true)
+        for directory in [
+            persistentDocuments,
+            persistentLibrary,
+            persistentLibrary.appendingPathComponent("Caches", isDirectory: true),
+            persistentLibrary.appendingPathComponent("Preferences", isDirectory: true),
+            persistentTemporary,
+        ] {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let privateDocuments = home.appendingPathComponent("Documents", isDirectory: true)
+        let privateLibrary = home.appendingPathComponent("Library", isDirectory: true)
+        for (privateURL, persistentURL) in [
+            (privateDocuments, persistentDocuments),
+            (privateLibrary, persistentLibrary),
+        ] {
+            try? fileManager.removeItem(at: privateURL)
+            try fileManager.createSymbolicLink(at: privateURL, withDestinationURL: persistentURL)
+        }
+
+        setenv("HOME", dataRoot.path, 1)
+        setenv("CFFIXED_USER_HOME", dataRoot.path, 1)
+        setenv("TMPDIR", persistentTemporary.path, 1)
+        setenv("MOSAIC_GUEST_DATA_PATH", dataRoot.path, 1)
     }
 
     private func prepareOutput(at url: URL) throws {
@@ -402,13 +492,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func captureOutput(to url: URL, run: () throws -> Int32) throws -> Int32 {
-        // Write stdout/stderr directly into the persistent log. A pipe plus an
-        // async readability handler loses FreeCAD/Qt lines when abort() runs on
-        // the extension main thread: _exit happens before the handler drains.
         let crashLogFD = open(url.path, O_WRONLY | O_APPEND | O_CLOEXEC)
-        guard crashLogFD >= 0 else {
-            throw runnerError("Impossibile aprire il log del runner.")
-        }
+        guard crashLogFD >= 0 else { throw runnerError("Impossibile aprire il log del runner.") }
         let savedStdout = dup(STDOUT_FILENO)
         let savedStderr = dup(STDERR_FILENO)
         guard savedStdout >= 0, savedStderr >= 0 else {
@@ -425,9 +510,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
         let banner: StaticString = "[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n"
         banner.withUTF8Buffer { bytes in
-            if let base = bytes.baseAddress {
-                _ = write(crashLogFD, base, bytes.count)
-            }
+            if let base = bytes.baseAddress { _ = write(crashLogFD, base, bytes.count) }
         }
 
         let mainProbe = MainThreadProbe()
@@ -441,9 +524,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             let availableMB = os_proc_available_memory() / (1024 * 1024)
             let residentMB = mosaicResidentMemoryMB()
             let line = "[MosaicRunner] heartbeat t=\(elapsed)s rss=\(residentMB)MB avail=\(availableMB)MB main=\(mainProbe.count)\n"
-            line.withCString { bytes in
-                _ = write(crashLogFD, bytes, strlen(bytes))
-            }
+            line.withCString { bytes in _ = write(crashLogFD, bytes, strlen(bytes)) }
         }
         heartbeat.resume()
 
@@ -462,9 +543,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             return try run()
         } catch {
             let diagnostic = "[MosaicRunner] runner error: \(error.localizedDescription)\n"
-            diagnostic.withCString { bytes in
-                _ = write(STDERR_FILENO, bytes, strlen(bytes))
-            }
+            diagnostic.withCString { bytes in _ = write(STDERR_FILENO, bytes, strlen(bytes)) }
             throw error
         }
     }
@@ -488,7 +567,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         sourceBundlePath: String,
         groupURL: URL,
         cacheKey: String,
-        executableRelativePath: String
+        executableRelativePath: String,
+        nativeMobileGuest: Bool
     ) throws -> URL {
         let fileManager = FileManager.default
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
@@ -500,8 +580,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw runnerError("Percorso del bundle guest non valido.")
         }
 
-        let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true)
-            .standardizedFileURL
+        let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true).standardizedFileURL
         let allowedSourceRoot = groupURL
             .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
             .standardizedFileURL.path + "/"
@@ -509,13 +588,14 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw runnerError("Il bundle guest non proviene dal contenitore della runner slot.")
         }
 
-        let bundlesRoot = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .appendingPathComponent("Documents/MosaicRunner/Bundles", isDirectory: true)
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        let bundlesRoot = (nativeMobileGuest
+            ? home.appendingPathComponent("MosaicRunner", isDirectory: true)
+            : home.appendingPathComponent("Documents/MosaicRunner", isDirectory: true))
+            .appendingPathComponent("Bundles", isDirectory: true)
         let destinationRoot = bundlesRoot.appendingPathComponent(cacheKey, isDirectory: true)
-        let destinationBundle = destinationRoot
-            .appendingPathComponent("Guest.app", isDirectory: true)
-        let destinationExecutable = destinationBundle
-            .appendingPathComponent(executableRelativePath)
+        let destinationBundle = destinationRoot.appendingPathComponent("Guest.app", isDirectory: true)
+        let destinationExecutable = destinationBundle.appendingPathComponent(executableRelativePath)
         let marker = destinationRoot.appendingPathComponent("ready.version")
         if fileManager.fileExists(atPath: destinationExecutable.path),
            (try? String(contentsOf: marker, encoding: .utf8)) == cacheKey {
@@ -544,10 +624,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             throw error
         }
 
-        try fileManager.setAttributes(
-            [.posixPermissions: 0o755],
-            ofItemAtPath: destinationExecutable.path
-        )
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destinationExecutable.path)
         return destinationExecutable
     }
 
@@ -587,15 +664,12 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         ]
         var loaded: [String] = []
         for candidate in shimCandidates {
-            guard FileManager.default.fileExists(atPath: candidate) else {
-                continue
-            }
+            guard FileManager.default.fileExists(atPath: candidate) else { continue }
             if let providerHandle = dlopen(candidate, RTLD_NOW | RTLD_GLOBAL) {
                 let frameworkURL = URL(fileURLWithPath: candidate).deletingLastPathComponent()
                 let isCoreGraphicsProvider = candidate.hasSuffix("/MT.framework/MT")
                 let coreGraphicsSymbol = isCoreGraphicsProvider &&
-                    dlsym(providerHandle, "CGDisplayMirrorsDisplay") != nil
-                    ? "symbol" : ""
+                    dlsym(providerHandle, "CGDisplayMirrorsDisplay") != nil ? "symbol" : ""
                 if let bundle = Bundle(url: frameworkURL) {
                     loadedCompatibilityBundles.append(bundle)
                     let identifier = bundle.bundleIdentifier ?? "-"
@@ -609,8 +683,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     .deletingLastPathComponent()
                     .deletingPathExtension()
                     .lastPathComponent
-                let reason = dlerror().map { String(cString: $0) }
-                    ?? "dyld non ha fornito dettagli"
+                let reason = dlerror().map { String(cString: $0) } ?? "dyld non ha fornito dettagli"
                 loaded.append("\(frameworkName)[load failed: \(reason)]")
             }
         }
@@ -628,9 +701,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func restoreCrashLogging() {
-        for (signalNumber, previous) in mosaicCrashOld {
-            signal(signalNumber, previous)
-        }
+        for (signalNumber, previous) in mosaicCrashOld { signal(signalNumber, previous) }
         mosaicCrashOld.removeAll()
         mosaicCrashLogFD = -1
     }
