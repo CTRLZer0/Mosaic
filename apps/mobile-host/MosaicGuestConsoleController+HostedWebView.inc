@@ -20,3 +20,4 @@
 #include "MosaicGuestConsoleController+HostedWebViewNavigation.inc"
 #include "MosaicGuestConsoleController+HostedWebViewArtifacts.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConfiguration.inc"
+#include "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc"
