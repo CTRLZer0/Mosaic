@@ -1,5 +1,6 @@
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicGuestInputView.h"
 #import "MosaicInputTransport.h"
 #import "MosaicLaunch.h"
 #import "MosaicLogManager.h"
@@ -9,237 +10,6 @@
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
-
-typedef void (^MosaicGuestMouseHandler)(MOSAICGuestInputKind kind, CGPoint point,
-                                         NSUInteger buttons, NSInteger button);
-typedef void (^MosaicGuestKeyHandler)(MOSAICGuestInputKind kind, NSUInteger keyCode,
-                                       NSString* characters, NSUInteger modifiers,
-                                       BOOL isRepeat);
-typedef void (^MosaicGuestScrollHandler)(CGPoint point, CGFloat deltaX, CGFloat deltaY);
-
-static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage);
-static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags);
-
-static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
-    if (touch == nil || view == nil) return CGPointZero;
-    if ([touch respondsToSelector:@selector(preciseLocationInView:)]) {
-        return [touch preciseLocationInView:view];
-    }
-    return [touch locationInView:view];
-}
-
-/// UIKit view layered over the streamed framebuffer. It translates direct
-/// touch, trackpad pointer and hardware-keyboard callbacks into the typed
-/// normalized event protocol consumed by the AOT AppKit bridge.
-@interface MosaicGuestInputView : UIImageView <UIKeyInput>
-@property(nonatomic, copy, nullable) MosaicGuestMouseHandler mouseHandler;
-@property(nonatomic, copy, nullable) MosaicGuestKeyHandler keyHandler;
-@property(nonatomic, copy, nullable) MosaicGuestScrollHandler scrollHandler;
-@property(nonatomic, assign) NSUInteger pressedButtons;
-@property(nonatomic, strong, nullable) UITouch* activeTouch;
-@property(nonatomic, assign) BOOL suppressMouseSequence;
-@end
-
-@implementation MosaicGuestInputView
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.multipleTouchEnabled = YES;
-        self.userInteractionEnabled = YES;
-        if (@available(iOS 13.0, *)) {
-            UIHoverGestureRecognizer* hover = [[UIHoverGestureRecognizer alloc]
-                initWithTarget:self action:@selector(mosaic_hover:)];
-            [self addGestureRecognizer:hover];
-        }
-        UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc]
-            initWithTarget:self action:@selector(mosaic_pan:)];
-        pan.minimumNumberOfTouches = 2;
-        pan.maximumNumberOfTouches = 2;
-        // Keep single-finger touch callbacks alive. When a second finger
-        // promotes the gesture to a pan, mosaic_pan: closes the provisional
-        // click explicitly before emitting scroll deltas.
-        pan.cancelsTouchesInView = NO;
-        [self addGestureRecognizer:pan];
-    }
-    return self;
-}
-
-- (void)mosaic_hover:(UIHoverGestureRecognizer*)gesture {
-    if (self.mouseHandler == nil || self.activeTouch != nil) return;
-    self.mouseHandler(MOSAICGuestInputKindMouseMove,
-                      [gesture locationInView:self], self.pressedButtons, 0);
-}
-
-- (void)mosaic_pan:(UIPanGestureRecognizer*)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        self.suppressMouseSequence = YES;
-        if (self.activeTouch != nil && self.mouseHandler != nil) {
-            self.mouseHandler(MOSAICGuestInputKindMouseUp,
-                              MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
-        }
-        self.pressedButtons = 0;
-        self.activeTouch = nil;
-        return;
-    }
-    if (gesture.state == UIGestureRecognizerStateEnded ||
-        gesture.state == UIGestureRecognizerStateCancelled ||
-        gesture.state == UIGestureRecognizerStateFailed) {
-        self.suppressMouseSequence = NO;
-        return;
-    }
-    if (self.scrollHandler == nil || gesture.state != UIGestureRecognizerStateChanged) return;
-    CGPoint delta = [gesture translationInView:self];
-    [gesture setTranslation:CGPointZero inView:self];
-    self.scrollHandler([gesture locationInView:self], delta.x, -delta.y);
-}
-
-- (BOOL)canBecomeFirstResponder { return YES; }
-- (UIView* _Nullable)inputView {
-    // Keep the view first responder so a hardware keyboard/trackpad can feed
-    // pressesBegan: and insertText:, but never summon the software keyboard
-    // over a guest window on touch.
-    return [[UIView alloc] initWithFrame:CGRectZero];
-}
-- (UIView* _Nullable)inputAccessoryView { return nil; }
-- (BOOL)hasText { return NO; }
-
-- (void)insertText:(NSString*)text {
-    if (text.length == 0 || self.keyHandler == nil) return;
-    self.keyHandler(MOSAICGuestInputKindKeyDown, 0, text, 0, NO);
-    self.keyHandler(MOSAICGuestInputKindKeyUp, 0, text, 0, NO);
-}
-
-- (void)deleteBackward {
-    if (self.keyHandler != nil) {
-        self.keyHandler(MOSAICGuestInputKindKeyDown, 51, @"", 0, NO);
-        self.keyHandler(MOSAICGuestInputKindKeyUp, 51, @"", 0, NO);
-    }
-}
-
-- (void)pressesBegan:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent* _Nullable)event {
-    (void)event;
-    for (UIPress* press in presses) {
-        UIKey* key = press.key;
-        if (key == nil || self.keyHandler == nil) continue;
-        NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(MOSAICGuestInputKindKeyDown, MosaicMacKeyCodeForHIDUsage(usage),
-                        key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
-    }
-}
-
-- (void)pressesEnded:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent* _Nullable)event {
-    (void)event;
-    for (UIPress* press in presses) {
-        UIKey* key = press.key;
-        if (key == nil || self.keyHandler == nil) continue;
-        NSUInteger usage = (NSUInteger)key.keyCode;
-        self.keyHandler(MOSAICGuestInputKindKeyUp, MosaicMacKeyCodeForHIDUsage(usage),
-                        key.characters ?: @"", MosaicNSEventModifiers(key.modifierFlags), NO);
-    }
-}
-
-- (void)pressesCancelled:(NSSet<UIPress*>*)presses withEvent:(UIPressesEvent* _Nullable)event {
-    [self pressesEnded:presses withEvent:event];
-}
-
-- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    (void)event;
-    if (self.suppressMouseSequence || self.activeTouch != nil) return;
-    UITouch* touch = touches.anyObject;
-    if (touch == nil) return;
-    self.activeTouch = touch;
-    if (self.mouseHandler != nil) {
-        self.pressedButtons = 1;
-        self.mouseHandler(MOSAICGuestInputKindMouseDown, MosaicPreciseTouchPoint(touch, self),
-                          self.pressedButtons, 0);
-    }
-    [self becomeFirstResponder];
-}
-
-- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    if (self.suppressMouseSequence || self.activeTouch == nil ||
-        ![touches containsObject:self.activeTouch] || self.mouseHandler == nil) return;
-
-    // UIKit can deliver several hardware samples in one callback. Replaying a
-    // bounded tail of those coalesced samples preserves fine pointer paths and
-    // handwriting-like drags without relying on predicted positions that may
-    // overshoot the guest cursor.
-    NSArray<UITouch*>* samples = event != nil ? [event coalescedTouchesForTouch:self.activeTouch] : nil;
-    if (samples.count == 0) samples = @[ self.activeTouch ];
-    const NSUInteger start = samples.count > 8 ? samples.count - 8 : 0;
-    for (NSUInteger index = start; index < samples.count; ++index) {
-        self.mouseHandler(MOSAICGuestInputKindMouseMove,
-                          MosaicPreciseTouchPoint(samples[index], self),
-                          self.pressedButtons, 0);
-    }
-}
-
-- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    (void)event;
-    if (self.suppressMouseSequence) {
-        if (self.activeTouch != nil && [touches containsObject:self.activeTouch]) {
-            self.activeTouch = nil;
-            self.pressedButtons = 0;
-        }
-        return;
-    }
-    if (self.activeTouch == nil || ![touches containsObject:self.activeTouch]) return;
-    if (self.mouseHandler != nil) {
-        self.mouseHandler(MOSAICGuestInputKindMouseUp,
-                          MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
-    }
-    self.pressedButtons = 0;
-    self.activeTouch = nil;
-}
-
-- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    [self touchesEnded:touches withEvent:event];
-}
-
-@end
-
-static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
-    static const uint8_t alpha[] = {
-        0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46,
-        45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
-    };
-    if (usage >= 0x04 && usage <= 0x1D) return alpha[usage - 0x04];
-    switch (usage) {
-        case 0x1E: return 18; case 0x1F: return 19; case 0x20: return 20;
-        case 0x21: return 21; case 0x22: return 23; case 0x23: return 22;
-        case 0x24: return 26; case 0x25: return 28; case 0x26: return 25;
-        case 0x27: return 29; case 0x28: return 36; case 0x29: return 53;
-        case 0x2A: return 51; case 0x2B: return 48; case 0x2C: return 49;
-        case 0x2D: return 27; case 0x2E: return 24; case 0x2F: return 33;
-        case 0x30: return 30; case 0x31: return 42; case 0x33: return 41;
-        case 0x34: return 39; case 0x35: return 50; case 0x36: return 43;
-        case 0x37: return 47; case 0x38: return 44;
-        case 0x3A: return 122; case 0x3B: return 120; case 0x3C: return 99;
-        case 0x3D: return 118; case 0x3E: return 96; case 0x3F: return 97;
-        case 0x40: return 98; case 0x41: return 100; case 0x42: return 101;
-        case 0x43: return 109; case 0x44: return 103; case 0x4A: return 115;
-        case 0x4D: return 121; case 0x4E: return 119; case 0x4F: return 124;
-        case 0x50: return 123; case 0x51: return 125; case 0x52: return 126;
-        case 0x53: return 71; case 0x54: return 75; case 0x55: return 67;
-        case 0x56: return 78; case 0x57: return 69; case 0x58: return 76;
-        case 0xE0: return 59; case 0xE1: return 56; case 0xE2: return 58;
-        case 0xE3: return 55; case 0xE4: return 62; case 0xE5: return 60;
-        case 0xE6: return 61; case 0xE7: return 54;
-        default: return usage;
-    }
-}
-
-static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
-    NSUInteger result = 0;
-    if ((flags & UIKeyModifierAlphaShift) != 0) result |= (1UL << 16);
-    if ((flags & UIKeyModifierShift) != 0) result |= (1UL << 17);
-    if ((flags & UIKeyModifierControl) != 0) result |= (1UL << 18);
-    if ((flags & UIKeyModifierAlternate) != 0) result |= (1UL << 19);
-    if ((flags & UIKeyModifierCommand) != 0) result |= (1UL << 20);
-    if ((flags & UIKeyModifierNumericPad) != 0) result |= (1UL << 21);
-    return result;
-}
 
 @interface MosaicGuestConsoleController ()
 @property(nonatomic, copy) NSString* bundlePath;
@@ -354,6 +124,8 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
     self.guestImageView = [[MosaicGuestInputView alloc] initWithFrame:CGRectZero];
     self.guestImageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.guestImageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.guestImageView.opaque = NO;
+    self.guestImageView.layer.opaque = NO;
     self.guestImageView.backgroundColor = UIColor.clearColor;
     self.guestImageView.layer.magnificationFilter = @"linear";
     self.guestImageView.layer.minificationFilter = @"linear";
@@ -546,6 +318,7 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
 
     for (UIView* view in self.guestCanvasView.subviews) {
         if (view == self.guestImageView || view == self.guestMetalView) continue;
+        if ([view isKindOfClass:MosaicMetalSurfaceView.class]) continue;
         [view removeFromSuperview];
     }
     const CGFloat guestWidth = MAX(1.0, [state[@"width"] doubleValue]);
@@ -744,8 +517,17 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
         self.guestCloseButton.hidden = NO;
         self.guestMetalView.hidden = YES;
         [self.guestMetalView clearSurface];
-        self.guestLogicalSize = CGSizeMake(MAX(1.0, image.size.width), MAX(1.0, image.size.height));
-        self.guestImageView.image = image;
+        UIImage* presented = image;
+        if (self.guestLogicalSize.width >= 1.0 &&
+            image.size.width >= self.guestLogicalSize.width * 1.5) {
+            presented = [UIImage imageWithCGImage:image.CGImage
+                                            scale:image.size.width / self.guestLogicalSize.width
+                                      orientation:UIImageOrientationUp];
+        } else if (self.guestLogicalSize.width < 1.0 || self.guestLogicalSize.height < 1.0) {
+            self.guestLogicalSize = CGSizeMake(MAX(1.0, image.size.width),
+                                               MAX(1.0, image.size.height));
+        }
+        self.guestImageView.image = presented;
         self.guestImageView.hidden = NO;
         NSString* inputKey = path.lastPathComponent.stringByDeletingPathExtension;
         if (inputKey.length > 0) self.guestInputKey = inputKey;
@@ -758,15 +540,38 @@ static NSUInteger MosaicNSEventModifiers(UIKeyModifierFlags flags) {
                 toLogical:(CGPoint*)logical {
     if (logical == NULL) return NO;
     const CGSize viewSize = self.guestImageView.bounds.size;
-    CGSize sourceSize = self.guestImageView.image.size;
-    if (sourceSize.width <= 0.0 || sourceSize.height <= 0.0) sourceSize = self.guestLogicalSize;
+    const CGSize logicalSize = self.guestLogicalSize.width >= 1.0 && self.guestLogicalSize.height >= 1.0
+        ? self.guestLogicalSize
+        : self.guestImageView.image.size;
+    if (viewSize.width < 1.0 || viewSize.height < 1.0 ||
+        logicalSize.width < 1.0 || logicalSize.height < 1.0) {
+        return NO;
+    }
+
+    // Qt WindowServer presents the guest screen scale-to-fill. Map finger
+    // taps the same way; aspect-fit of a nil UIImage would miss the widgets
+    // that are actually on screen.
+    if (self.guestImageView.image == nil) {
+        CGPoint mapped = CGPointMake(point.x / viewSize.width * logicalSize.width,
+                                     point.y / viewSize.height * logicalSize.height);
+        const CGRect screen = CGRectMake(0.0, 0.0, logicalSize.width, logicalSize.height);
+        if (!CGRectContainsPoint(CGRectInset(screen, -1.0, -1.0), mapped)) {
+            if (!clampOutside) return NO;
+            mapped.x = MIN(MAX(mapped.x, 0.0), logicalSize.width);
+            mapped.y = MIN(MAX(mapped.y, 0.0), logicalSize.height);
+        }
+        logical->x = mapped.x;
+        logical->y = mapped.y;
+        return YES;
+    }
 
     mosaic::runtime::InputPoint mapped{};
     const bool ok = mosaic::runtime::mapHostPointToGuest(
         {(double)point.x, (double)point.y},
         {(double)viewSize.width, (double)viewSize.height},
-        {(double)sourceSize.width, (double)sourceSize.height},
-        {(double)self.guestLogicalSize.width, (double)self.guestLogicalSize.height},
+        {(double)self.guestImageView.image.size.width,
+         (double)self.guestImageView.image.size.height},
+        {(double)logicalSize.width, (double)logicalSize.height},
         clampOutside,
         mapped);
     if (!ok) return NO;

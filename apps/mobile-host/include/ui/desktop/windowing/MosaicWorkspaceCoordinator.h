@@ -47,6 +47,11 @@ typedef NS_ENUM(NSInteger, MosaicWindowSnapZone) {
 - (void)selectSpaceAtIndex:(NSInteger)index;
 - (void)cycleSpaceByOffset:(NSInteger)offset;
 - (void)addSpace;
+/// Inserts a Space immediately after `index` and leaves the current Space
+/// unchanged. Fullscreen guests use this so the window can slide off to the
+/// right without taking the user with it. Returns the new Space index, or -1
+/// when the desktop is already at capacity.
+- (NSInteger)insertSpaceAfterIndex:(NSInteger)index;
 - (void)removeCurrentSpace;
 /// Changes which Space is treated as the primary/home desktop. The selected
 /// Space remains in place; this only changes its ownership designation.

@@ -3,17 +3,54 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: generation-bound runner request transport, launch acceptance and
- * authoritative termination supervision. Kept separate from guest preparation.
+ * Changelog:
+ * - 2026-08-31 — do not treat Control Center / screenshot inactivity as a lost runner heartbeat.
  */
 #import "MosaicLaunchInternal.h"
 
 #import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#include <stdatomic.h>
+#endif
 
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
 
 #if TARGET_OS_IOS
+
+static atomic_bool gMosaicHostForegroundActive = true;
+
+static void MosaicNoteHostForegroundActive(BOOL active) {
+    atomic_store(&gMosaicHostForegroundActive, active);
+}
+
+static BOOL MosaicHostForegroundActive(void) {
+    return atomic_load(&gMosaicHostForegroundActive);
+}
+
+static void MosaicInstallHostForegroundObserver(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+        NSOperationQueue* mainQueue = NSOperationQueue.mainQueue;
+        [center addObserverForName:UIApplicationWillResignActiveNotification
+                            object:nil queue:mainQueue
+                        usingBlock:^(NSNotification*) { MosaicNoteHostForegroundActive(NO); }];
+        [center addObserverForName:UIApplicationDidEnterBackgroundNotification
+                            object:nil queue:mainQueue
+                        usingBlock:^(NSNotification*) { MosaicNoteHostForegroundActive(NO); }];
+        [center addObserverForName:UISceneWillDeactivateNotification
+                            object:nil queue:mainQueue
+                        usingBlock:^(NSNotification*) { MosaicNoteHostForegroundActive(NO); }];
+        [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                            object:nil queue:mainQueue
+                        usingBlock:^(NSNotification*) { MosaicNoteHostForegroundActive(YES); }];
+        [center addObserverForName:UISceneDidActivateNotification
+                            object:nil queue:mainQueue
+                        usingBlock:^(NSNotification*) { MosaicNoteHostForegroundActive(YES); }];
+    });
+}
 
 @interface NSExtension : NSObject
 + (nullable instancetype)extensionWithIdentifier:(NSString*)identifier
@@ -102,6 +139,9 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     void (^outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler terminationHandler) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
+#if TARGET_OS_IOS
+    MosaicInstallHostForegroundObserver();
+#endif
     NSFileManager* fileManager = NSFileManager.defaultManager;
     NSURL* groupURL = [fileManager
         containerURLForSecurityApplicationGroupIdentifier:lease.appGroupIdentifier];
@@ -245,6 +285,13 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         NSDate* lastGrowth = [NSDate date];
                         BOOL finalized = NO;
                         while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+#if TARGET_OS_IOS
+                            if (!MosaicHostForegroundActive()) {
+                                lastGrowth = [NSDate date];
+                                [NSThread sleepForTimeInterval:0.50];
+                                continue;
+                            }
+#endif
                             NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
                             if (delta.length > 0) {
                                 lastGrowth = [NSDate date];

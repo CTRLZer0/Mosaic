@@ -12,6 +12,9 @@
  * This file is intentionally built against the exact guest Qt minor. QPA is a
  * private ABI and must never be treated as cross-minor stable.
  * Changelog:
+ * - 2026-08-31 — publish BGRA app-group surface slots for WindowServer; IOSurface is optional.
+ * - 2026-08-31 — set the backing-store devicePixelRatio so QWidget paints the full Retina buffer.
+ * - 2026-08-31 — keep offscreen GL default framebuffers at window size instead of shrinking to 1x1.
  * - 2026-08-31 — composite QOpenGLWidget framebuffers into raster IOSurfaces without Qt's desktop-GL RHI compositor.
  * - 2026-08-30 — route OpenGL swaps through the same per-QWindow IOSurface compositor as raster backing stores.
  */
@@ -23,24 +26,30 @@
 
 #include "MosaicQtInputPump.h"
 
+#include <mosaic/core/SurfaceSlot.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 
 #include <QtCore/QAbstractEventDispatcher>
 #include <QtCore/QByteArray>
 #include <QtCore/QMimeData>
+#include <QtCore/QString>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
 #include <QtGui/QOpenGLContext>
+#include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
+#include <QtGui/QSurface>
 #include <QtGui/QWindow>
 #include <QtGui/private/qcoretextfontdatabase_p.h>
 #include <QtGui/private/qeventdispatcher_cf_p.h>
 #include <QtGui/private/qfontengine_coretext_p.h>
 #include <QtGui/private/qwindow_p.h>
+#include <QtGui/rhi/qrhi.h>
 #include <CoreText/CoreText.h>
 #include <qpa/qplatformbackingstore.h>
 #include <qpa/qplatformclipboard.h>
@@ -57,12 +66,16 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <memory>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 QT_BEGIN_NAMESPACE
@@ -175,6 +188,129 @@ void announceWindowStackMetadata() {
     for (QWindow* window : gWindowStack) announceWindowSurface(nullptr, window, 0, 0, true);
 }
 
+NSURL* surfaceSlotDirectory() {
+    const char* group = std::getenv("MOSAIC_RUNNER_APP_GROUP");
+    NSString* groupId = group != nullptr ? [NSString stringWithUTF8String:group] : nil;
+    NSURL* root = groupId.length > 0
+        ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:groupId]
+        : nil;
+    if (root == nil) return [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    NSURL* directory = [root URLByAppendingPathComponent:@"MosaicRunner/surfaces" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:directory
+                           withIntermediateDirectories:YES
+                                            attributes:nil
+                                                 error:nil];
+    return directory;
+}
+
+struct MappedSurfaceSlot {
+    int fd = -1;
+    void* address = nullptr;
+    size_t length = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0;
+    NSString* path = nil;
+
+    void reset() {
+        if (address != nullptr && length != 0) munmap(address, length);
+        if (fd >= 0) close(fd);
+        fd = -1;
+        address = nullptr;
+        length = 0;
+        width = 0;
+        height = 0;
+        stride = 0;
+        path = nil;
+    }
+};
+
+std::unordered_map<uint64_t, MappedSurfaceSlot>& surfaceSlotMap() {
+    static std::unordered_map<uint64_t, MappedSurfaceSlot> mappings;
+    return mappings;
+}
+
+bool ensureMappedSurfaceSlot(MappedSurfaceSlot& slot,
+                             uint64_t windowKey,
+                             uint32_t width,
+                             uint32_t height,
+                             uint32_t stride) {
+    const size_t byteCount = MosaicSurfaceSlotDoubleByteCount(height, stride);
+    if (byteCount == 0) return false;
+    if (slot.address != nullptr && slot.length == byteCount &&
+        slot.width == width && slot.height == height && slot.stride == stride) {
+        return true;
+    }
+
+    slot.reset();
+    NSString* name = [NSString stringWithFormat:@"%@-%llu.bgra",
+                      safeFrameKey(), (unsigned long long)windowKey];
+    NSString* path = [surfaceSlotDirectory() URLByAppendingPathComponent:name].path;
+    const int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        std::fprintf(stderr, "[MosaicQtQPA] surface slot open failed %s\n",
+                     path.fileSystemRepresentation);
+        std::fflush(stderr);
+        return false;
+    }
+    if (ftruncate(fd, static_cast<off_t>(byteCount)) != 0) {
+        close(fd);
+        return false;
+    }
+    void* address = mmap(nullptr, byteCount, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        return false;
+    }
+    slot.fd = fd;
+    slot.address = address;
+    slot.length = byteCount;
+    slot.width = width;
+    slot.height = height;
+    slot.stride = stride;
+    slot.path = path;
+    auto* header = static_cast<MosaicSurfaceSlotHeader*>(address);
+    header->magic = MOSAIC_SURFACE_SLOT_MAGIC;
+    header->version = MOSAIC_SURFACE_SLOT_VERSION;
+    header->width = width;
+    header->height = height;
+    header->stride = stride;
+    header->generation = 0;
+    header->window_key = windowKey;
+    std::fprintf(stdout, "__MOSAIC_SURFACE__%s\n", path.fileSystemRepresentation);
+    std::fflush(stdout);
+    return true;
+}
+
+// WindowServer on the host cannot IOSurfaceLookup into the App Extension.
+// Adapters write a double-buffered BGRA mmap the host samples on a display link.
+void publishSurfaceSlot(const QImage& source, QWindow* window) {
+    if (source.isNull() || window == nullptr) return;
+    const QImage image = source.format() == QImage::Format_ARGB32_Premultiplied
+        ? source : source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull() || image.width() <= 0 || image.height() <= 0) return;
+
+    const uint32_t width = static_cast<uint32_t>(image.width());
+    const uint32_t height = static_cast<uint32_t>(image.height());
+    const uint32_t stride = width * 4u;
+    const uint64_t windowKey = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window));
+    MappedSurfaceSlot& slot = surfaceSlotMap()[windowKey];
+    if (!ensureMappedSurfaceSlot(slot, windowKey, width, height, stride)) return;
+
+    auto* header = static_cast<MosaicSurfaceSlotHeader*>(slot.address);
+    const uint32_t nextGeneration = header->generation + 1u;
+    const size_t offset = MosaicSurfaceSlotPixelOffsetForGeneration(
+        nextGeneration, height, stride, slot.length);
+    auto* destination = static_cast<uint8_t*>(slot.address) + offset;
+    const size_t rowBytes = stride;
+    const size_t sourceStride = static_cast<size_t>(image.bytesPerLine());
+    for (int y = 0; y < image.height(); ++y) {
+        std::memcpy(destination + static_cast<size_t>(y) * stride,
+                    image.constScanLine(y), std::min(rowBytes, sourceStride));
+    }
+    __atomic_store_n(&header->generation, nextGeneration, __ATOMIC_RELEASE);
+}
+
 bool openGLBackendAvailable() {
     using RankFn = int (*)(const MOSAICGraphicsBackendRequirements*, uint32_t*, uint32_t, uint32_t*);
     auto rank = reinterpret_cast<RankFn>(dlsym(RTLD_DEFAULT, "MOSAICGraphicsRankBackendsForProcess"));
@@ -202,24 +338,34 @@ public:
         if (source.isNull() || window == nullptr) return;
         QImage image = source.format() == QImage::Format_ARGB32_Premultiplied
             ? source : source.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        if (!ensure(image.width(), image.height())) return;
+        if (image.isNull()) return;
 
-        IOSurfaceRef surface = surfaces_[next_];
-        next_ = (next_ + 1u) % 2u;
-        if (IOSurfaceLock(surface, 0, nullptr) != kIOReturnSuccess) return;
-        auto* destination = static_cast<uint8_t*>(IOSurfaceGetBaseAddress(surface));
-        const size_t destinationStride = IOSurfaceGetBytesPerRow(surface);
-        const size_t rowBytes = static_cast<size_t>(image.width()) * 4u;
-        if (destination != nullptr && destinationStride >= rowBytes) {
-            for (int y = 0; y < image.height(); ++y) {
-                std::memcpy(destination + static_cast<size_t>(y) * destinationStride,
-                            image.constScanLine(y), rowBytes);
-            }
+        const int occupied = occupiedSamples(image);
+        if (!loggedOccupancy_ || occupied != lastOccupied_) {
+            loggedOccupancy_ = true;
+            lastOccupied_ = occupied;
+            std::fprintf(stderr,
+                "[MosaicQtQPA] backing store occupancy=%d format=%d %dx%d dpr=%.2f\n",
+                occupied, static_cast<int>(source.format()),
+                image.width(), image.height(), source.devicePixelRatio());
+            std::fflush(stderr);
         }
-        IOSurfaceUnlock(surface, 0, nullptr);
-        announceWindowSurface(surface, window, image.width(), image.height(), true);
-        std::fprintf(stderr, "[MosaicQtQPA] backing store published id=%u %dx%d\n",
-                     static_cast<unsigned>(IOSurfaceGetID(surface)), image.width(), image.height());
+
+        publishSurfaceSlot(image, window);
+
+        const QRect geometry = window->geometry();
+        const int zOrder = windowStackOrder(window);
+        const int visible = window->isVisible() ? 1 : 0;
+        const uint64_t windowKey = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window));
+        const bool geometryChanged = lastGeometry_.find(windowKey) == lastGeometry_.end() ||
+            lastGeometry_[windowKey] != geometry || lastZ_[windowKey] != zOrder ||
+            lastVisible_[windowKey] != visible;
+        if (geometryChanged) {
+            lastGeometry_[windowKey] = geometry;
+            lastZ_[windowKey] = zOrder;
+            lastVisible_[windowKey] = visible;
+            announceWindowSurfaceID(0, window, image.width(), image.height(), true);
+        }
     }
 
 private:
@@ -249,10 +395,32 @@ private:
         return surfaces_[0] != nullptr && surfaces_[1] != nullptr;
     }
 
+    static int occupiedSamples(const QImage& image) {
+        if (image.isNull() || image.width() <= 0 || image.height() <= 0) return 0;
+        const int width = image.width();
+        const int height = image.height();
+        const int stepY = std::max(1, height / 48);
+        const int stepX = std::max(1, width / 48);
+        int occupied = 0;
+        for (int y = 0; y < height; y += stepY) {
+            const auto* row = reinterpret_cast<const uint32_t*>(image.constScanLine(y));
+            if (row == nullptr) continue;
+            for (int x = 0; x < width; x += stepX) {
+                if ((row[x] & 0x00FFFFFFu) != 0u) ++occupied;
+            }
+        }
+        return occupied;
+    }
+
     IOSurfaceRef surfaces_[2] = {nullptr, nullptr};
     size_t next_ = 0;
     int width_ = 0;
     int height_ = 0;
+    bool loggedOccupancy_ = false;
+    int lastOccupied_ = -1;
+    std::unordered_map<uint64_t, QRect> lastGeometry_;
+    std::unordered_map<uint64_t, int> lastZ_;
+    std::unordered_map<uint64_t, int> lastVisible_;
 };
 
 class MosaicScreen final : public QPlatformScreen {
@@ -326,6 +494,11 @@ public:
         // Without a flush the expose sits in the queue, never paints, and the
         // host only ever sees surface=0 metadata.
         QWindowSystemInterface::flushWindowSystemEvents();
+        const QSize exposeSize = geometry_.size();
+        QTimer::singleShot(0, w, [w, exposeSize] {
+            if (w != nullptr)
+                QWindowSystemInterface::handleExposeEvent(w, QRegion(QRect(QPoint(), exposeSize)));
+        });
         requestActivateWindow();
     }
     bool isExposed() const override { return visible_ && !geometry_.isEmpty(); }
@@ -359,6 +532,7 @@ public:
         if (!visible_ || window() == nullptr) return;
         QWindowSystemInterface::handleExposeEvent(window(), QRegion(QRect(QPoint(), geometry_.size())));
     }
+    void propagateSizeHints() override {}
 
 private:
     QRect geometry_;
@@ -371,52 +545,210 @@ public:
 
     QPaintDevice* paintDevice() override { return &image_; }
     void resize(const QSize& size, const QRegion&) override {
-        const QSize bounded(std::clamp(size.width(), 1, kMaximumExtent),
-                            std::clamp(size.height(), 1, kMaximumExtent));
-        if (image_.size() == bounded) return;
-        image_ = QImage(bounded, QImage::Format_ARGB32_Premultiplied);
-        image_.fill(Qt::transparent);
+        // QBackingStore passes the logical QWidget size on Cocoa-style
+        // platforms. The platform backing store owns the Retina allocation;
+        // QBackingStore then wraps these pixels with the window DPR so QPainter
+        // still sees the original logical dimensions.
+        const qreal dpr = window() != nullptr ? window()->devicePixelRatio() : configuredScale();
+        const QSize bounded(
+            std::clamp(static_cast<int>(std::ceil(size.width() * dpr)), 1, kMaximumExtent),
+            std::clamp(static_cast<int>(std::ceil(size.height() * dpr)), 1, kMaximumExtent));
+        if (image_.size() != bounded) {
+            image_ = QImage(bounded, QImage::Format_ARGB32_Premultiplied);
+            image_.fill(Qt::black);
+            std::fprintf(stderr, "[MosaicQtQPA] backing store resized %dx%d dpr=%.2f (logical %dx%d)\n",
+                         bounded.width(), bounded.height(), dpr, size.width(), size.height());
+            std::fflush(stderr);
+        }
+        // Cocoa does the same: the paint device is a Retina QImage whose DPR
+        // makes QPainter treat widget coordinates as logical points. Without
+        // this, QWidget draws into the top-left quarter of a 2x buffer and the
+        // host shows a letterboxed black rectangle.
+        image_.setDevicePixelRatio(std::max(1.0, dpr));
     }
     void flush(QWindow* target, const QRegion&, const QPoint&) override {
         publisher_.publish(image_, target != nullptr ? target : window());
     }
-    // Publish the raster backing store without synchronously reading a
-    // QOpenGLWidget. Qt's GPU compositor now initializes successfully on GLES,
-    // but its top-level FBO is still empty on EAGL. Publishing image_ keeps the
-    // complete QWidget chrome usable while the 3D viewport remains a separate
-    // follow-up. Unlike grabFramebuffer(), this does not re-enter composition.
+    // Keep Qt's non-reentrant GLES compositor. defaultFramebufferObject()
+    // resolves the FBO by native-context identity below, so top-level rendering
+    // cannot accidentally target a shared QOpenGLWidget context.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
     FlushResult rhiFlush(QWindow* target, qreal sourceDevicePixelRatio,
                          const QRegion& region, const QPoint& offset,
                          QPlatformTextureList* textures, bool translucentBackground,
                          qreal sourceTransformFactor) override {
-        (void)sourceDevicePixelRatio;
-        (void)region;
-        (void)offset;
-        (void)textures;
-        (void)translucentBackground;
         (void)sourceTransformFactor;
-        publisher_.publish(image_, target != nullptr ? target : window());
-        return FlushSuccess;
+        return composeAndPublish(target, sourceDevicePixelRatio, region, offset,
+                                 textures, translucentBackground);
     }
 #else
     FlushResult rhiFlush(QWindow* target, qreal sourceDevicePixelRatio,
                          const QRegion& region, const QPoint& offset,
                          QPlatformTextureList* textures, bool translucentBackground) override {
-        (void)sourceDevicePixelRatio;
-        (void)region;
-        (void)offset;
-        (void)textures;
-        (void)translucentBackground;
-        publisher_.publish(image_, target != nullptr ? target : window());
-        return FlushSuccess;
+        return composeAndPublish(target, sourceDevicePixelRatio, region, offset,
+                                 textures, translucentBackground);
     }
 #endif
     QImage toImage() const override { return image_; }
 
 private:
+    struct TextureReadback {
+        QRhiReadbackResult result;
+        QRect geometry;
+        QRect clip;
+        QPlatformTextureList::Flags flags;
+        bool completed = false;
+    };
+
+    static QImage imageForReadback(const QRhiReadbackResult& result,
+                                   QPlatformTextureList::Flags flags) {
+        if (result.pixelSize.isEmpty() || result.data.isEmpty()) return {};
+        QImage::Format format = QImage::Format_Invalid;
+        switch (result.format) {
+            case QRhiTexture::RGBA8:
+                format = flags.testFlag(QPlatformTextureList::NeedsPremultipliedAlphaBlending)
+                    ? QImage::Format_RGBA8888_Premultiplied
+                    : QImage::Format_RGBA8888;
+                break;
+            case QRhiTexture::BGRA8:
+                format = flags.testFlag(QPlatformTextureList::NeedsPremultipliedAlphaBlending)
+                    ? QImage::Format_ARGB32_Premultiplied
+                    : QImage::Format_ARGB32;
+                break;
+            default:
+                return {};
+        }
+        const qsizetype rowBytes = static_cast<qsizetype>(result.pixelSize.width()) * 4;
+        const qsizetype required = rowBytes * result.pixelSize.height();
+        if (rowBytes <= 0 || required <= 0 || result.data.size() < required) return {};
+        return QImage(reinterpret_cast<const uchar*>(result.data.constData()),
+                      result.pixelSize.width(), result.pixelSize.height(),
+                      static_cast<qsizetype>(rowBytes), format).copy();
+    }
+
+    static void drawTexture(QPainter& painter,
+                            const TextureReadback& readback,
+                            QRhi* rhi,
+                            qreal targetDevicePixelRatio,
+                            const QPoint& offset) {
+        QImage texture = imageForReadback(readback.result, readback.flags);
+        if (texture.isNull() || readback.geometry.isEmpty() || readback.clip.isEmpty()) return;
+
+        const bool mirror = readback.flags.testFlag(QPlatformTextureList::MirrorVertically);
+        if (rhi->isYUpInFramebuffer() != mirror) texture = texture.mirrored(false, true);
+
+        QRect logicalTarget = readback.geometry.translated(-offset);
+        const QRect logicalClip = readback.clip.translated(logicalTarget.topLeft());
+        logicalTarget = logicalTarget.intersected(logicalClip);
+        if (logicalTarget.isEmpty()) return;
+
+        const qreal sourceScaleX =
+            static_cast<qreal>(texture.width()) / std::max(1, readback.geometry.width());
+        const qreal sourceScaleY =
+            static_cast<qreal>(texture.height()) / std::max(1, readback.geometry.height());
+        const QRect sourceRect(
+            qRound(readback.clip.x() * sourceScaleX),
+            qRound(readback.clip.y() * sourceScaleY),
+            qRound(readback.clip.width() * sourceScaleX),
+            qRound(readback.clip.height() * sourceScaleY));
+        const QRect targetRect(
+            qRound(logicalTarget.x() * targetDevicePixelRatio),
+            qRound(logicalTarget.y() * targetDevicePixelRatio),
+            qRound(logicalTarget.width() * targetDevicePixelRatio),
+            qRound(logicalTarget.height() * targetDevicePixelRatio));
+        painter.drawImage(targetRect, texture, sourceRect);
+    }
+
+    FlushResult composeAndPublish(QWindow* target,
+                                  qreal sourceDevicePixelRatio,
+                                  const QRegion& region,
+                                  const QPoint& offset,
+                                  QPlatformTextureList* textures,
+                                  bool translucentBackground) {
+        (void)sourceDevicePixelRatio;
+        (void)region;
+        QWindow* outputWindow = target != nullptr ? target : window();
+        if (outputWindow == nullptr) return FlushFailed;
+        if (textures == nullptr || textures->isEmpty()) {
+            publisher_.publish(image_, outputWindow);
+            return FlushSuccess;
+        }
+
+        QRhi* rhi = QPlatformBackingStore::rhi(outputWindow);
+        if (rhi == nullptr) return FlushFailed;
+
+        const int textureCount = textures->count();
+        std::vector<TextureReadback> readbacks(static_cast<size_t>(textureCount));
+        QRhiCommandBuffer* commandBuffer = nullptr;
+        if (rhi->beginOffscreenFrame(&commandBuffer) != QRhi::FrameOpSuccess ||
+            commandBuffer == nullptr) {
+            return FlushFailed;
+        }
+
+        QRhiResourceUpdateBatch* updates = rhi->nextResourceUpdateBatch();
+        for (int index = 0; index < textureCount; ++index) {
+            TextureReadback& readback = readbacks[static_cast<size_t>(index)];
+            readback.geometry = textures->geometry(index);
+            readback.clip = textures->clipRect(index);
+            readback.flags = textures->flags(index);
+            if (QRhiTexture* texture = textures->texture(index)) {
+                readback.result.completed = [&readback] { readback.completed = true; };
+                updates->readBackTexture(QRhiReadbackDescription(texture), &readback.result);
+            } else {
+                readback.completed = true;
+            }
+        }
+        commandBuffer->resourceUpdate(updates);
+        if (rhi->endOffscreenFrame() != QRhi::FrameOpSuccess) return FlushFailed;
+
+        for (const TextureReadback& readback : readbacks) {
+            if (!readback.completed) return FlushFailed;
+        }
+
+        QImage composed(image_.size(), QImage::Format_ARGB32_Premultiplied);
+        composed.fill(translucentBackground ? Qt::transparent : Qt::black);
+        composed.setDevicePixelRatio(1.0);
+        QPainter painter(&composed);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        const qreal targetDpr = outputWindow->devicePixelRatio();
+
+        for (const TextureReadback& readback : readbacks) {
+            if (!readback.flags.testFlag(QPlatformTextureList::StacksOnTop))
+                drawTexture(painter, readback, rhi, targetDpr, offset);
+        }
+        QImage raster = image_;
+        raster.setDevicePixelRatio(1.0);
+        painter.drawImage(QPoint(0, 0), raster);
+        for (const TextureReadback& readback : readbacks) {
+            if (readback.flags.testFlag(QPlatformTextureList::StacksOnTop))
+                drawTexture(painter, readback, rhi, targetDpr, offset);
+        }
+        painter.end();
+
+        publisher_.publish(composed, outputWindow);
+        if (!loggedComposite_) {
+            loggedComposite_ = true;
+            std::fprintf(stderr,
+                "[MosaicQtQPA] composed raster with %d render-to-texture widget(s) at %dx%d\n",
+                textureCount, composed.width(), composed.height());
+            for (int index = 0; index < textureCount; ++index) {
+                const TextureReadback& readback = readbacks[static_cast<size_t>(index)];
+                std::fprintf(stderr,
+                    "[MosaicQtQPA] rtt[%d] geometry=%d,%d %dx%d clip=%dx%d texture=%dx%d flags=%u\n",
+                    index, readback.geometry.x(), readback.geometry.y(),
+                    readback.geometry.width(), readback.geometry.height(),
+                    readback.clip.width(), readback.clip.height(),
+                    readback.result.pixelSize.width(), readback.result.pixelSize.height(),
+                    static_cast<unsigned>(int(readback.flags)));
+            }
+            std::fflush(stderr);
+        }
+        return FlushSuccess;
+    }
+
     QImage image_;
     IOSurfacePublisher publisher_;
+    bool loggedComposite_ = false;
 };
 
 class MosaicOffscreenSurface final : public QPlatformOffscreenSurface {
@@ -473,13 +805,12 @@ public:
 
     bool makeCurrent(QPlatformSurface* surface) override {
         if (!valid_) return false;
-        QSize size(1, 1);
-        if (surface != nullptr) {
-            if (auto* windowSurface = dynamic_cast<MosaicWindow*>(surface)) size = windowSurface->geometry().size();
+        const QSize size = drawablePixelSize(surface);
+        if (size.width() > 1 && size.height() > 1) {
+            using ResizeFn = void (*)(void*, double, double);
+            if (auto resize = reinterpret_cast<ResizeFn>(dlsym(RTLD_DEFAULT, "MosaicOpenGLContextSetDrawableSize")))
+                resize((__bridge void*)nativeContext_, size.width(), size.height());
         }
-        using ResizeFn = void (*)(void*, double, double);
-        if (auto resize = reinterpret_cast<ResizeFn>(dlsym(RTLD_DEFAULT, "MosaicOpenGLContextSetDrawableSize")))
-            resize((__bridge void*)nativeContext_, size.width(), size.height());
         ((void (*)(id, SEL))objc_msgSend)(nativeContext_, sel_registerName("makeCurrentContext"));
         return currentContext() == nativeContext_;
     }
@@ -497,7 +828,7 @@ public:
             auto copy = reinterpret_cast<CopyFn>(
                 dlsym(RTLD_DEFAULT, "MosaicOpenGLContextCopyFrameToIOSurface"));
             if (copy != nullptr) {
-                const QSize requested = windowSurface->geometry().size();
+                const QSize requested = nativePixelSize(windowSurface);
                 uint32_t surfaceWidth = 0;
                 uint32_t surfaceHeight = 0;
                 const uint32_t surfaceID = copy(
@@ -521,9 +852,10 @@ public:
     }
 
     GLuint defaultFramebufferObject(QPlatformSurface*) const override {
-        using DefaultFn = unsigned int (*)(void);
-        auto function = reinterpret_cast<DefaultFn>(dlsym(RTLD_DEFAULT, "MosaicOpenGLDefaultFramebuffer"));
-        return function != nullptr ? function() : 0;
+        using DefaultFn = unsigned int (*)(void*);
+        auto function = reinterpret_cast<DefaultFn>(
+            dlsym(RTLD_DEFAULT, "MosaicOpenGLContextDefaultFramebuffer"));
+        return function != nullptr ? function((__bridge void*)nativeContext_) : 0;
     }
 
     QFunctionPointer getProcAddress(const char* name) override {
@@ -533,9 +865,12 @@ public:
         // while glShaderSource translates shaders emitted by desktop guests.
         // Other entry points still resolve directly to GLES so Qt observes the
         // real ES capabilities instead of M8's guest-facing desktop identity.
-        if (std::strcmp(name, "glBindFramebuffer") == 0 ||
-            std::strcmp(name, "glShaderSource") == 0) {
-            if (void* wrapper = dlsym(RTLD_DEFAULT, name))
+        if (std::strcmp(name, "glBindFramebuffer") == 0) {
+            if (void* wrapper = dlsym(RTLD_DEFAULT, "MosaicOpenGLBindFramebuffer"))
+                return reinterpret_cast<QFunctionPointer>(wrapper);
+        }
+        if (std::strcmp(name, "glShaderSource") == 0) {
+            if (void* wrapper = dlsym(RTLD_DEFAULT, "MosaicOpenGLShaderSource"))
                 return reinterpret_cast<QFunctionPointer>(wrapper);
         }
         using ResolveFn = void* (*)(const char*);
@@ -547,6 +882,51 @@ public:
     }
 
 private:
+    static QSize nativePixelSize(const MosaicWindow* windowSurface) {
+        if (windowSurface == nullptr) return QSize(1, 1);
+        return pixelSizeForWindow(windowSurface->window());
+    }
+
+    static QSize pixelSizeForWindow(const QWindow* window) {
+        if (window == nullptr) return {};
+        const qreal dpr = window->devicePixelRatio();
+        const QSize logical = window->size();
+        if (logical.width() <= 0 || logical.height() <= 0) return {};
+        return QSize(
+            std::clamp(static_cast<int>(std::ceil(logical.width() * dpr)), 1, kMaximumExtent),
+            std::clamp(static_cast<int>(std::ceil(logical.height() * dpr)), 1, kMaximumExtent));
+    }
+
+    QSize drawablePixelSize(QPlatformSurface* surface) const {
+        if (auto* windowSurface = dynamic_cast<MosaicWindow*>(surface))
+            return nativePixelSize(windowSurface);
+
+        // QOpenGLWidget makes current against a QOffscreenSurface. Passing
+        // 1x1 here used to shrink the default FBO so Coin/Quarter's
+        // glBindFramebuffer(0) discarded the 3D view. Prefer the share
+        // window, then any visible top-level, and otherwise leave the
+        // existing framebuffer (1400x900 at context creation) alone.
+        if (QOpenGLContext* ctx = context()) {
+            if (QOpenGLContext* share = ctx->shareContext()) {
+                if (QSurface* shareSurface = share->surface()) {
+                    if (shareSurface->surfaceClass() == QSurface::Window) {
+                        const QSize shared = pixelSizeForWindow(static_cast<QWindow*>(shareSurface));
+                        if (!shared.isEmpty()) return shared;
+                    }
+                }
+            }
+        }
+        if (const QSize focused = pixelSizeForWindow(QGuiApplication::focusWindow()); !focused.isEmpty())
+            return focused;
+        const auto windows = QGuiApplication::topLevelWindows();
+        for (QWindow* window : windows) {
+            const QSize candidate = pixelSizeForWindow(window);
+            if (!candidate.isEmpty() && candidate.width() > 1 && candidate.height() > 1)
+                return candidate;
+        }
+        return {};
+    }
+
     static id currentContext() {
         Class contextClass = NSClassFromString(@"NSOpenGLContext");
         return contextClass != Nil
@@ -654,7 +1034,7 @@ public:
             palette_.setColor(QPalette::Highlight, QColor(0, 122, 255));
             palette_.setColor(QPalette::HighlightedText, Qt::white);
         }
-        systemFont_ = QFont(QStringLiteral(".AppleSystemUIFont"), 13);
+        systemFont_ = QFont(QStringLiteral("Helvetica Neue"), 13);
         fixedFont_ = QFont(QStringLiteral("Menlo"), 12);
     }
 
@@ -729,10 +1109,11 @@ public:
         QWindowSystemInterface::handleApplicationStateChanged(Qt::ApplicationActive, true);
         // QMacStyle calls NSScroller/AppKit drawing APIs the iOS shims do not
         // implement. Fusion is built into QtWidgets and does not need qcocoa.
-        if (qEnvironmentVariableIsEmpty("QT_STYLE_OVERRIDE"))
-            qputenv("QT_STYLE_OVERRIDE", "Fusion");
+        qputenv("QT_STYLE_OVERRIDE", "Fusion");
         if (qEnvironmentVariableIsEmpty("QT_WIDGETS_RHI"))
             qputenv("QT_WIDGETS_RHI", "0");
+        if (QGuiApplication* app = qGuiApp)
+            app->setProperty("_q_styleOverride", QStringLiteral("Fusion"));
         std::fprintf(stderr, "[MosaicQtQPA] Qt %s family=%s initialized without qcocoa\n",
                      qVersion(), MOSAIC_QT_QPA_FAMILY);
         inputPump_->start();
@@ -813,8 +1194,12 @@ class MosaicIntegrationPlugin final : public QPlatformIntegrationPlugin {
 public:
     QPlatformIntegration* create(const QString& system, const QStringList&) override {
         if (system.compare(QStringLiteral("mosaic"), Qt::CaseInsensitive) == 0 ||
-            system.compare(QStringLiteral("cocoa"), Qt::CaseInsensitive) == 0)
+            system.compare(QStringLiteral("cocoa"), Qt::CaseInsensitive) == 0) {
+            // Must land before QApplication chooses QMacStyle.
+            qputenv("QT_STYLE_OVERRIDE", "Fusion");
+            qputenv("QT_WIDGETS_RHI", "0");
             return new MosaicIntegration;
+        }
         return nullptr;
     }
 };

@@ -6,7 +6,7 @@
  * Module: batches verbose guest stdout/stderr before it reaches UIKit and
  *         publishes bounded snapshots without mutating TextKit during scroll.
  * Changelog:
- * - 2026-08-31: route hosted WebKit records to the separately compiled provider.
+ * - 2026-08-31: preserve WindowServer surface parsing while routing hosted WebKit records.
  * - 2026-08-30: pause TextKit publication during scroll and bound UI snapshots.
  * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
  * - 2026-08-30: preserve Qt window identity for per-window-safe HUD frame accounting.
@@ -124,6 +124,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
+- (void)mosaic_presentGuestSurfaceAtPath:(NSString*)path;
 - (void)mosaic_presentQtWindowSurfaceWithID:(uint32_t)surfaceID
                                       width:(NSUInteger)surfaceWidth
                                      height:(NSUInteger)surfaceHeight
@@ -291,6 +292,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
     static NSString* const marker = @"__MOSAIC_UI__";
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+    static NSString* const surfaceMarker = @"__MOSAIC_SURFACE__";
     static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
@@ -331,6 +333,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         // Reuse PR #19's existing line parser and copy only what each metric
         // needs. Large UI JSON/frame paths never get duplicated into the HUD.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
+        else if ([line hasPrefix:surfaceMarker]) appendHUDLine(surfaceMarker);
         else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
         else if ([line hasPrefix:qtWindowMarker]) appendHUDLine(line);
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
@@ -344,6 +347,12 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                 [NSString stringWithFormat:@"[MosaicHost] guest frame ricevuto: %@", framePath]
                           toSession:logSessionID];
             [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
+
+        if ([line hasPrefix:surfaceMarker]) {
+            flushOrdinary();
+            [self mosaic_presentGuestSurfaceAtPath:[line substringFromIndex:surfaceMarker.length]];
             continue;
         }
 
