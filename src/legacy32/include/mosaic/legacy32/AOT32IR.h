@@ -34,6 +34,12 @@ enum class AOT32Condition : uint8_t {
 
 enum class AOT32IROp : uint8_t {
     Nop,
+    MoveImmediate,
+    AddImmediate,
+    SubImmediate,
+    CompareImmediate,
+    AddRegister,
+    SubRegister,
     BranchDirect,
     CallDirect,
     BranchRegister,
@@ -47,6 +53,14 @@ enum class AOT32TargetMode : uint8_t {
     FromAddressBit0,
 };
 
+constexpr uint8_t kAOT32FlagN = 1U << 0U;
+constexpr uint8_t kAOT32FlagZ = 1U << 1U;
+constexpr uint8_t kAOT32FlagC = 1U << 2U;
+constexpr uint8_t kAOT32FlagV = 1U << 3U;
+constexpr uint8_t kAOT32FlagsNZ = kAOT32FlagN | kAOT32FlagZ;
+constexpr uint8_t kAOT32FlagsNZCV = kAOT32FlagsNZ | kAOT32FlagC | kAOT32FlagV;
+constexpr uint8_t kAOT32InvalidRegister = 0xFFU;
+
 struct AOT32IRInstruction {
     AOT32IROp op = AOT32IROp::Nop;
     AOT32Condition condition = AOT32Condition::Always;
@@ -55,14 +69,18 @@ struct AOT32IRInstruction {
 
     uint32_t guestPC = 0;
     uint8_t guestSize = 0;
-    uint8_t registerIndex = 0;
-    uint16_t reserved = 0;
+
+    // ARM-style normalized operands. Unused register fields are 0xff.
+    uint8_t rd = kAOT32InvalidRegister;
+    uint8_t rn = kAOT32InvalidRegister;
+    uint8_t rm = kAOT32InvalidRegister;
+    uint8_t flagsWritten = 0;
 
     // Direct branch/call target. Canonical/aligned; targetMode carries state.
     uint32_t targetPC = 0;
     // Sequential successor for conditional control flow.
     uint32_t fallthroughPC = 0;
-    // SVC/SWI immediate or future opcode-specific literal payload.
+    // Arithmetic immediate, SVC/SWI immediate, or future opcode-specific data.
     uint32_t immediate = 0;
 
     bool isControlFlow() const {
