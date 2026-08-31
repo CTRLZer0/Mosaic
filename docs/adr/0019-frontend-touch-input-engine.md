@@ -10,7 +10,7 @@ That coupling created three architectural problems:
 
 - another frontend would have to reimplement touch arbitration and could subtly disagree with iOS;
 - gesture-recognizer state could affect guest pointer lifecycle even though the guest backend only needs normalized pointer/scroll actions;
-- the most failure-sensitive rules — especially closing a provisional click when multi-touch begins and never stranding a pressed button — were difficult to test without UIKit.
+- the most failure-sensitive rules — especially preventing transient clicks during gesture promotion and never stranding a pressed button — were difficult to test without UIKit.
 
 ## Decision
 
@@ -25,49 +25,78 @@ Platform adapters provide fixed-layout `TouchSample` frames containing a stable 
 
 The engine is allocation-free and keeps a fixed contact table. It does not import UIKit, AppKit, Qt, the guest transport or a rendering API.
 
-### Pointer lifecycle
+### Intent-aware direct pointer
 
-A single direct contact begins one pointer sequence. Sub-pixel positions are retained exactly.
+A new finger is initially an **armed pointer intent**, not an immediately committed mouse-down. The default chord window is only 45 ms.
 
-When a second contact appears, an active direct pointer sequence is closed before the engine enters scroll mode. This guarantees that promoting a touch into a gesture cannot leave the guest with a stuck mouse button.
+This solves a subtle desktop-emulation failure mode: if a user intends to place two fingers for scrolling, the first finger must not leak a tiny left click before the second contact arrives.
+
+The armed state is resolved in one of three ways:
+
+1. meaningful movement commits immediately and emits `PointerDown` followed by the precise move, so drag latency is not tied to the chord timer;
+2. a stationary finger that survives the short chord window can be committed by the frontend through `advanceTime()`, preserving press-and-hold semantics without embedding a scheduler in the engine;
+3. release before commitment becomes an atomic `PointerDown`/`PointerUp` tap at the stable initial targeting point.
+
+Stylus and indirect-pointer contacts bypass the finger chord delay by default because their intent is already unambiguous and latency matters more.
+
+### Multi-touch scrolling and secondary click
+
+Two or more accepted finger contacts become a scroll gesture. Scroll deltas are derived from contact-centroid movement rather than a UIKit `UIPanGestureRecognizer` translation.
+
+A small gesture-intent threshold absorbs placement jitter before scrolling activates. Crucially, once that threshold is crossed, the first scroll event contains the **entire centroid movement from the gesture origin**, so the threshold does not discard real motion or reduce precision after intent is known.
+
+A short, stationary two-finger chord becomes a secondary-button click at the contact centroid. Because the first finger is still provisional during the chord window, this does not require emitting a transient left click first.
 
 When a multi-touch gesture collapses back to one contact, the remaining finger is suppressed until every contact has been released. Mosaic does not reinterpret the surviving finger as a fresh click or drag.
 
-Cancellation is fail-safe: a direct sequence always receives its matching `PointerUp` before state is reset.
+### Palm and stylus arbitration
 
-### Multi-touch scrolling
+Large new finger contacts can be rejected as palms before they enter gesture state. Radius changes on an already accepted contact never invalidate that contact mid-gesture.
 
-Two or more active contacts are treated as a scroll gesture. Scroll deltas are derived from contact-centroid movement rather than a UIKit `UIPanGestureRecognizer` translation. This keeps gesture behavior frontend-owned and makes simultaneous contact updates deterministic.
+While a stylus is active, incidental finger contacts are ignored by default. A newly arriving stylus can also preempt provisional finger state without manufacturing a click, which prevents a resting palm from promoting Pencil input into a two-finger scroll.
 
-The scroll policy contains gain and Y-direction conventions. A tiny numerical epsilon removes floating-point noise only; it is not a dead zone, so meaningful sub-pixel movement remains available.
+Pressure, radius, tool type and timestamps stay in the frontend contract even when the current guest transport only consumes pointer position/buttons. This keeps future native-touch or pressure-aware adapters from requiring another policy redesign.
+
+### Pointer lifecycle
+
+A committed direct pointer sequence has exactly one down and one matching up. Entering multi-touch closes an already committed drag before scroll begins. Cancellation of an uncommitted intent produces no fake click; cancellation of a committed pointer emits its matching release.
+
+The transport remains deliberately unaware of these decisions. It receives already-normalized pointer and scroll actions.
 
 ### UIKit adapter
 
-`MosaicGuestInputView` now acts only as an iOS adapter:
+`MosaicGuestInputView` acts as an iOS contact-source adapter:
 
 - maps `UITouch` identity and tool metadata into `TouchSample`;
 - preserves precise and coalesced hardware samples for single-contact movement;
 - submits multi-contact changes as one frame so centroid calculations see a coherent contact set;
+- schedules the engine's short armed-pointer deadline without owning gesture policy;
 - translates returned actions into the existing typed guest input transport.
 
-No `UIPanGestureRecognizer` is used for guest scrolling.
+No `UIPanGestureRecognizer` owns guest scrolling semantics.
 
 ## Validation
 
 `touch_input_engine_contracts` covers:
 
-- exact sub-pixel single-touch down/move/up;
-- direct-pointer closure when a second contact appears;
-- centroid-based two-finger scrolling;
-- suppression of the remaining finger after a multi-touch gesture collapses;
-- simultaneous two-contact start without a transient click;
-- cancellation without stranded button state;
+- delayed stationary commit and exact sub-pixel coordinates;
+- movement-triggered drag commitment before the timer;
+- atomic fast taps;
+- second-finger promotion without transient left click;
+- direct-pointer closure when multi-touch starts after commitment;
+- centroid-based scrolling with full first delta;
+- two-finger secondary click;
+- post-scroll remaining-finger suppression;
+- cancellation of armed and committed states;
+- palm rejection;
+- stylus priority and low-latency immediate commitment;
 - rejection of non-finite contact coordinates.
 
 ## Consequences
 
 - touch behavior is independent of AppKit, Qt and the rendering backend;
 - new frontends can reuse the same gesture policy rather than reproducing UIKit behavior;
-- pointer lifecycle invariants are unit-testable on non-Apple hosts;
-- UIKit becomes a thin source adapter instead of the owner of touch semantics;
+- desktop-like tap, drag, scroll and secondary-click semantics are decided before the backend sees an event;
+- Apple Pencil/palm arbitration is deterministic and unit-testable outside UIKit;
+- UIKit becomes a source/scheduler adapter instead of the owner of touch semantics;
 - the existing coordinate mapping and mmap input transport remain unchanged and can evolve independently.
