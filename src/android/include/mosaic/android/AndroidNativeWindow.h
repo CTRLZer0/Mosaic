@@ -10,6 +10,7 @@
  * - frameworks/native/libs/nativewindow/include/system/window.h
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-08-31: expose drawable-only graphics creation for EGL WSI.
  * - 2026-08-31: retain production platform backend across acquired NDK handles.
  * - 2026-08-31: initial WindowServer/SurfaceSlot-backed native window contract.
  */
@@ -57,14 +58,9 @@ public:
     AndroidNativeWindow(const AndroidNativeWindow&) = delete;
     AndroidNativeWindow& operator=(const AndroidNativeWindow&) = delete;
 
-    /// Non-owning path for stack-backed contract tests/tools.
     static core::Status create(AndroidPlatformBackend& backend,
                                AndroidNativeWindowConfig config,
                                AndroidNativeWindow& out);
-
-    /// Production path. Acquired ANativeWindow handles retain this backend until
-    /// their final release, preventing session teardown from leaving a dangling
-    /// publisher pointer while still allowing WindowServer to reject dead IDs.
     static core::Status create(std::shared_ptr<AndroidPlatformBackend> backend,
                                AndroidNativeWindowConfig config,
                                AndroidNativeWindow& out);
@@ -75,8 +71,15 @@ public:
     core::Status lock(AndroidNativeWindowBuffer& out);
     core::Status unlockAndPost();
     core::Status cancelLockedBuffer();
+
+    /// Convenience GPU target with its own default GLES context when relevant.
     core::Status createGraphicsSurface(AndroidGraphicsAPI api,
                                        AndroidGraphicsSurface& out) const;
+
+    /// WSI target with drawable/presentation state only. EGL/Vulkan owns its
+    /// independent context/device objects and binds them to this same WindowID.
+    core::Status createGraphicsDrawable(AndroidGraphicsAPI api,
+                                        AndroidGraphicsSurface& out) const;
 
     AndroidWindowID windowID() const noexcept { return config_.windowID; }
     uint32_t width() const noexcept { return config_.width; }
@@ -92,6 +95,9 @@ private:
                                        AndroidNativeWindow& out);
     static bool validFormat(AndroidNativeWindowFormat format) noexcept;
     core::Status ensureStagingLocked();
+    core::Status makeGraphicsTarget(AndroidGraphicsAPI api,
+                                    bool drawableOnly,
+                                    AndroidGraphicsSurface& out) const;
 
     std::shared_ptr<AndroidPlatformBackend> backendOwner_;
     AndroidPlatformBackend* backend_ = nullptr;
