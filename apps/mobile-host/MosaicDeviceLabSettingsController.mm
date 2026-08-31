@@ -64,7 +64,7 @@ typedef NS_ENUM(NSInteger, MosaicDeviceLabSettingsSection) {
     return 0;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+- (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch ((MosaicDeviceLabSettingsSection)section) {
         case MosaicDeviceLabSettingsSectionConnection: return @"Connessione";
@@ -75,7 +75,7 @@ typedef NS_ENUM(NSInteger, MosaicDeviceLabSettingsSection) {
     return nil;
 }
 
-- (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
+- (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == MosaicDeviceLabSettingsSectionConnection) {
         return @"Quando è attivo, Mosaic è visibile a Compatibility Studio sulla rete locale soltanto mentre l'app è in primo piano. Ogni nuovo Mac deve essere confermato manualmente sul dispositivo.";

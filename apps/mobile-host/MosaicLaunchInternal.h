@@ -76,10 +76,4 @@ FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     void (^_Nullable outputHandler)(NSString* line));
 #endif
 
-/// Bounded JSONL compatibility lane used only when the generation-bound mmap
-/// transport cannot accept an event.
-FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
-    NSString* inputKey,
-    NSDictionary<NSString*, id>* event);
-
 NS_ASSUME_NONNULL_END

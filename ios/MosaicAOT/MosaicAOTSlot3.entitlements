@@ -6,6 +6,8 @@
 	<string>TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot3</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>TEAMID0000</string>
+	<key>get-task-allow</key>
+	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.dev.mosaic.runner.slot3</string>

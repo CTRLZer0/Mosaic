@@ -636,7 +636,7 @@ MOSAIC_FORWARD_VOID(glBlendEquationSeparate, (GLenum rgb, GLenum alpha), (rgb, a
 MOSAIC_FORWARD_VOID(glBlendFunc, (GLenum source, GLenum destination), (source, destination))
 MOSAIC_FORWARD_VOID(glBlendFuncSeparate, (GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha),
                     (srcRGB, dstRGB, srcAlpha, dstAlpha))
-MOSAIC_FORWARD_VOID(glBufferData, (GLenum target, GLsizei size, const GLvoid* data, GLenum usage),
+MOSAIC_FORWARD_VOID(glBufferData, (GLenum target, GLsizeiptr size, const GLvoid* data, GLenum usage),
                     (target, size, data, usage))
 MOSAIC_FORWARD_VOID(glCompileShader, (GLuint shader), (shader))
 MOSAIC_FORWARD_VOID(glDeleteBuffers, (GLsizei count, const GLuint* buffers), (count, buffers))
@@ -653,6 +653,31 @@ MOSAIC_FORWARD_VOID(glGenTextures, (GLsizei count, GLuint* textures), (count, te
 MOSAIC_FORWARD_VOID(glGenVertexArrays, (GLsizei count, GLuint* arrays), (count, arrays))
 MOSAIC_FORWARD_VOID(glBufferSubData, (GLenum target, GLintptr offset, GLsizeiptr size,
                                        const GLvoid* data), (target, offset, size, data))
+
+// OpenGL 1.5 promoted ARB_vertex_buffer_object without changing these ABIs.
+// Some macOS CAD libraries still import the extension spellings directly.
+// Export both names from the OpenGL facade and route them to the same GLES
+// objects so dyld can load those libraries before they query capabilities.
+__attribute__((visibility("default")))
+void glBindBufferARB(GLenum target, GLuint buffer) {
+    glBindBuffer(target, buffer);
+}
+
+__attribute__((visibility("default")))
+void glBufferDataARB(GLenum target, GLsizeiptr size, const GLvoid* data, GLenum usage) {
+    glBufferData(target, size, data, usage);
+}
+
+__attribute__((visibility("default")))
+void glDeleteBuffersARB(GLsizei count, const GLuint* buffers) {
+    glDeleteBuffers(count, buffers);
+}
+
+__attribute__((visibility("default")))
+void glGenBuffersARB(GLsizei count, GLuint* buffers) {
+    glGenBuffers(count, buffers);
+}
+
 MOSAIC_FORWARD_VOID(glPixelStorei, (GLenum pname, GLint parameter), (pname, parameter))
 MOSAIC_FORWARD_VOID(glScissor, (GLint x, GLint y, GLsizei width, GLsizei height),
                     (x, y, width, height))
@@ -802,13 +827,47 @@ void glBindFramebuffer(GLenum target, GLuint framebuffer) {
     }
 }
 
+static char* MosaicReplaceAllOwned(char* source, const char* needle, const char* replacement) {
+    if (source == NULL || needle == NULL || replacement == NULL || needle[0] == '\0') return source;
+    size_t count = 0;
+    const size_t needleLength = strlen(needle);
+    const size_t replacementLength = strlen(replacement);
+    for (const char* cursor = source; (cursor = strstr(cursor, needle)) != NULL;
+         cursor += needleLength) {
+        ++count;
+    }
+    if (count == 0) return source;
+
+    const size_t sourceLength = strlen(source);
+    const size_t resultLength =
+        sourceLength + count * replacementLength - count * needleLength;
+    char* result = (char*)malloc(resultLength + 1);
+    if (result == NULL) return source;
+
+    const char* input = source;
+    char* output = result;
+    const char* match;
+    while ((match = strstr(input, needle)) != NULL) {
+        const size_t prefixLength = (size_t)(match - input);
+        memcpy(output, input, prefixLength);
+        output += prefixLength;
+        memcpy(output, replacement, replacementLength);
+        output += replacementLength;
+        input = match + needleLength;
+    }
+    strcpy(output, input);
+    free(source);
+    return result;
+}
+
 static char* MosaicTranslateGLSLSource(const char* source) {
     if (source == NULL) return NULL;
     const char* marker = strstr(source, "#version");
     if (marker == NULL) return NULL;
     const char* version = marker + strlen("#version");
     while (*version == ' ' || *version == '\t') ++version;
-    if ((strncmp(version, "150", 3) != 0 && strncmp(version, "330", 3) != 0) ||
+    const BOOL legacy120 = strncmp(version, "120", 3) == 0;
+    if ((!legacy120 && strncmp(version, "150", 3) != 0 && strncmp(version, "330", 3) != 0) ||
         (version[3] != '\0' && version[3] != ' ' && version[3] != '\t' &&
          version[3] != '\r' && version[3] != '\n')) return NULL;
 
@@ -816,10 +875,17 @@ static char* MosaicTranslateGLSLSource(const char* source) {
     const size_t sourceLength = strlen(source);
     const size_t bodyOffset = lineEnd == NULL ? sourceLength : (size_t)(lineEnd - source) + 1;
     const size_t prefixLength = (size_t)(marker - source);
-    const char* replacement =
-        "#version 300 es\n"
-        "precision highp float;\n"
-        "precision highp int;\n";
+    const BOOL fragment120 = legacy120 &&
+        (strstr(source + bodyOffset, "gl_FragColor") != NULL ||
+         strstr(source + bodyOffset, "gl_FragData[0]") != NULL);
+    const char* replacement = fragment120
+        ? "#version 300 es\n"
+          "precision highp float;\n"
+          "precision highp int;\n"
+          "out vec4 mosaic_FragColor;\n"
+        : "#version 300 es\n"
+          "precision highp float;\n"
+          "precision highp int;\n";
     const size_t replacementLength = strlen(replacement);
     const size_t bodyLength = sourceLength - bodyOffset;
     char* translated = (char*)malloc(prefixLength + replacementLength + bodyLength + 1);
@@ -828,6 +894,26 @@ static char* MosaicTranslateGLSLSource(const char* source) {
     memcpy(translated + prefixLength, replacement, replacementLength);
     memcpy(translated + prefixLength + replacementLength, source + bodyOffset, bodyLength);
     translated[prefixLength + replacementLength + bodyLength] = '\0';
+
+    if (legacy120) {
+        translated = MosaicReplaceAllOwned(translated, "attribute ", "in ");
+        translated = MosaicReplaceAllOwned(
+            translated, "varying ", fragment120 ? "in " : "out ");
+        translated = MosaicReplaceAllOwned(translated, "texture2D(", "texture(");
+        translated = MosaicReplaceAllOwned(translated, "textureCube(", "texture(");
+        translated = MosaicReplaceAllOwned(
+            translated, "gl_FragData[0]", "mosaic_FragColor");
+        translated = MosaicReplaceAllOwned(
+            translated, "gl_FragColor", "mosaic_FragColor");
+        static BOOL loggedVertex120 = NO;
+        static BOOL loggedFragment120 = NO;
+        BOOL* logged = fragment120 ? &loggedFragment120 : &loggedVertex120;
+        if (!*logged) {
+            *logged = YES;
+            MosaicTraceGL("translated GLSL 120 %s shader to GLES 300",
+                          fragment120 ? "fragment" : "vertex");
+        }
+    }
     return translated;
 }
 

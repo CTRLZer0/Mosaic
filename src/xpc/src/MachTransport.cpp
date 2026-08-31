@@ -32,8 +32,7 @@
  */
 
 #include <mosaic/xpc/ServiceTransport.h>
-
-#include <servers/bootstrap.h>
+#include <mosaic/xpc/BootstrapCompat.h>
 
 #include <memory>
 #include <string>

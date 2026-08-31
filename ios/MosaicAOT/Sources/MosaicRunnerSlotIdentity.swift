@@ -16,16 +16,13 @@ import Foundation
 struct MosaicRunnerSlotIdentity: Sendable {
     static let slotCount = 4
     static let extensionPrefix = "dev.mosaic.Mobile.MosaicAOT.Slot"
-    static let legacyExtensionIdentifier = "dev.mosaic.Mobile.MosaicAOT"
     static let groupPrefix = "group.dev.mosaic.runner.slot"
     static let maximumTransportKeyLength = 160
 
     let slotIndex: Int
-    private let usesLegacySharedGroup: Bool
 
-    init(slotIndex: Int, usesLegacySharedGroup: Bool = false) {
+    init(slotIndex: Int) {
         self.slotIndex = slotIndex
-        self.usesLegacySharedGroup = usesLegacySharedGroup
     }
 
     var extensionIdentifier: String {
@@ -33,16 +30,13 @@ struct MosaicRunnerSlotIdentity: Sendable {
     }
 
     var appGroupIdentifier: String {
-        usesLegacySharedGroup ? "group.dev.mosaic.shared" : "\(Self.groupPrefix)\(slotIndex)"
+        "\(Self.groupPrefix)\(slotIndex)"
     }
 
     static func current(bundle: Bundle = .main) -> MosaicRunnerSlotIdentity? {
         guard let identifier = bundle.bundleIdentifier,
-              identifier.hasPrefix(extensionPrefix) || identifier == legacyExtensionIdentifier
+              identifier.hasPrefix(extensionPrefix)
         else { return nil }
-        if identifier == legacyExtensionIdentifier {
-            return Self(slotIndex: 0, usesLegacySharedGroup: true)
-        }
         let suffix = identifier.dropFirst(extensionPrefix.count)
         guard let slot = Int(suffix),
               slot >= 0, slot < slotCount,

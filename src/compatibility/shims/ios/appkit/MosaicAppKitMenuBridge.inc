@@ -41,21 +41,21 @@ static NSString* MosaicRunnerBundleDerivedApplicationGroup(void) {
 }
 
 NSString* MosaicRunnerApplicationGroupIdentifier(void) {
+    NSString* derived = MosaicRunnerBundleDerivedApplicationGroup();
+    if (derived.length == 0) return nil;
     const char* configured = getenv("MOSAIC_RUNNER_APP_GROUP");
     if (configured != NULL && configured[0] != '\0') {
         NSString* identifier = [NSString stringWithUTF8String:configured];
-        if (identifier.length > 0) return identifier;
+        if (![identifier isEqualToString:derived]) return nil;
     }
-    NSString* derived = MosaicRunnerBundleDerivedApplicationGroup();
-    if (derived.length > 0) return derived;
-    // Compatibility only for the un-slotted development runner. Strict mobile
-    // packaging embeds Slot0...Slot3 and therefore never reaches this branch.
-    return @"group.dev.mosaic.shared";
+    return derived;
 }
 
 NSURL* MosaicRunnerContainerURL(void) {
+    NSString* identifier = MosaicRunnerApplicationGroupIdentifier();
+    if (identifier.length == 0) return nil;
     return [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:MosaicRunnerApplicationGroupIdentifier()];
+        containerURLForSecurityApplicationGroupIdentifier:identifier];
 }
 
 static NSString* MosaicMenuSafeGuestKey(void) {

@@ -14,11 +14,12 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QObject>
-#include <QtCore/QTimer>
+#include <QtCore/QPointer>
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 
 #include <cstdio>
+#include <dispatch/dispatch.h>
 
 namespace {
 
@@ -74,11 +75,31 @@ public:
             if (SetHostClipboardText(text)) lastHostText_ = text;
         });
 
-        timer_.setParent(this);
-        timer_.setInterval(350);
-        timer_.setTimerType(Qt::CoarseTimer);
-        QObject::connect(&timer_, &QTimer::timeout, this, [this] { pullHostClipboard(); });
-        timer_.start();
+        // QEventDispatcherCoreFoundation has no run loop during
+        // Q_COREAPP_STARTUP_FUNCTION; QTimer::start would SIGSEGV in
+        // CFRunLoopAddTimer. Poll the host pasteboard on GCD instead.
+        pollSource_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                             dispatch_get_main_queue());
+        if (pollSource_ != nullptr) {
+            dispatch_source_set_timer(pollSource_,
+                dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC),
+                350 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+            QPointer<ClipboardSynchronizer> self(this);
+            dispatch_source_set_event_handler(pollSource_, ^{
+                if (self) self->pullHostClipboard();
+            });
+            dispatch_resume(pollSource_);
+        }
+    }
+
+    ~ClipboardSynchronizer() override {
+        if (pollSource_ != nullptr) {
+            dispatch_source_cancel(pollSource_);
+#if !__has_feature(objc_arc)
+            dispatch_release(pollSource_);
+#endif
+            pollSource_ = nullptr;
+        }
     }
 
 private:
@@ -94,12 +115,19 @@ private:
     }
 
     QClipboard* clipboard_ = nullptr;
-    QTimer timer_;
+    dispatch_source_t pollSource_ = nullptr;
     QString lastHostText_;
     bool applyingHostChange_ = false;
 };
 
 void InstallClipboardSynchronization() {
+    // UIPasteboard.general is invalid inside an iOS app extension
+    // (PBErrorDomain Code=11). Skip host bridging; QClipboard still works
+    // in-process.
+    if ([NSBundle.mainBundle.bundlePath hasSuffix:@".appex"]) {
+        std::fprintf(stderr, "[MosaicQtQPA] clipboard sync skipped in app extension\n");
+        return;
+    }
     auto* application = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
     if (application == nullptr) return;
     QClipboard* clipboard = QGuiApplication::clipboard();

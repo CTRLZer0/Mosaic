@@ -38,12 +38,8 @@
 #include <unistd.h>
 
 static const NSUInteger kMosaicInputTextSidecarMaximumBytes = 1024 * 1024;
-static NSString* const kMosaicLegacyRunnerAppGroup = @"group.dev.mosaic.shared";
 static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 static const NSUInteger kMosaicInputRingMappingCacheLimit = 8;
-
-FOUNDATION_EXPORT BOOL MOSAICSendGuestInputEventLegacy(
-    NSString* inputKey, NSDictionary<NSString*, id>* event);
 
 static_assert((uint32_t)MOSAICGuestInputKindMouseMove ==
               (uint32_t)MOSAIC_INPUT_RING_KIND_MOUSE_MOVE);
@@ -117,8 +113,7 @@ static BOOL MosaicPostFastInputWake(const char* wakeName) {
 }
 
 static NSString* MosaicInputAppGroup(NSString* inputKey) {
-    NSString* slotGroup = MOSAICRunnerAppGroupForInputKey(inputKey);
-    return slotGroup.length > 0 ? slotGroup : kMosaicLegacyRunnerAppGroup;
+    return MOSAICRunnerAppGroupForInputKey(inputKey);
 }
 
 static uint32_t MosaicValidatedInputKind(uint32_t kind) {
@@ -561,10 +556,7 @@ BOOL MOSAICSendGuestTypedInputEvent(NSString* inputKey,
 
     NSDictionary<NSString*, id>* fallback = MosaicLegacyPayloadForTypedEvent(event, characters);
     if (fallback == nil) return NO;
-    if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {
-        return MosaicAppendJSONEvent(appGroup, inputKey, fallback);
-    }
-    return MOSAICSendGuestInputEventLegacy(inputKey, fallback);
+    return appGroup.length > 0 && MosaicAppendJSONEvent(appGroup, inputKey, fallback);
 }
 
 static BOOL MosaicTypedEventFromDictionary(NSDictionary<NSString*, id>* payload,
@@ -610,8 +602,5 @@ BOOL MOSAICSendGuestInputEvent(NSString* inputKey,
             fast == MOSAICFastInputResultDroppedCoalescible) return YES;
     }
 
-    if (MOSAICRunnerAppGroupForInputKey(inputKey).length > 0) {
-        return MosaicAppendJSONEvent(appGroup, inputKey, event);
-    }
-    return MOSAICSendGuestInputEventLegacy(inputKey, event);
+    return appGroup.length > 0 && MosaicAppendJSONEvent(appGroup, inputKey, event);
 }

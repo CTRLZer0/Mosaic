@@ -10,8 +10,7 @@
  */
 
 #include <mosaic/xpc/GuestIPC.h>
-
-#include <servers/bootstrap.h>
+#include <mosaic/xpc/BootstrapCompat.h>
 
 #include <atomic>
 #include <iostream>
@@ -131,8 +130,14 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create_mach_service(
     }
 
     if (!broker->hostLookupAllowed(serviceName)) return nullptr;
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // iOS exposes XPC endpoints but marks the named Mach-service constructor
+    // unavailable. Virtual listeners/endpoints above remain the supported path.
+    return nullptr;
+#else
     return xpc_connection_create_mach_service(resolvedName->c_str(), targetQueue,
                                               flags);
+#endif
 }
 
 }  // namespace mosaic::xpc

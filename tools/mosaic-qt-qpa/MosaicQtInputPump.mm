@@ -15,7 +15,6 @@
 #include <mosaic/core/InputRing.h>
 
 #include <QtCore/QPointer>
-#include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <qpa/qwindowsysteminterface.h>
@@ -145,11 +144,11 @@ QWindow* pointerWindowAt(const QPointF& global) {
 
 }  // namespace
 
-struct MosaicQtInputPump::Impl {
+struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     MosaicInputRing* ring = nullptr;
     size_t ringLength = 0;
     int notifyToken = -1;
-    std::unique_ptr<QTimer> retryTimer;
+    bool retryScheduled = false;
     std::shared_ptr<std::atomic_bool> alive = std::make_shared<std::atomic_bool>(true);
     Qt::KeyboardModifiers modifiers = Qt::NoModifier;
     QPointer<QWindow> pointerCapture;
@@ -159,23 +158,33 @@ struct MosaicQtInputPump::Impl {
     ~Impl() { stop(); }
 
     void start() {
-        if (!retryTimer) {
-            retryTimer = std::make_unique<QTimer>();
-            retryTimer->setInterval(100);
-            QObject::connect(retryTimer.get(), &QTimer::timeout, [this] {
-                if (attach()) {
-                    retryTimer->stop();
-                    drain();
-                }
-            });
+        if (attach()) {
+            drain();
+            return;
         }
-        if (!attach()) retryTimer->start();
-        else drain();
+        scheduleRetry();
+    }
+
+    // QEventDispatcherCoreFoundation only captures its CFRunLoop in startingUp(),
+    // after QPlatformIntegration::initialize() returns. A QTimer started here
+    // would CFRunLoopAddTimer on a null loop and SIGSEGV.
+    void scheduleRetry() {
+        if (retryScheduled || !alive->load(std::memory_order_acquire)) return;
+        retryScheduled = true;
+        const auto lifetime = alive;
+        const auto self = shared_from_this();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                       dispatch_get_main_queue(), ^{
+            if (!lifetime->load(std::memory_order_acquire)) return;
+            self->retryScheduled = false;
+            if (self->attach()) self->drain();
+            else self->scheduleRetry();
+        });
     }
 
     void stop() {
         if (alive) alive->store(false, std::memory_order_release);
-        if (retryTimer) retryTimer->stop();
+        retryScheduled = false;
         pointerCapture.clear();
         if (ring != nullptr && mosaic_input_ring_is_valid(ring))
             mosaic_input_ring_set_consumer_ready(ring, 0);
@@ -377,7 +386,7 @@ struct MosaicQtInputPump::Impl {
     }
 };
 
-MosaicQtInputPump::MosaicQtInputPump() : impl_(std::make_unique<Impl>()) {}
+MosaicQtInputPump::MosaicQtInputPump() : impl_(std::make_shared<Impl>()) {}
 MosaicQtInputPump::~MosaicQtInputPump() = default;
 void MosaicQtInputPump::start() { impl_->start(); }
 void MosaicQtInputPump::stop() { impl_->stop(); }
