@@ -6,15 +6,54 @@
  * Module: provider-only Android NDK graphics symbol routing. No EGL/Vulkan
  *         implementation lives here; ANGLE/MoltenVK remain the sole owners.
  * Changelog:
+ * - 2026-08-31: separate EGL window/context/present semantics from direct ANGLE symbols.
  * - 2026-08-31: initial provider-backed symbol routing.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 
 #include <mosaic/graphics/GraphicsBackendC.h>
 
+#include <array>
 #include <string>
 
 namespace mosaic::android {
+namespace {
+
+bool invalidSymbol(std::string_view symbol) noexcept {
+    return symbol.empty() || symbol.find('\0') != std::string_view::npos;
+}
+
+bool isEGLSurfaceSemantic(std::string_view symbol) noexcept {
+    // These entry points create/associate/destroy the objects that determine
+    // which AndroidNativeWindow is rendered and when a frame is presented.
+    // Returning ANGLE's raw implementations would bypass Mosaic WindowServer
+    // and SurfaceSlot, so the Android ELF linker must bind them to our semantic
+    // EGL bridge instead.
+    constexpr std::array<std::string_view, 16> kSemanticSymbols = {
+        "eglGetDisplay",
+        "eglGetPlatformDisplay",
+        "eglGetPlatformDisplayEXT",
+        "eglInitialize",
+        "eglTerminate",
+        "eglBindAPI",
+        "eglChooseConfig",
+        "eglCreateContext",
+        "eglDestroyContext",
+        "eglCreateWindowSurface",
+        "eglCreatePlatformWindowSurface",
+        "eglCreatePlatformWindowSurfaceEXT",
+        "eglDestroySurface",
+        "eglMakeCurrent",
+        "eglSwapBuffers",
+        "eglSwapInterval",
+    };
+    for (const auto candidate : kSemanticSymbols) {
+        if (symbol == candidate) return true;
+    }
+    return false;
+}
+
+}  // namespace
 
 AndroidNativeGraphicsLibrary classifyAndroidNativeGraphicsLibrary(
     std::string_view soname) noexcept {
@@ -41,26 +80,34 @@ uint32_t androidNativeGraphicsBackend(AndroidNativeGraphicsLibrary library) noex
     return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
 }
 
+AndroidNativeGraphicsSymbolRoute classifyAndroidNativeGraphicsSymbol(
+    AndroidNativeGraphicsLibrary library,
+    std::string_view symbol) noexcept {
+    if (library == AndroidNativeGraphicsLibrary::Unknown || invalidSymbol(symbol)) {
+        return AndroidNativeGraphicsSymbolRoute::Unsupported;
+    }
+    if (library == AndroidNativeGraphicsLibrary::EGL && isEGLSurfaceSemantic(symbol)) {
+        return AndroidNativeGraphicsSymbolRoute::SemanticSurface;
+    }
+    return AndroidNativeGraphicsSymbolRoute::ProviderDirect;
+}
+
 void* resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary library,
                                          std::string_view symbol) noexcept {
-    if (library == AndroidNativeGraphicsLibrary::Unknown || symbol.empty() ||
-        symbol.find('\0') != std::string_view::npos) {
+    if (classifyAndroidNativeGraphicsSymbol(library, symbol) !=
+        AndroidNativeGraphicsSymbolRoute::ProviderDirect) {
         return nullptr;
     }
 
     const std::string name(symbol);
     switch (library) {
         case AndroidNativeGraphicsLibrary::EGL:
-            // EGL owns context/surface creation and must come from the exact
-            // provider used by AngleProvider, never from a second loader.
+            // Query/error/config-inspection entry points that do not own the
+            // Mosaic surface lifecycle may be delegated directly to ANGLE.
             return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendANGLE,
                                                       name.c_str());
         case AndroidNativeGraphicsLibrary::GLESv2:
         case AndroidNativeGraphicsLibrary::GLESv3: {
-            // Once AngleProvider makes a context current it publishes ANGLE as
-            // the thread-local OpenGLES owner. Resolve through that authority;
-            // GraphicsBackendC retains the normal process-policy fallback when
-            // no context has been made current yet.
             void* resolved = MOSAICGraphicsResolveCurrentSymbol(
                 MOSAICGraphicsAPIOpenGLES, name.c_str());
             if (resolved != nullptr) return resolved;
@@ -68,9 +115,6 @@ void* resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary library,
                                                       name.c_str());
         }
         case AndroidNativeGraphicsLibrary::Vulkan:
-            // Native Android Vulkan calls can terminate directly in MoltenVK.
-            // The central graphics loader owns discovery/quarantine/readiness;
-            // Android never dlopens MoltenVK independently.
             return MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendMoltenVK,
                                                       name.c_str());
         case AndroidNativeGraphicsLibrary::Unknown:
