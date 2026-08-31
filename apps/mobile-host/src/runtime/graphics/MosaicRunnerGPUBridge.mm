@@ -5,8 +5,8 @@
  *
  * Module: accepts one anonymous XPC connection from the active runner and
  *         forwards validated indexed IOSurface capabilities/generations to the
- *         shared guest compositor. Surface indexing remains a transport detail:
- *         the compositor only sees the currently selected capability.
+ *         shared guest compositor. Surface indexing remains a transport detail;
+ *         present replies are completed by the host Metal consumer.
  */
 #import "MosaicRunnerGPUBridge.h"
 
@@ -22,6 +22,7 @@ NSString* const MOSAICRunnerGPUSurfaceKey = @"surface";
 NSString* const MOSAICRunnerGPUWidthKey = @"width";
 NSString* const MOSAICRunnerGPUHeightKey = @"height";
 NSString* const MOSAICRunnerGPUGenerationKey = @"generation";
+NSString* const MOSAICRunnerGPUCompletionKey = @"completion";
 
 static const uint32_t kMOSAICRunnerGPUMaximumExtent = 8192u;
 static const uint32_t kMOSAICRunnerGPUMaximumSurfaceIndex = 7u;
@@ -48,9 +49,7 @@ static const OSType kMOSAICRunnerGPUBGRA = 'BGRA';
     return bridge;
 }
 
-- (NSXPCListenerEndpoint*)endpoint {
-    return self.listener.endpoint;
-}
+- (NSXPCListenerEndpoint*)endpoint { return self.listener.endpoint; }
 
 - (void)invalidate {
     NSXPCConnection* connection = nil;
@@ -66,9 +65,7 @@ static const OSType kMOSAICRunnerGPUBGRA = 'BGRA';
     [self.listener invalidate];
 }
 
-- (void)dealloc {
-    [self invalidate];
-}
+- (void)dealloc { [self invalidate]; }
 
 - (BOOL)listener:(NSXPCListener*)listener
 shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
@@ -150,10 +147,6 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
             self.boundSurfaces[windowKey] = windowSurfaces;
         }
         windowSurfaces[@(surfaceIndex)] = surface;
-
-        // Slot zero is the compatibility/initial image. Prime it immediately so
-        // existing GLES behavior is unchanged. Other swapchain slots are cached
-        // silently and selected on their first Present.
         if (surfaceIndex == 0 && self.activeSurfaceIndexes[windowKey] == nil) {
             self.activeSurfaceIndexes[windowKey] = @0;
             shouldPrimeCompositor = YES;
@@ -167,24 +160,32 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
 
 - (void)presentWindowID:(uint64_t)windowID
            surfaceIndex:(uint32_t)surfaceIndex
-             generation:(uint32_t)generation {
-    if (windowID == 0 || surfaceIndex > kMOSAICRunnerGPUMaximumSurfaceIndex || generation == 0) return;
+             generation:(uint32_t)generation
+              withReply:(void (^)(BOOL consumed))reply {
+    if (windowID == 0 || surfaceIndex > kMOSAICRunnerGPUMaximumSurfaceIndex || generation == 0) {
+        if (reply != nil) reply(NO);
+        return;
+    }
 
     IOSurface* surface = nil;
     BOOL changedSurface = NO;
     @synchronized (self) {
         NSNumber* windowKey = @(windowID);
         NSDictionary<NSNumber*, IOSurface*>* windowSurfaces = self.boundSurfaces[windowKey];
-        if (self.invalidated || self.connection == nil) return;
+        if (self.invalidated || self.connection == nil) {
+            if (reply != nil) reply(NO);
+            return;
+        }
         surface = windowSurfaces[@(surfaceIndex)];
-        if (surface == nil) return;
+        if (surface == nil) {
+            if (reply != nil) reply(NO);
+            return;
+        }
         NSNumber* previous = self.activeSurfaceIndexes[windowKey];
         changedSurface = previous == nil || previous.unsignedIntValue != surfaceIndex;
         self.activeSurfaceIndexes[windowKey] = @(surfaceIndex);
     }
 
-    // Rebinding is entirely host-local. The IOSurface capability crossed XPC
-    // once during Bind; switching swapchain images sends no pixel/capability data.
     if (changedSurface) {
         [self postBoundSurface:surface windowID:windowID surfaceIndex:surfaceIndex];
     }
@@ -193,6 +194,10 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
                                                           windowID:windowID
                                                       surfaceIndex:surfaceIndex] mutableCopy];
     info[MOSAICRunnerGPUGenerationKey] = @(generation);
+    if (reply != nil) {
+        MOSAICRunnerGPUFrameCompletion completion = ^(BOOL consumed) { reply(consumed); };
+        info[MOSAICRunnerGPUCompletionKey] = [completion copy];
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter
             postNotificationName:MOSAICRunnerGPUSharedSurfacePresentedNotification
