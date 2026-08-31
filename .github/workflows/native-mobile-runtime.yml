@@ -41,6 +41,17 @@ jobs:
             -miphoneos-version-min=17.4 \
             ios/MosaicAOT/Sources/MosaicRunnerPerformanceTelemetry.m
 
+      - name: Runner process interpose syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -std=c11 -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicAOT/Sources/MosaicAOTIOSurfaceInterpose.c
+
       - name: Build isolated runner slot without signing
         shell: bash
         run: |
