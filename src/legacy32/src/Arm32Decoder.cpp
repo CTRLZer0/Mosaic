@@ -45,8 +45,6 @@ void initialize(AOT32IRInstruction& out,
 }
 
 int32_t decodeThumbBranch25(uint16_t upper, uint16_t lower) {
-    // Thumb-2 B.W / BL immediate layout:
-    // S:I1:I2:imm10:imm11:0, with I1=~(J1^S), I2=~(J2^S).
     const uint32_t sign = (upper >> 10U) & 1U;
     const uint32_t j1 = (lower >> 13U) & 1U;
     const uint32_t j2 = (lower >> 11U) & 1U;
@@ -74,16 +72,12 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
     }
 
     initialize(out, guestPC, 4, AOT32BlockMode::Arm);
-
     const uint32_t condBits = instruction >> 28U;
 
-    // BLX (immediate), ARM A2: 1111 101H imm24. This is the one direct ARM
-    // branch family using cond=1111; it always enters Thumb state.
     if ((instruction & 0xFE000000U) == 0xFA000000U) {
         const uint32_t h = (instruction >> 24U) & 1U;
         const uint32_t encoded = ((instruction & 0x00FFFFFFU) << 2U) | (h << 1U);
         const int32_t offset = signExtend(encoded, 26);
-
         out.op = AOT32IROp::CallDirect;
         out.condition = AOT32Condition::Always;
         out.targetMode = AOT32TargetMode::Thumb;
@@ -91,18 +85,14 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    if (condBits == 0xFU) {
-        return unsupported("unsupported unconditional ARM encoding");
-    }
+    if (condBits == 0xFU) return unsupported("unsupported unconditional ARM encoding");
     out.condition = conditionFromBits(condBits);
 
-    // Architectural NOP/hint encoding, preserving its ARM condition code.
     if ((instruction & 0x0FFFFFFFU) == 0x0320F000U) {
         out.op = AOT32IROp::Nop;
         return core::Status::ok();
     }
 
-    // BX / BLX (register). Target state comes from address bit 0.
     if ((instruction & 0x0FFFFFF0U) == 0x012FFF10U) {
         out.op = AOT32IROp::BranchRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
@@ -116,9 +106,8 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // Single data transfer, immediate offset. Start with the common pre-indexed
-    // no-writeback form; writeback/post-index and PC-relative data semantics are
-    // kept fail-closed until their exact architectural behavior is lowered.
+    // ARM single-data-transfer immediate. PC-relative LDR is normalized to an
+    // absolute guest address; other PC/writeback forms remain fail-closed.
     if ((instruction & 0x0C000000U) == 0x04000000U &&
         (instruction & 0x02000000U) == 0) {
         const bool preIndexed = (instruction & 0x01000000U) != 0;
@@ -131,35 +120,37 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         if (!preIndexed || writeback) {
             return unsupported("ARM load/store writeback and post-index are not implemented yet");
         }
-        if (rn == 15U || rd == 15U) {
-            return unsupported("ARM load/store involving PC requires dedicated PC semantics");
+        if (rd == 15U) {
+            return unsupported("ARM load to PC requires dedicated control-flow semantics");
         }
         const int32_t magnitude = static_cast<int32_t>(instruction & 0x0FFFU);
         const int32_t offset = addOffset ? magnitude : -magnitude;
+        if (rn == 15U) {
+            if (!load || byteTransfer) {
+                return unsupported("ARM PC-relative store/byte transfer is not implemented");
+            }
+            out.op = AOT32IROp::LoadLiteralWord;
+            out.rd = rd;
+            out.targetPC = addSigned(guestPC + 8U, offset);
+            return core::Status::ok();
+        }
         out.rn = rn;
         out.rd = rd;
         out.immediate = static_cast<uint32_t>(offset);
-        if (byteTransfer) {
-            out.op = load ? AOT32IROp::LoadByte : AOT32IROp::StoreByte;
-        } else {
-            out.op = load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
-        }
+        if (byteTransfer) out.op = load ? AOT32IROp::LoadByte : AOT32IROp::StoreByte;
+        else out.op = load ? AOT32IROp::LoadWord : AOT32IROp::StoreWord;
         return core::Status::ok();
     }
 
-    // B / BL immediate, ARM A1. PC observed by the instruction is guestPC+8.
     if ((instruction & 0x0E000000U) == 0x0A000000U) {
         const bool link = (instruction & 0x01000000U) != 0;
         const int32_t offset = signExtend((instruction & 0x00FFFFFFU) << 2U, 26);
-
         out.op = link ? AOT32IROp::CallDirect : AOT32IROp::BranchDirect;
         out.targetMode = AOT32TargetMode::Arm;
         out.targetPC = addSigned(guestPC + 8U, offset) & ~3U;
         return core::Status::ok();
     }
 
-    // SVC/SWI immediate. iOS uses this family for the user/kernel transition;
-    // the immediate is preserved for the Darwin32 syscall boundary.
     if ((instruction & 0x0F000000U) == 0x0F000000U) {
         out.op = AOT32IROp::SupervisorCall;
         out.immediate = instruction & 0x00FFFFFFU;
@@ -184,9 +175,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
 
-    // BF00 is NOP. Other BFxx encodings with a non-zero mask are IT; hints
-    // with a zero mask remain unsupported except for NOP so they cannot be
-    // silently conflated with IT state.
     if (instruction == 0xBF00U) {
         out.op = AOT32IROp::Nop;
         return core::Status::ok();
@@ -202,8 +190,15 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // Format 3: MOV/CMP/ADD/SUB with an 8-bit immediate. On ARMv7 Thumb,
-    // MOV/ADD/SUB update flags only outside an IT block; CMP always writes NZCV.
+    // LDR literal T1: address = Align(guestPC + 4, 4) + imm8 * 4.
+    if ((instruction & 0xF800U) == 0x4800U) {
+        out.op = AOT32IROp::LoadLiteralWord;
+        out.rd = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
+        const uint32_t base = (guestPC + 4U) & ~3U;
+        out.targetPC = base + ((instruction & 0x00FFU) << 2U);
+        return core::Status::ok();
+    }
+
     if ((instruction & 0xE000U) == 0x2000U) {
         const uint8_t op = static_cast<uint8_t>((instruction >> 11U) & 0x3U);
         const uint8_t reg = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
@@ -239,7 +234,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // Format 2: ADD/SUB register or 3-bit immediate.
     if ((instruction & 0xF800U) == 0x1800U) {
         const bool immediate = (instruction & 0x0400U) != 0;
         const bool subtract = (instruction & 0x0200U) != 0;
@@ -258,35 +252,20 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // STR/LDR word and STRB/LDRB immediate T1. The guest address calculation is
-    // kept explicit in IR so the AArch64 emitter can use the direct x23 arena.
     if ((instruction & 0xE000U) == 0x6000U) {
         const uint8_t op = static_cast<uint8_t>((instruction >> 11U) & 0x3U);
         const uint32_t imm5 = (instruction >> 6U) & 0x1FU;
         out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
         out.rd = static_cast<uint8_t>(instruction & 0x7U);
         switch (op) {
-            case 0:
-                out.op = AOT32IROp::StoreWord;
-                out.immediate = imm5 << 2U;
-                break;
-            case 1:
-                out.op = AOT32IROp::LoadWord;
-                out.immediate = imm5 << 2U;
-                break;
-            case 2:
-                out.op = AOT32IROp::StoreByte;
-                out.immediate = imm5;
-                break;
-            case 3:
-                out.op = AOT32IROp::LoadByte;
-                out.immediate = imm5;
-                break;
+            case 0: out.op = AOT32IROp::StoreWord; out.immediate = imm5 << 2U; break;
+            case 1: out.op = AOT32IROp::LoadWord; out.immediate = imm5 << 2U; break;
+            case 2: out.op = AOT32IROp::StoreByte; out.immediate = imm5; break;
+            case 3: out.op = AOT32IROp::LoadByte; out.immediate = imm5; break;
         }
         return core::Status::ok();
     }
 
-    // STRH/LDRH immediate T1.
     if ((instruction & 0xF000U) == 0x8000U) {
         const bool load = (instruction & 0x0800U) != 0;
         out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
@@ -296,7 +275,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // SP-relative STR/LDR T1.
     if ((instruction & 0xF000U) == 0x9000U) {
         const bool load = (instruction & 0x0800U) != 0;
         out.rn = 13U;
@@ -306,9 +284,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // PUSH/POP T1. Keep the complete architectural register mask in IR. POP
-    // including PC is a control-flow boundary and will be resolved through the
-    // immutable AOT32 dispatcher after the stack state has been restored.
     if ((instruction & 0xFE00U) == 0xB400U) {
         uint16_t mask = static_cast<uint16_t>(instruction & 0x00FFU);
         if ((instruction & 0x0100U) != 0) mask |= static_cast<uint16_t>(1U << 14U);
@@ -329,7 +304,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // BX / BLX register, Thumb T1. The low address bit selects the target ISA.
     if ((instruction & 0xFF87U) == 0x4700U) {
         out.op = AOT32IROp::BranchRegister;
         out.targetMode = AOT32TargetMode::FromAddressBit0;
@@ -343,20 +317,15 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // SVC T1.
     if ((instruction & 0xFF00U) == 0xDF00U) {
         out.op = AOT32IROp::SupervisorCall;
         out.immediate = instruction & 0x00FFU;
         return core::Status::ok();
     }
 
-    // Conditional B T1. cond=1110 is architecturally reserved and cond=1111
-    // belongs to SVC, handled above.
     if ((instruction & 0xF000U) == 0xD000U) {
         const uint32_t cond = (instruction >> 8U) & 0xFU;
-        if (cond >= 0xEU) {
-            return unsupported("reserved Thumb conditional branch encoding");
-        }
+        if (cond >= 0xEU) return unsupported("reserved Thumb conditional branch encoding");
         const int32_t offset = signExtend((instruction & 0x00FFU) << 1U, 9);
         out.op = AOT32IROp::BranchDirect;
         out.condition = conditionFromBits(cond);
@@ -364,7 +333,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // Unconditional B T2.
     if ((instruction & 0xF800U) == 0xE000U) {
         const int32_t offset = signExtend((instruction & 0x07FFU) << 1U, 12);
         out.op = AOT32IROp::BranchDirect;
@@ -392,10 +360,6 @@ core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC,
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
 
-    // B.W T4 and BL T1 share the 25-bit signed immediate layout. Fixed bits in
-    // the second halfword distinguish 10-J1-1-J2 (B.W) from 11-J1-1-J2 (BL).
-    // Conditional B.W uses a different lower fixed pattern and is intentionally
-    // rejected until its 20-bit immediate/condition form is implemented.
     if ((firstHalfword & 0xF800U) == 0xF000U) {
         const uint16_t branchClass = secondHalfword & 0xD000U;
         if (branchClass == 0x9000U || branchClass == 0xD000U) {
