@@ -6,6 +6,8 @@
  * Module: package-scoped DEX loading, recursive interpreted calls and Android
  *         framework semantics backed by Mosaic rather than a parallel VM.
  * Changelog:
+ * - 2026-08-31: route SurfaceView/SurfaceHolder/Surface to AndroidNativeWindow.
+ * - 2026-08-31: use validated DEX pool caches in interpreter hot dispatch paths.
  * - 2026-08-31: add delegated String/new-instance and basic Activity/TextView semantics.
  * - 2026-08-31: initial app call stack and Activity framework dispatch.
  */
@@ -51,13 +53,17 @@ bool isFrameworkDescriptor(std::string_view descriptor) noexcept {
 AndroidObjectKind kindForDescriptor(std::string_view descriptor) noexcept {
     if (descriptor == "Ljava/lang/String;") return AndroidObjectKind::String;
     if (descriptor == "Landroid/widget/TextView;") return AndroidObjectKind::TextView;
+    if (descriptor == "Landroid/view/SurfaceView;") return AndroidObjectKind::SurfaceView;
+    if (descriptor == "Landroid/view/SurfaceHolder;") return AndroidObjectKind::SurfaceHolder;
+    if (descriptor == "Landroid/view/Surface;") return AndroidObjectKind::Surface;
     if (descriptor == "Landroid/view/View;") return AndroidObjectKind::View;
     if (descriptor == "Landroid/app/Activity;") return AndroidObjectKind::Activity;
     return AndroidObjectKind::Generic;
 }
 
 bool isViewKind(AndroidObjectKind kind) noexcept {
-    return kind == AndroidObjectKind::View || kind == AndroidObjectKind::TextView;
+    return kind == AndroidObjectKind::View || kind == AndroidObjectKind::TextView ||
+           kind == AndroidObjectKind::SurfaceView;
 }
 
 std::string methodIdentity(const DexMethodReference& reference) {
@@ -87,11 +93,8 @@ public:
 
     core::Status loadString(const DexStringRequest& request,
                             DexRegister& result) override {
-        std::string value;
-        auto status = resolveDexString(callerDex_.bytes, request.stringIndex, value);
-        if (!status) return status;
         AndroidObjectHandle handle = 0;
-        status = context_.internString(std::move(value), handle);
+        auto status = context_.cachedStringObject(callerDex_, request.stringIndex, handle);
         if (!status) return status;
         result = handle;
         return core::Status::ok();
@@ -100,7 +103,7 @@ public:
     core::Status newInstance(const DexTypeRequest& request,
                              DexRegister& result) override {
         std::string descriptor;
-        auto status = resolveDexTypeDescriptor(callerDex_.bytes, request.typeIndex, descriptor);
+        auto status = context_.cachedTypeDescriptor(callerDex_, request.typeIndex, descriptor);
         if (!status) return status;
         AndroidObjectHandle handle = 0;
         status = context_.allocateObject(descriptor, handle);
@@ -204,6 +207,57 @@ core::Status AndroidExecutionContext::internString(std::string value,
     objectInfo->kind = AndroidObjectKind::String;
     objectInfo->stringValue = value;
     internedStrings_.emplace(std::move(value), handle);
+    out = handle;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::cachedMethodReference(const LoadedDex& dex,
+                                                            uint32_t methodIndex,
+                                                            DexMethodReference& out) {
+    const auto cached = dex.methodReferences.find(methodIndex);
+    if (cached != dex.methodReferences.end()) {
+        out = cached->second;
+        return core::Status::ok();
+    }
+    DexMethodReference resolved;
+    auto status = resolveDexMethodReference(dex.bytes, methodIndex, resolved);
+    if (!status) return status;
+    dex.methodReferences.emplace(methodIndex, resolved);
+    out = std::move(resolved);
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::cachedTypeDescriptor(const LoadedDex& dex,
+                                                           uint32_t typeIndex,
+                                                           std::string& out) {
+    const auto cached = dex.typeDescriptors.find(typeIndex);
+    if (cached != dex.typeDescriptors.end()) {
+        out = cached->second;
+        return core::Status::ok();
+    }
+    std::string resolved;
+    auto status = resolveDexTypeDescriptor(dex.bytes, typeIndex, resolved);
+    if (!status) return status;
+    dex.typeDescriptors.emplace(typeIndex, resolved);
+    out = std::move(resolved);
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::cachedStringObject(const LoadedDex& dex,
+                                                         uint32_t stringIndex,
+                                                         AndroidObjectHandle& out) {
+    const auto cached = dex.stringObjects.find(stringIndex);
+    if (cached != dex.stringObjects.end()) {
+        out = cached->second;
+        return core::Status::ok();
+    }
+    std::string value;
+    auto status = resolveDexString(dex.bytes, stringIndex, value);
+    if (!status) return status;
+    AndroidObjectHandle handle = 0;
+    status = internString(std::move(value), handle);
+    if (!status) return status;
+    dex.stringObjects.emplace(stringIndex, handle);
     out = handle;
     return core::Status::ok();
 }
@@ -344,6 +398,21 @@ core::Status AndroidExecutionContext::dispatchFramework(
                 return invalid("TextView(Context) requires a non-null Context");
             }
             receiver->kind = AndroidObjectKind::TextView;
+            receiver->contextHandle = request.argumentWords[1];
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/view/SurfaceView;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0) {
+                return invalid("SurfaceView(Context) requires a non-null Context");
+            }
+            const auto* context = object(request.argumentWords[1]);
+            if (context == nullptr || context->kind != AndroidObjectKind::Activity) {
+                return invalid("SurfaceView(Context) currently requires an Activity Context");
+            }
+            receiver->kind = AndroidObjectKind::SurfaceView;
+            receiver->contextHandle = request.argumentWords[1];
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
@@ -353,6 +422,7 @@ core::Status AndroidExecutionContext::dispatchFramework(
                 return invalid("View(Context) requires a non-null Context");
             }
             receiver->kind = AndroidObjectKind::View;
+            receiver->contextHandle = request.argumentWords[1];
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
@@ -364,6 +434,40 @@ core::Status AndroidExecutionContext::dispatchFramework(
             result.kind = DexValueKind::Void;
             return core::Status::ok();
         }
+    }
+
+    if (reference.classDescriptor == "Landroid/view/SurfaceView;" &&
+        reference.name == "getHolder" &&
+        reference.prototypeDescriptor == "()Landroid/view/SurfaceHolder;") {
+        if (request.argumentWords.size() != 1 || request.argumentWords[0] == 0) {
+            return invalid("SurfaceView.getHolder requires a receiver");
+        }
+        AndroidObjectHandle surface = 0;
+        auto status = ensureSurfaceForView(request.argumentWords[0], surface);
+        if (!status) return status;
+        const auto* view = object(request.argumentWords[0]);
+        if (view == nullptr || view->relatedHandle == 0) {
+            return invalid("SurfaceView.getHolder lost its SurfaceHolder relation");
+        }
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = view->relatedHandle;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/view/SurfaceHolder;" &&
+        reference.name == "getSurface" &&
+        reference.prototypeDescriptor == "()Landroid/view/Surface;") {
+        if (request.argumentWords.size() != 1 || request.argumentWords[0] == 0) {
+            return invalid("SurfaceHolder.getSurface requires a receiver");
+        }
+        const auto* holder = object(request.argumentWords[0]);
+        if (holder == nullptr || holder->kind != AndroidObjectKind::SurfaceHolder ||
+            holder->relatedHandle == 0 || nativeWindowForSurface(holder->relatedHandle) == nullptr) {
+            return invalid("SurfaceHolder.getSurface has no live Mosaic Surface");
+        }
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = holder->relatedHandle;
+        return core::Status::ok();
     }
 
     if (reference.classDescriptor == "Landroid/widget/TextView;" &&
@@ -428,7 +532,7 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
     }
 
     DexMethodReference reference;
-    auto status = resolveDexMethodReference(callerDex.bytes, request.methodIndex, reference);
+    auto status = cachedMethodReference(callerDex, request.methodIndex, reference);
     if (!status) return status;
 
     const LoadedDex* targetDex = nullptr;
