@@ -11,6 +11,8 @@ on:
       - 'apps/mobile-host/src/ui/guest/windowing/**'
       - 'ios/MosaicAOT/Sources/MosaicRunnerGPUTransport.swift'
       - 'tests/unit/android_native_graphics_abi_test.cpp'
+      - 'tests/unit/android_native_window_test.cpp'
+      - 'tests/unit/android_asset_manager_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
   pull_request:
@@ -22,6 +24,8 @@ on:
       - 'apps/mobile-host/src/ui/guest/windowing/**'
       - 'ios/MosaicAOT/Sources/MosaicRunnerGPUTransport.swift'
       - 'tests/unit/android_native_graphics_abi_test.cpp'
+      - 'tests/unit/android_native_window_test.cpp'
+      - 'tests/unit/android_asset_manager_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
 
@@ -60,20 +64,22 @@ jobs:
             -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
             -DMOSAIC_WARNINGS_AS_ERRORS=ON
 
-      - name: Build transport and Android routing contracts
+      - name: Build Android graphics and asset contracts
         shell: bash
         run: |
           set -euo pipefail
           cmake --build build-android-graphics --target \
             mosaic_shared_surface_transport_test \
-            mosaic_android_native_graphics_abi_test
+            mosaic_android_native_graphics_abi_test \
+            mosaic_android_native_window_test \
+            mosaic_android_asset_manager_test
 
-      - name: Run transport and Android routing contracts
+      - name: Run Android graphics and asset contracts
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build-android-graphics \
-            -R '^(shared_surface_transport|android_native_graphics_abi)_contracts$' \
+            -R '^(shared_surface_transport|android_(native_graphics_abi|native_window|asset_manager))_contracts$' \
             --output-on-failure
 
       - name: Type-check AOT GPU XPC client
