@@ -6,6 +6,7 @@
  * Module: verifies bounded assets/ reads and guest-facing libandroid.so AAsset
  *         symbols through the semantic resolver rather than direct helpers.
  * Changelog:
+ * - 2026-09-01: make directory-name assertions null-safe on regressions.
  * - 2026-09-01: cover indexed AAssetDir root/nested enumeration and rewind.
  */
 #include <mosaic/android/AndroidAssetABI.h>
@@ -125,6 +126,10 @@ Function resolved(std::string_view symbol) {
     return function;
 }
 
+bool equalsName(const char* value, std::string_view expected) {
+    return value != nullptr && std::string_view(value) == expected;
+}
+
 }  // namespace
 
 int main() {
@@ -219,26 +224,28 @@ int main() {
             "AAssetManager_openDir accepts the assets root");
     const char* rootFirst = dirNext(rootDirectory);
     const char* rootSecond = dirNext(rootDirectory);
-    require(rootFirst != nullptr && rootSecond != nullptr &&
-                std::string_view(rootFirst) == "empty.bin" &&
-                std::string_view(rootSecond) == "root.txt" &&
+    require(equalsName(rootFirst, "empty.bin") && equalsName(rootSecond, "root.txt") &&
                 dirNext(rootDirectory) == nullptr,
             "root AAssetDir enumerates only immediate files in deterministic order");
 
     void* dataDirectory = openDir(manager, "data");
-    require(dataDirectory != nullptr &&
-                std::string_view(dirNext(dataDirectory)) == "greeting.txt" &&
-                std::string_view(dirNext(dataDirectory)) == "other.bin" &&
+    require(dataDirectory != nullptr,
+            "nested AAssetDir opens a validated relative directory");
+    const char* dataFirst = dirNext(dataDirectory);
+    const char* dataSecond = dirNext(dataDirectory);
+    require(equalsName(dataFirst, "greeting.txt") && equalsName(dataSecond, "other.bin") &&
                 dirNext(dataDirectory) == nullptr,
             "nested AAssetDir does not flatten deeper descendants");
     dirRewind(dataDirectory);
-    require(std::string_view(dirNext(dataDirectory)) == "greeting.txt",
+    const char* rewound = dirNext(dataDirectory);
+    require(equalsName(rewound, "greeting.txt"),
             "AAssetDir_rewind restores the snapshot cursor");
 
     void* deepDirectory = openDir(manager, "data/nested");
-    require(deepDirectory != nullptr &&
-                std::string_view(dirNext(deepDirectory)) == "deep.bin" &&
-                dirNext(deepDirectory) == nullptr,
+    require(deepDirectory != nullptr,
+            "deeper AAssetDir opens a validated relative directory");
+    const char* deepFirst = dirNext(deepDirectory);
+    require(equalsName(deepFirst, "deep.bin") && dirNext(deepDirectory) == nullptr,
             "AAssetDir can enumerate an explicitly opened deeper directory");
     void* missingDirectory = openDir(manager, "does-not-exist");
     require(missingDirectory != nullptr && dirNext(missingDirectory) == nullptr,
