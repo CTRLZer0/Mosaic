@@ -166,6 +166,8 @@ project documentation and ADRs rather than on the front page.
   presentation/lifecycle boundary and desktop interaction model.
 - **[Licensing and provenance](docs/LICENSING.md)** — dependency origin, integration model,
   and licensing status.
+- **[Dual licensing](docs/DUAL_LICENSING.md)** — Community, Commercial and Private Preview
+  distribution model.
 
 ## Development philosophy
 
@@ -178,6 +180,18 @@ parts that require them, not the default answer for the entire stack.
 
 ## Licensing
 
-Mosaic-owned source code is licensed under the **GNU Affero General Public License v3.0 only**
-(`AGPL-3.0-only`). Third-party components retain their original licenses and provenance; see
-[`docs/LICENSING.md`](docs/LICENSING.md) and the material under `third_party/`.
+Mosaic uses a dual-licensing model for code whose copyright holders have granted the
+necessary rights:
+
+- **Community releases:** Mosaic-owned source is available under **GNU Affero General Public
+  License v3.0 only (`AGPL-3.0-only`)**.
+- **Commercial:** authorized licensors may grant separate commercial/enterprise rights under
+  [`LICENSE-COMMERCIAL.md`](LICENSE-COMMERCIAL.md) and an applicable Order Form.
+- **Private Preview:** non-public prerelease/testing builds may be supplied under
+  [`LICENSE-PRIVATE-PREVIEW.md`](LICENSE-PRIVATE-PREVIEW.md).
+
+Third-party components retain their original licenses in every distribution channel. See
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), [`docs/LICENSING.md`](docs/LICENSING.md),
+and the material under `third_party/licenses/`.
+
+See [`docs/DUAL_LICENSING.md`](docs/DUAL_LICENSING.md) for the complete project policy.
