@@ -3,10 +3,11 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: desktop-shaped WebKit objects for Wry/Tauri. Browser execution is
+ * Module: desktop-shaped system-WebKit ABI objects. Browser execution is
  *         deliberately not implemented here: operations are forwarded to the
  *         one native WKWebView owned by the iPadOS host.
  * Changelog:
+ * - 2026-08-31: require the generation-bound runner key for every WebKit record.
  * - 2026-08-31: initial hosted WebKit/Wry compatibility surface.
  */
 
@@ -41,7 +42,7 @@ static NSMutableDictionary<NSString*, id>* MosaicHostedWebViewTasks;
 static NSString* MosaicHostedWebViewInputKey(void) {
     const char* raw = getenv("MOSAIC_GUEST_FRAME_KEY");
     NSString* key = raw != NULL ? [NSString stringWithUTF8String:raw] : nil;
-    return key.length > 0 ? key : [NSString stringWithFormat:@"pid-%d", getpid()];
+    return key.length > 0 ? key : nil;
 }
 
 static NSString* MosaicHostedSafeToken(NSString* value) {
@@ -58,7 +59,11 @@ static void MosaicHostedWebViewPublish(NSDictionary<NSString*, id>* payload) {
     if (![payload isKindOfClass:NSDictionary.class]) return;
     NSMutableDictionary* record = [payload mutableCopy];
     record[@"version"] = @(MosaicHostedWebViewProtocolVersion);
-    if (record[@"inputKey"] == nil) record[@"inputKey"] = MosaicHostedWebViewInputKey();
+    if (record[@"inputKey"] == nil) {
+        NSString* inputKey = MosaicHostedWebViewInputKey();
+        if (inputKey.length == 0) return;
+        record[@"inputKey"] = inputKey;
+    }
     NSData* data = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
     if (data == nil) return;
     NSString* json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
@@ -617,8 +622,10 @@ static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     if (![kind hasPrefix:@"webView"]) return NO;
 
     NSString* expectedKey = MosaicHostedWebViewInputKey();
-    NSString* suppliedKey = [payload[@"inputKey"] isKindOfClass:NSString.class] ? payload[@"inputKey"] : expectedKey;
-    if (suppliedKey.length > 0 && ![suppliedKey isEqualToString:expectedKey]) return YES;
+    NSString* suppliedKey = [payload[@"inputKey"] isKindOfClass:NSString.class]
+        ? payload[@"inputKey"] : nil;
+    if (expectedKey.length == 0 || suppliedKey.length == 0 ||
+        ![suppliedKey isEqualToString:expectedKey]) return YES;
 
     WKWebView* webView = MosaicHostedWebViewLookup(payload);
     if (webView == nil) return YES;
