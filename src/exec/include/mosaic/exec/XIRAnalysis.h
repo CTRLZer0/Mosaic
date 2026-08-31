@@ -4,10 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: side-effect and workload analysis for XIR. The analysis is backend
- * neutral and feeds XEC cache invalidation, profiling, and tier selection.
+ * Module: validation, side-effect, and workload analysis for XIR. The analysis
+ * is backend neutral and feeds frontend validation, cache invalidation,
+ * profiling, and tier selection.
  * Changelog:
- * - 2026-08-31: initial effect model and program profile.
+ * - 2026-08-31: add structural XIR validation at frontend boundaries.
  */
 #pragma once
 
@@ -42,6 +43,23 @@ enum class XIREffect : uint32_t {
 [[nodiscard]] constexpr bool hasEffect(XIREffect value, XIREffect effect) noexcept {
     return static_cast<uint32_t>(value & effect) != 0;
 }
+
+enum class XIRValidationError : uint8_t {
+    None = 0,
+    EmptyProgram,
+    InvalidOpcode,
+    InvalidRegister,
+    InvalidBranchTarget,
+};
+
+struct XIRValidationResult {
+    XIRValidationError error = XIRValidationError::None;
+    size_t instructionIndex = 0;
+
+    [[nodiscard]] bool valid() const noexcept {
+        return error == XIRValidationError::None;
+    }
+};
 
 struct XIRProgramProfile {
     size_t instructionCount = 0;
@@ -78,6 +96,8 @@ struct XIRProgramProfile {
     }
 };
 
+[[nodiscard]] XIRValidationResult validateXIR(
+    std::span<const XIRInstruction> program) noexcept;
 [[nodiscard]] XIREffect effectsForInstruction(const XIRInstruction& instruction) noexcept;
 [[nodiscard]] XIRProgramProfile analyzeXIR(std::span<const XIRInstruction> program);
 
