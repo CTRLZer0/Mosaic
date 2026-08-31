@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: connects the isolated runner to the anonymous host GPU endpoint and
- * installs the generic C shared-surface callbacks used by graphics providers.
+ * installs the generic indexed C shared-surface callbacks used by graphics
+ * providers. GLES uses index zero; swapchain providers may bind several slots.
  */
 import Foundation
 import IOSurface
@@ -13,22 +14,25 @@ import IOSurface
 private protocol MosaicGuestGPUTransportXPC {
     func bindIOSurface(_ surface: IOSurface,
                        windowID: UInt64,
+                       surfaceIndex: UInt32,
                        width: UInt32,
                        height: UInt32)
-    func presentWindowID(_ windowID: UInt64, generation: UInt32)
+    func presentWindowID(_ windowID: UInt64,
+                         surfaceIndex: UInt32,
+                         generation: UInt32)
 }
 
-private typealias MosaicSharedSurfaceBindCallback = @convention(c) (
-    UnsafeMutableRawPointer?, UInt64, UnsafeMutableRawPointer?, UInt32, UInt32
+private typealias MosaicSharedSurfaceIndexedBindCallback = @convention(c) (
+    UnsafeMutableRawPointer?, UInt64, UInt32, UnsafeMutableRawPointer?, UInt32, UInt32
 ) -> Int32
-private typealias MosaicSharedSurfacePresentCallback = @convention(c) (
-    UnsafeMutableRawPointer?, UInt64, UInt32
+private typealias MosaicSharedSurfaceIndexedPresentCallback = @convention(c) (
+    UnsafeMutableRawPointer?, UInt64, UInt32, UInt32
 ) -> Int32
 
-@_silgen_name("MOSAICSharedSurfaceTransportSetCallbacks")
-private func MOSAICSharedSurfaceTransportSetCallbacks(
-    _ bind: MosaicSharedSurfaceBindCallback?,
-    _ present: MosaicSharedSurfacePresentCallback?,
+@_silgen_name("MOSAICSharedSurfaceTransportSetIndexedCallbacks")
+private func MOSAICSharedSurfaceTransportSetIndexedCallbacks(
+    _ bind: MosaicSharedSurfaceIndexedBindCallback?,
+    _ present: MosaicSharedSurfaceIndexedPresentCallback?,
     _ context: UnsafeMutableRawPointer?
 )
 
@@ -42,7 +46,7 @@ private final class MosaicRunnerGPUClient: @unchecked Sendable {
         let interface = NSXPCInterface(with: MosaicGuestGPUTransportXPC.self)
         interface.setClasses(
             Set([IOSurface.self]),
-            for: #selector(MosaicGuestGPUTransportXPC.bindIOSurface(_:windowID:width:height:)),
+            for: #selector(MosaicGuestGPUTransportXPC.bindIOSurface(_:windowID:surfaceIndex:width:height:)),
             argumentIndex: 0,
             ofReply: false
         )
@@ -70,18 +74,27 @@ private final class MosaicRunnerGPUClient: @unchecked Sendable {
 
     func bind(surface: IOSurface,
               windowID: UInt64,
+              surfaceIndex: UInt32,
               width: UInt32,
               height: UInt32) -> Bool {
-        guard windowID != 0, width != 0, height != 0, let proxy = proxy() else {
-            return false
-        }
-        proxy.bindIOSurface(surface, windowID: windowID, width: width, height: height)
+        guard windowID != 0, surfaceIndex < 8, width != 0, height != 0,
+              let proxy = proxy() else { return false }
+        proxy.bindIOSurface(surface,
+                           windowID: windowID,
+                           surfaceIndex: surfaceIndex,
+                           width: width,
+                           height: height)
         return true
     }
 
-    func present(windowID: UInt64, generation: UInt32) -> Bool {
-        guard windowID != 0, generation != 0, let proxy = proxy() else { return false }
-        proxy.presentWindowID(windowID, generation: generation)
+    func present(windowID: UInt64,
+                 surfaceIndex: UInt32,
+                 generation: UInt32) -> Bool {
+        guard windowID != 0, surfaceIndex < 8, generation != 0,
+              let proxy = proxy() else { return false }
+        proxy.presentWindowID(windowID,
+                              surfaceIndex: surfaceIndex,
+                              generation: generation)
         return true
     }
 
@@ -95,8 +108,8 @@ private final class MosaicRunnerGPUClient: @unchecked Sendable {
 
 nonisolated(unsafe) private var mosaicRunnerGPUClient: MosaicRunnerGPUClient?
 
-private let mosaicRunnerGPUBind: MosaicSharedSurfaceBindCallback = {
-    context, windowID, surfacePointer, width, height in
+private let mosaicRunnerGPUBind: MosaicSharedSurfaceIndexedBindCallback = {
+    context, windowID, surfaceIndex, surfacePointer, width, height in
     guard let context, let surfacePointer else { return 0 }
     let client = Unmanaged<MosaicRunnerGPUClient>
         .fromOpaque(context).takeUnretainedValue()
@@ -104,16 +117,19 @@ private let mosaicRunnerGPUBind: MosaicSharedSurfaceBindCallback = {
         .fromOpaque(surfacePointer).takeUnretainedValue()
     return client.bind(surface: surface,
                        windowID: windowID,
+                       surfaceIndex: surfaceIndex,
                        width: width,
                        height: height) ? 1 : 0
 }
 
-private let mosaicRunnerGPUPresent: MosaicSharedSurfacePresentCallback = {
-    context, windowID, generation in
+private let mosaicRunnerGPUPresent: MosaicSharedSurfaceIndexedPresentCallback = {
+    context, windowID, surfaceIndex, generation in
     guard let context else { return 0 }
     let client = Unmanaged<MosaicRunnerGPUClient>
         .fromOpaque(context).takeUnretainedValue()
-    return client.present(windowID: windowID, generation: generation) ? 1 : 0
+    return client.present(windowID: windowID,
+                          surfaceIndex: surfaceIndex,
+                          generation: generation) ? 1 : 0
 }
 
 func mosaicInstallRunnerGPUTransport(endpoint: NSXPCListenerEndpoint?) {
@@ -121,7 +137,7 @@ func mosaicInstallRunnerGPUTransport(endpoint: NSXPCListenerEndpoint?) {
     guard let endpoint else { return }
     let client = MosaicRunnerGPUClient(endpoint: endpoint)
     mosaicRunnerGPUClient = client
-    MOSAICSharedSurfaceTransportSetCallbacks(
+    MOSAICSharedSurfaceTransportSetIndexedCallbacks(
         mosaicRunnerGPUBind,
         mosaicRunnerGPUPresent,
         Unmanaged.passUnretained(client).toOpaque()
@@ -129,9 +145,7 @@ func mosaicInstallRunnerGPUTransport(endpoint: NSXPCListenerEndpoint?) {
 }
 
 func mosaicUninstallRunnerGPUTransport() {
-    // Clear callbacks before releasing the object referenced by their opaque
-    // context. Graphics threads racing teardown then fail closed at transport.
-    MOSAICSharedSurfaceTransportSetCallbacks(nil, nil, nil)
+    MOSAICSharedSurfaceTransportSetIndexedCallbacks(nil, nil, nil)
     mosaicRunnerGPUClient?.invalidate()
     mosaicRunnerGPUClient = nil
 }
