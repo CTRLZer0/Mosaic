@@ -20,12 +20,14 @@ struct AOT32RegisterMap {
     std::array<uint8_t, 16> guestToHost{};
 
     static AOT32RegisterMap mosaicDefault();
+    core::Status validate() const;
     core::Status resolve(uint8_t guestRegister, uint8_t& hostRegister) const;
 };
 
 struct AOT32EmittedBlock {
     uint32_t guestPC = 0;
     AOT32BlockMode mode = AOT32BlockMode::Arm;
+    uint32_t guestSize = 0;
     std::vector<uint32_t> words;
 
     // Control-flow exits are kept symbolic until graph layout/linking assigns
