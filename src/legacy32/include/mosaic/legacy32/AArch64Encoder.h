@@ -55,6 +55,10 @@ public:
                                       uint8_t rn,
                                       uint8_t rm,
                                       uint32_t& word);
+    static core::Status orrRegister64(uint8_t rd,
+                                      uint8_t rn,
+                                      uint8_t rm,
+                                      uint32_t& word);
 
     static core::Status movz32(uint8_t rd,
                                uint16_t immediate,
