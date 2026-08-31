@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: expose decomposed asynchronous submission timing metrics.
  * - 2026-09-01: expose explicit register-dataflow preparation.
  * - 2026-09-01: expose register-dataflow hot-block metadata.
  * - 2026-09-01: add asynchronous hot-block compilation and batched submission.
@@ -93,6 +94,19 @@ struct SubmissionTicket {
     [[nodiscard]] explicit operator bool() const noexcept { return value != 0; }
 };
 
+/// Timing decomposition for a completed asynchronous submission. Metal's GPU
+/// timestamps are filled from MTLCommandBuffer completion data; host submission
+/// and end-to-end values use the same mach-time domain. Values remain zero when
+/// a platform cannot provide the corresponding measurement.
+struct SubmissionMetrics {
+    uint64_t endToEndNanoseconds = 0;
+    uint64_t submissionNanoseconds = 0;
+    uint64_t queueNanoseconds = 0;
+    uint64_t gpuNanoseconds = 0;
+    size_t submittedContexts = 0;
+    size_t dispatchCapacity = 0;
+};
+
 class GPUExecutionSession {
 public:
     virtual ~GPUExecutionSession() = default;
@@ -155,8 +169,14 @@ public:
     }
 
     [[nodiscard]] virtual bool submissionDiagnostic(SubmissionTicket,
-                                                    std::string& diagnostic) const {
+                                                     std::string& diagnostic) const {
         diagnostic = "Metal hot-block batch submission is unavailable";
+        return false;
+    }
+
+    [[nodiscard]] virtual bool submissionMetrics(SubmissionTicket,
+                                                  SubmissionMetrics& metrics) const {
+        metrics = {};
         return false;
     }
 
