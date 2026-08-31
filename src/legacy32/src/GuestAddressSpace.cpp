@@ -116,25 +116,51 @@ core::Status GuestAddressSpace::protect(uint32_t address, uint32_t size, MemoryA
 
 core::Status GuestAddressSpace::read(uint32_t address, std::span<uint8_t> out) const {
     if (out.empty()) return core::Status::ok();
-    std::shared_lock lock(mutex_);
-    const Mapping* mapping = findMappingLocked(address, out.size());
-    if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Read)) {
-        return invalid("ARM32 guest read crosses an unmapped or unreadable region");
-    }
-    const size_t offset = static_cast<size_t>(address - mapping->address);
-    std::memcpy(out.data(), mapping->bytes.data() + offset, out.size());
+    ReadLease lease;
+    auto status = pinRead(address, out.size(), lease);
+    if (!status) return status;
+    std::memcpy(out.data(), lease.bytes().data(), out.size());
     return core::Status::ok();
 }
 
 core::Status GuestAddressSpace::write(uint32_t address, std::span<const uint8_t> data) {
     if (data.empty()) return core::Status::ok();
-    std::unique_lock lock(mutex_);
-    Mapping* mapping = findMappingLocked(address, data.size());
-    if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Write)) {
-        return invalid("ARM32 guest write crosses an unmapped or unwritable region");
+    WriteLease lease;
+    auto status = pinWrite(address, data.size(), lease);
+    if (!status) return status;
+    std::memcpy(lease.bytes().data(), data.data(), data.size());
+    return core::Status::ok();
+}
+
+core::Status GuestAddressSpace::pinRead(uint32_t address, size_t size, ReadLease& out) const {
+    out = {};
+    if (size == 0 || !rangeFits32(address, size)) {
+        return invalid("ARM32 pinned read range is invalid");
+    }
+    std::shared_lock lock(mutex_);
+    const Mapping* mapping = findMappingLocked(address, size);
+    if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Read)) {
+        return invalid("ARM32 pinned read crosses an unmapped or unreadable region");
     }
     const size_t offset = static_cast<size_t>(address - mapping->address);
-    std::memcpy(mapping->bytes.data() + offset, data.data(), data.size());
+    out = ReadLease(std::move(lock),
+                    std::span<const uint8_t>(mapping->bytes.data() + offset, size));
+    return core::Status::ok();
+}
+
+core::Status GuestAddressSpace::pinWrite(uint32_t address, size_t size, WriteLease& out) {
+    out = {};
+    if (size == 0 || !rangeFits32(address, size)) {
+        return invalid("ARM32 pinned write range is invalid");
+    }
+    std::unique_lock lock(mutex_);
+    Mapping* mapping = findMappingLocked(address, size);
+    if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Write)) {
+        return invalid("ARM32 pinned write crosses an unmapped or unwritable region");
+    }
+    const size_t offset = static_cast<size_t>(address - mapping->address);
+    out = WriteLease(std::move(lock),
+                     std::span<uint8_t>(mapping->bytes.data() + offset, size));
     return core::Status::ok();
 }
 
