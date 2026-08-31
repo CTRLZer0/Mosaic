@@ -7,6 +7,7 @@
  * Module: Bounded ZIP central-directory reader for APK discovery. It performs
  *         no extraction and rejects archive features we cannot validate yet.
  * Changelog:
+ * - 2026-09-01: retain asset local-header/compression/CRC descriptors for direct reads.
  * - 2026-09-01: collect unique regular assets/ members during the existing scan.
  * - 2026-08-31: initial bounded APK inspector with DEX/native ABI discovery.
  */
@@ -107,8 +108,9 @@ void addAbi(std::vector<ApkAbi>& abis, ApkAbi abi) {
 }
 
 core::Status readAt(std::ifstream& input, uint64_t offset, void* destination, size_t length) {
-    if (offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
-        return core::Status::error(core::StatusCode::Unsupported, "APK offset exceeds host stream range");
+    if (offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
+        length > static_cast<size_t>(std::numeric_limits<std::streamsize>::max())) {
+        return core::Status::error(core::StatusCode::Unsupported, "APK read exceeds host stream range");
     }
     input.clear();
     input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
@@ -206,11 +208,14 @@ core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out) 
         }
 
         const uint16_t flags = read16(header.data() + 8);
+        const uint16_t compressionMethod = read16(header.data() + 10);
+        const uint32_t crc = read32(header.data() + 16);
+        const uint32_t compressedSize = read32(header.data() + 20);
+        const uint32_t uncompressedSize = read32(header.data() + 24);
         const uint16_t nameLength = read16(header.data() + 28);
         const uint16_t extraLength = read16(header.data() + 30);
         const uint16_t commentLength = read16(header.data() + 32);
-        const uint32_t compressedSize = read32(header.data() + 20);
-        const uint32_t uncompressedSize = read32(header.data() + 24);
+        const uint32_t localHeaderOffset = read32(header.data() + 42);
         const uint64_t recordSize = header.size() + static_cast<uint64_t>(nameLength) +
                                     extraLength + commentLength;
         if ((flags & 0x1u) != 0) {
@@ -245,7 +250,16 @@ core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out) 
                 return core::Status::error(core::StatusCode::IntegrityFailure,
                                            "APK contains duplicate assets/ file entries");
             }
-            out.assetFiles.push_back(std::move(assetName));
+            out.assetFiles.push_back(assetName);
+            out.assetEntries.push_back(ApkEntryDescriptor{
+                name,
+                flags,
+                compressionMethod,
+                crc,
+                compressedSize,
+                uncompressedSize,
+                localHeaderOffset,
+            });
         }
 
         ApkAbi abi = ApkAbi::Unknown;
@@ -262,6 +276,10 @@ core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out) 
 
     if (cursor != centralEnd) {
         return core::Status::error(core::StatusCode::InvalidFormat, "APK central-directory size does not match entries");
+    }
+    if (out.assetEntries.size() != out.assetFiles.size()) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "APK asset descriptor index is inconsistent");
     }
     if (!out.hasManifest) {
         return core::Status::error(core::StatusCode::InvalidFormat, "APK is missing AndroidManifest.xml");
