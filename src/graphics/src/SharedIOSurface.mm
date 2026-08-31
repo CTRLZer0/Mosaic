@@ -6,6 +6,8 @@
  * Module: creates bounded non-global IOSurface storage for zero-copy guest GPU
  *         presentation. Capability transfer is handled separately over XPC;
  *         global IOSurface IDs are deliberately not enabled.
+ * Changelog:
+ * - 2026-09-01: automatically release the current transport binding before destroy.
  */
 #import <IOSurface/IOSurface.h>
 
@@ -62,6 +64,8 @@ MOSAICSharedIOSurface* MOSAICSharedIOSurfaceCreate(uint32_t width,
 }
 
 void MOSAICSharedIOSurfaceDestroy(MOSAICSharedIOSurface* surface) {
+    if (surface == nullptr) return;
+    (void)MOSAICSharedSurfaceTransportUnbindSurface(surface);
     delete surface;
 }
 
