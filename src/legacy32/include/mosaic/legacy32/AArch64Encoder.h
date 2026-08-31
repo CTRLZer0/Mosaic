@@ -65,6 +65,15 @@ public:
                                uint8_t shift,
                                uint32_t& word);
 
+    static core::Status loadUnsignedImmediate32(uint8_t rt,
+                                                uint8_t rn,
+                                                uint16_t byteOffset,
+                                                uint32_t& word);
+    static core::Status storeUnsignedImmediate32(uint8_t rt,
+                                                 uint8_t rn,
+                                                 uint16_t byteOffset,
+                                                 uint32_t& word);
+
     static core::Status branchRegister(uint8_t rn, uint32_t& word);
     static core::Status branchLinkRegister(uint8_t rn, uint32_t& word);
     static core::Status returnRegister(uint8_t rn, uint32_t& word);
