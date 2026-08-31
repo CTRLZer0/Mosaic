@@ -54,9 +54,11 @@ for token in (
     require(presentation, token, "shared guest-to-host geometry")
 require(presentation, "if (state.fillsHostView) return canvas.bounds;",
         "fullscreen canvas geometry")
+require(presentation, "return CGSizeZero;", "no synthetic logical-screen fallback")
 forbid(presentation, "MIN(bounds.width", "duplicated scaling formula")
 forbid(presentation, "MAX(bounds.width", "duplicated scaling formula")
 forbid(presentation, "CGSizeMake(1400", "fallback logical screen duplication")
+forbid(presentation, "return owner.guestLogicalSize", "historical fallback reuse")
 
 # AppKit's normal state presenter knows the real guest dimensions but rebuilds
 # guestCanvasView. Hosted WebKit must capture those dimensions and restore its
@@ -98,6 +100,15 @@ require(presentation, "state.webView.userInteractionEnabled = YES;", "native Web
 forbid(presentation, "layer.zPosition", "parallel cross-family z-order")
 forbid(presentation, "bringSubviewToFront", "stealing WindowServer overlay order")
 forbid(presentation, "guestImageView.userInteractionEnabled = NO", "stealing surface input")
+
+# Until Mosaic has an explicit cross-family view ordering model, reattaching a
+# hosted WKWebView must be conservative: keep it behind pre-existing AppKit,
+# WindowServer and input siblings rather than making addSubview's implicit
+# front-most order part of the compatibility ABI.
+require(presentation, "[canvas insertSubview:state.webView atIndex:0];",
+        "conservative unordered WebKit placement")
+forbid(presentation, "[canvas addSubview:state.webView];",
+       "implicit front-most cross-family ordering")
 
 # The WebKit provider should reuse the already-associated manager during host
 # relayout rather than constructing a new runtime state as a side effect.
