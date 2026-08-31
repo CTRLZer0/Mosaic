@@ -5,6 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: presents IOSurface-backed guest frames with the host Metal layer.
  * Changelog:
+ * - 2026-08-31 — never acquire a Metal drawable synchronously from a UIKit
+ *   layout pass; guest presentation owns drawable submission.
+ * - 2026-08-31 — never block the main thread on nextDrawable while inactive (Control Center / screenshot UI).
+ * - 2026-08-31 — fill Qt window surfaces to the host view instead of stacking a second aspect-fit.
  * - 2026-08-29 — use the unified aspect-fit viewport shared with guest input mapping.
  * - 2026-08-29 — harden bounded IOSurface preview scaling and overflow checks.
  * - 2026-08-29 — downscale switcher snapshots without first duplicating the full IOSurface.
@@ -62,6 +66,13 @@ fragment float4 mosaic_fragment(
 @property(nonatomic, strong, nullable) id<MTLTexture> texture;
 @property(nonatomic, assign) IOSurfaceRef surface;
 @property(nonatomic, assign) CGSize guestSize;
+@property(nonatomic, assign) BOOL presentationSuspended;
+@property(nonatomic, assign) uint32_t deferredSurfaceID;
+@property(nonatomic, assign) NSUInteger deferredWidth;
+@property(nonatomic, assign) NSUInteger deferredHeight;
+@property(nonatomic, assign) BOOL deferredPresentationScheduled;
+@property(nonatomic, assign) BOOL renderSubmissionInFlight;
+@property(nonatomic, assign) BOOL renderRequestedWhileInFlight;
 @end
 
 @implementation MosaicMetalSurfaceView
@@ -80,6 +91,21 @@ fragment float4 mosaic_fragment(
     metalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     metalLayer.framebufferOnly = YES;
     metalLayer.opaque = YES;
+    metalLayer.allowsNextDrawableTimeout = YES;
+
+    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(mosaic_suspendPresentation)
+                   name:UIApplicationWillResignActiveNotification object:nil];
+    [center addObserver:self selector:@selector(mosaic_suspendPresentation)
+                   name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(mosaic_suspendPresentation)
+                   name:UISceneWillDeactivateNotification object:nil];
+    [center addObserver:self selector:@selector(mosaic_suspendPresentation)
+                   name:UISceneDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(mosaic_resumePresentation)
+                   name:UIApplicationDidBecomeActiveNotification object:nil];
+    [center addObserver:self selector:@selector(mosaic_resumePresentation)
+                   name:UISceneDidActivateNotification object:nil];
 
     NSError* error = nil;
     id<MTLLibrary> library = [self.device
@@ -105,19 +131,108 @@ fragment float4 mosaic_fragment(
     return self;
 }
 
-- (void)dealloc { [self clearSurface]; }
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self clearSurface];
+}
+
+- (void)mosaic_suspendPresentation {
+    self.presentationSuspended = YES;
+}
+
+- (void)mosaic_resumePresentation {
+    self.presentationSuspended = NO;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || self.presentationSuspended) return;
+        if (self.deferredSurfaceID != 0) {
+            uint32_t surfaceID = self.deferredSurfaceID;
+            NSUInteger width = self.deferredWidth;
+            NSUInteger height = self.deferredHeight;
+            self.deferredSurfaceID = 0;
+            self.deferredWidth = 0;
+            self.deferredHeight = 0;
+            [self mosaic_bindAndPresentSurfaceID:surfaceID width:width height:height];
+            return;
+        }
+        if (self.texture != nil) [self renderCurrentTexture];
+    });
+}
+
+- (BOOL)mosaic_hostSceneIsActive {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return NO;
+    UIWindowScene* scene = self.window.windowScene;
+    if (scene == nil) {
+        for (UIScene* candidate in UIApplication.sharedApplication.connectedScenes) {
+            if (candidate.activationState == UISceneActivationStateForegroundActive) return YES;
+        }
+        return NO;
+    }
+    return scene.activationState == UISceneActivationStateForegroundActive;
+}
+
+- (BOOL)mosaic_canPresentDrawable {
+    if (self.presentationSuspended || self.hidden || self.alpha < 0.01) return NO;
+    if (self.window == nil || self.bounds.size.width < 1.0 || self.bounds.size.height < 1.0) return NO;
+    return [self mosaic_hostSceneIsActive];
+}
+
+- (BOOL)mosaic_updateDrawableSize {
+    CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
+    const CGFloat scale = MAX(1.0, self.window.screen.scale);
+    self.contentScaleFactor = scale;
+    metalLayer.contentsScale = scale;
+    const CGFloat width = self.bounds.size.width * scale;
+    const CGFloat height = self.bounds.size.height * scale;
+    if (!(width >= 1.0 && height >= 1.0 && isfinite(width) && isfinite(height))) return NO;
+    metalLayer.drawableSize = CGSizeMake(width, height);
+    return metalLayer.drawableSize.width >= 1.0 && metalLayer.drawableSize.height >= 1.0;
+}
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
-    metalLayer.drawableSize = CGSizeMake(self.bounds.size.width * self.contentScaleFactor,
-                                         self.bounds.size.height * self.contentScaleFactor);
-    if (self.texture != nil) [self renderCurrentTexture];
+    // Layout is invoked synchronously by window resize/fullscreen operations.
+    // Calling nextDrawable from this stack can wait on the compositor and make
+    // UIKit appear hung while Core Animation animations continue. Update only
+    // the layer geometry here; the paced guest presenter submits the next frame.
+    (void)[self mosaic_updateDrawableSize];
+    if (self.deferredSurfaceID != 0 && !self.deferredPresentationScheduled &&
+        [self mosaic_canPresentDrawable]) {
+        self.deferredPresentationScheduled = YES;
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            self.deferredPresentationScheduled = NO;
+            if (self.deferredSurfaceID == 0 || ![self mosaic_canPresentDrawable]) return;
+            uint32_t surfaceID = self.deferredSurfaceID;
+            NSUInteger width = self.deferredWidth;
+            NSUInteger height = self.deferredHeight;
+            self.deferredSurfaceID = 0;
+            self.deferredWidth = 0;
+            self.deferredHeight = 0;
+            [self mosaic_bindAndPresentSurfaceID:surfaceID width:width height:height];
+        });
+    }
 }
 
 - (void)presentIOSurfaceWithID:(uint32_t)surfaceID
                          width:(NSUInteger)width
                         height:(NSUInteger)height {
+    if (surfaceID == 0 || width == 0 || height == 0 || self.device == nil) return;
+    if (![self mosaic_canPresentDrawable]) {
+        self.deferredSurfaceID = surfaceID;
+        self.deferredWidth = width;
+        self.deferredHeight = height;
+        return;
+    }
+    [self mosaic_bindAndPresentSurfaceID:surfaceID width:width height:height];
+}
+
+- (void)mosaic_bindAndPresentSurfaceID:(uint32_t)surfaceID
+                                 width:(NSUInteger)width
+                                height:(NSUInteger)height {
     if (surfaceID == 0 || width == 0 || height == 0 || self.device == nil) return;
     IOSurfaceRef surface = IOSurfaceLookup((IOSurfaceID)surfaceID);
     if (surface == NULL) {
@@ -144,6 +259,33 @@ fragment float4 mosaic_fragment(
     [self renderCurrentTexture];
 }
 
+- (void)presentBGRABytes:(const void*)bytes
+                   width:(NSUInteger)width
+                  height:(NSUInteger)height
+             bytesPerRow:(NSUInteger)bytesPerRow {
+    if (bytes == NULL || width == 0 || height == 0 || bytesPerRow < width * 4 ||
+        self.device == nil) return;
+    id<MTLTexture> texture = self.texture;
+    if (texture == nil || texture.width != width || texture.height != height ||
+        self.surface != NULL) {
+        MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:width height:height mipmapped:NO];
+        descriptor.storageMode = MTLStorageModeShared;
+        descriptor.usage = MTLTextureUsageShaderRead;
+        texture = [self.device newTextureWithDescriptor:descriptor];
+        if (texture == nil) return;
+        [self clearSurface];
+        self.texture = texture;
+        self.guestSize = CGSizeMake(width, height);
+    }
+    [texture replaceRegion:MTLRegionMake2D(0, 0, width, height)
+               mipmapLevel:0
+                 withBytes:bytes
+               bytesPerRow:bytesPerRow];
+    [self renderCurrentTexture];
+}
+
 - (void)clearSurface {
     self.texture = nil;
     if (self.surface != NULL) {
@@ -157,7 +299,7 @@ fragment float4 mosaic_fragment(
     IOSurfaceRef surface = self.surface;
     if (surface == NULL) return nil;
     CFRetain(surface);
-    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) {
+    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly | kIOSurfaceLockAvoidSync, NULL) != 0) {
         CFRelease(surface);
         return nil;
     }
@@ -205,6 +347,12 @@ fragment float4 mosaic_fragment(
 
 - (void)renderCurrentTexture {
     if (self.texture == nil || self.commandQueue == nil || self.pipelineState == nil) return;
+    if (![self mosaic_canPresentDrawable]) return;
+    if (![self mosaic_updateDrawableSize]) return;
+    if (self.renderSubmissionInFlight) {
+        self.renderRequestedWhileInFlight = YES;
+        return;
+    }
     CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
     id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
     if (drawable == nil) return;
@@ -216,14 +364,22 @@ fragment float4 mosaic_fragment(
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
 
     id<MTLCommandBuffer> commandBuffer = [self.commandQueue commandBuffer];
+    if (commandBuffer == nil) return;
     id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+    if (encoder == nil) return;
     [encoder setRenderPipelineState:self.pipelineState];
     [encoder setFragmentTexture:self.texture atIndex:0];
     [encoder setFragmentSamplerState:self.samplerState atIndex:0];
 
-    const mosaic::runtime::InputRect viewport = mosaic::runtime::aspectFitInputRect(
-        {(double)drawable.texture.width, (double)drawable.texture.height},
-        {(double)self.guestSize.width, (double)self.guestSize.height});
+    mosaic::runtime::InputRect viewport = {
+        0.0, 0.0,
+        (double)drawable.texture.width, (double)drawable.texture.height
+    };
+    if (!self.scaleToFill) {
+        viewport = mosaic::runtime::aspectFitInputRect(
+            {(double)drawable.texture.width, (double)drawable.texture.height},
+            {(double)self.guestSize.width, (double)self.guestSize.height});
+    }
     if (viewport.width > 0.0 && viewport.height > 0.0) {
         MTLViewport metalViewport;
         metalViewport.originX = viewport.x;
@@ -237,6 +393,18 @@ fragment float4 mosaic_fragment(
     }
     [encoder endEncoding];
     [commandBuffer presentDrawable:drawable];
+    self.renderSubmissionInFlight = YES;
+    __weak __typeof__(self) weakSelf = self;
+    [commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) self = weakSelf;
+            if (self == nil) return;
+            self.renderSubmissionInFlight = NO;
+            if (!self.renderRequestedWhileInFlight) return;
+            self.renderRequestedWhileInFlight = NO;
+            [self renderCurrentTexture];
+        });
+    }];
     [commandBuffer commit];
 }
 

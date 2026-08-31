@@ -145,6 +145,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::process
     mosaic::runtime
     mosaic::store
+    mosaic::windowserver
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_BACKGROUND_TASKS_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"

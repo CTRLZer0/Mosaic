@@ -187,13 +187,14 @@ OUT_APP="/tmp/MosaicMobile.app"
 RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
 FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
 FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
+HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app}"
 rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 mkdir -p "$RUNNER_TMP_ROOT"
-if [ ! -d build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app ]; then
-    echo "Prodotto host assente: eseguire prima una build di mosaic_mobile_host." >&2
+if [ ! -d "$HOST_APP_SOURCE" ]; then
+    echo "Prodotto host assente: $HOST_APP_SOURCE" >&2
     exit 1
 fi
-cp -R build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app "$OUT_APP"
+cp -R "$HOST_APP_SOURCE" "$OUT_APP"
 
 # Stage into the exact bundle this script signs. The stager prefers Xcode's
 # TARGET_BUILD_DIR/WRAPPER_NAME when invoked as a POST_BUILD command and uses
