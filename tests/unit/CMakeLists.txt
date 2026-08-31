@@ -92,6 +92,10 @@ add_executable(mosaic_touch_input_engine_test touch_input_engine_test.cpp)
 target_link_libraries(mosaic_touch_input_engine_test PRIVATE mosaic::runtime)
 add_test(NAME touch_input_engine_contracts COMMAND mosaic_touch_input_engine_test)
 
+add_executable(mosaic_touch_input_edge_cases_test touch_input_edge_cases_test.cpp)
+target_link_libraries(mosaic_touch_input_edge_cases_test PRIVATE mosaic::runtime)
+add_test(NAME touch_input_edge_case_contracts COMMAND mosaic_touch_input_edge_cases_test)
+
 add_executable(mosaic_input_ring_test input_ring_test.cpp)
 target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
 add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
@@ -166,6 +170,22 @@ target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
 if(TARGET mosaic_guest_math AND TARGET mosaic_guest_facade AND
    TARGET mosaic_hello_app)
     add_test(NAME unit_loader COMMAND mosaic_loader_test
+        "$<TARGET_FILE:mosaic_guest_math>"
+        "$<TARGET_FILE:mosaic_guest_facade>"
+        "$<TARGET_FILE:mosaic_hello_app>")
+else()
+    add_test(NAME unit_loader COMMAND mosaic_loader_test)
+endif()
+
+add_executable(mosaic_mapped_image_translation_test mapped_image_translation_test.cpp)
+target_link_libraries(mosaic_mapped_image_translation_test PRIVATE mosaic::loader)
+add_test(NAME mapped_image_translation_contracts COMMAND mosaic_mapped_image_translation_test)
+
+if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
+   TARGET mosaic_legacy_fixups_app)
+    add_executable(mosaic_fixups_test fixups_test.cpp)
+    target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
+    add_test(NAME unit_fixups COMMAND mosaic_fixups_test
         "$<TARGET_FILE:mosaic_guest_math>"
         "$<TARGET_FILE:mosaic_guest_facade>"
         "$<TARGET_FILE:mosaic_hello_app>")
