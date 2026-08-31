@@ -5,6 +5,8 @@
  *
  * Module: narrow internal seams between launch orchestration, guest preparation,
  * isolated-runner execution and the local development execution path.
+ * Changelog:
+ * - 2026-08-31: carry native UIKit guest identity through the shared runner pipeline.
  */
 #pragma once
 
@@ -24,10 +26,15 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXPORT NSString* const MOSAICGuestKindMacOS;
+FOUNDATION_EXPORT NSString* const MOSAICGuestKindUIKit;
+
 @interface MOSAICPreparedGuestBundle : NSObject
 @property(nonatomic, strong) NSURL* bundleURL;
 @property(nonatomic, copy) NSString* cacheKey;
 @property(nonatomic, copy) NSString* executableRelativePath;
+@property(nonatomic, copy) NSString* guestKind;
+@property(nonatomic, copy, nullable) NSString* bundleIdentifier;
 @property(nonatomic, assign) NSTimeInterval startupGracePeriod;
 @end
 
