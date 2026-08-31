@@ -47,6 +47,8 @@ A small gesture-intent threshold absorbs placement jitter before scrolling activ
 
 A short, stationary two-finger chord becomes a secondary-button click at the contact centroid. Because the first finger is still provisional during the chord window, this does not require emitting a transient left click first.
 
+Secondary-click qualification tracks both centroid motion and each contact's travel from its own gesture anchor. This matters for symmetric pinch/rotate-like motion: two fingers can move significantly while their centroid stays nearly stationary. Such motion is not allowed to collapse into a right click on release. Adding a third contact also immediately disqualifies the secondary-click candidate.
+
 When a multi-touch gesture collapses back to one contact, the remaining finger is suppressed until every contact has been released. Mosaic does not reinterpret the surviving finger as a fresh click or drag.
 
 ### Palm and stylus arbitration
@@ -59,7 +61,9 @@ Pressure, radius, tool type and timestamps stay in the frontend contract even wh
 
 ### Pointer lifecycle
 
-A committed direct pointer sequence has exactly one down and one matching up. Entering multi-touch closes an already committed drag before scroll begins. Cancellation of an uncommitted intent produces no fake click; cancellation of a committed pointer emits its matching release.
+A committed direct pointer sequence has exactly one down and one matching up. Entering multi-touch closes an already committed drag before scroll begins. Cancellation of an uncommitted intent produces no fake click; cancellation of a committed **primary** pointer emits its matching release.
+
+Cancellation is contact-specific. A secondary contact being cancelled must never terminate an unrelated primary pointer sequence, including when a frontend disables the optional two-finger-scroll policy.
 
 The transport remains deliberately unaware of these decisions. It receives already-normalized pointer and scroll actions.
 
@@ -90,7 +94,13 @@ No `UIPanGestureRecognizer` owns guest scrolling semantics.
 - cancellation of armed and committed states;
 - palm rejection;
 - stylus priority and low-latency immediate commitment;
-- rejection of non-finite contact coordinates.
+- rejection of non-finite contact coordinates;
+- deterministic randomized pointer-lifecycle stress.
+
+`touch_input_edge_case_contracts` adds focused regressions for:
+
+- symmetric pinch motion with a stationary centroid never becoming a secondary click;
+- secondary-contact cancellation never releasing an unrelated primary pointer when two-finger scrolling is disabled.
 
 ## Consequences
 
