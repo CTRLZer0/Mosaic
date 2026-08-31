@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: anonymous per-runner XPC endpoint used to transfer non-global
- *         IOSurface capabilities and lightweight indexed frame generations.
+ *         IOSurface capabilities and indexed frame generations. Present replies
+ *         are completed only after the host Metal command buffer consumed the
+ *         selected IOSurface, preventing producer/consumer reuse races.
  */
 #pragma once
 
@@ -23,6 +25,9 @@ FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUSurfaceKey;
 FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUWidthKey;
 FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUHeightKey;
 FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUGenerationKey;
+FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUCompletionKey;
+
+typedef void (^MOSAICRunnerGPUFrameCompletion)(BOOL consumed);
 
 @protocol MosaicGuestGPUTransportXPC
 - (void)bindIOSurface:(IOSurface*)surface
@@ -32,16 +37,14 @@ FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUGenerationKey;
                height:(uint32_t)height;
 - (void)presentWindowID:(uint64_t)windowID
            surfaceIndex:(uint32_t)surfaceIndex
-             generation:(uint32_t)generation;
+             generation:(uint32_t)generation
+              withReply:(void (^)(BOOL consumed))reply;
 @end
 
 @interface MosaicRunnerGPUBridge : NSObject
-
 @property(nonatomic, readonly) NSXPCListenerEndpoint* endpoint;
-
 + (nullable instancetype)activeBridge;
 - (void)invalidate;
-
 @end
 
 NS_ASSUME_NONNULL_END
