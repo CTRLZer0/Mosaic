@@ -68,6 +68,10 @@
 #include "MosaicHostedWebKitWebsiteData.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadFrameSnapshots
+#include "MosaicHostedWebKitFrameSnapshots.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
 #include "MosaicHostedWebKitSharedDataStore.inc"
 #include "MosaicHostedWebKitProcessPool.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
