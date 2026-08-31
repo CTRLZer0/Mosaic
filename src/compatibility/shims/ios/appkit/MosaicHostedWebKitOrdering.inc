@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: replays content-world handlers after the complete WKWebView init
- *         chain has returned, so registrations made on WKUserContentController
- *         before WebView creation cannot race ahead of the guest create record.
+ *         chain and emits an explicit construction barrier. The host may keep
+ *         native materialization transactional until every pre-return adapter
+ *         has published its configuration records.
  * Changelog:
+ * - 2026-08-31: add explicit construction-complete barrier.
  * - 2026-08-31: make pre-init modern message-handler registration deterministic.
  */
 
@@ -68,6 +70,12 @@ static id MosaicHostedOrderedWebViewInit(id self, SEL selector, CGRect frame,
         (id (*)(id, SEL, CGRect, WKWebViewConfiguration*))MosaicHostedPreviousOrderedWebViewInitIMP;
     WKWebView* webView = previous(self, selector, frame, configuration);
     MosaicHostedReplayModernHandlersForWebView(webView);
+    if (webView.mosaicWebViewID.length > 0) {
+        MosaicHostedWebViewPublish(@{
+            @"op": @"webViewConstructionComplete",
+            @"id": webView.mosaicWebViewID,
+        });
+    }
     return webView;
 }
 
