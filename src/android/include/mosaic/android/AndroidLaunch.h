@@ -7,6 +7,7 @@
  * Module: Normalized APK launch metadata consumed by future DEX/ART and native
  *         Android runtime providers without exposing ZIP/AXML details.
  * Changelog:
+ * - 2026-09-01: accept pre-inspected APK metadata to avoid duplicate container scans.
  * - 2026-08-31: initial Android launch descriptor.
  */
 #pragma once
@@ -38,10 +39,14 @@ struct AndroidLaunchDescriptor {
     std::vector<std::string> nativeLibraryEntries;
 };
 
-/// Converts an APK into the stable metadata boundary expected by the future
-/// Android runtime provider. The current experiment accepts DEX applications
-/// with no native code or native code containing an arm64-v8a slice.
+/// Standard convenience path: inspect the container, then build launch metadata.
 core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
+                                          AndroidLaunchDescriptor& out);
+
+/// Prepared-package path: reuses a previously validated central-directory view
+/// rather than rescanning the APK to rediscover DEX/native/asset membership.
+core::Status buildAndroidLaunchDescriptor(const std::filesystem::path& apkPath,
+                                          const ApkPackageInfo& package,
                                           AndroidLaunchDescriptor& out);
 
 }  // namespace mosaic::android
