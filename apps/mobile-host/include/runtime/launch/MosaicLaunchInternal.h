@@ -26,9 +26,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString* const MOSAICPreparedGuestKindMacOS;
-FOUNDATION_EXPORT NSString* const MOSAICPreparedGuestKindUIKit;
-
 @interface MOSAICPreparedGuestBundle : NSObject
 @property(nonatomic, strong) NSURL* bundleURL;
 @property(nonatomic, copy) NSString* cacheKey;
