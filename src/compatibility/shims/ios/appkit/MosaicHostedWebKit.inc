@@ -36,7 +36,11 @@
 #include "MosaicHostedWebKitAuthentication.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadNavigation
 #include "MosaicHostedWebKitNavigation.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+#include "MosaicHostedWebKitArtifacts.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicRustBlockingRunLoop.inc"
