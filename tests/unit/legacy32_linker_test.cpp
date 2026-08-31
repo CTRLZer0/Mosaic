@@ -11,6 +11,7 @@
 #include <span>
 
 #include <mosaic/legacy32/AArch64Encoder.h>
+#include <mosaic/legacy32/AOT32ExecutionABI.h>
 
 using namespace mosaic::legacy32;
 
@@ -92,14 +93,11 @@ int main() {
         const auto* target = AOT32Image::findBlock(artifact, 0x1008U,
                                                    AOT32BlockMode::Thumb);
         assert(entry != nullptr && target != nullptr);
-        assert(entry->hostCodeOffset > 0U); // shared trampoline precedes block bodies
+        assert(entry->hostCodeOffset > 0U);
 
-        // The final word immediately before the first body is BR x2 from the
-        // shared state-loading trampoline.
         assert(readWord(artifact, static_cast<size_t>(entry->hostCodeOffset) - 4U) ==
                0xD61F0040U);
 
-        // MOVS lowers to ten body words, followed by the direct branch fixup.
         const size_t branchOffset = static_cast<size_t>(entry->hostCodeOffset) + 10U * 4U;
         uint32_t expectedBranch = 0;
         const int64_t relative = static_cast<int64_t>(target->hostCodeOffset) -
@@ -110,7 +108,7 @@ int main() {
         const auto* svc = target;
         assert(readWord(artifact,
                         static_cast<size_t>(svc->hostCodeOffset + svc->hostCodeSize - 4U)) ==
-               0xD65F03C0U); // external SVC boundary returns through host x30
+               0xD65F03C0U);
     }
 
     {
@@ -129,10 +127,9 @@ int main() {
         assert(call->hostCodeSize == 8U);
 
         uint32_t expectedLR = 0;
-        // Thumb call returns to 0x3004 with bit 0 set for BX LR interworking.
         assert(AArch64Encoder::movz32(AOT32ExecutionABI::kGuestLR, 0x3005U, 0,
                                       expectedLR));
-        assert(readWord(artifact, call->hostCodeOffset) == expectedLR);
+        assert(readWord(artifact, static_cast<size_t>(call->hostCodeOffset)) == expectedLR);
 
         uint32_t expectedBranch = 0;
         const int64_t relative = static_cast<int64_t>(target->hostCodeOffset) -
