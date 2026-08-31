@@ -6,7 +6,7 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
- * - 2026-08-31: keep staging storage stable until SurfaceSlot publication completes.
+ * - 2026-08-31: retain production backend ownership and propagate it to GPU surfaces.
  * - 2026-08-31: initial bounded RGBA/RGBX lock/post and GPU target routing.
  */
 #include <mosaic/android/AndroidNativeWindow.h>
@@ -57,6 +57,22 @@ bool AndroidNativeWindow::validFormat(AndroidNativeWindowFormat format) noexcept
 core::Status AndroidNativeWindow::create(AndroidPlatformBackend& backend,
                                          AndroidNativeWindowConfig config,
                                          AndroidNativeWindow& out) {
+    return createInternal(backend, {}, std::move(config), out);
+}
+
+core::Status AndroidNativeWindow::create(std::shared_ptr<AndroidPlatformBackend> backend,
+                                         AndroidNativeWindowConfig config,
+                                         AndroidNativeWindow& out) {
+    if (!backend) return invalid("Android native window backend owner is null");
+    AndroidPlatformBackend& reference = *backend;
+    return createInternal(reference, std::move(backend), std::move(config), out);
+}
+
+core::Status AndroidNativeWindow::createInternal(
+    AndroidPlatformBackend& backend,
+    std::shared_ptr<AndroidPlatformBackend> owner,
+    AndroidNativeWindowConfig config,
+    AndroidNativeWindow& out) {
     if (config.windowID == 0 || !windowExists(backend, config.windowID)) {
         return invalid("Android native window requires an existing Mosaic WindowServer identity");
     }
@@ -73,6 +89,7 @@ core::Status AndroidNativeWindow::create(AndroidPlatformBackend& backend,
     if (out.locked_) {
         return invalid("Android native window cannot be recreated while a buffer is locked");
     }
+    out.backendOwner_ = std::move(owner);
     out.backend_ = &backend;
     out.config_ = std::move(config);
     out.androidPixels_.clear();
@@ -149,15 +166,17 @@ core::Status AndroidNativeWindow::unlockAndPost() {
         bgraPixels_[index + 3u] = forceOpaque ? 255u : androidPixels_[index + 3u];
     }
 
-    // Posting consumes the locked buffer. Keep the mutex until the backend has
-    // synchronously copied it into SurfaceSlot so setBuffersGeometry/lock cannot
-    // reallocate the vectors underneath the span.
+    // Keep the lock through publication. This guarantees setBuffersGeometry
+    // cannot reallocate the backing vectors while publishWindowBGRA consumes
+    // the span. The production backend owner, when present, also stays retained
+    // by this object independently from AndroidRuntimeSession lifetime.
+    status = backend_->publishWindowBGRA(
+        config_.windowID,
+        std::span<const uint8_t>(bgraPixels_.data(), bgraPixels_.size()),
+        config_.width, config_.height, config_.width * 4u,
+        config_.inputKey, config_.screenWidth, config_.screenHeight);
     locked_ = false;
-    const std::span<const uint8_t> bgra(bgraPixels_.data(), bgraPixels_.size());
-    return backend_->publishWindowBGRA(config_.windowID, bgra,
-                                       config_.width, config_.height, config_.width * 4u,
-                                       config_.inputKey,
-                                       config_.screenWidth, config_.screenHeight);
+    return status;
 }
 
 core::Status AndroidNativeWindow::cancelLockedBuffer() {
@@ -170,6 +189,7 @@ core::Status AndroidNativeWindow::cancelLockedBuffer() {
 core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
                                                         AndroidGraphicsSurface& out) const {
     AndroidPlatformBackend* backend = nullptr;
+    std::shared_ptr<AndroidPlatformBackend> owner;
     AndroidNativeWindowConfig config;
     {
         std::lock_guard<std::mutex> lockGuard(mutex_);
@@ -177,6 +197,7 @@ core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
             return invalid("Android native window is detached");
         }
         backend = backend_;
+        owner = backendOwner_;
         config = config_;
     }
 
@@ -188,7 +209,8 @@ core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
     graphics.screenWidth = config.screenWidth;
     graphics.screenHeight = config.screenHeight;
     graphics.inputKey = config.inputKey;
-    return AndroidGraphicsSurface::create(*backend, std::move(graphics), out);
+    return owner ? AndroidGraphicsSurface::create(std::move(owner), std::move(graphics), out)
+                 : AndroidGraphicsSurface::create(*backend, std::move(graphics), out);
 }
 
 bool AndroidNativeWindow::locked() const noexcept {
