@@ -8,7 +8,7 @@
  * scheduling tiers. Access is synchronized and externally supplied sizes are
  * bounded before allocation.
  * Changelog:
- * - 2026-08-31: initial persistent CPU arena and generation tracking.
+ * - 2026-08-31: use XIR side-effect analysis for precise dirty generations.
  */
 #pragma once
 
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <mosaic/exec/XECExecutor.h>
+#include <mosaic/exec/XIRAnalysis.h>
 
 namespace mosaic::exec {
 
@@ -34,6 +35,7 @@ struct XECArenaSnapshot {
     size_t guestMemoryBytes = 0;
     size_t contextCount = 0;
     uint32_t superinstructionCount = 0;
+    bool programWritesMemory = false;
     uint64_t programGeneration = 0;
     uint64_t memoryGeneration = 0;
     uint64_t stateGeneration = 0;
@@ -76,6 +78,7 @@ private:
     XECArenaLimits limits_;
     mutable std::shared_mutex mutex_;
     XECCompiledProgram program_;
+    XIRProgramProfile programProfile_;
     std::vector<std::byte> guestMemory_;
     std::vector<XECMachineState> states_;
     XECCPUExecutor cpuExecutor_;
