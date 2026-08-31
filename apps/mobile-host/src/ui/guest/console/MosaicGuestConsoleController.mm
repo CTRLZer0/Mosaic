@@ -124,6 +124,8 @@ NS_ASSUME_NONNULL_BEGIN
     self.guestImageView = [[MosaicGuestInputView alloc] initWithFrame:CGRectZero];
     self.guestImageView.translatesAutoresizingMaskIntoConstraints = NO;
     self.guestImageView.contentMode = UIViewContentModeScaleAspectFit;
+    self.guestImageView.opaque = NO;
+    self.guestImageView.layer.opaque = NO;
     self.guestImageView.backgroundColor = UIColor.clearColor;
     self.guestImageView.layer.magnificationFilter = @"linear";
     self.guestImageView.layer.minificationFilter = @"linear";
@@ -316,6 +318,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     for (UIView* view in self.guestCanvasView.subviews) {
         if (view == self.guestImageView || view == self.guestMetalView) continue;
+        if ([view isKindOfClass:MosaicMetalSurfaceView.class]) continue;
         [view removeFromSuperview];
     }
     const CGFloat guestWidth = MAX(1.0, [state[@"width"] doubleValue]);
@@ -514,8 +517,17 @@ NS_ASSUME_NONNULL_BEGIN
         self.guestCloseButton.hidden = NO;
         self.guestMetalView.hidden = YES;
         [self.guestMetalView clearSurface];
-        self.guestLogicalSize = CGSizeMake(MAX(1.0, image.size.width), MAX(1.0, image.size.height));
-        self.guestImageView.image = image;
+        UIImage* presented = image;
+        if (self.guestLogicalSize.width >= 1.0 &&
+            image.size.width >= self.guestLogicalSize.width * 1.5) {
+            presented = [UIImage imageWithCGImage:image.CGImage
+                                            scale:image.size.width / self.guestLogicalSize.width
+                                      orientation:UIImageOrientationUp];
+        } else if (self.guestLogicalSize.width < 1.0 || self.guestLogicalSize.height < 1.0) {
+            self.guestLogicalSize = CGSizeMake(MAX(1.0, image.size.width),
+                                               MAX(1.0, image.size.height));
+        }
+        self.guestImageView.image = presented;
         self.guestImageView.hidden = NO;
         NSString* inputKey = path.lastPathComponent.stringByDeletingPathExtension;
         if (inputKey.length > 0) self.guestInputKey = inputKey;
@@ -528,15 +540,38 @@ NS_ASSUME_NONNULL_BEGIN
                 toLogical:(CGPoint*)logical {
     if (logical == NULL) return NO;
     const CGSize viewSize = self.guestImageView.bounds.size;
-    CGSize sourceSize = self.guestImageView.image.size;
-    if (sourceSize.width <= 0.0 || sourceSize.height <= 0.0) sourceSize = self.guestLogicalSize;
+    const CGSize logicalSize = self.guestLogicalSize.width >= 1.0 && self.guestLogicalSize.height >= 1.0
+        ? self.guestLogicalSize
+        : self.guestImageView.image.size;
+    if (viewSize.width < 1.0 || viewSize.height < 1.0 ||
+        logicalSize.width < 1.0 || logicalSize.height < 1.0) {
+        return NO;
+    }
+
+    // Qt WindowServer presents the guest screen scale-to-fill. Map finger
+    // taps the same way; aspect-fit of a nil UIImage would miss the widgets
+    // that are actually on screen.
+    if (self.guestImageView.image == nil) {
+        CGPoint mapped = CGPointMake(point.x / viewSize.width * logicalSize.width,
+                                     point.y / viewSize.height * logicalSize.height);
+        const CGRect screen = CGRectMake(0.0, 0.0, logicalSize.width, logicalSize.height);
+        if (!CGRectContainsPoint(CGRectInset(screen, -1.0, -1.0), mapped)) {
+            if (!clampOutside) return NO;
+            mapped.x = MIN(MAX(mapped.x, 0.0), logicalSize.width);
+            mapped.y = MIN(MAX(mapped.y, 0.0), logicalSize.height);
+        }
+        logical->x = mapped.x;
+        logical->y = mapped.y;
+        return YES;
+    }
 
     mosaic::runtime::InputPoint mapped{};
     const bool ok = mosaic::runtime::mapHostPointToGuest(
         {(double)point.x, (double)point.y},
         {(double)viewSize.width, (double)viewSize.height},
-        {(double)sourceSize.width, (double)sourceSize.height},
-        {(double)self.guestLogicalSize.width, (double)self.guestLogicalSize.height},
+        {(double)self.guestImageView.image.size.width,
+         (double)self.guestImageView.image.size.height},
+        {(double)logicalSize.width, (double)logicalSize.height},
         clampOutside,
         mapped);
     if (!ok) return NO;
