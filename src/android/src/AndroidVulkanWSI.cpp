@@ -3,15 +3,14 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: implements Android surface/swapchain semantics without SurfaceFlinger
- *         or a runner-local CAMetalLayer. Swapchain images are real MoltenVK
- *         VkImages backed by Mosaic non-global IOSurfaces. The host receives each
- *         IOSurface capability once and presentation sends only index+generation.
- *
- * MoltenVK note: the pinned provider exposes vkUseIOSurfaceMVK() directly. It is
- * deprecated upstream in favour of VK_EXT_metal_objects, but remains useful as
- * a private direct-provider compatibility hook. No guest-visible dependency on
- * that extension is introduced here.
+ * Module: implements VK_KHR_android_surface and swapchain semantics on top of
+ *         Mosaic ANativeWindow, MoltenVK VkImages and the indexed non-global
+ *         IOSurface transport. Rendering stays provider-direct; only WSI owns
+ *         Android window identity, image acquisition and cross-process present.
+ * Changelog:
+ * - 2026-09-01: rebuild WSI around tracked instance/device/queue ownership,
+ *               blocking acquire timeouts and resize/retirement semantics.
+ * - 2026-08-31: initial IOSurface-backed Android Vulkan WSI experiment.
  */
 #include <mosaic/android/AndroidVulkanWSI.h>
 
@@ -21,12 +20,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
-#include <string>
-#include <thread>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -51,6 +52,9 @@ using VkSemaphore = uint64_t;
 using VkFence = uint64_t;
 using PFN_vkVoidFunction = void (*)(void);
 
+using PFN_vkGetInstanceProcAddr = PFN_vkVoidFunction (*)(VkInstance, const char*);
+using PFN_vkGetDeviceProcAddr = PFN_vkVoidFunction (*)(VkDevice, const char*);
+
 constexpr VkResult kVKSuccess = 0;
 constexpr VkResult kVKNotReady = 1;
 constexpr VkResult kVKTimeout = 2;
@@ -58,15 +62,16 @@ constexpr VkResult kVKIncomplete = 5;
 constexpr VkResult kVKErrorOutOfHostMemory = -1;
 constexpr VkResult kVKErrorInitializationFailed = -3;
 constexpr VkResult kVKErrorExtensionNotPresent = -7;
-constexpr VkResult kVKSuboptimalKHR = 1000001003;
 constexpr VkResult kVKErrorOutOfDateKHR = -1000001004;
 
 constexpr uint32_t kVKStructureTypeInstanceCreateInfo = 1;
 constexpr uint32_t kVKStructureTypeSubmitInfo = 4;
 constexpr uint32_t kVKStructureTypeMemoryAllocateInfo = 5;
 constexpr uint32_t kVKStructureTypeImageCreateInfo = 14;
-constexpr uint32_t kVKStructureTypeAndroidSurfaceCreateInfoKHR = 1000008000u;
 constexpr uint32_t kVKStructureTypeSwapchainCreateInfoKHR = 1000001000u;
+constexpr uint32_t kVKStructureTypePresentInfoKHR = 1000001001u;
+constexpr uint32_t kVKStructureTypeAndroidSurfaceCreateInfoKHR = 1000008000u;
+constexpr uint32_t kVKStructureTypeAcquireNextImageInfoKHR = 1000060010u;
 
 constexpr uint32_t kVKImageType2D = 1;
 constexpr uint32_t kVKFormatB8G8R8A8Unorm = 44;
@@ -79,20 +84,30 @@ constexpr uint32_t kVKSurfaceTransformIdentityBitKHR = 0x00000001u;
 constexpr uint32_t kVKCompositeAlphaOpaqueBitKHR = 0x00000001u;
 constexpr uint32_t kVKImageUsageTransferSrcBit = 0x00000001u;
 constexpr uint32_t kVKImageUsageTransferDstBit = 0x00000002u;
-constexpr uint32_t kVKImageUsageSampledBit = 0x00000004u;
-constexpr uint32_t kVKImageUsageStorageBit = 0x00000008u;
 constexpr uint32_t kVKImageUsageColorAttachmentBit = 0x00000010u;
 constexpr uint32_t kVKPipelineStageAllCommandsBit = 0x00010000u;
+constexpr uint32_t kVKMemoryPropertyDeviceLocalBit = 0x00000001u;
 
 constexpr uint32_t kMinimumSwapchainImages = 2;
 constexpr uint32_t kMaximumSwapchainImages = 3;
 constexpr uint32_t kMaximumExtent = 8192;
 constexpr const char* kAndroidSurfaceExtension = "VK_KHR_android_surface";
 constexpr uint32_t kAndroidSurfaceSpecVersion = 6;
+constexpr VkImageUsageFlags kSupportedSwapchainUsage =
+    kVKImageUsageTransferSrcBit | kVKImageUsageTransferDstBit |
+    kVKImageUsageColorAttachmentBit;
 
 struct VkExtent2D { uint32_t width; uint32_t height; };
 struct VkExtent3D { uint32_t width; uint32_t height; uint32_t depth; };
 struct VkExtensionProperties { char extensionName[256]; uint32_t specVersion; };
+struct VkMemoryType { VkFlags propertyFlags; uint32_t heapIndex; };
+struct VkMemoryHeap { VkDeviceSize size; VkFlags flags; };
+struct VkPhysicalDeviceMemoryProperties {
+    uint32_t memoryTypeCount;
+    VkMemoryType memoryTypes[32];
+    uint32_t memoryHeapCount;
+    VkMemoryHeap memoryHeaps[16];
+};
 
 struct VkInstanceCreateInfo {
     uint32_t sType;
@@ -126,7 +141,6 @@ struct VkSurfaceCapabilitiesKHR {
 };
 
 struct VkSurfaceFormatKHR { uint32_t format; uint32_t colorSpace; };
-
 struct VkPhysicalDeviceSurfaceInfo2KHR {
     uint32_t sType;
     const void* pNext;
@@ -208,14 +222,12 @@ struct VkMemoryRequirements {
     VkDeviceSize alignment;
     uint32_t memoryTypeBits;
 };
-
 struct VkMemoryAllocateInfo {
     uint32_t sType;
     const void* pNext;
     VkDeviceSize allocationSize;
     uint32_t memoryTypeIndex;
 };
-
 struct VkSubmitInfo {
     uint32_t sType;
     const void* pNext;
@@ -236,25 +248,25 @@ struct SharedSurfaceDeleter {
 using SharedSurfacePtr = std::unique_ptr<MOSAICSharedIOSurface, SharedSurfaceDeleter>;
 
 struct SemanticSurface {
+    VkInstance instance = nullptr;
     std::shared_ptr<AndroidNativeWindow> window;
-    uint32_t width = 0;
-    uint32_t height = 0;
 };
-
 struct SwapchainImage {
     VkImage image = 0;
     VkDeviceMemory memory = 0;
     SharedSurfacePtr surface;
     bool acquired = false;
 };
-
 struct SemanticSwapchain {
     VkDevice device = nullptr;
     std::shared_ptr<SemanticSurface> surface;
     const void* allocator = nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
     uint32_t format = kVKFormatB8G8R8A8Unorm;
     uint32_t nextAcquire = 0;
     uint32_t generation = 0;
+    bool retired = false;
     std::vector<SwapchainImage> images;
 };
 
@@ -262,31 +274,100 @@ std::mutex& stateMutex() {
     static auto* mutex = new std::mutex;
     return *mutex;
 }
-
+std::condition_variable& stateCondition() {
+    static auto* condition = new std::condition_variable;
+    return *condition;
+}
 std::unordered_map<SemanticSurface*, std::shared_ptr<SemanticSurface>>& surfaceMap() {
     static auto* map = new std::unordered_map<SemanticSurface*, std::shared_ptr<SemanticSurface>>;
     return *map;
 }
-
 std::unordered_map<SemanticSwapchain*, std::shared_ptr<SemanticSwapchain>>& swapchainMap() {
     static auto* map = new std::unordered_map<SemanticSwapchain*, std::shared_ptr<SemanticSwapchain>>;
     return *map;
 }
-
+std::unordered_map<VkPhysicalDevice, VkInstance>& instanceByPhysical() {
+    static auto* map = new std::unordered_map<VkPhysicalDevice, VkInstance>;
+    return *map;
+}
+std::unordered_map<VkDevice, VkPhysicalDevice>& physicalByDevice() {
+    static auto* map = new std::unordered_map<VkDevice, VkPhysicalDevice>;
+    return *map;
+}
 std::unordered_map<VkDevice, VkQueue>& firstQueueByDevice() {
     static auto* map = new std::unordered_map<VkDevice, VkQueue>;
     return *map;
 }
-
 std::unordered_map<VkQueue, VkDevice>& deviceByQueue() {
     static auto* map = new std::unordered_map<VkQueue, VkDevice>;
     return *map;
 }
 
 template <typename Function>
-Function providerFunction(const char* name) noexcept {
+Function directProviderFunction(const char* name) noexcept {
     return reinterpret_cast<Function>(
         MOSAICGraphicsResolveBackendSymbol(MOSAICGraphicsBackendMoltenVK, name));
+}
+
+PFN_vkGetInstanceProcAddr providerGIPA() noexcept {
+    return directProviderFunction<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+}
+PFN_vkGetDeviceProcAddr providerGDPA() noexcept {
+    return directProviderFunction<PFN_vkGetDeviceProcAddr>("vkGetDeviceProcAddr");
+}
+
+VkInstance instanceForPhysical(VkPhysicalDevice physicalDevice) {
+    std::lock_guard lock(stateMutex());
+    const auto it = instanceByPhysical().find(physicalDevice);
+    return it == instanceByPhysical().end() ? nullptr : it->second;
+}
+VkPhysicalDevice physicalForDevice(VkDevice device) {
+    std::lock_guard lock(stateMutex());
+    const auto it = physicalByDevice().find(device);
+    return it == physicalByDevice().end() ? nullptr : it->second;
+}
+VkInstance instanceForDevice(VkDevice device) {
+    std::lock_guard lock(stateMutex());
+    const auto physicalIt = physicalByDevice().find(device);
+    if (physicalIt == physicalByDevice().end()) return nullptr;
+    const auto instanceIt = instanceByPhysical().find(physicalIt->second);
+    return instanceIt == instanceByPhysical().end() ? nullptr : instanceIt->second;
+}
+VkDevice deviceForQueue(VkQueue queue) {
+    std::lock_guard lock(stateMutex());
+    const auto it = deviceByQueue().find(queue);
+    return it == deviceByQueue().end() ? nullptr : it->second;
+}
+VkQueue firstQueue(VkDevice device) {
+    std::lock_guard lock(stateMutex());
+    const auto it = firstQueueByDevice().find(device);
+    return it == firstQueueByDevice().end() ? nullptr : it->second;
+}
+
+template <typename Function>
+Function providerGlobalFunction(const char* name) noexcept {
+    if (auto direct = directProviderFunction<Function>(name)) return direct;
+    auto gipa = providerGIPA();
+    return gipa != nullptr ? reinterpret_cast<Function>(gipa(nullptr, name)) : nullptr;
+}
+
+template <typename Function>
+Function providerInstanceFunction(VkInstance instance, const char* name) noexcept {
+    if (auto direct = directProviderFunction<Function>(name)) return direct;
+    auto gipa = providerGIPA();
+    return gipa != nullptr ? reinterpret_cast<Function>(gipa(instance, name)) : nullptr;
+}
+
+template <typename Function>
+Function providerDeviceFunction(VkDevice device, const char* name) noexcept {
+    if (auto direct = directProviderFunction<Function>(name)) return direct;
+    auto gdpa = providerGDPA();
+    if (gdpa != nullptr && device != nullptr) {
+        if (auto resolved = gdpa(device, name)) return reinterpret_cast<Function>(resolved);
+    }
+    auto gipa = providerGIPA();
+    const VkInstance instance = instanceForDevice(device);
+    return gipa != nullptr ? reinterpret_cast<Function>(gipa(instance, name)) : nullptr;
 }
 
 template <typename Function>
@@ -303,14 +384,12 @@ VkSurfaceKHR surfaceHandle(SemanticSurface* surface) noexcept {
 VkSwapchainKHR swapchainHandle(SemanticSwapchain* swapchain) noexcept {
     return static_cast<VkSwapchainKHR>(reinterpret_cast<uintptr_t>(swapchain));
 }
-
 std::shared_ptr<SemanticSurface> retainSurface(VkSurfaceKHR handle) {
     auto* key = reinterpret_cast<SemanticSurface*>(static_cast<uintptr_t>(handle));
     std::lock_guard lock(stateMutex());
     const auto it = surfaceMap().find(key);
     return it == surfaceMap().end() ? std::shared_ptr<SemanticSurface>{} : it->second;
 }
-
 std::shared_ptr<SemanticSwapchain> retainSwapchain(VkSwapchainKHR handle) {
     auto* key = reinterpret_cast<SemanticSwapchain*>(static_cast<uintptr_t>(handle));
     std::lock_guard lock(stateMutex());
@@ -321,20 +400,38 @@ std::shared_ptr<SemanticSwapchain> retainSwapchain(VkSwapchainKHR handle) {
 bool validExtent(uint32_t width, uint32_t height) noexcept {
     return width > 0 && height > 0 && width <= kMaximumExtent && height <= kMaximumExtent;
 }
+bool swapchainExtentCurrent(const SemanticSwapchain& swapchain) noexcept {
+    return swapchain.surface && swapchain.surface->window &&
+           swapchain.surface->window->width() == swapchain.width &&
+           swapchain.surface->window->height() == swapchain.height;
+}
 
-uint32_t firstMemoryType(uint32_t bits) noexcept {
-    if (bits == 0) return UINT32_MAX;
-    for (uint32_t index = 0; index < 32; ++index) {
-        if ((bits & (1u << index)) != 0) return index;
+uint32_t selectMemoryType(VkDevice device, uint32_t compatibleBits) {
+    const VkPhysicalDevice physicalDevice = physicalForDevice(device);
+    if (physicalDevice == nullptr || compatibleBits == 0) return UINT32_MAX;
+    using Proc = void (*)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties*);
+    auto proc = providerInstanceFunction<Proc>(instanceForPhysical(physicalDevice),
+                                               "vkGetPhysicalDeviceMemoryProperties");
+    if (proc == nullptr) return UINT32_MAX;
+    VkPhysicalDeviceMemoryProperties properties{};
+    proc(physicalDevice, &properties);
+    const uint32_t count = std::min(properties.memoryTypeCount, 32u);
+    uint32_t fallback = UINT32_MAX;
+    for (uint32_t index = 0; index < count; ++index) {
+        if ((compatibleBits & (1u << index)) == 0) continue;
+        if (fallback == UINT32_MAX) fallback = index;
+        if ((properties.memoryTypes[index].propertyFlags & kVKMemoryPropertyDeviceLocalBit) != 0) {
+            return index;
+        }
     }
-    return UINT32_MAX;
+    return fallback;
 }
 
 void destroySwapchainImages(SemanticSwapchain& swapchain) {
     using DestroyImage = void (*)(VkDevice, VkImage, const void*);
     using FreeMemory = void (*)(VkDevice, VkDeviceMemory, const void*);
-    auto destroyImage = providerFunction<DestroyImage>("vkDestroyImage");
-    auto freeMemory = providerFunction<FreeMemory>("vkFreeMemory");
+    auto destroyImage = providerDeviceFunction<DestroyImage>(swapchain.device, "vkDestroyImage");
+    auto freeMemory = providerDeviceFunction<FreeMemory>(swapchain.device, "vkFreeMemory");
     for (auto& slot : swapchain.images) {
         if (slot.image != 0 && destroyImage != nullptr) {
             destroyImage(swapchain.device, slot.image, swapchain.allocator);
@@ -362,13 +459,14 @@ VkResult createSwapchainImage(SemanticSwapchain& swapchain,
     using DestroyImage = void (*)(VkDevice, VkImage, const void*);
     using FreeMemory = void (*)(VkDevice, VkDeviceMemory, const void*);
 
-    auto createImage = providerFunction<CreateImage>("vkCreateImage");
-    auto useIOSurface = providerFunction<UseIOSurface>("vkUseIOSurfaceMVK");
-    auto getRequirements = providerFunction<GetMemoryRequirements>("vkGetImageMemoryRequirements");
-    auto allocateMemory = providerFunction<AllocateMemory>("vkAllocateMemory");
-    auto bindMemory = providerFunction<BindImageMemory>("vkBindImageMemory");
-    auto destroyImage = providerFunction<DestroyImage>("vkDestroyImage");
-    auto freeMemory = providerFunction<FreeMemory>("vkFreeMemory");
+    auto createImage = providerDeviceFunction<CreateImage>(swapchain.device, "vkCreateImage");
+    auto useIOSurface = directProviderFunction<UseIOSurface>("vkUseIOSurfaceMVK");
+    auto getRequirements = providerDeviceFunction<GetMemoryRequirements>(
+        swapchain.device, "vkGetImageMemoryRequirements");
+    auto allocateMemory = providerDeviceFunction<AllocateMemory>(swapchain.device, "vkAllocateMemory");
+    auto bindMemory = providerDeviceFunction<BindImageMemory>(swapchain.device, "vkBindImageMemory");
+    auto destroyImage = providerDeviceFunction<DestroyImage>(swapchain.device, "vkDestroyImage");
+    auto freeMemory = providerDeviceFunction<FreeMemory>(swapchain.device, "vkFreeMemory");
     if (createImage == nullptr || useIOSurface == nullptr || getRequirements == nullptr ||
         allocateMemory == nullptr || bindMemory == nullptr) {
         return kVKErrorExtensionNotPresent;
@@ -387,7 +485,7 @@ VkResult createSwapchainImage(SemanticSwapchain& swapchain,
     imageInfo.arrayLayers = 1;
     imageInfo.samples = kVKSampleCount1Bit;
     imageInfo.tiling = kVKImageTilingOptimal;
-    imageInfo.usage = createInfo.imageUsage | kVKImageUsageColorAttachmentBit;
+    imageInfo.usage = createInfo.imageUsage;
     imageInfo.sharingMode = createInfo.imageSharingMode;
     imageInfo.queueFamilyIndexCount = createInfo.queueFamilyIndexCount;
     imageInfo.pQueueFamilyIndices = createInfo.pQueueFamilyIndices;
@@ -407,7 +505,8 @@ VkResult createSwapchainImage(SemanticSwapchain& swapchain,
 
     VkMemoryRequirements requirements{};
     getRequirements(swapchain.device, image, &requirements);
-    const uint32_t memoryTypeIndex = firstMemoryType(requirements.memoryTypeBits);
+    const uint32_t memoryTypeIndex = selectMemoryType(swapchain.device,
+                                                      requirements.memoryTypeBits);
     if (requirements.size == 0 || memoryTypeIndex == UINT32_MAX) {
         if (destroyImage != nullptr) destroyImage(swapchain.device, image, swapchain.allocator);
         return kVKErrorInitializationFailed;
@@ -433,8 +532,8 @@ VkResult createSwapchainImage(SemanticSwapchain& swapchain,
 
     if (!MOSAICSharedSurfaceTransportBindIndexed(
             swapchain.surface->window->windowID(), surfaceIndex, shared.get())) {
-        if (freeMemory != nullptr) freeMemory(swapchain.device, memory, swapchain.allocator);
         if (destroyImage != nullptr) destroyImage(swapchain.device, image, swapchain.allocator);
+        if (freeMemory != nullptr) freeMemory(swapchain.device, memory, swapchain.allocator);
         return kVKErrorInitializationFailed;
     }
 
@@ -444,20 +543,13 @@ VkResult createSwapchainImage(SemanticSwapchain& swapchain,
     return kVKSuccess;
 }
 
-VkQueue firstQueue(VkDevice device) {
-    std::lock_guard lock(stateMutex());
-    const auto it = firstQueueByDevice().find(device);
-    return it == firstQueueByDevice().end() ? nullptr : it->second;
-}
-
 VkResult submitAcquireSignal(VkDevice device, VkSemaphore semaphore, VkFence fence) {
     if (semaphore == 0 && fence == 0) return kVKSuccess;
-    VkQueue queue = firstQueue(device);
+    const VkQueue queue = firstQueue(device);
     if (queue == nullptr) return kVKNotReady;
     using QueueSubmit = VkResult (*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
-    auto queueSubmit = providerFunction<QueueSubmit>("vkQueueSubmit");
+    auto queueSubmit = providerDeviceFunction<QueueSubmit>(device, "vkQueueSubmit");
     if (queueSubmit == nullptr) return kVKErrorInitializationFailed;
-
     VkSubmitInfo submit{};
     submit.sType = kVKStructureTypeSubmitInfo;
     submit.signalSemaphoreCount = semaphore != 0 ? 1u : 0u;
@@ -466,16 +558,17 @@ VkResult submitAcquireSignal(VkDevice device, VkSemaphore semaphore, VkFence fen
 }
 
 VkResult waitPresentDependencies(VkQueue queue,
+                                 VkDevice device,
                                  uint32_t waitCount,
                                  const VkSemaphore* waits) {
+    if (waitCount != 0 && waits == nullptr) return kVKErrorInitializationFailed;
     using QueueSubmit = VkResult (*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
     using QueueWaitIdle = VkResult (*)(VkQueue);
-    auto queueSubmit = providerFunction<QueueSubmit>("vkQueueSubmit");
-    auto waitIdle = providerFunction<QueueWaitIdle>("vkQueueWaitIdle");
+    auto queueSubmit = providerDeviceFunction<QueueSubmit>(device, "vkQueueSubmit");
+    auto waitIdle = providerDeviceFunction<QueueWaitIdle>(device, "vkQueueWaitIdle");
     if (waitIdle == nullptr || (waitCount != 0 && queueSubmit == nullptr)) {
         return kVKErrorInitializationFailed;
     }
-
     if (waitCount != 0) {
         std::vector<uint32_t> stages(waitCount, kVKPipelineStageAllCommandsBit);
         VkSubmitInfo submit{};
@@ -489,37 +582,58 @@ VkResult waitPresentDependencies(VkQueue queue,
     return waitIdle(queue);
 }
 
+bool hasAvailableImageLocked(const SemanticSwapchain& swapchain) {
+    return std::any_of(swapchain.images.begin(), swapchain.images.end(),
+                       [](const SwapchainImage& image) { return !image.acquired; });
+}
+uint32_t acquireAvailableImageLocked(SemanticSwapchain& swapchain) {
+    const uint32_t count = static_cast<uint32_t>(swapchain.images.size());
+    for (uint32_t offset = 0; offset < count; ++offset) {
+        const uint32_t candidate = (swapchain.nextAcquire + offset) % count;
+        if (swapchain.images[candidate].acquired) continue;
+        swapchain.images[candidate].acquired = true;
+        swapchain.nextAcquire = (candidate + 1u) % count;
+        return candidate;
+    }
+    return UINT32_MAX;
+}
+
 VkResult mosaicVkEnumerateInstanceExtensionProperties(const char* layerName,
                                                        uint32_t* count,
                                                        VkExtensionProperties* properties) {
     using Proc = VkResult (*)(const char*, uint32_t*, VkExtensionProperties*);
-    auto proc = providerFunction<Proc>("vkEnumerateInstanceExtensionProperties");
+    auto proc = providerGlobalFunction<Proc>("vkEnumerateInstanceExtensionProperties");
     if (count == nullptr || proc == nullptr) return kVKErrorInitializationFailed;
     if (layerName != nullptr) return proc(layerName, count, properties);
 
     uint32_t providerCount = 0;
     VkResult result = proc(nullptr, &providerCount, nullptr);
     if (result != kVKSuccess) return result;
-    const uint32_t total = providerCount + 1u;
-    if (properties == nullptr) {
-        *count = total;
-        return kVKSuccess;
-    }
-
-    const uint32_t capacity = *count;
     std::vector<VkExtensionProperties> provider(providerCount);
     if (providerCount != 0) {
         uint32_t fetched = providerCount;
         result = proc(nullptr, &fetched, provider.data());
         if (result != kVKSuccess && result != kVKIncomplete) return result;
         providerCount = std::min(providerCount, fetched);
+        provider.resize(providerCount);
+    }
+    const bool providerHasAndroid = std::any_of(
+        provider.begin(), provider.end(), [](const VkExtensionProperties& property) {
+            return std::strncmp(property.extensionName, kAndroidSurfaceExtension,
+                                sizeof(property.extensionName)) == 0;
+        });
+    const uint32_t total = providerCount + (providerHasAndroid ? 0u : 1u);
+    if (properties == nullptr) {
+        *count = total;
+        return kVKSuccess;
     }
 
+    const uint32_t capacity = *count;
     uint32_t written = 0;
     for (; written < capacity && written < providerCount; ++written) {
         properties[written] = provider[written];
     }
-    if (written < capacity) {
+    if (!providerHasAndroid && written < capacity) {
         VkExtensionProperties android{};
         std::strncpy(android.extensionName, kAndroidSurfaceExtension,
                      sizeof(android.extensionName) - 1u);
@@ -534,10 +648,13 @@ VkResult mosaicVkCreateInstance(const VkInstanceCreateInfo* createInfo,
                                 const void* allocator,
                                 VkInstance* instance) {
     using Proc = VkResult (*)(const VkInstanceCreateInfo*, const void*, VkInstance*);
-    auto proc = providerFunction<Proc>("vkCreateInstance");
-    if (proc == nullptr || createInfo == nullptr || instance == nullptr ||
-        createInfo->sType != kVKStructureTypeInstanceCreateInfo) {
-        if (instance != nullptr) *instance = nullptr;
+    auto proc = providerGlobalFunction<Proc>("vkCreateInstance");
+    if (instance == nullptr) return kVKErrorInitializationFailed;
+    *instance = nullptr;
+    if (proc == nullptr || createInfo == nullptr ||
+        createInfo->sType != kVKStructureTypeInstanceCreateInfo ||
+        (createInfo->enabledExtensionCount != 0 &&
+         createInfo->ppEnabledExtensionNames == nullptr)) {
         return kVKErrorInitializationFailed;
     }
 
@@ -554,25 +671,81 @@ VkResult mosaicVkCreateInstance(const VkInstanceCreateInfo* createInfo,
     return proc(&providerInfo, allocator, instance);
 }
 
-VkResult mosaicVkCreateAndroidSurfaceKHR(VkInstance,
+VkResult mosaicVkEnumeratePhysicalDevices(VkInstance instance,
+                                          uint32_t* count,
+                                          VkPhysicalDevice* devices) {
+    using Proc = VkResult (*)(VkInstance, uint32_t*, VkPhysicalDevice*);
+    auto proc = providerInstanceFunction<Proc>(instance, "vkEnumeratePhysicalDevices");
+    if (instance == nullptr || count == nullptr || proc == nullptr) {
+        return kVKErrorInitializationFailed;
+    }
+    const VkResult result = proc(instance, count, devices);
+    if ((result == kVKSuccess || result == kVKIncomplete) && devices != nullptr) {
+        std::lock_guard lock(stateMutex());
+        for (uint32_t index = 0; index < *count; ++index) {
+            if (devices[index] != nullptr) instanceByPhysical()[devices[index]] = instance;
+        }
+    }
+    return result;
+}
+
+VkResult mosaicVkCreateDevice(VkPhysicalDevice physicalDevice,
+                              const void* createInfo,
+                              const void* allocator,
+                              VkDevice* device) {
+    using Proc = VkResult (*)(VkPhysicalDevice, const void*, const void*, VkDevice*);
+    if (device == nullptr) return kVKErrorInitializationFailed;
+    *device = nullptr;
+    const VkInstance instance = instanceForPhysical(physicalDevice);
+    auto proc = providerInstanceFunction<Proc>(instance, "vkCreateDevice");
+    if (physicalDevice == nullptr || instance == nullptr || proc == nullptr) {
+        return kVKErrorInitializationFailed;
+    }
+    const VkResult result = proc(physicalDevice, createInfo, allocator, device);
+    if (result == kVKSuccess && *device != nullptr) {
+        std::lock_guard lock(stateMutex());
+        physicalByDevice()[*device] = physicalDevice;
+    }
+    return result;
+}
+
+void mosaicVkDestroyInstance(VkInstance instance, const void* allocator) {
+    using Proc = void (*)(VkInstance, const void*);
+    if (instance == nullptr) return;
+    {
+        std::lock_guard lock(stateMutex());
+        for (auto it = surfaceMap().begin(); it != surfaceMap().end();) {
+            if (it->second->instance == instance) it = surfaceMap().erase(it);
+            else ++it;
+        }
+        for (auto it = instanceByPhysical().begin(); it != instanceByPhysical().end();) {
+            if (it->second == instance) it = instanceByPhysical().erase(it);
+            else ++it;
+        }
+    }
+    auto proc = providerInstanceFunction<Proc>(instance, "vkDestroyInstance");
+    if (proc != nullptr) proc(instance, allocator);
+}
+
+VkResult mosaicVkCreateAndroidSurfaceKHR(VkInstance instance,
                                          const VkAndroidSurfaceCreateInfoKHR* createInfo,
                                          const void*,
                                          VkSurfaceKHR* surface) {
     if (surface == nullptr) return kVKErrorInitializationFailed;
     *surface = 0;
-    if (createInfo == nullptr || createInfo->sType != kVKStructureTypeAndroidSurfaceCreateInfoKHR ||
+    if (instance == nullptr || createInfo == nullptr ||
+        createInfo->sType != kVKStructureTypeAndroidSurfaceCreateInfoKHR ||
         createInfo->window == nullptr) {
         return kVKErrorInitializationFailed;
     }
     auto nativeWindow = androidNativeWindowRetainResolved(
         static_cast<AndroidNativeWindowRef*>(createInfo->window));
-    if (!nativeWindow) return kVKErrorInitializationFailed;
-
+    if (!nativeWindow || !validExtent(nativeWindow->width(), nativeWindow->height())) {
+        return kVKErrorInitializationFailed;
+    }
     auto semantic = std::make_shared<SemanticSurface>();
-    semantic->width = nativeWindow->width();
-    semantic->height = nativeWindow->height();
+    semantic->instance = instance;
     semantic->window = std::move(nativeWindow);
-    if (!validExtent(semantic->width, semantic->height)) return kVKErrorInitializationFailed;
     SemanticSurface* key = semantic.get();
     {
         std::lock_guard lock(stateMutex());
@@ -582,95 +755,105 @@ VkResult mosaicVkCreateAndroidSurfaceKHR(VkInstance,
     return kVKSuccess;
 }
 
-void mosaicVkDestroySurfaceKHR(VkInstance, VkSurfaceKHR surface, const void*) {
+void mosaicVkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface, const void*) {
     auto* key = reinterpret_cast<SemanticSurface*>(static_cast<uintptr_t>(surface));
     std::lock_guard lock(stateMutex());
-    surfaceMap().erase(key);
+    const auto it = surfaceMap().find(key);
+    if (it != surfaceMap().end() && it->second->instance == instance) surfaceMap().erase(it);
 }
 
-VkResult mosaicVkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice,
+bool surfaceBelongsToPhysical(VkPhysicalDevice physicalDevice,
+                              const std::shared_ptr<SemanticSurface>& surface) {
+    return physicalDevice != nullptr && surface &&
+           instanceForPhysical(physicalDevice) == surface->instance;
+}
+
+VkResult mosaicVkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice physicalDevice,
                                                      uint32_t,
                                                      VkSurfaceKHR surface,
                                                      VkBool32* supported) {
     if (supported == nullptr) return kVKErrorInitializationFailed;
-    *supported = retainSurface(surface) ? 1u : 0u;
-    return retainSurface(surface) ? kVKSuccess : kVKErrorInitializationFailed;
+    auto semantic = retainSurface(surface);
+    *supported = surfaceBelongsToPhysical(physicalDevice, semantic) ? 1u : 0u;
+    return *supported != 0 ? kVKSuccess : kVKErrorInitializationFailed;
 }
 
-VkResult fillSurfaceCapabilities(VkSurfaceKHR surface, VkSurfaceCapabilitiesKHR* capabilities) {
+VkResult fillSurfaceCapabilities(VkPhysicalDevice physicalDevice,
+                                 VkSurfaceKHR surface,
+                                 VkSurfaceCapabilitiesKHR* capabilities) {
     auto semantic = retainSurface(surface);
-    if (!semantic || capabilities == nullptr) return kVKErrorInitializationFailed;
+    if (!surfaceBelongsToPhysical(physicalDevice, semantic) || capabilities == nullptr) {
+        return kVKErrorInitializationFailed;
+    }
     const uint32_t width = semantic->window->width();
     const uint32_t height = semantic->window->height();
     if (!validExtent(width, height)) return kVKErrorOutOfDateKHR;
     capabilities->minImageCount = kMinimumSwapchainImages;
     capabilities->maxImageCount = kMaximumSwapchainImages;
     capabilities->currentExtent = {width, height};
-    capabilities->minImageExtent = {width, height};
-    capabilities->maxImageExtent = {width, height};
+    capabilities->minImageExtent = {1, 1};
+    capabilities->maxImageExtent = {kMaximumExtent, kMaximumExtent};
     capabilities->maxImageArrayLayers = 1;
     capabilities->supportedTransforms = kVKSurfaceTransformIdentityBitKHR;
     capabilities->currentTransform = kVKSurfaceTransformIdentityBitKHR;
     capabilities->supportedCompositeAlpha = kVKCompositeAlphaOpaqueBitKHR;
-    capabilities->supportedUsageFlags = kVKImageUsageTransferSrcBit |
-        kVKImageUsageTransferDstBit | kVKImageUsageSampledBit |
-        kVKImageUsageStorageBit | kVKImageUsageColorAttachmentBit;
+    capabilities->supportedUsageFlags = kSupportedSwapchainUsage;
     return kVKSuccess;
 }
 
-VkResult mosaicVkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice,
-                                                          VkSurfaceKHR surface,
-                                                          VkSurfaceCapabilitiesKHR* capabilities) {
-    return fillSurfaceCapabilities(surface, capabilities);
+VkResult mosaicVkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+    VkPhysicalDevice physicalDevice, VkSurfaceKHR surface,
+    VkSurfaceCapabilitiesKHR* capabilities) {
+    return fillSurfaceCapabilities(physicalDevice, surface, capabilities);
 }
-
 VkResult mosaicVkGetPhysicalDeviceSurfaceCapabilities2KHR(
-    VkPhysicalDevice,
-    const VkPhysicalDeviceSurfaceInfo2KHR* info,
+    VkPhysicalDevice physicalDevice, const VkPhysicalDeviceSurfaceInfo2KHR* info,
     VkSurfaceCapabilities2KHR* capabilities) {
     if (info == nullptr || capabilities == nullptr) return kVKErrorInitializationFailed;
-    return fillSurfaceCapabilities(info->surface, &capabilities->surfaceCapabilities);
+    return fillSurfaceCapabilities(physicalDevice, info->surface,
+                                   &capabilities->surfaceCapabilities);
 }
 
-VkResult mosaicVkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice,
+VkResult mosaicVkGetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice physicalDevice,
                                                      VkSurfaceKHR surface,
                                                      uint32_t* count,
                                                      VkSurfaceFormatKHR* formats) {
-    if (!retainSurface(surface) || count == nullptr) return kVKErrorInitializationFailed;
-    if (formats == nullptr) { *count = 1; return kVKSuccess; }
-    const uint32_t capacity = *count;
-    *count = capacity > 0 ? 1u : 0u;
-    if (capacity == 0) return kVKIncomplete;
-    formats[0] = {kVKFormatB8G8R8A8Unorm, kVKColorSpaceSRGBNonlinearKHR};
-    return kVKSuccess;
-}
-
-VkResult mosaicVkGetPhysicalDeviceSurfaceFormats2KHR(
-    VkPhysicalDevice,
-    const VkPhysicalDeviceSurfaceInfo2KHR* info,
-    uint32_t* count,
-    VkSurfaceFormat2KHR* formats) {
-    if (info == nullptr || !retainSurface(info->surface) || count == nullptr) {
+    auto semantic = retainSurface(surface);
+    if (!surfaceBelongsToPhysical(physicalDevice, semantic) || count == nullptr) {
         return kVKErrorInitializationFailed;
     }
     if (formats == nullptr) { *count = 1; return kVKSuccess; }
     const uint32_t capacity = *count;
-    *count = capacity > 0 ? 1u : 0u;
-    if (capacity == 0) return kVKIncomplete;
-    formats[0].surfaceFormat = {kVKFormatB8G8R8A8Unorm, kVKColorSpaceSRGBNonlinearKHR};
+    if (capacity == 0) { *count = 0; return kVKIncomplete; }
+    formats[0] = {kVKFormatB8G8R8A8Unorm, kVKColorSpaceSRGBNonlinearKHR};
+    *count = 1;
     return kVKSuccess;
 }
-
-VkResult mosaicVkGetPhysicalDeviceSurfacePresentModesKHR(VkPhysicalDevice,
-                                                          VkSurfaceKHR surface,
-                                                          uint32_t* count,
-                                                          uint32_t* modes) {
-    if (!retainSurface(surface) || count == nullptr) return kVKErrorInitializationFailed;
+VkResult mosaicVkGetPhysicalDeviceSurfaceFormats2KHR(
+    VkPhysicalDevice physicalDevice, const VkPhysicalDeviceSurfaceInfo2KHR* info,
+    uint32_t* count, VkSurfaceFormat2KHR* formats) {
+    if (info == nullptr || count == nullptr) return kVKErrorInitializationFailed;
+    auto semantic = retainSurface(info->surface);
+    if (!surfaceBelongsToPhysical(physicalDevice, semantic)) return kVKErrorInitializationFailed;
+    if (formats == nullptr) { *count = 1; return kVKSuccess; }
+    const uint32_t capacity = *count;
+    if (capacity == 0) { *count = 0; return kVKIncomplete; }
+    formats[0].surfaceFormat = {kVKFormatB8G8R8A8Unorm, kVKColorSpaceSRGBNonlinearKHR};
+    *count = 1;
+    return kVKSuccess;
+}
+VkResult mosaicVkGetPhysicalDeviceSurfacePresentModesKHR(
+    VkPhysicalDevice physicalDevice, VkSurfaceKHR surface,
+    uint32_t* count, uint32_t* modes) {
+    auto semantic = retainSurface(surface);
+    if (!surfaceBelongsToPhysical(physicalDevice, semantic) || count == nullptr) {
+        return kVKErrorInitializationFailed;
+    }
     if (modes == nullptr) { *count = 1; return kVKSuccess; }
     const uint32_t capacity = *count;
-    *count = capacity > 0 ? 1u : 0u;
-    if (capacity == 0) return kVKIncomplete;
+    if (capacity == 0) { *count = 0; return kVKIncomplete; }
     modes[0] = kVKPresentModeFIFOKHR;
+    *count = 1;
     return kVKSuccess;
 }
 
@@ -685,28 +868,44 @@ VkResult mosaicVkCreateSwapchainKHR(VkDevice device,
         !MOSAICSharedSurfaceTransportAvailable()) {
         return kVKErrorInitializationFailed;
     }
+    const VkPhysicalDevice physicalDevice = physicalForDevice(device);
     auto surface = retainSurface(createInfo->surface);
-    if (!surface) return kVKErrorInitializationFailed;
+    if (physicalDevice == nullptr || !surfaceBelongsToPhysical(physicalDevice, surface)) {
+        return kVKErrorInitializationFailed;
+    }
     if (createInfo->imageFormat != kVKFormatB8G8R8A8Unorm ||
         createInfo->imageColorSpace != kVKColorSpaceSRGBNonlinearKHR ||
-        createInfo->imageArrayLayers != 1 || createInfo->presentMode != kVKPresentModeFIFOKHR ||
+        createInfo->imageArrayLayers != 1 ||
+        createInfo->presentMode != kVKPresentModeFIFOKHR ||
+        createInfo->preTransform != kVKSurfaceTransformIdentityBitKHR ||
+        createInfo->compositeAlpha != kVKCompositeAlphaOpaqueBitKHR ||
         createInfo->minImageCount < kMinimumSwapchainImages ||
-        createInfo->minImageCount > kMaximumSwapchainImages) {
+        createInfo->minImageCount > kMaximumSwapchainImages ||
+        createInfo->imageUsage == 0 ||
+        (createInfo->imageUsage & ~kSupportedSwapchainUsage) != 0) {
         return kVKErrorInitializationFailed;
     }
     const uint32_t width = surface->window->width();
     const uint32_t height = surface->window->height();
-    if (createInfo->imageExtent.width != width || createInfo->imageExtent.height != height) {
+    if (!validExtent(width, height) || createInfo->imageExtent.width != width ||
+        createInfo->imageExtent.height != height) {
         return kVKErrorOutOfDateKHR;
     }
-    if (createInfo->oldSwapchain != 0 && !retainSwapchain(createInfo->oldSwapchain)) {
-        return kVKErrorInitializationFailed;
+
+    std::shared_ptr<SemanticSwapchain> old;
+    if (createInfo->oldSwapchain != 0) {
+        old = retainSwapchain(createInfo->oldSwapchain);
+        if (!old || old->device != device || old->surface.get() != surface.get()) {
+            return kVKErrorInitializationFailed;
+        }
     }
 
     auto semantic = std::make_shared<SemanticSwapchain>();
     semantic->device = device;
     semantic->surface = std::move(surface);
     semantic->allocator = allocator;
+    semantic->width = width;
+    semantic->height = height;
     semantic->format = createInfo->imageFormat;
     semantic->images.resize(createInfo->minImageCount);
     for (uint32_t index = 0; index < semantic->images.size(); ++index) {
@@ -722,27 +921,27 @@ VkResult mosaicVkCreateSwapchainKHR(VkDevice device,
     {
         std::lock_guard lock(stateMutex());
         swapchainMap().emplace(key, semantic);
+        if (old) old->retired = true;
     }
+    stateCondition().notify_all();
     *swapchain = swapchainHandle(key);
     return kVKSuccess;
 }
 
-void mosaicVkDestroySwapchainKHR(VkDevice device,
-                                 VkSwapchainKHR swapchain,
-                                 const void*) {
+void mosaicVkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain, const void*) {
     auto semantic = retainSwapchain(swapchain);
     if (!semantic || semantic->device != device) return;
     {
         std::lock_guard lock(stateMutex());
+        semantic->retired = true;
         swapchainMap().erase(semantic.get());
     }
+    stateCondition().notify_all();
     destroySwapchainImages(*semantic);
 }
 
-VkResult mosaicVkGetSwapchainImagesKHR(VkDevice device,
-                                       VkSwapchainKHR swapchain,
-                                       uint32_t* count,
-                                       VkImage* images) {
+VkResult mosaicVkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                       uint32_t* count, VkImage* images) {
     auto semantic = retainSwapchain(swapchain);
     if (!semantic || semantic->device != device || count == nullptr) {
         return kVKErrorInitializationFailed;
@@ -755,95 +954,122 @@ VkResult mosaicVkGetSwapchainImagesKHR(VkDevice device,
     return written < total ? kVKIncomplete : kVKSuccess;
 }
 
-VkResult acquireNextImage(VkDevice device,
-                          VkSwapchainKHR swapchain,
-                          uint64_t timeout,
-                          VkSemaphore semaphore,
-                          VkFence fence,
+VkResult acquireNextImage(VkDevice device, VkSwapchainKHR swapchain,
+                          uint64_t timeout, VkSemaphore semaphore, VkFence fence,
                           uint32_t* imageIndex) {
     auto semantic = retainSwapchain(swapchain);
     if (!semantic || semantic->device != device || imageIndex == nullptr) {
         return kVKErrorInitializationFailed;
     }
+    if (!swapchainExtentCurrent(*semantic)) return kVKErrorOutOfDateKHR;
 
     uint32_t selected = UINT32_MAX;
     {
-        std::lock_guard lock(stateMutex());
-        const uint32_t count = static_cast<uint32_t>(semantic->images.size());
-        for (uint32_t offset = 0; offset < count; ++offset) {
-            const uint32_t candidate = (semantic->nextAcquire + offset) % count;
-            if (!semantic->images[candidate].acquired) {
-                semantic->images[candidate].acquired = true;
-                semantic->nextAcquire = (candidate + 1u) % count;
-                selected = candidate;
-                break;
+        std::unique_lock lock(stateMutex());
+        auto ready = [&] { return semantic->retired || hasAvailableImageLocked(*semantic); };
+        if (!ready()) {
+            if (timeout == 0) return kVKNotReady;
+            if (timeout == std::numeric_limits<uint64_t>::max()) {
+                stateCondition().wait(lock, ready);
+            } else {
+                const uint64_t maxNanoseconds = static_cast<uint64_t>(
+                    std::chrono::nanoseconds::max().count());
+                const auto duration = std::chrono::nanoseconds(
+                    static_cast<std::chrono::nanoseconds::rep>(
+                        std::min(timeout, maxNanoseconds)));
+                if (!stateCondition().wait_for(lock, duration, ready)) return kVKTimeout;
             }
         }
+        if (semantic->retired) return kVKErrorOutOfDateKHR;
+        selected = acquireAvailableImageLocked(*semantic);
+        if (selected == UINT32_MAX) return kVKTimeout;
     }
-    if (selected == UINT32_MAX) return timeout == 0 ? kVKNotReady : kVKTimeout;
 
-    const VkResult signalResult = submitAcquireSignal(device, semaphore, fence);
-    if (signalResult != kVKSuccess) {
+    if (!swapchainExtentCurrent(*semantic)) {
         std::lock_guard lock(stateMutex());
         semantic->images[selected].acquired = false;
+        stateCondition().notify_all();
+        return kVKErrorOutOfDateKHR;
+    }
+    const VkResult signalResult = submitAcquireSignal(device, semaphore, fence);
+    if (signalResult != kVKSuccess) {
+        {
+            std::lock_guard lock(stateMutex());
+            semantic->images[selected].acquired = false;
+        }
+        stateCondition().notify_all();
         return signalResult;
     }
     *imageIndex = selected;
     return kVKSuccess;
 }
 
-VkResult mosaicVkAcquireNextImageKHR(VkDevice device,
-                                     VkSwapchainKHR swapchain,
-                                     uint64_t timeout,
-                                     VkSemaphore semaphore,
-                                     VkFence fence,
-                                     uint32_t* imageIndex) {
+VkResult mosaicVkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                     uint64_t timeout, VkSemaphore semaphore,
+                                     VkFence fence, uint32_t* imageIndex) {
     return acquireNextImage(device, swapchain, timeout, semaphore, fence, imageIndex);
 }
-
 VkResult mosaicVkAcquireNextImage2KHR(VkDevice device,
                                       const VkAcquireNextImageInfoKHR* info,
                                       uint32_t* imageIndex) {
-    if (info == nullptr) return kVKErrorInitializationFailed;
+    if (info == nullptr || info->sType != kVKStructureTypeAcquireNextImageInfoKHR ||
+        info->deviceMask != 1) {
+        return kVKErrorInitializationFailed;
+    }
     return acquireNextImage(device, info->swapchain, info->timeout,
                             info->semaphore, info->fence, imageIndex);
 }
 
 VkResult mosaicVkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* presentInfo) {
-    if (queue == nullptr || presentInfo == nullptr || presentInfo->swapchainCount == 0 ||
-        presentInfo->pSwapchains == nullptr || presentInfo->pImageIndices == nullptr) {
+    if (queue == nullptr || presentInfo == nullptr ||
+        presentInfo->sType != kVKStructureTypePresentInfoKHR ||
+        presentInfo->swapchainCount == 0 || presentInfo->pSwapchains == nullptr ||
+        presentInfo->pImageIndices == nullptr ||
+        (presentInfo->waitSemaphoreCount != 0 && presentInfo->pWaitSemaphores == nullptr)) {
         return kVKErrorInitializationFailed;
     }
-
+    const VkDevice queueDevice = deviceForQueue(queue);
+    if (queueDevice == nullptr) return kVKErrorInitializationFailed;
     const VkResult waitResult = waitPresentDependencies(
-        queue, presentInfo->waitSemaphoreCount, presentInfo->pWaitSemaphores);
+        queue, queueDevice, presentInfo->waitSemaphoreCount, presentInfo->pWaitSemaphores);
     if (waitResult != kVKSuccess) return waitResult;
 
     VkResult overall = kVKSuccess;
     for (uint32_t entry = 0; entry < presentInfo->swapchainCount; ++entry) {
         auto semantic = retainSwapchain(presentInfo->pSwapchains[entry]);
         VkResult result = kVKSuccess;
-        if (!semantic || presentInfo->pImageIndices[entry] >= semantic->images.size()) {
+        uint32_t imageIndex = presentInfo->pImageIndices[entry];
+        uint32_t generation = 0;
+        bool releaseImage = false;
+        if (!semantic || semantic->device != queueDevice || imageIndex >= semantic->images.size()) {
             result = kVKErrorOutOfDateKHR;
         } else {
-            const uint32_t imageIndex = presentInfo->pImageIndices[entry];
-            bool acquired = false;
             {
                 std::lock_guard lock(stateMutex());
-                acquired = semantic->images[imageIndex].acquired;
+                if (semantic->retired || !semantic->images[imageIndex].acquired) {
+                    result = semantic->retired ? kVKErrorOutOfDateKHR
+                                               : kVKErrorInitializationFailed;
+                } else {
+                    releaseImage = true;
+                    ++semantic->generation;
+                    if (semantic->generation == 0) semantic->generation = 1;
+                    generation = semantic->generation;
+                }
             }
-            if (!acquired) {
-                result = kVKErrorInitializationFailed;
-            } else {
-                ++semantic->generation;
-                if (semantic->generation == 0) semantic->generation = 1;
+            if (result == kVKSuccess && !swapchainExtentCurrent(*semantic)) {
+                result = kVKErrorOutOfDateKHR;
+            }
+            if (result == kVKSuccess) {
                 const bool consumed = MOSAICSharedSurfaceTransportPresentIndexed(
-                    semantic->surface->window->windowID(), imageIndex, semantic->generation) != 0;
-                result = consumed ? kVKSuccess : kVKErrorOutOfDateKHR;
-                if (consumed) {
+                    semantic->surface->window->windowID(), imageIndex, generation) != 0;
+                if (!consumed) result = kVKErrorOutOfDateKHR;
+            }
+            if (releaseImage) {
+                {
                     std::lock_guard lock(stateMutex());
                     semantic->images[imageIndex].acquired = false;
                 }
+                stateCondition().notify_all();
             }
         }
         if (presentInfo->pResults != nullptr) presentInfo->pResults[entry] = result;
@@ -852,44 +1078,41 @@ VkResult mosaicVkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* presentI
     return overall;
 }
 
-void mosaicVkGetDeviceQueue(VkDevice device,
-                            uint32_t queueFamilyIndex,
-                            uint32_t queueIndex,
-                            VkQueue* queue) {
+void recordQueue(VkDevice device, VkQueue queue) {
+    if (device == nullptr || queue == nullptr) return;
+    std::lock_guard lock(stateMutex());
+    firstQueueByDevice().try_emplace(device, queue);
+    deviceByQueue()[queue] = device;
+}
+void mosaicVkGetDeviceQueue(VkDevice device, uint32_t queueFamilyIndex,
+                            uint32_t queueIndex, VkQueue* queue) {
     using Proc = void (*)(VkDevice, uint32_t, uint32_t, VkQueue*);
-    auto proc = providerFunction<Proc>("vkGetDeviceQueue");
     if (queue == nullptr) return;
     *queue = nullptr;
+    auto proc = providerDeviceFunction<Proc>(device, "vkGetDeviceQueue");
     if (proc == nullptr) return;
     proc(device, queueFamilyIndex, queueIndex, queue);
-    if (*queue != nullptr) {
-        std::lock_guard lock(stateMutex());
-        firstQueueByDevice().try_emplace(device, *queue);
-        deviceByQueue()[*queue] = device;
-    }
+    recordQueue(device, *queue);
 }
-
 void mosaicVkGetDeviceQueue2(VkDevice device, const void* queueInfo, VkQueue* queue) {
     using Proc = void (*)(VkDevice, const void*, VkQueue*);
-    auto proc = providerFunction<Proc>("vkGetDeviceQueue2");
     if (queue == nullptr) return;
     *queue = nullptr;
+    auto proc = providerDeviceFunction<Proc>(device, "vkGetDeviceQueue2");
     if (proc == nullptr) return;
     proc(device, queueInfo, queue);
-    if (*queue != nullptr) {
-        std::lock_guard lock(stateMutex());
-        firstQueueByDevice().try_emplace(device, *queue);
-        deviceByQueue()[*queue] = device;
-    }
+    recordQueue(device, *queue);
 }
 
 void mosaicVkDestroyDevice(VkDevice device, const void* allocator) {
     using Proc = void (*)(VkDevice, const void*);
+    if (device == nullptr) return;
     std::vector<std::shared_ptr<SemanticSwapchain>> doomed;
     {
         std::lock_guard lock(stateMutex());
         for (auto it = swapchainMap().begin(); it != swapchainMap().end();) {
             if (it->second->device == device) {
+                it->second->retired = true;
                 doomed.push_back(it->second);
                 it = swapchainMap().erase(it);
             } else {
@@ -901,62 +1124,68 @@ void mosaicVkDestroyDevice(VkDevice device, const void* allocator) {
             if (it->second == device) it = deviceByQueue().erase(it);
             else ++it;
         }
+        physicalByDevice().erase(device);
     }
+    stateCondition().notify_all();
     for (auto& swapchain : doomed) destroySwapchainImages(*swapchain);
-    auto proc = providerFunction<Proc>("vkDestroyDevice");
+    auto proc = providerDeviceFunction<Proc>(device, "vkDestroyDevice");
     if (proc != nullptr) proc(device, allocator);
+}
+
+bool isGlobalSemanticSymbol(std::string_view symbol) noexcept {
+    return symbol == "vkEnumerateInstanceExtensionProperties" ||
+           symbol == "vkCreateInstance" || symbol == "vkGetInstanceProcAddr";
+}
+bool isDeviceSemanticSymbol(std::string_view symbol) noexcept {
+    constexpr std::array<std::string_view, 10> names = {
+        "vkGetDeviceProcAddr", "vkGetDeviceQueue", "vkGetDeviceQueue2", "vkDestroyDevice",
+        "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR",
+        "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR", "vkQueuePresentKHR",
+    };
+    return std::find(names.begin(), names.end(), symbol) != names.end();
 }
 
 PFN_vkVoidFunction mosaicVkGetInstanceProcAddr(VkInstance instance, const char* name) {
     if (name == nullptr || name[0] == '\0') return nullptr;
-    if (void* semantic = resolveAndroidVulkanSemanticSymbol(name)) {
+    const std::string_view symbol(name);
+    if (void* semantic = resolveAndroidVulkanSemanticSymbol(symbol)) {
+        if (instance == nullptr && !isGlobalSemanticSymbol(symbol)) return nullptr;
         PFN_vkVoidFunction result = nullptr;
         std::memcpy(&result, &semantic, sizeof(result));
         return result;
     }
-    using GIPA = PFN_vkVoidFunction (*)(VkInstance, const char*);
-    auto gipa = providerFunction<GIPA>("vkGetInstanceProcAddr");
+    auto gipa = providerGIPA();
     return gipa != nullptr ? gipa(instance, name) : nullptr;
 }
 
 PFN_vkVoidFunction mosaicVkGetDeviceProcAddr(VkDevice device, const char* name) {
     if (device == nullptr || name == nullptr || name[0] == '\0') return nullptr;
-    if (void* semantic = resolveAndroidVulkanSemanticSymbol(name)) {
-        PFN_vkVoidFunction result = nullptr;
-        std::memcpy(&result, &semantic, sizeof(result));
-        return result;
+    const std::string_view symbol(name);
+    if (isDeviceSemanticSymbol(symbol)) {
+        if (void* semantic = resolveAndroidVulkanSemanticSymbol(symbol)) {
+            PFN_vkVoidFunction result = nullptr;
+            std::memcpy(&result, &semantic, sizeof(result));
+            return result;
+        }
     }
-    using GDPA = PFN_vkVoidFunction (*)(VkDevice, const char*);
-    auto gdpa = providerFunction<GDPA>("vkGetDeviceProcAddr");
+    auto gdpa = providerGDPA();
     return gdpa != nullptr ? gdpa(device, name) : nullptr;
 }
 
 }  // namespace
 
 bool isAndroidVulkanSemanticSymbol(std::string_view symbol) noexcept {
-    constexpr std::array<std::string_view, 20> kSymbols = {
-        "vkEnumerateInstanceExtensionProperties",
-        "vkCreateInstance",
-        "vkGetInstanceProcAddr",
-        "vkGetDeviceProcAddr",
-        "vkGetDeviceQueue",
-        "vkGetDeviceQueue2",
-        "vkDestroyDevice",
-        "vkCreateAndroidSurfaceKHR",
-        "vkDestroySurfaceKHR",
-        "vkGetPhysicalDeviceSurfaceSupportKHR",
-        "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
-        "vkGetPhysicalDeviceSurfaceCapabilities2KHR",
-        "vkGetPhysicalDeviceSurfaceFormatsKHR",
-        "vkGetPhysicalDeviceSurfaceFormats2KHR",
-        "vkGetPhysicalDeviceSurfacePresentModesKHR",
-        "vkCreateSwapchainKHR",
-        "vkDestroySwapchainKHR",
-        "vkGetSwapchainImagesKHR",
-        "vkAcquireNextImageKHR",
-        "vkQueuePresentKHR",
+    constexpr std::array<std::string_view, 24> kSymbols = {
+        "vkEnumerateInstanceExtensionProperties", "vkCreateInstance", "vkDestroyInstance",
+        "vkEnumeratePhysicalDevices", "vkCreateDevice", "vkGetInstanceProcAddr",
+        "vkGetDeviceProcAddr", "vkGetDeviceQueue", "vkGetDeviceQueue2", "vkDestroyDevice",
+        "vkCreateAndroidSurfaceKHR", "vkDestroySurfaceKHR",
+        "vkGetPhysicalDeviceSurfaceSupportKHR", "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+        "vkGetPhysicalDeviceSurfaceCapabilities2KHR", "vkGetPhysicalDeviceSurfaceFormatsKHR",
+        "vkGetPhysicalDeviceSurfaceFormats2KHR", "vkGetPhysicalDeviceSurfacePresentModesKHR",
+        "vkCreateSwapchainKHR", "vkDestroySwapchainKHR", "vkGetSwapchainImagesKHR",
+        "vkAcquireNextImageKHR", "vkAcquireNextImage2KHR", "vkQueuePresentKHR",
     };
-    if (symbol == "vkAcquireNextImage2KHR") return true;
     return std::find(kSymbols.begin(), kSymbols.end(), symbol) != kSymbols.end();
 }
 
@@ -964,6 +1193,9 @@ void* resolveAndroidVulkanSemanticSymbol(std::string_view symbol) noexcept {
     if (symbol.empty() || symbol.find('\0') != std::string_view::npos) return nullptr;
     if (symbol == "vkEnumerateInstanceExtensionProperties") return functionAddress(&mosaicVkEnumerateInstanceExtensionProperties);
     if (symbol == "vkCreateInstance") return functionAddress(&mosaicVkCreateInstance);
+    if (symbol == "vkDestroyInstance") return functionAddress(&mosaicVkDestroyInstance);
+    if (symbol == "vkEnumeratePhysicalDevices") return functionAddress(&mosaicVkEnumeratePhysicalDevices);
+    if (symbol == "vkCreateDevice") return functionAddress(&mosaicVkCreateDevice);
     if (symbol == "vkGetInstanceProcAddr") return functionAddress(&mosaicVkGetInstanceProcAddr);
     if (symbol == "vkGetDeviceProcAddr") return functionAddress(&mosaicVkGetDeviceProcAddr);
     if (symbol == "vkGetDeviceQueue") return functionAddress(&mosaicVkGetDeviceQueue);
