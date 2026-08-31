@@ -5,6 +5,8 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: prefer existing ANGLE/MoltenVK Metal providers and IOSurface presentation.
+ * - 2026-08-31: accept the host WindowServer instead of creating parallel production state.
  * - 2026-08-31: bound window geometry before integer protocol conversion.
  * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
  * - 2026-08-31: keep Android device-protected storage inside the existing writable app root.
@@ -15,6 +17,7 @@
 
 #include <mosaic/core/GuestWindowProtocol.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
+#include <mosaic/graphics/PresentationBridge.h>
 
 #include <cmath>
 #include <filesystem>
@@ -72,6 +75,55 @@ uint32_t graphicsAPI(AndroidGraphicsAPI api) {
         case AndroidGraphicsAPI::Raster: return MOSAICGraphicsAPIRaster;
     }
     return MOSAICGraphicsAPIUnknown;
+}
+
+uint32_t preferredBackend(AndroidGraphicsAPI api) noexcept {
+    // These are not Android implementations. They are the existing Mosaic
+    // providers staged from third_party by tools/stage_graphics_providers.py.
+    // The generic graphics registry still validates availability, quarantine
+    // and runtime readiness and supplies its own fallback chain.
+    switch (api) {
+        case AndroidGraphicsAPI::OpenGLES:
+            return MOSAICGraphicsBackendANGLE;
+        case AndroidGraphicsAPI::Vulkan:
+            return MOSAICGraphicsBackendMoltenVK;
+        case AndroidGraphicsAPI::Raster:
+            return MOSAICGraphicsBackendNativeCoreGraphics;
+    }
+    return MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+}
+
+bool metalBackedBackend(uint32_t backend) noexcept {
+    return backend == MOSAICGraphicsBackendNativeMetal ||
+           backend == MOSAICGraphicsBackendANGLE ||
+           backend == MOSAICGraphicsBackendMoltenVK ||
+           backend == MOSAICGraphicsBackendDawnMetal;
+}
+
+bool hardwareBackend(uint32_t backend) noexcept {
+    return backend != MOSAICGraphicsBackendSoftwareRaster &&
+           backend != MOSAICGraphicsBackendHeadless &&
+           backend != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
+}
+
+core::Status selectPresentation(AndroidGraphicsSelection& out) {
+    graphics::PresentationRequirements requirements;
+    requirements.requireGPU = true;
+    requirements.requireCrossProcess = true;
+    requirements.preferZeroCopy = true;
+    requirements.preferLowLatency = true;
+    requirements.allowCPUReadback = false;
+    requirements.allowHeadless = false;
+
+    const auto selected = graphics::PresentationBridge::selectTransport(requirements);
+    if (!selected.has_value()) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "Android requires Mosaic GPU cross-process presentation");
+    }
+
+    out.presentationTransport = static_cast<uint32_t>(*selected);
+    out.presentationName.assign(graphics::PresentationBridge::transportName(*selected));
+    return core::Status::ok();
 }
 
 const char* priorityName(AndroidLogPriority priority) {
@@ -178,12 +230,22 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     status = sandbox.configure(std::move(roots));
     if (!status) return status;
 
+    windowserver::WindowServer* sharedWindowServer = config.windowServer;
+
     MosaicAndroidBackend candidate;
     candidate.config_ = std::move(config);
     candidate.container_ = std::move(container);
     candidate.sandbox_ = std::move(sandbox);
     candidate.vfs_ = std::move(vfs);
-    candidate.windowServer_ = std::make_unique<windowserver::WindowServer>();
+    if (sharedWindowServer != nullptr) {
+        candidate.windowServer_ = sharedWindowServer;
+    } else {
+        // Standalone tests/tools still get the real Mosaic WindowServer, never
+        // an Android-specific window model. Production hosts should inject the
+        // workspace-owned server above so all runtimes share one authority.
+        candidate.ownedWindowServer_ = std::make_unique<windowserver::WindowServer>();
+        candidate.windowServer_ = candidate.ownedWindowServer_.get();
+    }
     out = std::move(candidate);
     return core::Status::ok();
 }
@@ -245,20 +307,30 @@ core::Status MosaicAndroidBackend::selectGraphicsBackend(AndroidGraphicsAPI api,
     requirements.presentation = presentation ? 1 : 0;
     requirements.offscreen = presentation ? 0 : 1;
     requirements.compute = api == AndroidGraphicsAPI::Vulkan ? 1 : 0;
-    requirements.sharedContexts = 1;
+    // Vulkan has no GL-style shared-context contract. Requiring it here used to
+    // reject Mosaic's existing MoltenVK provider even when it was ready.
+    requirements.sharedContexts = api == AndroidGraphicsAPI::OpenGLES ? 1 : 0;
     requirements.externalMemory = 0;
     requirements.allowTranslation = 1;
     requirements.allowSoftware = 1;
     requirements.allowHeadless = presentation ? 0 : 1;
 
     uint32_t backend = MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
-    if (!MOSAICGraphicsSelectBackendForProcess(&requirements, &backend)) {
+    if (!MOSAICGraphicsSelectBackend(&requirements, preferredBackend(api), &backend)) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "no Mosaic graphics backend satisfies Android requirements");
     }
+
     const char* name = MOSAICGraphicsBackendGetName(backend);
     out.mosaicBackend = backend;
     out.backendName = name != nullptr ? name : "unknown";
+    out.hardwareAccelerated = hardwareBackend(backend);
+    out.metalBacked = metalBackedBackend(backend);
+
+    if (presentation) {
+        auto status = selectPresentation(out);
+        if (!status) return status;
+    }
     return core::Status::ok();
 }
 
