@@ -1,9 +1,10 @@
-name: Hosted WebKit Contract
+name: Hosted System WebKit Contract
 
 on:
   pull_request:
     paths:
       - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
       - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
@@ -16,6 +17,7 @@ on:
     branches: [main]
     paths:
       - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
       - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
       - 'apps/mobile-host/MosaicGuestConsoleController+HostedWebView*'
@@ -43,7 +45,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-      - name: Hosted WebKit architecture contract
+      - name: Hosted system WebKit architecture contract
         run: python3 tests/hosted_webkit_contract.py
 
   iphoneos-facade-syntax:
@@ -60,7 +62,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
           git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
-      - name: Compile hosted WebKit guest facade against iPhoneOS
+      - name: Compile system WebKit guest facade against iPhoneOS
         shell: bash
         run: |
           set -euo pipefail
@@ -71,7 +73,7 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
-      - name: Compile hosted WebKit mobile-host provider against iPhoneOS
+      - name: Compile native system WebKit provider against iPhoneOS
         shell: bash
         run: |
           set -euo pipefail
