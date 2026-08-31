@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: composes the baseline hosted WebKit ABI with Rust/Wry lifecycle,
- *         native data-store and blocking-run-loop edge contracts.
+ *         native data-store, data-store-mode and blocking-run-loop contracts.
  */
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
@@ -16,4 +16,5 @@
 #undef MosaicHostedWebViewHandleControlPayload
 
 #include "MosaicHostedWebKitCookies.inc"
+#include "MosaicHostedWebKitDataStoreModes.inc"
 #include "MosaicRustBlockingRunLoop.inc"
