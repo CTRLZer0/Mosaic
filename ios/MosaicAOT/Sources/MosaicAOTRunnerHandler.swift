@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared Apple guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-31 — activate/shutdown the shared per-window backend inside the generation-bound launch scope.
  * - 2026-08-31 — bootstrap native iOS/iPadOS apps in the existing generation-bound runner.
  * - 2026-08-31 — bind native Documents/Library state to the shared per-app VFS AppData root.
  * - 2026-08-29 — validate/forward guest argv and wipe private runner state per generation.
@@ -17,6 +18,12 @@ import Foundation
 
 @_silgen_name("MosaicRunnerInstallGuestMainBundle")
 private func MosaicRunnerInstallGuestMainBundle(_ bundlePath: UnsafePointer<CChar>) -> Int32
+
+@_silgen_name("MosaicRunnerActivateNativeRuntimeBridge")
+private func MosaicRunnerActivateNativeRuntimeBridge()
+
+@_silgen_name("MosaicRunnerShutdownNativeRuntimeBridge")
+private func MosaicRunnerShutdownNativeRuntimeBridge()
 
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
@@ -234,17 +241,26 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 defer { _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory) }
 
                 return try self.captureOutput(to: outputURL) {
+                    if nativeMobileGuest {
+                        MosaicRunnerActivateNativeRuntimeBridge()
+                    }
+                    defer {
+                        if nativeMobileGuest {
+                            MosaicRunnerShutdownNativeRuntimeBridge()
+                        }
+                    }
+
                     try? self.writeProgress(
                         phase: "running",
                         message: nativeMobileGuest
-                            ? "Runner isolato; bootstrap UIKit dell'app…"
+                            ? "Runner isolato; bootstrap UIKit dell'app sul window backend Mosaic…"
                             : "Runner isolato; caricamento del guest…",
                         startedAt: startedAt,
                         to: responseURL
                     )
 
                     let loadedShims = nativeMobileGuest
-                        ? ["UIKit[native]"]
+                        ? ["UIKit[native]", "WindowBackend[shared]"]
                         : self.installCompatibilityShims()
                     let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) mode=\(nativeMobileGuest ? "uikit" : "macos") cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
