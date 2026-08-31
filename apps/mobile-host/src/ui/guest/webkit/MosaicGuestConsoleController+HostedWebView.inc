@@ -19,6 +19,7 @@
 #include "MosaicGuestConsoleController+HostedWebViewModernJavaScript.inc"
 #include "MosaicGuestConsoleController+HostedWebViewModernOrdering.inc"
 #include "MosaicGuestConsoleController+HostedWebViewDownloads.inc"
+#include "MosaicGuestConsoleController+HostedWebViewDownloadResume.inc"
 #include "MosaicGuestConsoleController+HostedWebViewAuthentication.inc"
 #include "MosaicGuestConsoleController+HostedWebViewNavigation.inc"
 #include "MosaicGuestConsoleController+HostedWebViewFind.inc"
