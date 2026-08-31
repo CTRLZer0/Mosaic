@@ -5,6 +5,7 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: gate Apple Activity window creation on NativeMetal + IOSurface presentation.
  * - 2026-08-31: route Mosaic-owned Android framework UI directly to Native Metal.
  * - 2026-08-31: prefer existing ANGLE/MoltenVK Metal providers and IOSurface presentation.
  * - 2026-08-31: accept the host WindowServer instead of creating parallel production state.
@@ -341,6 +342,28 @@ core::Status MosaicAndroidBackend::selectGraphicsBackend(AndroidGraphicsAPI api,
 AndroidWindowID MosaicAndroidBackend::createWindow(std::string title,
                                                    windowserver::WindowFrame frame) {
     if (windowServer_ == nullptr) return 0;
+
+#if defined(__APPLE__)
+    // Creating an Android top-level window is the first point where framework UI
+    // becomes presentable. Resolve the existing Mosaic graphics stack here so
+    // an Activity can never acquire WindowServer identity and then silently use
+    // a parallel Android renderer. The provider/presentation implementations
+    // remain entirely owned by mosaic::graphics and the shared mobile compositor.
+    if (!platformGraphicsReady_) {
+        AndroidGraphicsSelection selection;
+        const auto status = selectGraphicsBackend(AndroidGraphicsAPI::PlatformUI,
+                                                  true, selection);
+        if (!status || !selection.hardwareAccelerated || !selection.metalBacked ||
+            selection.mosaicBackend != MOSAICGraphicsBackendNativeMetal ||
+            selection.presentationTransport != static_cast<uint32_t>(
+                graphics::PresentationTransport::IOSurface)) {
+            return 0;
+        }
+        platformGraphics_ = std::move(selection);
+        platformGraphicsReady_ = true;
+    }
+#endif
+
     return windowServer_->createWindow(std::move(title), frame);
 }
 
