@@ -6,6 +6,7 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
+ * - 2026-09-01: add one-lock metadata snapshots for resize-sensitive callers.
  * - 2026-09-01: synchronize metadata reads with geometry/recreation writes.
  * - 2026-08-31: add drawable-only WSI target creation for EGL/Vulkan.
  * - 2026-08-31: auto-retain registered production backend for by-reference creation.
@@ -194,24 +195,30 @@ core::Status AndroidNativeWindow::createGraphicsDrawable(AndroidGraphicsAPI api,
     return makeGraphicsTarget(api, true, out);
 }
 
-AndroidWindowID AndroidNativeWindow::windowID() const noexcept {
+AndroidNativeWindowSnapshot AndroidNativeWindow::snapshot() const noexcept {
     std::lock_guard<std::mutex> lockGuard(mutex_);
-    return config_.windowID;
+    AndroidNativeWindowSnapshot snapshot;
+    snapshot.windowID = config_.windowID;
+    snapshot.width = config_.width;
+    snapshot.height = config_.height;
+    snapshot.format = config_.format;
+    return snapshot;
+}
+
+AndroidWindowID AndroidNativeWindow::windowID() const noexcept {
+    return snapshot().windowID;
 }
 
 uint32_t AndroidNativeWindow::width() const noexcept {
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    return config_.width;
+    return snapshot().width;
 }
 
 uint32_t AndroidNativeWindow::height() const noexcept {
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    return config_.height;
+    return snapshot().height;
 }
 
 AndroidNativeWindowFormat AndroidNativeWindow::format() const noexcept {
-    std::lock_guard<std::mutex> lockGuard(mutex_);
-    return config_.format;
+    return snapshot().format;
 }
 
 bool AndroidNativeWindow::locked() const noexcept {
