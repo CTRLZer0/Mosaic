@@ -10,6 +10,8 @@
 - `Resources/` — resources copied into the mobile bundle.
 - `CMakeLists.txt` — target definition and explicit source registration.
 
+`MosaicMobile.entitlements` at the root is a compatibility symlink to `config/MosaicMobile.entitlements` for existing packaging/CI consumers. New code must reference the canonical `config/` path; the alias can be removed once those external consumers are migrated.
+
 ## Organization rules
 
 1. New headers belong under `include/<area>/<category>/`; do not add headers to the mobile-host root.
