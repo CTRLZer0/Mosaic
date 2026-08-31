@@ -44,6 +44,21 @@ void initialize(AOT32IRInstruction& out,
     out.fallthroughPC = guestPC + guestSize;
 }
 
+int32_t decodeThumbBranch25(uint16_t upper, uint16_t lower) {
+    // Thumb-2 B.W / BL immediate layout:
+    // S:I1:I2:imm10:imm11:0, with I1=~(J1^S), I2=~(J2^S).
+    // This matches the AArch32 relocation layout used by established toolchains.
+    const uint32_t sign = (upper >> 10U) & 1U;
+    const uint32_t j1 = (lower >> 13U) & 1U;
+    const uint32_t j2 = (lower >> 11U) & 1U;
+    const uint32_t i1 = (~(j1 ^ sign)) & 1U;
+    const uint32_t i2 = (~(j2 ^ sign)) & 1U;
+    const uint32_t encoded = (sign << 24U) | (i1 << 23U) | (i2 << 22U) |
+                             ((static_cast<uint32_t>(upper) & 0x03FFU) << 12U) |
+                             ((static_cast<uint32_t>(lower) & 0x07FFU) << 1U);
+    return signExtend(encoded, 25);
+}
+
 }  // namespace
 
 uint8_t Arm32Decoder::thumbInstructionSize(uint16_t firstHalfword) {
@@ -188,6 +203,41 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
     }
 
     return unsupported("Thumb-16 instruction is not implemented by the AOT32 decoder yet");
+}
+
+core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC,
+                                         uint16_t firstHalfword,
+                                         uint16_t secondHalfword,
+                                         AOT32IRInstruction& out) {
+    if ((guestPC & 1U) != 0) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "Thumb-2 instruction PC is not 2-byte aligned");
+    }
+    if (thumbInstructionSize(firstHalfword) != 4U) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "16-bit Thumb instruction routed through Thumb-2 decoder");
+    }
+
+    initialize(out, guestPC, 4, AOT32BlockMode::Thumb);
+    out.condition = AOT32Condition::Always;
+    out.targetMode = AOT32TargetMode::Thumb;
+
+    // B.W T4 and BL T1 share the 25-bit signed immediate layout. Fixed bits in
+    // the second halfword distinguish 10-J1-1-J2 (B.W) from 11-J1-1-J2 (BL).
+    // Conditional B.W uses a different lower fixed pattern and is intentionally
+    // rejected until its 20-bit immediate/condition form is implemented.
+    if ((firstHalfword & 0xF800U) == 0xF000U) {
+        const uint16_t branchClass = secondHalfword & 0xD000U;
+        if (branchClass == 0x9000U || branchClass == 0xD000U) {
+            out.op = branchClass == 0xD000U ? AOT32IROp::CallDirect
+                                             : AOT32IROp::BranchDirect;
+            const int32_t offset = decodeThumbBranch25(firstHalfword, secondHalfword);
+            out.targetPC = addSigned(guestPC + 4U, offset) & ~1U;
+            return core::Status::ok();
+        }
+    }
+
+    return unsupported("Thumb-2 instruction is not implemented by the AOT32 decoder yet");
 }
 
 }  // namespace mosaic::legacy32
