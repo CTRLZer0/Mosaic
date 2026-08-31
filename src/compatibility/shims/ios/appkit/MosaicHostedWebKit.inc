@@ -70,6 +70,8 @@
 
 #include "MosaicHostedWebKitSharedDataStore.inc"
 #include "MosaicHostedWebKitProcessPool.inc"
+#include "MosaicLegacyWebKitAdapter.inc"
+#include "MosaicHostedWebKitConfiguration.inc"
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadNewWindows
 #include "MosaicHostedWebKitNewWindows.inc"
@@ -77,10 +79,9 @@
 
 // Frame snapshots wrap the complete control chain, including synchronous
 // new-window callbacks, and deliberately provide the one unrenamed entry point
-// consumed by MosaicAppKitInput.m.
+// consumed by MosaicAppKitInput.m. Keep Configuration -> NewWindows -> Ordering
+// source order intact because those modules chain the same WKWebView initializer.
 #include "MosaicHostedWebKitFrameSnapshots.inc"
 
-#include "MosaicLegacyWebKitAdapter.inc"
-#include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitOrdering.inc"
 #include "MosaicRustBlockingRunLoop.inc"
