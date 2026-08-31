@@ -57,7 +57,16 @@ int main() {
     assert(first.block.functionName.find("mosaic_xec_hot_") == 0);
     assert(first.block.source.find("switch") == std::string::npos);
     assert(first.block.source.find("while") == std::string::npos);
-    assert(first.block.source.find("state.registers[2] = state.registers[0] + state.registers[1]") != std::string::npos);
+
+    // Register values stay in private shader variables through the block. r0/r1
+    // are locally defined and therefore do not need device-state loads; r3 is a
+    // true live-in and is loaded once.
+    assert(first.block.source.find("ulong r0 = 0ul") != std::string::npos);
+    assert(first.block.source.find("ulong r1 = 0ul") != std::string::npos);
+    assert(first.block.source.find("ulong r3 = state.registers[3]") != std::string::npos);
+    assert(first.block.source.find("r2 = r0 + r1") != std::string::npos);
+    assert(first.block.source.find("state.registers[2] = state.registers[0] +") == std::string::npos);
+    assert(first.block.source.find("state.registers[2] = r2") != std::string::npos);
     assert(first.block.source.find("xec_store_u64") != std::string::npos);
     assert(first.block.source.find("submittedContextCount") != std::string::npos);
 
@@ -86,9 +95,13 @@ int main() {
     assert(flow.block.functionName.find("mosaic_xec_flow_") == 0);
     assert(flow.block.source.find("threadgroup_position_in_grid") != std::string::npos);
     assert(flow.block.source.find("thread_index_in_threadgroup") != std::string::npos);
+    assert(flow.block.source.find("threadgroup ulong localRegisters[32]") != std::string::npos);
+    assert(flow.block.source.find("threadgroup_barrier(mem_threadgroup)") != std::string::npos);
     assert(flow.block.source.find("threadgroup_barrier(mem_device)") != std::string::npos);
+    assert(flow.block.source.find("state.registers[6] = localRegisters[6]") != std::string::npos);
     assert(flow.block.source.find("switch") == std::string::npos);
     assert(flow.block.source.find("while") == std::string::npos);
+    assert(flow.block.contentHash != first.block.contentHash);
 
     const auto memoryFlow = buildMetalRegisterDataflowSource(straightLine);
     assert(!memoryFlow.succeeded());
