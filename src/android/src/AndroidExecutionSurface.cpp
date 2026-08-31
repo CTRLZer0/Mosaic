@@ -11,6 +11,7 @@
  * - frameworks/base/core/java/android/view/Surface.java
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-08-31: expose shared ownership for ANativeWindow acquire/release semantics.
  * - 2026-08-31: add reusable SurfaceView/Holder/Surface materialization.
  * - 2026-08-31: initial Activity -> SurfaceView -> Surface -> ANativeWindow binding.
  */
@@ -37,9 +38,6 @@ core::Status AndroidExecutionContext::bindActivityWindow(
     if (activityObject == nullptr) {
         return invalid("Android Activity window binding requires a valid object");
     }
-    // App-defined Activity subclasses are allocated before executeActivityOnCreate
-    // marks their semantic kind. Binding the already-created WindowServer window
-    // is itself sufficient evidence that this object is the Activity instance.
     if (activityObject->kind != AndroidObjectKind::Activity &&
         activityObject->kind != AndroidObjectKind::Generic) {
         return invalid("Android Activity window binding received an incompatible object");
@@ -187,6 +185,13 @@ const AndroidNativeWindow* AndroidExecutionContext::nativeWindowForSurface(
     AndroidObjectHandle surface) const noexcept {
     const auto iterator = surfaceWindows_.find(surface);
     return iterator == surfaceWindows_.end() ? nullptr : iterator->second.get();
+}
+
+std::shared_ptr<AndroidNativeWindow> AndroidExecutionContext::retainNativeWindowForSurface(
+    AndroidObjectHandle surface) const noexcept {
+    const auto iterator = surfaceWindows_.find(surface);
+    return iterator == surfaceWindows_.end() ? std::shared_ptr<AndroidNativeWindow>{}
+                                             : iterator->second;
 }
 
 }  // namespace mosaic::android
