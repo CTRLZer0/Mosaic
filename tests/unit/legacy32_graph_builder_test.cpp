@@ -1,0 +1,107 @@
+/*
+ * Mosaic — AOT32 graph discovery contracts.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/legacy32/AOT32GraphBuilder.h>
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <span>
+
+using namespace mosaic::legacy32;
+
+int main() {
+    GuestAddressSpace memory;
+    const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
+    assert(memory.map(0x1000U, GuestAddressSpace::kPageSize, rwx));
+    assert(memory.map(0x2000U, GuestAddressSpace::kPageSize, rwx));
+
+    {
+        // 1000: MOVS r0,#1
+        // 1002: B 1008
+        // 1008: SVC #0x80
+        // 100a: B 100a
+        constexpr std::array<uint8_t, 12> code = {
+            0x01, 0x20,
+            0x01, 0xE0,
+            0x00, 0xBF,
+            0x00, 0xBF,
+            0x80, 0xDF,
+            0xFE, 0xE7,
+        };
+        assert(memory.write(0x1000U, std::span<const uint8_t>(code)));
+    }
+
+    {
+        // 2000: CMP r0,#0
+        // 2002: BNE 2008
+        // 2004: B 2004     (conditional fallthrough block)
+        // 2008: B 2008     (taken block)
+        constexpr std::array<uint8_t, 10> code = {
+            0x00, 0x28,
+            0x01, 0xD1,
+            0xFE, 0xE7,
+            0x00, 0xBF,
+            0xFE, 0xE7,
+        };
+        assert(memory.write(0x2000U, std::span<const uint8_t>(code)));
+    }
+
+    assert(memory.protect(0x1000U, GuestAddressSpace::kPageSize,
+                          MemoryAccess::Read | MemoryAccess::Execute));
+    assert(memory.protect(0x2000U, GuestAddressSpace::kPageSize,
+                          MemoryAccess::Read | MemoryAccess::Execute));
+
+    const auto registers = AOT32RegisterMap::mosaicDefault();
+    AOT32GraphBuildConfig config;
+    config.maximumBlocks = 16;
+    config.maximumInstructionsPerBlock = 16;
+    config.maximumBytesPerBlock = 64;
+
+    {
+        AOT32CompiledGraph graph;
+        const auto status = AOT32GraphBuilder::build(
+            memory, {0x1000U, AOT32BlockMode::Thumb}, config, registers, graph);
+        assert(status);
+        assert(graph.blocks.size() == 3U);
+        assert(graph.blocks[0].key.guestPC == 0x1000U);
+        assert(graph.blocks[1].key.guestPC == 0x1008U);
+        assert(graph.blocks[2].key.guestPC == 0x100AU);
+        assert(graph.blocks[0].emitted.words.size() == 10U); // MOVS lowering
+        assert(graph.blocks[0].emitted.terminal.op == AOT32IROp::BranchDirect);
+        assert(graph.blocks[1].emitted.terminal.op == AOT32IROp::SupervisorCall);
+        assert(graph.blocks[2].emitted.terminal.targetPC == 0x100AU);
+    }
+
+    {
+        AOT32CompiledGraph graph;
+        const auto status = AOT32GraphBuilder::build(
+            memory, {0x2000U, AOT32BlockMode::Thumb}, config, registers, graph);
+        assert(status);
+        assert(graph.blocks.size() == 3U);
+        assert(graph.blocks[0].key.guestPC == 0x2000U);
+        assert(graph.blocks[1].key.guestPC == 0x2004U);
+        assert(graph.blocks[2].key.guestPC == 0x2008U);
+        assert(graph.blocks[0].emitted.terminal.condition == AOT32Condition::NotEqual);
+    }
+
+    {
+        AOT32CompiledGraph graph;
+        auto bounded = config;
+        bounded.maximumBlocks = 2;
+        assert(!AOT32GraphBuilder::build(memory,
+                                          {0x2000U, AOT32BlockMode::Thumb},
+                                          bounded, registers, graph));
+    }
+
+    {
+        AOT32CompiledGraph graph;
+        assert(!AOT32GraphBuilder::build(memory,
+                                          {0x3000U, AOT32BlockMode::Thumb},
+                                          config, registers, graph));
+    }
+
+    return 0;
+}
