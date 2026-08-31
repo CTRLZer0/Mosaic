@@ -6,6 +6,7 @@
  *
  * Module: Smoke/contract coverage for bounded APK container discovery.
  * Changelog:
+ * - 2026-09-01: cover assets/ indexing and duplicate-asset rejection.
  * - 2026-08-31: initial APK archive discovery and rejection tests.
  */
 #include <mosaic/android/ApkPackage.h>
@@ -112,16 +113,21 @@ int main() {
         "lib/arm64-v8a/libmosaic_guest.so",
         "lib/x86_64/libdesktop_only.so",
         "assets/bootstrap.dat",
+        "assets/config/settings.json",
+        "assets/config/",
     }));
 
     ApkPackageInfo info;
     const auto valid = inspectApk(validPath, info);
     assert(valid);
     assert(info.hasManifest);
-    assert(info.entryCount == 6);
+    assert(info.entryCount == 8);
     assert(info.dexFiles.size() == 2);
     assert(info.nativeLibraries.size() == 2);
     assert(info.nativeAbis.size() == 2);
+    assert(info.assetFiles.size() == 2);
+    assert(info.assetFiles[0] == "bootstrap.dat");
+    assert(info.assetFiles[1] == "config/settings.json");
     assert(info.nativeLibraries[0].abi == ApkAbi::Arm64V8a);
     assert(std::string(apkAbiName(info.nativeLibraries[0].abi)) == "arm64-v8a");
     std::filesystem::remove(validPath);
@@ -141,6 +147,15 @@ int main() {
     assert(!unsafe);
     assert(unsafe.code == mosaic::core::StatusCode::IntegrityFailure);
     std::filesystem::remove(unsafePath);
+
+    const auto duplicateAssetPath = writeTemp("android-duplicate-asset", makeArchive({
+        "AndroidManifest.xml", "assets/config.json", "assets/config.json",
+    }));
+    ApkPackageInfo duplicateAssetInfo;
+    const auto duplicateAsset = inspectApk(duplicateAssetPath, duplicateAssetInfo);
+    assert(!duplicateAsset);
+    assert(duplicateAsset.code == mosaic::core::StatusCode::IntegrityFailure);
+    std::filesystem::remove(duplicateAssetPath);
 
     auto truncatedBytes = makeArchive({"AndroidManifest.xml"});
     truncatedBytes.resize(truncatedBytes.size() - 7);
