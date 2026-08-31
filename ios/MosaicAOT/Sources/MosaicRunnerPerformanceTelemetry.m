@@ -10,6 +10,7 @@
  * through the legacy single-frame guest surface path.
  *
  * Changelog:
+ * - 2026-08-31: defer native window-backend startup until generation transport environment is installed.
  * - 2026-08-31: route each native UIWindow through the shared per-window compositor contract.
  * - 2026-08-31: preserve native window identity, geometry, visibility and z-order across frames.
  * - 2026-08-31: hit-test Input Ring v3 screen-space events against the native top-level stack.
@@ -939,9 +940,11 @@ void MosaicRunnerShutdownNativeRuntimeBridge(void) {
         if (state.announced) MosaicRunnerAnnounceWindow(state, 0, 0, 0, NO, NO);
     }
     [gMosaicNativeWindows removeAllObjects];
+    gMosaicNativeNextWindowOrder = 0;
     gMosaicNativeKeyWindow = nil;
     gMosaicNativePointerWindow = nil;
     gMosaicPressedView = nil;
+    gMosaicNativeWindowBackendLogged = NO;
     MosaicRunnerDetachNativeInputRing();
 
     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
@@ -951,11 +954,12 @@ void MosaicRunnerShutdownNativeRuntimeBridge(void) {
     gMosaicWindowVisibleObserver = nil;
     gMosaicWindowKeyObserver = nil;
     gMosaicWindowHiddenObserver = nil;
+    gMosaicNativeDisplayLinkTarget = nil;
 }
 
 /// Installs the staged native application bundle as Foundation's main bundle
-/// before the guest image is loaded. Runner processes are generation-scoped,
-/// so the override and window/input adapters cannot leak across leases.
+/// before the guest image is loaded. Window/input backend activation happens
+/// later, after the generation-bound environment has been committed by Swift.
 int MosaicRunnerInstallGuestMainBundle(const char* bundlePath) {
     if (bundlePath == NULL || bundlePath[0] == '\0') return 0;
     NSString* path = [NSString stringWithUTF8String:bundlePath];
@@ -966,7 +970,6 @@ int MosaicRunnerInstallGuestMainBundle(const char* bundlePath) {
     if (mainBundleMethod == NULL) return 0;
     gMosaicGuestMainBundle = bundle;
     method_setImplementation(mainBundleMethod, (IMP)MosaicRunnerGuestMainBundle);
-    MosaicRunnerStartNativeRuntimeBridge();
     return 1;
 }
 
