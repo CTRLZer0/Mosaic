@@ -5,7 +5,9 @@
  */
 #include <mosaic/runtime/TouchInputEngine.h>
 
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
@@ -187,6 +189,107 @@ int main() {
     result = preempt.processFrame(&invalid, 1);
     require(result.count == 0,
             "non-finite samples are rejected before any backend transport");
+
+    // Deterministic state-machine stress. This intentionally mixes begin,
+    // movement, release, cancellation, chord promotion and timer advancement.
+    // The seed is fixed so failures are reproducible in CI.
+    struct StressContact {
+        bool active = false;
+        double x = 0.0;
+        double y = 0.0;
+    };
+    std::uint64_t randomState = UINT64_C(0x4d4f53414943);
+    auto randomNext = [&]() noexcept {
+        randomState ^= randomState << 13;
+        randomState ^= randomState >> 7;
+        randomState ^= randomState << 17;
+        return randomState;
+    };
+    auto randomUnit = [&]() noexcept {
+        return (double)(randomNext() & UINT64_C(0xFFFFFF)) /
+               (double)UINT64_C(0x1000000);
+    };
+
+    for (int run = 0; run < 128; ++run) {
+        TouchInputEngine stress;
+        std::array<StressContact, 4> contacts{};
+        bool leftDown = false;
+        bool rightDown = false;
+        double timestamp = 10.0;
+
+        auto consume = [&](const TouchInputEngine::Result& batch) {
+            for (std::size_t index = 0; index < batch.count; ++index) {
+                const TouchAction& action = batch[index];
+                if (action.kind == TouchActionKind::PointerDown && action.button == 0) {
+                    require(!leftDown, "stress: duplicate left pointer-down");
+                    leftDown = true;
+                } else if (action.kind == TouchActionKind::PointerUp && action.button == 0) {
+                    require(leftDown, "stress: left pointer-up without matching down");
+                    leftDown = false;
+                } else if (action.kind == TouchActionKind::PointerDown && action.button == 1) {
+                    require(!rightDown, "stress: duplicate secondary pointer-down");
+                    rightDown = true;
+                } else if (action.kind == TouchActionKind::PointerUp && action.button == 1) {
+                    require(rightDown, "stress: secondary pointer-up without matching down");
+                    rightDown = false;
+                } else if (action.kind == TouchActionKind::Scroll) {
+                    require(!leftDown, "stress: scroll emitted while direct pointer is held");
+                }
+            }
+        };
+
+        for (int step = 0; step < 320; ++step) {
+            timestamp += 0.005 + randomUnit() * 0.03;
+            const std::size_t slot = (std::size_t)(randomNext() % contacts.size());
+            StressContact& contact = contacts[slot];
+            TouchSample event{};
+            bool hasEvent = false;
+
+            if (!contact.active && randomUnit() < 0.30) {
+                contact.active = true;
+                contact.x = randomUnit() * 500.0;
+                contact.y = randomUnit() * 400.0;
+                event = sample(slot + 1, TouchPhase::Began,
+                               contact.x, contact.y, timestamp);
+                hasEvent = true;
+            } else if (contact.active) {
+                const double choice = randomUnit();
+                if (choice < 0.18) {
+                    event = sample(slot + 1, TouchPhase::Ended,
+                                   contact.x, contact.y, timestamp);
+                    contact.active = false;
+                    hasEvent = true;
+                } else if (choice < 0.24) {
+                    event = sample(slot + 1, TouchPhase::Cancelled,
+                                   contact.x, contact.y, timestamp);
+                    contact.active = false;
+                    hasEvent = true;
+                } else {
+                    contact.x += (randomUnit() * 6.0) - 3.0;
+                    contact.y += (randomUnit() * 6.0) - 3.0;
+                    event = sample(slot + 1, TouchPhase::Moved,
+                                   contact.x, contact.y, timestamp);
+                    hasEvent = true;
+                }
+            }
+
+            if (hasEvent) consume(stress.processFrame(&event, 1));
+            if ((randomNext() & 3u) == 0u) consume(stress.advanceTime(timestamp));
+        }
+
+        std::array<TouchSample, 4> endings{};
+        std::size_t endingCount = 0;
+        timestamp += 0.1;
+        for (std::size_t slot = 0; slot < contacts.size(); ++slot) {
+            if (!contacts[slot].active) continue;
+            endings[endingCount++] = sample(slot + 1, TouchPhase::Ended,
+                                             contacts[slot].x, contacts[slot].y,
+                                             timestamp);
+        }
+        if (endingCount != 0) consume(stress.processFrame(endings.data(), endingCount));
+        require(!leftDown && !rightDown,
+                "stress: all pointer button transitions are balanced after full release");
+    }
 
     std::cout << "mosaic touch input engine tests passed\n";
     return 0;
