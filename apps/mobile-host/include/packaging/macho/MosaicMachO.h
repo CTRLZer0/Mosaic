@@ -44,9 +44,6 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICExtractMachOFromAOT(NSString* aotPath,
 /// Converts an executable Mach-O into a loadable dylib, mirroring what
 /// LiveContainer does before dlopen: MH_EXECUTE -> MH_DYLIB, clears MH_PIE,
 /// shrinks __PAGEZERO, inserts LC_ID_DYLIB and rewrites the platform to iOS.
-/// @executable_path anchors are changed to @loader_path because the converted
-/// main image remains at its original guest-bundle location while Mosaic's
-/// runner becomes the real process executable.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestMachO(NSData* machO,
                                                           NSString* dylibName,
                                                           NSError** error);
@@ -63,6 +60,14 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchHostToolMachO(NSData* machO,
 /// complex macOS bundles (Chromium, ANGLE, embedded frameworks).
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestDylib(NSData* machO,
                                                           NSError** error);
+
+/// Restores the original app-executable path semantics after an MH_EXECUTE has
+/// been converted to a dylib. Only @executable_path strings in LC_RPATH and
+/// LC_LOAD_* commands become @loader_path; the already-patched image otherwise
+/// remains byte-for-byte unchanged.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchConvertedGuestExecutablePaths(
+    NSData* machO,
+    NSError** error);
 
 /// Preserves @executable_path semantics for a dylib/framework embedded in the
 /// primary native iOS/iPadOS .app while it is loaded inside Mosaic's runner.
