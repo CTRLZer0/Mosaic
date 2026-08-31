@@ -1,14 +1,16 @@
 /*
- * Mosaic — isolated runner performance telemetry.
+ * Mosaic — isolated runner process support.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
- * Module: low-frequency CPU sampling for the active guest process.
+ * Module: low-frequency CPU telemetry and native Apple guest bundle context.
  * Changelog:
+ * - 2026-08-31: expose native guest main-bundle context for iOS/iPadOS execution.
  * - 2026-08-30: harden C/Objective-C initialization and dispatch declarations.
  * - 2026-08-30: initial process CPU telemetry for the per-app performance HUD.
  */
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -20,6 +22,30 @@
 static dispatch_source_t gMosaicPerformanceTimer;
 static double gMosaicPreviousCPUSeconds = NAN;
 static double gMosaicPreviousWallSeconds = NAN;
+static NSBundle* gMosaicGuestMainBundle;
+
+static NSBundle* MosaicRunnerGuestMainBundle(id self, SEL command) {
+    (void)self;
+    (void)command;
+    return gMosaicGuestMainBundle;
+}
+
+/// Installs the staged native application bundle as the Foundation-visible
+/// main bundle before its image is loaded. The runner process is generation
+/// scoped and terminates with the guest, so this replacement never crosses an
+/// application lease.
+int MosaicRunnerInstallGuestMainBundle(const char* bundlePath) {
+    if (bundlePath == NULL || bundlePath[0] == '\0') return 0;
+    NSString* path = [NSString stringWithUTF8String:bundlePath];
+    NSBundle* bundle = [NSBundle bundleWithPath:path];
+    if (bundle == nil || bundle.bundleIdentifier.length == 0) return 0;
+
+    Method mainBundleMethod = class_getClassMethod(NSBundle.class, @selector(mainBundle));
+    if (mainBundleMethod == NULL) return 0;
+    gMosaicGuestMainBundle = bundle;
+    method_setImplementation(mainBundleMethod, (IMP)MosaicRunnerGuestMainBundle);
+    return 1;
+}
 
 static double MosaicRunnerTimevalSeconds(struct timeval value) {
     return (double)value.tv_sec + (double)value.tv_usec / 1000000.0;
@@ -39,8 +65,6 @@ static double MosaicRunnerMonotonicSeconds(void) {
 }
 
 static void MosaicRunnerPublishCPU(void) {
-    // The extension can exist briefly while a request is still staging. Do not
-    // emit telemetry until the runner has accepted an actual guest generation.
     if (getenv("MOSAIC_GUEST_FRAME_KEY") == NULL) return;
 
     const double cpuSeconds = MosaicRunnerCPUSeconds();
@@ -52,9 +76,6 @@ static void MosaicRunnerPublishCPU(void) {
         const double wallDelta = wallSeconds - gMosaicPreviousWallSeconds;
         if (cpuDelta >= 0.0 && wallDelta > 0.0) {
             const double percent = (cpuDelta / wallDelta) * 100.0;
-            // Keep the existing heartbeat prefix so the host can consume this
-            // through the established runner-output path without a second IPC
-            // channel. rss/avail remain owned by the normal Swift heartbeat.
             fprintf(stderr, "[MosaicRunner] heartbeat cpu=%.1f source=performance-hud\n",
                     fmax(0.0, percent));
         }
@@ -70,8 +91,6 @@ static void MosaicRunnerStartPerformanceTelemetry(void) {
     gMosaicPerformanceTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
     if (gMosaicPerformanceTimer == NULL) return;
 
-    // Two seconds keeps the debug HUD useful while adding negligible work to
-    // the runner. Frame-rate tracking itself is event-driven on the host.
     dispatch_source_set_timer(gMosaicPerformanceTimer,
                               dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
                               2 * NSEC_PER_SEC,
