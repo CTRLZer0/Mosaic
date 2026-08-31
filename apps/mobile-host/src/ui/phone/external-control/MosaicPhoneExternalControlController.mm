@@ -293,6 +293,15 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)pointerPan:(UIPanGestureRecognizer*)gesture {
+    if (gesture.state == UIGestureRecognizerStateEnded ||
+        gesture.state == UIGestureRecognizerStateCancelled ||
+        gesture.state == UIGestureRecognizerStateFailed) {
+        // Clear timing history without moving the logical cursor. A future pan
+        // starts at precision gain even if UIKit reuses recognizer instances.
+        _trackpadEngine.reset({(double)self.normalizedCursor.x,
+                               (double)self.normalizedCursor.y});
+        return;
+    }
     if (gesture.state != UIGestureRecognizerStateBegan &&
         gesture.state != UIGestureRecognizerStateChanged) return;
 
@@ -302,8 +311,6 @@ NS_ASSUME_NONNULL_BEGIN
     if (size.width <= 1.0 || size.height <= 1.0) return;
 
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        // A new gesture starts with precision gain instead of inheriting stale
-        // timing from the previous gesture.
         _trackpadEngine.reset({(double)self.normalizedCursor.x,
                                (double)self.normalizedCursor.y});
     }
