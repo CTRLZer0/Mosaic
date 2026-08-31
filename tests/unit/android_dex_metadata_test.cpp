@@ -6,6 +6,7 @@
  * Module: builds a compact but structurally valid DEX class and verifies
  *         class/prototype/class_data resolution through executable code_item.
  * Changelog:
+ * - 2026-08-31: cover arbitrary method_idx semantic identity resolution.
  * - 2026-08-31: fix synthetic type_list sizing before indexed writes.
  * - 2026-08-31: initial launcher onCreate resolution contract.
  */
@@ -188,6 +189,18 @@ int main() {
                 klass.superclassDescriptor == "Landroid/app/Activity;" &&
                 klass.classDataOffset != 0,
             "class_def lookup preserves launcher superclass and class_data identity");
+
+    DexMethodReference reference;
+    require(static_cast<bool>(resolveDexMethodReference(dex, 0, reference)) &&
+                reference.methodIndex == 0 && reference.classDescriptor == descriptor &&
+                reference.name == "onCreate" &&
+                reference.prototypeDescriptor == "(Landroid/os/Bundle;)V",
+            "method_idx resolves to class, name and exact prototype for invoke dispatch");
+    DexMethodReference invalidReference;
+    const auto invalidReferenceStatus = resolveDexMethodReference(dex, 1, invalidReference);
+    require(!static_cast<bool>(invalidReferenceStatus) &&
+                invalidReferenceStatus.code == core::StatusCode::InvalidFormat,
+            "method_idx outside method_ids fails closed");
 
     DexMethodDefinition onCreate;
     require(static_cast<bool>(findDexDefinedMethod(
