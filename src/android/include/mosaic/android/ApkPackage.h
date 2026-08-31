@@ -4,16 +4,19 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Safe, dependency-light APK/ZIP metadata inspection used to discover
- *         DEX payloads and native Android ABIs before runtime execution.
+ * Module: Safe, dependency-light APK/ZIP metadata inspection and bounded entry
+ *         access used by the experimental Android runtime bootstrap path.
  * Changelog:
+ * - 2026-08-31: add bounded stored/deflated APK entry reads.
  * - 2026-08-31: initial experimental APK inspection contract.
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -47,10 +50,18 @@ struct ApkPackageInfo {
     std::vector<ApkAbi> nativeAbis;
 };
 
-/// Inspects an APK without extracting it. The first milestone deliberately
-/// stops at the archive boundary: Android binary XML/DEX semantics belong to
-/// later layers and must not be mixed into the generic container parser.
+/// Inspects an APK without extracting it. Android binary XML/DEX semantics stay
+/// above this archive boundary so malformed packages cannot influence runtime
+/// selection before the container itself has been validated.
 core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out);
+
+/// Reads exactly one validated APK member into memory. Only ZIP methods used by
+/// ordinary APKs (stored and raw DEFLATE) are accepted. `maxUncompressedBytes`
+/// is a hard allocation/output limit and CRC-32 is checked before success.
+core::Status readApkEntry(const std::filesystem::path& path,
+                          std::string_view entryName,
+                          size_t maxUncompressedBytes,
+                          std::vector<uint8_t>& out);
 
 const char* apkAbiName(ApkAbi abi);
 
