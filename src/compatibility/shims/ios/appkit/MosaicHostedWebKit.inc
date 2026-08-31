@@ -8,6 +8,12 @@
  *         C++, legacy WebView and other system-WebKit wrappers share it.
  */
 
+// Modern AppKit color construction is a framework-level contract used by Wry
+// and other Cocoa consumers. It lives in its own generic module and reuses the
+// existing NSColor representation; Hosted WebKit merely guarantees the module
+// is compiled into MosaicAppKitCompat without creating another color path.
+#include "MosaicAppKitModernColor.inc"
+
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
 #include "MosaicHostedWebKitCore.inc"
 #undef MosaicHostedWebViewHandleControlPayload
@@ -68,20 +74,17 @@
 #include "MosaicHostedWebKitWebsiteData.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
-#include "MosaicHostedWebKitSharedDataStore.inc"
-#include "MosaicHostedWebKitProcessPool.inc"
-#include "MosaicLegacyWebKitAdapter.inc"
-#include "MosaicHostedWebKitConfiguration.inc"
-
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadNewWindows
 #include "MosaicHostedWebKitNewWindows.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
-// Frame snapshots wrap the complete control chain, including synchronous
-// new-window callbacks, and deliberately provide the one unrenamed entry point
-// consumed by MosaicAppKitInput.m. Keep Configuration -> NewWindows -> Ordering
-// source order intact because those modules chain the same WKWebView initializer.
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadFrameSnapshots
 #include "MosaicHostedWebKitFrameSnapshots.inc"
+#undef MosaicHostedWebViewHandleControlPayload
 
+#include "MosaicHostedWebKitSharedDataStore.inc"
+#include "MosaicHostedWebKitProcessPool.inc"
+#include "MosaicLegacyWebKitAdapter.inc"
+#include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitOrdering.inc"
 #include "MosaicRustBlockingRunLoop.inc"
