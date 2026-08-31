@@ -1,0 +1,89 @@
+name: Android Graphics Experiment
+
+on:
+  push:
+    branches: [experiment/android-apk-runtime]
+    paths:
+      - 'src/android/**'
+      - 'src/graphics/**'
+      - 'apps/mobile-host/include/runtime/graphics/**'
+      - 'apps/mobile-host/src/runtime/graphics/**'
+      - 'apps/mobile-host/src/ui/guest/windowing/**'
+      - 'ios/MosaicAOT/Sources/MosaicRunnerGPUTransport.swift'
+      - 'tests/unit/android_native_graphics_abi_test.cpp'
+      - 'tests/unit/shared_surface_transport_test.cpp'
+      - '.github/workflows/android-graphics-experiment.yml'
+  pull_request:
+    paths:
+      - 'src/android/**'
+      - 'src/graphics/**'
+      - 'apps/mobile-host/include/runtime/graphics/**'
+      - 'apps/mobile-host/src/runtime/graphics/**'
+      - 'apps/mobile-host/src/ui/guest/windowing/**'
+      - 'ios/MosaicAOT/Sources/MosaicRunnerGPUTransport.swift'
+      - 'tests/unit/android_native_graphics_abi_test.cpp'
+      - 'tests/unit/shared_surface_transport_test.cpp'
+      - '.github/workflows/android-graphics-experiment.yml'
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_GENERATOR: Ninja
+
+jobs:
+  contracts:
+    runs-on: macos-15
+    steps:
+      - name: Checkout exact SHA
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Configure Android graphics contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-android-graphics -G Ninja \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_ANDROID=ON \
+            -DMOSAIC_BUILD_TESTS=ON \
+            -DMOSAIC_BUILD_DBT=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF \
+            -DMOSAIC_WARNINGS_AS_ERRORS=ON
+
+      - name: Build transport and Android routing contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build build-android-graphics --target \
+            mosaic_shared_surface_transport_test \
+            mosaic_android_native_graphics_abi_test
+
+      - name: Run transport and Android routing contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir build-android-graphics \
+            -R '^(shared_surface_transport|android_native_graphics_abi)_contracts$' \
+            --output-on-failure
+
+      - name: Type-check AOT GPU XPC client
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun swiftc \
+            -typecheck \
+            -parse-as-library \
+            -sdk "$SDK_PATH" \
+            -target arm64-apple-ios17.4 \
+            ios/MosaicAOT/Sources/MosaicRunnerGPUTransport.swift
