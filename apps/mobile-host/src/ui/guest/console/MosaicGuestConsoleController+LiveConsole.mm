@@ -6,6 +6,7 @@
  * Module: batches verbose guest stdout/stderr before it reaches UIKit and
  *         publishes bounded snapshots without mutating TextKit during scroll.
  * Changelog:
+ * - 2026-08-31: route generic/legacy guest-window records through one compositor path.
  * - 2026-08-30: pause TextKit publication during scroll and bound UI snapshots.
  * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
  * - 2026-08-30: preserve Qt window identity for per-window-safe HUD frame accounting.
@@ -17,11 +18,13 @@
  */
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicGuestConsoleController+GuestWindows.h"
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicLogManager.h"
 #import "MosaicPerformanceHUD.h"
 
 #import <objc/runtime.h>
+#include <mosaic/core/GuestWindowProtocol.h>
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -49,6 +52,14 @@ static NSString* MOSAICLiveConsoleDisplayText(NSString* text) {
     }
     return text;
 }
+
+static BOOL MOSAICDecodeGuestWindowLine(NSString* line,
+                                        mosaic::core::GuestWindowSurfaceUpdate* update) {
+    if (line.length == 0 || update == nullptr) return NO;
+    const char* bytes = line.UTF8String;
+    return bytes != nullptr && mosaic::core::decodeGuestWindowSurfaceLine(bytes, *update);
+}
+
 static const void* kMosaicLiveConsoleAccumulatorKey = &kMosaicLiveConsoleAccumulatorKey;
 static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
@@ -122,20 +133,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                                  width:(NSUInteger)width
                                 height:(NSUInteger)height
                               inputKey:(NSString*)inputKey;
-- (void)mosaic_presentQtWindowSurfaceWithID:(uint32_t)surfaceID
-                                      width:(NSUInteger)surfaceWidth
-                                     height:(NSUInteger)surfaceHeight
-                                   inputKey:(NSString*)inputKey
-                                   windowID:(uint64_t)windowID
-                                          x:(NSInteger)x
-                                          y:(NSInteger)y
-                                      width:(NSInteger)windowWidth
-                                     height:(NSInteger)windowHeight
-                                     zOrder:(NSInteger)zOrder
-                                    visible:(BOOL)visible
-                                      alive:(BOOL)alive
-                                screenWidth:(NSInteger)screenWidth
-                               screenHeight:(NSInteger)screenHeight;
 @end
 
 @interface MosaicGuestConsoleController (LiveConsole)
@@ -217,7 +214,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
     // PR #19 already owns the one authoritative guest presentation swizzle.
     // Install the HUD here rather than adding another swizzle or touching the
-    // Cocoa/Metal/Qt framebuffer/compositor path.
+    // Cocoa/Metal/window compositor path.
     [self mosaic_installPerformanceHUD];
 }
 
@@ -289,7 +286,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
     static NSString* const marker = @"__MOSAIC_UI__";
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
-    static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
     MosaicPerformanceHUDView* performanceHUD = [self mosaic_performanceHUD];
@@ -317,11 +313,14 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     for (NSString* line in lines) {
         if (line.length == 0) continue;
 
+        mosaic::core::GuestWindowSurfaceUpdate guestWindow;
+        const BOOL hasGuestWindow = MOSAICDecodeGuestWindowLine(line, &guestWindow);
+
         // Reuse PR #19's existing line parser and copy only what each metric
         // needs. Large UI JSON/frame paths never get duplicated into the HUD.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
         else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
-        else if ([line hasPrefix:qtWindowMarker]) appendHUDLine(line);
+        else if (hasGuestWindow) appendHUDLine(line);
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
         else if ([line hasPrefix:@"[MosaicRunner] heartbeat"] ||
                  [line hasPrefix:@"[MosaicRunner] slot="]) appendHUDLine(line);
@@ -336,46 +335,31 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
             continue;
         }
 
-        if ([line hasPrefix:qtWindowMarker]) {
+        if (hasGuestWindow) {
             flushOrdinary();
-            NSArray<NSString*>* fields = [[line substringFromIndex:qtWindowMarker.length]
-                componentsSeparatedByString:@","];
-            if (fields.count >= 14) {
-                uint32_t surfaceID = (uint32_t)strtoul(fields[0].UTF8String, NULL, 10);
-                NSUInteger surfaceWidth = (NSUInteger)strtoull(fields[1].UTF8String, NULL, 10);
-                NSUInteger surfaceHeight = (NSUInteger)strtoull(fields[2].UTF8String, NULL, 10);
-                NSString* inputKey = fields[3];
-                uint64_t windowID = strtoull(fields[4].UTF8String, NULL, 10);
-                NSInteger x = (NSInteger)strtoll(fields[5].UTF8String, NULL, 10);
-                NSInteger y = (NSInteger)strtoll(fields[6].UTF8String, NULL, 10);
-                NSInteger windowWidth = (NSInteger)strtoll(fields[7].UTF8String, NULL, 10);
-                NSInteger windowHeight = (NSInteger)strtoll(fields[8].UTF8String, NULL, 10);
-                NSInteger zOrder = (NSInteger)strtoll(fields[9].UTF8String, NULL, 10);
-                BOOL visible = strtol(fields[10].UTF8String, NULL, 10) != 0;
-                BOOL alive = strtol(fields[11].UTF8String, NULL, 10) != 0;
-                NSInteger screenWidth = (NSInteger)strtoll(fields[12].UTF8String, NULL, 10);
-                NSInteger screenHeight = (NSInteger)strtoll(fields[13].UTF8String, NULL, 10);
-                [logManager appendLine:
-                    [NSString stringWithFormat:
-                        @"[MosaicHost] Qt window=%llu surface=%u frame=%ld,%ld %ldx%ld z=%ld visible=%d alive=%d",
-                        (unsigned long long)windowID, surfaceID,
-                        (long)x, (long)y, (long)windowWidth, (long)windowHeight,
-                        (long)zOrder, visible, alive]
-                              toSession:logSessionID];
-                [self mosaic_presentQtWindowSurfaceWithID:surfaceID
-                                                    width:surfaceWidth
-                                                   height:surfaceHeight
-                                                 inputKey:inputKey
-                                                 windowID:windowID
-                                                        x:x y:y
-                                                    width:windowWidth
-                                                   height:windowHeight
-                                                   zOrder:zOrder
-                                                  visible:visible
-                                                    alive:alive
-                                              screenWidth:screenWidth
-                                             screenHeight:screenHeight];
-            }
+            NSString* inputKey = [NSString stringWithUTF8String:guestWindow.inputKey.c_str()] ?: @"";
+            [logManager appendLine:
+                [NSString stringWithFormat:
+                    @"[MosaicHost] guest window=%llu surface=%u frame=%lld,%lld %lldx%lld z=%lld visible=%d alive=%d",
+                    (unsigned long long)guestWindow.windowID, guestWindow.surfaceID,
+                    (long long)guestWindow.x, (long long)guestWindow.y,
+                    (long long)guestWindow.width, (long long)guestWindow.height,
+                    (long long)guestWindow.zOrder, guestWindow.visible, guestWindow.alive]
+                          toSession:logSessionID];
+            [self mosaic_presentGuestWindowSurfaceWithID:guestWindow.surfaceID
+                                                   width:(NSUInteger)guestWindow.surfaceWidth
+                                                  height:(NSUInteger)guestWindow.surfaceHeight
+                                                inputKey:inputKey
+                                                windowID:guestWindow.windowID
+                                                       x:(NSInteger)guestWindow.x
+                                                       y:(NSInteger)guestWindow.y
+                                                   width:(NSInteger)guestWindow.width
+                                                  height:(NSInteger)guestWindow.height
+                                                  zOrder:(NSInteger)guestWindow.zOrder
+                                                 visible:guestWindow.visible
+                                                   alive:guestWindow.alive
+                                             screenWidth:(NSInteger)guestWindow.screenWidth
+                                            screenHeight:(NSInteger)guestWindow.screenHeight];
             continue;
         }
 
