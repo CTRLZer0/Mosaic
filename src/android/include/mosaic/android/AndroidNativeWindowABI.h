@@ -9,6 +9,8 @@
  * AOSP references:
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * - frameworks/base/core/jni/android_view_Surface.cpp
+ * Changelog:
+ * - 2026-09-01: match public ANativeWindow_Buffer prefix/reserved ABI layout.
  */
 #pragma once
 
@@ -21,12 +23,21 @@ namespace mosaic::android {
 
 struct AndroidNativeWindowRef;
 
+/// ABI-compatible shape of NDK ANativeWindow_Buffer on 64-bit Android.
 struct AndroidNativeWindowABIBuffer {
     int32_t width = 0;
     int32_t height = 0;
     int32_t stride = 0;
     int32_t format = 0;
     void* bits = nullptr;
+    uint32_t reserved[6] = {};
+};
+
+struct AndroidNativeRect {
+    int32_t left = 0;
+    int32_t top = 0;
+    int32_t right = 0;
+    int32_t bottom = 0;
 };
 
 AndroidNativeWindowRef* androidNativeWindowFromSurface(
