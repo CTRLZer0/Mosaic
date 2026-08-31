@@ -11,8 +11,8 @@ private enum ContractFailure: Error, CustomStringConvertible {
     }
 }
 
-private func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-    if !condition() { throw ContractFailure.failed(message) }
+private func require(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+    if try !condition() { throw ContractFailure.failed(message) }
 }
 
 private func expectProtocolError(
@@ -61,6 +61,26 @@ private func framingContracts() throws {
     try require(frames[0].type == .pairingHello && frames[1].type == .close,
                 "coalesced frame ordering changed")
     try require(coalesced.isEmpty, "coalesced decoder left stale bytes")
+
+    var repeated = first + first + second
+    let repeatedFrames = try DeviceLabWireCodec.decodeAvailable(from: &repeated)
+    try require(repeatedFrames.count == 3,
+                "decoder failed after removing a frame with a non-zero Data start index")
+    try require(repeatedFrames[0].payload == Data("hello".utf8) &&
+                repeatedFrames[1].payload == Data("hello".utf8),
+                "repeated coalesced payload changed")
+    try require(repeated.isEmpty, "repeated coalesced decoder left stale bytes")
+
+    var split = Data(first)
+    split.append(second.prefix(17))
+    let firstSplitFrames = try DeviceLabWireCodec.decodeAvailable(from: &split)
+    try require(firstSplitFrames.count == 1 && split.count == 17,
+                "decoder did not retain a fragmented frame after consuming a prior frame")
+    split.append(second.dropFirst(17))
+    let secondSplitFrames = try DeviceLabWireCodec.decodeAvailable(from: &split)
+    try require(secondSplitFrames.count == 1 && secondSplitFrames[0].type == .close,
+                "decoder did not resume a fragmented frame after a prior frame")
+    try require(split.isEmpty, "fragmented follow-up frame left stale bytes")
 
     try expectProtocolError(.malformedFrame) {
         _ = try DeviceLabWireCodec.encode(

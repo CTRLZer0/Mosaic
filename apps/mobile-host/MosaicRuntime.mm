@@ -364,7 +364,7 @@ mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::DebugJIT, "Debug JIT", false, false, false));
     // The mobile launcher currently has one concrete path: signed,
-    // file-backed AOT images loaded by MosaicAOT.appex.  Keep the interpreter
+    // file-backed AOT images loaded by the generation-bound runner slot. Keep the interpreter
     // provider visible in the architecture, but do not advertise it as
     // launchable until a real interpreter frontend is wired into this host.
     registry->registerProvider(std::make_shared<FrontendProvider>(

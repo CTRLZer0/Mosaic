@@ -10,8 +10,7 @@
  */
 
 #include <mosaic/xpc/ServiceBroker.h>
-
-#include <servers/bootstrap.h>
+#include <mosaic/xpc/BootstrapCompat.h>
 
 #include <iostream>
 #include <utility>

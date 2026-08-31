@@ -498,19 +498,59 @@ static NSData* CodeSignatureSlot(NSData* executable, uint32_t requestedType,
 }
 
 /// Uses the entitlement blobs produced by Apple's own codesign invocation for
-/// the embedded extension. This keeps both the XML and DER representations,
-/// including the application identifier, byte-for-byte aligned with the
-/// provisioning profile installed on the device.
-static BOOL LoadRunnerEntitlements(NSData** xmlEntitlements,
-                                   NSData** derEntitlements, NSError** error) {
+/// the exact generation-bound slot extension. This keeps both the XML and DER
+/// representations, including the application identifier, byte-for-byte
+/// aligned with the provisioning profile installed on the device.
+static NSString* RunnerExecutablePathForIdentifier(NSString* runnerExtensionIdentifier,
+                                                   NSError** error) {
     NSString* executablePath =
         NSProcessInfo.processInfo.environment[@"MOSAIC_RUNNER_EXECUTABLE"];
-    if (executablePath.length == 0) {
-        NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
-        NSString* extensionPath =
-            [plugInsPath stringByAppendingPathComponent:@"MosaicAOT.appex"];
-        executablePath = [NSBundle bundleWithPath:extensionPath].executablePath;
+
+#if TARGET_OS_IOS
+    if (runnerExtensionIdentifier.length == 0) {
+        if (error != nullptr) {
+            *error = SignerError(@"Identificativo dello slot runner mancante.");
+        }
+        return nil;
     }
+
+    if (executablePath.length > 0) {
+        NSString* extensionPath = [executablePath stringByDeletingLastPathComponent];
+        NSBundle* extensionBundle = [NSBundle bundleWithPath:extensionPath];
+        if (![extensionBundle.bundleIdentifier isEqualToString:runnerExtensionIdentifier]) {
+            if (error != nullptr) {
+                *error = SignerError([NSString stringWithFormat:
+                    @"L'eseguibile runner non appartiene allo slot richiesto %@.",
+                    runnerExtensionIdentifier]);
+            }
+            return nil;
+        }
+        executablePath = extensionBundle.executablePath;
+    } else {
+        NSString* plugInsPath = NSBundle.mainBundle.builtInPlugInsPath;
+        NSArray<NSString*>* entries = plugInsPath.length > 0
+            ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:plugInsPath error:nil]
+            : @[];
+        for (NSString* entry in entries) {
+            if (![entry.pathExtension.lowercaseString isEqualToString:@"appex"]) continue;
+            NSString* extensionPath = [plugInsPath stringByAppendingPathComponent:entry];
+            NSBundle* extensionBundle = [NSBundle bundleWithPath:extensionPath];
+            if ([extensionBundle.bundleIdentifier isEqualToString:runnerExtensionIdentifier]) {
+                executablePath = extensionBundle.executablePath;
+                break;
+            }
+        }
+    }
+#endif
+
+    return executablePath;
+}
+
+static BOOL LoadRunnerEntitlements(NSString* runnerExtensionIdentifier,
+                                   NSData** xmlEntitlements,
+                                   NSData** derEntitlements, NSError** error) {
+    NSString* executablePath = RunnerExecutablePathForIdentifier(
+        runnerExtensionIdentifier, error);
 
     NSData* executable = executablePath.length > 0
         ? [NSData dataWithContentsOfFile:executablePath
@@ -1178,7 +1218,7 @@ static NSData* BuildSignatureBlob(NSData* machO, MOSAICSigningIdentity* identity
     NSData* xmlEntitlements = nil;
     NSData* derEntitlements = nil;
     if (includeRunnerEntitlements &&
-        !LoadRunnerEntitlements(&xmlEntitlements, &derEntitlements, error)) {
+        !LoadRunnerEntitlements(bundleId, &xmlEntitlements, &derEntitlements, error)) {
         return nil;
     }
 

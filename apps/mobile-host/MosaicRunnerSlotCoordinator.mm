@@ -158,14 +158,6 @@ static NSString* MOSAICRunnerSlotStateName(mosaic::process::RunnerSlotState stat
         }
         MOSAICRunnerLease* candidate = [self objectFromLease:native appKey:appKey];
         if (![self leasePackagingAccessible:candidate]) {
-            MOSAICRunnerLease* legacy = [candidate copy];
-            legacy.extensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
-            legacy.appGroupIdentifier = @"group.dev.mosaic.shared";
-            if ([self leasePackagingAccessible:legacy]) {
-                MOSAICSyncCompatibilityResourcesForAppGroup(legacy.appGroupIdentifier);
-                result = legacy;
-                return;
-            }
             (void)_pool->release(native);
             (void)_pool->markSanitized(native);
             failure = MOSAICRunnerSlotError(3,

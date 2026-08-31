@@ -108,5 +108,11 @@ if(MOSAIC_BUILD_TESTS)
         add_test(NAME plugin_reference_contracts
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_reference_contract.py")
+        add_test(NAME runtime_provider_staging_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_provider_staging_contract.py")
+        add_test(NAME qt_qpa_bundle_staging_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/qt_qpa_bundle_staging_contract.py")
     endif()
 endif()

@@ -7,13 +7,13 @@
 # inputs before codegen; runtime builds never fetch network resources.
 
 [webgpu]
-repository = webgpu-native/webgpu-headers
-path = webgpu.h
-git_blob = b5e822b29e8c97d2ecb451084b22db02dca6ee0b
-provider = dawn-metal
+repository = "webgpu-native/webgpu-headers"
+path = "webgpu.h"
+git_blob = "b5e822b29e8c97d2ecb451084b22db02dca6ee0b"
+provider = "dawn-metal"
 
 [vulkan]
-repository = KhronosGroup/Vulkan-Headers
-path = registry/vk.xml
-git_blob = caddc54434096430537344ce98f8595a1056198a
-provider = moltenvk-metal
+repository = "KhronosGroup/Vulkan-Headers"
+path = "registry/vk.xml"
+git_blob = "caddc54434096430537344ce98f8595a1056198a"
+provider = "moltenvk-metal"

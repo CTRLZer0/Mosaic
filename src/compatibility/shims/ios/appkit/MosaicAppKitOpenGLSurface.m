@@ -14,7 +14,7 @@
  */
 
 #import <Foundation/Foundation.h>
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <objc/runtime.h>
 
 #include <math.h>
@@ -172,7 +172,7 @@ static BOOL MosaicQPACopyRGBAIntoSurface(MOSAICQPAOpenGLSurfaceState* state,
                                          uint32_t width,
                                          uint32_t height) {
     if (state == nil || surface == NULL || state->readbackPixels == NULL) return NO;
-    if (IOSurfaceLock(surface, 0, NULL) != kIOReturnSuccess) return NO;
+    if (IOSurfaceLock(surface, 0, NULL) != KERN_SUCCESS) return NO;
 
     uint8_t* destination = (uint8_t*)IOSurfaceGetBaseAddress(surface);
     const size_t destinationStride = IOSurfaceGetBytesPerRow(surface);
