@@ -162,8 +162,7 @@ set(MOSAIC_MOBILE_HOST_SOURCES
     system/files/MosaicSystemFilesController.mm
     system/files/MosaicSystemFilesController+Enhancements.mm
     system/terminal/MosaicSystemTerminalController.mm
-    system/terminal/MosaicTerminalInputBridge.mm
-    system/terminal/MosaicCLITrampoline.mm)
+    system/terminal/MosaicTerminalInputBridge.mm)
 
 set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES
     ../../apple/MosaicShared/DeviceLabModels.swift
