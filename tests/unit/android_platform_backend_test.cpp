@@ -6,6 +6,7 @@
  * Module: verifies that Android runtime services terminate in Mosaic's existing
  *         VFS/sandbox/process/window-server substrate instead of parallel code.
  * Changelog:
+ * - 2026-08-31: verify Android surface publication uses generic window protocol.
  * - 2026-08-31: initial backend reuse and window routing contracts.
  */
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include <mosaic/android/AndroidPlatformBackend.h>
+#include <mosaic/core/GuestWindowProtocol.h>
 
 #include "TestSupport.h"
 
@@ -129,6 +131,39 @@ int main() {
                     routed = id == activity;
                 }) && routed,
             "Android keyboard delivery follows Mosaic WindowServer focus");
+
+    android::AndroidWindowSurface surface;
+    surface.surfaceID = 77;
+    surface.surfaceWidth = 1280;
+    surface.surfaceHeight = 960;
+    surface.inputKey = "slot0-gen1";
+    surface.windowID = activity;
+    surface.screenWidth = 1194;
+    surface.screenHeight = 834;
+    require(backend.publishWindowSurface(surface) == process::ProcessIOStatus::Accepted,
+            "Android backing surface publishes through Mosaic process transport");
+
+    const auto surfaceChunk = transport->takeOutputChunk(4096);
+    core::GuestWindowSurfaceUpdate published;
+    require(surfaceChunk.has_value() &&
+                surfaceChunk->stream == process::ProcessStream::Stdout &&
+                core::decodeGuestWindowSurfaceLine(surfaceChunk->data, published) &&
+                published.surfaceID == surface.surfaceID &&
+                published.windowID == activity &&
+                published.x == 20 && published.y == 30 &&
+                published.width == 640 && published.height == 480 &&
+                published.visible && published.alive && published.zOrder > 0,
+            "surface record derives geometry/visibility/z-order from Mosaic WindowServer");
+
+    android::AndroidWindowSurface forged = surface;
+    forged.inputKey = "invalid,key";
+    require(backend.publishWindowSurface(forged) == process::ProcessIOStatus::Invalid,
+            "Android surface protocol rejects unsafe transport tokens");
+
+    android::AndroidWindowSurface missing = surface;
+    missing.windowID = activity + 1000;
+    require(backend.publishWindowSurface(missing) == process::ProcessIOStatus::Invalid,
+            "Android cannot publish a surface for a window absent from WindowServer");
 
     require(static_cast<bool>(backend.destroyWindow(activity)) &&
                 backend.windowSnapshot().windows.empty(),
