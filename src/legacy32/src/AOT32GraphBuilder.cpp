@@ -171,8 +171,12 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
                 if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 break;
             case AOT32IROp::BranchRegister:
-                // Dynamic target discovery is deferred to the immutable runtime
-                // dispatcher; no static successor can be inferred safely.
+                // The taken target is dynamic. A conditional BX/BLX-style
+                // branch still has a statically reachable fallthrough when its
+                // predicate is false, so preserve that block in the AOT graph.
+                if (terminal.condition != AOT32Condition::Always) {
+                    if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
+                }
                 break;
             default:
                 return core::Status::error(core::StatusCode::IntegrityFailure,
