@@ -104,6 +104,10 @@ add_executable(mosaic_application_container_test application_container_test.cpp)
 target_link_libraries(mosaic_application_container_test PRIVATE mosaic::process)
 add_test(NAME application_container_contracts COMMAND mosaic_application_container_test)
 
+add_executable(mosaic_application_bundle_layout_test application_bundle_layout_test.cpp)
+target_link_libraries(mosaic_application_bundle_layout_test PRIVATE mosaic::process)
+add_test(NAME application_bundle_layout_contracts COMMAND mosaic_application_bundle_layout_test)
+
 add_executable(mosaic_architecture_test architecture_test.cpp)
 target_link_libraries(mosaic_architecture_test PRIVATE
     mosaic::compatibility mosaic::exec mosaic::runtime)
