@@ -6,7 +6,6 @@
  * Module: dependency-neutral, cross-process SPSC ring used by the mobile host
  * and guest compatibility layer for high-frequency pointer/keyboard input.
  * Changelog:
- * - 2026-08-31: use one reserved record byte for frontend-resolved click count.
  * - 2026-08-29: coalesce each idle period to a single cross-process doorbell.
  * - 2026-08-29: keep edge wakeups armed until the consumer actually runs.
  * - 2026-08-29: bump ABI to v3 for race-free edge-triggered consumer wakeups.
@@ -58,17 +57,22 @@ typedef struct MosaicInputRingRecord {
     uint32_t character_length;
     uint8_t is_repeat;
     uint8_t flags;
-    /* Occupies the first previously-reserved byte, preserving every existing
-     * field offset and the 168-byte record size. Zero means legacy/unspecified. */
-    uint8_t click_count;
-    uint8_t reserved0[5];
+    uint8_t reserved0[6];
     double x;
     double y;
     double delta_x;
     double delta_y;
+    /* Inline UTF-8 bytes normally. With TEXT_SIDECAR set, these bytes contain
+     * the UTF-8 sidecar token instead; character_length is then token length. */
     char characters[MOSAIC_INPUT_RING_CHARACTER_BYTES];
 } MosaicInputRingRecord;
 
+/* Keep producer and consumer counters on separate cache lines. The ring is
+ * SPSC: exactly one logical host producer and one guest-main-thread consumer.
+ * consumer_ready prevents the host from selecting the mmap path before the
+ * guest has installed its wakeup receiver. consumer_waiting uses the ACTIVE /
+ * ARMED / POSTED states above to close lost-wakeup races and coalesce every
+ * sleep period to one cross-process notification. */
 typedef struct MosaicInputRing {
     uint32_t magic;
     uint32_t version;
@@ -92,7 +96,9 @@ _Static_assert(sizeof(MosaicInputRingRecord) == 168,
                "MosaicInputRingRecord ABI must remain fixed");
 #endif
 
-static inline size_t mosaic_input_ring_bytes(void) { return sizeof(MosaicInputRing); }
+static inline size_t mosaic_input_ring_bytes(void) {
+    return sizeof(MosaicInputRing);
+}
 
 static inline int mosaic_input_ring_is_valid(const MosaicInputRing* ring) {
     if (ring == NULL) return 0;
@@ -115,6 +121,8 @@ static inline void mosaic_input_ring_initialize(MosaicInputRing* ring) {
     __atomic_store_n(&ring->consumer_ready, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&ring->consumer_waiting, MOSAIC_INPUT_RING_WAKE_ACTIVE,
                      __ATOMIC_RELAXED);
+    // Commit metadata last. A consumer that observes the magic with acquire
+    // semantics also observes the fully initialized header and zeroed slots.
     __atomic_store_n(&ring->magic, MOSAIC_INPUT_RING_MAGIC, __ATOMIC_RELEASE);
 }
 
@@ -137,19 +145,25 @@ static inline void mosaic_input_ring_set_consumer_ready(MosaicInputRing* ring, i
     __atomic_store_n(&ring->consumer_ready, ready ? 1u : 0u, __ATOMIC_RELEASE);
 }
 
+/* Returns 1 when the record was published. Coalescible events are deliberately
+ * dropped before the ring is completely full, reserving room for button/key
+ * transitions so a burst of pointer motion cannot strand a pressed button. */
 static inline int mosaic_input_ring_push(MosaicInputRing* ring,
                                          const MosaicInputRingRecord* record) {
     if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
+
     const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_RELAXED);
     const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_ACQUIRE);
     const uint64_t occupancy = write_index - read_index;
     const uint64_t soft_limit =
         (uint64_t)MOSAIC_INPUT_RING_CAPACITY - MOSAIC_INPUT_RING_CRITICAL_RESERVE;
+
     if (occupancy >= MOSAIC_INPUT_RING_CAPACITY ||
         (mosaic_input_ring_kind_is_coalescible(record->kind) && occupancy >= soft_limit)) {
         __atomic_fetch_add(&ring->dropped_records, 1u, __ATOMIC_RELAXED);
         return 0;
     }
+
     MosaicInputRingRecord published = *record;
     published.sequence = write_index + 1u;
     ring->records[write_index % MOSAIC_INPUT_RING_CAPACITY] = published;
@@ -160,9 +174,11 @@ static inline int mosaic_input_ring_push(MosaicInputRing* ring,
 static inline int mosaic_input_ring_pop(MosaicInputRing* ring,
                                         MosaicInputRingRecord* record) {
     if (!mosaic_input_ring_is_valid(ring) || record == NULL) return 0;
+
     const uint64_t read_index = __atomic_load_n(&ring->read_index, __ATOMIC_RELAXED);
     const uint64_t write_index = __atomic_load_n(&ring->write_index, __ATOMIC_ACQUIRE);
     if (read_index == write_index) return 0;
+
     *record = ring->records[read_index % MOSAIC_INPUT_RING_CAPACITY];
     __atomic_store_n(&ring->read_index, read_index + 1u, __ATOMIC_RELEASE);
     return 1;
@@ -175,6 +191,10 @@ static inline uint64_t mosaic_input_ring_pending(const MosaicInputRing* ring) {
     return write_index - read_index;
 }
 
+/* Arms the consumer for sleep only after it has drained the ring. The second
+ * pending check is mandatory: if the producer publishes between the first
+ * empty observation and this arm, the consumer clears the state and keeps
+ * draining instead of sleeping through an event. */
 static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring) ||
         !mosaic_input_ring_consumer_is_ready(ring)) return 0;
@@ -188,6 +208,9 @@ static inline int mosaic_input_ring_prepare_consumer_sleep(MosaicInputRing* ring
     return 1;
 }
 
+/* A single producer claims the ARMED -> POSTED transition after publishing a
+ * record. Only the winner posts the cross-process doorbell; later records see
+ * POSTED and add no notify syscall while the first wake is in flight. */
 static inline int mosaic_input_ring_claim_consumer_wakeup(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return 0;
     uint32_t expected = MOSAIC_INPUT_RING_WAKE_ARMED;
@@ -196,6 +219,8 @@ static inline int mosaic_input_ring_claim_consumer_wakeup(MosaicInputRing* ring)
         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
+/* If notify_post itself fails, return POSTED to ARMED so a later input record
+ * retries the doorbell rather than leaving a sleeping consumer stranded. */
 static inline void mosaic_input_ring_retry_consumer_wakeup(MosaicInputRing* ring) {
     if (!mosaic_input_ring_is_valid(ring)) return;
     uint32_t expected = MOSAIC_INPUT_RING_WAKE_POSTED;
