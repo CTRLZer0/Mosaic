@@ -45,6 +45,10 @@ int main() {
     assert(word == 0x4B020020U);
     assert(AArch64Encoder::subRegister32(0, 1, 2, true, word));
     assert(word == 0x6B020020U);
+    assert(AArch64Encoder::andRegister32(0, 1, 2, word));
+    assert(word == 0x0A020020U);
+    assert(AArch64Encoder::orrRegister32(0, 1, 2, word));
+    assert(word == 0x2A020020U);
 
     assert(AArch64Encoder::movz32(3, 0x1234U, 0, word));
     assert(word == 0x52824683U);
@@ -74,6 +78,7 @@ int main() {
     assert(!AArch64Encoder::addImmediate32(0, 1, 4096, false, word));
     assert(!AArch64Encoder::movz32(0, 1, 8, word));
     assert(!AArch64Encoder::branchRegister(32, word));
+    assert(!AArch64Encoder::andRegister32(32, 0, 1, word));
 
     return 0;
 }
