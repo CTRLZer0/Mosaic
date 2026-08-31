@@ -7,6 +7,7 @@
  * Module: Safe, dependency-light APK/ZIP metadata inspection and bounded entry
  *         access used by the experimental Android runtime bootstrap path.
  * Changelog:
+ * - 2026-09-01: expose validated assets/ file names from the central-directory pass.
  * - 2026-08-31: make span support available to bounded reader implementation.
  * - 2026-08-31: add bounded stored/deflated APK entry reads.
  * - 2026-08-31: initial experimental APK inspection contract.
@@ -50,6 +51,10 @@ struct ApkPackageInfo {
     std::vector<std::string> dexFiles;
     std::vector<ApkNativeLibrary> nativeLibraries;
     std::vector<ApkAbi> nativeAbis;
+
+    /// Validated regular member names below assets/, with the prefix stripped.
+    /// ZIP directory records are omitted. Ordering follows the central directory.
+    std::vector<std::string> assetFiles;
 };
 
 /// Inspects an APK without extracting it. Android binary XML/DEX semantics stay
