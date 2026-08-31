@@ -11,7 +11,10 @@
  * - platform/art/runtime/class_linker
  * - platform/art/libdexfile/dex
  * - platform/frameworks/base/core/java/android/app/Activity.java
+ * - platform/frameworks/base/core/java/android/view/SurfaceView.java
+ * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-08-31: bind SurfaceView/SurfaceHolder/Surface to Mosaic AndroidNativeWindow.
  * - 2026-08-31: cache method/type/string lookups after validated DEX load.
  * - 2026-08-31: add string/view semantic object state for basic Activity content.
  * - 2026-08-31: initial recursive app/framework invoke executor.
@@ -27,6 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mosaic/android/AndroidNativeWindow.h>
 #include <mosaic/android/DexInterpreter.h>
 #include <mosaic/android/DexMetadata.h>
 #include <mosaic/core/Status.h>
@@ -43,6 +47,9 @@ enum class AndroidObjectKind : uint8_t {
     Activity,
     View,
     TextView,
+    SurfaceView,
+    SurfaceHolder,
+    Surface,
 };
 
 struct AndroidExecutionConfig {
@@ -57,16 +64,21 @@ struct AndroidObjectInfo {
     AndroidObjectHandle handle = 0;
     AndroidObjectKind kind = AndroidObjectKind::Generic;
     std::string classDescriptor;
-
-    /// Semantic payload used only by framework-backed object kinds. Ordinary
-    /// app objects do not grow a parallel Java field model here.
     std::string stringValue;
     std::string textValue;
+    AndroidObjectHandle contextHandle = 0;
+    AndroidObjectHandle relatedHandle = 0;
 };
 
-/// Package-scoped runtime above DexInterpreter. This is deliberately not a VM:
-/// it owns only interpreted call/object state while platform behavior is
-/// delegated into Android semantic services and Mosaic's native backend.
+struct AndroidActivityWindowBinding {
+    AndroidWindowID windowID = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t screenWidth = 0;
+    uint32_t screenHeight = 0;
+    std::string inputKey;
+};
+
 class AndroidExecutionContext {
 public:
     AndroidExecutionContext() = default;
@@ -77,23 +89,28 @@ public:
                                AndroidPlatformBackend* backend,
                                std::shared_ptr<AndroidExecutionContext>& out);
 
-    /// Allocates a stable 32-bit guest reference. Handle zero is always null.
     core::Status allocateObject(std::string_view classDescriptor,
                                 AndroidObjectHandle& out);
     const AndroidObjectInfo* object(AndroidObjectHandle handle) const noexcept;
 
-    /// Current Activity content root as established by setContentView(View).
+    /// Bind an Activity object to the WindowServer identity already created by
+    /// AndroidRuntimeSession. SurfaceView never creates another top-level window.
+    core::Status bindActivityWindow(AndroidObjectHandle activity,
+                                    AndroidActivityWindowBinding binding);
+
+    /// Returns the Mosaic-backed ANativeWindow materialized for a framework
+    /// Surface object. This is the future JNI/native bridge anchor.
+    AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) noexcept;
+    const AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) const noexcept;
+
     AndroidObjectHandle contentViewHandle() const noexcept { return contentViewHandle_; }
     std::string_view contentViewText() const noexcept;
 
-    /// Executes one method definition already resolved by APK preflight.
     core::Status executeDefinedMethod(std::string_view dexEntryName,
                                       const DexMethodDefinition& method,
                                       std::span<const DexRegister> incomingWords,
                                       DexResult& result);
 
-    /// Convenience launcher lifecycle entry. `savedInstanceState` may be zero
-    /// for a fresh Activity, matching Android's nullable Bundle contract.
     core::Status executeActivityOnCreate(std::string_view launcherClassDescriptor,
                                          const DexApkMethodDefinition& method,
                                          AndroidObjectHandle activity,
@@ -106,10 +123,6 @@ private:
     struct LoadedDex {
         std::string entryName;
         std::vector<uint8_t> bytes;
-
-        // DEX is checksum/structure validated once when the execution context
-        // is created. Cache semantic pool lookups so hot invokes/constants do
-        // not repeatedly walk and checksum the same image.
         mutable std::unordered_map<uint32_t, DexMethodReference> methodReferences;
         mutable std::unordered_map<uint32_t, std::string> typeDescriptors;
         mutable std::unordered_map<uint32_t, AndroidObjectHandle> stringObjects;
@@ -128,6 +141,8 @@ private:
     core::Status cachedStringObject(const LoadedDex& dex,
                                     uint32_t stringIndex,
                                     AndroidObjectHandle& out);
+    core::Status ensureSurfaceForView(AndroidObjectHandle surfaceView,
+                                      AndroidObjectHandle& surfaceOut);
 
     core::Status executeDefinedMethodInternal(const LoadedDex& dex,
                                               const DexMethodDefinition& method,
@@ -162,6 +177,8 @@ private:
     std::vector<LoadedDex> dexFiles_;
     std::vector<AndroidObjectInfo> objects_;
     std::unordered_map<std::string, AndroidObjectHandle> internedStrings_;
+    std::unordered_map<AndroidObjectHandle, AndroidActivityWindowBinding> activityWindows_;
+    std::unordered_map<AndroidObjectHandle, std::shared_ptr<AndroidNativeWindow>> surfaceWindows_;
     AndroidObjectHandle contentViewHandle_ = 0;
 };
 
