@@ -10,3 +10,14 @@ mosaic_add_module(mosaic_android DEPS
     graphics
     windowserver)
 target_link_libraries(mosaic_android PRIVATE ZLIB::ZLIB)
+
+if(MOSAIC_BUILD_TESTS)
+    add_executable(mosaic_android_graphics_surface_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_graphics_surface_test.cpp")
+    target_include_directories(mosaic_android_graphics_surface_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_graphics_surface_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_graphics_surface_test)
+    add_test(NAME android_graphics_surface_contracts
+        COMMAND mosaic_android_graphics_surface_test)
+endif()
