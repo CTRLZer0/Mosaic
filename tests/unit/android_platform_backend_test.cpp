@@ -1,0 +1,141 @@
+/*
+ * Mosaic — Android platform backend contract tests.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: verifies that Android runtime services terminate in Mosaic's existing
+ *         VFS/sandbox/process/window-server substrate instead of parallel code.
+ * Changelog:
+ * - 2026-08-31: initial backend reuse and window routing contracts.
+ */
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include <unistd.h>
+
+#include <mosaic/android/AndroidPlatformBackend.h>
+
+#include "TestSupport.h"
+
+int main() {
+    using namespace mosaic;
+
+    const auto root = std::filesystem::temp_directory_path() /
+        ("mosaic-android-backend-test-" + std::to_string(getpid()));
+    const auto packageRoot = root / "package";
+    const auto systemRoot = root / "system";
+    std::filesystem::create_directories(packageRoot);
+    std::filesystem::create_directories(systemRoot / "bin");
+
+    auto transport = std::make_shared<process::ProcessTransport>();
+    android::MosaicAndroidBackendConfig config;
+    config.storageRoot = (root / "containers").string();
+    config.packageName = "com.example.mosaic.android";
+    config.packageRoot = packageRoot.string();
+    config.transport = transport;
+    config.systemMounts.push_back({"/system", systemRoot.string(), true});
+
+    android::MosaicAndroidBackend backend;
+    require(static_cast<bool>(android::MosaicAndroidBackend::create(std::move(config), backend)),
+            "Android backend composes Mosaic core services");
+    require(backend.windowServer() != nullptr,
+            "Android backend owns a Mosaic WindowServer instead of a parallel window model");
+
+    std::string resolved;
+    const std::string package = "com.example.mosaic.android";
+    require(static_cast<bool>(backend.resolvePath(
+                "/data/user/0/" + package + "/files/state.db",
+                process::SandboxAccess::Write, resolved)) &&
+                resolved.starts_with(backend.container().layout().home),
+            "Android credential-protected files reuse the Mosaic application container");
+
+    require(static_cast<bool>(backend.resolvePath(
+                "/data/user/0/" + package + "/cache/render.bin",
+                process::SandboxAccess::Write, resolved)) &&
+                resolved.starts_with(backend.container().layout().caches),
+            "Android cache paths reuse Mosaic's dedicated cache root");
+
+    require(static_cast<bool>(backend.resolvePath(
+                "/data/user_de/0/" + package + "/prefs.xml",
+                process::SandboxAccess::Write, resolved)) &&
+                resolved.starts_with(backend.container().layout().home),
+            "Android device-protected storage remains inside the existing writable sandbox");
+
+    require(static_cast<bool>(backend.resolvePath(
+                "/storage/emulated/0/Android/data/" + package + "/files/document.bin",
+                process::SandboxAccess::Write, resolved)) &&
+                resolved.starts_with(backend.container().layout().documents),
+            "Android app-scoped external storage maps onto Mosaic documents storage");
+
+    require(static_cast<bool>(backend.resolvePath(
+                "/system/bin/app_process64", process::SandboxAccess::Read, resolved)) &&
+                resolved.starts_with(systemRoot.string()),
+            "Android system namespace reuses VFS read-only mounts");
+    require(static_cast<bool>(backend.resolvePath(
+                "/system/bin/app_process64", process::SandboxAccess::Execute, resolved)),
+            "explicit Android runtime roots can be executable through the existing sandbox policy");
+    require(!static_cast<bool>(backend.resolvePath(
+                "/system/bin/app_process64", process::SandboxAccess::Write, resolved)),
+            "Android system mounts remain write-protected by Mosaic SandboxPolicy");
+    require(!static_cast<bool>(backend.resolvePath(
+                "/data/user/0/" + package + "/../victim/secret",
+                process::SandboxAccess::Read, resolved)),
+            "Android path traversal fails closed before VFS translation");
+
+    require(backend.writeLog(android::AndroidLogPriority::Info, "ActivityTaskManager", "started") ==
+                process::ProcessIOStatus::Accepted,
+            "Android logging reuses ProcessTransport");
+    const auto logChunk = transport->takeOutputChunk(4096);
+    require(logChunk.has_value() && logChunk->stream == process::ProcessStream::Stdout &&
+                logChunk->data.find("I/ActivityTaskManager: started") != std::string::npos,
+            "Android log priority and tag survive Mosaic process transport");
+
+    require(transport->sendSignal(process::ProcessSignal::Interrupt) ==
+                process::ProcessIOStatus::Accepted &&
+                backend.takeSignals(1).size() == 1,
+            "Android runtime signals reuse ProcessTransport queues");
+
+    const auto activity = backend.createWindow("MainActivity", {20, 30, 640, 480});
+    require(activity != 0, "Android Activity creates a Mosaic WindowServer window");
+
+    windowserver::WindowMutation activityState;
+    activityState.visible = true;
+    activityState.focused = true;
+    require(static_cast<bool>(backend.mutateWindow(activity, std::move(activityState))),
+            "Android Activity visibility/focus is one WindowServer transaction");
+
+    const auto snapshot = backend.windowSnapshot();
+    require(snapshot.windows.size() == 1 &&
+                snapshot.focusedWindow.value_or(0) == activity &&
+                snapshot.windows.front().title == "MainActivity" &&
+                snapshot.windows.front().frame.width == 640,
+            "Android presenter observes authoritative Mosaic window state");
+
+    input::InputEvent pointer{input::EventType::PointerDown,
+                              input::PointerType::Touch, 120.0, 130.0};
+    bool routed = false;
+    require(backend.routeWindowInput(pointer,
+                [&](windowserver::WindowID id, const input::InputEvent& local) {
+                    routed = id == activity && local.x == 100.0 && local.y == 100.0;
+                }) && routed,
+            "Android pointer delivery reuses WindowServer hit testing and local coordinates");
+
+    input::InputEvent key{input::EventType::KeyDown, input::PointerType::Touch};
+    routed = false;
+    require(backend.routeWindowInput(key,
+                [&](windowserver::WindowID id, const input::InputEvent&) {
+                    routed = id == activity;
+                }) && routed,
+            "Android keyboard delivery follows Mosaic WindowServer focus");
+
+    require(static_cast<bool>(backend.destroyWindow(activity)) &&
+                backend.windowSnapshot().windows.empty(),
+            "Android Activity destruction removes authoritative Mosaic window state");
+
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
+    std::cout << "mosaic Android platform backend tests passed\n";
+    return 0;
+}
