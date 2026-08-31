@@ -130,6 +130,12 @@ if(MOSAIC_BUILD_TESTS)
         add_test(NAME android_dex_metadata_contracts
             COMMAND mosaic_android_dex_metadata_test)
 
+        add_executable(mosaic_android_dex_invoke_test
+            tests/unit/android_dex_invoke_test.cpp)
+        target_link_libraries(mosaic_android_dex_invoke_test PRIVATE mosaic::android)
+        add_test(NAME android_dex_invoke_contracts
+            COMMAND mosaic_android_dex_invoke_test)
+
         add_executable(mosaic_android_elf_test tests/unit/android_elf_test.cpp)
         target_link_libraries(mosaic_android_elf_test PRIVATE mosaic::android)
         add_test(NAME android_elf_contracts COMMAND mosaic_android_elf_test)
