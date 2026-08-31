@@ -10,6 +10,7 @@
  * through the legacy single-frame guest surface path.
  *
  * Changelog:
+ * - 2026-08-31: make the shared display link a real input fallback when Darwin notify is unavailable.
  * - 2026-08-31: defer native window-backend startup until generation transport environment is installed.
  * - 2026-08-31: route each native UIWindow through the shared per-window compositor contract.
  * - 2026-08-31: preserve native window identity, geometry, visibility and z-order across frames.
@@ -113,6 +114,8 @@ static MosaicInputRing* gMosaicNativeInputRing;
 static size_t gMosaicNativeInputRingLength;
 static NSString* gMosaicNativeInputKey;
 static int gMosaicNativeInputNotifyToken = -1;
+
+static void MosaicRunnerDrainNativeInput(void);
 
 static BOOL MosaicRunnerIsNativeMobileGuest(void) {
     const char* kind = getenv("MOSAIC_GUEST_KIND");
@@ -454,6 +457,7 @@ static void MosaicRunnerHideGuestWindow(NSNotification* notification) {
 - (void)displayLinkFired:(CADisplayLink*)displayLink {
     (void)displayLink;
     MosaicRunnerPublishNativeWindows();
+    if (gMosaicNativeInputNotifyToken < 0) MosaicRunnerDrainNativeInput();
 }
 @end
 
