@@ -3,12 +3,13 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: buffers the facade's creation records until the deterministic Wry
- *         configuration envelope arrives, then configures and materializes the
- *         single real iPadOS WKWebView. No native WebKit method is globally
- *         hooked and there is no timing-based creation fallback.
+ * Module: buffers the facade's creation records until the deterministic
+ *         configuration envelope arrives, then materializes the single native
+ *         iPadOS WKWebView. The materialization helper also accepts an already
+ *         prepared native configuration for WebKit-created child windows.
  *
  * Changelog:
+ * - 2026-08-31: share one native materialization path with hosted child windows.
  * - 2026-08-31: replace timed/global WKWebView data-store hooking with an
  *               explicit slot-bound pre-init configuration state machine.
  */
@@ -155,12 +156,13 @@ static BOOL MosaicHostedApplyNativeCreationConfiguration(id configuration,
     return YES;
 }
 
-static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager* manager,
-                                                     NSDictionary* create,
-                                                     NSDictionary* envelope) {
-    if (!MosaicHostedLoadNativeWebKit()) {
+static BOOL MosaicHostedMaterializeNativeWebViewWithConfiguration(
+    MOSAICHostedWebViewManager* manager,
+    NSDictionary* create,
+    id configuration) {
+    if (!MosaicHostedLoadNativeWebKit() || configuration == nil) {
         [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
-            @"Hosted WebKit unavailable: native iPadOS WebKit could not be loaded"];
+            @"Hosted WebKit unavailable: native configuration could not be materialized"];
         return NO;
     }
 
@@ -177,14 +179,7 @@ static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager*
         return NO;
     }
 
-    Class configurationClass = NSClassFromString(@"WKWebViewConfiguration");
     Class webViewClass = NSClassFromString(@"WKWebView");
-    id configuration = ((id (*)(id, SEL))objc_msgSend)(configurationClass, @selector(new));
-    if (!MosaicHostedApplyNativeCreationConfiguration(configuration, envelope)) {
-        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
-            @"Hosted WebKit rejected unsupported native creation configuration"];
-        return NO;
-    }
     id userContentController = MosaicHostedSend0(configuration, "userContentController");
 
     MOSAICHostedWebViewState* state = [MOSAICHostedWebViewState new];
@@ -245,6 +240,20 @@ static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager*
             @"Hosted native WebKit attached id=%@ slot=%lu generation=%llu",
             webViewID, (unsigned long)slotIndex, (unsigned long long)generation]];
     return YES;
+}
+
+static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager* manager,
+                                                     NSDictionary* create,
+                                                     NSDictionary* envelope) {
+    if (!MosaicHostedLoadNativeWebKit()) return NO;
+    Class configurationClass = NSClassFromString(@"WKWebViewConfiguration");
+    id configuration = ((id (*)(id, SEL))objc_msgSend)(configurationClass, @selector(new));
+    if (!MosaicHostedApplyNativeCreationConfiguration(configuration, envelope)) {
+        [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
+            @"Hosted WebKit rejected unsupported native creation configuration"];
+        return NO;
+    }
+    return MosaicHostedMaterializeNativeWebViewWithConfiguration(manager, create, configuration);
 }
 
 @interface MOSAICHostedWebViewManager (MosaicHostedCreationConfiguration)
