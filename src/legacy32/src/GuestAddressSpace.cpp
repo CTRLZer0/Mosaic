@@ -75,7 +75,7 @@ core::Status GuestAddressSpace::map(uint32_t address, uint32_t size, MemoryAcces
     try {
         mapping.bytes.resize(size, 0);
     } catch (...) {
-        return core::Status::error(core::StatusCode::OutOfMemory,
+        return core::Status::error(core::StatusCode::InternalError,
                                    "unable to commit ARM32 guest mapping");
     }
     committedBytes_ += size;
@@ -119,8 +119,7 @@ core::Status GuestAddressSpace::read(uint32_t address, std::span<uint8_t> out) c
     std::shared_lock lock(mutex_);
     const Mapping* mapping = findMappingLocked(address, out.size());
     if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Read)) {
-        return core::Status::error(core::StatusCode::PermissionDenied,
-                                   "ARM32 guest read crosses an unmapped or unreadable region");
+        return invalid("ARM32 guest read crosses an unmapped or unreadable region");
     }
     const size_t offset = static_cast<size_t>(address - mapping->address);
     std::memcpy(out.data(), mapping->bytes.data() + offset, out.size());
@@ -132,8 +131,7 @@ core::Status GuestAddressSpace::write(uint32_t address, std::span<const uint8_t>
     std::unique_lock lock(mutex_);
     Mapping* mapping = findMappingLocked(address, data.size());
     if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Write)) {
-        return core::Status::error(core::StatusCode::PermissionDenied,
-                                   "ARM32 guest write crosses an unmapped or unwritable region");
+        return invalid("ARM32 guest write crosses an unmapped or unwritable region");
     }
     const size_t offset = static_cast<size_t>(address - mapping->address);
     std::memcpy(mapping->bytes.data() + offset, data.data(), data.size());
@@ -150,8 +148,7 @@ core::Status GuestAddressSpace::readCString(uint32_t address, size_t maximumByte
     std::shared_lock lock(mutex_);
     const Mapping* mapping = findMappingLocked(address, 1);
     if (mapping == nullptr || !hasAccess(mapping->access, MemoryAccess::Read)) {
-        return core::Status::error(core::StatusCode::PermissionDenied,
-                                   "ARM32 C string starts in unreadable memory");
+        return invalid("ARM32 C string starts in unreadable memory");
     }
     const size_t offset = static_cast<size_t>(address - mapping->address);
     const size_t available = mapping->bytes.size() - offset;
@@ -169,8 +166,7 @@ core::Status GuestAddressSpace::validate(uint32_t address, size_t size,
     std::shared_lock lock(mutex_);
     const Mapping* mapping = findMappingLocked(address, size);
     if (mapping == nullptr || !hasAccess(mapping->access, access)) {
-        return core::Status::error(core::StatusCode::PermissionDenied,
-                                   "ARM32 guest range does not satisfy requested access");
+        return invalid("ARM32 guest range does not satisfy requested access");
     }
     return core::Status::ok();
 }
