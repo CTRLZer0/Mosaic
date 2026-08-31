@@ -1,0 +1,85 @@
+/*
+ * Mosaic — legacy ARM32 Darwin syscall contracts.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/legacy32/Darwin32Syscall.h>
+#include <mosaic/vfs/VirtualFileSystem.h>
+
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+
+using namespace mosaic::legacy32;
+
+int main() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("mosaic-legacy32-" + std::to_string(static_cast<long long>(::getpid())));
+    std::filesystem::create_directories(root);
+    const auto fixture = root / "input.txt";
+    {
+        std::ofstream stream(fixture, std::ios::binary);
+        stream << "hello";
+    }
+
+    mosaic::vfs::VirtualFileSystem vfs;
+    vfs.mount("/sandbox", root.string());
+
+    GuestAddressSpace memory;
+    assert(memory.map(0x1000, 0x2000,
+                      MemoryAccess::Read | MemoryAccess::Write));
+
+    const std::string guestPath = "/sandbox/input.txt";
+    assert(memory.write(0x1000,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(guestPath.c_str()),
+                                 guestPath.size() + 1)));
+
+    Darwin32SyscallDispatcher dispatcher(memory, vfs);
+    SyscallOutcome outcome;
+    Arm32State state;
+
+    // open(path, O_RDONLY, 0)
+    state.r[0] = 0x1000;
+    state.r[1] = 0;
+    state.r[2] = 0;
+    state.r[12] = 5;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(outcome.handled);
+    assert((state.cpsr & (1U << 29U)) == 0);
+    const uint32_t guestFd = state.r[0];
+    assert(guestFd >= 3);
+
+    // read(fd, buffer, 5)
+    state = {};
+    state.r[0] = guestFd;
+    state.r[1] = 0x1200;
+    state.r[2] = 5;
+    state.r[12] = 3;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(state.r[0] == 5);
+
+    std::array<uint8_t, 5> bytes{};
+    assert(memory.read(0x1200, bytes));
+    assert(bytes == std::array<uint8_t, 5>{'h', 'e', 'l', 'l', 'o'});
+
+    // close(fd)
+    state = {};
+    state.r[0] = guestFd;
+    state.r[12] = 6;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(state.r[0] == 0);
+
+    // Unknown syscall must fail through Darwin carry semantics, not crash.
+    state = {};
+    state.r[12] = 0x7fffffffU;
+    assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(!outcome.handled);
+    assert((state.cpsr & (1U << 29U)) != 0);
+
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    return 0;
+}
