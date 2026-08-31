@@ -3,26 +3,64 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: protocol-neutral IOSurface/Metal presentation for guest top-level
- *         windows, preserving the window path validated by Qt and FreeCAD.
+ * Module: protocol-neutral SurfaceSlot/IOSurface presentation for guest
+ *         top-level windows, preserving the WindowServer/Metal path validated
+ *         by Qt and FreeCAD.
  * Changelog:
- * - 2026-08-31: use shared Metal presenter's per-window fill mode.
+ * - 2026-08-31: consume double-buffered SurfaceSlot frames with paced Metal presentation.
  * - 2026-08-31: extracted from the Qt QPA host compositor.
  */
 #import "MosaicGuestWindowCompositor.h"
 
 #import "MosaicMetalSurfaceView.h"
 
+#include <mosaic/core/SurfaceSlot.h>
+
+#import <QuartzCore/QuartzCore.h>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 NS_ASSUME_NONNULL_BEGIN
 
+@class MosaicGuestWindowCompositor;
+
+@interface MosaicGuestSurfaceTickProxy : NSObject
+@property(nonatomic, weak) MosaicGuestWindowCompositor* compositor;
+- (void)tick:(CADisplayLink*)link;
+@end
+
 @interface MosaicGuestWindowSurfaceRecord : NSObject
-@property(nonatomic, strong) MosaicMetalSurfaceView* surfaceView;
+@property(nonatomic, strong, nullable) MosaicMetalSurfaceView* surfaceView;
 @property(nonatomic, assign) CGRect logicalFrame;
 @property(nonatomic, assign) NSInteger zOrder;
 @property(nonatomic, assign) BOOL visible;
+@property(nonatomic, copy, nullable) NSString* slotPath;
+@property(nonatomic, assign) const void* slotBytes;
+@property(nonatomic, assign) size_t slotLength;
+@property(nonatomic, assign) int slotFd;
+@property(nonatomic, assign) uint32_t lastGeneration;
+- (void)unmapSlot;
 @end
 
 @implementation MosaicGuestWindowSurfaceRecord
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) _slotFd = -1;
+    return self;
+}
+- (void)unmapSlot {
+    if (_slotBytes != NULL && _slotLength != 0) munmap((void*)_slotBytes, _slotLength);
+    if (_slotFd >= 0) close(_slotFd);
+    _slotBytes = NULL;
+    _slotLength = 0;
+    _slotFd = -1;
+    _slotPath = nil;
+    _lastGeneration = 0;
+}
+- (void)dealloc { [self unmapSlot]; }
 @end
 
 @interface MosaicGuestWindowCompositor ()
@@ -30,6 +68,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, weak) UIView* inputOverlayView;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber*, MosaicGuestWindowSurfaceRecord*>* records;
 @property(nonatomic, readwrite) CGSize logicalScreenSize;
+@property(nonatomic, strong, nullable) CADisplayLink* displayLink;
+@property(nonatomic, strong, nullable) MosaicGuestSurfaceTickProxy* tickProxy;
+- (void)tickSurfaceSlots:(nullable CADisplayLink*)link;
+@end
+
+@implementation MosaicGuestSurfaceTickProxy
+- (void)tick:(CADisplayLink*)link { [self.compositor tickSurfaceSlots:link]; }
 @end
 
 @implementation MosaicGuestWindowCompositor
@@ -45,8 +90,28 @@ NS_ASSUME_NONNULL_BEGIN
     return self;
 }
 
+- (void)dealloc {
+    [self.displayLink invalidate];
+}
+
 - (BOOL)hasWindows {
-    return self.records.count != 0;
+    for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
+        if (record.surfaceView != nil) return YES;
+    }
+    return NO;
+}
+
+- (MosaicMetalSurfaceView*)ensureSurfaceViewForRecord:(MosaicGuestWindowSurfaceRecord*)record {
+    if (record.surfaceView != nil) return record.surfaceView;
+    UIView* canvasView = self.canvasView;
+    if (canvasView == nil) return nil;
+    MosaicMetalSurfaceView* surfaceView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
+    surfaceView.scaleToFill = YES;
+    surfaceView.userInteractionEnabled = NO;
+    surfaceView.autoresizingMask = UIViewAutoresizingNone;
+    [canvasView addSubview:surfaceView];
+    record.surfaceView = surfaceView;
+    return surfaceView;
 }
 
 - (CGRect)hostFrameForLogicalFrame:(CGRect)frame {
@@ -54,6 +119,12 @@ NS_ASSUME_NONNULL_BEGIN
     const CGSize bounds = self.canvasView.bounds.size;
     if (screenSize.width <= 0.0 || screenSize.height <= 0.0 ||
         bounds.width <= 0.0 || bounds.height <= 0.0) return CGRectZero;
+
+    const BOOL coversScreen =
+        frame.origin.x <= 1.0 && frame.origin.y <= 1.0 &&
+        frame.size.width >= screenSize.width - 2.0 &&
+        frame.size.height >= screenSize.height - 2.0;
+    if (coversScreen) return CGRectMake(0.0, 0.0, bounds.width, bounds.height);
 
     const CGFloat scale = MIN(bounds.width / screenSize.width,
                               bounds.height / screenSize.height);
@@ -98,6 +169,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     if (!alive) {
         if (record != nil) {
+            [record unmapSlot];
             [record.surfaceView clearSurface];
             [record.surfaceView removeFromSuperview];
             [self.records removeObjectForKey:key];
@@ -106,24 +178,11 @@ NS_ASSUME_NONNULL_BEGIN
         return;
     }
 
+    // Keep metadata even before pixels arrive. This is required by SurfaceSlot:
+    // the slot marker contains only a file path/window key, while geometry and
+    // z-order remain authoritative in the WindowServer-derived window record.
     if (record == nil) {
-        // Window metadata often precedes the first software or GL flush. Do
-        // not allocate a Metal view until an IOSurface is actually published.
-        if (surfaceID == 0 || surfaceWidth == 0 || surfaceHeight == 0) {
-            [self layoutSurfaces];
-            return;
-        }
-        UIView* canvasView = self.canvasView;
-        if (canvasView == nil) return;
         record = [[MosaicGuestWindowSurfaceRecord alloc] init];
-        record.surfaceView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
-        // The record frame is already the WindowServer-owned guest window
-        // aspect. Re-applying aspect-fit inside the Metal view causes nested
-        // letterboxing. This is the same policy used by the latest Qt path.
-        record.surfaceView.scaleToFill = YES;
-        record.surfaceView.userInteractionEnabled = NO;
-        record.surfaceView.autoresizingMask = UIViewAutoresizingNone;
-        [canvasView addSubview:record.surfaceView];
         self.records[key] = record;
     }
 
@@ -134,11 +193,144 @@ NS_ASSUME_NONNULL_BEGIN
     record.zOrder = zOrder;
     record.visible = visible;
 
-    [self layoutSurfaces];
     if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0) {
-        [record.surfaceView presentIOSurfaceWithID:surfaceID
-                                            width:surfaceWidth
-                                           height:surfaceHeight];
+        MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
+        [view presentIOSurfaceWithID:surfaceID width:surfaceWidth height:surfaceHeight];
+    }
+    [self layoutSurfaces];
+}
+
+- (BOOL)mapSurfaceSlot:(MosaicGuestWindowSurfaceRecord*)record path:(NSString*)path {
+    if (record == nil || path.length == 0) return NO;
+    [record unmapSlot];
+    const int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NO;
+    struct stat attributes = {};
+    if (fstat(fd, &attributes) != 0 ||
+        attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
+        close(fd);
+        return NO;
+    }
+    const size_t length = static_cast<size_t>(attributes.st_size);
+    void* address = mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        return NO;
+    }
+    const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(address);
+    if (!MosaicSurfaceSlotHeaderIsValid(header, length)) {
+        munmap(address, length);
+        close(fd);
+        return NO;
+    }
+    record.slotFd = fd;
+    record.slotBytes = address;
+    record.slotLength = length;
+    record.slotPath = path;
+    record.lastGeneration = 0;
+    return YES;
+}
+
+- (void)ensureSurfaceDisplayLink {
+    if (self.displayLink != nil) return;
+    MosaicGuestSurfaceTickProxy* proxy = [[MosaicGuestSurfaceTickProxy alloc] init];
+    proxy.compositor = self;
+    CADisplayLink* link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
+    // SurfaceSlot requires a CPU copy into the host Metal texture. Reuse the
+    // stable FreeCAD pacing instead of chasing ProMotion and starving input.
+    if (@available(iOS 15.0, *)) {
+        link.preferredFrameRateRange = CAFrameRateRangeMake(20.0, 30.0, 30.0);
+    } else {
+        link.preferredFramesPerSecond = 30;
+    }
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSDefaultRunLoopMode];
+    self.tickProxy = proxy;
+    self.displayLink = link;
+}
+
+- (void)presentSurfaceSlotAtPath:(NSString*)path {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf presentSurfaceSlotAtPath:path]; });
+        return;
+    }
+    if (path.length == 0) return;
+
+    // Read only the header first to identify the already-announced window.
+    const int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat attributes = {};
+    if (fstat(fd, &attributes) != 0 ||
+        attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
+        close(fd);
+        return;
+    }
+    const size_t length = static_cast<size_t>(attributes.st_size);
+    void* headerAddress = mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (headerAddress == MAP_FAILED) return;
+    const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(headerAddress);
+    const uint64_t windowKey = MosaicSurfaceSlotHeaderIsValid(header, length)
+        ? header->window_key : 0;
+    munmap(headerAddress, length);
+    if (windowKey == 0) return;
+
+    MosaicGuestWindowSurfaceRecord* record = self.records[@(windowKey)];
+    if (record == nil) {
+        // Normally metadata arrives first. Keep a bounded full-screen fallback
+        // for older adapters that announce the slot before their window record.
+        const CGSize screen = self.logicalScreenSize.width > 0.0 && self.logicalScreenSize.height > 0.0
+            ? self.logicalScreenSize : CGSizeMake(1194.0, 834.0);
+        [self presentSurfaceWithID:0
+                             width:0
+                            height:0
+                          windowID:windowKey
+                      logicalFrame:CGRectMake(0.0, 0.0, screen.width, screen.height)
+                            zOrder:0
+                           visible:YES
+                             alive:YES
+                 logicalScreenSize:screen];
+        record = self.records[@(windowKey)];
+    }
+    if (record == nil || ![self mapSurfaceSlot:record path:path]) return;
+
+    (void)[self ensureSurfaceViewForRecord:record];
+    [self ensureSurfaceDisplayLink];
+    [self layoutSurfaces];
+    [self tickSurfaceSlots:nil];
+}
+
+- (void)tickSurfaceSlots:(nullable CADisplayLink*)link {
+    (void)link;
+    BOOL anyMapped = NO;
+    for (NSNumber* key in self.records) {
+        MosaicGuestWindowSurfaceRecord* record = self.records[key];
+        if (record.slotBytes == NULL || record.slotLength == 0) continue;
+        anyMapped = YES;
+        const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(record.slotBytes);
+        if (!MosaicSurfaceSlotHeaderIsValid(header, record.slotLength) ||
+            header->window_key != key.unsignedLongLongValue) continue;
+        const uint32_t generation = __atomic_load_n(
+            const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE);
+        if (generation == 0 || generation == record.lastGeneration) continue;
+        const size_t bufferBytes = MosaicSurfaceSlotBufferBytes(header->height, header->stride);
+        const size_t offset = MosaicSurfaceSlotPixelOffsetForGeneration(
+            generation, header->height, header->stride, record.slotLength);
+        if (bufferBytes == 0 || offset > record.slotLength ||
+            bufferBytes > record.slotLength - offset) continue;
+
+        MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
+        const uint8_t* pixels = static_cast<const uint8_t*>(record.slotBytes) + offset;
+        [view presentBGRABytes:pixels
+                        width:header->width
+                       height:header->height
+                  bytesPerRow:header->stride];
+        record.lastGeneration = generation;
+    }
+    if (!anyMapped && self.displayLink != nil) {
+        [self.displayLink invalidate];
+        self.displayLink = nil;
+        self.tickProxy = nil;
     }
 }
 
@@ -151,14 +343,16 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.logicalScreenSize.width <= 0.0 || self.logicalScreenSize.height <= 0.0) return;
 
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
+        if (record.surfaceView == nil) continue;
         record.surfaceView.frame = [self hostFrameForLogicalFrame:record.logicalFrame];
         record.surfaceView.layer.zPosition = (CGFloat)record.zOrder;
         record.surfaceView.hidden = !record.visible;
+        record.surfaceView.scaleToFill = YES;
     }
 
     UIView* canvasView = self.canvasView;
     UIView* inputOverlayView = self.inputOverlayView;
-    if (self.records.count != 0 && canvasView != nil && inputOverlayView != nil &&
+    if (self.hasWindows && canvasView != nil && inputOverlayView != nil &&
         inputOverlayView.superview == canvasView) {
         // One transparent overlay keeps input in guest screen space while all
         // runtime-specific windows retain their own z-order underneath.
@@ -172,7 +366,11 @@ NS_ASSUME_NONNULL_BEGIN
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf clearSurfaces]; });
         return;
     }
+    [self.displayLink invalidate];
+    self.displayLink = nil;
+    self.tickProxy = nil;
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
+        [record unmapSlot];
         [record.surfaceView clearSurface];
         [record.surfaceView removeFromSuperview];
     }
