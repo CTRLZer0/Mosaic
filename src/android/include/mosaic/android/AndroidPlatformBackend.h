@@ -7,6 +7,7 @@
  *         reuses Mosaic core services instead of maintaining parallel VFS,
  *         process, graphics or windowing implementations.
  * Changelog:
+ * - 2026-08-31: retain the resolved Metal-first platform UI pipeline per backend.
  * - 2026-08-31: distinguish Mosaic-owned Android UI rendering from guest GLES/Vulkan APIs.
  * - 2026-08-31: bind Android graphics selection to Mosaic provider/presentation policy.
  * - 2026-08-31: allow Android sessions to share the host WindowServer instance.
@@ -168,6 +169,9 @@ public:
     const windowserver::WindowServer* windowServer() const noexcept { return windowServer_; }
     windowserver::WindowServer* windowServer() noexcept { return windowServer_; }
     bool ownsWindowServer() const noexcept { return ownedWindowServer_ != nullptr; }
+    const AndroidGraphicsSelection* platformGraphicsSelection() const noexcept {
+        return platformGraphicsReady_ ? &platformGraphics_ : nullptr;
+    }
 
 private:
     MosaicAndroidBackendConfig config_;
@@ -176,6 +180,8 @@ private:
     vfs::VirtualFileSystem vfs_;
     std::unique_ptr<windowserver::WindowServer> ownedWindowServer_;
     windowserver::WindowServer* windowServer_ = nullptr;
+    AndroidGraphicsSelection platformGraphics_;
+    bool platformGraphicsReady_ = false;
 };
 
 }  // namespace mosaic::android
