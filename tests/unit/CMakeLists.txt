@@ -92,6 +92,10 @@ add_executable(mosaic_input_ring_test input_ring_test.cpp)
 target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
 add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
 
+add_executable(mosaic_window_surface_protocol_test window_surface_protocol_test.cpp)
+target_link_libraries(mosaic_window_surface_protocol_test PRIVATE mosaic::core)
+add_test(NAME window_surface_protocol_contracts COMMAND mosaic_window_surface_protocol_test)
+
 add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
 target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
 add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
