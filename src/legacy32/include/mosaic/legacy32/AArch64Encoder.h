@@ -27,76 +27,48 @@ public:
                                           AOT32Condition condition,
                                           uint32_t& word);
 
-    static core::Status addImmediate32(uint8_t rd,
-                                       uint8_t rn,
-                                       uint16_t immediate,
-                                       bool setFlags,
-                                       uint32_t& word);
-    static core::Status subImmediate32(uint8_t rd,
-                                       uint8_t rn,
-                                       uint16_t immediate,
-                                       bool setFlags,
-                                       uint32_t& word);
-    static core::Status addRegister32(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
-                                      bool setFlags,
+    static core::Status addImmediate32(uint8_t rd, uint8_t rn, uint16_t immediate,
+                                       bool setFlags, uint32_t& word);
+    static core::Status subImmediate32(uint8_t rd, uint8_t rn, uint16_t immediate,
+                                       bool setFlags, uint32_t& word);
+    static core::Status addImmediate64(uint8_t rd, uint8_t rn, uint16_t immediate,
+                                       bool setFlags, uint32_t& word);
+    static core::Status subImmediate64(uint8_t rd, uint8_t rn, uint16_t immediate,
+                                       bool setFlags, uint32_t& word);
+    static core::Status addRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                      bool setFlags, uint32_t& word);
+    static core::Status subRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                      bool setFlags, uint32_t& word);
+    static core::Status addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                       uint32_t& word);
-    static core::Status subRegister32(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
-                                      bool setFlags,
+    static core::Status andRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
                                       uint32_t& word);
-    static core::Status addRegister64(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
+    static core::Status orrRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
                                       uint32_t& word);
-    static core::Status andRegister32(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
-                                      uint32_t& word);
-    static core::Status orrRegister32(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
-                                      uint32_t& word);
-    static core::Status orrRegister64(uint8_t rd,
-                                      uint8_t rn,
-                                      uint8_t rm,
+    static core::Status orrRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                       uint32_t& word);
 
-    static core::Status movz32(uint8_t rd,
-                               uint16_t immediate,
-                               uint8_t shift,
+    static core::Status movz32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                uint32_t& word);
-    static core::Status movk32(uint8_t rd,
-                               uint16_t immediate,
-                               uint8_t shift,
+    static core::Status movk32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                uint32_t& word);
 
-    static core::Status loadUnsignedImmediate8(uint8_t rt,
-                                               uint8_t rn,
-                                               uint16_t byteOffset,
-                                               uint32_t& word);
-    static core::Status storeUnsignedImmediate8(uint8_t rt,
-                                                uint8_t rn,
-                                                uint16_t byteOffset,
-                                                uint32_t& word);
-    static core::Status loadUnsignedImmediate16(uint8_t rt,
-                                                uint8_t rn,
-                                                uint16_t byteOffset,
-                                                uint32_t& word);
-    static core::Status storeUnsignedImmediate16(uint8_t rt,
-                                                 uint8_t rn,
-                                                 uint16_t byteOffset,
-                                                 uint32_t& word);
-    static core::Status loadUnsignedImmediate32(uint8_t rt,
-                                                uint8_t rn,
-                                                uint16_t byteOffset,
-                                                uint32_t& word);
-    static core::Status storeUnsignedImmediate32(uint8_t rt,
-                                                 uint8_t rn,
-                                                 uint16_t byteOffset,
-                                                 uint32_t& word);
+    static core::Status loadUnsignedImmediate8(uint8_t rt, uint8_t rn,
+                                               uint16_t byteOffset, uint32_t& word);
+    static core::Status storeUnsignedImmediate8(uint8_t rt, uint8_t rn,
+                                                uint16_t byteOffset, uint32_t& word);
+    static core::Status loadUnsignedImmediate16(uint8_t rt, uint8_t rn,
+                                                uint16_t byteOffset, uint32_t& word);
+    static core::Status storeUnsignedImmediate16(uint8_t rt, uint8_t rn,
+                                                 uint16_t byteOffset, uint32_t& word);
+    static core::Status loadUnsignedImmediate32(uint8_t rt, uint8_t rn,
+                                                uint16_t byteOffset, uint32_t& word);
+    static core::Status storeUnsignedImmediate32(uint8_t rt, uint8_t rn,
+                                                 uint16_t byteOffset, uint32_t& word);
+    static core::Status loadUnsignedImmediate64(uint8_t rt, uint8_t rn,
+                                                uint16_t byteOffset, uint32_t& word);
+    static core::Status storeUnsignedImmediate64(uint8_t rt, uint8_t rn,
+                                                 uint16_t byteOffset, uint32_t& word);
 
     static core::Status branchRegister(uint8_t rn, uint32_t& word);
     static core::Status branchLinkRegister(uint8_t rn, uint32_t& word);
