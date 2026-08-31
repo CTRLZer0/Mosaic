@@ -123,6 +123,35 @@ int main() {
         assert(ir.op == AOT32IROp::Nop);
     }
 
+    // Thumb-2 B.W with offset 0: target is architectural PC (guestPC+4).
+    {
+        const auto status = Arm32Decoder::decodeThumb32(0x2000U, 0xF000U, 0xB800U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::BranchDirect);
+        assert(ir.sourceMode == AOT32BlockMode::Thumb);
+        assert(ir.targetMode == AOT32TargetMode::Thumb);
+        assert(ir.targetPC == 0x2004U);
+        assert(ir.guestSize == 4U);
+    }
+
+    // Thumb-2 BL with offset +4.
+    {
+        const auto status = Arm32Decoder::decodeThumb32(0x2000U, 0xF000U, 0xF802U, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::CallDirect);
+        assert(ir.targetPC == 0x2008U);
+        assert(ir.fallthroughPC == 0x2004U);
+        assert(ir.hasFallthrough());
+    }
+
+    // Thumb-2 B.W with offset -4 validates 25-bit sign extension.
+    {
+        const auto status = Arm32Decoder::decodeThumb32(0x2000U, 0xF7FFU, 0xBFFEU, ir);
+        assert(status);
+        assert(ir.op == AOT32IROp::BranchDirect);
+        assert(ir.targetPC == 0x2000U);
+    }
+
     assert(Arm32Decoder::thumbInstructionSize(0xE000U) == 2U);
     assert(Arm32Decoder::thumbInstructionSize(0xE800U) == 4U);
     assert(Arm32Decoder::thumbInstructionSize(0xF000U) == 4U);
@@ -138,6 +167,19 @@ int main() {
     {
         // A Thumb-2 prefix must never be decoded as a 16-bit instruction.
         const auto status = Arm32Decoder::decodeThumb16(0x2000U, 0xF000U, ir);
+        assert(!status);
+    }
+
+    {
+        // A 16-bit encoding must never be accepted by the Thumb-2 path.
+        const auto status = Arm32Decoder::decodeThumb32(0x2000U, 0xE000U, 0x0000U, ir);
+        assert(!status);
+    }
+
+    {
+        // Conditional B.W has a different immediate layout and is deliberately
+        // fail-closed until that form is implemented.
+        const auto status = Arm32Decoder::decodeThumb32(0x2000U, 0xF000U, 0x8000U, ir);
         assert(!status);
     }
 
