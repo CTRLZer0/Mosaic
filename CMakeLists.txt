@@ -34,6 +34,8 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC
+    "Build the public-Metal dynamic execution prototype" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -63,6 +65,9 @@ add_subdirectory(src/exec)
 add_subdirectory(src/aot)
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
+endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
+    add_subdirectory(src/gpuexec)
 endif()
 add_subdirectory(src/runtime)
 
