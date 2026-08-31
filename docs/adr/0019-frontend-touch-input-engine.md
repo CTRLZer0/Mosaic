@@ -79,6 +79,12 @@ Cancellation is contact-specific. A secondary contact being cancelled must never
 
 The transport remains deliberately unaware of these decisions. It receives already-normalized pointer and scroll actions.
 
+### Multi-click boundary
+
+Multi-click counting is intentionally not inferred inside AppKit or Qt from event-delivery timing. Delivery can be delayed or coalesced, so a backend-side timer would make double-click behavior dependent on transport scheduling rather than user intent.
+
+A future multi-click extension must therefore be implemented atomically across the frontend click tracker, typed event contract, binary ring, JSON fallback, AppKit consumer and Qt QPA consumer. This ADR deliberately leaves the current transport ABI unchanged rather than introducing partially-consumed click-count metadata.
+
 ### UIKit adapters
 
 `MosaicGuestInputView` acts as an iOS contact-source adapter:
