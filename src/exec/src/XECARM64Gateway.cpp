@@ -54,10 +54,10 @@ bool encodeXECARM64GatewayBranch(uint64_t instructionAddress,
         delta = -static_cast<int64_t>(unsignedDelta);
     }
 
-    if ((delta & 3) != 0 || delta < kMinimumBranchDelta || delta > kMaximumBranchDelta)
+    if ((delta % 4) != 0 || delta < kMinimumBranchDelta || delta > kMaximumBranchDelta)
         return false;
 
-    const int64_t wordDelta = delta >> 2;
+    const int64_t wordDelta = delta / 4;
     const uint32_t imm26 = static_cast<uint32_t>(wordDelta) & 0x03ffffffU;
     instruction = (link ? kDirectBLBase : kDirectBBase) | imm26;
     return true;
