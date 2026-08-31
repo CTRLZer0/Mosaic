@@ -1,9 +1,13 @@
 /*
  * Mosaic — legacy iOS ARM32 AOT image.
- * Copyright (C) 2026 Mosaic contributors.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: immutable file format for ARMv7/Thumb code translated to AArch64.
+ *
+ * This format and its runtime contract are original Mosaic work. No AOT32
+ * container, translated-code dispatcher, or backend implementation is derived
+ * from LiveExec32 or unidbg. See docs/legacy32/PROVENANCE.md.
  */
 #pragma once
 
@@ -20,6 +24,11 @@ namespace mosaic::legacy32 {
 constexpr uint32_t kAOT32Magic = 0x32334F4DU;  // "MO32"
 constexpr uint32_t kAOT32Version = 1;
 constexpr uint32_t kAOT32CodeAlignment = 0x4000;
+
+// The entry PC stored in AOT32Header is always canonical/aligned. Instruction
+// mode is explicit so address bit 0 never leaks into block-table ordering.
+constexpr uint32_t kAOT32FlagEntryThumb = 1U << 0U;
+constexpr uint32_t kAOT32KnownFlags = kAOT32FlagEntryThumb;
 
 enum class AOT32BlockMode : uint8_t {
     Arm = 0,
@@ -50,6 +59,9 @@ struct AOT32Header {
 };
 
 struct AOT32BlockRecord {
+    // guestPC is canonical/aligned; mode is stored separately. The table is
+    // sorted by (guestPC, mode), allowing the same byte address to have both an
+    // ARM and a Thumb translation when control-flow analysis requires it.
     uint32_t guestPC = 0;
     uint32_t guestSize = 0;
     uint64_t hostCodeOffset = 0;
@@ -77,6 +89,12 @@ public:
     static core::Status write(const std::string& path, const AOT32Artifact& artifact);
     static core::Status read(const std::string& path, AOT32Artifact& artifact);
     static core::Status validate(const AOT32Artifact& artifact);
+
+    /// Resolve an exact translated basic-block entry in O(log n).
+    /// The artifact must already satisfy validate().
+    static const AOT32BlockRecord* findBlock(const AOT32Artifact& artifact,
+                                              uint32_t guestPC,
+                                              AOT32BlockMode mode);
 };
 
 }  // namespace mosaic::legacy32
