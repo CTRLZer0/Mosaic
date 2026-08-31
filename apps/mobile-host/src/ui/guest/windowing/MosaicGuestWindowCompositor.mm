@@ -7,6 +7,7 @@
  *         top-level windows. Capability-shared GPU surfaces are sampled
  *         directly; SurfaceSlot remains the automatic CPU/failure fallback.
  * Changelog:
+ * - 2026-08-31: acknowledge shared frames only after host Metal consumption.
  * - 2026-08-31: consume per-runner XPC IOSurface capabilities without pixel copies.
  * - 2026-08-31: adapt SurfaceSlot pacing between 30/60 FPS by mapped frame cost.
  * - 2026-08-31: consume double-buffered SurfaceSlot frames with paced Metal presentation.
@@ -166,15 +167,9 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     if (!NSThread.isMainThread) {
         __weak __typeof__(self) weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [weakSelf presentSurfaceWithID:surfaceID
-                                    width:surfaceWidth
-                                   height:surfaceHeight
-                                 windowID:windowID
-                             logicalFrame:logicalFrame
-                                   zOrder:zOrder
-                                  visible:visible
-                                    alive:alive
-                        logicalScreenSize:logicalScreenSize];
+            [weakSelf presentSurfaceWithID:surfaceID width:surfaceWidth height:surfaceHeight
+                                  windowID:windowID logicalFrame:logicalFrame zOrder:zOrder
+                                   visible:visible alive:alive logicalScreenSize:logicalScreenSize];
         });
         return;
     }
@@ -183,7 +178,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     self.logicalScreenSize = logicalScreenSize;
     NSNumber* key = @(windowID);
     MosaicGuestWindowSurfaceRecord* record = self.records[key];
-
     if (!alive) {
         if (record != nil) {
             [record unmapSlot];
@@ -202,16 +196,12 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         record = [[MosaicGuestWindowSurfaceRecord alloc] init];
         self.records[key] = record;
     }
-
-    record.logicalFrame = CGRectMake(logicalFrame.origin.x,
-                                     logicalFrame.origin.y,
+    record.logicalFrame = CGRectMake(logicalFrame.origin.x, logicalFrame.origin.y,
                                      MAX(1.0, logicalFrame.size.width),
                                      MAX(1.0, logicalFrame.size.height));
     record.zOrder = zOrder;
     record.visible = visible;
-
-    if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0 &&
-        !record.usesSharedSurface) {
+    if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0 && !record.usesSharedSurface) {
         MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
         [view presentIOSurfaceWithID:surfaceID width:surfaceWidth height:surfaceHeight];
     }
@@ -222,15 +212,9 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     if (windowID == 0 || self.records[@(windowID)] != nil) return;
     const CGSize screen = self.logicalScreenSize.width > 0.0 && self.logicalScreenSize.height > 0.0
         ? self.logicalScreenSize : CGSizeMake(1194.0, 834.0);
-    [self presentSurfaceWithID:0
-                         width:0
-                        height:0
-                      windowID:windowID
+    [self presentSurfaceWithID:0 width:0 height:0 windowID:windowID
                   logicalFrame:CGRectMake(0.0, 0.0, screen.width, screen.height)
-                        zOrder:0
-                       visible:YES
-                         alive:YES
-             logicalScreenSize:screen];
+                        zOrder:0 visible:YES alive:YES logicalScreenSize:screen];
 }
 
 - (void)sharedSurfaceBound:(NSNotification*)notification {
@@ -240,22 +224,16 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         return;
     }
     NSDictionary* info = notification.userInfo;
-    NSNumber* windowNumber = info[MOSAICRunnerGPUWindowIDKey];
+    const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
     IOSurface* surface = info[MOSAICRunnerGPUSurfaceKey];
-    NSNumber* widthNumber = info[MOSAICRunnerGPUWidthKey];
-    NSNumber* heightNumber = info[MOSAICRunnerGPUHeightKey];
-    const uint64_t windowID = windowNumber.unsignedLongLongValue;
-    const NSUInteger width = widthNumber.unsignedIntegerValue;
-    const NSUInteger height = heightNumber.unsignedIntegerValue;
+    const NSUInteger width = [info[MOSAICRunnerGPUWidthKey] unsignedIntegerValue];
+    const NSUInteger height = [info[MOSAICRunnerGPUHeightKey] unsignedIntegerValue];
     if (windowID == 0 || surface == nil || width == 0 || height == 0) return;
 
     [self ensureFallbackRecordForWindowID:windowID];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
     if (record == nil) return;
 
-    // Preserve the mapped slot as an automatic emergency fallback, but record
-    // its current generation so stale CPU pixels cannot immediately preempt the
-    // newly bound zero-copy surface.
     if (record.slotBytes != NULL && record.slotLength >= sizeof(MosaicSurfaceSlotHeader)) {
         const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(record.slotBytes);
         if (MosaicSurfaceSlotHeaderIsValid(header, record.slotLength)) {
@@ -278,13 +256,20 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         return;
     }
     NSDictionary* info = notification.userInfo;
+    MOSAICRunnerGPUFrameCompletion completion = info[MOSAICRunnerGPUCompletionKey];
     const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
     const uint32_t generation = [info[MOSAICRunnerGPUGenerationKey] unsignedIntValue];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
-    if (windowID == 0 || generation == 0 || record == nil ||
-        !record.usesSharedSurface || generation == record.lastSharedGeneration) return;
-    [record.surfaceView presentCurrentSurface];
+    if (windowID == 0 || generation == 0 || record == nil || !record.usesSharedSurface ||
+        generation == record.lastSharedGeneration || record.surfaceView == nil) {
+        if (completion != nil) completion(NO);
+        return;
+    }
+
     record.lastSharedGeneration = generation;
+    [record.surfaceView presentCurrentSurfaceWithCompletion:^(BOOL consumed) {
+        if (completion != nil) completion(consumed);
+    }];
 }
 
 - (BOOL)mapSurfaceSlot:(MosaicGuestWindowSurfaceRecord*)record path:(NSString*)path {
@@ -293,37 +278,29 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     const int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NO;
     struct stat attributes = {};
-    if (fstat(fd, &attributes) != 0 ||
-        attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
+    if (fstat(fd, &attributes) != 0 || attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
         close(fd);
         return NO;
     }
     const size_t length = static_cast<size_t>(attributes.st_size);
     void* address = mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0);
-    if (address == MAP_FAILED) {
-        close(fd);
-        return NO;
-    }
+    if (address == MAP_FAILED) { close(fd); return NO; }
     const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(address);
     if (!MosaicSurfaceSlotHeaderIsValid(header, length)) {
-        munmap(address, length);
-        close(fd);
-        return NO;
+        munmap(address, length); close(fd); return NO;
     }
     record.slotFd = fd;
     record.slotBytes = address;
     record.slotLength = length;
     record.slotPath = path;
     record.lastGeneration = record.usesSharedSurface
-        ? __atomic_load_n(const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE)
-        : 0;
+        ? __atomic_load_n(const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE) : 0;
     return YES;
 }
 
 - (void)updateSurfaceDisplayLinkPacing {
     CADisplayLink* link = self.displayLink;
     if (link == nil) return;
-
     size_t aggregateBytes = 0;
     NSUInteger mappedCount = 0;
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
@@ -333,35 +310,24 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         const size_t bytes = MosaicSurfaceSlotBufferBytes(header->height, header->stride);
         if (bytes == 0) continue;
         ++mappedCount;
-        if (aggregateBytes > SIZE_MAX - bytes) {
-            aggregateBytes = SIZE_MAX;
-            break;
-        }
+        if (aggregateBytes > SIZE_MAX - bytes) { aggregateBytes = SIZE_MAX; break; }
         aggregateBytes += bytes;
     }
-
     const BOOL heavy = mappedCount > 2 || aggregateBytes > kMosaicHeavySurfaceSlotBytes;
     const NSInteger target = heavy ? kMosaicHeavySurfaceFPS : kMosaicInteractiveSurfaceFPS;
     if (@available(iOS 15.0, *)) {
         const NSInteger displayMaximum = MAX(30, self.canvasView.window.screen.maximumFramesPerSecond);
         const NSInteger boundedTarget = MIN(target, displayMaximum);
-        if (heavy) {
-            link.preferredFrameRateRange = CAFrameRateRangeMake(20.0, 30.0, 30.0);
-        } else {
-            link.preferredFrameRateRange = CAFrameRateRangeMake(30.0,
-                                                                (float)boundedTarget,
-                                                                (float)boundedTarget);
-        }
+        link.preferredFrameRateRange = heavy
+            ? CAFrameRateRangeMake(20.0, 30.0, 30.0)
+            : CAFrameRateRangeMake(30.0, (float)boundedTarget, (float)boundedTarget);
     } else {
         link.preferredFramesPerSecond = target;
     }
 }
 
 - (void)ensureSurfaceDisplayLink {
-    if (self.displayLink != nil) {
-        [self updateSurfaceDisplayLinkPacing];
-        return;
-    }
+    if (self.displayLink != nil) { [self updateSurfaceDisplayLinkPacing]; return; }
     MosaicGuestSurfaceTickProxy* proxy = [[MosaicGuestSurfaceTickProxy alloc] init];
     proxy.compositor = self;
     CADisplayLink* link = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
@@ -378,29 +344,24 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         return;
     }
     if (path.length == 0) return;
-
     const int fd = open(path.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     struct stat attributes = {};
-    if (fstat(fd, &attributes) != 0 ||
-        attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
-        close(fd);
-        return;
+    if (fstat(fd, &attributes) != 0 || attributes.st_size < (off_t)sizeof(MosaicSurfaceSlotHeader)) {
+        close(fd); return;
     }
     const size_t length = static_cast<size_t>(attributes.st_size);
     void* headerAddress = mmap(nullptr, length, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (headerAddress == MAP_FAILED) return;
     const auto* header = static_cast<const MosaicSurfaceSlotHeader*>(headerAddress);
-    const uint64_t windowKey = MosaicSurfaceSlotHeaderIsValid(header, length)
-        ? header->window_key : 0;
+    const uint64_t windowKey = MosaicSurfaceSlotHeaderIsValid(header, length) ? header->window_key : 0;
     munmap(headerAddress, length);
     if (windowKey == 0) return;
 
     [self ensureFallbackRecordForWindowID:windowKey];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowKey)];
     if (record == nil || ![self mapSurfaceSlot:record path:path]) return;
-
     (void)[self ensureSurfaceViewForRecord:record];
     [self ensureSurfaceDisplayLink];
     [self layoutSurfaces];
@@ -421,9 +382,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
             const_cast<uint32_t*>(&header->generation), __ATOMIC_ACQUIRE);
         if (generation == 0 || generation == record.lastGeneration) continue;
 
-        // A fresh CPU generation after a shared capability was bound means the
-        // guest deliberately fell back (for example XPC interruption). Switch
-        // modes automatically; no relaunch or separate window state is needed.
         if (record.usesSharedSurface) {
             record.usesSharedSurface = NO;
             record.lastSharedGeneration = 0;
@@ -433,15 +391,11 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         const size_t bufferBytes = MosaicSurfaceSlotBufferBytes(header->height, header->stride);
         const size_t offset = MosaicSurfaceSlotPixelOffsetForGeneration(
             generation, header->height, header->stride, record.slotLength);
-        if (bufferBytes == 0 || offset > record.slotLength ||
-            bufferBytes > record.slotLength - offset) continue;
+        if (bufferBytes == 0 || offset > record.slotLength || bufferBytes > record.slotLength - offset) continue;
 
         MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
         const uint8_t* pixels = static_cast<const uint8_t*>(record.slotBytes) + offset;
-        [view presentBGRABytes:pixels
-                        width:header->width
-                       height:header->height
-                  bytesPerRow:header->stride];
+        [view presentBGRABytes:pixels width:header->width height:header->height bytesPerRow:header->stride];
         record.lastGeneration = generation;
     }
     if (!anyMapped && self.displayLink != nil) {
@@ -458,7 +412,6 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         return;
     }
     if (self.logicalScreenSize.width <= 0.0 || self.logicalScreenSize.height <= 0.0) return;
-
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
         if (record.surfaceView == nil) continue;
         record.surfaceView.frame = [self hostFrameForLogicalFrame:record.logicalFrame];
@@ -466,11 +419,9 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         record.surfaceView.hidden = !record.visible;
         record.surfaceView.scaleToFill = YES;
     }
-
     UIView* canvasView = self.canvasView;
     UIView* inputOverlayView = self.inputOverlayView;
-    if (self.hasWindows && canvasView != nil && inputOverlayView != nil &&
-        inputOverlayView.superview == canvasView) {
+    if (self.hasWindows && canvasView != nil && inputOverlayView != nil && inputOverlayView.superview == canvasView) {
         [canvasView bringSubviewToFront:inputOverlayView];
     }
 }
