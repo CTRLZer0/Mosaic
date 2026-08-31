@@ -9,6 +9,8 @@
 
 #include <cassert>
 #include <cstdint>
+#include <string>
+#include <utility>
 
 using namespace mosaic::legacy32;
 
