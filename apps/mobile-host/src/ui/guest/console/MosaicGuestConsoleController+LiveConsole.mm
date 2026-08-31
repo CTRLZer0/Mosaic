@@ -6,6 +6,7 @@
  * Module: batches verbose guest stdout/stderr before it reaches UIKit and
  *         publishes bounded snapshots without mutating TextKit during scroll.
  * Changelog:
+ * - 2026-08-31: route toolkit-neutral SurfaceSlot markers through the shared guest compositor.
  * - 2026-08-31: route generic/legacy guest-window records through one compositor path.
  * - 2026-08-30: pause TextKit publication during scroll and bound UI snapshots.
  * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
@@ -157,7 +158,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
             @[ NSStringFromSelector(@selector(handleRunnerOutput:logSessionID:)),
                NSStringFromSelector(@selector(mosaic_liveHandleRunnerOutput:logSessionID:)) ],
             @[ NSStringFromSelector(@selector(appendLine:)),
-               NSStringFromSelector(@selector(mosaic_liveAppendLine:)) ],
+               NSStringFromSelector(@selector(mosaic_liveAppendLine)) ],
         ];
         for (NSArray<NSString*>* pair in pairs) {
             Method original = class_getInstanceMethod(self, NSSelectorFromString(pair[0]));
@@ -286,6 +287,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
     static NSString* const marker = @"__MOSAIC_UI__";
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
+    static NSString* const surfaceMarker = @"__MOSAIC_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
     MosaicPerformanceHUDView* performanceHUD = [self mosaic_performanceHUD];
@@ -316,9 +318,10 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         mosaic::core::GuestWindowSurfaceUpdate guestWindow;
         const BOOL hasGuestWindow = MOSAICDecodeGuestWindowLine(line, &guestWindow);
 
-        // Reuse PR #19's existing line parser and copy only what each metric
-        // needs. Large UI JSON/frame paths never get duplicated into the HUD.
+        // Reuse the existing parser and copy only what each metric needs.
+        // SurfaceSlot paths are markers, not ordinary console output.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
+        else if ([line hasPrefix:surfaceMarker]) appendHUDLine(surfaceMarker);
         else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
         else if (hasGuestWindow) appendHUDLine(line);
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
@@ -332,6 +335,16 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                 [NSString stringWithFormat:@"[MosaicHost] guest frame ricevuto: %@", framePath]
                           toSession:logSessionID];
             [self presentGuestFrameAtPath:framePath];
+            continue;
+        }
+
+        if ([line hasPrefix:surfaceMarker]) {
+            flushOrdinary();
+            NSString* slotPath = [line substringFromIndex:surfaceMarker.length];
+            [logManager appendLine:
+                [NSString stringWithFormat:@"[MosaicHost] guest SurfaceSlot ricevuto: %@", slotPath]
+                          toSession:logSessionID];
+            [self mosaic_presentGuestSurfaceSlotAtPath:slotPath];
             continue;
         }
 
