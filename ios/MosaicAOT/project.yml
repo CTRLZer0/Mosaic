@@ -238,7 +238,10 @@ targets:
       - path: ../../src/graphics/src/GraphicsDiagnostics.cpp
       - path: ../../src/graphics/src/PresentationBridge.cpp
       - path: ../../src/graphics/src/SoftwareSurface.cpp
+      - path: ../../src/graphics/src/AngleProvider.cpp
+      - path: ../../src/graphics/src/SharedSurfaceTransport.cpp
       - path: ../../src/graphics/src/MetalBridge.mm
+      - path: ../../src/graphics/src/SharedIOSurface.mm
     settings:
       base:
         PRODUCT_NAME: MGR
@@ -250,7 +253,7 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
         HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
-        OTHER_LDFLAGS: $(inherited) -framework Foundation -framework Metal
+        OTHER_LDFLAGS: $(inherited) -framework Foundation -framework Metal -framework IOSurface
   MosaicHIToolboxShim:
     type: framework
     platform: iOS
