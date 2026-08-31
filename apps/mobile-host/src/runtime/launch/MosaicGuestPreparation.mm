@@ -6,6 +6,7 @@
  * Module: Apple guest executable extraction/signing, dependency preparation,
  * platform-specific compatibility staging and generation-bound runner caching.
  * Changelog:
+ * - 2026-08-31: preserve native embedded @executable_path semantics in staged UIKit bundles.
  * - 2026-08-31: add root-layout native iOS/iPadOS preparation to shared runner slots.
  */
 #import "MosaicLaunchInternal.h"
@@ -35,10 +36,10 @@ static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kMacDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
 static NSString* const kMobileRuntimeDirectory = @".MosaicRuntime";
 static NSString* const kDylibCacheVersion = @"22";
-// Bump whenever dependency staging/patch semantics change. Version 33 adds
-// native root-layout Apple application bundles while keeping the macOS QPA
-// replacement path isolated from UIKit guests.
-static NSString* const kGuestBundleCacheVersion = @"33";
+// Bump whenever dependency staging/patch semantics change. Version 34 keeps
+// native embedded framework/dylib @executable_path references anchored to the
+// staged Guest.app root while secondary Apple bundles remain unmodified.
+static NSString* const kGuestBundleCacheVersion = @"34";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 struct GuestBundleLayout {
@@ -300,6 +301,12 @@ static NSData* OptionalARM64MachOSlice(NSString* path) {
                                                        static_cast<NSUInteger>(size))];
     }
     return nil;
+}
+
+static BOOL NativeUIKitSecondaryBundleRelativePath(NSString* relative) {
+    return [relative hasPrefix:@"PlugIns/"] ||
+           [relative hasPrefix:@"AppClips/"] ||
+           [relative hasPrefix:@"Watch/"];
 }
 
 static NSString* SafeCacheComponent(NSString* value) {
@@ -615,6 +622,12 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             if ([relative isEqualToString:executableRelative] ||
                 [relative hasPrefix:@"Contents/Resources/Mosaic/"] ||
                 [relative hasPrefix:[kMobileRuntimeDirectory stringByAppendingString:@"/"]]) continue;
+            // App extensions, App Clips and Watch components keep their original
+            // binaries until Mosaic provides their dedicated lifecycle/process
+            // model. Re-signing or executable-to-dylib conversion here would
+            // make preserved secondary bundles less faithful without making
+            // them runnable.
+            if (nativeUIKit && NativeUIKitSecondaryBundleRelativePath(relative)) continue;
             if (reusedPreparedBundle &&
                 ![relative.lastPathComponent isEqualToString:@"libqcocoa.dylib"] &&
                 ![relative.lastPathComponent isEqualToString:@"qcocoa.dylib"]) continue;
@@ -674,9 +687,9 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                     relative.lastPathComponent];
                 patched = MOSAICPatchGuestMachO(image, imageName, &patchError);
             } else if (nativeUIKit) {
-                // Native mobile frameworks already target the host platform.
-                // Preserve their load commands and only refresh the signature.
-                patched = image;
+                // Native frameworks target the correct Apple platform already;
+                // only restore @executable_path semantics relative to Guest.app.
+                patched = MOSAICPatchNativeEmbeddedMachO(image, relative, &patchError);
             } else {
                 patched = MOSAICPatchGuestDylib(image, &patchError);
             }
@@ -733,7 +746,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     if (outputHandler != nil) {
         if (nativeUIKit) {
             outputHandler([NSString stringWithFormat:
-                @"Bundle iOS/iPadOS Slot pronto: %lu immagini native firmate.",
+                @"Bundle iOS/iPadOS Slot pronto: %lu immagini native firmate; componenti secondari preservati.",
                 (unsigned long)signedDependencyCount]);
         } else {
             outputHandler([NSString stringWithFormat:
