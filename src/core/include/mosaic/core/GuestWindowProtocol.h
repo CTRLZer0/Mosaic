@@ -7,6 +7,7 @@
  *         Qt, Android and future runtime providers publish the same record so
  *         the host can keep one parser and one window presentation path.
  * Changelog:
+ * - 2026-08-31: bound logical coordinates/stacking and make header dependencies explicit.
  * - 2026-08-31: accept LF/CRLF records directly from ProcessTransport.
  * - 2026-08-31: introduce generic surface marker with legacy Qt decoding.
  */
@@ -14,10 +15,12 @@
 
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace mosaic::core {
 
@@ -26,6 +29,7 @@ inline constexpr std::string_view kGuestWindowSurfaceMarker =
 inline constexpr std::string_view kLegacyQtWindowSurfaceMarker =
     "__MOSAIC_QT_WINDOW_SURFACE__";
 inline constexpr uint32_t kGuestWindowMaximumExtent = 32768;
+inline constexpr int64_t kGuestWindowMaximumCoordinate = 131072;
 inline constexpr size_t kGuestWindowMaximumInputKeyLength = 160;
 
 struct GuestWindowSurfaceUpdate {
@@ -62,9 +66,14 @@ inline bool validateGuestWindowSurfaceUpdate(const GuestWindowSurfaceUpdate& upd
     if (update.screenWidth == 0 || update.screenHeight == 0 ||
         update.screenWidth > kGuestWindowMaximumExtent ||
         update.screenHeight > kGuestWindowMaximumExtent) return false;
-    if (update.width < 0 || update.height < 0 ||
+    if (update.x < -kGuestWindowMaximumCoordinate ||
+        update.x > kGuestWindowMaximumCoordinate ||
+        update.y < -kGuestWindowMaximumCoordinate ||
+        update.y > kGuestWindowMaximumCoordinate ||
+        update.width < 0 || update.height < 0 ||
         update.width > static_cast<int64_t>(kGuestWindowMaximumExtent) ||
-        update.height > static_cast<int64_t>(kGuestWindowMaximumExtent)) return false;
+        update.height > static_cast<int64_t>(kGuestWindowMaximumExtent) ||
+        update.zOrder < 0) return false;
 
     const bool metadataOnly = update.surfaceID == 0;
     if (metadataOnly) return update.surfaceWidth == 0 && update.surfaceHeight == 0;
