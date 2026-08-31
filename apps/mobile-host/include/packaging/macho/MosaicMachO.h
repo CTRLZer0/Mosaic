@@ -44,7 +44,9 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICExtractMachOFromAOT(NSString* aotPath,
 /// Converts an executable Mach-O into a loadable dylib, mirroring what
 /// LiveContainer does before dlopen: MH_EXECUTE -> MH_DYLIB, clears MH_PIE,
 /// shrinks __PAGEZERO, inserts LC_ID_DYLIB and rewrites the platform to iOS.
-/// The input is returned as a new patched image; the input is not modified.
+/// @executable_path anchors are changed to @loader_path because the converted
+/// main image remains at its original guest-bundle location while Mosaic's
+/// runner becomes the real process executable.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestMachO(NSData* machO,
                                                           NSString* dylibName,
                                                           NSError** error);
@@ -58,9 +60,20 @@ FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchHostToolMachO(NSData* machO,
 
 /// Rewrites an existing guest dylib/framework for iOS without changing its
 /// Mach-O type or install name. This is used for the dependency graph of
-/// complex bundles (Chromium, ANGLE, embedded frameworks).
+/// complex macOS bundles (Chromium, ANGLE, embedded frameworks).
 FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestDylib(NSData* machO,
                                                           NSError** error);
+
+/// Preserves @executable_path semantics for a dylib/framework embedded in the
+/// primary native iOS/iPadOS .app while it is loaded inside Mosaic's runner.
+/// `bundleRelativePath` is the image path relative to the root Guest.app; the
+/// function derives a loader-relative path back to that root and rewrites only
+/// LC_RPATH / LC_LOAD_* strings that begin with @executable_path. The Mach-O
+/// type, install name, platform and other dependencies are otherwise unchanged.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchNativeEmbeddedMachO(
+    NSData* machO,
+    NSString* bundleRelativePath,
+    NSError** error);
 
 /// Adds or updates the LC_CODE_SIGNATURE load command (dataoff = an aligned
 /// codeLimit, datasize = signatureSpace) and grows the __LINKEDIT segment so it
