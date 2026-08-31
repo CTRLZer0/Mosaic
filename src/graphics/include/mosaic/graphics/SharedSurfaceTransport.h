@@ -8,6 +8,8 @@
  *         capabilities once and publishes lightweight indexed generations.
  *         Index zero preserves the original single-surface GLES contract while
  *         indexed slots support Vulkan-style multi-buffer swapchains.
+ * Changelog:
+ * - 2026-09-01: add RAII-safe indexed unbind for released IOSurface capabilities.
  */
 #pragma once
 
@@ -38,6 +40,9 @@ typedef int (*MOSAICSharedSurfaceIndexedPresentCallback)(void* context,
                                                          uint64_t window_key,
                                                          uint32_t surface_index,
                                                          uint32_t generation);
+typedef int (*MOSAICSharedSurfaceIndexedUnbindCallback)(void* context,
+                                                        uint64_t window_key,
+                                                        uint32_t surface_index);
 
 #define MOSAIC_SHARED_SURFACE_MAX_INDEX 7u
 #define MOSAIC_SHARED_SURFACE_MAX_COUNT 8u
@@ -63,6 +68,13 @@ void MOSAICSharedSurfaceTransportSetIndexedCallbacks(
     MOSAICSharedSurfaceIndexedPresentCallback present_callback,
     void* context);
 
+/// Optional indexed lifecycle callback. Install immediately after the indexed
+/// bind/present pair and before guest execution begins. It is intentionally
+/// separate to preserve the original indexed ABI while allowing old hosts to
+/// ignore explicit release notifications.
+void MOSAICSharedSurfaceTransportSetIndexedUnbindCallback(
+    MOSAICSharedSurfaceIndexedUnbindCallback unbind_callback);
+
 int MOSAICSharedSurfaceTransportAvailable(void);
 
 /// Backward-compatible slot-zero helpers.
@@ -80,6 +92,12 @@ int MOSAICSharedSurfaceTransportBindIndexed(uint64_t window_key,
 int MOSAICSharedSurfaceTransportPresentIndexed(uint64_t window_key,
                                                uint32_t surface_index,
                                                uint32_t generation);
+
+/// Releases the host capability only if `surface` is still the current local
+/// binding for its (window,index). Replaced surfaces are removed from the local
+/// registry during bind, so destroying an old surface can never unbind its
+/// replacement. SharedIOSurfaceDestroy invokes this automatically.
+int MOSAICSharedSurfaceTransportUnbindSurface(MOSAICSharedIOSurface* surface);
 
 #ifdef __cplusplus
 }
