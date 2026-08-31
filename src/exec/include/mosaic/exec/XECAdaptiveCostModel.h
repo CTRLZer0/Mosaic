@@ -7,6 +7,7 @@
  * Module: measured per-block/per-batch backend selection. XEC uses observed
  * latency rather than assuming GPU execution is universally faster than CPU.
  * Changelog:
+ * - 2026-09-01: split end-to-end Metal cost into submission, queue and GPU execution telemetry.
  * - 2026-09-01: initial CPU/Metal-hot/Metal-dataflow auto-tuning model.
  */
 #pragma once
@@ -50,9 +51,23 @@ struct XECAdaptiveCostConfig {
     double minimumSpeedupRatio = 1.05;
 };
 
+/// Host/GPU timing decomposition for one execution sample. End-to-end latency is
+/// the quantity used for tier selection; the other fields explain where Metal
+/// spends that latency so scheduling and runtime policy can optimize the right
+/// bottleneck. Fields unavailable on a backend remain zero.
+struct XECExecutionTiming {
+    uint64_t endToEndNanoseconds = 0;
+    uint64_t submissionNanoseconds = 0;
+    uint64_t queueNanoseconds = 0;
+    uint64_t gpuNanoseconds = 0;
+};
+
 struct XECCostEstimate {
     uint64_t samples = 0;
     double estimatedBatchNanoseconds = 0.0;
+    double estimatedSubmissionNanoseconds = 0.0;
+    double estimatedQueueNanoseconds = 0.0;
+    double estimatedGPUNanoseconds = 0.0;
     uint64_t bestBatchNanoseconds = 0;
     uint64_t compilationNanoseconds = 0;
 };
@@ -68,10 +83,18 @@ class XECAdaptiveCostModel {
 public:
     explicit XECAdaptiveCostModel(XECAdaptiveCostConfig config = {});
 
+    /// Compatibility shorthand for backends that only have an end-to-end
+    /// measurement (for example the CPU tier).
     [[nodiscard]] bool recordExecution(XECBlockKey block,
                                        XECBackendVariant variant,
                                        size_t contextCount,
                                        uint64_t elapsedNanoseconds);
+
+    [[nodiscard]] bool recordExecutionTiming(XECBlockKey block,
+                                             XECBackendVariant variant,
+                                             size_t contextCount,
+                                             const XECExecutionTiming& timing);
+
     [[nodiscard]] bool recordCompilation(XECBlockKey block,
                                          XECBackendVariant variant,
                                          uint64_t elapsedNanoseconds);
@@ -107,6 +130,9 @@ private:
     struct SampleStats {
         uint64_t samples = 0;
         double ewmaNanoseconds = 0.0;
+        double ewmaSubmissionNanoseconds = 0.0;
+        double ewmaQueueNanoseconds = 0.0;
+        double ewmaGPUNanoseconds = 0.0;
         uint64_t bestNanoseconds = 0;
     };
 
