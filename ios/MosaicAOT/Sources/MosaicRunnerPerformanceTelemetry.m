@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: runner telemetry plus native Apple guest presentation/input adapters.
  * Changelog:
+ * - 2026-08-31: keep failed text sidecars from leaking transport tokens to UIKit.
  * - 2026-08-31: harden native input traversal with no-follow directory FDs.
  * - 2026-08-31: use Input Ring v3 Darwin doorbells for event-driven UIKit input.
  * - 2026-08-31: publish UIKit windows through Mosaic's IOSurface compositor protocol.
@@ -20,6 +21,7 @@
 #import <objc/runtime.h>
 
 #include <dispatch/dispatch.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <notify.h>
@@ -227,8 +229,11 @@ static NSString* MosaicRunnerSidecarText(const MosaicInputRingRecord* record) {
 }
 
 static NSString* MosaicRunnerTextForRecord(const MosaicInputRingRecord* record) {
-    NSString* sidecar = MosaicRunnerSidecarText(record);
-    return sidecar != nil ? sidecar : MosaicRunnerInlineText(record);
+    if (record == NULL) return @"";
+    if ((record->flags & MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR) != 0) {
+        return MosaicRunnerSidecarText(record) ?: @"";
+    }
+    return MosaicRunnerInlineText(record);
 }
 
 static void MosaicRunnerAdjustScroll(UIScrollView* scrollView, double deltaX, double deltaY) {
