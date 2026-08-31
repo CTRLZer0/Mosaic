@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <shared_mutex>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <mosaic/core/Status.h>
