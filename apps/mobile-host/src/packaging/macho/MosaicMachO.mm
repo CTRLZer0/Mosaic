@@ -208,20 +208,78 @@ static BOOL IsMachO64Magic(uint32_t magic) {
     return magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 
-static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement) {
-    const uint32_t offset = dylib->dylib.name.offset;
-    if (offset >= dylib->cmdsize) {
-        return NO;
-    }
+static BOOL RewriteCommandString(struct load_command* command,
+                                 uint32_t offset,
+                                 NSString* replacement) {
+    if (command == nullptr || offset >= command->cmdsize) return NO;
     const char* utf8 = replacement.UTF8String;
     const size_t length = utf8 != nullptr ? strlen(utf8) + 1 : 0;
-    const size_t capacity = dylib->cmdsize - offset;
-    if (length == 0 || length > capacity) {
-        return NO;
-    }
-    char* destination = (char*)dylib + offset;
+    const size_t capacity = command->cmdsize - offset;
+    if (length == 0 || length > capacity) return NO;
+    char* destination = (char*)command + offset;
     memset(destination, 0, capacity);
     memcpy(destination, utf8, length);
+    return YES;
+}
+
+static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement) {
+    return RewriteCommandString((struct load_command*)dylib,
+                                dylib->dylib.name.offset,
+                                replacement);
+}
+
+static NSString* LoaderRelativePathForExecutablePath(NSString* path) {
+    if ([path isEqualToString:@"@executable_path"]) return @"@loader_path";
+    static NSString* const prefix = @"@executable_path/";
+    if (![path hasPrefix:prefix]) return nil;
+    return [@"@loader_path/" stringByAppendingString:[path substringFromIndex:prefix.length]];
+}
+
+static BOOL RewriteConvertedExecutableLoaderPaths(struct mach_header_64* header,
+                                                  NSError** error) {
+    uint8_t* cursor = (uint8_t*)header + sizeof(*header);
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        struct load_command* command = (struct load_command*)cursor;
+        uint32_t stringOffset = 0;
+        if (command->cmd == LC_LOAD_DYLIB || command->cmd == LC_LOAD_WEAK_DYLIB ||
+            command->cmd == LC_REEXPORT_DYLIB || command->cmd == LC_LOAD_UPWARD_DYLIB) {
+            if (command->cmdsize < sizeof(struct dylib_command)) {
+                if (error != nullptr) *error = MachOError(@"Dipendenza Mach-O troncata.");
+                return NO;
+            }
+            stringOffset = ((struct dylib_command*)command)->dylib.name.offset;
+        } else if (command->cmd == LC_RPATH) {
+            if (command->cmdsize < sizeof(struct rpath_command)) {
+                if (error != nullptr) *error = MachOError(@"LC_RPATH troncato.");
+                return NO;
+            }
+            stringOffset = ((struct rpath_command*)command)->path.offset;
+        } else {
+            cursor += command->cmdsize;
+            continue;
+        }
+
+        if (stringOffset >= command->cmdsize) {
+            if (error != nullptr) *error = MachOError(@"Percorso dyld con offset non valido.");
+            return NO;
+        }
+        const char* raw = (const char*)command + stringOffset;
+        const size_t capacity = command->cmdsize - stringOffset;
+        if (memchr(raw, '\0', capacity) == nullptr) {
+            if (error != nullptr) *error = MachOError(@"Percorso dyld non terminato.");
+            return NO;
+        }
+        NSString* path = [NSString stringWithUTF8String:raw];
+        NSString* replacement = LoaderRelativePathForExecutablePath(path);
+        if (replacement != nil && !RewriteCommandString(command, stringOffset, replacement)) {
+            if (error != nullptr) {
+                *error = MachOError([NSString stringWithFormat:
+                    @"Spazio insufficiente per preservare il percorso guest %@.", path]);
+            }
+            return NO;
+        }
+        cursor += command->cmdsize;
+    }
     return YES;
 }
 
@@ -553,6 +611,15 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
     // dependencies: rewriting libSystem to MSys would require an LC_RPATH that
     // these compact binaries generally have no header space to add.
     if (rewriteGuestDependencies && !RewriteGuestDependencies(header, error)) {
+        return nil;
+    }
+
+    // Once an MH_EXECUTE becomes a dylib, dyld's @executable_path points at the
+    // runner extension rather than the staged Guest.app. For the converted main
+    // image, @loader_path is exactly the original app-relative anchor because
+    // the dylib remains at the guest executable's original bundle location.
+    // The replacement is shorter, so this preserves all load-command offsets.
+    if (convertExecutable && !RewriteConvertedExecutableLoaderPaths(header, error)) {
         return nil;
     }
 
