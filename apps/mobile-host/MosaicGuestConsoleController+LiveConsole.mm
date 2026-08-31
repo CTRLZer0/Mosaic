@@ -7,6 +7,7 @@
  *         appends incrementally to TextKit instead of rebuilding UITextView
  *         contents for every line.
  * Changelog:
+ * - 2026-08-31: route hosted WebKit records through the existing PR19 presentation parser.
  * - 2026-08-30: copy only minimal frame/UI markers into the HUD side-buffer.
  * - 2026-08-30: preserve Qt window identity for per-window-safe HUD frame accounting.
  * - 2026-08-30: batch HUD telemetry on the existing parser to avoid per-frame main-thread dispatches.
@@ -19,6 +20,7 @@
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicLogManager.h"
 #import "MosaicPerformanceHUD.h"
+#import "MosaicGuestConsoleController+HostedWebView.inc"
 
 #import <objc/runtime.h>
 #include <stdlib.h>
@@ -243,6 +245,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     static NSString* const frameMarker = @"__MOSAIC_FRAME__";
     static NSString* const qtWindowMarker = @"__MOSAIC_QT_WINDOW_SURFACE__";
     static NSString* const metalMarker = @"__MOSAIC_METAL_SURFACE__";
+    static NSString* const webViewMarker = @"__MOSAIC_WEBVIEW__";
     MOSAICLogManager* logManager = MOSAICLogManager.sharedManager;
     MosaicPerformanceHUDView* performanceHUD = [self mosaic_performanceHUD];
     BOOL hudEnabled = performanceHUD != nil &&
@@ -277,6 +280,20 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         else if ([line hasPrefix:marker]) appendHUDLine(marker);
         else if ([line hasPrefix:@"[MosaicRunner] heartbeat"] ||
                  [line hasPrefix:@"[MosaicRunner] slot="]) appendHUDLine(line);
+
+        if ([line hasPrefix:webViewMarker]) {
+            flushOrdinary();
+            NSData* data = [[line substringFromIndex:webViewMarker.length]
+                dataUsingEncoding:NSUTF8StringEncoding];
+            NSDictionary* record = data != nil
+                ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            if ([record isKindOfClass:NSDictionary.class]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self mosaic_handleHostedWebViewRecord:record];
+                });
+            }
+            continue;
+        }
 
         if ([line hasPrefix:frameMarker]) {
             flushOrdinary();
