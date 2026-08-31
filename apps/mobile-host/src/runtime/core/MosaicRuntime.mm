@@ -5,6 +5,7 @@
  *
  * Module: presentation-neutral bridge to analysis, planning and preparation.
  * Changelog:
+ * - 2026-08-31: resolve both macOS and native iOS/iPadOS bundle executables.
  * - 2026-08-27: route AOT generation through the shared preparation service.
  */
 #import "MosaicRuntime.h"
@@ -24,6 +25,7 @@
 #include <mosaic/exec/ExecutionProvider.h>
 #include <mosaic/exec/ProviderRegistry.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/process/ApplicationBundle.h>
 #include <mosaic/runtime/ApplicationRuntime.h>
 
 #include <TargetConditionals.h>
@@ -103,14 +105,10 @@ static size_t CountDisposition(const std::vector<mosaic::runtime::DependencyPlan
 MOSAICExecutionOutcome* MOSAICRunGuestExecution(NSString* bundlePath) {
     MOSAICExecutionOutcome* outcome = [[MOSAICExecutionOutcome alloc] init];
 
-    // Il vecchio percorso (mmap + mprotect dell'immagine AOT) è stato
-    // disattivato: su iOS il kernel nega a un processo non "debugged" di
-    // rendere eseguibile la memoria del guest (EACCES su mprotect).
-    // Al suo posto usiamo il flusso JIT-less ispirato a LiveContainer:
-    // il guest viene convertito in dylib, firmato con lo stesso certificato
-    // dell'host e caricato via dlopen — dyld mappa i segmenti eseguibili
-    // senza bisogno di un debugger. Il vecchio percorso resta disponibile
-    // negli strumenti host (mosaic-run) e nei test.
+    // The mobile path is JIT-less: Mosaic converts the selected ARM64 guest
+    // executable into a signed dylib and lets dyld map executable segments in
+    // an isolated runner slot. The mmap+mprotect AOT executor remains available
+    // to host-side tools and tests where the platform permits it.
     MOSAICGuestLaunchResult* launch = MOSAICLaunchGuest(bundlePath, @[], nil, nil);
     outcome.ran = launch.ran;
     outcome.title = launch.title;
@@ -186,15 +184,12 @@ BOOL MOSAICBuildAOTImage(NSString* bundlePath, NSError** error) {
 }
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
-    NSURL* bundleURL = [NSURL fileURLWithPath:bundlePath];
-    NSURL* infoPlistURL = [bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"];
-    NSDictionary* info = [NSDictionary dictionaryWithContentsOfURL:infoPlistURL];
-    NSString* executableName = info[@"CFBundleExecutable"];
-    if (executableName.length == 0) {
-        return nil;
-    }
-    NSString* relative = [@"Contents/MacOS/" stringByAppendingString:executableName];
-    NSString* path = [bundlePath stringByAppendingPathComponent:relative];
+    if (bundlePath.length == 0) return nil;
+    mosaic::process::ApplicationInfo application;
+    const auto status = mosaic::process::ApplicationBundle().inspect(
+        std::string(bundlePath.fileSystemRepresentation), application);
+    if (!status || application.executablePath.empty()) return nil;
+    NSString* path = [NSString stringWithUTF8String:application.executablePath.c_str()];
     return [NSFileManager.defaultManager fileExistsAtPath:path] ? path : nil;
 }
 
@@ -250,7 +245,7 @@ NSString* ISO8601DateString(NSDate* date) {
 }
 
 /// Profile packs are shipped as resources so the mobile analyzer uses the
-/// same declarative data as the desktop tools.  Resolve the directory on each
+/// same declarative data as the desktop tools. Resolve the directory on each
 /// request: importing or replacing a profile pack is immediately reflected in
 /// the next analysis without restarting Mosaic.
 bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& database) {
@@ -259,8 +254,6 @@ bool LoadCompatibilityProfiles(mosaic::compatibility::CompatibilityDatabase& dat
         pathForResource:@"CompatibilityProfiles" ofType:nil];
     if (directory.length > 0) [candidates addObject:directory];
 
-    // Xcode may flatten a single resource depending on the generator.  The
-    // direct lookup keeps the runtime compatible with both layouts.
     NSString* profile = [[NSBundle mainBundle] pathForResource:@"memdbg"
                                                           ofType:@"profile"];
     if (profile.length > 0) {
@@ -348,9 +341,6 @@ mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
     auto registry = std::make_unique<mosaic::exec::ProviderRegistry>();
     const bool aotReady = [NSFileManager.defaultManager
         fileExistsAtPath:AOTImagePathForBundle(bundlePath)];
-    // AOT is advertised as available even before its image exists: this is
-    // what lets the shared planner report "preparation required" instead of
-    // hiding the preferred path behind an interpreter fallback.
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::AOT, "AOT", true, aotReady, false));
 #if TARGET_OS_OSX || TARGET_OS_SIMULATOR
@@ -363,10 +353,6 @@ mosaic::exec::ProviderRegistry* FrontendProviderRegistry(NSString* bundlePath) {
         nativeAvailable, nativeAvailable));
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::DebugJIT, "Debug JIT", false, false, false));
-    // The mobile launcher currently has one concrete path: signed,
-    // file-backed AOT images loaded by the generation-bound runner slot. Keep the interpreter
-    // provider visible in the architecture, but do not advertise it as
-    // launchable until a real interpreter frontend is wired into this host.
     registry->registerProvider(std::make_shared<FrontendProvider>(
         mosaic::exec::ProviderKind::Interpreter, "Interpreter", false, false, false));
     return registry.release();
