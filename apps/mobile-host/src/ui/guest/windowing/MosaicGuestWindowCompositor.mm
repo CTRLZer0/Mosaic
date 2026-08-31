@@ -7,6 +7,7 @@
  *         top-level windows. Capability-shared GPU surfaces are sampled
  *         directly; SurfaceSlot remains the automatic CPU/failure fallback.
  * Changelog:
+ * - 2026-09-01: release the active Metal IOSurface when its indexed capability is unbound.
  * - 2026-08-31: acknowledge shared frames only after host Metal consumption.
  * - 2026-08-31: consume per-runner XPC IOSurface capabilities without pixel copies.
  * - 2026-08-31: adapt SurfaceSlot pacing between 30/60 FPS by mapped frame cost.
@@ -33,6 +34,7 @@ NS_ASSUME_NONNULL_BEGIN
 static const size_t kMosaicHeavySurfaceSlotBytes = 12u * 1024u * 1024u;
 static const NSInteger kMosaicInteractiveSurfaceFPS = 60;
 static const NSInteger kMosaicHeavySurfaceFPS = 30;
+static const uint32_t kMosaicMaximumSharedSurfaceIndex = 7u;
 
 @class MosaicGuestWindowCompositor;
 
@@ -52,6 +54,7 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
 @property(nonatomic, assign) int slotFd;
 @property(nonatomic, assign) uint32_t lastGeneration;
 @property(nonatomic, assign) uint32_t lastSharedGeneration;
+@property(nonatomic, assign) uint32_t activeSharedSurfaceIndex;
 @property(nonatomic, assign) BOOL usesSharedSurface;
 - (void)unmapSlot;
 @end
@@ -101,6 +104,8 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
         [center addObserver:self selector:@selector(sharedSurfaceBound:)
                        name:MOSAICRunnerGPUSharedSurfaceBoundNotification object:nil];
+        [center addObserver:self selector:@selector(sharedSurfaceUnbound:)
+                       name:MOSAICRunnerGPUSharedSurfaceUnboundNotification object:nil];
         [center addObserver:self selector:@selector(sharedSurfacePresented:)
                        name:MOSAICRunnerGPUSharedSurfacePresentedNotification object:nil];
     }
@@ -182,6 +187,7 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
         if (record != nil) {
             [record unmapSlot];
             record.usesSharedSurface = NO;
+            record.activeSharedSurfaceIndex = 0;
             record.lastSharedGeneration = 0;
             [record.surfaceView clearSurface];
             [record.surfaceView removeFromSuperview];
@@ -225,10 +231,12 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     }
     NSDictionary* info = notification.userInfo;
     const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
+    const uint32_t surfaceIndex = [info[MOSAICRunnerGPUSurfaceIndexKey] unsignedIntValue];
     IOSurface* surface = info[MOSAICRunnerGPUSurfaceKey];
     const NSUInteger width = [info[MOSAICRunnerGPUWidthKey] unsignedIntegerValue];
     const NSUInteger height = [info[MOSAICRunnerGPUHeightKey] unsignedIntegerValue];
-    if (windowID == 0 || surface == nil || width == 0 || height == 0) return;
+    if (windowID == 0 || surfaceIndex > kMosaicMaximumSharedSurfaceIndex ||
+        surface == nil || width == 0 || height == 0) return;
 
     [self ensureFallbackRecordForWindowID:windowID];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
@@ -245,8 +253,32 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     MosaicMetalSurfaceView* view = [self ensureSurfaceViewForRecord:record];
     [view bindSharedIOSurface:surface width:width height:height];
     record.usesSharedSurface = YES;
+    record.activeSharedSurfaceIndex = surfaceIndex;
     record.lastSharedGeneration = 0;
     [self layoutSurfaces];
+}
+
+- (void)sharedSurfaceUnbound:(NSNotification*)notification {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf sharedSurfaceUnbound:notification]; });
+        return;
+    }
+    NSDictionary* info = notification.userInfo;
+    const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
+    const uint32_t surfaceIndex = [info[MOSAICRunnerGPUSurfaceIndexKey] unsignedIntValue];
+    MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
+    if (windowID == 0 || surfaceIndex > kMosaicMaximumSharedSurfaceIndex || record == nil ||
+        !record.usesSharedSurface || record.activeSharedSurfaceIndex != surfaceIndex) {
+        return;
+    }
+
+    record.usesSharedSurface = NO;
+    record.activeSharedSurfaceIndex = 0;
+    record.lastSharedGeneration = 0;
+    [record.surfaceView clearSurface];
+    // A mapped SurfaceSlot remains available as the automatic recovery path.
+    // The next published CPU generation will repopulate the same view.
 }
 
 - (void)sharedSurfacePresented:(NSNotification*)notification {
@@ -258,9 +290,12 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     NSDictionary* info = notification.userInfo;
     MOSAICRunnerGPUFrameCompletion completion = info[MOSAICRunnerGPUCompletionKey];
     const uint64_t windowID = [info[MOSAICRunnerGPUWindowIDKey] unsignedLongLongValue];
+    const uint32_t surfaceIndex = [info[MOSAICRunnerGPUSurfaceIndexKey] unsignedIntValue];
     const uint32_t generation = [info[MOSAICRunnerGPUGenerationKey] unsignedIntValue];
     MosaicGuestWindowSurfaceRecord* record = self.records[@(windowID)];
-    if (windowID == 0 || generation == 0 || record == nil || !record.usesSharedSurface ||
+    if (windowID == 0 || surfaceIndex > kMosaicMaximumSharedSurfaceIndex || generation == 0 ||
+        record == nil || !record.usesSharedSurface ||
+        record.activeSharedSurfaceIndex != surfaceIndex ||
         generation == record.lastSharedGeneration || record.surfaceView == nil) {
         if (completion != nil) completion(NO);
         return;
@@ -384,6 +419,7 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
 
         if (record.usesSharedSurface) {
             record.usesSharedSurface = NO;
+            record.activeSharedSurfaceIndex = 0;
             record.lastSharedGeneration = 0;
             [record.surfaceView clearSurface];
         }
@@ -438,6 +474,7 @@ static const NSInteger kMosaicHeavySurfaceFPS = 30;
     for (MosaicGuestWindowSurfaceRecord* record in self.records.allValues) {
         [record unmapSlot];
         record.usesSharedSurface = NO;
+        record.activeSharedSurfaceIndex = 0;
         record.lastSharedGeneration = 0;
         [record.surfaceView clearSurface];
         [record.surfaceView removeFromSuperview];
