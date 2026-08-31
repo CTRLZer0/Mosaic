@@ -6,6 +6,7 @@
 #import "MosaicMetalSurfaceView.h"
 
 #include <mosaic/runtime/InputGeometry.h>
+#include <mosaic/runtime/TouchInputEngine.h>
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -28,19 +29,50 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
     return [touch locationInView:view];
 }
 
-/// UIKit view layered over the streamed framebuffer. It translates direct
-/// touch, trackpad pointer and hardware-keyboard callbacks into the typed
-/// normalized event protocol consumed by the AOT AppKit bridge.
+static mosaic::runtime::TouchTool MosaicTouchToolForTouch(UITouch* touch) {
+    if (touch == nil) return mosaic::runtime::TouchTool::Unknown;
+    if (@available(iOS 9.1, *)) {
+        if (touch.type == UITouchTypePencil) return mosaic::runtime::TouchTool::Stylus;
+    }
+    if (@available(iOS 13.4, *)) {
+        if (touch.type == UITouchTypeIndirectPointer) {
+            return mosaic::runtime::TouchTool::IndirectPointer;
+        }
+    }
+    return mosaic::runtime::TouchTool::Finger;
+}
+
+static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
+    UITouch* touch,
+    mosaic::runtime::TouchPhase phase,
+    UIView* view) {
+    mosaic::runtime::TouchSample sample{};
+    if (touch == nil || view == nil) return sample;
+    sample.id = (uint64_t)(uintptr_t)(__bridge void*)touch;
+    sample.phase = phase;
+    sample.tool = MosaicTouchToolForTouch(touch);
+    const CGPoint point = MosaicPreciseTouchPoint(touch, view);
+    sample.point = {(double)point.x, (double)point.y};
+    sample.timestamp = touch.timestamp;
+    if (touch.maximumPossibleForce > 0.0) {
+        sample.pressure = std::clamp((double)(touch.force / touch.maximumPossibleForce), 0.0, 1.0);
+    }
+    sample.majorRadius = MAX(0.0, touch.majorRadius);
+    return sample;
+}
+
+/// UIKit is only the contact-source adapter. Gesture ownership lives in the
+/// platform-neutral TouchInputEngine so guest behavior does not depend on
+/// UIKit recognizer state, AppKit, Qt, or the selected rendering backend.
 @interface MosaicGuestInputView : UIImageView <UIKeyInput>
 @property(nonatomic, copy, nullable) MosaicGuestMouseHandler mouseHandler;
 @property(nonatomic, copy, nullable) MosaicGuestKeyHandler keyHandler;
 @property(nonatomic, copy, nullable) MosaicGuestScrollHandler scrollHandler;
-@property(nonatomic, assign) NSUInteger pressedButtons;
-@property(nonatomic, strong, nullable) UITouch* activeTouch;
-@property(nonatomic, assign) BOOL suppressMouseSequence;
 @end
 
-@implementation MosaicGuestInputView
+@implementation MosaicGuestInputView {
+    mosaic::runtime::TouchInputEngine _touchEngine;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -52,46 +84,60 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
                 initWithTarget:self action:@selector(mosaic_hover:)];
             [self addGestureRecognizer:hover];
         }
-        UIPanGestureRecognizer* pan = [[UIPanGestureRecognizer alloc]
-            initWithTarget:self action:@selector(mosaic_pan:)];
-        pan.minimumNumberOfTouches = 2;
-        pan.maximumNumberOfTouches = 2;
-        // Keep single-finger touch callbacks alive. When a second finger
-        // promotes the gesture to a pan, mosaic_pan: closes the provisional
-        // click explicitly before emitting scroll deltas.
-        pan.cancelsTouchesInView = NO;
-        [self addGestureRecognizer:pan];
     }
     return self;
 }
 
 - (void)mosaic_hover:(UIHoverGestureRecognizer*)gesture {
-    if (self.mouseHandler == nil || self.activeTouch != nil) return;
+    if (self.mouseHandler == nil || _touchEngine.activeContactCount() != 0) return;
     self.mouseHandler(MOSAICGuestInputKindMouseMove,
-                      [gesture locationInView:self], self.pressedButtons, 0);
+                      [gesture locationInView:self], 0, 0);
 }
 
-- (void)mosaic_pan:(UIPanGestureRecognizer*)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        self.suppressMouseSequence = YES;
-        if (self.activeTouch != nil && self.mouseHandler != nil) {
-            self.mouseHandler(MOSAICGuestInputKindMouseUp,
-                              MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
+- (void)mosaic_dispatchTouchResult:(const mosaic::runtime::TouchInputEngine::Result&)result {
+    for (size_t index = 0; index < result.count; ++index) {
+        const mosaic::runtime::TouchAction& action = result[index];
+        const CGPoint point = CGPointMake((CGFloat)action.point.x, (CGFloat)action.point.y);
+        switch (action.kind) {
+            case mosaic::runtime::TouchActionKind::PointerDown:
+                if (self.mouseHandler != nil) {
+                    self.mouseHandler(MOSAICGuestInputKindMouseDown, point,
+                                      action.buttons, action.button);
+                }
+                break;
+            case mosaic::runtime::TouchActionKind::PointerMove:
+                if (self.mouseHandler != nil) {
+                    self.mouseHandler(MOSAICGuestInputKindMouseMove, point,
+                                      action.buttons, action.button);
+                }
+                break;
+            case mosaic::runtime::TouchActionKind::PointerUp:
+                if (self.mouseHandler != nil) {
+                    self.mouseHandler(MOSAICGuestInputKindMouseUp, point,
+                                      action.buttons, action.button);
+                }
+                break;
+            case mosaic::runtime::TouchActionKind::Scroll:
+                if (self.scrollHandler != nil) {
+                    self.scrollHandler(point, (CGFloat)action.delta.x, (CGFloat)action.delta.y);
+                }
+                break;
+            case mosaic::runtime::TouchActionKind::None:
+                break;
         }
-        self.pressedButtons = 0;
-        self.activeTouch = nil;
-        return;
     }
-    if (gesture.state == UIGestureRecognizerStateEnded ||
-        gesture.state == UIGestureRecognizerStateCancelled ||
-        gesture.state == UIGestureRecognizerStateFailed) {
-        self.suppressMouseSequence = NO;
-        return;
+}
+
+- (void)mosaic_processTouches:(NSSet<UITouch*>*)touches
+                         phase:(mosaic::runtime::TouchPhase)phase {
+    if (touches.count == 0) return;
+    std::array<mosaic::runtime::TouchSample, mosaic::runtime::TouchInputEngine::kStorageContacts> samples{};
+    size_t count = 0;
+    for (UITouch* touch in touches) {
+        if (count >= samples.size()) break;
+        samples[count++] = MosaicTouchSampleForTouch(touch, phase, self);
     }
-    if (self.scrollHandler == nil || gesture.state != UIGestureRecognizerStateChanged) return;
-    CGPoint delta = [gesture translationInView:self];
-    [gesture setTranslation:CGPointZero inView:self];
-    self.scrollHandler([gesture locationInView:self], delta.x, -delta.y);
+    [self mosaic_dispatchTouchResult:_touchEngine.processFrame(samples.data(), count)];
 }
 
 - (BOOL)canBecomeFirstResponder { return YES; }
@@ -145,56 +191,37 @@ static CGPoint MosaicPreciseTouchPoint(UITouch* touch, UIView* view) {
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
     (void)event;
-    if (self.suppressMouseSequence || self.activeTouch != nil) return;
-    UITouch* touch = touches.anyObject;
-    if (touch == nil) return;
-    self.activeTouch = touch;
-    if (self.mouseHandler != nil) {
-        self.pressedButtons = 1;
-        self.mouseHandler(MOSAICGuestInputKindMouseDown, MosaicPreciseTouchPoint(touch, self),
-                          self.pressedButtons, 0);
-    }
+    [self mosaic_processTouches:touches phase:mosaic::runtime::TouchPhase::Began];
     [self becomeFirstResponder];
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    if (self.suppressMouseSequence || self.activeTouch == nil ||
-        ![touches containsObject:self.activeTouch] || self.mouseHandler == nil) return;
-
-    // UIKit can deliver several hardware samples in one callback. Replaying a
-    // bounded tail of those coalesced samples preserves fine pointer paths and
-    // handwriting-like drags without relying on predicted positions that may
-    // overshoot the guest cursor.
-    NSArray<UITouch*>* samples = event != nil ? [event coalescedTouchesForTouch:self.activeTouch] : nil;
-    if (samples.count == 0) samples = @[ self.activeTouch ];
-    const NSUInteger start = samples.count > 8 ? samples.count - 8 : 0;
-    for (NSUInteger index = start; index < samples.count; ++index) {
-        self.mouseHandler(MOSAICGuestInputKindMouseMove,
-                          MosaicPreciseTouchPoint(samples[index], self),
-                          self.pressedButtons, 0);
+    // Preserve UIKit's precise coalesced hardware samples for the single-touch
+    // path. Multi-touch is processed as one frame so centroid deltas are based
+    // on a coherent contact set rather than recognizer-specific translations.
+    if (_touchEngine.activeContactCount() <= 1 && touches.count == 1) {
+        UITouch* touch = touches.anyObject;
+        NSArray<UITouch*>* coalesced = event != nil ? [event coalescedTouchesForTouch:touch] : nil;
+        if (coalesced.count == 0) coalesced = @[ touch ];
+        const NSUInteger start = coalesced.count > 8 ? coalesced.count - 8 : 0;
+        for (NSUInteger index = start; index < coalesced.count; ++index) {
+            mosaic::runtime::TouchSample sample = MosaicTouchSampleForTouch(
+                coalesced[index], mosaic::runtime::TouchPhase::Moved, self);
+            [self mosaic_dispatchTouchResult:_touchEngine.processFrame(&sample, 1)];
+        }
+        return;
     }
+    [self mosaic_processTouches:touches phase:mosaic::runtime::TouchPhase::Moved];
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
     (void)event;
-    if (self.suppressMouseSequence) {
-        if (self.activeTouch != nil && [touches containsObject:self.activeTouch]) {
-            self.activeTouch = nil;
-            self.pressedButtons = 0;
-        }
-        return;
-    }
-    if (self.activeTouch == nil || ![touches containsObject:self.activeTouch]) return;
-    if (self.mouseHandler != nil) {
-        self.mouseHandler(MOSAICGuestInputKindMouseUp,
-                          MosaicPreciseTouchPoint(self.activeTouch, self), 0, 0);
-    }
-    self.pressedButtons = 0;
-    self.activeTouch = nil;
+    [self mosaic_processTouches:touches phase:mosaic::runtime::TouchPhase::Ended];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
-    [self touchesEnded:touches withEvent:event];
+    (void)event;
+    [self mosaic_processTouches:touches phase:mosaic::runtime::TouchPhase::Cancelled];
 }
 
 @end
