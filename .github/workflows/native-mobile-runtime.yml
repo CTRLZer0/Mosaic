@@ -1,0 +1,57 @@
+name: Native Mobile Runtime
+
+on:
+  pull_request:
+    paths:
+      - 'ios/MosaicAOT/**'
+      - 'apps/mobile-host/src/runtime/**'
+      - 'apps/mobile-host/src/library/**'
+      - 'src/process/**'
+      - 'src/core/include/mosaic/core/InputRing.h'
+      - '.github/workflows/native-mobile-runtime.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  iphoneos-contract:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Native UIKit runner syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicAOT/Sources/MosaicRunnerPerformanceTelemetry.m
+
+      - name: Build isolated runner slot without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target MosaicAOTSlot0 \
+            -configuration Debug \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM= \
+            build
