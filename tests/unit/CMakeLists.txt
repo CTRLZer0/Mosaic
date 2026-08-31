@@ -186,22 +186,6 @@ if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
     add_executable(mosaic_fixups_test fixups_test.cpp)
     target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
     add_test(NAME unit_fixups COMMAND mosaic_fixups_test
-        "$<TARGET_FILE:mosaic_guest_math>"
-        "$<TARGET_FILE:mosaic_guest_facade>"
-        "$<TARGET_FILE:mosaic_hello_app>")
-else()
-    add_test(NAME unit_loader COMMAND mosaic_loader_test)
-endif()
-
-add_executable(mosaic_mapped_image_translation_test mapped_image_translation_test.cpp)
-target_link_libraries(mosaic_mapped_image_translation_test PRIVATE mosaic::loader)
-add_test(NAME mapped_image_translation_contracts COMMAND mosaic_mapped_image_translation_test)
-
-if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
-   TARGET mosaic_legacy_fixups_app)
-    add_executable(mosaic_fixups_test fixups_test.cpp)
-    target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
-    add_test(NAME unit_fixups COMMAND mosaic_fixups_test
         "$<TARGET_FILE:mosaic_hello_app>"
         "$<TARGET_FILE:mosaic_window_app>"
         "$<TARGET_FILE:mosaic_legacy_fixups_app>"
