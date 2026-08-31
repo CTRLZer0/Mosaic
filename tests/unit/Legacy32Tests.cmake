@@ -1,0 +1,15 @@
+if(NOT MOSAIC_BUILD_LEGACY32)
+    return()
+endif()
+
+add_executable(mosaic_legacy32_memory_test legacy32_memory_test.cpp)
+target_link_libraries(mosaic_legacy32_memory_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_memory_contracts COMMAND mosaic_legacy32_memory_test)
+
+add_executable(mosaic_legacy32_syscall_test legacy32_syscall_test.cpp)
+target_link_libraries(mosaic_legacy32_syscall_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_syscall_contracts COMMAND mosaic_legacy32_syscall_test)
+
+add_executable(mosaic_macho32_inspector_test macho32_inspector_test.cpp)
+target_link_libraries(mosaic_macho32_inspector_test PRIVATE mosaic::loader)
+add_test(NAME macho32_inspector_contracts COMMAND mosaic_macho32_inspector_test)
