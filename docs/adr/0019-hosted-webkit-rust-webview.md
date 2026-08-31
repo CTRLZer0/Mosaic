@@ -101,6 +101,43 @@ store, process pool, preferences and custom-scheme metadata. Shared data-store
 and cookie-store proxies keep multiple live WebView attachments and route via a
 still-live identity rather than being pinned to a closed popup.
 
+## WKFrameInfo snapshots
+
+`WKFrameInfo` is treated as a transient WebKit snapshot, not as a durable Mosaic
+frame object. Mosaic therefore does **not** derive frame identity from URL,
+request, origin, DOM position or another heuristic.
+
+When native WebKit supplies a `WKFrameInfo` through script-message, UI-delegate
+or navigation-policy callbacks, the host:
+
+1. assigns that exact Objective-C object an opaque UUID token;
+2. retains the native snapshot inside the owning hosted WebView state;
+3. sends the token plus request/main-frame/security-origin metadata to the guest;
+4. creates a desktop-shaped `WKFrameInfo` proxy carrying only that token and
+   observable metadata.
+
+If guest code later passes that proxy to
+`evaluateJavaScript:inFrame:inContentWorld:completionHandler:` or
+`callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:`, the
+host resolves the token back to the **same retained native `WKFrameInfo`** and
+passes it back to native WebKit.
+
+This preserves WebKit's own lifetime semantics. Mosaic does not claim that two
+snapshots from separate delegate calls represent the same logical frame. If a
+retained snapshot is no longer accepted after navigation, native WebKit remains
+responsible for producing its normal invalid-frame error. If Mosaic has already
+evicted the token, the operation fails closed before entering WebKit.
+
+Retention is bounded to 256 snapshots per hosted WebView. The registry is also
+cleared when the hosted WebView is destroyed or when its Web Content process
+terminates. Tokens never cross WebView or runner-generation boundaries.
+
+The same snapshot mechanism is used for classic and content-world script
+messages, JavaScript dialogs/media-permission callbacks, and navigation-action
+`sourceFrame`/`targetFrame` metadata. Navigation policy itself still has one
+authoritative decision owner; the frame provider enriches the native delegate
+surface rather than replacing the shared manager decision implementation.
+
 ## Implemented system-WebKit surface
 
 The hosted provider currently includes:
@@ -112,7 +149,9 @@ The hosted provider currently includes:
 - user scripts and script-message handlers;
 - `WKContentWorld`, world-scoped handlers and reply-capable JavaScript IPC;
 - `evaluateJavaScript`, content-world evaluation and `callAsyncJavaScript`;
-- navigation lifecycle, policy, state, title, progress and process termination;
+- transient `WKFrameInfo` snapshots and native frame-targeted JavaScript;
+- navigation lifecycle, policy, source/target frame metadata, state, title,
+  progress and process termination;
 - custom URL schemes and streaming task lifecycle;
 - JavaScript dialogs and media-capture permission callbacks;
 - custom upload panels while leaving native iOS file picking authoritative when
@@ -149,6 +188,8 @@ contracts:
 - Block callbacks are retained only for their operation and complete at most
   once;
 - guest WebView lookup uses weak values so Rust/Cocoa ownership controls lifetime;
+- guest frame proxies resolve their WebView through that weak registry instead
+  of retaining non-zeroing raw associated-object pointers;
 - stale slot generations cannot complete callbacks in a later guest;
 - bounded Cocoa waits may pump the existing Mosaic run loop/control lane;
 - modern `NSApplication activate` is provided by the generic AppKit facade;
@@ -166,6 +207,8 @@ No bundle identifier, application name or Tauri version is special-cased.
   paths.
 - Server-trust and client-certificate objects stay native because serializing
   or fabricating `SecTrust`/identity objects would weaken the platform boundary.
+- Frame tokens resolve only inside the exact hosted WebView state that retained
+  the native snapshot.
 - New-window and other synchronous decisions are bounded and generation-bound.
 
 ## Explicitly incomplete surfaces
@@ -173,7 +216,6 @@ No bundle identifier, application name or Tauri version is special-cased.
 The runtime deliberately remains fail-closed where exact semantics are not yet
 available:
 
-- non-main `WKFrameInfo` identity and frame-specific JavaScript targeting;
 - snapshot APIs that require returning a real data-backed AppKit `NSImage`;
 - some secondary/deprecated WebKit1 policy/resource delegate APIs;
 - APIs whose native iOS WebKit counterpart is unavailable on the deployment
@@ -189,7 +231,8 @@ bitmap/data-backed `NSImage` implementation.
 `tests/hosted_webkit_contract.py` locks the architectural invariants, including
 mobile-host module placement, single native WebKit ownership, transactional
 creation, process-pool sharing, child-window configuration adoption, shared data
-stores, bounded binary transport and explicit subframe fail-closed behavior.
+stores, bounded binary transport, transient frame-snapshot semantics and single
+navigation-policy ownership.
 
 `.github/workflows/hosted-webkit-contract.yml` runs the structural contract and
 syntax-checks both the composed guest facade and native provider against the
