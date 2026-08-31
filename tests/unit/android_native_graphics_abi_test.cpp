@@ -3,9 +3,11 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: verifies Android NDK graphics sonames route only to Mosaic's existing
- *         ANGLE/MoltenVK providers and that EGL object/window/present semantics
- *         terminate in the Mosaic semantic surface bridge.
+ * Module: verifies Android NDK graphics sonames route to Mosaic's existing
+ *         ANGLE/MoltenVK providers while EGL and Vulkan WSI semantics terminate
+ *         in Mosaic's semantic bridges instead of bypassing WindowServer.
+ * Changelog:
+ * - 2026-09-01: cover Vulkan Android-surface/swapchain/proc-address interception.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
@@ -53,17 +55,37 @@ int main() {
                 "semantic EGL operation resolves to a Mosaic bridge entry point");
     }
 
+    for (const char* symbol : {"vkEnumerateInstanceExtensionProperties", "vkCreateInstance",
+                               "vkGetInstanceProcAddr", "vkGetDeviceProcAddr",
+                               "vkCreateAndroidSurfaceKHR", "vkDestroySurfaceKHR",
+                               "vkGetPhysicalDeviceSurfaceCapabilitiesKHR",
+                               "vkGetPhysicalDeviceSurfaceFormatsKHR",
+                               "vkCreateSwapchainKHR", "vkDestroySwapchainKHR",
+                               "vkGetSwapchainImagesKHR", "vkAcquireNextImageKHR",
+                               "vkAcquireNextImage2KHR", "vkQueuePresentKHR"}) {
+        require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan, symbol) ==
+                    AndroidNativeGraphicsSymbolRoute::SemanticSurface,
+                "Android Vulkan WSI/proc-address operation uses the Mosaic semantic bridge");
+        require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan, symbol) != nullptr,
+                "semantic Vulkan WSI operation resolves without consulting MoltenVK directly");
+    }
+
     require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::GLESv2,
                                                 "glDrawArrays") ==
                 AndroidNativeGraphicsSymbolRoute::ProviderDirect &&
                 classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
                                                     "vkCmdDraw") ==
+                AndroidNativeGraphicsSymbolRoute::ProviderDirect &&
+                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
+                                                    "vkCreateImage") ==
                 AndroidNativeGraphicsSymbolRoute::ProviderDirect,
-            "guest draw commands remain direct provider calls to ANGLE/MoltenVK");
+            "guest rendering commands remain direct provider calls to ANGLE/MoltenVK");
 
     require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Unknown,
                                                "eglGetDisplay") == nullptr &&
-                resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL, "") == nullptr,
+                resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL, "") == nullptr &&
+                resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
+                                                   std::string_view{"vkQueuePresentKHR\0escape", 24}) == nullptr,
             "native graphics resolver fails closed for invalid library/symbol requests");
     return 0;
 }
