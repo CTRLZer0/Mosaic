@@ -7,6 +7,7 @@
  * Module: Safe, dependency-light APK/ZIP metadata inspection and bounded entry
  *         access used by the experimental Android runtime bootstrap path.
  * Changelog:
+ * - 2026-09-01: retain validated member descriptors for direct bounded reads.
  * - 2026-09-01: expose validated assets/ file names from the central-directory pass.
  * - 2026-08-31: make span support available to bounded reader implementation.
  * - 2026-08-31: add bounded stored/deflated APK entry reads.
@@ -34,6 +35,19 @@ enum class ApkAbi : uint8_t {
     X86_64,
 };
 
+/// Metadata captured from a validated non-ZIP64 central-directory entry. The
+/// descriptor is sufficient to jump directly to the local header while still
+/// revalidating local name/method/flags, archive bounds and CRC before success.
+struct ApkEntryDescriptor {
+    std::string path;
+    uint16_t flags = 0;
+    uint16_t compressionMethod = 0;
+    uint32_t crc32 = 0;
+    uint64_t compressedSize = 0;
+    uint64_t uncompressedSize = 0;
+    uint64_t localHeaderOffset = 0;
+};
+
 struct ApkNativeLibrary {
     std::string path;
     std::string soname;
@@ -55,6 +69,10 @@ struct ApkPackageInfo {
     /// Validated regular member names below assets/, with the prefix stripped.
     /// ZIP directory records are omitted. Ordering follows the central directory.
     std::vector<std::string> assetFiles;
+
+    /// Matching full-path descriptors for assetFiles, captured in the same
+    /// central-directory pass. assetEntries[i].path == "assets/" + assetFiles[i].
+    std::vector<ApkEntryDescriptor> assetEntries;
 };
 
 /// Inspects an APK without extracting it. Android binary XML/DEX semantics stay
@@ -62,11 +80,19 @@ struct ApkPackageInfo {
 /// selection before the container itself has been validated.
 core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out);
 
-/// Reads exactly one validated APK member into memory. Only ZIP methods used by
-/// ordinary APKs (stored and raw DEFLATE) are accepted. `maxUncompressedBytes`
-/// is a hard allocation/output limit and CRC-32 is checked before success.
+/// Reads exactly one APK member by name. This compatibility path locates the
+/// member in the central directory first and then delegates to the descriptor
+/// overload below.
 core::Status readApkEntry(const std::filesystem::path& path,
                           std::string_view entryName,
+                          size_t maxUncompressedBytes,
+                          std::vector<uint8_t>& out);
+
+/// Reads a previously inspected member without rescanning the central directory.
+/// The local header/name/method/flags, payload bounds, output limit and CRC-32
+/// are still checked, so cached metadata does not turn into an unchecked read.
+core::Status readApkEntry(const std::filesystem::path& path,
+                          const ApkEntryDescriptor& entry,
                           size_t maxUncompressedBytes,
                           std::vector<uint8_t>& out);
 
