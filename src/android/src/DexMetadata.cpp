@@ -8,6 +8,7 @@
  *         Android semantic runtime.
  * AOSP references: platform/art/libdexfile/dex/dex_file.* and dex_file_types.h.
  * Changelog:
+ * - 2026-08-31: constrain variable metadata to the DEX data section and validate cumulative indexes.
  * - 2026-08-31: initial class/prototype/method and multidex resolution.
  */
 #include <mosaic/android/DexMetadata.h>
@@ -15,8 +16,6 @@
 #include <mosaic/android/ApkPackage.h>
 #include <mosaic/android/DexFile.h>
 
-#include <algorithm>
-#include <array>
 #include <limits>
 #include <string>
 #include <utility>
@@ -34,10 +33,13 @@ constexpr size_t kTypeIdsSizeOffset = 64;
 constexpr size_t kTypeIdsOffsetOffset = 68;
 constexpr size_t kProtoIdsSizeOffset = 72;
 constexpr size_t kProtoIdsOffsetOffset = 76;
+constexpr size_t kFieldIdsSizeOffset = 80;
 constexpr size_t kMethodIdsSizeOffset = 88;
 constexpr size_t kMethodIdsOffsetOffset = 92;
 constexpr size_t kClassDefsSizeOffset = 96;
 constexpr size_t kClassDefsOffsetOffset = 100;
+constexpr size_t kDataSizeOffset = 104;
+constexpr size_t kDataOffsetOffset = 108;
 
 uint16_t read16(const uint8_t* bytes) noexcept {
     return static_cast<uint16_t>(bytes[0]) |
@@ -55,6 +57,19 @@ bool rangeWithin(size_t offset, size_t length, size_t total) noexcept {
     return offset <= total && length <= total - offset;
 }
 
+bool dataRange(std::span<const uint8_t> dex,
+               uint32_t offset,
+               size_t length,
+               size_t& dataEnd) noexcept {
+    const uint32_t dataOffset = read32(dex.data() + kDataOffsetOffset);
+    const uint32_t dataSize = read32(dex.data() + kDataSizeOffset);
+    if (dataOffset == 0 || dataSize == 0) return false;
+    const uint64_t end64 = static_cast<uint64_t>(dataOffset) + dataSize;
+    if (end64 > dex.size() || end64 > std::numeric_limits<size_t>::max()) return false;
+    dataEnd = static_cast<size_t>(end64);
+    return offset >= dataOffset && rangeWithin(offset, length, dataEnd);
+}
+
 core::Status invalid(std::string_view message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
@@ -65,10 +80,12 @@ core::Status notFound(std::string_view message) {
 
 bool readUleb128(std::span<const uint8_t> bytes,
                  size_t& cursor,
+                 size_t limit,
                  uint32_t& value) noexcept {
+    if (limit > bytes.size()) return false;
     uint32_t result = 0;
     for (uint32_t index = 0; index < 5; ++index) {
-        if (cursor >= bytes.size()) return false;
+        if (cursor >= limit) return false;
         const uint8_t byte = bytes[cursor++];
         if (index == 4 && (byte & 0xf0u) != 0) return false;
         result |= static_cast<uint32_t>(byte & 0x7fu) << (index * 7u);
@@ -94,25 +111,28 @@ core::Status readDexString(std::span<const uint8_t> dex,
         !rangeWithin(static_cast<size_t>(itemOffset64), 4, dex.size())) {
         return invalid("DEX string_id item exceeds file bounds");
     }
-    const uint32_t dataOffset = read32(dex.data() + static_cast<size_t>(itemOffset64));
-    if (dataOffset >= dex.size()) return invalid("DEX string_data offset exceeds file bounds");
+    const uint32_t stringDataOffset = read32(dex.data() + static_cast<size_t>(itemOffset64));
+    size_t dataEnd = 0;
+    if (!dataRange(dex, stringDataOffset, 1, dataEnd)) {
+        return invalid("DEX string_data offset is outside the data section");
+    }
 
-    size_t cursor = dataOffset;
+    size_t cursor = stringDataOffset;
     uint32_t utf16Length = 0;
-    if (!readUleb128(dex, cursor, utf16Length)) {
+    if (!readUleb128(dex, cursor, dataEnd, utf16Length)) {
         return invalid("DEX string_data has malformed UTF-16 length");
     }
     (void)utf16Length;
 
     const size_t begin = cursor;
-    while (cursor < dex.size() && dex[cursor] != 0) {
+    while (cursor < dataEnd && dex[cursor] != 0) {
         if (cursor - begin >= kMaximumMetadataStringBytes) {
             return core::Status::error(core::StatusCode::Unsupported,
                                        "DEX metadata string exceeds runtime limit");
         }
         ++cursor;
     }
-    if (cursor >= dex.size()) return invalid("DEX string_data is not NUL terminated");
+    if (cursor >= dataEnd) return invalid("DEX string_data is not NUL terminated in data section");
     out.assign(reinterpret_cast<const char*>(dex.data() + begin), cursor - begin);
     return core::Status::ok();
 }
@@ -154,15 +174,16 @@ core::Status readPrototypeDescriptor(std::span<const uint8_t> dex,
 
     out.push_back('(');
     if (parametersOffset != 0) {
-        if ((parametersOffset & 3u) != 0 || !rangeWithin(parametersOffset, 4, dex.size())) {
-            return invalid("DEX prototype type_list has invalid offset");
+        size_t dataEnd = 0;
+        if ((parametersOffset & 3u) != 0 || !dataRange(dex, parametersOffset, 4, dataEnd)) {
+            return invalid("DEX prototype type_list has invalid data-section offset");
         }
         const uint32_t parameterCount = read32(dex.data() + parametersOffset);
         const uint64_t byteCount = static_cast<uint64_t>(parameterCount) * 2u;
         if (byteCount > std::numeric_limits<size_t>::max() ||
             !rangeWithin(static_cast<size_t>(parametersOffset) + 4,
-                         static_cast<size_t>(byteCount), dex.size())) {
-            return invalid("DEX prototype parameter list exceeds file bounds");
+                         static_cast<size_t>(byteCount), dataEnd)) {
+            return invalid("DEX prototype parameter list exceeds data section");
         }
         for (uint32_t index = 0; index < parameterCount; ++index) {
             const uint16_t typeIndex = read16(
@@ -219,8 +240,11 @@ core::Status classDefinitionValidated(std::span<const uint8_t> dex,
             status = readTypeDescriptor(dex, superclassIndex, found.superclassDescriptor);
             if (!status) return status;
         }
-        if (found.classDataOffset >= dex.size() && found.classDataOffset != 0) {
-            return invalid("DEX class_data offset exceeds file bounds");
+        if (found.classDataOffset != 0) {
+            size_t dataEnd = 0;
+            if (!dataRange(dex, found.classDataOffset, 1, dataEnd)) {
+                return invalid("DEX class_data offset is outside the data section");
+            }
         }
         out = std::move(found);
         return core::Status::ok();
@@ -259,19 +283,24 @@ core::Status methodIdentity(std::span<const uint8_t> dex,
 
 core::Status skipEncodedFields(std::span<const uint8_t> dex,
                                size_t& cursor,
+                               size_t dataEnd,
                                uint32_t count) {
+    const uint32_t fieldCount = read32(dex.data() + kFieldIdsSizeOffset);
     uint64_t currentIndex = 0;
     for (uint32_t index = 0; index < count; ++index) {
         uint32_t difference = 0;
         uint32_t accessFlags = 0;
-        if (!readUleb128(dex, cursor, difference) ||
-            !readUleb128(dex, cursor, accessFlags)) {
+        if (!readUleb128(dex, cursor, dataEnd, difference) ||
+            !readUleb128(dex, cursor, dataEnd, accessFlags)) {
             return invalid("DEX encoded_field list is truncated or malformed");
         }
         (void)accessFlags;
+        if (currentIndex > std::numeric_limits<uint64_t>::max() - difference) {
+            return invalid("DEX encoded_field cumulative index overflows");
+        }
         currentIndex += difference;
-        if (currentIndex > std::numeric_limits<uint32_t>::max()) {
-            return invalid("DEX encoded_field index overflows 32-bit range");
+        if (currentIndex >= fieldCount) {
+            return invalid("DEX encoded_field index exceeds field_ids");
         }
     }
     return core::Status::ok();
@@ -279,6 +308,7 @@ core::Status skipEncodedFields(std::span<const uint8_t> dex,
 
 core::Status scanEncodedMethods(std::span<const uint8_t> dex,
                                 size_t& cursor,
+                                size_t dataEnd,
                                 uint32_t count,
                                 uint32_t expectedClassIndex,
                                 bool direct,
@@ -292,17 +322,23 @@ core::Status scanEncodedMethods(std::span<const uint8_t> dex,
         uint32_t difference = 0;
         uint32_t accessFlags = 0;
         uint32_t codeOffset = 0;
-        if (!readUleb128(dex, cursor, difference) ||
-            !readUleb128(dex, cursor, accessFlags) ||
-            !readUleb128(dex, cursor, codeOffset)) {
+        if (!readUleb128(dex, cursor, dataEnd, difference) ||
+            !readUleb128(dex, cursor, dataEnd, accessFlags) ||
+            !readUleb128(dex, cursor, dataEnd, codeOffset)) {
             return invalid("DEX encoded_method list is truncated or malformed");
+        }
+        if (currentIndex > std::numeric_limits<uint64_t>::max() - difference) {
+            return invalid("DEX encoded_method cumulative index overflows");
         }
         currentIndex += difference;
         if (currentIndex >= methodCount) {
             return invalid("DEX encoded_method index exceeds method_ids");
         }
-        if (codeOffset != 0 && ((codeOffset & 3u) != 0 || codeOffset >= dex.size())) {
-            return invalid("DEX encoded_method code_off is invalid");
+        if (codeOffset != 0) {
+            size_t ignoredEnd = 0;
+            if ((codeOffset & 3u) != 0 || !dataRange(dex, codeOffset, 16, ignoredEnd)) {
+                return invalid("DEX encoded_method code_off is outside the data section");
+            }
         }
 
         std::string classDescriptor;
@@ -410,28 +446,32 @@ core::Status findDexDefinedMethod(std::span<const uint8_t> dex,
     if (!status) return status;
     if (klass.classDataOffset == 0) return notFound("DEX class contains no encoded methods");
 
+    size_t dataEnd = 0;
+    if (!dataRange(dex, klass.classDataOffset, 1, dataEnd)) {
+        return invalid("DEX class_data offset is outside the data section");
+    }
     size_t cursor = klass.classDataOffset;
     uint32_t staticFieldCount = 0;
     uint32_t instanceFieldCount = 0;
     uint32_t directMethodCount = 0;
     uint32_t virtualMethodCount = 0;
-    if (!readUleb128(dex, cursor, staticFieldCount) ||
-        !readUleb128(dex, cursor, instanceFieldCount) ||
-        !readUleb128(dex, cursor, directMethodCount) ||
-        !readUleb128(dex, cursor, virtualMethodCount)) {
+    if (!readUleb128(dex, cursor, dataEnd, staticFieldCount) ||
+        !readUleb128(dex, cursor, dataEnd, instanceFieldCount) ||
+        !readUleb128(dex, cursor, dataEnd, directMethodCount) ||
+        !readUleb128(dex, cursor, dataEnd, virtualMethodCount)) {
         return invalid("DEX class_data header is truncated or malformed");
     }
 
-    status = skipEncodedFields(dex, cursor, staticFieldCount);
+    status = skipEncodedFields(dex, cursor, dataEnd, staticFieldCount);
     if (!status) return status;
-    status = skipEncodedFields(dex, cursor, instanceFieldCount);
+    status = skipEncodedFields(dex, cursor, dataEnd, instanceFieldCount);
     if (!status) return status;
 
     bool found = false;
-    status = scanEncodedMethods(dex, cursor, directMethodCount, klass.classIndex, true,
+    status = scanEncodedMethods(dex, cursor, dataEnd, directMethodCount, klass.classIndex, true,
                                 methodName, prototypeDescriptor, out, found);
     if (!status) return status;
-    status = scanEncodedMethods(dex, cursor, virtualMethodCount, klass.classIndex, false,
+    status = scanEncodedMethods(dex, cursor, dataEnd, virtualMethodCount, klass.classIndex, false,
                                 methodName, prototypeDescriptor, out, found);
     if (!status) return status;
     if (!found) return notFound("DEX defined method was not found");
