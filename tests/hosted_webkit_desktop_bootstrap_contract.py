@@ -30,6 +30,7 @@ guest_background = read(GUEST / "MosaicHostedWebKitBackground.inc")
 host_background = read(HOST / "MosaicGuestConsoleController+HostedWebViewBackground.inc")
 guest_autoresize = read(GUEST / "MosaicHostedWebKitAutoresizing.inc")
 host_autoresize = read(HOST / "MosaicGuestConsoleController+HostedWebViewAutoresizing.inc")
+guest_inspector = read(GUEST / "MosaicHostedWebKitInspector.inc")
 host_composition = read(HOST / "MosaicGuestConsoleController+HostedWebView.inc")
 guest_configuration = read(GUEST / "MosaicHostedWebKitConfiguration.inc")
 host_configuration = read(HOST / "MosaicGuestConsoleController+HostedWebViewConfiguration.inc")
@@ -62,10 +63,18 @@ require(host_configuration, "allowedConfigurationKeys", "host creation allowlist
 require(guest_composition, "MosaicHostedWebKitAutoresizing.inc", "guest composition")
 require(host_composition, "MosaicGuestConsoleController+HostedWebViewAutoresizing.inc",
         "host composition")
-for token in ("setAutoresizingMask", "0x3Fu", "setAutoresizingMask"):
+for token in ("mosaic_setAutoresizingMask", "setAutoresizingMask", "0x3Fu"):
     require(guest_autoresize, token, "guest autoresizing")
 require(host_autoresize, "UIViewAutoresizing", "native autoresizing")
 require(host_autoresize, "0x3Fu", "autoresizing allowlist")
+
+# Wry's optional macOS in-window inspector calls a private selector without a
+# capability check. iPadOS has no equivalent inspector window, so the guest must
+# fail closed without crashing while public inspectable remains native.
+require(guest_composition, "MosaicHostedWebKitInspector.inc", "guest composition")
+for token in ("- (id)_inspector", "- (void)show", "- (void)close", "- (BOOL)isVisible { return NO; }"):
+    require(guest_inspector, token, "fail-closed inspector")
+forbid(guest_inspector, "MosaicHostedWebViewPublish", "inspector must not fabricate host UI")
 
 # Bootstrap AppKit behavior should be generic rather than reimplemented in the
 # WebKit layer.
