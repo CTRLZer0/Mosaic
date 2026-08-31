@@ -7,6 +7,7 @@
  *         existing WindowServer and generic guest-window presentation protocol.
  *         It owns no parallel Android window model.
  * Changelog:
+ * - 2026-08-31: remember delivered tombstones across retirement retries.
  * - 2026-08-31: make tombstone/retirement one-way across transport backpressure.
  * - 2026-08-31: track host-presentation backpressure without reverting WindowServer state.
  * - 2026-08-31: initial Activity-to-WindowServer lifecycle bridge.
@@ -91,6 +92,7 @@ private:
     AndroidActivityWindowState state_ = AndroidActivityWindowState::Destroyed;
     bool presentationDirty_ = false;
     bool retirementPending_ = false;
+    bool tombstoneDelivered_ = false;
 };
 
 }  // namespace mosaic::android
