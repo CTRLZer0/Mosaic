@@ -13,15 +13,16 @@
 #include <vector>
 
 #include <mosaic/legacy32/AArch64Encoder.h>
+#include <mosaic/legacy32/AOT32ExecutionABI.h>
 
 namespace mosaic::legacy32 {
 namespace {
 
 constexpr uint8_t kInvalidHostRegister = 0xFFU;
-constexpr uint8_t kScratchOldFlags = 16U;
-constexpr uint8_t kScratchNewFlags = 17U;
-constexpr uint8_t kAppleReservedRegister = 18U;
-constexpr uint8_t kScratchMask = 21U;
+constexpr uint8_t kScratchOldFlags = AOT32ExecutionABI::kScratchOldFlags;
+constexpr uint8_t kScratchNewFlags = AOT32ExecutionABI::kScratchNewFlags;
+constexpr uint8_t kAppleReservedRegister = AOT32ExecutionABI::kAppleReserved;
+constexpr uint8_t kScratchMask = AOT32ExecutionABI::kScratchMask;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -60,11 +61,6 @@ core::Status appendMoveImmediate(uint8_t destination,
 
 core::Status appendNZPreservingCV(uint8_t valueRegister,
                                   std::vector<uint32_t>& words) {
-    // Thumb MOVS writes N/Z but preserves the previous C/V values. AArch64 has
-    // no direct instruction with exactly that flag behavior, so preserve the
-    // old flags, derive N/Z from the translated value, and merge the two sets.
-    // Scratch registers are outside the guest register map and are never visible
-    // across an AOT32 runtime boundary.
     uint32_t word = 0;
     auto status = AArch64Encoder::readNZCV(kScratchOldFlags, word);
     if (!(status = appendWord(status, word, words))) return status;
@@ -221,9 +217,9 @@ AOT32RegisterMap AOT32RegisterMap::mosaicDefault() {
     for (uint8_t guest = 0; guest <= 12U; ++guest) {
         map.guestToHost[guest] = static_cast<uint8_t>(guest + 3U);
     }
-    map.guestToHost[13] = 19U;  // guest SP kept as an ordinary 32-bit value
-    map.guestToHost[14] = 20U;  // guest LR; host x30 remains the AArch64 link register
-    map.guestToHost[15] = kInvalidHostRegister;  // guest PC is semantic, never a cached GPR
+    map.guestToHost[13] = AOT32ExecutionABI::kGuestSP;
+    map.guestToHost[14] = AOT32ExecutionABI::kGuestLR;
+    map.guestToHost[15] = kInvalidHostRegister;
     return map;
 }
 
@@ -232,8 +228,10 @@ core::Status AOT32RegisterMap::validate() const {
     for (uint8_t guest = 0; guest <= 14U; ++guest) {
         const uint8_t host = guestToHost[guest];
         if (host >= 31U) return invalid("AOT32 register map contains an invalid host register");
-        if (host <= 2U || host == kScratchOldFlags || host == kScratchNewFlags ||
-            host == kAppleReservedRegister || host == kScratchMask) {
+        if (host <= AOT32ExecutionABI::kTargetBlockPointer ||
+            host == kScratchOldFlags || host == kScratchNewFlags ||
+            host == kAppleReservedRegister || host == kScratchMask ||
+            host == AOT32ExecutionABI::kCPSRShadow) {
             return invalid("AOT32 register map collides with runtime/scratch host registers");
         }
         if (used[host]) return invalid("AOT32 register map aliases two guest registers");
