@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: add asynchronous hot-block compilation and batched submission.
  * - 2026-08-31: add persistent Metal execution sessions.
  */
 #pragma once
@@ -27,13 +28,19 @@ using ExecutionStatus = exec::XECStatus;
 using MachineState = exec::XECMachineState;
 using RunRequest = exec::XECExecutionRequest;
 using RunResult = exec::XECExecutionResult;
+using HotBlockHandle = uint64_t;
 
 struct Capabilities {
     bool available = false;
     bool runtimeMetalCompilation = false;
+    bool asynchronousCompilation = false;
     bool sharedStorage = false;
+    bool sharedEvents = false;
+    bool batchedDispatch = false;
+    bool hotBlockCompilation = false;
     bool indirectCompute = false;
     bool dynamicFunctions = false;
+    bool residencySets = false;
     uint32_t threadExecutionWidth = 0;
     std::string deviceName;
 };
@@ -42,16 +49,43 @@ struct SessionDescriptor {
     size_t maxProgramInstructions = 0;
     size_t guestMemoryBytes = 0;
     size_t contextCount = 1;
+    size_t maxInFlightBatches = 3;
 };
 
 struct SessionSnapshot {
     size_t programInstructions = 0;
     size_t guestMemoryBytes = 0;
     size_t contextCount = 0;
+    size_t hotBlockCount = 0;
+    size_t compilingHotBlockCount = 0;
+    size_t inFlightBatches = 0;
     bool programWritesMemory = false;
     uint64_t programGeneration = 0;
     uint64_t memoryGeneration = 0;
     uint64_t stateGeneration = 0;
+};
+
+enum class HotBlockState : uint8_t {
+    Missing = 0,
+    Compiling,
+    Ready,
+    Failed,
+};
+
+struct HotBlockSnapshot {
+    HotBlockHandle handle = 0;
+    HotBlockState state = HotBlockState::Missing;
+    size_t instructionCount = 0;
+    bool readsMemory = false;
+    bool writesMemory = false;
+    std::string diagnostic;
+};
+
+struct SubmissionTicket {
+    uint64_t value = 0;
+    size_t contextCount = 0;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return value != 0; }
 };
 
 class GPUExecutionSession {
@@ -69,8 +103,48 @@ public:
     [[nodiscard]] virtual bool readState(size_t contextIndex,
                                          MachineState& state) const = 0;
     [[nodiscard]] virtual bool resetState(size_t contextIndex) = 0;
+
+    /// Legacy correctness path. This may block and remains available while the
+    /// asynchronous XEC path is validated.
     [[nodiscard]] virtual RunResult run(size_t contextIndex,
                                         uint64_t instructionBudget) = 0;
+
+    /// Begins asynchronous compilation of a straight-line XIR block into a
+    /// specialized Metal kernel. The stable content hash is returned as the
+    /// handle and deduplicates repeated requests.
+    [[nodiscard]] virtual bool prepareHotBlock(std::span<const MicroOp>,
+                                               HotBlockHandle&,
+                                               std::string& diagnostic) {
+        diagnostic = "Metal hot-block compilation is unavailable";
+        return false;
+    }
+
+    [[nodiscard]] virtual HotBlockSnapshot hotBlockSnapshot(HotBlockHandle handle) const {
+        return {.handle = handle};
+    }
+
+    /// Submits one compiled hot block for multiple independent contexts. The
+    /// call never waits for GPU completion. Context-index storage is owned by a
+    /// preallocated in-flight ring inside the session.
+    [[nodiscard]] virtual bool submitHotBlock(HotBlockHandle,
+                                              std::span<const uint32_t>,
+                                              SubmissionTicket& ticket,
+                                              std::string& diagnostic) {
+        ticket = {};
+        diagnostic = "Metal hot-block batch submission is unavailable";
+        return false;
+    }
+
+    [[nodiscard]] virtual bool submissionComplete(SubmissionTicket) const {
+        return false;
+    }
+
+    [[nodiscard]] virtual bool submissionDiagnostic(SubmissionTicket,
+                                                    std::string& diagnostic) const {
+        diagnostic = "Metal hot-block batch submission is unavailable";
+        return false;
+    }
+
     [[nodiscard]] virtual SessionSnapshot snapshot() const = 0;
 };
 
