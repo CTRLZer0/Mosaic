@@ -1,4 +1,9 @@
 if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
+    add_executable(mosaic_xec_cpu_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_cpu_test.cpp")
+    target_link_libraries(mosaic_xec_cpu_test PRIVATE mosaic::exec)
+    add_test(NAME xec_cpu_contracts COMMAND mosaic_xec_cpu_test)
+
     add_executable(mosaic_gpu_execution_engine_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/gpu_execution_engine_test.cpp")
     target_link_libraries(mosaic_gpu_execution_engine_test PRIVATE mosaic::gpuexec)
