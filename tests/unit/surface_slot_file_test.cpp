@@ -8,10 +8,12 @@
  * Changelog:
  * - 2026-08-31: initial writer, generation, resize and cleanup contracts.
  */
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <span>
 #include <string>
 #include <vector>
