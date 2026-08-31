@@ -9,6 +9,7 @@
  */
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicGuestInputView.h"
 #import "MosaicInputTransport.h"
 #import "MosaicRunnerTransport.h"
 
@@ -40,19 +41,13 @@ static IMP MosaicOriginalGuestInputViewInsertText = NULL;
 
 @interface MosaicGuestConsoleController (MosaicQtBridgePrivate)
 @property(nonatomic, copy, nullable) NSString* guestInputKey;
+@property(nonatomic, strong) MosaicGuestInputView* guestImageView;
 - (void)mosaic_qt_setGuestInputKey:(nullable NSString*)inputKey;
 @end
 
 static NSString* MosaicQtNotificationName(NSString* channel, NSString* inputKey) {
     if (channel.length == 0 || inputKey.length == 0) return nil;
     return [NSString stringWithFormat:@"dev.mosaic.qt.%@.%@", channel, inputKey];
-}
-
-static UIView* MosaicQtGuestInputView(MosaicGuestConsoleController* controller) {
-    id value = nil;
-    @try { value = [controller valueForKey:@"guestImageView"]; }
-    @catch (__unused NSException* exception) { return nil; }
-    return [value isKindOfClass:UIView.class] ? value : nil;
 }
 
 static UIView* MosaicQtGuestInputViewInputView(id self, SEL selector) {
@@ -88,7 +83,7 @@ static void MosaicQtGuestInputViewInsertText(id self, SEL selector, NSString* te
 static void MosaicQtSetSoftwareKeyboardEnabled(MosaicGuestConsoleController* controller,
                                                NSString* inputKey,
                                                BOOL enabled) {
-    UIView* view = MosaicQtGuestInputView(controller);
+    MosaicGuestInputView* view = controller.guestImageView;
     if (view == nil) return;
     objc_setAssociatedObject(view, kMosaicQtSoftwareKeyboardEnabledKey, @(enabled),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -208,8 +203,7 @@ static void MosaicQtConfigureNotifications(MosaicGuestConsoleController* control
     if (originalSetter != NULL && replacementSetter != NULL)
         method_exchangeImplementations(originalSetter, replacementSetter);
 
-    Class inputViewClass = NSClassFromString(@"MosaicGuestInputView");
-    if (inputViewClass == Nil) return;
+    Class inputViewClass = MosaicGuestInputView.class;
     Method inputViewMethod = class_getInstanceMethod(inputViewClass, @selector(inputView));
     if (inputViewMethod != NULL) {
         MosaicOriginalGuestInputViewInputView = method_getImplementation(inputViewMethod);
