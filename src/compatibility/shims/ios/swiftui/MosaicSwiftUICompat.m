@@ -8,6 +8,7 @@
  * activates Mosaic's existing presentation path and exposes verified lifecycle
  * boundaries without introducing a parallel transport/runtime stack.
  * Changelog:
+ * - 2026-08-31: observe App/Body through the runner's Swift metadata bridge.
  * - 2026-08-30: retain bridge exports under dead-strip and fail closed on scene-id exhaustion.
  * - 2026-08-30: route versioned scene create/update/close through one runner callback.
  * - 2026-08-30: make lifecycle handoff explicit: managed >0, fallback 0, reject <0.
@@ -27,6 +28,9 @@
 #import "MosaicSwiftUICompat.h"
 
 typedef void (*MosaicEnsureMetalCaptureFunction)(void);
+typedef int32_t (*MosaicRunnerSwiftUIAppTypeInspectorV1)(
+    const void* appMetadata,
+    const void* appWitnessTable);
 typedef int (*MosaicRunnerSwiftUIAppMainBridgeV1)(
     const void* appMetadata,
     const void* appWitnessTable,
@@ -127,6 +131,11 @@ static uint64_t MosaicSwiftUIAllocateSceneInstanceID(void) {
     // UINT64_MAX is deliberately sticky: after exhaustion the process remains
     // fail-closed instead of wrapping and aliasing a live/previous scene id.
     return 0;
+}
+
+static MosaicRunnerSwiftUIAppTypeInspectorV1 MosaicResolveRunnerAppTypeInspector(void) {
+    return (MosaicRunnerSwiftUIAppTypeInspectorV1)dlsym(
+        RTLD_DEFAULT, "MosaicRunnerInspectSwiftUIAppTypeV1");
 }
 
 static MosaicRunnerSwiftUISceneBridgeV1 MosaicResolveRunnerSceneBridge(void) {
@@ -315,15 +324,29 @@ void __attribute__((swiftcall)) MosaicSwiftUIAppMainInterposer(
     MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_MAIN_INTERPOSED);
     setenv("MOSAIC_SWIFTUI_APP_MAIN_INTERCEPTED", "1", 1);
 
-    // Resolve the transparent fallback before transferring lifecycle state to
-    // the runner. If the host implementation is unavailable, do not let the
-    // host believe a fallback session has become runnable.
+    // Resolve transparent host fallback before publishing richer type evidence.
+    // If host App.main cannot be resolved, no partially accepted lifecycle state
+    // should escape the runner.
     MosaicSwiftUIAppMainFunction* original = MosaicResolveHostSwiftUIAppMain();
     if (original == NULL || original == MosaicSwiftUIAppMainInterposer) {
         fprintf(stderr,
                 "[MosaicSwiftUI] fatal: host SwiftUI App.main could not be resolved\n");
         fflush(stderr);
         abort();
+    }
+
+    MosaicRunnerSwiftUIAppTypeInspectorV1 inspector =
+        MosaicResolveRunnerAppTypeInspector();
+    if (inspector != NULL) {
+        const int32_t inspectionResult = inspector(appMetadata, appWitnessTable);
+        if (inspectionResult > 0) {
+            MosaicSwiftUISetFlags(MOSAIC_SWIFTUI_COMPAT_APP_TYPE_INSPECTED);
+        } else {
+            fprintf(stderr,
+                    "[MosaicSwiftUI] App metadata inspection unavailable result=%d\n",
+                    inspectionResult);
+            fflush(stderr);
+        }
     }
 
     MosaicRunnerSwiftUIAppMainBridgeV1 bridge =
