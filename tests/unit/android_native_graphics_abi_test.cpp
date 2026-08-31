@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: verifies Android NDK graphics sonames route only to Mosaic's existing
- *         ANGLE/MoltenVK providers.
+ *         ANGLE/MoltenVK providers and that EGL window/present semantics cannot
+ *         bypass AndroidNativeWindow/SurfaceSlot.
  * Changelog:
+ * - 2026-08-31: require EGL lifecycle/WSI symbols to use the semantic surface bridge.
  * - 2026-08-31: initial provider identity contracts.
  */
 #include <mosaic/android/AndroidNativeGraphicsABI.h>
@@ -46,6 +48,30 @@ int main() {
     require(androidNativeGraphicsBackend(AndroidNativeGraphicsLibrary::Unknown) ==
                 MOSAIC_GRAPHICS_BACKEND_AUTOMATIC,
             "unknown libraries do not claim a graphics backend");
+
+    require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
+                                                "eglSwapBuffers") ==
+                AndroidNativeGraphicsSymbolRoute::SemanticSurface &&
+                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
+                                                    "eglCreateWindowSurface") ==
+                AndroidNativeGraphicsSymbolRoute::SemanticSurface &&
+                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
+                                                    "eglMakeCurrent") ==
+                AndroidNativeGraphicsSymbolRoute::SemanticSurface,
+            "EGL window/context/present operations cannot bypass the Mosaic surface bridge");
+    require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
+                                               "eglSwapBuffers") == nullptr &&
+                resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::EGL,
+                                                   "eglCreateWindowSurface") == nullptr,
+            "provider-direct resolver fails closed for semantic EGL surface operations");
+
+    require(classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::GLESv2,
+                                                "glDrawArrays") ==
+                AndroidNativeGraphicsSymbolRoute::ProviderDirect &&
+                classifyAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Vulkan,
+                                                    "vkCmdDraw") ==
+                AndroidNativeGraphicsSymbolRoute::ProviderDirect,
+            "guest draw commands remain direct provider calls to ANGLE/MoltenVK");
 
     require(resolveAndroidNativeGraphicsSymbol(AndroidNativeGraphicsLibrary::Unknown,
                                                "eglGetDisplay") == nullptr &&
