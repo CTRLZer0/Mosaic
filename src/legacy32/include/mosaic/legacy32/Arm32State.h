@@ -1,0 +1,50 @@
+/*
+ * Mosaic — legacy iOS ARM32 runtime.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: architecture-neutral representation of the ARMv7 user CPU state.
+ */
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace mosaic::legacy32 {
+
+struct Arm32State {
+    std::array<uint32_t, 13> r{};
+    uint32_t sp = 0;
+    uint32_t lr = 0;
+    uint32_t pc = 0;
+    uint32_t cpsr = 0;
+
+    uint32_t& registerValue(size_t index) {
+        if (index < r.size()) return r[index];
+        if (index == 13) return sp;
+        if (index == 14) return lr;
+        return pc;
+    }
+
+    const uint32_t& registerValue(size_t index) const {
+        if (index < r.size()) return r[index];
+        if (index == 13) return sp;
+        if (index == 14) return lr;
+        return pc;
+    }
+
+    bool thumb() const { return (cpsr & (1U << 5U)) != 0; }
+    void setThumb(bool enabled) {
+        if (enabled) cpsr |= (1U << 5U);
+        else cpsr &= ~(1U << 5U);
+    }
+
+    uint32_t syscallNumberRaw() const { return r[12]; }
+    int32_t syscallNumber() const { return static_cast<int32_t>(r[12]); }
+    uint32_t argument(size_t index) const { return index < 4 ? r[index] : 0; }
+};
+
+static_assert(sizeof(Arm32State) == 17 * sizeof(uint32_t));
+
+}  // namespace mosaic::legacy32
