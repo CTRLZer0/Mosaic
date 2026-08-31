@@ -1,12 +1,13 @@
 /*
- * Mosaic — reusable ANGLE-to-Metal context provider.
+ * Mosaic — reusable ANGLE-to-Metal provider.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: provider-neutral C ABI over the already staged ANGLE framework.
- * AppKit, Android and future guest runtimes share this implementation instead
- * of owning separate EGL initialization/context/surface logic.
+ * Module: provider-neutral C ABI over the staged ANGLE framework. EGL contexts
+ *         and drawable surfaces are independent first-class objects; legacy
+ *         combined-context entry points remain as compatibility wrappers.
  * Changelog:
+ * - 2026-08-31: separate EGLContext/share groups from pbuffer/IOSurface drawables.
  * - 2026-08-31: support non-global IOSurface-backed ANGLE render targets.
  * - 2026-08-31: extract the FreeCAD-validated ANGLE path into mosaic::graphics.
  */
@@ -19,6 +20,7 @@ extern "C" {
 #endif
 
 typedef struct MOSAICAngleContext MOSAICAngleContext;
+typedef struct MOSAICAngleSurface MOSAICAngleSurface;
 
 typedef struct MOSAICAngleContextInfo {
     uint32_t guest_api;
@@ -31,61 +33,66 @@ typedef struct MOSAICAngleContextInfo {
     uint8_t external_iosurface;
 } MOSAICAngleContextInfo;
 
-/// Returns non-zero only when the staged ANGLE provider can initialize EGL and
-/// obtain a configuration. Initialization requests ANGLE's Metal renderer first.
-int MOSAICAngleProviderIsReady(void);
+typedef struct MOSAICAngleSurfaceInfo {
+    uint32_t width;
+    uint32_t height;
+    uint8_t external_iosurface;
+} MOSAICAngleSurfaceInfo;
 
-/// Returns non-zero when the selected ANGLE display/config supports
-/// EGL_ANGLE_iosurface_client_buffer and can therefore render directly into a
-/// capability-scoped IOSurface without a CPU readback.
+int MOSAICAngleProviderIsReady(void);
 int MOSAICAngleProviderSupportsIOSurface(void);
 
-/// Creates one pbuffer-backed ANGLE GLES context. `guest_api` must be Mosaic's
-/// OpenGL or OpenGLES API identifier. A shared context must use the same API.
+/// Real EGLContext/share-group object with no drawable ownership. A client
+/// version of zero selects the provider maximum; explicit 2/3 requests are
+/// validated against the provider. `shared` may be another detached or legacy
+/// context using the same display/API.
+MOSAICAngleContext* MOSAICAngleContextCreateDetached(
+    uint32_t guest_api,
+    MOSAICAngleContext* shared,
+    int32_t client_version);
+
+/// Independent drawable objects. These can be rebound across compatible ANGLE
+/// contexts, enabling real EGL shared contexts and multi-surface applications.
+MOSAICAngleSurface* MOSAICAngleSurfaceCreate(uint32_t width, uint32_t height);
+MOSAICAngleSurface* MOSAICAngleSurfaceCreateWithIOSurface(
+    void* iosurface,
+    uint32_t width,
+    uint32_t height);
+int MOSAICAngleSurfaceDestroy(MOSAICAngleSurface* surface);
+int MOSAICAngleSurfaceGetInfo(const MOSAICAngleSurface* surface,
+                              MOSAICAngleSurfaceInfo* info);
+
+/// Binds independent context/draw/read objects. Draw and read may differ. A
+/// null context with null draw/read clears ANGLE ownership for the API supplied
+/// to MOSAICAngleClearCurrent().
+int MOSAICAngleMakeCurrent(MOSAICAngleContext* context,
+                           MOSAICAngleSurface* draw,
+                           MOSAICAngleSurface* read);
+
+/// Legacy combined-object wrappers used by the existing AppKit/FreeCAD path.
+/// Their internal compatibility surface is implemented using the primitives
+/// above and can be removed after all callers migrate.
 MOSAICAngleContext* MOSAICAngleContextCreate(uint32_t guest_api,
                                              MOSAICAngleContext* shared,
                                              uint32_t width,
                                              uint32_t height);
-
-/// Creates the context with its EGL draw/read surface backed directly by the
-/// supplied IOSurface object through EGL_ANGLE_iosurface_client_buffer. The
-/// caller owns the IOSurface lifetime and must keep it alive until the context
-/// is destroyed or MOSAICAngleContextReplaceIOSurface succeeds.
 MOSAICAngleContext* MOSAICAngleContextCreateWithIOSurface(
     uint32_t guest_api,
     MOSAICAngleContext* shared,
     void* iosurface,
     uint32_t width,
     uint32_t height);
-
-/// Atomically replaces the external IOSurface-backed EGL surface while keeping
-/// the ANGLE context/share group. The old EGL surface remains valid on failure.
 int MOSAICAngleContextReplaceIOSurface(MOSAICAngleContext* context,
                                        void* iosurface,
                                        uint32_t width,
                                        uint32_t height);
-
-/// Destroys the context after safely unbinding it when current. Returns zero if
-/// EGL refuses to detach/destroy live resources; callers may retry later.
 int MOSAICAngleContextDestroy(MOSAICAngleContext* context);
-
-/// Makes this ANGLE context current and records ANGLE as Mosaic's thread-local
-/// backend owner for the context's guest graphics API.
 int MOSAICAngleContextMakeCurrent(MOSAICAngleContext* context);
-
-/// Clears a current ANGLE context for `guest_api` and releases thread ownership.
 int MOSAICAngleClearCurrent(uint32_t guest_api);
-
-/// Recreates only an ordinary pbuffer surface while preserving context/share
-/// state. External IOSurface contexts must use ReplaceIOSurface instead.
 int MOSAICAngleContextResize(MOSAICAngleContext* context,
                              uint32_t width,
                              uint32_t height);
-
-/// Resolves GLES entry points from the staged ANGLE provider, falling back to
-/// eglGetProcAddress for extension/core functions not exported globally.
 void* MOSAICAngleResolveGLSymbol(const char* symbol);
-
 int MOSAICAngleContextGetInfo(const MOSAICAngleContext* context,
                               MOSAICAngleContextInfo* info);
 
