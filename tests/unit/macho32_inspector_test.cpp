@@ -4,6 +4,7 @@
  */
 #include <mosaic/loader/MachO32Inspector.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -34,16 +35,14 @@ std::vector<uint8_t> makeThin(uint32_t subtype, uint32_t pc = 0x1080) {
     constexpr uint32_t kThreadCommandSize = 16 + 17 * 4;
     std::vector<uint8_t> bytes(kFileSize, 0);
 
-    // mach_header (32-bit little endian)
     putLE32(bytes, 0, 0xfeedfaceU);
-    putLE32(bytes, 4, 12);            // CPU_TYPE_ARM
+    putLE32(bytes, 4, 12);
     putLE32(bytes, 8, subtype);
-    putLE32(bytes, 12, 2);            // MH_EXECUTE
-    putLE32(bytes, 16, 2);            // ncmds
+    putLE32(bytes, 12, 2);
+    putLE32(bytes, 16, 2);
     putLE32(bytes, 20, kSegmentCommandSize + kThreadCommandSize);
     putLE32(bytes, 24, 0);
 
-    // LC_SEGMENT __TEXT: fileoff 0 maps to vmaddr 0x1000.
     const size_t segment = 28;
     putLE32(bytes, segment + 0, 1);
     putLE32(bytes, segment + 4, kSegmentCommandSize);
@@ -53,16 +52,15 @@ std::vector<uint8_t> makeThin(uint32_t subtype, uint32_t pc = 0x1080) {
     putLE32(bytes, segment + 28, 0x1000);
     putLE32(bytes, segment + 32, 0);
     putLE32(bytes, segment + 36, 0x1000);
-    putLE32(bytes, segment + 40, 7);   // maxprot rwx
-    putLE32(bytes, segment + 44, 5);   // initprot r-x
-    putLE32(bytes, segment + 48, 0);   // nsects
+    putLE32(bytes, segment + 40, 7);
+    putLE32(bytes, segment + 44, 5);
+    putLE32(bytes, segment + 48, 0);
     putLE32(bytes, segment + 52, 0);
 
-    // LC_UNIXTHREAD, ARM_THREAD_STATE. PC is state word 15.
     const size_t thread = segment + kSegmentCommandSize;
     putLE32(bytes, thread + 0, 5);
     putLE32(bytes, thread + 4, kThreadCommandSize);
-    putLE32(bytes, thread + 8, 1);     // ARM_THREAD_STATE
+    putLE32(bytes, thread + 8, 1);
     putLE32(bytes, thread + 12, 17);
     putLE32(bytes, thread + 16 + 15 * 4, pc);
     return bytes;
@@ -93,7 +91,6 @@ int main() {
     assert(*info.entryPointOffset == 0x80);
     assert(info.segments.size() == 1);
 
-    // FAT deliberately lists armv7s first. The inspector must prefer armv7.
     const auto armv7s = makeThin(11, 0x1090);
     const auto armv7 = makeThin(9, 0x1080);
     std::vector<uint8_t> fat(0x2100, 0);
@@ -123,7 +120,6 @@ int main() {
     assert(info.sliceOffset == 0x1100);
     assert(info.entryPointOffset.has_value() && *info.entryPointOffset == 0x80);
 
-    // A thread PC outside file-backed segments must be rejected.
     const auto malformedPath = root / "bad-entry";
     writeFile(malformedPath, makeThin(9, 0x50000000));
     info = {};
