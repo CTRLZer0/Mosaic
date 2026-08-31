@@ -14,6 +14,7 @@
  * - platform/frameworks/base/core/java/android/view/SurfaceView.java
  * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-08-31: expose one SurfaceView/Holder/Surface materialization operation.
  * - 2026-08-31: bind SurfaceView/SurfaceHolder/Surface to Mosaic AndroidNativeWindow.
  * - 2026-08-31: cache method/type/string lookups after validated DEX load.
  * - 2026-08-31: add string/view semantic object state for basic Activity content.
@@ -98,8 +99,14 @@ public:
     core::Status bindActivityWindow(AndroidObjectHandle activity,
                                     AndroidActivityWindowBinding binding);
 
-    /// Returns the Mosaic-backed ANativeWindow materialized for a framework
-    /// Surface object. This is the future JNI/native bridge anchor.
+    /// Materializes the framework chain used by SurfaceView.getHolder().getSurface().
+    /// The resulting Surface owns one AndroidNativeWindow on the Activity's
+    /// existing WindowServer ID. Repeated calls for the same SurfaceView reuse it.
+    core::Status materializeSurfaceView(AndroidObjectHandle context,
+                                        AndroidObjectHandle& surfaceView,
+                                        AndroidObjectHandle& holder,
+                                        AndroidObjectHandle& surface);
+
     AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) noexcept;
     const AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) const noexcept;
 
