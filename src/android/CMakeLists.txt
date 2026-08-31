@@ -29,4 +29,13 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_runtime_graphics_test)
     add_test(NAME android_runtime_graphics_contracts
         COMMAND mosaic_android_runtime_graphics_test)
+
+    add_executable(mosaic_android_native_graphics_abi_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_native_graphics_abi_test.cpp")
+    target_include_directories(mosaic_android_native_graphics_abi_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_native_graphics_abi_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_native_graphics_abi_test)
+    add_test(NAME android_native_graphics_abi_contracts
+        COMMAND mosaic_android_native_graphics_abi_test)
 endif()
