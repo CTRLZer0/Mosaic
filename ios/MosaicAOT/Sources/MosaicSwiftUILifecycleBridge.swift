@@ -8,6 +8,7 @@
  * guest reaches SwiftUI App/Scene boundaries. Cross-process delivery remains
  * the existing generation-bound runner stdout/control plane.
  * Changelog:
+ * - 2026-08-31: inspect guest App/Body types by opening Swift metadata as an App existential.
  * - 2026-08-30: publish scene create/update/close with stable 64-bit instance ids.
  * - 2026-08-30: keep Swift 6 diagnostics interpolation parse-safe.
  * - 2026-08-30: publish App.main through the existing __MOSAIC_UI__ control plane.
@@ -17,10 +18,13 @@
 
 import Darwin
 import Foundation
+import SwiftUI
 
 private let mosaicSwiftUIControlPrefix = "__MOSAIC_UI__"
 private let mosaicSwiftUISemanticIDMaximumBytes = 1024
 private let mosaicSwiftUITitleMaximumBytes = 4096
+private let mosaicSwiftUIAppTypeMaximumBytes = 4 * 1024
+private let mosaicSwiftUIBodyTypeMaximumBytes = 32 * 1024
 private let mosaicSwiftUICoordinateLimit = 10_000_000.0
 private let mosaicSwiftUISceneFlagMask: UInt32 = 0x3
 
@@ -89,6 +93,55 @@ private func mosaicSceneKindName(_ kind: UInt32) -> String? {
     case 3: return "document"
     default: return nil
     }
+}
+
+/// Opens the concrete App type from the metadata pointer already supplied to
+/// SwiftUI.App.main. The dynamic cast asks the Swift runtime to validate the
+/// conformance; `_openExistential` then lets the compiler recover `A.Body`
+/// without Mosaic decoding a protocol witness table or instantiating `A`.
+///
+/// This is observation-only. It never evaluates `A.init()` or `A.body`, so the
+/// native App.main fallback remains the sole owner of application construction.
+@_cdecl("MosaicRunnerInspectSwiftUIAppTypeV1")
+public func MosaicRunnerInspectSwiftUIAppTypeV1(
+    _ appMetadata: UnsafeRawPointer?,
+    _ appWitnessTable: UnsafeRawPointer?
+) -> Int32 {
+    guard let appMetadata, appWitnessTable != nil,
+          let identity = mosaicRunnerIdentity()
+    else {
+        return -1
+    }
+
+    let runtimeType = unsafeBitCast(appMetadata, to: Any.Type.self)
+    guard let appType = runtimeType as? any SwiftUI.App.Type else {
+        return -2
+    }
+
+    func inspectOpened<A: SwiftUI.App>(_ type: A.Type) -> Int32 {
+        _ = type
+        let appName = String(reflecting: A.self)
+        let bodyName = String(reflecting: A.Body.self)
+        guard appName.utf8.count <= mosaicSwiftUIAppTypeMaximumBytes,
+              bodyName.utf8.count <= mosaicSwiftUIBodyTypeMaximumBytes
+        else {
+            return -3
+        }
+
+        return mosaicPublishSwiftUIControlEvent([
+            "schema": 1,
+            "kind": "swiftui-app-type",
+            "frameKey": identity.frameKey,
+            "slot": identity.slot,
+            "generation": identity.generation,
+            "bridge": "runner-open-existential-v1",
+            "ownership": "inspection-only",
+            "appType": appName,
+            "bodyType": bodyName,
+        ]) ? 1 : -4
+    }
+
+    return _openExistential(appType, do: inspectOpened)
 }
 
 /// ABI result consumed by MosaicSwiftUICompat:
