@@ -72,6 +72,7 @@ static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
 
 @implementation MosaicGuestInputView {
     mosaic::runtime::TouchInputEngine _touchEngine;
+    NSUInteger _touchCommitGeneration;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -140,6 +141,24 @@ static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
     [self mosaic_dispatchTouchResult:_touchEngine.processFrame(samples.data(), count)];
 }
 
+- (void)mosaic_scheduleTouchCommitIfNeeded {
+    const NSUInteger generation = ++_touchCommitGeneration;
+    const double deadline = _touchEngine.nextCommitDeadline();
+    if (!(deadline > 0.0) || !std::isfinite(deadline)) return;
+
+    const NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    const NSTimeInterval delay = MAX(0.0, deadline - now);
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(delay * (NSTimeInterval)NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || generation != strongSelf->_touchCommitGeneration) return;
+        const double current = NSProcessInfo.processInfo.systemUptime;
+        [strongSelf mosaic_dispatchTouchResult:strongSelf->_touchEngine.advanceTime(current)];
+    });
+}
+
 - (BOOL)canBecomeFirstResponder { return YES; }
 - (UIView* _Nullable)inputView {
     // Keep the view first responder so a hardware keyboard/trackpad can feed
@@ -192,6 +211,7 @@ static mosaic::runtime::TouchSample MosaicTouchSampleForTouch(
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent* _Nullable)event {
     (void)event;
     [self mosaic_processTouches:touches phase:mosaic::runtime::TouchPhase::Began];
+    [self mosaic_scheduleTouchCommitIfNeeded];
     [self becomeFirstResponder];
 }
 
