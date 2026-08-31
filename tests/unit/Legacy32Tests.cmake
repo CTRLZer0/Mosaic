@@ -53,3 +53,7 @@ add_test(NAME legacy32_runtime_dispatcher_contracts COMMAND mosaic_legacy32_runt
 add_executable(mosaic_legacy32_executor_test legacy32_executor_test.cpp)
 target_link_libraries(mosaic_legacy32_executor_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_executor_contracts COMMAND mosaic_legacy32_executor_test)
+
+add_executable(mosaic_legacy32_compiler_forms_test legacy32_compiler_forms_test.cpp)
+target_link_libraries(mosaic_legacy32_compiler_forms_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_compiler_forms_contracts COMMAND mosaic_legacy32_compiler_forms_test)
