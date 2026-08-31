@@ -117,7 +117,7 @@ struct AOT32IRInstruction {
             return true;
         }
         if (op == AOT32IROp::PopRegisters && (registerMask() & (1U << 15U)) != 0) {
-            return false;
+            return condition != AOT32Condition::Always;
         }
         return condition != AOT32Condition::Always;
     }
