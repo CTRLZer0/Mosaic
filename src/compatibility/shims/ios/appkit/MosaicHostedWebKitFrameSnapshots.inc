@@ -12,6 +12,7 @@
  * - 2026-08-31: preserve source/target snapshots on navigation actions.
  * - 2026-08-31: resolve WKFrameInfo.webView through the weak registry instead
  *               of retaining a non-zeroing associated object pointer.
+ * - 2026-08-31: wrap the complete guest control chain, including new windows.
  */
 
 static char MosaicHostedFrameTokenKey;
@@ -224,7 +225,7 @@ static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     NSMutableDictionary* threadState = NSThread.currentThread.threadDictionary;
     id previous = threadState[MosaicHostedCurrentFramePayloadThreadKey];
     threadState[MosaicHostedCurrentFramePayloadThreadKey] = payload ?: @{};
-    BOOL handled = MosaicHostedWebViewHandleControlPayloadWebsiteData(payload);
+    BOOL handled = MosaicHostedWebViewHandleControlPayloadNewWindows(payload);
     if (previous != nil) threadState[MosaicHostedCurrentFramePayloadThreadKey] = previous;
     else [threadState removeObjectForKey:MosaicHostedCurrentFramePayloadThreadKey];
     return handled;
