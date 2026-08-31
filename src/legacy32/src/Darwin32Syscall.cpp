@@ -10,14 +10,12 @@
 
 #include <mosaic/vfs/VirtualFileSystem.h>
 
-#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <limits>
 #include <unistd.h>
-#include <vector>
 
 #if defined(__APPLE__)
 #include <mach/mach_time.h>
@@ -230,9 +228,8 @@ core::Status Darwin32SyscallDispatcher::dispatchMachTrap(Arm32State& state, int3
             return core::Status::ok();
         }
         case kMachMsgTrap:
-            // The port namespace must remain virtual. A later milestone routes
-            // validated Mach messages through Mosaic's existing XPC/Mach service
-            // boundary rather than exposing host task/port rights to the guest.
+            // The port namespace remains virtual. A later milestone routes
+            // validated messages through Mosaic's XPC/Mach service boundary.
             setSuccess(state, kKernNotSupported);
             return core::Status::ok();
         default:
@@ -259,21 +256,16 @@ core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
         setSuccess(state, 0);
         return core::Status::ok();
     }
-    auto status = memory_.validate(guestAddress, requested, MemoryAccess::Write);
+
+    GuestAddressSpace::WriteLease lease;
+    auto status = memory_.pinWrite(guestAddress, requested, lease);
     if (!status) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    std::vector<uint8_t> buffer(requested);
-    const ssize_t count = ::read(hostFd, buffer.data(), buffer.size());
+    const ssize_t count = ::read(hostFd, lease.bytes().data(), lease.bytes().size());
     if (count < 0) {
         setError(state, errno);
-        return core::Status::ok();
-    }
-    status = memory_.write(guestAddress,
-                           std::span<const uint8_t>(buffer.data(), static_cast<size_t>(count)));
-    if (!status) {
-        setError(state, EFAULT);
         return core::Status::ok();
     }
     setSuccess(state, static_cast<uint32_t>(count));
@@ -297,13 +289,14 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
         setSuccess(state, 0);
         return core::Status::ok();
     }
-    std::vector<uint8_t> buffer(requested);
-    auto status = memory_.read(guestAddress, buffer);
+
+    GuestAddressSpace::ReadLease lease;
+    auto status = memory_.pinRead(guestAddress, requested, lease);
     if (!status) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    const ssize_t count = ::write(hostFd, buffer.data(), buffer.size());
+    const ssize_t count = ::write(hostFd, lease.bytes().data(), lease.bytes().size());
     if (count < 0) {
         setError(state, errno);
         return core::Status::ok();
@@ -350,7 +343,7 @@ core::Status Darwin32SyscallDispatcher::sysClose(Arm32State& state) {
     const int guestFd = static_cast<int>(state.r[0]);
     if (guestFd >= 0 && guestFd <= 2) {
         // Keep runner stdio owned by Mosaic; guest close behaves successfully
-        // without destroying the log transport for the rest of the generation.
+        // without destroying the generation's logging transport.
         setSuccess(state, 0);
         return core::Status::ok();
     }
