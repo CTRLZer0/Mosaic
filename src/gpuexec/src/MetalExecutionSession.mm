@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: persistent unified-memory-backed Metal execution session. The legacy
- * XIR interpreter remains as a correctness path; hot XIR blocks are compiled
- * asynchronously into direct Metal kernels and pre-encoded into reusable ICBs.
+ * XIR interpreter remains as a correctness path; specialized and register-
+ * dataflow hot blocks compile asynchronously and use reusable ICBs.
  * Changelog:
+ * - 2026-09-01: add dedicated threadgroup ICBs for register-dataflow blocks.
  * - 2026-09-01: preencode reusable indirect compute commands for hot blocks.
  * - 2026-09-01: add async hot-block compilation, shared-event completion, and
  *   preallocated multi-context submission ring.
@@ -40,6 +41,7 @@ namespace {
 constexpr size_t kMaximumInFlightBatches = 64;
 constexpr size_t kMaximumRetiredFailures = 64;
 constexpr NSUInteger kHotBlockKernelBufferCount = 4;
+constexpr uint64_t kDataflowHandleSalt = 0x584543464c4f5701ULL;
 
 struct alignas(8) XECMetalBatchDescriptor {
     uint32_t submittedContextCount = 0;
@@ -63,6 +65,15 @@ static_assert(alignof(XECMetalBatchDescriptor) == 8);
 void advanceGeneration(uint64_t& generation) noexcept {
     ++generation;
     if (generation == 0) ++generation;
+}
+
+[[nodiscard]] HotBlockHandle modelHandle(uint64_t contentHash,
+                                         bool dataflowParallel) noexcept {
+    uint64_t handle = contentHash;
+    if (dataflowParallel) {
+        handle ^= kDataflowHandleSalt + (handle << 6U) + (handle >> 2U);
+    }
+    return handle == 0 ? 1 : handle;
 }
 
 [[nodiscard]] ExecutionStatus statusFromRaw(uint32_t value) noexcept {
@@ -108,9 +119,20 @@ void completeHotBlock(const std::shared_ptr<HotBlockRegistry>& registry,
     std::lock_guard lock(registry->mutex);
     const auto found = registry->records.find(handle);
     if (found == registry->records.end()) return;
-    found->second.pipeline = pipeline;
-    found->second.snapshot.state = HotBlockState::Ready;
-    found->second.snapshot.diagnostic.clear();
+
+    auto& record = found->second;
+    if (record.snapshot.dataflowParallel &&
+        (record.snapshot.threadgroupWidth == 0 ||
+         record.snapshot.threadgroupWidth > pipeline.maxTotalThreadsPerThreadgroup)) {
+        record.snapshot.state = HotBlockState::Failed;
+        record.snapshot.diagnostic = "register-dataflow width exceeds Metal pipeline threadgroup capacity";
+        record.pipeline = nil;
+        return;
+    }
+
+    record.pipeline = pipeline;
+    record.snapshot.state = HotBlockState::Ready;
+    record.snapshot.diagnostic.clear();
 }
 
 struct BatchCompletion {
@@ -409,95 +431,13 @@ public:
     [[nodiscard]] bool prepareHotBlock(std::span<const MicroOp> program,
                                        HotBlockHandle& handle,
                                        std::string& diagnostic) override {
-        diagnostic.clear();
-        handle = 0;
-        if (!ready_) {
-            diagnostic = diagnostic_;
-            return false;
-        }
+        return prepareHotBlockImpl(program, false, handle, diagnostic);
+    }
 
-        auto build = buildMetalHotBlockSource(program);
-        if (!build.succeeded()) {
-            diagnostic = build.diagnostic;
-            return false;
-        }
-        handle = build.block.contentHash;
-
-        {
-            std::lock_guard registryLock(hotBlocks_->mutex);
-            const auto found = hotBlocks_->records.find(handle);
-            if (found != hotBlocks_->records.end()) {
-                diagnostic = found->second.snapshot.diagnostic;
-                return found->second.snapshot.state != HotBlockState::Failed;
-            }
-
-            try {
-                HotBlockRecord record;
-                record.snapshot = {
-                    .handle = handle,
-                    .state = HotBlockState::Compiling,
-                    .instructionCount = build.block.instructionCount,
-                    .readsMemory = build.block.readsMemory,
-                    .writesMemory = build.block.writesMemory,
-                    .diagnostic = {},
-                };
-                hotBlocks_->records.emplace(handle, std::move(record));
-            } catch (const std::exception&) {
-                diagnostic = "failed to allocate Metal hot-block registry entry";
-                return false;
-            }
-        }
-
-        NSString* source = [NSString stringWithUTF8String:build.block.source.c_str()];
-        NSString* functionName = [NSString stringWithUTF8String:build.block.functionName.c_str()];
-        if (source == nil || functionName == nil) {
-            diagnostic = "failed to materialize Metal hot-block source";
-            failHotBlock(hotBlocks_, handle, diagnostic);
-            return false;
-        }
-
-        auto registry = hotBlocks_;
-        id<MTLDevice> compileDevice = device_;
-        MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
-        [compileDevice newLibraryWithSource:source
-                                    options:options
-                          completionHandler:^(id<MTLLibrary> library, NSError* libraryError) {
-            if (library == nil) {
-                failHotBlock(registry, handle,
-                             errorText(libraryError, "Metal hot-block source compilation failed"));
-                return;
-            }
-
-            id<MTLFunction> function = [library newFunctionWithName:functionName];
-            if (function == nil) {
-                failHotBlock(registry, handle, "compiled Metal hot-block function was not found");
-                return;
-            }
-
-            MTLComputePipelineDescriptor* pipelineDescriptor = [[MTLComputePipelineDescriptor alloc] init];
-            pipelineDescriptor.computeFunction = function;
-            pipelineDescriptor.supportIndirectCommandBuffers = YES;
-            [compileDevice newComputePipelineStateWithDescriptor:pipelineDescriptor
-                                                         options:MTLPipelineOptionNone
-                                               completionHandler:^(
-                id<MTLComputePipelineState> compiledPipeline,
-                MTLComputePipelineReflection* reflection,
-                NSError* pipelineError) {
-                (void)reflection;
-                if (compiledPipeline == nil) {
-                    failHotBlock(registry, handle,
-                                 errorText(pipelineError, "Metal hot-block pipeline compilation failed"));
-                    return;
-                }
-                if (!compiledPipeline.supportIndirectCommandBuffers) {
-                    failHotBlock(registry, handle,
-                                 "Metal hot-block pipeline does not support indirect commands");
-                    return;
-                }
-                completeHotBlock(registry, handle, compiledPipeline);
-            }];
-        }];
-        return true;
+    [[nodiscard]] bool prepareRegisterDataflowBlock(std::span<const MicroOp> program,
+                                                    HotBlockHandle& handle,
+                                                    std::string& diagnostic) override {
+        return prepareHotBlockImpl(program, true, handle, diagnostic);
     }
 
     [[nodiscard]] HotBlockSnapshot hotBlockSnapshot(HotBlockHandle handle) const override {
@@ -614,8 +554,6 @@ public:
             return false;
         }
 
-        // ICB resources are referenced indirectly. Make residency/usage explicit
-        // until the optional ResidencySet path is enabled.
         [encoder useResource:stateBuffer_ usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
         [encoder useResource:memoryBuffer_ usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
         [encoder useResource:slot->contextIndices usage:MTLResourceUsageRead];
@@ -634,8 +572,6 @@ public:
             }
         }];
 
-        // Invalidation is pessimistic at submit: stale translations are never
-        // observed even if GPU completion arrives later.
         advanceGeneration(stateGeneration_);
         if (writesMemory) advanceGeneration(memoryGeneration_);
 
@@ -711,6 +647,105 @@ public:
     }
 
 private:
+    [[nodiscard]] bool prepareHotBlockImpl(std::span<const MicroOp> program,
+                                           bool dataflowParallel,
+                                           HotBlockHandle& handle,
+                                           std::string& diagnostic) {
+        diagnostic.clear();
+        handle = 0;
+        if (!ready_) {
+            diagnostic = diagnostic_;
+            return false;
+        }
+
+        MetalHotBlockBuildResult build = dataflowParallel
+            ? buildMetalRegisterDataflowSource(program)
+            : buildMetalHotBlockSource(program);
+        if (!build.succeeded()) {
+            diagnostic = build.diagnostic;
+            return false;
+        }
+
+        handle = modelHandle(build.block.contentHash, dataflowParallel);
+        {
+            std::lock_guard registryLock(hotBlocks_->mutex);
+            const auto found = hotBlocks_->records.find(handle);
+            if (found != hotBlocks_->records.end()) {
+                diagnostic = found->second.snapshot.diagnostic;
+                return found->second.snapshot.state != HotBlockState::Failed;
+            }
+
+            try {
+                HotBlockRecord record;
+                record.snapshot = {
+                    .handle = handle,
+                    .state = HotBlockState::Compiling,
+                    .instructionCount = build.block.instructionCount,
+                    .readsMemory = build.block.readsMemory,
+                    .writesMemory = build.block.writesMemory,
+                    .dataflowParallel = build.block.dataflowParallel,
+                    .threadgroupWidth = build.block.threadgroupWidth,
+                    .diagnostic = {},
+                };
+                hotBlocks_->records.emplace(handle, std::move(record));
+            } catch (const std::exception&) {
+                diagnostic = "failed to allocate Metal hot-block registry entry";
+                return false;
+            }
+        }
+
+        NSString* source = [NSString stringWithUTF8String:build.block.source.c_str()];
+        NSString* functionName = [NSString stringWithUTF8String:build.block.functionName.c_str()];
+        if (source == nil || functionName == nil) {
+            diagnostic = "failed to materialize Metal hot-block source";
+            failHotBlock(hotBlocks_, handle, diagnostic);
+            return false;
+        }
+
+        auto registry = hotBlocks_;
+        id<MTLDevice> compileDevice = device_;
+        MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
+        [compileDevice newLibraryWithSource:source
+                                    options:options
+                          completionHandler:^(id<MTLLibrary> library, NSError* libraryError) {
+            if (library == nil) {
+                failHotBlock(registry, handle,
+                             errorText(libraryError, "Metal hot-block source compilation failed"));
+                return;
+            }
+
+            id<MTLFunction> function = [library newFunctionWithName:functionName];
+            if (function == nil) {
+                failHotBlock(registry, handle, "compiled Metal hot-block function was not found");
+                return;
+            }
+
+            MTLComputePipelineDescriptor* pipelineDescriptor = [[MTLComputePipelineDescriptor alloc] init];
+            pipelineDescriptor.computeFunction = function;
+            pipelineDescriptor.supportIndirectCommandBuffers = YES;
+            [compileDevice newComputePipelineStateWithDescriptor:pipelineDescriptor
+                                                         options:MTLPipelineOptionNone
+                                               completionHandler:^(
+                id<MTLComputePipelineState> compiledPipeline,
+                MTLComputePipelineReflection* reflection,
+                NSError* pipelineError) {
+                (void)reflection;
+                if (compiledPipeline == nil) {
+                    failHotBlock(registry, handle,
+                                 errorText(pipelineError, "Metal hot-block pipeline compilation failed"));
+                    return;
+                }
+                if (!compiledPipeline.supportIndirectCommandBuffers) {
+                    failHotBlock(registry, handle,
+                                 "Metal hot-block pipeline does not support indirect commands");
+                    return;
+                }
+                completeHotBlock(registry, handle, compiledPipeline);
+            }];
+        }];
+        return true;
+    }
+
     [[nodiscard]] bool ensureIndirectCommandsLocked(HotBlockRecord& record,
                                                      std::string& diagnostic) {
         if (record.indirectCommandsReady) return true;
@@ -718,10 +753,18 @@ private:
             diagnostic = "Metal XEC hot-block pipeline cannot be encoded indirectly";
             return false;
         }
+        if (record.snapshot.dataflowParallel &&
+            (record.snapshot.threadgroupWidth == 0 ||
+             record.snapshot.threadgroupWidth > record.pipeline.maxTotalThreadsPerThreadgroup)) {
+            diagnostic = "register-dataflow width exceeds Metal pipeline threadgroup capacity";
+            return false;
+        }
 
         MTLIndirectCommandBufferDescriptor* icbDescriptor =
             [[MTLIndirectCommandBufferDescriptor alloc] init];
-        icbDescriptor.commandTypes = MTLIndirectCommandTypeConcurrentDispatchThreads;
+        icbDescriptor.commandTypes = record.snapshot.dataflowParallel
+            ? MTLIndirectCommandTypeConcurrentDispatch
+            : MTLIndirectCommandTypeConcurrentDispatchThreads;
         icbDescriptor.inheritBuffers = NO;
         icbDescriptor.inheritPipelineState = NO;
         icbDescriptor.maxKernelBufferBindCount = kHotBlockKernelBufferCount;
@@ -737,10 +780,8 @@ private:
         NSUInteger executionWidth = record.pipeline.threadExecutionWidth;
         if (executionWidth == 0) executionWidth = 1;
         executionWidth = std::min(executionWidth, record.pipeline.maxTotalThreadsPerThreadgroup);
-        const NSUInteger threadsPerGroup = std::max<NSUInteger>(
+        const NSUInteger serialThreadsPerGroup = std::max<NSUInteger>(
             1, std::min<NSUInteger>(executionWidth, static_cast<NSUInteger>(descriptor_.contextCount)));
-        const MTLSize fullGrid = MTLSizeMake(descriptor_.contextCount, 1, 1);
-        const MTLSize groupSize = MTLSizeMake(threadsPerGroup, 1, 1);
 
         for (const auto& slot : inFlightSlots_) {
             id<MTLIndirectCommandBuffer> icb =
@@ -761,7 +802,19 @@ private:
             [command setKernelBuffer:memoryBuffer_ offset:0 atIndex:1];
             [command setKernelBuffer:slot.contextIndices offset:0 atIndex:2];
             [command setKernelBuffer:slot.batchDescriptor offset:0 atIndex:3];
-            [command concurrentDispatchThreads:fullGrid threadsPerThreadgroup:groupSize];
+
+            if (record.snapshot.dataflowParallel) {
+                const MTLSize threadgroups = MTLSizeMake(descriptor_.contextCount, 1, 1);
+                const MTLSize threadsPerThreadgroup =
+                    MTLSizeMake(record.snapshot.threadgroupWidth, 1, 1);
+                [command concurrentDispatchThreadgroups:threadgroups
+                                     threadsPerThreadgroup:threadsPerThreadgroup];
+            } else {
+                const MTLSize grid = MTLSizeMake(descriptor_.contextCount, 1, 1);
+                const MTLSize threadsPerThreadgroup = MTLSizeMake(serialThreadsPerGroup, 1, 1);
+                [command concurrentDispatchThreads:grid
+                                  threadsPerThreadgroup:threadsPerThreadgroup];
+            }
             commands.push_back(icb);
         }
 
