@@ -5,8 +5,9 @@
  *
  * Module: semantic Android-to-Mosaic platform boundary. Android runtime code
  *         reuses Mosaic core services instead of maintaining parallel VFS,
- *         process, graphics or windowing implementations.
+ *         process, graphics, surface or windowing implementations.
  * Changelog:
+ * - 2026-08-31: make Mosaic SurfaceSlot the primary Android cross-process frame transport.
  * - 2026-08-31: retain the resolved Metal-first platform UI pipeline per backend.
  * - 2026-08-31: distinguish Mosaic-owned Android UI rendering from guest GLES/Vulkan APIs.
  * - 2026-08-31: bind Android graphics selection to Mosaic provider/presentation policy.
@@ -20,11 +21,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/core/SurfaceSlotFile.h>
 #include <mosaic/process/ApplicationContainer.h>
 #include <mosaic/process/ProcessTransport.h>
 #include <mosaic/process/SandboxPolicy.h>
@@ -72,6 +76,13 @@ struct MosaicAndroidBackendConfig {
     std::vector<AndroidSystemMount> systemMounts;
     std::shared_ptr<process::ProcessTransport> transport;
 
+    /// Shared app-group directory used by Mosaic's existing SurfaceSlot
+    /// transport. Production AOT runners should pass the same
+    /// MosaicRunner/surfaces directory already used by Qt QPA. Standalone
+    /// tests/tools may omit it and receive a directory under the Mosaic
+    /// application container temporary root.
+    std::string surfaceSlotRoot;
+
     /// Preferred production path: use the same WindowServer already owned by
     /// the Mosaic workspace/session host. A private instance is created only
     /// for standalone tests/tools that do not supply a host server.
@@ -81,9 +92,9 @@ struct MosaicAndroidBackendConfig {
 using AndroidWindowID = windowserver::WindowID;
 using AndroidWindowInputHandler = windowserver::WindowServer::InputHandler;
 
-/// Surface-only data supplied by Android graphics/window semantics. Logical
-/// geometry, visibility and z-order intentionally do not live here: they are
-/// read from Mosaic WindowServer at publication time.
+/// Optional direct IOSurface metadata. It remains supported for in-process
+/// diagnostics, while cross-runner Android frames use SurfaceSlot so they obey
+/// the same iPadOS-safe transport as Qt/AppKit/GL.
 struct AndroidWindowSurface {
     uint32_t surfaceID = 0;
     uint32_t surfaceWidth = 0;
@@ -110,8 +121,7 @@ public:
     /// Reuses Mosaic's existing provider registry and presentation bridge.
     /// Platform UI prefers native Metal, OpenGL ES prefers the staged ANGLE-to-
     /// Metal provider, Vulkan prefers staged MoltenVK-to-Metal, and cross-process
-    /// presentation uses Mosaic's IOSurface transport consumed by the shared
-    /// Metal compositor.
+    /// presentation terminates in Mosaic's shared Metal presenter.
     virtual core::Status selectGraphicsBackend(AndroidGraphicsAPI api,
                                                bool presentation,
                                                AndroidGraphicsSelection& out) const = 0;
@@ -128,11 +138,23 @@ public:
     virtual bool routeWindowInput(const input::InputEvent& event,
                                   const AndroidWindowInputHandler& handler) const = 0;
 
-    /// Publishes an Android backing surface over Mosaic's generic guest-window
-    /// protocol. Window geometry/visibility/z-order are sourced from the same
-    /// WindowServer instance used for focus and input routing.
+    /// Publishes metadata over Mosaic's generic guest-window protocol. Window
+    /// geometry/visibility/z-order are always sourced from WindowServer.
     virtual process::ProcessIOStatus publishWindowSurface(
         const AndroidWindowSurface& surface) = 0;
+
+    /// Primary cross-process frame path. Pixels are written into the existing
+    /// Mosaic SurfaceSlot double buffer; only the slot path is announced to the
+    /// host when first created or remapped. Normal frames update generation in
+    /// shared mmap memory and do not emit per-frame stdout protocol traffic.
+    virtual core::Status publishWindowBGRA(AndroidWindowID windowID,
+                                           std::span<const uint8_t> pixels,
+                                           uint32_t width,
+                                           uint32_t height,
+                                           uint32_t sourceStride,
+                                           std::string_view inputKey,
+                                           uint32_t screenWidth,
+                                           uint32_t screenHeight) = 0;
 };
 
 class MosaicAndroidBackend final : public AndroidPlatformBackend {
@@ -162,6 +184,14 @@ public:
                           const AndroidWindowInputHandler& handler) const override;
     process::ProcessIOStatus publishWindowSurface(
         const AndroidWindowSurface& surface) override;
+    core::Status publishWindowBGRA(AndroidWindowID windowID,
+                                   std::span<const uint8_t> pixels,
+                                   uint32_t width,
+                                   uint32_t height,
+                                   uint32_t sourceStride,
+                                   std::string_view inputKey,
+                                   uint32_t screenWidth,
+                                   uint32_t screenHeight) override;
 
     const process::ApplicationContainer& container() const noexcept { return container_; }
     const process::SandboxPolicy& sandbox() const noexcept { return sandbox_; }
@@ -169,17 +199,26 @@ public:
     const windowserver::WindowServer* windowServer() const noexcept { return windowServer_; }
     windowserver::WindowServer* windowServer() noexcept { return windowServer_; }
     bool ownsWindowServer() const noexcept { return ownedWindowServer_ != nullptr; }
+    const std::string& surfaceSlotRoot() const noexcept { return config_.surfaceSlotRoot; }
     const AndroidGraphicsSelection* platformGraphicsSelection() const noexcept {
         return platformGraphicsReady_ ? &platformGraphics_ : nullptr;
     }
 
 private:
+    struct SurfaceSlotRecord {
+        core::SurfaceSlotFile file;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool announced = false;
+    };
+
     MosaicAndroidBackendConfig config_;
     process::ApplicationContainer container_;
     process::SandboxPolicy sandbox_;
     vfs::VirtualFileSystem vfs_;
     std::unique_ptr<windowserver::WindowServer> ownedWindowServer_;
     windowserver::WindowServer* windowServer_ = nullptr;
+    std::unordered_map<AndroidWindowID, SurfaceSlotRecord> surfaceSlots_;
     AndroidGraphicsSelection platformGraphics_;
     bool platformGraphicsReady_ = false;
 };
