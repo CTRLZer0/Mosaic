@@ -40,15 +40,20 @@ struct AOT32RuntimeExit {
 //   x0 = Arm32State*
 //   x1 = AOT32RuntimeExit*
 //   x2 = translated block body address
-// The trampoline loads guest registers/NZCV and BRs to x2. Direct-linked guest
-// blocks preserve x0/x1/x2 and host x30. Runtime boundaries spill guest state,
-// fill AOT32RuntimeExit and RET to the original host caller.
+//   x3 = base of the reserved 4-GiB guest virtual-address arena
+//
+// The trampoline first copies x3 into reserved x23, then loads guest r0 into w3
+// and the remaining guest register state. Direct-linked blocks preserve x0/x1,
+// x23 and host x30. Runtime boundaries spill guest state, fill AOT32RuntimeExit
+// and RET to the original host caller. Guest memory is data-only from the host
+// perspective: ARM32 executable pages are never mapped PROT_EXEC as host code.
 struct AOT32ExecutionABI {
-    static constexpr uint32_t kVersion = 1;
+    static constexpr uint32_t kVersion = 2;
 
     static constexpr uint8_t kStatePointer = 0;
     static constexpr uint8_t kExitPointer = 1;
     static constexpr uint8_t kTargetBlockPointer = 2;
+    static constexpr uint8_t kGuestMemoryArgument = 3;
 
     static constexpr uint8_t kScratchOldFlags = 16;
     static constexpr uint8_t kScratchNewFlags = 17;
@@ -57,12 +62,15 @@ struct AOT32ExecutionABI {
     static constexpr uint8_t kGuestLR = 20;
     static constexpr uint8_t kScratchMask = 21;
     static constexpr uint8_t kCPSRShadow = 22;
+    static constexpr uint8_t kGuestMemoryBase = 23;
+    static constexpr uint8_t kGuestAddressScratch = 24;
     static constexpr uint8_t kHostLinkRegister = 30;
 };
 
 using AOT32EntryFunction = void (*)(Arm32State* state,
                                     AOT32RuntimeExit* exit,
-                                    const void* targetBlock);
+                                    const void* targetBlock,
+                                    const void* guestMemoryBase);
 
 static_assert(sizeof(AOT32RuntimeExit) == 24);
 static_assert(offsetof(Arm32State, sp) == 52);
