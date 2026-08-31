@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "policy": "docs/android/AOSP_REUSE_POLICY.md",
+  "components": [
+    {
+      "id": "art-libdexfile",
+      "upstream": "https://android.googlesource.com/platform/art",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/art/libdexfile",
+      "licenseFamilies": ["Apache-2.0", "BSD"],
+      "status": "planned",
+      "purpose": "DEX structures, instruction decoding, accessors and verification"
+    },
+    {
+      "id": "art-interpreter",
+      "upstream": "https://android.googlesource.com/platform/art",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/art/interpreter",
+      "licenseFamilies": ["Apache-2.0"],
+      "status": "planned-adaptation",
+      "purpose": "Switch-interpreter opcode semantics adapted to Mosaic runtime interfaces"
+    },
+    {
+      "id": "frameworks-base",
+      "upstream": "https://android.googlesource.com/platform/frameworks/base",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/frameworks/base",
+      "licenseFamilies": ["Apache-2.0", "mixed-per-file"],
+      "status": "planned-selective",
+      "purpose": "Android framework lifecycle, messaging, resources and service semantics"
+    },
+    {
+      "id": "frameworks-native-binder",
+      "upstream": "https://android.googlesource.com/platform/frameworks/native",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/frameworks/native/binder",
+      "licenseFamilies": ["Apache-2.0"],
+      "status": "planned-adaptation",
+      "purpose": "Parcel/Binder/service semantics with Mosaic userspace transport"
+    },
+    {
+      "id": "bionic",
+      "upstream": "https://android.googlesource.com/platform/bionic",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/bionic",
+      "licenseFamilies": ["Apache-2.0", "BSD", "ISC", "MIT", "mixed-per-file"],
+      "status": "planned-selective",
+      "purpose": "Android native ABI behavior where Darwin does not provide equivalent semantics"
+    },
+    {
+      "id": "libcore",
+      "upstream": "https://android.googlesource.com/platform/libcore",
+      "revision": "refs/heads/main",
+      "localRoot": "third_party/aosp/libcore",
+      "licenseFamilies": [
+        "Apache-2.0",
+        "BSD",
+        "MIT",
+        "GPL-2.0-with-classpath-exception",
+        "OpenSSL",
+        "Unicode-DFS",
+        "W3C",
+        "mixed-per-file"
+      ],
+      "status": "license-audit-required",
+      "purpose": "Java/Android core library subset for the Mosaic Android boot class path"
+    }
+  ]
+}
