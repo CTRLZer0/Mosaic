@@ -24,6 +24,7 @@
 
 #include "MosaicHostedWebKitBackground.inc"
 #include "MosaicHostedWebKitAutoresizing.inc"
+#include "MosaicHostedWebKitInspector.inc"
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCookies
 #include "MosaicHostedWebKitCookies.inc"
