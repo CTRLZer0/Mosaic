@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: controller-facing bridge from the runtime-neutral guest window
- *         protocol to MosaicGuestWindowCompositor.
+ * Module: controller-facing bridge from runtime-neutral guest window and
+ *         SurfaceSlot protocols to MosaicGuestWindowCompositor.
  * Changelog:
+ * - 2026-08-31: route toolkit-neutral SurfaceSlot paths to the shared compositor.
  * - 2026-08-31: extract controller presentation ownership from the Qt adapter.
  */
 #pragma once
@@ -31,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
                                    screenWidth:(NSInteger)screenWidth
                                   screenHeight:(NSInteger)screenHeight;
 
+- (void)mosaic_presentGuestSurfaceSlotAtPath:(NSString*)path;
 - (void)mosaic_clearGuestWindowSurfaces;
 
 @end
