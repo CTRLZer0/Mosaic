@@ -6,9 +6,7 @@
  */
 #include <mosaic/exec/XECTranslationCache.h>
 
-#include <algorithm>
 #include <exception>
-#include <limits>
 #include <mutex>
 
 namespace mosaic::exec {
@@ -93,7 +91,7 @@ bool XECTranslationCache::insert(XECBlockKey key,
     }
 
     try {
-        const auto [_, inserted] = blocks_.emplace(key, candidate);
+        const bool inserted = blocks_.emplace(key, candidate).second;
         if (!inserted) {
             diagnostic = "XIR translation key already exists";
             return false;
