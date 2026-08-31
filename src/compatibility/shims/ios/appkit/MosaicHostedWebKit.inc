@@ -23,6 +23,7 @@
 #undef MosaicHostedWebViewHandleControlPayload
 
 #include "MosaicHostedWebKitBackground.inc"
+#include "MosaicHostedWebKitAutoresizing.inc"
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCookies
 #include "MosaicHostedWebKitCookies.inc"
