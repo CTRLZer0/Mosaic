@@ -44,6 +44,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_in_flight_ownership_test PRIVATE mosaic::exec)
     add_test(NAME xec_in_flight_ownership_contracts COMMAND mosaic_xec_in_flight_ownership_test)
 
+    add_executable(mosaic_xec_stitch_plan_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_stitch_plan_test.cpp")
+    target_link_libraries(mosaic_xec_stitch_plan_test PRIVATE mosaic::exec)
+    add_test(NAME xec_stitch_plan_contracts COMMAND mosaic_xec_stitch_plan_test)
+
     add_executable(mosaic_xec_virtual_jit_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_virtual_jit_test.cpp")
     target_link_libraries(mosaic_xec_virtual_jit_test PRIVATE mosaic::exec)
