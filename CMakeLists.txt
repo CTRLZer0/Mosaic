@@ -133,6 +133,12 @@ if(MOSAIC_BUILD_TESTS)
         target_link_libraries(mosaic_android_platform_backend_test PRIVATE mosaic::android)
         add_test(NAME android_platform_backend_contracts
             COMMAND mosaic_android_platform_backend_test)
+
+        add_executable(mosaic_android_activity_window_test
+            tests/unit/android_activity_window_test.cpp)
+        target_link_libraries(mosaic_android_activity_window_test PRIVATE mosaic::android)
+        add_test(NAME android_activity_window_contracts
+            COMMAND mosaic_android_activity_window_test)
     endif()
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
