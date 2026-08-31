@@ -9,6 +9,7 @@
  *         prepared native configuration for WebKit-created child windows.
  *
  * Changelog:
+ * - 2026-08-31: preserve explicit WKProcessPool sharing per runner lease.
  * - 2026-08-31: share one native materialization path with hosted child windows.
  * - 2026-08-31: replace timed/global WKWebView data-store hooking with an
  *               explicit slot-bound pre-init configuration state machine.
@@ -16,6 +17,7 @@
 
 static char MosaicHostedPendingCreatesKey;
 static char MosaicHostedPendingRecordsKey;
+static char MosaicHostedNativeProcessPoolsKey;
 static const NSUInteger MosaicHostedMaximumPendingCreationRecords = 256;
 
 static NSMutableDictionary<NSString*, NSDictionary*>* MosaicHostedPendingCreates(id manager) {
@@ -39,6 +41,16 @@ MosaicHostedPendingRecords(id manager) {
     return value;
 }
 
+static NSMutableDictionary<NSString*, id>* MosaicHostedNativeProcessPools(id manager) {
+    NSMutableDictionary* value = objc_getAssociatedObject(manager, &MosaicHostedNativeProcessPoolsKey);
+    if (value == nil) {
+        value = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(manager, &MosaicHostedNativeProcessPoolsKey, value,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return value;
+}
+
 static BOOL MosaicHostedSetNativeBool(id target, const char* selectorName, BOOL value) {
     if (target == nil) return NO;
     SEL selector = sel_registerName(selectorName);
@@ -57,9 +69,40 @@ static BOOL MosaicHostedApplyNativeKVC(id target, NSString* key, id value) {
     }
 }
 
-static BOOL MosaicHostedApplyNativeCreationConfiguration(id configuration,
-                                                         NSDictionary* envelope) {
-    if (configuration == nil || ![envelope isKindOfClass:NSDictionary.class]) return NO;
+static BOOL MosaicHostedApplyNativeProcessPool(MOSAICHostedWebViewManager* manager,
+                                               id configuration,
+                                               NSDictionary* envelope,
+                                               NSString* inputKey) {
+    NSString* poolID = [envelope[@"processPoolID"] isKindOfClass:NSString.class]
+        ? envelope[@"processPoolID"] : nil;
+    if (poolID.length == 0) return YES;
+    if (inputKey.length == 0 || [[NSUUID alloc] initWithUUIDString:poolID] == nil) return NO;
+
+    NSString* cacheKey = [NSString stringWithFormat:@"%@/%@", inputKey, poolID];
+    NSMutableDictionary<NSString*, id>* pools = MosaicHostedNativeProcessPools(manager);
+    id pool = pools[cacheKey];
+    if (pool == nil) {
+        Class poolClass = NSClassFromString(@"WKProcessPool");
+        if (poolClass == Nil) return NO;
+        pool = ((id (*)(id, SEL))objc_msgSend)(poolClass, @selector(new));
+        if (pool == nil) return NO;
+        pools[cacheKey] = pool;
+    }
+    SEL setter = sel_registerName("setProcessPool:");
+    if (![configuration respondsToSelector:setter]) return NO;
+    ((void (*)(id, SEL, id))objc_msgSend)(configuration, setter, pool);
+    return YES;
+}
+
+static BOOL MosaicHostedApplyNativeCreationConfiguration(MOSAICHostedWebViewManager* manager,
+                                                         id configuration,
+                                                         NSDictionary* envelope,
+                                                         NSString* inputKey) {
+    if (manager == nil || configuration == nil ||
+        ![envelope isKindOfClass:NSDictionary.class] || inputKey.length == 0) return NO;
+
+    if (!MosaicHostedApplyNativeProcessPool(manager, configuration, envelope, inputKey))
+        return NO;
 
     NSDictionary* dataStore = [envelope[@"dataStore"] isKindOfClass:NSDictionary.class]
         ? envelope[@"dataStore"] : @{};
@@ -248,7 +291,10 @@ static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager*
     if (!MosaicHostedLoadNativeWebKit()) return NO;
     Class configurationClass = NSClassFromString(@"WKWebViewConfiguration");
     id configuration = ((id (*)(id, SEL))objc_msgSend)(configurationClass, @selector(new));
-    if (!MosaicHostedApplyNativeCreationConfiguration(configuration, envelope)) {
+    NSString* inputKey = [create[@"inputKey"] isKindOfClass:NSString.class]
+        ? create[@"inputKey"] : nil;
+    if (!MosaicHostedApplyNativeCreationConfiguration(
+            manager, configuration, envelope, inputKey)) {
         [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
             @"Hosted WebKit rejected unsupported native creation configuration"];
         return NO;
