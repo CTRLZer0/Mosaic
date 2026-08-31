@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: runner telemetry plus native Apple guest presentation/input adapters.
  * Changelog:
+ * - 2026-08-31: harden native input traversal with no-follow directory FDs.
+ * - 2026-08-31: use Input Ring v3 Darwin doorbells for event-driven UIKit input.
  * - 2026-08-31: publish UIKit windows through Mosaic's IOSurface compositor protocol.
  * - 2026-08-31: consume Mosaic input-ring v3 directly for native UIKit interaction.
  * - 2026-08-31: expose native guest main-bundle context for iOS/iPadOS execution.
@@ -20,6 +22,7 @@
 #include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <math.h>
+#include <notify.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,27 +54,64 @@ static int gMosaicNativeInputFD = -1;
 static MosaicInputRing* gMosaicNativeInputRing;
 static size_t gMosaicNativeInputRingLength;
 static NSString* gMosaicNativeInputKey;
+static int gMosaicNativeInputNotifyToken = -1;
 static UIView* gMosaicPressedView;
 static CGPoint gMosaicLastPointerPoint;
 
 static const NSUInteger kMosaicNativeInputDrainLimit = 256;
 static const NSUInteger kMosaicNativeTextSidecarMaximumBytes = 1024 * 1024;
 static const CGFloat kMosaicNativeMaximumSurfaceDimension = 4096.0;
+static NSString* const kMosaicFastInputNotifyPrefix = @"dev.mosaic.fastinput.";
 
 static BOOL MosaicRunnerIsNativeMobileGuest(void) {
     const char* kind = getenv("MOSAIC_GUEST_KIND");
     return kind != NULL && strcmp(kind, "uikit") == 0;
 }
 
+static BOOL MosaicRunnerSafeName(NSString* value) {
+    if (value.length == 0) return NO;
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
 static NSString* MosaicRunnerSafeInputKey(void) {
     const char* raw = getenv("MOSAIC_GUEST_FRAME_KEY");
     if (raw == NULL || raw[0] == '\0') return nil;
     NSString* key = [NSString stringWithUTF8String:raw];
-    if (key.length == 0) return nil;
-    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
-    if ([key rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
-    return key;
+    return MosaicRunnerSafeName(key) ? key : nil;
+}
+
+static NSString* MosaicRunnerAppGroupIdentifier(void) {
+    const char* raw = getenv("MOSAIC_RUNNER_APP_GROUP");
+    if (raw == NULL || raw[0] == '\0') return nil;
+    NSString* group = [NSString stringWithUTF8String:raw];
+    return group.length > 0 ? group : nil;
+}
+
+static int MosaicRunnerOpenOrCreateDirectoryAt(int parentFD, const char* name) {
+    if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
+    (void)mkdirat(parentFD, name, 0700);
+    return openat(parentFD, name,
+                  O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+static int MosaicRunnerOpenTransportDirectory(NSString* appGroupIdentifier,
+                                              const char* transportDirectory) {
+    if (appGroupIdentifier.length == 0 || transportDirectory == NULL) return -1;
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:appGroupIdentifier];
+    if (groupURL == nil) return -1;
+
+    int groupFD = open(groupURL.fileSystemRepresentation,
+                       O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (groupFD < 0) return -1;
+    int runnerFD = MosaicRunnerOpenOrCreateDirectoryAt(groupFD, "MosaicRunner");
+    close(groupFD);
+    if (runnerFD < 0) return -1;
+    int transportFD = MosaicRunnerOpenOrCreateDirectoryAt(runnerFD, transportDirectory);
+    close(runnerFD);
+    return transportFD;
 }
 
 static NSBundle* MosaicRunnerGuestMainBundle(id self, SEL command) {
@@ -131,30 +171,59 @@ static NSString* MosaicRunnerInlineText(const MosaicInputRingRecord* record) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
 }
 
+static NSData* MosaicRunnerReadSidecarAt(int directoryFD, NSString* filename) {
+    if (directoryFD < 0 || filename.length == 0) return nil;
+    int fd = openat(directoryFD, filename.UTF8String,
+                    O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return nil;
+
+    struct stat attributes;
+    if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+        attributes.st_size < 0 ||
+        (uint64_t)attributes.st_size > (uint64_t)kMosaicNativeTextSidecarMaximumBytes) {
+        close(fd);
+        return nil;
+    }
+
+    const size_t length = (size_t)attributes.st_size;
+    NSMutableData* data = [NSMutableData dataWithLength:length];
+    uint8_t* bytes = (uint8_t*)data.mutableBytes;
+    size_t offset = 0;
+    while (offset < length) {
+        ssize_t count = read(fd, bytes + offset, length - offset);
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (count == 0) break;
+        offset += (size_t)count;
+    }
+    close(fd);
+    if (offset != length) return nil;
+    return data;
+}
+
 static NSString* MosaicRunnerSidecarText(const MosaicInputRingRecord* record) {
     if (record == NULL || (record->flags & MOSAIC_INPUT_RING_FLAG_TEXT_SIDECAR) == 0) return nil;
     NSString* token = MosaicRunnerInlineText(record);
     NSString* key = gMosaicNativeInputKey;
-    const char* rawGroup = getenv("MOSAIC_RUNNER_APP_GROUP");
-    if (token.length == 0 || key.length == 0 || rawGroup == NULL) return nil;
-    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
-        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
-    if ([token rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
-    NSString* group = [NSString stringWithUTF8String:rawGroup];
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:group];
-    if (groupURL == nil) return nil;
-    NSURL* url = [[[[groupURL URLByAppendingPathComponent:@"MosaicRunner/input-text" isDirectory:YES]
-        URLByAppendingPathComponent:key isDirectory:YES]
-        URLByAppendingPathComponent:token]
-        URLByAppendingPathExtension:@"utf8"];
-    NSDictionary* attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:nil];
-    const unsigned long long size = [attributes[NSFileSize] unsignedLongLongValue];
-    if (attributes == nil || size > kMosaicNativeTextSidecarMaximumBytes) return nil;
-    NSData* data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
-    [NSFileManager.defaultManager removeItemAtURL:url error:nil];
-    if (data.length > kMosaicNativeTextSidecarMaximumBytes) return nil;
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSString* group = MosaicRunnerAppGroupIdentifier();
+    if (!MosaicRunnerSafeName(token) || !MosaicRunnerSafeName(key) || group.length == 0) return nil;
+
+    int textFD = MosaicRunnerOpenTransportDirectory(group, "input-text");
+    if (textFD < 0) return nil;
+    int sessionFD = openat(textFD, key.UTF8String,
+                           O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(textFD);
+    if (sessionFD < 0) return nil;
+
+    NSString* filename = [token stringByAppendingString:@".utf8"];
+    NSData* data = MosaicRunnerReadSidecarAt(sessionFD, filename);
+    if (data != nil) (void)unlinkat(sessionFD, filename.UTF8String, 0);
+    close(sessionFD);
+    return data != nil
+        ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+        : nil;
 }
 
 static NSString* MosaicRunnerTextForRecord(const MosaicInputRingRecord* record) {
@@ -190,9 +259,11 @@ static void MosaicRunnerCommitCollectionSelection(UIView* target) {
         }
         current = current.superview;
     }
+
     if (tableCell != nil) {
-        UITableView* table = (UITableView*)tableCell.superview;
-        while (table != nil && ![table isKindOfClass:UITableView.class]) table = (UITableView*)table.superview;
+        UIView* parent = tableCell.superview;
+        while (parent != nil && ![parent isKindOfClass:UITableView.class]) parent = parent.superview;
+        UITableView* table = [parent isKindOfClass:UITableView.class] ? (UITableView*)parent : nil;
         NSIndexPath* indexPath = [table indexPathForCell:tableCell];
         if (indexPath != nil) {
             [table selectRowAtIndexPath:indexPath animated:NO scrollPosition:UITableViewScrollPositionNone];
@@ -201,14 +272,18 @@ static void MosaicRunnerCommitCollectionSelection(UIView* target) {
                 [delegate tableView:table didSelectRowAtIndexPath:indexPath];
             }
         }
-    } else if (collectionCell != nil) {
-        UICollectionView* collection = (UICollectionView*)collectionCell.superview;
-        while (collection != nil && ![collection isKindOfClass:UICollectionView.class]) {
-            collection = (UICollectionView*)collection.superview;
-        }
+        return;
+    }
+
+    if (collectionCell != nil) {
+        UIView* parent = collectionCell.superview;
+        while (parent != nil && ![parent isKindOfClass:UICollectionView.class]) parent = parent.superview;
+        UICollectionView* collection = [parent isKindOfClass:UICollectionView.class]
+            ? (UICollectionView*)parent : nil;
         NSIndexPath* indexPath = [collection indexPathForCell:collectionCell];
         if (indexPath != nil) {
-            [collection selectItemAtIndexPath:indexPath animated:NO scrollPosition:UICollectionViewScrollPositionNone];
+            [collection selectItemAtIndexPath:indexPath animated:NO
+                                scrollPosition:UICollectionViewScrollPositionNone];
             id<UICollectionViewDelegate> delegate = collection.delegate;
             if ([delegate respondsToSelector:@selector(collectionView:didSelectItemAtIndexPath:)]) {
                 [delegate collectionView:collection didSelectItemAtIndexPath:indexPath];
@@ -293,7 +368,13 @@ static void MosaicRunnerDeliverNativeInput(const MosaicInputRingRecord* record) 
     }
 }
 
+static void MosaicRunnerDrainNativeInput(void);
+
 static void MosaicRunnerDetachNativeInputRing(void) {
+    if (gMosaicNativeInputNotifyToken >= 0) {
+        notify_cancel(gMosaicNativeInputNotifyToken);
+        gMosaicNativeInputNotifyToken = -1;
+    }
     if (gMosaicNativeInputRing != NULL && gMosaicNativeInputRingLength > 0) {
         mosaic_input_ring_set_consumer_ready(gMosaicNativeInputRing, 0);
         munmap(gMosaicNativeInputRing, gMosaicNativeInputRingLength);
@@ -305,61 +386,131 @@ static void MosaicRunnerDetachNativeInputRing(void) {
     gMosaicNativeInputKey = nil;
 }
 
-static BOOL MosaicRunnerAttachNativeInputRing(void) {
-    NSString* key = MosaicRunnerSafeInputKey();
-    const char* rawGroup = getenv("MOSAIC_RUNNER_APP_GROUP");
-    if (key.length == 0 || rawGroup == NULL || rawGroup[0] == '\0') return NO;
-    if (gMosaicNativeInputRing != NULL && [gMosaicNativeInputKey isEqualToString:key] &&
-        mosaic_input_ring_is_valid(gMosaicNativeInputRing)) return YES;
-    MosaicRunnerDetachNativeInputRing();
-
-    NSString* group = [NSString stringWithUTF8String:rawGroup];
-    NSURL* groupURL = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:group];
-    if (groupURL == nil) return NO;
-    NSURL* directory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/input" isDirectory:YES];
-    if (![NSFileManager.defaultManager createDirectoryAtURL:directory
-                                withIntermediateDirectories:YES attributes:nil error:nil]) return NO;
-    NSString* filename = [key stringByAppendingPathExtension:@"ring"];
-    NSURL* ringURL = [directory URLByAppendingPathComponent:filename];
+static BOOL MosaicRunnerCreateFreshRingAt(int directoryFD,
+                                          const char* filename,
+                                          int* outputFD,
+                                          MosaicInputRing** outputRing) {
+    if (directoryFD < 0 || filename == NULL || outputFD == NULL || outputRing == NULL) return NO;
+    int fd = openat(directoryFD, filename,
+                    O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NO;
     const size_t length = mosaic_input_ring_bytes();
+    if (ftruncate(fd, (off_t)length) != 0) {
+        close(fd);
+        (void)unlinkat(directoryFD, filename, 0);
+        return NO;
+    }
+    void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (address == MAP_FAILED) {
+        close(fd);
+        (void)unlinkat(directoryFD, filename, 0);
+        return NO;
+    }
+    MosaicInputRing* ring = (MosaicInputRing*)address;
+    mosaic_input_ring_initialize(ring);
+    *outputFD = fd;
+    *outputRing = ring;
+    return YES;
+}
 
-    int fd = open(ringURL.fileSystemRepresentation,
-                  O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+static BOOL MosaicRunnerPrepareRingAt(int directoryFD,
+                                      const char* filename,
+                                      int* outputFD,
+                                      MosaicInputRing** outputRing) {
+    if (MosaicRunnerCreateFreshRingAt(directoryFD, filename, outputFD, outputRing)) return YES;
+
+    int fd = openat(directoryFD, filename, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return NO;
     struct stat attributes;
+    const size_t length = mosaic_input_ring_bytes();
     if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode)) {
         close(fd);
         return NO;
     }
-    BOOL initialize = attributes.st_size == 0;
-    if (initialize && ftruncate(fd, (off_t)length) != 0) {
+    if (attributes.st_size < 0 || (uint64_t)attributes.st_size != (uint64_t)length) {
         close(fd);
-        return NO;
+        if (unlinkat(directoryFD, filename, 0) != 0) return NO;
+        return MosaicRunnerCreateFreshRingAt(directoryFD, filename, outputFD, outputRing);
     }
-    if (!initialize && (uint64_t)attributes.st_size != (uint64_t)length) {
-        close(fd);
-        return NO;
-    }
+
     void* address = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (address == MAP_FAILED) {
         close(fd);
         return NO;
     }
     MosaicInputRing* ring = (MosaicInputRing*)address;
-    if (initialize) mosaic_input_ring_initialize(ring);
     if (!mosaic_input_ring_is_valid(ring)) {
+        const uint32_t magic = __atomic_load_n(&ring->magic, __ATOMIC_ACQUIRE);
         munmap(address, length);
         close(fd);
-        return NO;
+        // A zero magic can be a host-side ftruncate/initialization race. Retry
+        // on the next drain instead of replacing an inode being initialized.
+        if (magic == 0u) return NO;
+        if (unlinkat(directoryFD, filename, 0) != 0) return NO;
+        return MosaicRunnerCreateFreshRingAt(directoryFD, filename, outputFD, outputRing);
     }
+
+    *outputFD = fd;
+    *outputRing = ring;
+    return YES;
+}
+
+static void MosaicRunnerArmNativeInput(void) {
+    MosaicInputRing* ring = gMosaicNativeInputRing;
+    if (ring == NULL || !mosaic_input_ring_consumer_is_ready(ring)) return;
+    if (mosaic_input_ring_pending(ring) != 0u) {
+        dispatch_async(dispatch_get_main_queue(), ^{ MosaicRunnerDrainNativeInput(); });
+        return;
+    }
+    if (!mosaic_input_ring_prepare_consumer_sleep(ring) &&
+        mosaic_input_ring_pending(ring) != 0u) {
+        dispatch_async(dispatch_get_main_queue(), ^{ MosaicRunnerDrainNativeInput(); });
+    }
+}
+
+static BOOL MosaicRunnerInstallNativeInputDoorbell(NSString* key) {
+    if (!MosaicRunnerSafeName(key)) return NO;
+    NSString* name = [kMosaicFastInputNotifyPrefix stringByAppendingString:key];
+    if (name.length == 0) return NO;
+    int token = -1;
+    uint32_t status = notify_register_dispatch(name.UTF8String, &token,
+                                                dispatch_get_main_queue(), ^(int incomingToken) {
+        (void)incomingToken;
+        MosaicInputRing* ring = gMosaicNativeInputRing;
+        if (ring != NULL) mosaic_input_ring_consumer_did_wake(ring);
+        MosaicRunnerDrainNativeInput();
+    });
+    if (status != NOTIFY_STATUS_OK || token < 0) return NO;
+    gMosaicNativeInputNotifyToken = token;
+    return YES;
+}
+
+static BOOL MosaicRunnerAttachNativeInputRing(void) {
+    NSString* key = MosaicRunnerSafeInputKey();
+    NSString* group = MosaicRunnerAppGroupIdentifier();
+    if (key.length == 0 || group.length == 0) return NO;
+    if (gMosaicNativeInputRing != NULL && [gMosaicNativeInputKey isEqualToString:key] &&
+        mosaic_input_ring_is_valid(gMosaicNativeInputRing)) return YES;
+    MosaicRunnerDetachNativeInputRing();
+
+    int inputFD = MosaicRunnerOpenTransportDirectory(group, "input");
+    if (inputFD < 0) return NO;
+    NSString* filename = [key stringByAppendingString:@".ring"];
+    int fd = -1;
+    MosaicInputRing* ring = NULL;
+    BOOL prepared = MosaicRunnerPrepareRingAt(inputFD, filename.UTF8String, &fd, &ring);
+    close(inputFD);
+    if (!prepared) return NO;
+
     gMosaicNativeInputFD = fd;
     gMosaicNativeInputRing = ring;
-    gMosaicNativeInputRingLength = length;
+    gMosaicNativeInputRingLength = mosaic_input_ring_bytes();
     gMosaicNativeInputKey = [key copy];
     mosaic_input_ring_set_consumer_ready(ring, 1);
-    fprintf(stderr, "[MosaicUIKit] input ring attached key=%s abi=%u\n",
-            key.UTF8String, MOSAIC_INPUT_RING_VERSION);
+    BOOL doorbell = MosaicRunnerInstallNativeInputDoorbell(key);
+    fprintf(stderr, "[MosaicUIKit] input ring attached key=%s abi=%u wake=%s\n",
+            key.UTF8String, MOSAIC_INPUT_RING_VERSION, doorbell ? "darwin" : "timer");
+    MosaicRunnerArmNativeInput();
     return YES;
 }
 
@@ -371,6 +522,11 @@ static void MosaicRunnerDrainNativeInput(void) {
            mosaic_input_ring_pop(gMosaicNativeInputRing, &record)) {
         MosaicRunnerDeliverNativeInput(&record);
         ++count;
+    }
+    if (mosaic_input_ring_pending(gMosaicNativeInputRing) != 0u) {
+        dispatch_async(dispatch_get_main_queue(), ^{ MosaicRunnerDrainNativeInput(); });
+    } else {
+        MosaicRunnerArmNativeInput();
     }
 }
 
@@ -481,6 +637,8 @@ static void MosaicRunnerStartNativeRuntimeBridge(void) {
                               NSEC_PER_SEC / 60,
                               NSEC_PER_MSEC * 2);
     dispatch_source_set_event_handler(gMosaicNativeRuntimeTimer, ^{
+        // Input normally arrives through the Darwin doorbell. Keep this drain
+        // as a resilience path for notify registration/post failures.
         MosaicRunnerDrainNativeInput();
         ++gMosaicNativeRuntimeTick;
         if ((gMosaicNativeRuntimeTick & 1u) == 0u) MosaicRunnerPublishNativeFrame();
