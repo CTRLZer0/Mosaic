@@ -20,12 +20,23 @@ namespace {
     return seed;
 }
 
-[[nodiscard]] std::array<XECBackendVariant, 2> metalExplorationOrder(
+[[nodiscard]] std::array<XECBackendVariant, 3> metalExplorationOrder(
     size_t contextCount) noexcept {
     if (contextCount == 1) {
-        return {XECBackendVariant::MetalDataflow, XECBackendVariant::MetalHot};
+        // Dataflow directly attacks single-vCPU ILP; stitching is then tested
+        // before full source specialization because its compilation/cache cost
+        // is expected to be lower when many blocks share the same shape.
+        return {
+            XECBackendVariant::MetalDataflow,
+            XECBackendVariant::MetalStitched,
+            XECBackendVariant::MetalHot,
+        };
     }
-    return {XECBackendVariant::MetalHot, XECBackendVariant::MetalDataflow};
+    return {
+        XECBackendVariant::MetalStitched,
+        XECBackendVariant::MetalHot,
+        XECBackendVariant::MetalDataflow,
+    };
 }
 
 [[nodiscard]] XECBackendVariant firstAvailableMetalVariant(
@@ -34,6 +45,7 @@ namespace {
     for (const auto variant : metalExplorationOrder(contextCount)) {
         if (variant == XECBackendVariant::MetalHot && availability.metalHot) return variant;
         if (variant == XECBackendVariant::MetalDataflow && availability.metalDataflow) return variant;
+        if (variant == XECBackendVariant::MetalStitched && availability.metalStitched) return variant;
     }
     return XECBackendVariant::CPU;
 }
@@ -86,6 +98,7 @@ bool XECAdaptiveCostModel::variantAvailable(
         case XECBackendVariant::CPU: return availability.cpu;
         case XECBackendVariant::MetalHot: return availability.metalHot;
         case XECBackendVariant::MetalDataflow: return availability.metalDataflow;
+        case XECBackendVariant::MetalStitched: return availability.metalStitched;
     }
     return false;
 }
@@ -97,6 +110,7 @@ bool XECAdaptiveCostModel::variantResident(
         case XECBackendVariant::CPU: return true;
         case XECBackendVariant::MetalHot: return availability.metalHotResident;
         case XECBackendVariant::MetalDataflow: return availability.metalDataflowResident;
+        case XECBackendVariant::MetalStitched: return availability.metalStitchedResident;
     }
     return false;
 }
@@ -195,10 +209,6 @@ XECAdaptiveDecision XECAdaptiveCostModel::decide(
         };
     }
 
-    // Explore every viable Metal execution model and keep probing a model until
-    // it has enough samples to participate in a winner decision. This avoids a
-    // first-variant bias (for example Dataflow permanently hiding MetalHot at
-    // batch=1) and avoids getting stuck forever with one noisy sample.
     if (blockExecutionCount >= config_.explorationAfterExecutions) {
         for (const auto variant : metalExplorationOrder(contextCount)) {
             if (!variantAvailable(variant, availability)) continue;
@@ -226,9 +236,6 @@ XECAdaptiveDecision XECAdaptiveCostModel::decide(
 
         double cost = candidate->estimatedBatchNanoseconds;
         if (!variantResident(variant, availability)) {
-            // A nonresident GPU tier with unknown compile cost is never allowed
-            // to win on optimistic assumptions. Exploration must first measure
-            // its compilation path.
             if (candidate->compilationSamples == 0 || expectedRemainingExecutions == 0)
                 continue;
             cost += candidate->compilationNanoseconds /
