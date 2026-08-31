@@ -6,6 +6,7 @@
  * Module: protocol-neutral IOSurface/Metal presentation for guest top-level
  *         windows, preserving the window path validated by Qt and FreeCAD.
  * Changelog:
+ * - 2026-08-31: use shared Metal presenter's per-window fill mode.
  * - 2026-08-31: extracted from the Qt QPA host compositor.
  */
 #import "MosaicGuestWindowCompositor.h"
@@ -116,6 +117,10 @@ NS_ASSUME_NONNULL_BEGIN
         if (canvasView == nil) return;
         record = [[MosaicGuestWindowSurfaceRecord alloc] init];
         record.surfaceView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
+        // The record frame is already the WindowServer-owned guest window
+        // aspect. Re-applying aspect-fit inside the Metal view causes nested
+        // letterboxing. This is the same policy used by the latest Qt path.
+        record.surfaceView.scaleToFill = YES;
         record.surfaceView.userInteractionEnabled = NO;
         record.surfaceView.autoresizingMask = UIViewAutoresizingNone;
         [canvasView addSubview:record.surfaceView];
