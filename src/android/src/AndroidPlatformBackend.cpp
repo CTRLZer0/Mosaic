@@ -5,6 +5,7 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
+ * - 2026-08-31: keep Android device-protected storage inside the existing writable app root.
  * - 2026-08-31: reuse WindowServer for Android window/focus/input state.
  * - 2026-08-31: compose ApplicationContainer, VFS, sandbox, process transport and graphics.
  */
@@ -35,6 +36,21 @@ bool safeGuestMount(std::string_view path) {
 
 std::string normalizedAbsolute(std::string_view path) {
     return fs::absolute(fs::path(path)).lexically_normal().string();
+}
+
+core::Status ensurePrivateDirectory(const fs::path& path) {
+    std::error_code error;
+    fs::create_directories(path, error);
+    if (error) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "failed to create Android private storage directory");
+    }
+    const auto state = fs::symlink_status(path, error);
+    if (error || !fs::is_directory(state) || fs::is_symlink(state)) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Android private storage root is not a real directory");
+    }
+    return core::Status::ok();
 }
 
 uint32_t graphicsAPI(AndroidGraphicsAPI api) {
@@ -103,6 +119,9 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     const std::string deviceProtected = "/data/user_de/0/" + config.packageName;
     const std::string external = "/storage/emulated/0/Android/data/" + config.packageName;
     const std::string legacyExternal = "/sdcard/Android/data/" + config.packageName;
+    const fs::path deviceProtectedHost = fs::path(layout.home) / ".android-device-protected";
+    status = ensurePrivateDirectory(deviceProtectedHost);
+    if (!status) return status;
 
     // Longest-prefix routing in Mosaic VFS lets special Android directories
     // override the broader application home without a second path engine.
@@ -110,7 +129,7 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     vfs.mount(legacyHome, layout.home);
     vfs.mount(home + "/cache", layout.caches);
     vfs.mount(legacyHome + "/cache", layout.caches);
-    vfs.mount(deviceProtected, layout.state);
+    vfs.mount(deviceProtected, deviceProtectedHost.string());
     vfs.mount("/data/local/tmp", layout.temporary);
     vfs.mount("/tmp", layout.temporary);
     vfs.mount(external + "/files", layout.documents);
