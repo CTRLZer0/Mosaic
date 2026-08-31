@@ -7,6 +7,7 @@
  *         Qt, Android and future runtime providers all terminate here before
  *         reaching MosaicGuestWindowCompositor.
  * Changelog:
+ * - 2026-08-31: route SurfaceSlot paths through the same guest-window presentation state.
  * - 2026-08-31: extract the FreeCAD-validated controller path from Qt.
  */
 #import "MosaicGuestConsoleController+GuestWindows.h"
@@ -77,6 +78,26 @@ static const void* kMosaicGuestWindowCompositorKey = &kMosaicGuestWindowComposit
     [[self mosaic_guestWindowCompositor] layoutSurfaces];
 }
 
+- (void)mosaic_activateGuestWindowPresentationIfReady {
+    MosaicGuestWindowCompositor* compositor = [self mosaic_guestWindowCompositor];
+    if (!compositor.hasWindows) return;
+
+    self.consoleView.hidden = YES;
+    self.guestSurfaceView.hidden = NO;
+    [self.navigationController setNavigationBarHidden:YES animated:NO];
+    self.guestCloseButton.hidden = NO;
+    [self.activityView stopAnimating];
+
+    // The legacy single-surface path must never compete with per-window guest
+    // composition. Every runtime provider shares this same authoritative path.
+    self.guestMetalView.hidden = YES;
+    [self.guestMetalView clearSurface];
+    self.guestImageView.image = nil;
+    self.guestImageView.hidden = NO;
+    [compositor layoutSurfaces];
+    if (!self.guestImageView.isFirstResponder) [self.guestImageView becomeFirstResponder];
+}
+
 - (void)mosaic_presentGuestWindowSurfaceWithID:(uint32_t)surfaceID
                                          width:(NSUInteger)surfaceWidth
                                         height:(NSUInteger)surfaceHeight
@@ -129,26 +150,21 @@ static const void* kMosaicGuestWindowCompositorKey = &kMosaicGuestWindowComposit
     if (!alive) return;
     self.guestLogicalSize = logicalScreenSize;
     if (inputKey.length > 0) self.guestInputKey = inputKey;
+    [self mosaic_activateGuestWindowPresentationIfReady];
+}
 
-    // Metadata can arrive before a window publishes its first backing store.
-    // Preserve the behavior validated with Qt/FreeCAD: do not replace console
-    // presentation until the compositor owns a real IOSurface-backed window.
-    if (!compositor.hasWindows) return;
-
-    self.consoleView.hidden = YES;
-    self.guestSurfaceView.hidden = NO;
-    [self.navigationController setNavigationBarHidden:YES animated:NO];
-    self.guestCloseButton.hidden = NO;
-    [self.activityView stopAnimating];
-
-    // The legacy single-surface path must never compete with per-window guest
-    // composition. Every runtime provider shares this same authoritative path.
-    self.guestMetalView.hidden = YES;
-    [self.guestMetalView clearSurface];
-    self.guestImageView.image = nil;
-    self.guestImageView.hidden = NO;
-    [compositor layoutSurfaces];
-    if (!self.guestImageView.isFirstResponder) [self.guestImageView becomeFirstResponder];
+- (void)mosaic_presentGuestSurfaceSlotAtPath:(NSString*)path {
+    if (!NSThread.isMainThread) {
+        __weak __typeof__(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf mosaic_presentGuestSurfaceSlotAtPath:path];
+        });
+        return;
+    }
+    if (path.length == 0) return;
+    MosaicGuestWindowCompositor* compositor = [self mosaic_guestWindowCompositor];
+    [compositor presentSurfaceSlotAtPath:path];
+    [self mosaic_activateGuestWindowPresentationIfReady];
 }
 
 - (void)mosaic_clearGuestWindowSurfaces {
