@@ -111,6 +111,12 @@ if(MOSAIC_BUILD_TESTS)
     add_test(NAME guest_window_protocol_contracts
         COMMAND mosaic_guest_window_protocol_test)
 
+    add_executable(mosaic_surface_slot_file_test
+        tests/unit/surface_slot_file_test.cpp)
+    target_link_libraries(mosaic_surface_slot_file_test PRIVATE mosaic::core)
+    add_test(NAME surface_slot_file_contracts
+        COMMAND mosaic_surface_slot_file_test)
+
     if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
         add_executable(mosaic_android_apk_package_test tests/unit/android_apk_package_test.cpp)
         target_link_libraries(mosaic_android_apk_package_test PRIVATE mosaic::android)
