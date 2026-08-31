@@ -27,25 +27,33 @@ int main() {
         .metalDataflowResident = true,
     };
 
-    // No measurements: establish CPU baseline first.
     auto decision = model.decide(block, 1, 0, 1000, availability);
     assert(decision.variant == XECBackendVariant::CPU);
     assert(decision.reason == XECAdaptiveDecisionReason::CPUWarmup);
 
+    // One CPU sample is deliberately not enough to start GPU exploration.
     assert(model.recordExecution(block, XECBackendVariant::CPU, 1, 100));
+    decision = model.decide(block, 1, 4, 1000, availability);
+    assert(decision.variant == XECBackendVariant::CPU);
+    assert(decision.reason == XECAdaptiveDecisionReason::CPUWarmup);
     assert(model.recordExecution(block, XECBackendVariant::CPU, 1, 100));
 
-    // Single-context workloads explore dataflow first once the block is hot.
+    // Single-context workloads explore dataflow first.
     decision = model.decide(block, 1, 4, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalDataflow);
     assert(decision.probe);
 
+    // A single noisy GPU sample remains in exploration until minimumSamples is met.
     assert(model.recordExecutionTiming(
         block, XECBackendVariant::MetalDataflow, 1,
         {.endToEndNanoseconds = 60,
          .submissionNanoseconds = 10,
          .queueNanoseconds = 15,
          .gpuNanoseconds = 30}));
+    decision = model.decide(block, 1, 5, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalDataflow);
+    assert(decision.probe);
+
     assert(model.recordExecutionTiming(
         block, XECBackendVariant::MetalDataflow, 1,
         {.endToEndNanoseconds = 60,
@@ -60,19 +68,26 @@ int main() {
     assert(timing->estimatedQueueNanoseconds > 0.0);
     assert(timing->estimatedGPUNanoseconds > 0.0);
 
+    // Dataflow having enough samples must not hide an unmeasured MetalHot tier.
     decision = model.decide(block, 1, 10, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalHot);
+    assert(decision.probe);
+    assert(model.recordExecution(block, XECBackendVariant::MetalHot, 1, 80));
+    assert(model.recordExecution(block, XECBackendVariant::MetalHot, 1, 80));
+
+    decision = model.decide(block, 1, 12, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalDataflow);
     assert(decision.reason == XECAdaptiveDecisionReason::MeasuredWinner);
 
     // Batch observations have independent buckets; single-context timings cannot
     // incorrectly promote a backend for a 32-context workload.
-    decision = model.decide(block, 32, 10, 1000, availability);
+    decision = model.decide(block, 32, 12, 1000, availability);
     assert(decision.variant == XECBackendVariant::CPU);
     assert(decision.reason == XECAdaptiveDecisionReason::CPUWarmup);
 
     assert(model.recordExecution(block, XECBackendVariant::CPU, 32, 3000));
     assert(model.recordExecution(block, XECBackendVariant::CPU, 32, 3000));
-    decision = model.decide(block, 32, 10, 1000, availability);
+    decision = model.decide(block, 32, 12, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalHot);
     assert(decision.probe);
 
@@ -88,26 +103,50 @@ int main() {
          .submissionNanoseconds = 65,
          .queueNanoseconds = 110,
          .gpuNanoseconds = 690}));
-    decision = model.decide(block, 32, 20, 1000, availability);
-    assert(decision.variant == XECBackendVariant::MetalHot);
 
-    // Compilation cost matters while a pipeline is not resident and reuse is
-    // low; once resident, only measured execution latency remains.
+    // Multi-context Dataflow remains a separately measurable execution model.
+    decision = model.decide(block, 32, 20, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalDataflow);
+    assert(decision.probe);
+    assert(model.recordExecution(block, XECBackendVariant::MetalDataflow, 32, 2000));
+    assert(model.recordExecution(block, XECBackendVariant::MetalDataflow, 32, 2100));
+
+    decision = model.decide(block, 32, 22, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalHot);
+    assert(decision.reason == XECAdaptiveDecisionReason::MeasuredWinner);
+
+    // Compilation cost is an EWMA and matters while a pipeline is nonresident.
     const XECBlockKey expensive{.guestAddress = 0x2000, .generation = 1};
     assert(model.recordExecution(expensive, XECBackendVariant::CPU, 1, 100));
     assert(model.recordExecution(expensive, XECBackendVariant::CPU, 1, 100));
     assert(model.recordExecution(expensive, XECBackendVariant::MetalDataflow, 1, 50));
     assert(model.recordExecution(expensive, XECBackendVariant::MetalDataflow, 1, 50));
     assert(model.recordCompilation(expensive, XECBackendVariant::MetalDataflow, 10000));
+    assert(model.recordCompilation(expensive, XECBackendVariant::MetalDataflow, 20000));
+    const auto compileEstimate = model.estimate(
+        expensive, XECBackendVariant::MetalDataflow, 1);
+    assert(compileEstimate.has_value());
+    assert(compileEstimate->compilationSamples == 2);
+    assert(compileEstimate->compilationNanoseconds == 15000.0);
 
-    auto coldAvailability = availability;
-    coldAvailability.metalDataflowResident = false;
-    decision = model.decide(expensive, 1, 100, 1, coldAvailability);
+    auto dataflowOnly = availability;
+    dataflowOnly.metalHot = false;
+    dataflowOnly.metalDataflowResident = false;
+    decision = model.decide(expensive, 1, 100, 1, dataflowOnly);
     assert(decision.variant == XECBackendVariant::CPU);
 
-    coldAvailability.metalDataflowResident = true;
-    decision = model.decide(expensive, 1, 100, 1, coldAvailability);
+    dataflowOnly.metalDataflowResident = true;
+    decision = model.decide(expensive, 1, 100, 1, dataflowOnly);
     assert(decision.variant == XECBackendVariant::MetalDataflow);
+
+    // Unknown nonresident compilation cost is never treated as free.
+    const XECBlockKey unknownCompile{.guestAddress = 0x3000, .generation = 1};
+    assert(model.recordExecution(unknownCompile, XECBackendVariant::CPU, 1, 100));
+    assert(model.recordExecution(unknownCompile, XECBackendVariant::CPU, 1, 100));
+    assert(model.recordExecution(unknownCompile, XECBackendVariant::MetalDataflow, 1, 40));
+    assert(model.recordExecution(unknownCompile, XECBackendVariant::MetalDataflow, 1, 40));
+    decision = model.decide(unknownCompile, 1, 100, 1000, dataflowOnly);
+    assert(decision.variant == XECBackendVariant::CPU);
 
     model.eraseBlock(block);
     assert(!model.estimate(block, XECBackendVariant::CPU, 1).has_value());
