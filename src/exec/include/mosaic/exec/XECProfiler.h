@@ -8,7 +8,7 @@
  * guest address and code generation so self-modifying code cannot inherit stale
  * scheduling history.
  * Changelog:
- * - 2026-08-31: initial generational profiler and policy bridge.
+ * - 2026-08-31: reuse common XEC block identity.
  */
 #pragma once
 
@@ -19,20 +19,10 @@
 #include <span>
 #include <unordered_map>
 
+#include <mosaic/exec/XECBlock.h>
 #include <mosaic/exec/XECExecutionPolicy.h>
 
 namespace mosaic::exec {
-
-struct XECBlockKey {
-    uint64_t guestAddress = 0;
-    uint64_t generation = 0;
-
-    [[nodiscard]] bool operator==(const XECBlockKey&) const noexcept = default;
-};
-
-struct XECBlockKeyHash {
-    [[nodiscard]] size_t operator()(const XECBlockKey& key) const noexcept;
-};
 
 struct XECBlockTelemetry {
     XECBlockKey key;
