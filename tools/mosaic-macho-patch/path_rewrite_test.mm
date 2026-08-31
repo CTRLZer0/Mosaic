@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 #import <mach-o/loader.h>
 #import <mach/machine.h>
+#import <mach/vm_prot.h>
 
 #import "MosaicMachO.h"
 
@@ -83,6 +84,11 @@ NSData* syntheticExecutable(void) {
     const uint32_t headerAndCommands =
         (uint32_t)sizeof(mach_header_64) + (uint32_t)commands.length;
     const uint32_t textOffset = align8(headerAndCommands + 128u);
+    // NSMutableData may reallocate while commands are appended, so reacquire
+    // the segment/section pointers before writing offsets derived afterwards.
+    segment = reinterpret_cast<segment_command_64*>(commands.mutableBytes);
+    section = reinterpret_cast<section_64*>(
+        reinterpret_cast<uint8_t*>(segment) + sizeof(segment_command_64));
     section->offset = textOffset;
     section->addr = 0x100000000ull + textOffset;
     section->size = 16;
