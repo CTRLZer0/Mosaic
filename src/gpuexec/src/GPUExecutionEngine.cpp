@@ -1,12 +1,12 @@
 /*
- * Mosaic — GPU dynamic execution engine
+ * Mosaic — Metal XEC execution backend
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: non-Apple fallback for the experimental GPU execution engine.
+ * Module: deterministic non-Apple fallback for the Metal XEC backend.
  * Changelog:
- * - 2026-08-31: initial backend-unavailable implementation.
+ * - 2026-08-31: report persistent-session unavailability off Apple platforms.
  */
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
 
@@ -24,6 +24,13 @@ public:
             .steps = 0,
             .diagnostic = "Metal compute is unavailable on this platform",
         };
+    }
+
+    [[nodiscard]] std::unique_ptr<GPUExecutionSession> createSession(
+        const SessionDescriptor&,
+        std::string& diagnostic) override {
+        diagnostic = "Metal compute is unavailable on this platform";
+        return nullptr;
     }
 };
 
