@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-08-31 — follow the modular mobile-host configuration layout.
 # - 2026-08-30 — stage the exact-minor Qt QPA package into the app that is actually signed.
 # - 2026-08-30 — embed catalog-verified bootstrap runtime providers in the signed host bundle.
 # - 2026-08-30 — gate WebGPU host routing on verified facade/provider exports in every runner.
@@ -472,7 +473,7 @@ require_profile_group "$HOST_PROFILE" "$VFS_GROUP" "Mosaic host"
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
 xattr -cr "$OUT_APP"
 codesign --force --sign "$IDENTITY" \
-    --entitlements apps/mobile-host/MosaicMobile.entitlements \
+    --entitlements apps/mobile-host/config/MosaicMobile.entitlements \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 
