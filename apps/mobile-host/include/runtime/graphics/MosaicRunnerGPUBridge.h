@@ -7,6 +7,8 @@
  *         IOSurface capabilities and indexed frame generations. Present replies
  *         are completed only after the host Metal command buffer consumed the
  *         selected IOSurface, preventing producer/consumer reuse races.
+ * Changelog:
+ * - 2026-09-01: add explicit indexed capability release notifications.
  */
 #pragma once
 
@@ -18,6 +20,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSNotificationName const MOSAICRunnerGPUSharedSurfaceBoundNotification;
+FOUNDATION_EXPORT NSNotificationName const MOSAICRunnerGPUSharedSurfaceUnboundNotification;
 FOUNDATION_EXPORT NSNotificationName const MOSAICRunnerGPUSharedSurfacePresentedNotification;
 FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUWindowIDKey;
 FOUNDATION_EXPORT NSString* const MOSAICRunnerGPUSurfaceIndexKey;
@@ -35,6 +38,8 @@ typedef void (^MOSAICRunnerGPUFrameCompletion)(BOOL consumed);
          surfaceIndex:(uint32_t)surfaceIndex
                 width:(uint32_t)width
                height:(uint32_t)height;
+- (void)unbindWindowID:(uint64_t)windowID
+          surfaceIndex:(uint32_t)surfaceIndex;
 - (void)presentWindowID:(uint64_t)windowID
            surfaceIndex:(uint32_t)surfaceIndex
              generation:(uint32_t)generation
