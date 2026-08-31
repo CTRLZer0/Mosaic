@@ -6,6 +6,7 @@
  * Module: Metal-first Android surface routing over Mosaic WindowServer,
  *         AngleProvider, GraphicsBackendC and SurfaceSlot.
  * Changelog:
+ * - 2026-08-31: retain optional platform-backend ownership for native surface lifetimes.
  * - 2026-08-31: add real ANGLE/Metal GLES context and SurfaceSlot presentation.
  */
 #include <mosaic/android/AndroidGraphicsSurface.h>
@@ -81,6 +82,22 @@ size_t frameByteCount(uint32_t width, uint32_t height) noexcept {
 core::Status AndroidGraphicsSurface::create(AndroidPlatformBackend& backend,
                                             AndroidGraphicsSurfaceConfig config,
                                             AndroidGraphicsSurface& out) {
+    return createInternal(backend, {}, std::move(config), out);
+}
+
+core::Status AndroidGraphicsSurface::create(std::shared_ptr<AndroidPlatformBackend> backend,
+                                            AndroidGraphicsSurfaceConfig config,
+                                            AndroidGraphicsSurface& out) {
+    if (!backend) return invalid("Android graphics surface backend owner is null");
+    AndroidPlatformBackend& reference = *backend;
+    return createInternal(reference, std::move(backend), std::move(config), out);
+}
+
+core::Status AndroidGraphicsSurface::createInternal(
+    AndroidPlatformBackend& backend,
+    std::shared_ptr<AndroidPlatformBackend> owner,
+    AndroidGraphicsSurfaceConfig config,
+    AndroidGraphicsSurface& out) {
     if (config.api == AndroidGraphicsAPI::Raster) {
         return unsupported("AndroidGraphicsSurface is reserved for GPU-backed UI/GLES/Vulkan workloads");
     }
@@ -96,9 +113,6 @@ core::Status AndroidGraphicsSurface::create(AndroidPlatformBackend& backend,
     }
 
     AndroidGraphicsSelection selection;
-    // Cross-runner transport is SurfaceSlot and therefore independent from the
-    // provider's in-process presentation capability. Do not ask the graphics
-    // registry for an IOSurface/WSI path here.
     auto status = backend.selectGraphicsBackend(config.api, false, selection);
     if (!status) return status;
     if (!expectedAppleBackend(config.api, selection)) {
@@ -106,6 +120,7 @@ core::Status AndroidGraphicsSurface::create(AndroidPlatformBackend& backend,
     }
 
     AndroidGraphicsSurface candidate;
+    candidate.backendOwner_ = std::move(owner);
     candidate.backend_ = &backend;
     candidate.config_ = std::move(config);
     candidate.selection_ = std::move(selection);
@@ -232,8 +247,6 @@ core::Status AndroidGraphicsSurface::presentGLESFrame() {
     if (!status) return status;
 
     readback_.resize(byteCount);
-    // Drain a pre-existing guest GL error so the check below describes this
-    // transfer rather than unrelated application state.
     (void)getError();
     readPixels(0, 0, static_cast<int32_t>(config_.width),
                static_cast<int32_t>(config_.height),
@@ -243,9 +256,6 @@ core::Status AndroidGraphicsSurface::presentGLESFrame() {
                                    "ANGLE glReadPixels failed while publishing Android SurfaceView");
     }
 
-    // GLES readback is RGBA with a bottom-left origin. SurfaceSlot is the
-    // existing top-left BGRA host contract, so normalize in-place without a
-    // second full-frame allocation.
     for (size_t index = 0; index < readback_.size(); index += 4u) {
         std::swap(readback_[index], readback_[index + 2u]);
     }
