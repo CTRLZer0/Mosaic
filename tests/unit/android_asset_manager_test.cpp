@@ -6,10 +6,12 @@
  * Module: verifies bounded assets/ reads and guest-facing libandroid.so AAsset
  *         symbols through the semantic resolver rather than direct helpers.
  * Changelog:
+ * - 2026-09-01: prove prepared managers open cached members without rescanning EOCD.
  * - 2026-09-01: make directory-name assertions null-safe on regressions.
  * - 2026-09-01: cover indexed AAssetDir root/nested enumeration and rewind.
  */
 #include <mosaic/android/AndroidAssetABI.h>
+#include <mosaic/android/ApkPackage.h>
 
 #include <zlib.h>
 
@@ -108,13 +110,27 @@ std::vector<uint8_t> makeArchive(std::vector<Entry> entries) {
     return bytes;
 }
 
-std::filesystem::path writeTemp(const std::vector<uint8_t>& bytes) {
-    const auto path = std::filesystem::temp_directory_path() /
-        "mosaic-android-asset-manager.apk";
+void writeBytes(const std::filesystem::path& path, const std::vector<uint8_t>& bytes) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
     output.write(reinterpret_cast<const char*>(bytes.data()),
                  static_cast<std::streamsize>(bytes.size()));
+}
+
+std::filesystem::path writeTemp(const std::vector<uint8_t>& bytes) {
+    const auto path = std::filesystem::temp_directory_path() /
+        "mosaic-android-asset-manager.apk";
+    writeBytes(path, bytes);
     return path;
+}
+
+void corruptEocdSignature(const std::filesystem::path& path, size_t archiveSize) {
+    require(archiveSize >= 22, "test archive has an EOCD record");
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    require(file.is_open(), "test can reopen APK for controlled EOCD corruption");
+    file.seekp(static_cast<std::streamoff>(archiveSize - 22));
+    const char zero = 0;
+    file.write(&zero, 1);
+    file.flush();
 }
 
 template <typename Function>
@@ -136,7 +152,7 @@ int main() {
     using namespace mosaic::android;
 
     const std::vector<uint8_t> payload = {'h','e','l','l','o',' ','m','o','s','a','i','c'};
-    const auto apk = writeTemp(makeArchive({
+    const auto archive = makeArchive({
         {"AndroidManifest.xml", {}, 0, 0},
         {"assets/data/greeting.txt", payload, 0, 0},
         {"assets/data/other.bin", {'o'}, 0, 0},
@@ -144,11 +160,19 @@ int main() {
         {"assets/empty.bin", {}, 0, 0},
         {"assets/root.txt", {'r'}, 0, 0},
         {"res/raw/not-an-asset.bin", {'x'}, 0, 0},
-    }));
+    });
+    const auto apk = writeTemp(archive);
 
     AndroidAssetManagerHandle* manager = nullptr;
     require(static_cast<bool>(createAndroidAssetManagerHandle(apk, {}, manager)) && manager != nullptr,
             "asset manager attaches to one validated APK container");
+
+    // After preparation, destroy the ZIP directory lookup path while leaving all
+    // local headers/payloads intact. Cached descriptors must remain sufficient.
+    corruptEocdSignature(apk, archive.size());
+    ApkPackageInfo noLongerInspectable;
+    require(!inspectApk(apk, noLongerInspectable),
+            "controlled EOCD corruption makes a new package inspection fail");
 
     using Open = void* (*)(AndroidAssetManagerHandle*, const char*, int);
     using OpenDir = void* (*)(AndroidAssetManagerHandle*, const char*);
@@ -182,7 +206,7 @@ int main() {
     void* first = open(manager, "data/greeting.txt", 2);
     void* second = open(manager, "data/greeting.txt", 1);
     require(first != nullptr && second != nullptr,
-            "two opens of one APK asset produce independent handles");
+            "cached asset descriptors open members even after EOCD becomes unavailable");
     require(length(first) == static_cast<int64_t>(payload.size()) &&
                 remaining(first) == static_cast<int64_t>(payload.size()) &&
                 allocated(first) == 1,
@@ -217,11 +241,11 @@ int main() {
     void* empty = open(manager, "empty.bin", 3);
     require(empty != nullptr && length(empty) == 0 && remaining(empty) == 0 &&
                 buffer(empty) == nullptr,
-            "zero-length APK assets remain valid handles");
+            "zero-length cached APK assets remain valid handles");
 
     void* rootDirectory = openDir(manager, "");
     require(rootDirectory != nullptr,
-            "AAssetManager_openDir accepts the assets root");
+            "AAssetManager_openDir accepts the assets root from the cached index");
     const char* rootFirst = dirNext(rootDirectory);
     const char* rootSecond = dirNext(rootDirectory);
     require(equalsName(rootFirst, "empty.bin") && equalsName(rootSecond, "root.txt") &&
@@ -281,6 +305,9 @@ int main() {
     close(first);
     destroyAndroidAssetManagerHandle(manager);
 
+    // Restore the central directory for a fresh manager creation; this confirms
+    // that only prepared managers survive the deliberate post-prepare corruption.
+    writeBytes(apk, archive);
     AndroidAssetManagerConfig tiny;
     tiny.maxAssetBytes = 4;
     manager = nullptr;
