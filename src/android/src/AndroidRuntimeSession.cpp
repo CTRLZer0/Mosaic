@@ -3,9 +3,10 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: validates APK runtime payloads and drives one launcher Activity over
- *         Mosaic's existing Android backend and WindowServer infrastructure.
+ * Module: validates APK runtime payloads and drives interpreted launcher
+ *         lifecycle over Mosaic's existing backend and WindowServer stack.
  * Changelog:
+ * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: resolve launcher class ownership and app-side onCreate inheritance during preflight.
  * - 2026-08-31: initial APK preflight and retryable launcher lifecycle.
  */
@@ -240,10 +241,21 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
     status = MosaicAndroidBackend::create(config.backend, *backend);
     if (!status) return status;
 
+    std::shared_ptr<AndroidExecutionContext> execution;
+    if (package.launcherOnCreate.has_value()) {
+        AndroidExecutionConfig executionConfig;
+        executionConfig.apkPath = package.launch.apkPath;
+        executionConfig.dexEntries = package.launch.dexEntries;
+        status = AndroidExecutionContext::create(std::move(executionConfig),
+                                                 backend.get(), execution);
+        if (!status) return status;
+    }
+
     AndroidRuntimeSession candidate;
     candidate.package_ = std::move(package);
     candidate.config_ = std::move(config);
     candidate.backend_ = std::move(backend);
+    candidate.execution_ = std::move(execution);
     candidate.state_ = AndroidRuntimeSessionState::Prepared;
     out = std::move(candidate);
     return core::Status::ok();
@@ -266,6 +278,36 @@ core::Status AndroidRuntimeSession::ensureLauncherWindow() {
     if (!status) return status;
     launcherCreated_ = true;
     synchronizeStateFromLauncher();
+    return core::Status::ok();
+}
+
+core::Status AndroidRuntimeSession::ensureLauncherOnCreate() {
+    if (launcherOnCreateExecuted_) return core::Status::ok();
+    if (!launcherCreated_) return invalid("Android launcher window is not attached for onCreate");
+
+    if (!package_.launcherOnCreate.has_value()) {
+        // No application override means dispatch reaches the framework base
+        // Activity implementation directly. There is no app bytecode to run.
+        launcherOnCreateExecuted_ = true;
+        return core::Status::ok();
+    }
+    if (!execution_) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "Android launcher execution context is missing");
+    }
+
+    if (launcherActivityHandle_ == 0) {
+        auto status = execution_->allocateObject(package_.launcherClassDescriptor,
+                                                 launcherActivityHandle_);
+        if (!status) return status;
+    }
+
+    auto status = execution_->executeActivityOnCreate(
+        package_.launcherClassDescriptor, *package_.launcherOnCreate,
+        launcherActivityHandle_, 0);
+    if (!status) return status;
+
+    launcherOnCreateExecuted_ = true;
     return core::Status::ok();
 }
 
@@ -297,6 +339,15 @@ core::Status AndroidRuntimeSession::launch() {
     if (!status) return status;
     if (launcher_.retirementPending()) {
         return invalid("Android launcher is already retiring");
+    }
+
+    // Android's application lifecycle bytecode runs while the logical window is
+    // attached but before it becomes visible/resumed. A failed onCreate cannot
+    // accidentally promote the Activity to foreground state.
+    status = ensureLauncherOnCreate();
+    if (!status) {
+        synchronizeStateFromLauncher();
+        return status;
     }
 
     if (launcher_.presentationDirty()) {
@@ -399,6 +450,9 @@ core::Status AndroidRuntimeSession::flushPresentation() {
 core::Status AndroidRuntimeSession::terminate() {
     if (state_ == AndroidRuntimeSessionState::Terminated) return core::Status::ok();
     if (!launcherCreated_) {
+        execution_.reset();
+        launcherActivityHandle_ = 0;
+        launcherOnCreateExecuted_ = false;
         backend_.reset();
         state_ = AndroidRuntimeSessionState::Terminated;
         return core::Status::ok();
@@ -409,6 +463,9 @@ core::Status AndroidRuntimeSession::terminate() {
         synchronizeStateFromLauncher();
         if (!status) return status;
         launcherCreated_ = false;
+        execution_.reset();
+        launcherActivityHandle_ = 0;
+        launcherOnCreateExecuted_ = false;
         backend_.reset();
         state_ = AndroidRuntimeSessionState::Terminated;
         return core::Status::ok();
@@ -422,6 +479,9 @@ core::Status AndroidRuntimeSession::terminate() {
     if (!status) return status;
 
     launcherCreated_ = false;
+    execution_.reset();
+    launcherActivityHandle_ = 0;
+    launcherOnCreateExecuted_ = false;
     backend_.reset();
     state_ = AndroidRuntimeSessionState::Terminated;
     return core::Status::ok();
