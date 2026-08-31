@@ -1,0 +1,57 @@
+/*
+ * Mosaic — experimental Android APK package inspection.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: Safe, dependency-light APK/ZIP metadata inspection used to discover
+ *         DEX payloads and native Android ABIs before runtime execution.
+ * Changelog:
+ * - 2026-08-31: initial experimental APK inspection contract.
+ */
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <mosaic/core/Status.h>
+
+namespace mosaic::android {
+
+enum class ApkAbi : uint8_t {
+    Unknown,
+    Arm64V8a,
+    ArmeabiV7a,
+    X86,
+    X86_64,
+};
+
+struct ApkNativeLibrary {
+    std::string path;
+    std::string soname;
+    ApkAbi abi = ApkAbi::Unknown;
+    uint64_t compressedSize = 0;
+    uint64_t uncompressedSize = 0;
+};
+
+struct ApkPackageInfo {
+    bool hasManifest = false;
+    bool zip64 = false;
+    uint32_t entryCount = 0;
+    uint64_t compressedBytes = 0;
+    uint64_t uncompressedBytes = 0;
+    std::vector<std::string> dexFiles;
+    std::vector<ApkNativeLibrary> nativeLibraries;
+    std::vector<ApkAbi> nativeAbis;
+};
+
+/// Inspects an APK without extracting it. The first milestone deliberately
+/// stops at the archive boundary: Android binary XML/DEX semantics belong to
+/// later layers and must not be mixed into the generic container parser.
+core::Status inspectApk(const std::filesystem::path& path, ApkPackageInfo& out);
+
+const char* apkAbiName(ApkAbi abi);
+
+}  // namespace mosaic::android
