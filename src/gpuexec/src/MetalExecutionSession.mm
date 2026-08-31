@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: persistent unified-memory-backed Metal execution session. The legacy
- * XIR interpreter remains as a correctness path; hot XIR blocks can be compiled
- * asynchronously into direct Metal kernels and submitted in non-blocking batches.
+ * XIR interpreter remains as a correctness path; hot XIR blocks are compiled
+ * asynchronously into direct Metal kernels and pre-encoded into reusable ICBs.
  * Changelog:
+ * - 2026-09-01: preencode reusable indirect compute commands for hot blocks.
  * - 2026-09-01: add async hot-block compilation, shared-event completion, and
  *   preallocated multi-context submission ring.
  * - 2026-08-31: initial persistent session implementation.
@@ -38,6 +39,16 @@ namespace {
 
 constexpr size_t kMaximumInFlightBatches = 64;
 constexpr size_t kMaximumRetiredFailures = 64;
+constexpr NSUInteger kHotBlockKernelBufferCount = 4;
+
+struct alignas(8) XECMetalBatchDescriptor {
+    uint32_t submittedContextCount = 0;
+    uint32_t stateCapacity = 0;
+    uint64_t memorySize = 0;
+};
+
+static_assert(sizeof(XECMetalBatchDescriptor) == 16);
+static_assert(alignof(XECMetalBatchDescriptor) == 8);
 
 [[nodiscard]] bool checkedMultiply(size_t lhs, size_t rhs, size_t& result) noexcept {
     if (lhs != 0 && rhs > std::numeric_limits<size_t>::max() / lhs) return false;
@@ -69,6 +80,8 @@ void advanceGeneration(uint64_t& generation) noexcept {
 struct HotBlockRecord {
     HotBlockSnapshot snapshot;
     id<MTLComputePipelineState> pipeline = nil;
+    std::vector<id<MTLIndirectCommandBuffer>> indirectCommands;
+    bool indirectCommandsReady = false;
 };
 
 struct HotBlockRegistry {
@@ -85,6 +98,8 @@ void failHotBlock(const std::shared_ptr<HotBlockRegistry>& registry,
     found->second.snapshot.state = HotBlockState::Failed;
     found->second.snapshot.diagnostic = std::move(diagnostic);
     found->second.pipeline = nil;
+    found->second.indirectCommands.clear();
+    found->second.indirectCommandsReady = false;
 }
 
 void completeHotBlock(const std::shared_ptr<HotBlockRegistry>& registry,
@@ -106,6 +121,7 @@ struct BatchCompletion {
 
 struct InFlightSlot {
     id<MTLBuffer> contextIndices = nil;
+    id<MTLBuffer> batchDescriptor = nil;
     uint64_t ticket = 0;
     std::shared_ptr<BatchCompletion> completion;
 };
@@ -198,31 +214,32 @@ public:
         std::memset(memoryBuffer_.contents, 0, physicalMemoryBytes);
         std::memset(stateBuffer_.contents, 0, stateBytes);
 
-        try {
-            contextValidationStamps_.assign(descriptor_.contextCount, 0);
-            inFlightSlots_.reserve(descriptor_.maxInFlightBatches);
-        } catch (const std::exception&) {
-            diagnostic_ = "failed to allocate XEC session metadata";
-            return;
-        }
-
         completionEvent_ = [device_ newSharedEvent];
         if (completionEvent_ != nil) {
-            bool ringReady = true;
-            for (size_t index = 0; index < descriptor_.maxInFlightBatches; ++index) {
-                id<MTLBuffer> buffer = [device_ newBufferWithLength:contextIndexBytes
-                                                            options:MTLResourceStorageModeShared];
-                if (buffer == nil) {
-                    ringReady = false;
-                    break;
+            try {
+                contextValidationStamps_.assign(descriptor_.contextCount, 0);
+                inFlightSlots_.reserve(descriptor_.maxInFlightBatches);
+                for (size_t index = 0; index < descriptor_.maxInFlightBatches; ++index) {
+                    InFlightSlot slot;
+                    slot.contextIndices = [device_ newBufferWithLength:contextIndexBytes
+                                                               options:MTLResourceStorageModeShared];
+                    slot.batchDescriptor = [device_ newBufferWithLength:sizeof(XECMetalBatchDescriptor)
+                                                                 options:MTLResourceStorageModeShared];
+                    slot.completion = std::make_shared<BatchCompletion>();
+                    if (slot.contextIndices == nil || slot.batchDescriptor == nil) {
+                        diagnostic_ = "failed to allocate Metal XEC in-flight ring buffers";
+                        inFlightSlots_.clear();
+                        break;
+                    }
+                    std::memset(slot.contextIndices.contents, 0, contextIndexBytes);
+                    std::memset(slot.batchDescriptor.contents, 0, sizeof(XECMetalBatchDescriptor));
+                    inFlightSlots_.push_back(std::move(slot));
                 }
-                InFlightSlot slot;
-                slot.contextIndices = buffer;
-                slot.completion = std::make_shared<BatchCompletion>();
-                inFlightSlots_.push_back(std::move(slot));
+            } catch (const std::exception&) {
+                diagnostic_ = "failed to allocate Metal XEC in-flight ring metadata";
+                inFlightSlots_.clear();
             }
-            asyncSubmissionReady_ = ringReady && inFlightSlots_.size() == descriptor_.maxInFlightBatches;
-            if (!asyncSubmissionReady_) inFlightSlots_.clear();
+            asyncSubmissionReady_ = inFlightSlots_.size() == descriptor_.maxInFlightBatches;
         }
 
         ready_ = true;
@@ -327,28 +344,34 @@ public:
             return {.status = ExecutionStatus::BackendUnavailable, .steps = 0, .diagnostic = diagnostic_};
         }
         if (hasOutstandingBatchesLocked()) {
-            return {.status = ExecutionStatus::BackendFailure, .steps = 0, .diagnostic = "asynchronous XEC work is still in flight"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = 0,
+                    .diagnostic = "asynchronous XEC work is still in flight"};
         }
         if (contextIndex >= descriptor_.contextCount) {
-            return {.status = ExecutionStatus::BackendFailure, .steps = 0, .diagnostic = "XEC context index out of range"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = 0,
+                    .diagnostic = "XEC context index out of range"};
         }
         if (programInstructions_ == 0) {
-            return {.status = ExecutionStatus::BackendFailure, .steps = 0, .diagnostic = "XEC session has no program"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = 0,
+                    .diagnostic = "XEC session has no program"};
         }
 
         MachineState before{};
         std::memcpy(&before, statePointer(contextIndex), sizeof(before));
         if (statusFromRaw(before.status) != ExecutionStatus::Running) {
-            return {.status = statusFromRaw(before.status), .steps = before.steps, .diagnostic = "XEC context is not runnable"};
+            return {.status = statusFromRaw(before.status), .steps = before.steps,
+                    .diagnostic = "XEC context is not runnable"};
         }
 
         id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
         if (commandBuffer == nil) {
-            return {.status = ExecutionStatus::BackendFailure, .steps = before.steps, .diagnostic = "failed to create XEC command buffer"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = before.steps,
+                    .diagnostic = "failed to create XEC command buffer"};
         }
         id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
         if (encoder == nil) {
-            return {.status = ExecutionStatus::BackendFailure, .steps = before.steps, .diagnostic = "failed to create XEC compute encoder"};
+            return {.status = ExecutionStatus::BackendFailure, .steps = before.steps,
+                    .diagnostic = "failed to create XEC compute encoder"};
         }
 
         const uint64_t operationCount = programInstructions_;
@@ -451,12 +474,24 @@ public:
                 return;
             }
 
-            [compileDevice newComputePipelineStateWithFunction:function
-                                              completionHandler:^(id<MTLComputePipelineState> compiledPipeline,
-                                                                  NSError* pipelineError) {
+            MTLComputePipelineDescriptor* pipelineDescriptor = [[MTLComputePipelineDescriptor alloc] init];
+            pipelineDescriptor.computeFunction = function;
+            pipelineDescriptor.supportIndirectCommandBuffers = YES;
+            [compileDevice newComputePipelineStateWithDescriptor:pipelineDescriptor
+                                                         options:MTLPipelineOptionNone
+                                               completionHandler:^(
+                id<MTLComputePipelineState> compiledPipeline,
+                MTLComputePipelineReflection* reflection,
+                NSError* pipelineError) {
+                (void)reflection;
                 if (compiledPipeline == nil) {
                     failHotBlock(registry, handle,
                                  errorText(pipelineError, "Metal hot-block pipeline compilation failed"));
+                    return;
+                }
+                if (!compiledPipeline.supportIndirectCommandBuffers) {
+                    failHotBlock(registry, handle,
+                                 "Metal hot-block pipeline does not support indirect commands");
                     return;
                 }
                 completeHotBlock(registry, handle, compiledPipeline);
@@ -493,8 +528,23 @@ public:
             return false;
         }
 
-        id<MTLComputePipelineState> hotPipeline = nil;
+        InFlightSlot* slot = nullptr;
+        size_t slotIndex = 0;
+        for (size_t index = 0; index < inFlightSlots_.size(); ++index) {
+            auto& candidate = inFlightSlots_[index];
+            if (!slotCompletedLocked(candidate)) continue;
+            retireFailureLocked(candidate);
+            slot = &candidate;
+            slotIndex = index;
+            break;
+        }
+        if (slot == nullptr) {
+            diagnostic = "Metal XEC in-flight batch ring is saturated";
+            return false;
+        }
+
         bool writesMemory = false;
+        id<MTLIndirectCommandBuffer> indirectCommandBuffer = nil;
         {
             std::lock_guard registryLock(hotBlocks_->mutex);
             const auto found = hotBlocks_->records.find(handle);
@@ -502,26 +552,16 @@ public:
                 diagnostic = "Metal XEC hot block is not registered";
                 return false;
             }
-            if (found->second.snapshot.state != HotBlockState::Ready || found->second.pipeline == nil) {
-                diagnostic = found->second.snapshot.state == HotBlockState::Failed
-                    ? found->second.snapshot.diagnostic
+            auto& record = found->second;
+            if (record.snapshot.state != HotBlockState::Ready || record.pipeline == nil) {
+                diagnostic = record.snapshot.state == HotBlockState::Failed
+                    ? record.snapshot.diagnostic
                     : "Metal XEC hot block is still compiling";
                 return false;
             }
-            hotPipeline = found->second.pipeline;
-            writesMemory = found->second.snapshot.writesMemory;
-        }
-
-        InFlightSlot* slot = nullptr;
-        for (auto& candidate : inFlightSlots_) {
-            if (!slotCompletedLocked(candidate)) continue;
-            retireFailureLocked(candidate);
-            slot = &candidate;
-            break;
-        }
-        if (slot == nullptr) {
-            diagnostic = "Metal XEC in-flight batch ring is saturated";
-            return false;
+            if (!ensureIndirectCommandsLocked(record, diagnostic)) return false;
+            indirectCommandBuffer = record.indirectCommands[slotIndex];
+            writesMemory = record.snapshot.writesMemory;
         }
 
         advanceValidationEpochLocked();
@@ -540,7 +580,14 @@ public:
             destination[index] = contextIndex;
         }
 
-        uint64_t ticketValue = nextTicket_;
+        auto* batch = static_cast<XECMetalBatchDescriptor*>(slot->batchDescriptor.contents);
+        *batch = {
+            .submittedContextCount = static_cast<uint32_t>(contextIndices.size()),
+            .stateCapacity = static_cast<uint32_t>(descriptor_.contextCount),
+            .memorySize = descriptor_.guestMemoryBytes,
+        };
+
+        const uint64_t ticketValue = nextTicket_;
         if (ticketValue == 0 || ticketValue == std::numeric_limits<uint64_t>::max()) {
             diagnostic = "Metal XEC submission ticket space exhausted";
             return false;
@@ -554,7 +601,7 @@ public:
         }
         slot->ticket = ticketValue;
 
-        id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
+        id<MTLCommandBuffer> commandBuffer = [queue_ commandBufferWithUnretainedReferences];
         if (commandBuffer == nil) {
             slot->ticket = 0;
             diagnostic = "failed to allocate Metal XEC batch command buffer";
@@ -567,24 +614,13 @@ public:
             return false;
         }
 
-        const uint32_t submittedContextCount = static_cast<uint32_t>(contextIndices.size());
-        const uint32_t stateCapacity = static_cast<uint32_t>(descriptor_.contextCount);
-        const uint64_t memorySize = descriptor_.guestMemoryBytes;
-        NSUInteger executionWidth = hotPipeline.threadExecutionWidth;
-        if (executionWidth == 0) executionWidth = 1;
-        executionWidth = std::min(executionWidth, hotPipeline.maxTotalThreadsPerThreadgroup);
-        const NSUInteger threadsPerGroup = std::max<NSUInteger>(
-            1, std::min<NSUInteger>(executionWidth, static_cast<NSUInteger>(contextIndices.size())));
-
-        [encoder setComputePipelineState:hotPipeline];
-        [encoder setBuffer:stateBuffer_ offset:0 atIndex:0];
-        [encoder setBuffer:memoryBuffer_ offset:0 atIndex:1];
-        [encoder setBuffer:slot->contextIndices offset:0 atIndex:2];
-        [encoder setBytes:&submittedContextCount length:sizeof(submittedContextCount) atIndex:3];
-        [encoder setBytes:&stateCapacity length:sizeof(stateCapacity) atIndex:4];
-        [encoder setBytes:&memorySize length:sizeof(memorySize) atIndex:5];
-        [encoder dispatchThreads:MTLSizeMake(contextIndices.size(), 1, 1)
-             threadsPerThreadgroup:MTLSizeMake(threadsPerGroup, 1, 1)];
+        // ICB resources are referenced indirectly. Make residency/usage explicit
+        // until the optional ResidencySet path is enabled.
+        [encoder useResource:stateBuffer_ usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+        [encoder useResource:memoryBuffer_ usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+        [encoder useResource:slot->contextIndices usage:MTLResourceUsageRead];
+        [encoder useResource:slot->batchDescriptor usage:MTLResourceUsageRead];
+        [encoder executeCommandsInBuffer:indirectCommandBuffer withRange:NSMakeRange(0, 1)];
         [encoder endEncoding];
         [commandBuffer encodeSignalEvent:completionEvent_ value:ticketValue];
 
@@ -594,12 +630,12 @@ public:
             completion->completed = true;
             if (completedCommandBuffer.status != MTLCommandBufferStatusCompleted) {
                 completion->diagnostic = errorText(
-                    completedCommandBuffer.error, "Metal XEC hot-block batch failed");
+                    completedCommandBuffer.error, "Metal XEC indirect hot-block batch failed");
             }
         }];
 
-        // Generation changes represent scheduled mutation. This is deliberately
-        // pessimistic: cache invalidation may happen early, never late.
+        // Invalidation is pessimistic at submit: stale translations are never
+        // observed even if GPU completion arrives later.
         advanceGeneration(stateGeneration_);
         if (writesMemory) advanceGeneration(memoryGeneration_);
 
@@ -675,6 +711,65 @@ public:
     }
 
 private:
+    [[nodiscard]] bool ensureIndirectCommandsLocked(HotBlockRecord& record,
+                                                     std::string& diagnostic) {
+        if (record.indirectCommandsReady) return true;
+        if (record.pipeline == nil || !record.pipeline.supportIndirectCommandBuffers) {
+            diagnostic = "Metal XEC hot-block pipeline cannot be encoded indirectly";
+            return false;
+        }
+
+        MTLIndirectCommandBufferDescriptor* icbDescriptor =
+            [[MTLIndirectCommandBufferDescriptor alloc] init];
+        icbDescriptor.commandTypes = MTLIndirectCommandTypeConcurrentDispatchThreads;
+        icbDescriptor.inheritBuffers = NO;
+        icbDescriptor.inheritPipelineState = NO;
+        icbDescriptor.maxKernelBufferBindCount = kHotBlockKernelBufferCount;
+
+        std::vector<id<MTLIndirectCommandBuffer>> commands;
+        try {
+            commands.reserve(inFlightSlots_.size());
+        } catch (const std::exception&) {
+            diagnostic = "failed to allocate Metal XEC ICB registry";
+            return false;
+        }
+
+        NSUInteger executionWidth = record.pipeline.threadExecutionWidth;
+        if (executionWidth == 0) executionWidth = 1;
+        executionWidth = std::min(executionWidth, record.pipeline.maxTotalThreadsPerThreadgroup);
+        const NSUInteger threadsPerGroup = std::max<NSUInteger>(
+            1, std::min<NSUInteger>(executionWidth, static_cast<NSUInteger>(descriptor_.contextCount)));
+        const MTLSize fullGrid = MTLSizeMake(descriptor_.contextCount, 1, 1);
+        const MTLSize groupSize = MTLSizeMake(threadsPerGroup, 1, 1);
+
+        for (const auto& slot : inFlightSlots_) {
+            id<MTLIndirectCommandBuffer> icb =
+                [device_ newIndirectCommandBufferWithDescriptor:icbDescriptor
+                                                maxCommandCount:1
+                                                        options:0];
+            if (icb == nil) {
+                diagnostic = "failed to allocate Metal XEC indirect command buffer";
+                return false;
+            }
+            id<MTLIndirectComputeCommand> command = [icb indirectComputeCommandAtIndex:0];
+            if (command == nil) {
+                diagnostic = "failed to acquire Metal XEC indirect compute command";
+                return false;
+            }
+            [command setComputePipelineState:record.pipeline];
+            [command setKernelBuffer:stateBuffer_ offset:0 atIndex:0];
+            [command setKernelBuffer:memoryBuffer_ offset:0 atIndex:1];
+            [command setKernelBuffer:slot.contextIndices offset:0 atIndex:2];
+            [command setKernelBuffer:slot.batchDescriptor offset:0 atIndex:3];
+            [command concurrentDispatchThreads:fullGrid threadsPerThreadgroup:groupSize];
+            commands.push_back(icb);
+        }
+
+        record.indirectCommands = std::move(commands);
+        record.indirectCommandsReady = true;
+        return true;
+    }
+
     [[nodiscard]] void* statePointer(size_t contextIndex) const noexcept {
         auto* base = static_cast<std::byte*>(stateBuffer_.contents);
         return base + contextIndex * sizeof(MachineState);
