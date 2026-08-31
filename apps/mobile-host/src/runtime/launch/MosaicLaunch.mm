@@ -6,6 +6,8 @@
  * Module: public launch entry point. Validation, signing/staging, isolated
  * runner supervision and the local development execution path live in focused
  * translation units behind MosaicLaunchInternal.h.
+ * Changelog:
+ * - 2026-08-31: route native iOS/iPadOS apps through the existing slot pipeline without AOT generation.
  */
 #import "MosaicLaunch.h"
 
@@ -17,6 +19,15 @@
 
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
+
+static BOOL IsNativeMobileGuest(NSString* bundlePath) {
+    NSString* infoPath = [bundlePath stringByAppendingPathComponent:@"Info.plist"];
+    NSDictionary* info = [NSDictionary dictionaryWithContentsOfFile:infoPath];
+    NSString* executable = info[@"CFBundleExecutable"];
+    if (executable.length == 0) return NO;
+    return [NSFileManager.defaultManager fileExistsAtPath:
+        [bundlePath stringByAppendingPathComponent:executable]];
+}
 }
 
 @implementation MOSAICGuestLaunchResult
@@ -39,14 +50,21 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         return result;
     }
 
+    const BOOL nativeMobileGuest = IsNativeMobileGuest(bundlePath);
     NSString* architecture = MOSAICDetectArchitecture(bundlePath);
     if (MOSAICArchitectureIsSupported(architecture)) {
-        if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
-        NSError* aotError = nil;
-        if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
-            outputHandler([NSString stringWithFormat:
-                @"AOT non disponibile, continuo con il percorso firmato: %@",
-                aotError.localizedDescription ?: @"errore sconosciuto"]);
+        if (nativeMobileGuest) {
+            if (outputHandler != nil) {
+                outputHandler(@"Guest iOS/iPadOS ARM64: preparazione nativa nella runner slot…");
+            }
+        } else {
+            if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
+            NSError* aotError = nil;
+            if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
+                outputHandler([NSString stringWithFormat:
+                    @"AOT non disponibile, continuo con il percorso firmato: %@",
+                    aotError.localizedDescription ?: @"errore sconosciuto"]);
+            }
         }
     }
 
