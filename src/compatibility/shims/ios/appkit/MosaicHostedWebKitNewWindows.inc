@@ -9,6 +9,7 @@
  *         created with that proxy publishes the token back during its normal
  *         construction transaction.
  * Changelog:
+ * - 2026-08-31: preserve explicit WKProcessPool sharing in child proxies.
  * - 2026-08-31: add generation-bound createWebViewWithConfiguration forwarding.
  */
 
@@ -38,6 +39,7 @@ static WKWebViewConfiguration* MosaicHostedInheritedChildConfiguration(
         configuration.preferences = source.preferences;
         configuration.defaultWebpagePreferences = source.defaultWebpagePreferences;
         configuration.websiteDataStore = source.websiteDataStore;
+        configuration.processPool = source.processPool;
         configuration.mosaicSchemeHandlers = [source.mosaicSchemeHandlers mutableCopy] ?:
             [NSMutableDictionary dictionary];
         configuration.mosaicValues = [source.mosaicValues mutableCopy] ?:
