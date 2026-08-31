@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <utility>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -76,7 +77,6 @@ BridgeType primitive(BridgeValueKind kind, size_t size, size_t alignment, char c
 
 core::Status parseStructOrUnion(std::string_view encoding, size_t start, size_t& cursor,
                                 char open, char close, BridgeType& out) {
-    // cursor points just after the opening delimiter.
     while (cursor < encoding.size() && encoding[cursor] != '=' && encoding[cursor] != close) {
         ++cursor;
     }
@@ -89,7 +89,7 @@ core::Status parseStructOrUnion(std::string_view encoding, size_t start, size_t&
         out.encoding.assign(encoding.substr(start, cursor - start));
         return core::Status::ok();
     }
-    ++cursor;  // '='
+    ++cursor;
 
     size_t aggregateSize = 0;
     size_t aggregateAlignment = 1;
@@ -103,7 +103,7 @@ core::Status parseStructOrUnion(std::string_view encoding, size_t start, size_t&
         if (field.kind == BridgeValueKind::Void || field.kind == BridgeValueKind::Unknown) {
             return invalid("Objective-C aggregate contains a field with unknown layout");
         }
-        const size_t fieldAlignment = std::clamp<size_t>(field.guestAlignment, 1, 4);
+        const size_t fieldAlignment = std::max<size_t>(field.guestAlignment, 1);
         aggregateAlignment = std::max(aggregateAlignment, fieldAlignment);
 
         if (open == '{') {
@@ -154,8 +154,9 @@ core::Status parseArray(std::string_view encoding, size_t start, size_t& cursor,
     }
     ++cursor;
 
+    const size_t elementAlignment = std::max<size_t>(element.guestAlignment, 1);
     size_t stride = 0;
-    if (!alignUp(element.guestSize, std::clamp<size_t>(element.guestAlignment, 1, 4), stride)) {
+    if (!alignUp(element.guestSize, elementAlignment, stride)) {
         return invalid("Objective-C array element stride overflows");
     }
     size_t total = 0;
@@ -164,7 +165,7 @@ core::Status parseArray(std::string_view encoding, size_t start, size_t& cursor,
     }
     out.kind = BridgeValueKind::Aggregate;
     out.guestSize = total;
-    out.guestAlignment = std::clamp<size_t>(element.guestAlignment, 1, 4);
+    out.guestAlignment = elementAlignment;
     out.encoding.assign(encoding.substr(start, cursor - start));
     return core::Status::ok();
 }
@@ -188,9 +189,11 @@ core::Status ObjCTypeEncoding::parseType(std::string_view encoding, size_t& curs
             out = primitive(BridgeValueKind::SignedInteger, 4, 4, code); break;
         case 'I': case 'L':
             out = primitive(BridgeValueKind::UnsignedInteger, 4, 4, code); break;
-        // Historical Apple ARM iOS caps scalar natural alignment at four bytes.
-        case 'q': out = primitive(BridgeValueKind::SignedInteger, 8, 4, code); break;
-        case 'Q': out = primitive(BridgeValueKind::UnsignedInteger, 8, 4, code); break;
+        // In historical Apple ARM data layout, long long keeps 8-byte natural
+        // alignment. Call sites still align >4-byte arguments to 4 bytes; that
+        // policy is applied by the call-frame planner, not by the data parser.
+        case 'q': out = primitive(BridgeValueKind::SignedInteger, 8, 8, code); break;
+        case 'Q': out = primitive(BridgeValueKind::UnsignedInteger, 8, 8, code); break;
         case 'f': out = primitive(BridgeValueKind::Float, 4, 4, code); break;
         case 'd': case 'D':
             out = primitive(BridgeValueKind::Double, 8, 4, code); break;
@@ -227,9 +230,6 @@ core::Status ObjCTypeEncoding::parseType(std::string_view encoding, size_t& curs
         case '[':
             return parseArray(encoding, start, cursor, out);
         case 'b': {
-            // Bitfields are represented as aggregate storage. They are uncommon
-            // in public Objective-C method signatures; layout is rounded to the
-            // minimum number of bytes and kept byte-aligned for safe marshalling.
             size_t bits = 0;
             bool sawDigit = false;
             while (cursor < encoding.size() && std::isdigit(static_cast<unsigned char>(encoding[cursor]))) {
