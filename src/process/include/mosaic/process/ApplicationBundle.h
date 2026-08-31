@@ -5,6 +5,7 @@
  *
  * Module: normalized metadata and executable resolution for Apple .app bundles.
  * Changelog:
+ * - 2026-08-31: expose minimum system version through shared bundle metadata.
  * - 2026-08-31: expose root-layout iOS/iPadOS bundles beside macOS Contents bundles.
  */
 #pragma once
@@ -28,6 +29,7 @@ struct ApplicationInfo {
     std::string version;
     std::string executableName;
     std::string executablePath;
+    std::string minimumSystemVersion;
     ApplicationBundleLayout layout = ApplicationBundleLayout::MacOSContents;
 
     [[nodiscard]] bool isNativeMobileApplication() const {
