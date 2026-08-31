@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared Apple guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-08-31 — resolve non-exported guest entry points through LC_MAIN after dlopen.
  * - 2026-08-31 — align Foundation and CoreFoundation main-bundle context for native guests.
  * - 2026-08-31 — activate/shutdown the shared per-window backend inside the generation-bound launch scope.
  * - 2026-08-31 — bootstrap native iOS/iPadOS apps in the existing generation-bound runner.
@@ -22,6 +23,11 @@ private func MosaicRunnerInstallGuestMainBundle(_ bundlePath: UnsafePointer<CCha
 
 @_silgen_name("MosaicAOTInstallGuestCFBundle")
 private func MosaicAOTInstallGuestCFBundle(_ bundlePath: UnsafePointer<CChar>) -> Int32
+
+@_silgen_name("MosaicAOTResolveGuestEntryPoint")
+private func MosaicAOTResolveGuestEntryPoint(
+    _ imagePath: UnsafePointer<CChar>
+) -> UnsafeMutableRawPointer?
 
 @_silgen_name("MosaicRunnerActivateNativeRuntimeBridge")
 private func MosaicRunnerActivateNativeRuntimeBridge()
@@ -288,8 +294,22 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         startedAt: startedAt,
                         to: responseURL
                     )
-                    guard let symbol = dlsym(handle, "main") else {
-                        throw self.runnerError("Il guest non esporta il simbolo main.")
+                    var symbol = dlsym(handle, "main")
+                    var entrySource = "exported-main"
+                    if symbol == nil {
+                        symbol = executableURL.path.withCString {
+                            MosaicAOTResolveGuestEntryPoint($0)
+                        }
+                        entrySource = "LC_MAIN"
+                    }
+                    guard let symbol else {
+                        throw self.runnerError(
+                            "Il guest non esporta main e non espone un LC_MAIN risolvibile."
+                        )
+                    }
+                    let entryDiagnostic = "[MosaicRunner] entry source=\(entrySource)\n"
+                    entryDiagnostic.withCString { bytes in
+                        _ = write(STDERR_FILENO, bytes, strlen(bytes))
                     }
 
                     typealias GuestMain = @convention(c) (
