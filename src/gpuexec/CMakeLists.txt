@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_gpuexec DEPS core graphics)
+mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
 if(APPLE)
     set_source_files_properties(src/MetalExecutionEngine.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
