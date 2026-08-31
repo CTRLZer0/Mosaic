@@ -7,6 +7,7 @@
  * Module: Bounded Android binary XML metadata reader for APK runtime selection
  *         and launch-component discovery.
  * Changelog:
+ * - 2026-08-31: include string_view explicitly for component resolution API.
  * - 2026-08-31: initial AndroidManifest.xml parser contract.
  */
 #pragma once
@@ -15,6 +16,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 
 #include <mosaic/core/Status.h>
 
