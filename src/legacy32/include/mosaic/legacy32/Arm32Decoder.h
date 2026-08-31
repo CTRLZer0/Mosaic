@@ -23,10 +23,17 @@ public:
                                   AOT32IRInstruction& out);
 
     /// Decode one 16-bit Thumb instruction. 32-bit Thumb-2 prefixes are
-    /// deliberately rejected here and must be routed to the future Thumb-2
-    /// decoder instead of being misinterpreted as Thumb-1 instructions.
+    /// deliberately rejected here and must be routed to decodeThumb32().
     static core::Status decodeThumb16(uint32_t guestPC,
                                       uint16_t instruction,
+                                      AOT32IRInstruction& out);
+
+    /// Decode one 32-bit Thumb-2 instruction represented as architectural
+    /// first/second halfwords (not a host-endian uint32_t). Initial coverage is
+    /// direct B.W and BL; unsupported encodings fail during AOT preparation.
+    static core::Status decodeThumb32(uint32_t guestPC,
+                                      uint16_t firstHalfword,
+                                      uint16_t secondHalfword,
                                       AOT32IRInstruction& out);
 
     /// Return 2 or 4 bytes according to the architectural Thumb prefix.
