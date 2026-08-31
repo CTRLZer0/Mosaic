@@ -5,6 +5,7 @@
  *
  * Module: writes bounded process-control requests into an exact runner lease.
  * Changelog:
+ * - 2026-08-31: wake the exact runner after publishing a termination request.
  * - 2026-08-29: make the iOS compilation boundary explicit.
  * - 2026-08-29: initial controlled termination request.
  */
@@ -15,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -85,6 +87,10 @@ BOOL MOSAICRequestGuestTermination(NSString* inputKey, NSString* reason) {
     close(fd);
     if (!ok) unlinkat(requestFD, "terminate.request", 0);
     close(requestFD);
+    if (ok) {
+        NSString* wakeName = [@"dev.mosaic.terminate." stringByAppendingString:inputKey];
+        (void)notify_post(wakeName.UTF8String);
+    }
     (void)slot; (void)generation;
     return ok;
 #else

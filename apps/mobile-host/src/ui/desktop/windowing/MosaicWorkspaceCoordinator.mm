@@ -100,6 +100,24 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     return windows;
 }
 
+- (nullable MosaicDesktopWindowView*)fullscreenWindowForSpaceIndex:(NSInteger)index {
+    NSString* identifier = [self identifierForSpaceIndex:index];
+    MosaicDesktopWindowView* fullscreen = nil;
+    NSInteger members = 0;
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        if (![window.spaceIdentifier isEqualToString:identifier] || window.isMinimized) continue;
+        ++members;
+        if (window.isZoomed) fullscreen = window;
+    }
+    return (fullscreen != nil && members == 1) ? fullscreen : nil;
+}
+
+- (NSString*)titleForSpaceIndex:(NSInteger)index {
+    MosaicDesktopWindowView* fullscreen = [self fullscreenWindowForSpaceIndex:index];
+    if (fullscreen.titleLabel.text.length > 0) return fullscreen.titleLabel.text;
+    return [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
+}
+
 - (void)persistWorkspaceMetadata {
     [NSUserDefaults.standardUserDefaults setInteger:self.spaceCount forKey:kWorkspaceSpaceCountKey];
     [NSUserDefaults.standardUserDefaults setInteger:self.currentSpaceIndex forKey:kWorkspaceCurrentSpaceKey];
@@ -115,6 +133,27 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [self rebuildMissionControlIfVisible];
     [NSNotificationCenter.defaultCenter
         postNotificationName:kWorkspaceDidChangeSpaceNotification object:self];
+}
+
+- (NSInteger)insertSpaceAfterIndex:(NSInteger)index {
+    if (self.spaceCount >= kWorkspaceMaximumSpaces) return -1;
+    const NSInteger clamped = MIN(MAX(index, 0), self.spaceCount - 1);
+    const NSInteger insertAt = clamped + 1;
+    for (MosaicDesktopWindowView* window in [self desktopWindows]) {
+        NSArray<NSString*>* components = [window.spaceIdentifier componentsSeparatedByString:@"."];
+        const NSInteger space = components.count == 2 ? components.lastObject.integerValue : 0;
+        if (space >= insertAt) {
+            window.spaceIdentifier = [self identifierForSpaceIndex:space + 1];
+        }
+    }
+    if (self.primarySpaceIndex >= insertAt) self.primarySpaceIndex += 1;
+    if (self.currentSpaceIndex >= insertAt) self.currentSpaceIndex += 1;
+    self.spaceCount += 1;
+    [self persistWorkspaceMetadata];
+    [self persistWindowState];
+    [self applyCurrentSpaceVisibility];
+    [self rebuildMissionControlIfVisible];
+    return insertAt;
 }
 
 - (void)removeCurrentSpace {
@@ -241,7 +280,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 
         UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
         UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
-        configuration.title = [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
+        configuration.title = [self titleForSpaceIndex:index];
         configuration.baseForegroundColor = current ? UIColor.whiteColor : UIColor.labelColor;
         configuration.contentInsets = NSDirectionalEdgeInsetsMake(6.0, 11.0, 6.0, 4.0);
         button.configuration = configuration;
@@ -251,6 +290,8 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
          forControlEvents:UIControlEventPrimaryActionTriggered];
         [pillContents addArrangedSubview:button];
 
+        const BOOL fullscreenSpace = [self fullscreenWindowForSpaceIndex:index] != nil;
+        if (!fullscreenSpace) {
         UIButton* primaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
         UIButtonConfiguration* primaryConfiguration =
             [UIButtonConfiguration plainButtonConfiguration];
@@ -288,6 +329,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
         [remove.widthAnchor constraintEqualToConstant:28.0].active = YES;
         [remove.heightAnchor constraintEqualToConstant:32.0].active = YES;
         [pillContents addArrangedSubview:remove];
+        }
 
         [NSLayoutConstraint activateConstraints:@[
             [pillContents.topAnchor constraintEqualToAnchor:spacePill.contentView.topAnchor],

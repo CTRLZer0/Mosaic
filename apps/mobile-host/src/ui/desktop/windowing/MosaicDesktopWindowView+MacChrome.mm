@@ -268,6 +268,15 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
     }
 
     BOOL expanded = visible && touchExpanded;
+    NSNumber* previousVisible = objc_getAssociatedObject(
+        self, kMosaicFullscreenChromeVisibleKey);
+    NSNumber* previousExpanded = objc_getAssociatedObject(
+        self, kMosaicFullscreenChromeTouchExpandedKey);
+    if (previousVisible != nil && previousExpanded != nil &&
+        previousVisible.boolValue == visible &&
+        previousExpanded.boolValue == expanded) {
+        return;
+    }
     objc_setAssociatedObject(self, kMosaicFullscreenChromeVisibleKey, @(visible),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, kMosaicFullscreenChromeTouchExpandedKey, @(expanded),
@@ -329,6 +338,13 @@ static id _Nullable MOSAICSafeValueForKey(id object, NSString* key) {
 }
 
 - (void)mosaic_setFullscreenPresentation:(BOOL)fullscreen {
+    NSNumber* previousPresentation = objc_getAssociatedObject(
+        self, kMosaicFullscreenPresentationKey);
+    if (previousPresentation != nil &&
+        previousPresentation.boolValue == fullscreen) {
+        return;
+    }
+
     UIVisualEffectView* titleBar = MOSAICSafeValueForKey(self, @"titleBar");
     UIVisualEffectView* materialView = MOSAICSafeValueForKey(self, @"materialView");
     UIImageView* resizeHandle = MOSAICSafeValueForKey(self, @"resizeHandle");

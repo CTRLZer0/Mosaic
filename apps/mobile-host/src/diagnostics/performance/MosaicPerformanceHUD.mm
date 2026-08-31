@@ -116,6 +116,7 @@ static NSUInteger MOSAICCurrentProcessRSSMB(void) {
 @property(nonatomic, assign) double measuredFPS;
 @property(nonatomic, assign) CFTimeInterval lastFrameTime;
 @property(nonatomic, assign) uint64_t trackedQtWindowID;
+- (void)noteFramePublishedAt:(CFTimeInterval)now;
 @property(nonatomic, assign) double guestCPUPercent;
 @property(nonatomic, assign) NSUInteger guestRSSMB;
 @property(nonatomic, assign) NSUInteger guestAvailableMB;
@@ -386,6 +387,10 @@ static NSUInteger MOSAICCurrentProcessRSSMB(void) {
     [constraints addObject:[self.cardView.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-8.0]];
     self.positionConstraints = constraints;
     [NSLayoutConstraint activateConstraints:constraints];
+}
+
+- (void)notePresentedFrame {
+    [self noteFramePublishedAt:CACurrentMediaTime()];
 }
 
 - (void)noteGuestOutput:(NSString*)output {
