@@ -3,11 +3,12 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: joins APK/DEX/ELF preflight, the Mosaic-backed Android platform
- *         services and launcher Activity lifecycle into one runtime session.
- *         Windowing, transport, VFS and sandbox state remain owned by the
- *         existing Mosaic subsystems.
+ * Module: joins APK/DEX/ELF preflight, interpreted lifecycle execution, the
+ *         Mosaic-backed Android platform services and launcher Activity window
+ *         lifecycle into one runtime session. Windowing, transport, VFS and
+ *         sandbox state remain owned by existing Mosaic subsystems.
  * Changelog:
+ * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: retain launcher class ownership and resolved app-side onCreate override.
  * - 2026-08-31: initial prepared-package and launcher-session contract.
  */
@@ -22,6 +23,7 @@
 
 #include <mosaic/android/AndroidActivityWindow.h>
 #include <mosaic/android/AndroidElf.h>
+#include <mosaic/android/AndroidExecution.h>
 #include <mosaic/android/AndroidLaunch.h>
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/android/DexFile.h>
@@ -78,8 +80,8 @@ struct AndroidRuntimeSessionConfig {
 };
 
 /// One Android package invocation. The session owns a stable-address platform
-/// backend and at most one launcher Activity window; Activity geometry/focus
-/// remain authoritative in Mosaic WindowServer.
+/// backend, one interpreted execution context and at most one launcher Activity
+/// window. Activity geometry/focus remain authoritative in Mosaic WindowServer.
 class AndroidRuntimeSession {
 public:
     AndroidRuntimeSession() = default;
@@ -98,9 +100,9 @@ public:
                                AndroidRuntimeSessionConfig config,
                                AndroidRuntimeSession& out);
 
-    /// Creates/starts/resumes the MAIN/LAUNCHER Activity. The operation is
-    /// retryable after presentation backpressure and never allocates a second
-    /// WindowServer identity for the same launcher.
+    /// Creates the launcher WindowServer identity, executes app-defined
+    /// onCreate once, then starts/resumes the Activity. Presentation retries do
+    /// not rerun application lifecycle bytecode.
     core::Status launch();
     core::Status pause();
     core::Status resume();
@@ -120,6 +122,10 @@ public:
     const AndroidPreparedPackage& package() const noexcept { return package_; }
     const MosaicAndroidBackend* backend() const noexcept { return backend_.get(); }
     MosaicAndroidBackend* backend() noexcept { return backend_.get(); }
+    const AndroidExecutionContext* execution() const noexcept { return execution_.get(); }
+    AndroidExecutionContext* execution() noexcept { return execution_.get(); }
+    AndroidObjectHandle launcherActivityHandle() const noexcept { return launcherActivityHandle_; }
+    bool launcherOnCreateExecuted() const noexcept { return launcherOnCreateExecuted_; }
     const AndroidActivityWindowSession* launcherWindow() const noexcept {
         return launcherCreated_ ? &launcher_ : nullptr;
     }
@@ -132,12 +138,16 @@ public:
 
 private:
     core::Status ensureLauncherWindow();
+    core::Status ensureLauncherOnCreate();
     void synchronizeStateFromLauncher() noexcept;
 
     AndroidPreparedPackage package_;
     AndroidRuntimeSessionConfig config_;
     std::unique_ptr<MosaicAndroidBackend> backend_;
+    std::shared_ptr<AndroidExecutionContext> execution_;
     AndroidActivityWindowSession launcher_;
+    AndroidObjectHandle launcherActivityHandle_ = 0;
+    bool launcherOnCreateExecuted_ = false;
     bool launcherCreated_ = false;
     AndroidRuntimeSessionState state_ = AndroidRuntimeSessionState::Terminated;
 };
