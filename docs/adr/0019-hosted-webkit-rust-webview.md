@@ -4,95 +4,119 @@ Status: proposed
 
 ## Context
 
-Tauri desktop applications on macOS are not a second browser stack. Their Wry layer ultimately builds a `WKWebView`, configures WebKit custom URL schemes and user scripts, and connects the JavaScript side to Rust through WebKit script-message callbacks. Reimplementing HTML/CSS/JavaScript, networking, media or GPU composition in Mosaic would therefore duplicate work that already exists in iPadOS WebKit and would create a permanently divergent browser surface.
+Tauri desktop applications on macOS are not a second browser stack. Wry ultimately builds a `WKWebView`, configures WebKit custom URL schemes and user scripts, and connects JavaScript to Rust through WebKit callbacks. Reimplementing HTML/CSS/JavaScript, networking, media or GPU composition in Mosaic would duplicate iPadOS WebKit and create a permanently divergent browser surface.
 
-Mosaic also cannot simply instantiate the iOS `WKWebView` inside an AOT runner. The guest is compiled against the macOS Wry/AppKit object graph while Mosaic's guest `NSView` is a virtual desktop object, not a UIKit view. A runner-local `WKWebView` would render in the extension process and would then require an additional capture/copy/presentation path. That violates the native-first compatibility model and wastes both memory and GPU bandwidth.
+Mosaic also cannot simply instantiate an iOS `WKWebView` inside an AOT runner. The guest expects the macOS Wry/AppKit object graph while Mosaic's guest `NSView` is a virtual desktop object, not a UIKit view. A runner-local browser would require another capture/copy/presentation path and would waste memory and GPU bandwidth.
+
+`main` now also treats runner transport identities as strict leases: valid keys encode slot and generation, and legacy shared app-group fallbacks are rejected. Hosted WebKit follows the same rule rather than inventing a second lifetime namespace.
 
 ## Decision
 
 Mosaic treats desktop WebKit as a **hosted native provider**:
 
 1. The guest receives a narrow desktop-shaped WebKit facade sufficient for Wry/Tauri contracts.
-2. The facade never implements browser behavior. It serializes lifecycle/configuration commands onto the existing generation-bound Mosaic control path.
-3. `MosaicGuestConsoleController+LiveConsole` remains the single parser for guest presentation markers. Hosted-WebKit messages are another presentation record handled by that parser rather than a new competing transport or swizzle.
-4. The mobile host owns exactly one real iPadOS `WKWebView` for each guest WebView identity. WebKit continues to own DOM, JavaScript, CSS, media, URL loading, accessibility and GPU composition.
-5. JavaScript message callbacks, navigation notifications and custom-scheme requests travel back to the guest over the existing bounded JSON control lane identified by the runner generation/input key.
-6. Custom-scheme response bodies and large cookie snapshots use generation-scoped sidecar files instead of copying large assets through stdout/JSON. The control record contains only the relative sidecar identity and metadata.
-7. `WKWebsiteDataStore` is also hosted. Cookie get/set/delete and browsing-data clearing execute against the data store of the native host WebView; the guest object is only an ABI/callback proxy.
-8. Wry's default, non-persistent and identifier-backed data-store choices are forwarded as creation metadata and are applied to the native `WKWebViewConfiguration` before the host calls `initWithFrame:configuration:`. Mosaic does not rebuild a live WebView to change storage identity.
-9. No Tauri application name, bundle identifier or version is special-cased. The boundary is framework-level and is reusable by Wry and other Rust applications that consume the same WebKit/AppKit contracts.
+2. The facade never implements browser behavior. It serializes lifecycle/configuration commands onto Mosaic's existing generation-bound control path.
+3. `MosaicGuestConsoleController+LiveConsole` remains the single parser for guest stdout presentation markers. It recognizes the WebKit marker and delegates the decoded line through a narrow provider API; the provider itself is compiled as a separate mobile-host translation unit.
+4. The mobile host owns exactly one real iPadOS `WKWebView` for each guest WebView identity. DOM, JavaScript, CSS, media, URL loading, accessibility, text input, scrolling and GPU composition remain native WebKit behavior.
+5. JavaScript callbacks, navigation notifications and custom-scheme requests return through the existing generation-bound JSON control lane.
+6. Custom-scheme response bodies and large cookie snapshots use generation-scoped sidecars instead of copying large assets through stdout/JSON.
+7. `WKWebsiteDataStore` is hosted too. Cookie get/set/delete and browsing-data clearing execute against the data store of the exact native host WebView; the guest object is only an ABI/callback proxy.
+8. Wry creation settings are sent as one allowlisted `webViewConfiguration` envelope. The host buffers the preceding `create`, user-script and message-handler records until this envelope arrives, applies it to `WKWebViewConfiguration`, and only then constructs the real WebView.
+9. Native creation is deterministic. There is no timing fallback and Mosaic never globally replaces the implementation of the system `WKWebView initWithFrame:configuration:` method.
+10. No Tauri application name, bundle identifier or version is special-cased. The boundary is framework-level and reusable by other Rust applications consuming the same WebKit/AppKit contracts.
+
+## Creation configuration
+
+Wry configures WebKit before creating its WebView. Mosaic preserves that ordering even though the real WebView lives in another process.
+
+The guest emits `create` first because that is where the Mosaic facade obtains its WebView identity. Any immediately following scripts/handlers are temporarily buffered by the host. After the facade constructor returns through the Rust/Objective-C wrapper chain, it emits exactly one `webViewConfiguration` record containing reviewed, serializable creation metadata.
+
+The initial envelope covers:
+
+- default, non-persistent or identifier-backed `WKWebsiteDataStore` mode;
+- `allowsContentJavaScript`;
+- audiovisual media user-action policy;
+- app-bound-domain navigation mode when requested;
+- element fullscreen support;
+- reviewed Wry preference keys such as picture-in-picture, fullscreen fallback, inactive scheduling policy, tab focus and developer extras;
+- reviewed configuration keys such as background drawing and inline media playback.
+
+The host uses an explicit allowlist. Arbitrary guest KVC is never forwarded into the host process. Non-default storage modes fail closed when the corresponding native WebKit API is unavailable instead of silently changing persistence semantics.
+
+## Runner lease binding
+
+Every hosted-WebView record carries the same `inputKey` used by the active runner lease. The host validates it with `MOSAICRunnerTransportKeyParse` and resolves the slot app-group with `MOSAICRunnerAppGroupForInputKey` before materializing a WebView.
+
+A malformed, legacy or stale key cannot create host WebKit state. Subsequent records must match the exact key stored on that state. A callback from an older slot generation therefore cannot be delivered to a later guest reusing the slot.
+
+Sidecars live under the exact slot app-group and generation key and are removed by the receiver after consumption.
 
 ## Rust-specific compatibility rules
 
-Tauri is the first consumer, but the bridge deliberately treats Rust/`objc2` behavior as a compatibility class rather than as an application hack:
+Tauri is the first consumer, but the bridge treats Rust/`objc2` behavior as a compatibility class rather than as application hacks:
 
-- Objective-C class and selector ABIs exposed to Rust must be exact; a permissive `forwardInvocation:` fallback is not an acceptable substitute for typed Wry calls.
-- Blocks supplied by Rust are retained only for the lifetime required by the matching asynchronous WebKit operation and are completed at most once.
-- Script-message and custom-scheme delegate objects keep the same ownership semantics expected by `objc2`/Wry.
-- The guest WebView registry uses weak values. Rust/Wry object ownership, rather than a Mosaic registry entry, controls when the facade dies; destruction also invalidates pending custom-scheme tasks.
-- `didCommitNavigation`, navigation-response policy, back/forward state, page title updates and web-content-process termination are forwarded because Wry uses them for script injection, download policy and lifecycle callbacks.
-- Modern `-[NSApplication activate]` reuses Mosaic's existing AppKit activation state rather than introducing a Tauri-specific application path.
-- Wry synchronously waits for some Cocoa operations while pumping `NSRunLoop`. Mosaic services the existing generation-bound control plane during those bounded run-loop waits so asynchronous host callbacks can complete without a special cookie thread or second transport.
-- A stale callback must be rejected when its WebView ID or runner generation no longer exists. It must never be delivered to a later guest reusing a slot.
-- Rust panic/abort/process-exit behavior stays under the existing embedded-exit guard; Hosted WebKit does not add a second termination mechanism.
-- Unsupported WebKit selectors fail visibly in diagnostics instead of being silently fabricated.
+- Objective-C class and selector ABIs exposed to Rust must be exact; permissive `forwardInvocation:` fallback is not an acceptable replacement for typed Wry calls.
+- Blocks supplied by Rust are retained only for the matching asynchronous operation and complete at most once.
+- Script-message and custom-scheme delegate ownership follows the semantics expected by Wry/`objc2`.
+- The guest WebView registry uses weak values so Rust/Wry ownership controls facade lifetime; destruction invalidates pending custom-scheme tasks.
+- `didCommitNavigation`, navigation-response policy, back/forward state, title updates and web-content-process termination are forwarded because Wry relies on them for injection, downloads and lifecycle callbacks.
+- Modern `-[NSApplication activate]` reuses Mosaic's generic AppKit activation state.
+- Wry synchronously waits for some Cocoa operations while pumping `NSRunLoop`. Mosaic services the existing control lane during those bounded waits so native callbacks can complete without a special cookie thread or second transport.
+- Rust panic/abort/process-exit behavior remains under the existing embedded-exit guard.
+- Unsupported WebKit selectors fail visibly rather than being silently fabricated.
 
-These rules form the initial `Rust ↔ Objective-C` edge-case policy for Mosaic and can later be reused by non-Tauri Rust frameworks.
+These are the first reusable `Rust ↔ Objective-C` edge-case rules for Mosaic.
 
 ## Transport contract
 
-Guest → host messages are one-line JSON records prefixed with:
+Guest → host messages are one-line JSON records prefixed with `__MOSAIC_WEBVIEW__`. Current operations include:
 
-`__MOSAIC_WEBVIEW__`
+- `create`, `webViewConfiguration`, `destroy`, `setFrame`, `setVisible`;
+- `addUserScript`, `addScriptMessageHandler` and their removals;
+- `navigate`, `loadHTML`, `evaluateJavaScript`, reload/back/forward;
+- `schemeResponse`, `schemeData`, `schemeFinish`, `schemeFailure`;
+- navigation decisions;
+- `cookieGetAll`, `cookieSet`, `cookieDelete`, `dataStoreClear`;
+- typed runtime settings such as page zoom, user agent and inspectability.
 
-Every record contains a protocol version, WebView ID, operation and generation-bound `inputKey`. The current operations include:
+Host → guest events reuse `MOSAICSendGuestInputEvent`:
 
-- `create`, `destroy`, `setFrame`, `setVisible`
-- `addUserScript`, `addScriptMessageHandler`
-- `navigate`, `loadHTML`, `evaluateJavaScript`
-- `schemeResponse`, `schemeData`, `schemeFinish`, `schemeFailure`
-- `navigationDecision`
-- `cookieGetAll`, `cookieSet`, `cookieDelete`, `dataStoreClear`
-- `dataStoreConfiguration`
-- typed settings such as page zoom, user agent and inspectability
+- `webViewScriptMessage`;
+- `webViewSchemeRequest`, `webViewSchemeStop`;
+- `webViewNavigationPolicy`, `webViewNavigationResponsePolicy`, `webViewNavigationEvent`;
+- `webViewJavaScriptResult`;
+- `webViewState`, `webViewTitleChanged`, `webViewContentProcessTerminated`;
+- `webViewCookieResult`, `webViewCookieAck`, `webViewDataStoreAck`.
 
-Host → guest events reuse `MOSAICSendGuestInputEvent` and therefore the existing generation-bound control channel:
+The protocol is intentionally independent of Tauri versions.
 
-- `webViewScriptMessage`
-- `webViewSchemeRequest`, `webViewSchemeStop`
-- `webViewNavigationPolicy`, `webViewNavigationResponsePolicy`, `webViewNavigationEvent`
-- `webViewJavaScriptResult`
-- `webViewState`, `webViewTitleChanged`, `webViewContentProcessTerminated`
-- `webViewCookieResult`, `webViewCookieAck`, `webViewDataStoreAck`
+## Integration with the mobile host
 
-The bridge protocol is intentionally independent of Tauri versions.
+Hosted WebKit is compiled as `MosaicGuestConsoleController+HostedWebView.mm` and appears explicitly in `MOSAIC_MOBILE_HOST_SOURCES`. `LiveConsole` imports only `MosaicGuestConsoleController+HostedWebView.h` and calls `MOSAICConsumeHostedWebViewRunnerLine` for matching records.
 
-## Native data-store creation
-
-Wry selects its `WKWebsiteDataStore` before creating the WebView. Mosaic preserves that ordering. The guest emits a `create` record followed immediately by a small `dataStoreConfiguration` record. The host temporarily buffers pre-create WebKit records for that WebView identity, applies the selected data-store mode to the native `WKWebViewConfiguration`, then materializes the single real WKWebView and replays the already-buffered user scripts/message handlers.
-
-A short bounded fallback creates a default-store WebView for older compatible guests that do not emit data-store metadata. A late metadata record never causes Mosaic to destroy and recreate an already-live native WebView.
+This keeps the existing output parser authoritative while decoupling WebKit implementation churn from TextKit/HUD fixes. It also means the new bounded-console and scroll-stability changes from `main` are preserved unchanged around the small delegation point.
 
 ## Security and lifecycle
 
-The `inputKey` is part of every hosted-WebView identity. Host state is discarded with the guest controller/session, and incoming events are rejected unless both WebView ID and generation key match. Sidecar paths are generated by Mosaic, contain no guest-provided path components, live below the runner application-group container, and are removed by the receiving side after consumption.
-
-Arbitrary guest KVC is not forwarded into the host. Only explicitly reviewed WebKit keys required by the framework contract are allowlisted; for example Wry's `drawsBackground` setting is handled semantically while unrelated keys remain guest-local/unsupported.
-
-Custom-scheme requests do not grant the host arbitrary access to guest files. The Rust/Wry handler remains the authority that produces a response; the host only transfers that response into native WebKit.
+- Host state exists only for a validated slot+generation lease.
+- Sidecar path components are Mosaic-generated and constrained to the lease directory.
+- Arbitrary KVC is not forwarded; only reviewed Wry keys are mapped.
+- Custom-scheme requests do not grant the host arbitrary guest file access. The Rust handler remains the authority producing the response.
+- Navigation-policy blocks have bounded fallback behavior only while the exact hosted state is live.
+- Destroying a hosted WebView removes native presentation state and invalidates pending callbacks/tasks.
 
 ## Validation
 
-`tests/hosted_webkit_contract.py` locks the architecture invariants: native WebKit may only be materialized in the mobile host, desktop WebKit continues to route through `MosaicAppKitCompat`, Rust lifetime/navigation contracts must remain present, cookie/data-store operations must stay host-backed, and data-store mode changes may not rebuild a live native WebView.
+`tests/hosted_webkit_contract.py` locks the architecture invariants: native WebKit may only be materialized in the mobile host, the provider must remain a separate source module, `LiveConsole` may not include the implementation, creation must be slot-bound and deterministic, the old timed/global data-store hooks must remain deleted, Rust lifetime/navigation contracts must remain present, and cookie/data-store operations must remain host-backed.
 
-`.github/workflows/hosted-webkit-contract.yml` additionally syntax-checks the composed guest facade against the iPhoneOS SDK. This workflow intentionally uses the same dependency-free checkout pattern as Mosaic's existing CI.
+`.github/workflows/hosted-webkit-contract.yml` syntax-checks the composed facade against the iPhoneOS SDK and runs the structural contract tests.
 
 ## Consequences
 
-- Tauri gets native iPad WebKit quality and performance with no browser engine port.
-- Touch, keyboard, text input, accessibility, scrolling and WebKit compositing stay native rather than being translated through the desktop framebuffer input path.
-- Cookie and browsing-data behavior is owned by the same native WebKit data store that performs URL loading; Mosaic does not maintain a competing persistent cookie database.
-- Incognito and profile-backed Wry configurations preserve their native WebKit storage model.
-- Mosaic gains a reusable Rust/Objective-C compatibility boundary that exposes real ownership, callback, run-loop and threading edge cases early.
-- The compatibility surface remains smaller than the WebKit API. Features not exercised by Wry/Tauri should be added as typed semantic adapters only when a real framework contract requires them.
-- A future direct in-process native provider can replace the transport without changing the guest-facing WebKit contract if Mosaic's runner isolation model changes.
+- Tauri gets native iPad WebKit quality and performance without a browser-engine port.
+- Touch, keyboard, text input, accessibility, scrolling and WebKit compositing stay native.
+- Cookie and browsing-data behavior belongs to the same native WebKit data store that performs URL loading.
+- Incognito and identifier-backed profiles preserve their native storage model.
+- The bridge follows Mosaic's slot lease/security model instead of carrying legacy shared transport fallbacks forward.
+- New Wry preferences can be added as small reviewed semantic adapters rather than application-specific shims.
+- Mosaic gains a reusable Rust/Objective-C compatibility boundary that exposes ownership, callback, run-loop and threading edge cases early.
