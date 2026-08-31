@@ -65,6 +65,7 @@
 #undef MosaicHostedWebViewHandleControlPayload
 
 #include "MosaicHostedWebKitSharedDataStore.inc"
+#include "MosaicHostedWebKitProcessPool.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitNewWindows.inc"
