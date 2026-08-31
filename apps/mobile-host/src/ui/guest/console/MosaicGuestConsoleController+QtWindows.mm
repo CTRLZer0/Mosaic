@@ -1,34 +1,27 @@
 /*
- * Mosaic — native Qt multi-window surface presentation.
+ * Mosaic — Qt QPA window adapter.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: presents each QPA top-level window as an independent IOSurface-backed
- * Metal view, preserving guest geometry, visibility and stacking instead of
- * collapsing all Qt backing stores into the last published surface.
+ * Module: maps Qt/QPA top-level window metadata onto Mosaic's protocol-neutral
+ *         guest window compositor. The underlying compositor is shared with
+ *         Android and future runtimes so the FreeCAD-validated presentation
+ *         path remains authoritative.
  * Changelog:
- * - 2026-08-30 — scope the layout hook to MosaicGuestConsoleController without mutating UIViewController.
- * - 2026-08-30 — relayout every Qt window after host bounds/split-view/orientation changes.
+ * - 2026-08-31: route Qt through MosaicGuestWindowCompositor.
+ * - 2026-08-30: scope the layout hook to MosaicGuestConsoleController.
+ * - 2026-08-30: relayout every window after host geometry changes.
  */
 #import "MosaicGuestConsoleController.h"
 
+#import "MosaicGuestWindowCompositor.h"
 #import "MosaicMetalSurfaceView.h"
 
 #import <objc/runtime.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
-
-@interface MosaicQtWindowSurfaceRecord : NSObject
-@property(nonatomic, strong) MosaicMetalSurfaceView* surfaceView;
-@property(nonatomic, assign) CGRect logicalFrame;
-@property(nonatomic, assign) NSInteger zOrder;
-@property(nonatomic, assign) BOOL visible;
-@end
-
-@implementation MosaicQtWindowSurfaceRecord
-@end
+static const void* kMosaicGuestWindowCompositorKey = &kMosaicGuestWindowCompositorKey;
 
 @interface MosaicGuestConsoleController (MosaicQtWindowsPrivate)
 @property(nonatomic, strong) UITextView* consoleView;
@@ -48,14 +41,13 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         const SEL originalSelector = @selector(viewDidLayoutSubviews);
-        const SEL replacementSelector = @selector(mosaic_qtViewDidLayoutSubviews);
+        const SEL replacementSelector = @selector(mosaic_guestWindowViewDidLayoutSubviews);
         Method original = class_getInstanceMethod(self, originalSelector);
         Method replacement = class_getInstanceMethod(self, replacementSelector);
         if (original == NULL || replacement == NULL) return;
 
         // viewDidLayoutSubviews is commonly inherited from UIViewController.
-        // Add our implementation directly to this class first; only exchange
-        // implementations when the controller already owns an override.
+        // Scope the hook to the guest controller instead of mutating UIKit.
         if (class_addMethod(self, originalSelector,
                             method_getImplementation(replacement),
                             method_getTypeEncoding(replacement))) {
@@ -68,47 +60,23 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
     });
 }
 
-- (NSMutableDictionary<NSNumber*, MosaicQtWindowSurfaceRecord*>*)mosaic_qtWindowRecords {
-    NSMutableDictionary* records = objc_getAssociatedObject(self, kMosaicQtWindowRecordsKey);
-    if (records != nil) return records;
-    records = [NSMutableDictionary dictionary];
-    objc_setAssociatedObject(self, kMosaicQtWindowRecordsKey, records,
+- (MosaicGuestWindowCompositor*)mosaic_guestWindowCompositor {
+    MosaicGuestWindowCompositor* compositor = objc_getAssociatedObject(
+        self, kMosaicGuestWindowCompositorKey);
+    if (compositor != nil) return compositor;
+
+    compositor = [[MosaicGuestWindowCompositor alloc]
+        initWithCanvasView:self.guestCanvasView
+          inputOverlayView:self.guestImageView];
+    objc_setAssociatedObject(self, kMosaicGuestWindowCompositorKey, compositor,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return records;
+    return compositor;
 }
 
-- (CGRect)mosaic_qtHostFrameForLogicalFrame:(CGRect)frame screenSize:(CGSize)screenSize {
-    const CGSize bounds = self.guestCanvasView.bounds.size;
-    if (screenSize.width <= 0.0 || screenSize.height <= 0.0 ||
-        bounds.width <= 0.0 || bounds.height <= 0.0) return CGRectZero;
-    const CGFloat scale = MIN(bounds.width / screenSize.width,
-                              bounds.height / screenSize.height);
-    const CGSize fitted = CGSizeMake(screenSize.width * scale, screenSize.height * scale);
-    const CGPoint origin = CGPointMake((bounds.width - fitted.width) * 0.5,
-                                       (bounds.height - fitted.height) * 0.5);
-    return CGRectMake(origin.x + frame.origin.x * scale,
-                      origin.y + frame.origin.y * scale,
-                      MAX(1.0, frame.size.width * scale),
-                      MAX(1.0, frame.size.height * scale));
-}
-
-- (void)mosaic_layoutQtWindowSurfaces {
-    if (self.guestLogicalSize.width <= 0.0 || self.guestLogicalSize.height <= 0.0) return;
-    NSMutableDictionary<NSNumber*, MosaicQtWindowSurfaceRecord*>* records =
-        [self mosaic_qtWindowRecords];
-    for (MosaicQtWindowSurfaceRecord* record in records.allValues) {
-        record.surfaceView.frame = [self mosaic_qtHostFrameForLogicalFrame:record.logicalFrame
-                                                                 screenSize:self.guestLogicalSize];
-        record.surfaceView.layer.zPosition = (CGFloat)record.zOrder;
-        record.surfaceView.hidden = !record.visible;
-    }
-    if (records.count > 0) [self.guestCanvasView bringSubviewToFront:self.guestImageView];
-}
-
-- (void)mosaic_qtViewDidLayoutSubviews {
+- (void)mosaic_guestWindowViewDidLayoutSubviews {
     // Calls the original/inherited implementation after the local hook above.
-    [self mosaic_qtViewDidLayoutSubviews];
-    [self mosaic_layoutQtWindowSurfaces];
+    [self mosaic_guestWindowViewDidLayoutSubviews];
+    [[self mosaic_guestWindowCompositor] layoutSurfaces];
 }
 
 - (void)mosaic_presentQtWindowSurfaceWithID:(uint32_t)surfaceID
@@ -146,43 +114,28 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
     }
     if (windowID == 0 || screenWidth <= 0 || screenHeight <= 0) return;
 
-    NSMutableDictionary<NSNumber*, MosaicQtWindowSurfaceRecord*>* records =
-        [self mosaic_qtWindowRecords];
-    NSNumber* key = @(windowID);
-    MosaicQtWindowSurfaceRecord* record = records[key];
+    MosaicGuestWindowCompositor* compositor = [self mosaic_guestWindowCompositor];
+    const CGSize logicalScreenSize = CGSizeMake((CGFloat)screenWidth, (CGFloat)screenHeight);
+    [compositor presentSurfaceWithID:surfaceID
+                               width:surfaceWidth
+                              height:surfaceHeight
+                            windowID:windowID
+                        logicalFrame:CGRectMake((CGFloat)x, (CGFloat)y,
+                                                (CGFloat)MAX(1, windowWidth),
+                                                (CGFloat)MAX(1, windowHeight))
+                              zOrder:zOrder
+                             visible:visible
+                               alive:alive
+                   logicalScreenSize:logicalScreenSize];
 
-    if (!alive) {
-        if (record != nil) {
-            [record.surfaceView clearSurface];
-            [record.surfaceView removeFromSuperview];
-            [records removeObjectForKey:key];
-        }
-        return;
-    }
-
-    self.guestLogicalSize = CGSizeMake((CGFloat)screenWidth, (CGFloat)screenHeight);
+    if (!alive) return;
+    self.guestLogicalSize = logicalScreenSize;
     if (inputKey.length > 0) self.guestInputKey = inputKey;
 
-    if (record == nil) {
-        // A metadata-only record can precede the first backing-store/GL flush.
-        // Delay view allocation until an IOSurface actually exists.
-        if (surfaceID == 0 || surfaceWidth == 0 || surfaceHeight == 0) {
-            [self mosaic_layoutQtWindowSurfaces];
-            return;
-        }
-        record = [[MosaicQtWindowSurfaceRecord alloc] init];
-        record.surfaceView = [[MosaicMetalSurfaceView alloc] initWithFrame:CGRectZero];
-        record.surfaceView.userInteractionEnabled = NO;
-        record.surfaceView.autoresizingMask = UIViewAutoresizingNone;
-        [self.guestCanvasView addSubview:record.surfaceView];
-        records[key] = record;
-    }
-
-    record.logicalFrame = CGRectMake((CGFloat)x, (CGFloat)y,
-                                     (CGFloat)MAX(1, windowWidth),
-                                     (CGFloat)MAX(1, windowHeight));
-    record.zOrder = zOrder;
-    record.visible = visible;
+    // Metadata can arrive before a window publishes its first backing store.
+    // Preserve the old behavior: do not switch away from console UI until the
+    // compositor owns at least one real IOSurface-backed window.
+    if (!compositor.hasWindows) return;
 
     self.consoleView.hidden = YES;
     self.guestSurfaceView.hidden = NO;
@@ -190,39 +143,18 @@ static const void* kMosaicQtWindowRecordsKey = &kMosaicQtWindowRecordsKey;
     self.guestCloseButton.hidden = NO;
     [self.activityView stopAnimating];
 
-    // The legacy single-surface path must not compete with the Qt compositor.
+    // The legacy single-surface path must never compete with per-window guest
+    // composition. Qt and Android both use this same authoritative backend.
     self.guestMetalView.hidden = YES;
     [self.guestMetalView clearSurface];
     self.guestImageView.image = nil;
     self.guestImageView.hidden = NO;
-
-    [self mosaic_layoutQtWindowSurfaces];
-    if (surfaceID != 0 && surfaceWidth != 0 && surfaceHeight != 0) {
-        [record.surfaceView presentIOSurfaceWithID:surfaceID
-                                            width:surfaceWidth
-                                           height:surfaceHeight];
-    }
-
-    // Input remains one transparent full-screen overlay so Mosaic's existing
-    // coordinate mapper sends screen-space coordinates back to the QPA. Keep
-    // it above every per-window Metal layer while preserving Qt z-order below.
-    [self.guestCanvasView bringSubviewToFront:self.guestImageView];
+    [compositor layoutSurfaces];
     if (!self.guestImageView.isFirstResponder) [self.guestImageView becomeFirstResponder];
 }
 
 - (void)mosaic_clearQtWindowSurfaces {
-    if (!NSThread.isMainThread) {
-        __weak __typeof__(self) weakSelf = self;
-        dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf mosaic_clearQtWindowSurfaces]; });
-        return;
-    }
-    NSMutableDictionary<NSNumber*, MosaicQtWindowSurfaceRecord*>* records =
-        [self mosaic_qtWindowRecords];
-    for (MosaicQtWindowSurfaceRecord* record in records.allValues) {
-        [record.surfaceView clearSurface];
-        [record.surfaceView removeFromSuperview];
-    }
-    [records removeAllObjects];
+    [[self mosaic_guestWindowCompositor] clearSurfaces];
 }
 
 @end
