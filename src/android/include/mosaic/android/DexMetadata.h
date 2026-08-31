@@ -7,6 +7,7 @@
  *         prototypes and encoded class_data methods. This is the metadata
  *         bridge between APK launch descriptors and the bytecode interpreter.
  * Changelog:
+ * - 2026-08-31: expose multidex class ownership lookup for launcher preflight.
  * - 2026-08-31: initial class hierarchy and defined-method lookup contract.
  */
 #pragma once
@@ -40,6 +41,11 @@ struct DexMethodDefinition {
     std::string prototypeDescriptor;
 };
 
+struct DexApkClassDefinition {
+    std::string dexEntryName;
+    DexClassDefinition definition;
+};
+
 struct DexApkMethodDefinition {
     std::string dexEntryName;
     DexMethodDefinition method;
@@ -55,6 +61,12 @@ core::Status makeDexTypeDescriptor(std::string_view javaName,
 core::Status findDexClassDefinition(std::span<const uint8_t> dex,
                                     std::string_view classDescriptor,
                                     DexClassDefinition& out);
+
+/// Searches a multidex APK for the class that owns `classDescriptor`.
+core::Status findDexClassDefinitionFromApk(const std::filesystem::path& apkPath,
+                                           const std::vector<std::string>& dexEntries,
+                                           std::string_view classDescriptor,
+                                           DexApkClassDefinition& out);
 
 /// Resolves one method encoded in the class_data_item of `classDescriptor`.
 /// `prototypeDescriptor` uses JVM/DEX notation, for example
