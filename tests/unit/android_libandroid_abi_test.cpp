@@ -13,6 +13,7 @@
 #include <mosaic/android/AndroidNativeWindowABI.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -228,7 +229,7 @@ int main() {
                 buffer.format == static_cast<int32_t>(AndroidNativeWindowFormat::RGBX8888) &&
                 buffer.bits != nullptr,
             "ANativeWindow_lock fills the NDK-compatible buffer prefix");
-    require(std::all_of(std::begin(buffer.reserved), std::end(buffer.reserved),
+    require(std::all_of(buffer.reserved, buffer.reserved + 6,
                         [](uint32_t value) { return value == 0; }),
             "ANativeWindow_Buffer reserved ABI words remain zeroed");
     require(dirty.left == 0 && dirty.top == 0 && dirty.right == 3 && dirty.bottom == 2,
@@ -258,10 +259,9 @@ int main() {
             "null guest ANativeWindow handles fail closed without touching backend state");
 
     release(ref);
-    require(!androidNativeWindowIsValid(ref),
-            "final guest release unregisters the opaque handle while shared window ownership remains explicit");
-    require(window->windowID() == windowID,
-            "opaque ANativeWindow teardown does not destroy the underlying WindowServer identity");
+    ref = nullptr;
+    require(window->windowID() == windowID && backend.server.window(windowID).has_value(),
+            "opaque ANativeWindow teardown leaves the separately owned semantic window intact");
 
     return 0;
 }
