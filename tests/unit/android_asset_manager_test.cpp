@@ -1,0 +1,232 @@
+/*
+ * Mosaic — Android APK asset-manager contracts.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: verifies bounded assets/ reads and guest-facing libandroid.so AAsset
+ *         symbols through the semantic resolver rather than direct helpers.
+ */
+#include <mosaic/android/AndroidAssetABI.h>
+
+#include <zlib.h>
+
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "TestSupport.h"
+
+namespace {
+
+void append16(std::vector<uint8_t>& out, uint16_t value) {
+    out.push_back(static_cast<uint8_t>(value));
+    out.push_back(static_cast<uint8_t>(value >> 8u));
+}
+
+void append32(std::vector<uint8_t>& out, uint32_t value) {
+    out.push_back(static_cast<uint8_t>(value));
+    out.push_back(static_cast<uint8_t>(value >> 8u));
+    out.push_back(static_cast<uint8_t>(value >> 16u));
+    out.push_back(static_cast<uint8_t>(value >> 24u));
+}
+
+uint32_t crcOf(const std::vector<uint8_t>& bytes) {
+    return static_cast<uint32_t>(crc32(
+        crc32(0L, Z_NULL, 0),
+        bytes.empty() ? Z_NULL : reinterpret_cast<const Bytef*>(bytes.data()),
+        static_cast<uInt>(bytes.size())));
+}
+
+struct Entry {
+    std::string name;
+    std::vector<uint8_t> payload;
+    uint32_t localOffset = 0;
+    uint32_t crc = 0;
+};
+
+std::vector<uint8_t> makeArchive(std::vector<Entry> entries) {
+    std::vector<uint8_t> bytes;
+    for (auto& entry : entries) {
+        entry.localOffset = static_cast<uint32_t>(bytes.size());
+        entry.crc = crcOf(entry.payload);
+        append32(bytes, 0x04034b50u);
+        append16(bytes, 20);
+        append16(bytes, 0);
+        append16(bytes, 0);  // stored
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append32(bytes, entry.crc);
+        append32(bytes, static_cast<uint32_t>(entry.payload.size()));
+        append32(bytes, static_cast<uint32_t>(entry.payload.size()));
+        append16(bytes, static_cast<uint16_t>(entry.name.size()));
+        append16(bytes, 0);
+        bytes.insert(bytes.end(), entry.name.begin(), entry.name.end());
+        bytes.insert(bytes.end(), entry.payload.begin(), entry.payload.end());
+    }
+
+    const uint32_t centralOffset = static_cast<uint32_t>(bytes.size());
+    for (const auto& entry : entries) {
+        append32(bytes, 0x02014b50u);
+        append16(bytes, 20);
+        append16(bytes, 20);
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append32(bytes, entry.crc);
+        append32(bytes, static_cast<uint32_t>(entry.payload.size()));
+        append32(bytes, static_cast<uint32_t>(entry.payload.size()));
+        append16(bytes, static_cast<uint16_t>(entry.name.size()));
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append16(bytes, 0);
+        append32(bytes, 0);
+        append32(bytes, entry.localOffset);
+        bytes.insert(bytes.end(), entry.name.begin(), entry.name.end());
+    }
+    const uint32_t centralSize = static_cast<uint32_t>(bytes.size()) - centralOffset;
+
+    append32(bytes, 0x06054b50u);
+    append16(bytes, 0);
+    append16(bytes, 0);
+    append16(bytes, static_cast<uint16_t>(entries.size()));
+    append16(bytes, static_cast<uint16_t>(entries.size()));
+    append32(bytes, centralSize);
+    append32(bytes, centralOffset);
+    append16(bytes, 0);
+    return bytes;
+}
+
+std::filesystem::path writeTemp(const std::vector<uint8_t>& bytes) {
+    const auto path = std::filesystem::temp_directory_path() /
+        "mosaic-android-asset-manager.apk";
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+    return path;
+}
+
+template <typename Function>
+Function resolved(std::string_view symbol) {
+    void* address = mosaic::android::resolveAndroidAssetSymbol(symbol);
+    Function function = nullptr;
+    static_assert(sizeof(function) == sizeof(address));
+    std::memcpy(&function, &address, sizeof(function));
+    return function;
+}
+
+}  // namespace
+
+int main() {
+    using namespace mosaic::android;
+
+    const std::vector<uint8_t> payload = {'h','e','l','l','o',' ','m','o','s','a','i','c'};
+    const auto apk = writeTemp(makeArchive({
+        {"AndroidManifest.xml", {}, 0, 0},
+        {"assets/data/greeting.txt", payload, 0, 0},
+        {"assets/empty.bin", {}, 0, 0},
+        {"res/raw/not-an-asset.bin", {'x'}, 0, 0},
+    }));
+
+    AndroidAssetManagerHandle* manager = nullptr;
+    require(static_cast<bool>(createAndroidAssetManagerHandle(apk, {}, manager)) && manager != nullptr,
+            "asset manager attaches to one validated APK container");
+
+    using Open = void* (*)(AndroidAssetManagerHandle*, const char*, int);
+    using Read = int (*)(void*, void*, size_t);
+    using Seek = int64_t (*)(void*, int64_t, int);
+    using Length = int64_t (*)(void*);
+    using Buffer = const void* (*)(void*);
+    using Allocated = int (*)(void*);
+    using OpenFd = int (*)(void*, int64_t*, int64_t*);
+    using Close = void (*)(void*);
+
+    const auto open = resolved<Open>("AAssetManager_open");
+    const auto read = resolved<Read>("AAsset_read");
+    const auto seek = resolved<Seek>("AAsset_seek64");
+    const auto length = resolved<Length>("AAsset_getLength64");
+    const auto remaining = resolved<Length>("AAsset_getRemainingLength64");
+    const auto buffer = resolved<Buffer>("AAsset_getBuffer");
+    const auto allocated = resolved<Allocated>("AAsset_isAllocated");
+    const auto openFd = resolved<OpenFd>("AAsset_openFileDescriptor64");
+    const auto close = resolved<Close>("AAsset_close");
+    require(open && read && seek && length && remaining && buffer && allocated && openFd && close,
+            "supported libandroid AAsset symbols resolve to guest-callable entry points");
+
+    void* first = open(manager, "data/greeting.txt", 2);
+    void* second = open(manager, "data/greeting.txt", 1);
+    require(first != nullptr && second != nullptr,
+            "two opens of one APK asset produce independent handles");
+    require(length(first) == static_cast<int64_t>(payload.size()) &&
+                remaining(first) == static_cast<int64_t>(payload.size()) &&
+                allocated(first) == 1,
+            "asset length/allocation metadata reflects the bounded materialized member");
+    require(buffer(first) != nullptr &&
+                std::memcmp(buffer(first), payload.data(), payload.size()) == 0,
+            "AAsset_getBuffer exposes immutable asset bytes without a host path");
+
+    std::array<uint8_t, 5> prefix{};
+    require(read(first, prefix.data(), prefix.size()) == 5 &&
+                std::memcmp(prefix.data(), payload.data(), prefix.size()) == 0 &&
+                remaining(first) == static_cast<int64_t>(payload.size() - prefix.size()),
+            "AAsset_read advances only the selected handle cursor");
+    require(remaining(second) == static_cast<int64_t>(payload.size()),
+            "a second AAsset handle keeps an independent cursor");
+
+    require(seek(first, -3, SEEK_END) == static_cast<int64_t>(payload.size() - 3),
+            "AAsset_seek64 supports bounded SEEK_END positioning");
+    std::array<uint8_t, 3> suffix{};
+    require(read(first, suffix.data(), suffix.size()) == 3 &&
+                suffix == std::array<uint8_t, 3>{'a','i','c'} &&
+                read(first, suffix.data(), suffix.size()) == 0,
+            "asset reads reach EOF without overrunning the member");
+    require(seek(first, 1, SEEK_END) == -1 && seek(first, -1, SEEK_SET) == -1,
+            "asset seek rejects offsets outside [0,length]");
+
+    int64_t start = 7;
+    int64_t fdLength = 9;
+    require(openFd(first, &start, &fdLength) == -1,
+            "memory-backed APK assets do not leak a host file descriptor");
+
+    void* empty = open(manager, "empty.bin", 3);
+    require(empty != nullptr && length(empty) == 0 && remaining(empty) == 0 &&
+                buffer(empty) == nullptr,
+            "zero-length APK assets remain valid handles");
+
+    require(open(manager, "../escape", 0) == nullptr &&
+                open(manager, "/absolute", 0) == nullptr &&
+                open(manager, "assets/data/greeting.txt", 0) == nullptr &&
+                open(manager, "missing.bin", 0) == nullptr &&
+                open(manager, "data/greeting.txt", 99) == nullptr,
+            "asset ABI fails closed for traversal, absolute, double-prefixed, missing and invalid-mode opens");
+
+    require(isAndroidAssetSymbol("AAsset_read") &&
+                !isAndroidAssetSymbol("AAssetManager_fromJava") &&
+                resolveAndroidAssetSymbol("AAssetManager_fromJava") == nullptr &&
+                resolveAndroidAssetSymbol(std::string_view{"AAsset_read\0escape", 18}) == nullptr,
+            "asset symbol resolver exposes only the supported fail-closed ABI surface");
+
+    close(empty);
+    close(second);
+    close(first);
+    destroyAndroidAssetManagerHandle(manager);
+
+    AndroidAssetManagerConfig tiny;
+    tiny.maxAssetBytes = 4;
+    manager = nullptr;
+    require(static_cast<bool>(createAndroidAssetManagerHandle(apk, tiny, manager)) && manager != nullptr,
+            "asset manager accepts a smaller per-handle policy cap");
+    require(open(manager, "data/greeting.txt", 0) == nullptr,
+            "asset open enforces the configured uncompressed-byte ceiling");
+    destroyAndroidAssetManagerHandle(manager);
+
+    std::filesystem::remove(apk);
+    return 0;
+}
