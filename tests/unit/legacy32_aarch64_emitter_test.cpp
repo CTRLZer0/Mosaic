@@ -22,8 +22,6 @@ int main() {
     assert(!registers.resolve(15, host));
 
     {
-        // Conditional MOV without flags lowers to an inverted conditional skip
-        // followed by MOVZ/MOVK. Guest r0 is resident in host w3.
         AOT32IRBlock block;
         block.guestPC = 0x1000U;
         block.guestSize = 6U;
@@ -55,16 +53,12 @@ int main() {
         assert(emitted.hasTerminal);
         assert(emitted.terminal.targetPC == 0x2000U);
         assert(emitted.words.size() == 3U);
-        // B.NE skips the two-word materialization sequence.
         assert(emitted.words[0] == 0x54000061U);
-        assert(emitted.words[1] == 0x528ACF03U); // MOVZ w3,#0x5678
-        assert(emitted.words[2] == 0x72A24683U); // MOVK w3,#0x1234,LSL #16
+        assert(emitted.words[1] == 0x528ACF03U);
+        assert(emitted.words[2] == 0x72A24683U);
     }
 
     {
-        // MOVS must preserve C/V while replacing only N/Z. The lowering keeps
-        // old NZCV in x16, derives N/Z from w3, masks both halves and restores
-        // the merged flags with MSR NZCV.
         AOT32IRBlock block;
         block.guestPC = 0x2000U;
         block.guestSize = 4U;
@@ -94,13 +88,12 @@ int main() {
         AOT32EmittedBlock emitted;
         assert(AOT32AArch64Emitter::emit(block, registers, emitted));
         assert(emitted.words.size() == 10U);
-        assert(emitted.words.front() == 0x52800023U); // MOVZ w3,#1
-        assert(emitted.words[1] == 0xD53B4210U);      // MRS x16,NZCV
-        assert(emitted.words.back() == 0xD51B4210U); // MSR NZCV,x16
+        assert(emitted.words.front() == 0x52800023U);
+        assert(emitted.words[1] == 0xD53B4210U);
+        assert(emitted.words.back() == 0xD51B4210U);
     }
 
     {
-        // Full NZCV arithmetic maps directly onto ADDS/SUBS aliases.
         AOT32IRBlock block;
         block.guestPC = 0x3000U;
         block.guestSize = 4U;
@@ -128,14 +121,113 @@ int main() {
         AOT32EmittedBlock emitted;
         assert(AOT32AArch64Emitter::emit(block, registers, emitted));
         assert(emitted.words.size() == 1U);
-        // guest r1 -> host w4: ADDS w4,w4,#7
         assert(emitted.words[0] == 0x31001C84U);
         assert(emitted.terminal.op == AOT32IROp::SupervisorCall);
     }
 
     {
+        // LDR r2,[r1,#12] becomes guest-VA arithmetic in w24, one x23 arena
+        // addition, then a native AArch64 load. No runtime helper is involved.
+        AOT32IRBlock block;
+        block.guestPC = 0x4000U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+
+        AOT32IRInstruction load;
+        load.op = AOT32IROp::LoadWord;
+        load.sourceMode = AOT32BlockMode::Thumb;
+        load.guestPC = 0x4000U;
+        load.guestSize = 2U;
+        load.rd = 2U;
+        load.rn = 1U;
+        load.immediate = 12U;
+
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x4002U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x4004U;
+
+        block.instructions = {load, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() == 3U);
+        assert(emitted.words[0] == 0x11003098U); // ADD w24,w4,#12
+        assert(emitted.words[1] == 0x8B1802F8U); // ADD x24,x23,x24
+        assert(emitted.words[2] == 0xB9400305U); // LDR w5,[x24]
+    }
+
+    {
+        // PUSH {r4,r5,lr} updates guest SP once, then stores in architectural
+        // ascending-register order at the new stack address.
+        AOT32IRBlock block;
+        block.guestPC = 0x5000U;
+        block.guestSize = 4U;
+        block.mode = AOT32BlockMode::Thumb;
+
+        AOT32IRInstruction push;
+        push.op = AOT32IROp::PushRegisters;
+        push.sourceMode = AOT32BlockMode::Thumb;
+        push.guestPC = 0x5000U;
+        push.guestSize = 2U;
+        push.immediate = (1U << 4U) | (1U << 5U) | (1U << 14U);
+
+        AOT32IRInstruction terminal;
+        terminal.op = AOT32IROp::BranchDirect;
+        terminal.sourceMode = AOT32BlockMode::Thumb;
+        terminal.targetMode = AOT32TargetMode::Thumb;
+        terminal.guestPC = 0x5002U;
+        terminal.guestSize = 2U;
+        terminal.targetPC = 0x5004U;
+
+        block.instructions = {push, terminal};
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.words.size() == 10U);
+        assert(emitted.words[0] == 0x51003273U); // SUB w19,w19,#12
+        assert(emitted.words[1] == 0x11000278U); // ADD w24,w19,#0
+        assert(emitted.words[2] == 0x8B1802F8U);
+        assert(emitted.words[3] == 0xB9000307U); // STR w7 (guest r4)
+        assert(emitted.words[9] == 0xB9000314U); // STR w20 (guest lr)
+    }
+
+    {
+        // POP {r4,r5,pc} performs the loads before the terminal boundary. The
+        // popped PC remains in w24 for the linker to publish as targetAddress.
+        AOT32IRBlock block;
+        block.guestPC = 0x6000U;
+        block.guestSize = 2U;
+        block.mode = AOT32BlockMode::Thumb;
+
+        AOT32IRInstruction pop;
+        pop.op = AOT32IROp::PopRegisters;
+        pop.sourceMode = AOT32BlockMode::Thumb;
+        pop.targetMode = AOT32TargetMode::FromAddressBit0;
+        pop.guestPC = 0x6000U;
+        pop.guestSize = 2U;
+        pop.immediate = (1U << 4U) | (1U << 5U) | (1U << 15U);
+        block.instructions = {pop};
+
+        AOT32EmittedBlock emitted;
+        assert(AOT32AArch64Emitter::emit(block, registers, emitted));
+        assert(emitted.hasTerminal);
+        assert(emitted.terminal.op == AOT32IROp::PopRegisters);
+        assert(emitted.words.size() == 10U);
+        assert(emitted.words[8] == 0xB9400318U); // LDR w24,[x24] = guest PC
+        assert(emitted.words[9] == 0x11003273U); // ADD w19,w19,#12
+    }
+
+    {
         AOT32RegisterMap bad = registers;
-        bad.guestToHost[0] = 16U; // reserved AOT32 scratch register
+        bad.guestToHost[0] = 16U;
+        assert(!bad.validate());
+        bad = registers;
+        bad.guestToHost[0] = 23U;
+        assert(!bad.validate());
+        bad = registers;
+        bad.guestToHost[0] = 24U;
         assert(!bad.validate());
     }
 
