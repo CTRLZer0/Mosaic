@@ -3,10 +3,10 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: package-scoped DEX loading, recursive interpreted calls and the first
- *         Android framework semantic boundary. Platform behavior remains owned
- *         by MosaicAndroidBackend rather than the bytecode engine.
+ * Module: package-scoped DEX loading, recursive interpreted calls and Android
+ *         framework semantics backed by Mosaic rather than a parallel VM.
  * Changelog:
+ * - 2026-08-31: add delegated String/new-instance and basic Activity/TextView semantics.
  * - 2026-08-31: initial app call stack and Activity framework dispatch.
  */
 #include <mosaic/android/AndroidExecution.h>
@@ -14,8 +14,10 @@
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/android/ApkPackage.h>
 #include <mosaic/android/DexFile.h>
+#include <mosaic/android/DexPool.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <limits>
 #include <string>
 #include <utility>
@@ -41,6 +43,23 @@ bool isObjectDescriptor(std::string_view descriptor) noexcept {
            descriptor.back() == ';' && descriptor.find('\0') == std::string_view::npos;
 }
 
+bool isFrameworkDescriptor(std::string_view descriptor) noexcept {
+    return descriptor.starts_with("Landroid/") || descriptor.starts_with("Ljava/") ||
+           descriptor.starts_with("Ljavax/");
+}
+
+AndroidObjectKind kindForDescriptor(std::string_view descriptor) noexcept {
+    if (descriptor == "Ljava/lang/String;") return AndroidObjectKind::String;
+    if (descriptor == "Landroid/widget/TextView;") return AndroidObjectKind::TextView;
+    if (descriptor == "Landroid/view/View;") return AndroidObjectKind::View;
+    if (descriptor == "Landroid/app/Activity;") return AndroidObjectKind::Activity;
+    return AndroidObjectKind::Generic;
+}
+
+bool isViewKind(AndroidObjectKind kind) noexcept {
+    return kind == AndroidObjectKind::View || kind == AndroidObjectKind::TextView;
+}
+
 std::string methodIdentity(const DexMethodReference& reference) {
     std::string identity;
     identity.reserve(reference.classDescriptor.size() + reference.name.size() +
@@ -64,6 +83,30 @@ public:
     core::Status invoke(const DexInvokeRequest& request,
                         DexResult& result) override {
         return context_.dispatchInvoke(callerDex_, request, depth_ + 1, result);
+    }
+
+    core::Status loadString(const DexStringRequest& request,
+                            DexRegister& result) override {
+        std::string value;
+        auto status = resolveDexString(callerDex_.bytes, request.stringIndex, value);
+        if (!status) return status;
+        AndroidObjectHandle handle = 0;
+        status = context_.internString(std::move(value), handle);
+        if (!status) return status;
+        result = handle;
+        return core::Status::ok();
+    }
+
+    core::Status newInstance(const DexTypeRequest& request,
+                             DexRegister& result) override {
+        std::string descriptor;
+        auto status = resolveDexTypeDescriptor(callerDex_.bytes, request.typeIndex, descriptor);
+        if (!status) return status;
+        AndroidObjectHandle handle = 0;
+        status = context_.allocateObject(descriptor, handle);
+        if (!status) return status;
+        result = handle;
+        return core::Status::ok();
     }
 
 private:
@@ -135,9 +178,33 @@ core::Status AndroidExecutionContext::allocateObject(std::string_view classDescr
 
     AndroidObjectInfo object;
     object.handle = static_cast<AndroidObjectHandle>(objects_.size() + 1u);
+    object.kind = kindForDescriptor(classDescriptor);
     object.classDescriptor.assign(classDescriptor);
     objects_.push_back(std::move(object));
     out = objects_.back().handle;
+    return core::Status::ok();
+}
+
+core::Status AndroidExecutionContext::internString(std::string value,
+                                                   AndroidObjectHandle& out) {
+    const auto existing = internedStrings_.find(value);
+    if (existing != internedStrings_.end()) {
+        out = existing->second;
+        return core::Status::ok();
+    }
+
+    AndroidObjectHandle handle = 0;
+    auto status = allocateObject("Ljava/lang/String;", handle);
+    if (!status) return status;
+    auto* objectInfo = mutableObject(handle);
+    if (objectInfo == nullptr) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "Android string allocation lost object handle");
+    }
+    objectInfo->kind = AndroidObjectKind::String;
+    objectInfo->stringValue = value;
+    internedStrings_.emplace(std::move(value), handle);
+    out = handle;
     return core::Status::ok();
 }
 
@@ -145,6 +212,17 @@ const AndroidObjectInfo* AndroidExecutionContext::object(AndroidObjectHandle han
     if (handle == 0) return nullptr;
     const size_t index = static_cast<size_t>(handle - 1u);
     return index < objects_.size() ? &objects_[index] : nullptr;
+}
+
+AndroidObjectInfo* AndroidExecutionContext::mutableObject(AndroidObjectHandle handle) noexcept {
+    if (handle == 0) return nullptr;
+    const size_t index = static_cast<size_t>(handle - 1u);
+    return index < objects_.size() ? &objects_[index] : nullptr;
+}
+
+std::string_view AndroidExecutionContext::contentViewText() const noexcept {
+    const auto* content = object(contentViewHandle_);
+    return content == nullptr ? std::string_view{} : std::string_view(content->textValue);
 }
 
 const AndroidExecutionContext::LoadedDex* AndroidExecutionContext::dexByName(
@@ -246,9 +324,6 @@ core::Status AndroidExecutionContext::dispatchFramework(
     DexResult& result) {
     result = {};
 
-    // A fresh Activity receives a nullable savedInstanceState. The AOSP base
-    // implementation establishes framework bookkeeping and returns void; the
-    // Mosaic semantic layer owns that bookkeeping outside the bytecode engine.
     if (reference.classDescriptor == "Landroid/app/Activity;" &&
         reference.name == "onCreate" &&
         reference.prototypeDescriptor == "(Landroid/os/Bundle;)V") {
@@ -259,16 +334,84 @@ core::Status AndroidExecutionContext::dispatchFramework(
         return core::Status::ok();
     }
 
-    // Constructors in the framework object/context/activity chain do not need
-    // to manufacture a second object: new-instance already allocated the guest
-    // reference and constructors initialize semantic state attached to it.
-    if (reference.name == "<init>" && !request.argumentWords.empty() &&
-        request.argumentWords[0] != 0 &&
-        (reference.classDescriptor == "Ljava/lang/Object;" ||
-         reference.classDescriptor == "Landroid/content/ContextWrapper;" ||
-         reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||
-         reference.classDescriptor == "Landroid/app/Activity;")) {
+    if (reference.name == "<init>" && !request.argumentWords.empty()) {
+        auto* receiver = mutableObject(request.argumentWords[0]);
+        if (receiver == nullptr) return invalid("Android constructor receiver is invalid");
+
+        if (reference.classDescriptor == "Landroid/widget/TextView;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0) {
+                return invalid("TextView(Context) requires a non-null Context");
+            }
+            receiver->kind = AndroidObjectKind::TextView;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+        if (reference.classDescriptor == "Landroid/view/View;" &&
+            reference.prototypeDescriptor == "(Landroid/content/Context;)V") {
+            if (request.argumentWords.size() != 2 || request.argumentWords[1] == 0) {
+                return invalid("View(Context) requires a non-null Context");
+            }
+            receiver->kind = AndroidObjectKind::View;
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+
+        if (reference.classDescriptor == "Ljava/lang/Object;" ||
+            reference.classDescriptor == "Landroid/content/ContextWrapper;" ||
+            reference.classDescriptor == "Landroid/view/ContextThemeWrapper;" ||
+            reference.classDescriptor == "Landroid/app/Activity;") {
+            result.kind = DexValueKind::Void;
+            return core::Status::ok();
+        }
+    }
+
+    if (reference.classDescriptor == "Landroid/widget/TextView;" &&
+        reference.name == "setText" &&
+        reference.prototypeDescriptor == "(Ljava/lang/CharSequence;)V") {
+        if (request.argumentWords.size() != 2) {
+            return invalid("TextView.setText requires receiver and CharSequence");
+        }
+        auto* view = mutableObject(request.argumentWords[0]);
+        if (view == nullptr || view->kind != AndroidObjectKind::TextView) {
+            return invalid("TextView.setText receiver is not a TextView");
+        }
+        if (request.argumentWords[1] == 0) {
+            view->textValue.clear();
+        } else {
+            const auto* text = object(request.argumentWords[1]);
+            if (text == nullptr || text->kind != AndroidObjectKind::String) {
+                return unsupported("TextView.setText currently supports String CharSequence values");
+            }
+            view->textValue = text->stringValue;
+        }
         result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if (reference.classDescriptor == "Landroid/app/Activity;" &&
+        reference.name == "setContentView" &&
+        reference.prototypeDescriptor == "(Landroid/view/View;)V") {
+        if (request.argumentWords.size() != 2 || request.argumentWords[0] == 0 ||
+            request.argumentWords[1] == 0) {
+            return invalid("Activity.setContentView requires Activity and View");
+        }
+        const auto* activity = object(request.argumentWords[0]);
+        const auto* view = object(request.argumentWords[1]);
+        if (activity == nullptr || activity->kind != AndroidObjectKind::Activity ||
+            view == nullptr || !isViewKind(view->kind)) {
+            return invalid("Activity.setContentView received incompatible object handles");
+        }
+        contentViewHandle_ = request.argumentWords[1];
+        result.kind = DexValueKind::Void;
+        return core::Status::ok();
+    }
+
+    if (reference.name == "getApplicationContext" &&
+        reference.prototypeDescriptor == "()Landroid/content/Context;" &&
+        !request.argumentWords.empty() && request.argumentWords[0] != 0) {
+        result.kind = DexValueKind::ObjectReference;
+        result.bits = request.argumentWords[0];
         return core::Status::ok();
     }
 
@@ -306,7 +449,9 @@ core::Status AndroidExecutionContext::dispatchInvoke(const LoadedDex& callerDex,
                 return executeDefinedMethodInternal(*targetDex, targetMethod,
                                                     request.argumentWords, depth, result);
             }
-            if (!frameworkClass.empty()) reference.classDescriptor = std::move(frameworkClass);
+            if (!isFrameworkDescriptor(reference.classDescriptor) && !frameworkClass.empty()) {
+                reference.classDescriptor = std::move(frameworkClass);
+            }
             return dispatchFramework(reference, request, result);
         }
 
@@ -387,10 +532,11 @@ core::Status AndroidExecutionContext::executeActivityOnCreate(
     const DexApkMethodDefinition& method,
     AndroidObjectHandle activity,
     AndroidObjectHandle savedInstanceState) {
-    const auto* objectInfo = object(activity);
+    auto* objectInfo = mutableObject(activity);
     if (objectInfo == nullptr || objectInfo->classDescriptor != launcherClassDescriptor) {
         return invalid("Android launcher Activity handle has the wrong runtime class");
     }
+    objectInfo->kind = AndroidObjectKind::Activity;
 
     const DexRegister incoming[] = {activity, savedInstanceState};
     DexResult result;
