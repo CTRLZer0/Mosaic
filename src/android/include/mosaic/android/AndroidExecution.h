@@ -3,15 +3,16 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: package-scoped DEX execution, object handles and semantic invoke
+ * Module: package-scoped DEX execution, object handles and semantic framework
  *         dispatch above the register interpreter. APK bytes are loaded once
- *         per execution context and Android framework calls remain outside the
- *         opcode engine.
+ *         per execution context and platform behavior remains in Mosaic.
  * AOSP references:
  * - platform/art/runtime/interpreter
  * - platform/art/runtime/class_linker
  * - platform/art/libdexfile/dex
+ * - platform/frameworks/base/core/java/android/app/Activity.java
  * Changelog:
+ * - 2026-08-31: add string/view semantic object state for basic Activity content.
  * - 2026-08-31: initial recursive app/framework invoke executor.
  */
 #pragma once
@@ -22,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <mosaic/android/DexInterpreter.h>
@@ -34,6 +36,14 @@ class AndroidPlatformBackend;
 
 using AndroidObjectHandle = uint32_t;
 
+enum class AndroidObjectKind : uint8_t {
+    Generic,
+    String,
+    Activity,
+    View,
+    TextView,
+};
+
 struct AndroidExecutionConfig {
     std::filesystem::path apkPath;
     std::vector<std::string> dexEntries;
@@ -44,7 +54,13 @@ struct AndroidExecutionConfig {
 
 struct AndroidObjectInfo {
     AndroidObjectHandle handle = 0;
+    AndroidObjectKind kind = AndroidObjectKind::Generic;
     std::string classDescriptor;
+
+    /// Semantic payload used only by framework-backed object kinds. Ordinary
+    /// app objects do not grow a parallel Java field model here.
+    std::string stringValue;
+    std::string textValue;
 };
 
 /// Package-scoped runtime above DexInterpreter. This is deliberately not a VM:
@@ -64,6 +80,10 @@ public:
     core::Status allocateObject(std::string_view classDescriptor,
                                 AndroidObjectHandle& out);
     const AndroidObjectInfo* object(AndroidObjectHandle handle) const noexcept;
+
+    /// Current Activity content root as established by setContentView(View).
+    AndroidObjectHandle contentViewHandle() const noexcept { return contentViewHandle_; }
+    std::string_view contentViewText() const noexcept;
 
     /// Executes one method definition already resolved by APK preflight.
     core::Status executeDefinedMethod(std::string_view dexEntryName,
@@ -88,6 +108,9 @@ private:
     };
 
     class MethodDelegate;
+
+    AndroidObjectInfo* mutableObject(AndroidObjectHandle handle) noexcept;
+    core::Status internString(std::string value, AndroidObjectHandle& out);
 
     core::Status executeDefinedMethodInternal(const LoadedDex& dex,
                                               const DexMethodDefinition& method,
@@ -121,6 +144,8 @@ private:
     AndroidPlatformBackend* backend_ = nullptr;
     std::vector<LoadedDex> dexFiles_;
     std::vector<AndroidObjectInfo> objects_;
+    std::unordered_map<std::string, AndroidObjectHandle> internedStrings_;
+    AndroidObjectHandle contentViewHandle_ = 0;
 };
 
 }  // namespace mosaic::android
