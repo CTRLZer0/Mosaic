@@ -69,6 +69,8 @@ Held-button movement receives a modest precision scale so resize handles, slider
 
 The engine integrates movement directly in normalized `[0, 1]` content coordinates and reports the **effective** delta after edge clipping, preventing cursor overshoot from contaminating frontend state.
 
+Timestamp handling is fail-soft. Duplicate or out-of-order callbacks use precision behavior instead of manufacturing artificial speed. An out-of-order timestamp is not promoted to the timing anchor, so the next monotonic sample recovers velocity from the last trustworthy timestamp.
+
 Two-finger trackpad scrolling uses the same source-neutral policy layer. Tiny perpendicular wobble is removed only when one axis clearly dominates; intentional diagonal scrolling remains two-dimensional. Scroll direction and gain are policy values rather than controller-specific sign flips.
 
 ### Pointer lifecycle
@@ -129,7 +131,7 @@ No guest backend owns touch or trackpad gesture semantics.
 - high-speed gain bounding;
 - held-button precision scaling;
 - normalized cursor clamping and effective edge delta;
-- duplicate/out-of-order timestamp safety;
+- duplicate/out-of-order timestamp safety and monotonic recovery;
 - dominant-axis scroll stabilization without breaking diagonal scrolling;
 - rejection of non-finite samples and malformed source dimensions;
 - policy sanitization;
