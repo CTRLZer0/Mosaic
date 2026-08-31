@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <unistd.h>
 
@@ -62,8 +63,9 @@ int main() {
     assert(state.r[0] == 5);
 
     std::array<uint8_t, 5> bytes{};
+    const std::array<uint8_t, 5> expected = {'h', 'e', 'l', 'l', 'o'};
     assert(memory.read(0x1200, bytes));
-    assert(bytes == std::array<uint8_t, 5>{'h', 'e', 'l', 'l', 'o'});
+    assert(bytes == expected);
 
     // close(fd)
     state = {};
