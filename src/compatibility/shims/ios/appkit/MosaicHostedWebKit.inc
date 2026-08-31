@@ -68,14 +68,19 @@
 #include "MosaicHostedWebKitWebsiteData.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
-#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadFrameSnapshots
-#include "MosaicHostedWebKitFrameSnapshots.inc"
-#undef MosaicHostedWebViewHandleControlPayload
-
 #include "MosaicHostedWebKitSharedDataStore.inc"
 #include "MosaicHostedWebKitProcessPool.inc"
+
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadNewWindows
+#include "MosaicHostedWebKitNewWindows.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+// Frame snapshots wrap the complete control chain, including synchronous
+// new-window callbacks, and deliberately provide the one unrenamed entry point
+// consumed by MosaicAppKitInput.m.
+#include "MosaicHostedWebKitFrameSnapshots.inc"
+
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
-#include "MosaicHostedWebKitNewWindows.inc"
 #include "MosaicHostedWebKitOrdering.inc"
 #include "MosaicRustBlockingRunLoop.inc"
