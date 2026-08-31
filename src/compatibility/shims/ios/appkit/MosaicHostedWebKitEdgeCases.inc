@@ -7,6 +7,7 @@
  *         hosted WebKit facade. The real DOM/rendering/network stack remains
  *         the single native WKWebView in the iPadOS host.
  * Changelog:
+ * - 2026-08-31: reuse the composed generation-lease gate for all edge callbacks.
  * - 2026-08-31: make guest webview lookup weak, complete Wry navigation hooks,
  *               and expose modern AppKit activation/page-state contracts.
  */
@@ -245,11 +246,7 @@ static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     if (![payload isKindOfClass:NSDictionary.class]) return NO;
     NSString* kind = [payload[@"kind"] isKindOfClass:NSString.class] ? payload[@"kind"] : nil;
     if (![kind hasPrefix:@"webView"]) return NO;
-
-    NSString* expectedKey = MosaicHostedWebViewInputKey();
-    NSString* suppliedKey = [payload[@"inputKey"] isKindOfClass:NSString.class]
-        ? payload[@"inputKey"] : expectedKey;
-    if (suppliedKey.length > 0 && ![suppliedKey isEqualToString:expectedKey]) return YES;
+    if (!MosaicHostedWebViewPayloadMatchesCurrentLease(payload)) return YES;
 
     WKWebView* webView = MosaicHostedWeakWebViewLookup(payload);
     if (webView == nil) return YES;
