@@ -6,6 +6,8 @@
  *
  * Module: opt-in host benchmark comparing CPU XEC and persistent specialized
  * Metal XEC over identical XIR blocks and context batch sizes.
+ * Changelog:
+ * - 2026-09-01: report Metal end-to-end, submit, queue and GPU timing separately.
  */
 #include <mosaic/exec/XECExecutor.h>
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
@@ -13,14 +15,12 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <limits>
-#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,7 +34,13 @@ struct Distribution {
     double p50 = 0.0;
     double p95 = 0.0;
     double p99 = 0.0;
-    double mean = 0.0;
+};
+
+struct MetalDistributions {
+    Distribution endToEnd;
+    Distribution submission;
+    Distribution queue;
+    Distribution gpu;
 };
 
 XIRInstruction op(XIROpcode opcode,
@@ -59,7 +65,7 @@ uint64_t elapsedNanoseconds(Clock::time_point start, Clock::time_point end) {
 Distribution summarize(std::vector<uint64_t> samples) {
     if (samples.empty()) return {};
     std::sort(samples.begin(), samples.end());
-    auto percentile = [&](double p) {
+    const auto percentile = [&](double p) {
         const double position = p * static_cast<double>(samples.size() - 1);
         const size_t lower = static_cast<size_t>(position);
         const size_t upper = std::min(lower + 1, samples.size() - 1);
@@ -67,14 +73,10 @@ Distribution summarize(std::vector<uint64_t> samples) {
         return static_cast<double>(samples[lower]) * (1.0 - fraction) +
                static_cast<double>(samples[upper]) * fraction;
     };
-
-    long double total = 0.0;
-    for (uint64_t sample : samples) total += static_cast<long double>(sample);
     return {
         .p50 = percentile(0.50),
         .p95 = percentile(0.95),
         .p99 = percentile(0.99),
-        .mean = static_cast<double>(total / static_cast<long double>(samples.size())),
     };
 }
 
@@ -89,14 +91,20 @@ size_t parseCount(const char* text, size_t fallback) {
 
 void printResult(const char* tier,
                  size_t batch,
-                 const Distribution& distribution) {
-    const double perContext = batch == 0 ? 0.0 : distribution.p50 / static_cast<double>(batch);
+                 const Distribution& total,
+                 const Distribution& submission = {},
+                 const Distribution& queue = {},
+                 const Distribution& gpu = {}) {
+    const double perContext = batch == 0 ? 0.0 : total.p50 / static_cast<double>(batch);
     std::cout << std::left << std::setw(18) << tier
               << std::right << std::setw(8) << batch
-              << std::setw(14) << std::fixed << std::setprecision(1) << distribution.p50
-              << std::setw(14) << distribution.p95
-              << std::setw(14) << distribution.p99
-              << std::setw(16) << perContext << '\n';
+              << std::setw(13) << std::fixed << std::setprecision(1) << total.p50
+              << std::setw(13) << total.p95
+              << std::setw(13) << total.p99
+              << std::setw(13) << submission.p50
+              << std::setw(13) << queue.p50
+              << std::setw(13) << gpu.p50
+              << std::setw(15) << perContext << '\n';
 }
 
 Distribution benchmarkCPU(const XECCompiledProgram& compiled,
@@ -115,8 +123,7 @@ Distribution benchmarkCPU(const XECCompiledProgram& compiled,
         for (auto& state : states) {
             const auto result = executor.execute(
                 compiled, memory, state, compiled.instructions.size());
-            if (result.status != XECStatus::BudgetExhausted)
-                std::abort();
+            if (result.status != XECStatus::BudgetExhausted) std::abort();
         }
         return elapsedNanoseconds(start, Clock::now());
     };
@@ -129,8 +136,8 @@ Distribution benchmarkCPU(const XECCompiledProgram& compiled,
 bool waitHotBlock(GPUExecutionSession& session,
                   HotBlockHandle handle,
                   std::string& diagnostic) {
-    constexpr size_t kMaximumPolls = 10'000;
-    for (size_t poll = 0; poll < kMaximumPolls; ++poll) {
+    const auto deadline = Clock::now() + std::chrono::seconds(10);
+    while (Clock::now() < deadline) {
         const auto snapshot = session.hotBlockSnapshot(handle);
         if (snapshot.state == HotBlockState::Ready) return true;
         if (snapshot.state == HotBlockState::Failed) {
@@ -146,25 +153,38 @@ bool waitHotBlock(GPUExecutionSession& session,
 bool waitSubmission(GPUExecutionSession& session,
                     SubmissionTicket ticket,
                     std::string& diagnostic) {
-    while (!session.submissionComplete(ticket)) std::this_thread::yield();
-    if (!session.submissionDiagnostic(ticket, diagnostic)) return false;
-    return diagnostic.empty();
+    const auto deadline = Clock::now() + std::chrono::seconds(10);
+    while (Clock::now() < deadline) {
+        if (session.submissionComplete(ticket)) {
+            if (!session.submissionDiagnostic(ticket, diagnostic)) return false;
+            return diagnostic.empty();
+        }
+        std::this_thread::yield();
+    }
+    diagnostic = "timed out waiting for Metal XEC submission";
+    return false;
 }
 
-Distribution benchmarkMetal(GPUExecutionSession& session,
-                            HotBlockHandle handle,
-                            size_t contexts,
-                            size_t warmups,
-                            size_t samples) {
+MetalDistributions benchmarkMetal(GPUExecutionSession& session,
+                                  HotBlockHandle handle,
+                                  size_t contexts,
+                                  size_t warmups,
+                                  size_t samples) {
     std::vector<uint32_t> indices(contexts);
     for (size_t i = 0; i < contexts; ++i) indices[i] = static_cast<uint32_t>(i);
-    std::vector<uint64_t> timings;
-    timings.reserve(samples);
 
-    const auto runOnce = [&]() -> uint64_t {
+    std::vector<uint64_t> total;
+    std::vector<uint64_t> submission;
+    std::vector<uint64_t> queue;
+    std::vector<uint64_t> gpu;
+    total.reserve(samples);
+    submission.reserve(samples);
+    queue.reserve(samples);
+    gpu.reserve(samples);
+
+    const auto runOnce = [&](bool collect) {
         SubmissionTicket ticket;
         std::string diagnostic;
-        const auto start = Clock::now();
         if (!session.submitHotBlock(handle, indices, ticket, diagnostic)) {
             std::cerr << "Metal submit failed: " << diagnostic << '\n';
             std::abort();
@@ -173,12 +193,31 @@ Distribution benchmarkMetal(GPUExecutionSession& session,
             std::cerr << "Metal completion failed: " << diagnostic << '\n';
             std::abort();
         }
-        return elapsedNanoseconds(start, Clock::now());
+        SubmissionMetrics metrics{};
+        if (!session.submissionMetrics(ticket, metrics)) {
+            std::cerr << "Metal submission metrics unavailable\n";
+            std::abort();
+        }
+        if (metrics.submittedContexts != contexts || metrics.dispatchCapacity < contexts) {
+            std::cerr << "Metal dispatch geometry mismatch\n";
+            std::abort();
+        }
+        if (!collect) return;
+        total.push_back(metrics.endToEndNanoseconds);
+        submission.push_back(metrics.submissionNanoseconds);
+        if (metrics.queueNanoseconds != 0) queue.push_back(metrics.queueNanoseconds);
+        if (metrics.gpuNanoseconds != 0) gpu.push_back(metrics.gpuNanoseconds);
     };
 
-    for (size_t i = 0; i < warmups; ++i) (void)runOnce();
-    for (size_t i = 0; i < samples; ++i) timings.push_back(runOnce());
-    return summarize(std::move(timings));
+    for (size_t i = 0; i < warmups; ++i) runOnce(false);
+    for (size_t i = 0; i < samples; ++i) runOnce(true);
+
+    return {
+        .endToEnd = summarize(std::move(total)),
+        .submission = summarize(std::move(submission)),
+        .queue = summarize(std::move(queue)),
+        .gpu = summarize(std::move(gpu)),
+    };
 }
 
 }  // namespace
@@ -211,10 +250,13 @@ int main(int argc, char** argv) {
               << ", warmups=" << warmups << ")\n";
     std::cout << std::left << std::setw(18) << "tier"
               << std::right << std::setw(8) << "batch"
-              << std::setw(14) << "p50 ns"
-              << std::setw(14) << "p95 ns"
-              << std::setw(14) << "p99 ns"
-              << std::setw(16) << "p50 ns/ctx" << '\n';
+              << std::setw(13) << "p50 total"
+              << std::setw(13) << "p95 total"
+              << std::setw(13) << "p99 total"
+              << std::setw(13) << "p50 submit"
+              << std::setw(13) << "p50 queue"
+              << std::setw(13) << "p50 GPU"
+              << std::setw(15) << "p50 ns/ctx" << '\n';
 
     for (size_t batch : kBatches)
         printResult("CPU-superops", batch, benchmarkCPU(compiled, batch, warmups, samples));
@@ -245,8 +287,11 @@ int main(int argc, char** argv) {
         return 3;
     }
 
-    for (size_t batch : kBatches)
-        printResult("Metal-hot", batch, benchmarkMetal(*session, handle, batch, warmups, samples));
+    for (size_t batch : kBatches) {
+        const auto metal = benchmarkMetal(*session, handle, batch, warmups, samples);
+        printResult("Metal-hot", batch, metal.endToEnd,
+                    metal.submission, metal.queue, metal.gpu);
+    }
 
     return 0;
 }
