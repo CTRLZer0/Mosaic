@@ -2,6 +2,8 @@
  * Mosaic — relative trackpad engine tests.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Covers deterministic policy contracts plus 12k irregular pointer samples.
  */
 #include <mosaic/runtime/TrackpadInputEngine.h>
 
