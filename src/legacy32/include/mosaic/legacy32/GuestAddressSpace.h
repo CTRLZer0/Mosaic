@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -45,12 +46,56 @@ public:
     static constexpr uint64_t kAddressSpaceSize = uint64_t{1} << 32U;
     static constexpr uint64_t kMaximumCommittedBytes = uint64_t{1536} * 1024U * 1024U;
 
+    class ReadLease {
+    public:
+        ReadLease() = default;
+        ReadLease(ReadLease&&) noexcept = default;
+        ReadLease& operator=(ReadLease&&) noexcept = default;
+        ReadLease(const ReadLease&) = delete;
+        ReadLease& operator=(const ReadLease&) = delete;
+
+        std::span<const uint8_t> bytes() const { return bytes_; }
+        explicit operator bool() const { return !bytes_.empty(); }
+
+    private:
+        friend class GuestAddressSpace;
+        ReadLease(std::shared_lock<std::shared_mutex>&& lock,
+                  std::span<const uint8_t> bytes)
+            : lock_(std::move(lock)), bytes_(bytes) {}
+
+        std::shared_lock<std::shared_mutex> lock_;
+        std::span<const uint8_t> bytes_;
+    };
+
+    class WriteLease {
+    public:
+        WriteLease() = default;
+        WriteLease(WriteLease&&) noexcept = default;
+        WriteLease& operator=(WriteLease&&) noexcept = default;
+        WriteLease(const WriteLease&) = delete;
+        WriteLease& operator=(const WriteLease&) = delete;
+
+        std::span<uint8_t> bytes() const { return bytes_; }
+        explicit operator bool() const { return !bytes_.empty(); }
+
+    private:
+        friend class GuestAddressSpace;
+        WriteLease(std::unique_lock<std::shared_mutex>&& lock,
+                   std::span<uint8_t> bytes)
+            : lock_(std::move(lock)), bytes_(bytes) {}
+
+        std::unique_lock<std::shared_mutex> lock_;
+        std::span<uint8_t> bytes_;
+    };
+
     core::Status map(uint32_t address, uint32_t size, MemoryAccess access);
     core::Status unmap(uint32_t address, uint32_t size);
     core::Status protect(uint32_t address, uint32_t size, MemoryAccess access);
 
     core::Status read(uint32_t address, std::span<uint8_t> out) const;
     core::Status write(uint32_t address, std::span<const uint8_t> data);
+    core::Status pinRead(uint32_t address, size_t size, ReadLease& out) const;
+    core::Status pinWrite(uint32_t address, size_t size, WriteLease& out);
 
     core::Status readCString(uint32_t address, size_t maximumBytes, std::string& out) const;
     core::Status validate(uint32_t address, size_t size, MemoryAccess access) const;
