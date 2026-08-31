@@ -7,6 +7,8 @@
  *         forwards validated indexed IOSurface capabilities/generations to the
  *         shared guest compositor. Surface indexing remains a transport detail;
  *         present replies are completed by the host Metal consumer.
+ * Changelog:
+ * - 2026-09-01: release indexed capabilities eagerly and clear active bindings.
  */
 #import "MosaicRunnerGPUBridge.h"
 
@@ -14,6 +16,8 @@
 
 NSNotificationName const MOSAICRunnerGPUSharedSurfaceBoundNotification =
     @"MOSAICRunnerGPUSharedSurfaceBoundNotification";
+NSNotificationName const MOSAICRunnerGPUSharedSurfaceUnboundNotification =
+    @"MOSAICRunnerGPUSharedSurfaceUnboundNotification";
 NSNotificationName const MOSAICRunnerGPUSharedSurfacePresentedNotification =
     @"MOSAICRunnerGPUSharedSurfacePresentedNotification";
 NSString* const MOSAICRunnerGPUWindowIDKey = @"windowID";
@@ -124,6 +128,20 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
     });
 }
 
+- (void)postUnboundWindowID:(uint64_t)windowID
+               surfaceIndex:(uint32_t)surfaceIndex {
+    NSDictionary* info = @{
+        MOSAICRunnerGPUWindowIDKey: @(windowID),
+        MOSAICRunnerGPUSurfaceIndexKey: @(surfaceIndex),
+    };
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:MOSAICRunnerGPUSharedSurfaceUnboundNotification
+                          object:self
+                        userInfo:info];
+    });
+}
+
 - (void)bindIOSurface:(IOSurface*)surface
              windowID:(uint64_t)windowID
          surfaceIndex:(uint32_t)surfaceIndex
@@ -156,6 +174,27 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
     if (shouldPrimeCompositor) {
         [self postBoundSurface:surface windowID:windowID surfaceIndex:surfaceIndex];
     }
+}
+
+- (void)unbindWindowID:(uint64_t)windowID
+          surfaceIndex:(uint32_t)surfaceIndex {
+    if (windowID == 0 || surfaceIndex > kMOSAICRunnerGPUMaximumSurfaceIndex) return;
+
+    BOOL wasActive = NO;
+    @synchronized (self) {
+        if (self.invalidated || self.connection == nil) return;
+        NSNumber* windowKey = @(windowID);
+        NSMutableDictionary<NSNumber*, IOSurface*>* windowSurfaces = self.boundSurfaces[windowKey];
+        if (windowSurfaces[@(surfaceIndex)] == nil) return;
+        [windowSurfaces removeObjectForKey:@(surfaceIndex)];
+        if (windowSurfaces.count == 0) [self.boundSurfaces removeObjectForKey:windowKey];
+
+        NSNumber* active = self.activeSurfaceIndexes[windowKey];
+        wasActive = active != nil && active.unsignedIntValue == surfaceIndex;
+        if (wasActive) [self.activeSurfaceIndexes removeObjectForKey:windowKey];
+    }
+
+    if (wasActive) [self postUnboundWindowID:windowID surfaceIndex:surfaceIndex];
 }
 
 - (void)presentWindowID:(uint64_t)windowID
