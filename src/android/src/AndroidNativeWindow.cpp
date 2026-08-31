@@ -6,6 +6,7 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
+ * - 2026-08-31: add drawable-only WSI target creation for EGL/Vulkan.
  * - 2026-08-31: auto-retain registered production backend for by-reference creation.
  * - 2026-08-31: retain production backend ownership and propagate it to GPU surfaces.
  * - 2026-08-31: initial bounded RGBA/RGBX lock/post and GPU target routing.
@@ -149,23 +150,47 @@ core::Status AndroidNativeWindow::cancelLockedBuffer() {
     return core::Status::ok();
 }
 
-core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
-                                                        AndroidGraphicsSurface& out) const {
+core::Status AndroidNativeWindow::makeGraphicsTarget(AndroidGraphicsAPI api,
+                                                     bool drawableOnly,
+                                                     AndroidGraphicsSurface& out) const {
     AndroidPlatformBackend* backend = nullptr;
     std::shared_ptr<AndroidPlatformBackend> owner;
     AndroidNativeWindowConfig config;
     {
         std::lock_guard<std::mutex> lockGuard(mutex_);
         if (backend_ == nullptr || config_.windowID == 0) return invalid("Android native window is detached");
-        backend = backend_; owner = backendOwner_; config = config_;
+        backend = backend_;
+        owner = backendOwner_;
+        config = config_;
     }
+
     AndroidGraphicsSurfaceConfig graphics;
-    graphics.api = api; graphics.windowID = config.windowID;
-    graphics.width = config.width; graphics.height = config.height;
-    graphics.screenWidth = config.screenWidth; graphics.screenHeight = config.screenHeight;
+    graphics.api = api;
+    graphics.windowID = config.windowID;
+    graphics.width = config.width;
+    graphics.height = config.height;
+    graphics.screenWidth = config.screenWidth;
+    graphics.screenHeight = config.screenHeight;
     graphics.inputKey = config.inputKey;
-    return owner ? AndroidGraphicsSurface::create(std::move(owner), std::move(graphics), out)
-                 : AndroidGraphicsSurface::create(*backend, std::move(graphics), out);
+
+    if (owner) {
+        return drawableOnly
+            ? AndroidGraphicsSurface::createDrawable(std::move(owner), std::move(graphics), out)
+            : AndroidGraphicsSurface::create(std::move(owner), std::move(graphics), out);
+    }
+    return drawableOnly
+        ? AndroidGraphicsSurface::createDrawable(*backend, std::move(graphics), out)
+        : AndroidGraphicsSurface::create(*backend, std::move(graphics), out);
+}
+
+core::Status AndroidNativeWindow::createGraphicsSurface(AndroidGraphicsAPI api,
+                                                        AndroidGraphicsSurface& out) const {
+    return makeGraphicsTarget(api, false, out);
+}
+
+core::Status AndroidNativeWindow::createGraphicsDrawable(AndroidGraphicsAPI api,
+                                                         AndroidGraphicsSurface& out) const {
+    return makeGraphicsTarget(api, true, out);
 }
 
 bool AndroidNativeWindow::locked() const noexcept {
