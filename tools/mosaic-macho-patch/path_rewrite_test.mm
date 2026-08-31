@@ -141,8 +141,11 @@ NSString* commandString(const load_command* command, uint32_t offset) {
 
 void verifyConvertedMain(void) {
     NSError* error = nil;
-    NSData* patched = MOSAICPatchGuestMachO(
+    NSData* converted = MOSAICPatchGuestMachO(
         syntheticExecutable(), @"guest.dylib", &error);
+    assert(converted != nil);
+    assert(error == nil);
+    NSData* patched = MOSAICPatchConvertedGuestExecutablePaths(converted, &error);
     assert(patched != nil);
     assert(error == nil);
 
