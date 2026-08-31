@@ -52,6 +52,7 @@ bool XECExecutionArena::configure(std::span<const XIRInstruction> program,
 
     XECCompiledProgram compiled;
     if (!XECCompiler::compile(program, compiled, diagnostic)) return false;
+    const XIRProgramProfile profile = analyzeXIR(program);
 
     std::vector<std::byte> memory;
     std::vector<XECMachineState> states;
@@ -65,6 +66,7 @@ bool XECExecutionArena::configure(std::span<const XIRInstruction> program,
 
     std::unique_lock lock(mutex_);
     program_ = std::move(compiled);
+    programProfile_ = profile;
     guestMemory_ = std::move(memory);
     states_ = std::move(states);
     advanceGeneration(programGeneration_);
@@ -87,9 +89,11 @@ bool XECExecutionArena::replaceProgram(std::span<const XIRInstruction> program,
 
     XECCompiledProgram compiled;
     if (!XECCompiler::compile(program, compiled, diagnostic)) return false;
+    const XIRProgramProfile profile = analyzeXIR(program);
 
     std::unique_lock lock(mutex_);
     program_ = std::move(compiled);
+    programProfile_ = profile;
     for (auto& state : states_) state = {};
     advanceGeneration(programGeneration_);
     advanceGeneration(stateGeneration_);
@@ -159,12 +163,8 @@ XECExecutionResult XECExecutionArena::runCPU(size_t contextIndex,
     const XECMachineState before = states_[contextIndex];
     auto result = cpuExecutor_.execute(program_, guestMemory_, states_[contextIndex], instructionBudget);
     const XECMachineState& after = states_[contextIndex];
-    if (after.steps != before.steps) {
-        // Until XIR carries explicit side-effect metadata, conservatively mark
-        // memory dirty after any executed instruction. A later effect-analysis
-        // pass can narrow this without risking a stale Metal mirror.
+    if (after.steps != before.steps && programProfile_.writesMemory())
         advanceGeneration(memoryGeneration_);
-    }
     if (std::memcmp(&before, &after, sizeof(after)) != 0)
         advanceGeneration(stateGeneration_);
     return result;
@@ -177,6 +177,7 @@ XECArenaSnapshot XECExecutionArena::snapshot() const {
         .guestMemoryBytes = guestMemory_.size(),
         .contextCount = states_.size(),
         .superinstructionCount = program_.superinstructionCount,
+        .programWritesMemory = programProfile_.writesMemory(),
         .programGeneration = programGeneration_,
         .memoryGeneration = memoryGeneration_,
         .stateGeneration = stateGeneration_,
