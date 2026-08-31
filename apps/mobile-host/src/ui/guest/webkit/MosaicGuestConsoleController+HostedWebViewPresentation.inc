@@ -8,10 +8,14 @@
  *         authoritative guest-logical -> host mapping already owned there.
  *
  * Changelog:
+ * - 2026-08-31: reject the controller's historical logical-size fallback; only
+ *               AppKit state, active surfaces or the first root WebView may own it.
  * - 2026-08-31: preserve WebKit across AppKit guest-state rebuilds and track the
  *               authoritative guest logical size instead of the 1400x900 default.
  * - 2026-08-31: share guestCanvasView geometry/layout with WindowServer surfaces.
  */
+
+#include <math.h>
 
 @interface MOSAICHostedWebViewPresentationMetadata : NSObject
 @property(nonatomic, assign) CGRect logicalFrame;
@@ -104,8 +108,11 @@ static CGSize MosaicHostedLogicalScreenSize(MOSAICHostedWebViewManager* manager)
     if (MosaicHostedValidLogicalSize(context.logicalScreenSize))
         return context.logicalScreenSize;
 
-    MosaicGuestConsoleController* owner = manager.owner;
-    return owner != nil ? owner.guestLogicalSize : CGSizeZero;
+    // MosaicGuestConsoleController starts with a historical 1400x900 fallback.
+    // That value is not guest state and must never become WebKit geometry merely
+    // because no real surface has arrived yet. An active surface path promotes
+    // guestLogicalSize into the context from mosaic_webkitLayoutFromWindowServer.
+    return CGSizeZero;
 }
 
 static CGRect MosaicHostedPresentationFrame(MOSAICHostedWebViewManager* manager,
