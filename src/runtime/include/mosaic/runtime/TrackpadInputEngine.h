@@ -5,6 +5,7 @@
  *
  * Module: relative pointer acceleration, normalization and scroll filtering.
  * Changelog:
+ * - 2026-08-31: harden stale/out-of-order timestamp recovery.
  * - 2026-08-31: initial frontend-owned relative trackpad policy.
  */
 #pragma once
@@ -114,8 +115,13 @@ public:
                                                policy_.maximumSampleInterval);
             speed = std::hypot(rawDelta.x, rawDelta.y) / interval;
         }
-        previousTimestamp_ = timestamp;
-        timestampValid_ = true;
+        // A stale/out-of-order callback uses precision behavior but does not
+        // replace the last trustworthy timing anchor. The following valid
+        // sample can therefore derive velocity from a monotonic interval.
+        if (!timestampValid_ || timestamp >= previousTimestamp_) {
+            previousTimestamp_ = timestamp;
+            timestampValid_ = true;
+        }
 
         double gain = gainForSpeed(speed);
         if (heldButtons != 0) gain *= policy_.dragGainScale;
