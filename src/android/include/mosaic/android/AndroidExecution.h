@@ -14,6 +14,7 @@
  * - platform/frameworks/base/core/java/android/view/SurfaceView.java
  * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-08-31: expose retained Surface native-window ownership for JNI/NDK handles.
  * - 2026-08-31: expose one SurfaceView/Holder/Surface materialization operation.
  * - 2026-08-31: bind SurfaceView/SurfaceHolder/Surface to Mosaic AndroidNativeWindow.
  * - 2026-08-31: cache method/type/string lookups after validated DEX load.
@@ -109,6 +110,12 @@ public:
 
     AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) noexcept;
     const AndroidNativeWindow* nativeWindowForSurface(AndroidObjectHandle surface) const noexcept;
+
+    /// Retains the exact native-window object already associated with a Surface.
+    /// JNI/NDK bridges use this instead of inventing a second native window or
+    /// depending on the execution context's map lifetime through a raw pointer.
+    std::shared_ptr<AndroidNativeWindow> retainNativeWindowForSurface(
+        AndroidObjectHandle surface) const noexcept;
 
     AndroidObjectHandle contentViewHandle() const noexcept { return contentViewHandle_; }
     std::string_view contentViewText() const noexcept;
