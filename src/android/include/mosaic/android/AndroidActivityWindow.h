@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: maps Activity visibility/focus/resize/surface lifecycle onto Mosaic's
- *         existing WindowServer and generic guest-window presentation protocol.
+ *         existing WindowServer and generic guest-window/SurfaceSlot path.
  *         It owns no parallel Android window model.
  * Changelog:
+ * - 2026-08-31: expose SurfaceSlot-first BGRA presentation for Activity content.
  * - 2026-08-31: remember delivered tombstones across retirement retries.
  * - 2026-08-31: make tombstone/retirement one-way across transport backpressure.
  * - 2026-08-31: track host-presentation backpressure without reverting WindowServer state.
@@ -15,6 +16,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 
 #include <mosaic/android/AndroidPlatformBackend.h>
@@ -58,18 +60,27 @@ public:
     core::Status stop();
     core::Status resize(windowserver::WindowFrame frame);
 
-    /// Publishes the latest Android backing surface. Geometry, visibility and
-    /// z-order are resolved by AndroidPlatformBackend from WindowServer.
+    /// Direct IOSurface compatibility path, retained for diagnostics and
+    /// in-process providers. Cross-runner Android rendering should prefer
+    /// presentBGRA(), which uses Mosaic SurfaceSlot.
     core::Status presentSurface(uint32_t surfaceID,
                                 uint32_t surfaceWidth,
                                 uint32_t surfaceHeight);
+
+    /// Primary Android frame path: publishes a BGRA frame through the existing
+    /// toolkit-neutral Mosaic SurfaceSlot double buffer. The host consumes it
+    /// through the same WindowServer-backed Metal compositor used by Qt.
+    core::Status presentBGRA(std::span<const uint8_t> pixels,
+                             uint32_t width,
+                             uint32_t height,
+                             uint32_t sourceStride);
 
     /// Retries the pending metadata/tombstone after ProcessTransport
     /// backpressure. Lifecycle state remains authoritative in WindowServer.
     core::Status flushPresentation();
 
     /// Publishes a dead-window tombstone before deleting WindowServer state so
-    /// the shared host compositor cannot retain a stale IOSurface view.
+    /// the shared host compositor cannot retain a stale backing view.
     core::Status destroy();
 
     AndroidWindowID windowID() const noexcept { return windowID_; }
