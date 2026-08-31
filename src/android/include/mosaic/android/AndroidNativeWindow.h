@@ -10,6 +10,7 @@
  * - frameworks/native/libs/nativewindow/include/system/window.h
  * - frameworks/native/libs/nativewindow/ANativeWindow.cpp
  * Changelog:
+ * - 2026-09-01: add one-lock metadata snapshots for resize-sensitive WSI callers.
  * - 2026-09-01: synchronize native-window metadata snapshots with geometry changes.
  * - 2026-08-31: expose drawable-only graphics creation for EGL WSI.
  * - 2026-08-31: retain production platform backend across acquired NDK handles.
@@ -53,6 +54,16 @@ struct AndroidNativeWindowBuffer {
     void* bits = nullptr;
 };
 
+/// One-lock identity/geometry snapshot for WSI and other resize-sensitive code.
+/// screen/input metadata intentionally stays private because callers that need
+/// the full configuration already build graphics targets under the same mutex.
+struct AndroidNativeWindowSnapshot {
+    AndroidWindowID windowID = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    AndroidNativeWindowFormat format = AndroidNativeWindowFormat::RGBA8888;
+};
+
 class AndroidNativeWindow {
 public:
     AndroidNativeWindow() = default;
@@ -82,9 +93,10 @@ public:
     core::Status createGraphicsDrawable(AndroidGraphicsAPI api,
                                         AndroidGraphicsSurface& out) const;
 
+    /// Returns identity and drawable geometry from one synchronized read.
+    AndroidNativeWindowSnapshot snapshot() const noexcept;
+
     /// Metadata reads are synchronized with setBuffersGeometry/createInternal.
-    /// This matters for WSI resize detection: callers never observe a torn
-    /// width/height/format snapshot while another thread changes geometry.
     AndroidWindowID windowID() const noexcept;
     uint32_t width() const noexcept;
     uint32_t height() const noexcept;
