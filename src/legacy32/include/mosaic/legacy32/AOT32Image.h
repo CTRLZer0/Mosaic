@@ -28,7 +28,11 @@ constexpr uint32_t kAOT32CodeAlignment = 0x4000;
 // The entry PC stored in AOT32Header is always canonical/aligned. Instruction
 // mode is explicit so address bit 0 never leaks into block-table ordering.
 constexpr uint32_t kAOT32FlagEntryThumb = 1U << 0U;
-constexpr uint32_t kAOT32KnownFlags = kAOT32FlagEntryThumb;
+// Code payload starts with the Mosaic AOT32ExecutionABI shared entry trampoline.
+// A caller supplies the desired translated block body in x2.
+constexpr uint32_t kAOT32FlagSharedEntryTrampoline = 1U << 1U;
+constexpr uint32_t kAOT32KnownFlags =
+    kAOT32FlagEntryThumb | kAOT32FlagSharedEntryTrampoline;
 
 enum class AOT32BlockMode : uint8_t {
     Arm = 0,
