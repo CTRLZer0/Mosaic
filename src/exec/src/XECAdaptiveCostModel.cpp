@@ -29,6 +29,17 @@ namespace {
     return XECBackendVariant::CPU;
 }
 
+void updateEWMA(double& estimate,
+                uint64_t value,
+                double weight) noexcept {
+    if (value == 0) return;
+    if (estimate == 0.0) {
+        estimate = static_cast<double>(value);
+        return;
+    }
+    estimate = weight * static_cast<double>(value) + (1.0 - weight) * estimate;
+}
+
 }  // namespace
 
 XECAdaptiveCostModel::XECAdaptiveCostModel(XECAdaptiveCostConfig config)
@@ -85,19 +96,31 @@ bool XECAdaptiveCostModel::recordExecution(XECBlockKey block,
                                            XECBackendVariant variant,
                                            size_t contextCount,
                                            uint64_t elapsedNanoseconds) {
-    if (contextCount == 0 || elapsedNanoseconds == 0) return false;
+    return recordExecutionTiming(
+        block, variant, contextCount,
+        XECExecutionTiming{.endToEndNanoseconds = elapsedNanoseconds});
+}
+
+bool XECAdaptiveCostModel::recordExecutionTiming(
+    XECBlockKey block,
+    XECBackendVariant variant,
+    size_t contextCount,
+    const XECExecutionTiming& timing) {
+    if (contextCount == 0 || timing.endToEndNanoseconds == 0) return false;
+
     const SampleKey key{block, variant, contextBucket(contextCount)};
     std::unique_lock lock(mutex_);
     auto& stats = samples_[key];
-    if (stats.samples == 0) {
-        stats.ewmaNanoseconds = static_cast<double>(elapsedNanoseconds);
-        stats.bestNanoseconds = elapsedNanoseconds;
-    } else {
-        stats.ewmaNanoseconds =
-            config_.ewmaWeight * static_cast<double>(elapsedNanoseconds) +
-            (1.0 - config_.ewmaWeight) * stats.ewmaNanoseconds;
-        stats.bestNanoseconds = std::min(stats.bestNanoseconds, elapsedNanoseconds);
-    }
+    updateEWMA(stats.ewmaNanoseconds, timing.endToEndNanoseconds, config_.ewmaWeight);
+    updateEWMA(stats.ewmaSubmissionNanoseconds, timing.submissionNanoseconds, config_.ewmaWeight);
+    updateEWMA(stats.ewmaQueueNanoseconds, timing.queueNanoseconds, config_.ewmaWeight);
+    updateEWMA(stats.ewmaGPUNanoseconds, timing.gpuNanoseconds, config_.ewmaWeight);
+
+    if (stats.samples == 0)
+        stats.bestNanoseconds = timing.endToEndNanoseconds;
+    else
+        stats.bestNanoseconds = std::min(stats.bestNanoseconds, timing.endToEndNanoseconds);
+
     if (stats.samples != std::numeric_limits<uint64_t>::max()) ++stats.samples;
     return true;
 }
@@ -132,6 +155,9 @@ std::optional<XECCostEstimate> XECAdaptiveCostModel::estimate(
     return XECCostEstimate{
         .samples = sample->second.samples,
         .estimatedBatchNanoseconds = sample->second.ewmaNanoseconds,
+        .estimatedSubmissionNanoseconds = sample->second.ewmaSubmissionNanoseconds,
+        .estimatedQueueNanoseconds = sample->second.ewmaQueueNanoseconds,
+        .estimatedGPUNanoseconds = sample->second.ewmaGPUNanoseconds,
         .bestBatchNanoseconds = sample->second.bestNanoseconds,
         .compilationNanoseconds = compileNanoseconds,
     };
