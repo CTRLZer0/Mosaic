@@ -132,7 +132,8 @@ No guest backend owns touch or trackpad gesture semantics.
 - duplicate/out-of-order timestamp safety;
 - dominant-axis scroll stabilization without breaking diagonal scrolling;
 - rejection of non-finite samples and malformed source dimensions;
-- policy sanitization.
+- policy sanitization;
+- 12,000 deterministic irregular pointer samples with intermittent drag and scroll, asserting finite bounded gain and normalized cursor invariants throughout.
 
 ## Consequences
 
