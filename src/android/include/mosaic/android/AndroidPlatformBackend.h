@@ -7,6 +7,7 @@
  *         reuses Mosaic core services instead of maintaining parallel VFS,
  *         process, graphics or windowing implementations.
  * Changelog:
+ * - 2026-08-31: distinguish Mosaic-owned Android UI rendering from guest GLES/Vulkan APIs.
  * - 2026-08-31: bind Android graphics selection to Mosaic provider/presentation policy.
  * - 2026-08-31: allow Android sessions to share the host WindowServer instance.
  * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
@@ -15,6 +16,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -31,11 +33,20 @@
 namespace mosaic::android {
 
 enum class AndroidLogPriority : uint8_t { Verbose, Debug, Info, Warn, Error, Fatal };
-enum class AndroidGraphicsAPI : uint8_t { OpenGLES, Vulkan, Raster };
 
-/// Result of routing an Android graphics API through Mosaic's existing graphics
-/// registry. Android never owns a provider implementation: ANGLE, MoltenVK and
-/// native Mosaic backends remain selected/loaded by mosaic::graphics.
+/// Graphics workloads requested by Android semantics. PlatformUI is not an
+/// Android-exposed Metal API: it identifies framework UI that Mosaic itself
+/// renders and therefore may use the native host Metal backend directly.
+enum class AndroidGraphicsAPI : uint8_t {
+    PlatformUI,
+    OpenGLES,
+    Vulkan,
+    Raster,
+};
+
+/// Result of routing an Android graphics workload through Mosaic's existing
+/// graphics registry. Android never owns a provider implementation: ANGLE,
+/// MoltenVK and native Mosaic backends remain selected/loaded by mosaic::graphics.
 struct AndroidGraphicsSelection {
     uint32_t mosaicBackend = UINT32_MAX;
     std::string backendName;
@@ -96,9 +107,10 @@ public:
     virtual std::vector<process::ProcessSignal> takeSignals(size_t maximum) = 0;
 
     /// Reuses Mosaic's existing provider registry and presentation bridge.
-    /// OpenGL ES prefers the staged ANGLE-to-Metal provider, Vulkan prefers the
-    /// staged MoltenVK-to-Metal provider, and cross-process presentation uses
-    /// Mosaic's IOSurface transport consumed by the shared Metal compositor.
+    /// Platform UI prefers native Metal, OpenGL ES prefers the staged ANGLE-to-
+    /// Metal provider, Vulkan prefers staged MoltenVK-to-Metal, and cross-process
+    /// presentation uses Mosaic's IOSurface transport consumed by the shared
+    /// Metal compositor.
     virtual core::Status selectGraphicsBackend(AndroidGraphicsAPI api,
                                                bool presentation,
                                                AndroidGraphicsSelection& out) const = 0;
