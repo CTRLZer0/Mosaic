@@ -8,6 +8,7 @@
  *         shared guest compositor. Surface indexing remains a transport detail;
  *         present replies are completed by the host Metal consumer.
  * Changelog:
+ * - 2026-09-01: clear active compositor capabilities on bridge/XPC invalidation.
  * - 2026-09-01: release indexed capabilities eagerly and clear active bindings.
  */
 #import "MosaicRunnerGPUBridge.h"
@@ -55,16 +56,45 @@ static const OSType kMOSAICRunnerGPUBGRA = 'BGRA';
 
 - (NSXPCListenerEndpoint*)endpoint { return self.listener.endpoint; }
 
+- (void)postUnboundWindowID:(uint64_t)windowID
+               surfaceIndex:(uint32_t)surfaceIndex {
+    NSDictionary* info = @{
+        MOSAICRunnerGPUWindowIDKey: @(windowID),
+        MOSAICRunnerGPUSurfaceIndexKey: @(surfaceIndex),
+    };
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter
+            postNotificationName:MOSAICRunnerGPUSharedSurfaceUnboundNotification
+                          object:self
+                        userInfo:info];
+    });
+}
+
+- (void)postUnboundActiveSnapshot:(NSDictionary<NSNumber*, NSNumber*>*)active {
+    for (NSNumber* windowKey in active) {
+        NSNumber* index = active[windowKey];
+        if (windowKey.unsignedLongLongValue == 0 || index == nil ||
+            index.unsignedIntValue > kMOSAICRunnerGPUMaximumSurfaceIndex) {
+            continue;
+        }
+        [self postUnboundWindowID:windowKey.unsignedLongLongValue
+                     surfaceIndex:index.unsignedIntValue];
+    }
+}
+
 - (void)invalidate {
     NSXPCConnection* connection = nil;
+    NSDictionary<NSNumber*, NSNumber*>* active = nil;
     @synchronized (self) {
         if (self.invalidated) return;
         self.invalidated = YES;
         connection = self.connection;
         self.connection = nil;
+        active = [self.activeSurfaceIndexes copy];
         [self.boundSurfaces removeAllObjects];
         [self.activeSurfaceIndexes removeAllObjects];
     }
+    [self postUnboundActiveSnapshot:active];
     [connection invalidate];
     [self.listener invalidate];
 }
@@ -89,11 +119,14 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
         newConnection.invalidationHandler = ^{
             __strong __typeof__(weakSelf) self = weakSelf;
             if (self == nil) return;
+            NSDictionary<NSNumber*, NSNumber*>* active = nil;
             @synchronized (self) {
                 if (self.connection == newConnection) self.connection = nil;
+                active = [self.activeSurfaceIndexes copy];
                 [self.boundSurfaces removeAllObjects];
                 [self.activeSurfaceIndexes removeAllObjects];
             }
+            [self postUnboundActiveSnapshot:active];
         };
         newConnection.interruptionHandler = ^{};
         self.connection = newConnection;
@@ -123,20 +156,6 @@ shouldAcceptNewConnection:(NSXPCConnection*)newConnection {
     dispatch_async(dispatch_get_main_queue(), ^{
         [NSNotificationCenter.defaultCenter
             postNotificationName:MOSAICRunnerGPUSharedSurfaceBoundNotification
-                          object:self
-                        userInfo:info];
-    });
-}
-
-- (void)postUnboundWindowID:(uint64_t)windowID
-               surfaceIndex:(uint32_t)surfaceIndex {
-    NSDictionary* info = @{
-        MOSAICRunnerGPUWindowIDKey: @(windowID),
-        MOSAICRunnerGPUSurfaceIndexKey: @(surfaceIndex),
-    };
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSNotificationCenter.defaultCenter
-            postNotificationName:MOSAICRunnerGPUSharedSurfaceUnboundNotification
                           object:self
                         userInfo:info];
     });
