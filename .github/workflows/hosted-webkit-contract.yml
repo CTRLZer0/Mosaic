@@ -11,10 +11,13 @@ on:
       - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
       - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
       - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController.mm'
       - 'apps/mobile-host/cmake/sources/UI.cmake'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
+      - 'tests/hosted_webkit_presentation_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
   push:
     branches: [main]
@@ -27,10 +30,13 @@ on:
       - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
       - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
       - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController.mm'
       - 'apps/mobile-host/cmake/sources/UI.cmake'
       - 'src/compatibility/src/ShimRegistry.cpp'
       - 'tests/hosted_webkit_contract.py'
       - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
+      - 'tests/hosted_webkit_presentation_contract.py'
       - '.github/workflows/hosted-webkit-contract.yml'
 
 permissions:
@@ -55,6 +61,7 @@ jobs:
         run: |
           python3 tests/hosted_webkit_contract.py
           python3 tests/hosted_webkit_desktop_bootstrap_contract.py
+          python3 tests/hosted_webkit_presentation_contract.py
 
   iphoneos-facade-syntax:
     runs-on: macos-15
