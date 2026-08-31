@@ -68,6 +68,15 @@ int main() {
     require(std::isfinite(move.gain) && near(move.speed, 0.0),
             "duplicate timestamps fall back to precision behavior safely");
 
+    TrackpadInputEngine reordered;
+    (void)reordered.move({5.0, 0.0}, {500.0, 500.0}, 5.0);
+    move = reordered.move({5.0, 0.0}, {500.0, 500.0}, 4.9);
+    require(near(move.speed, 0.0) && near(move.gain, reordered.policy().precisionGain),
+            "out-of-order sample uses precision behavior instead of fake velocity");
+    move = reordered.move({5.0, 0.0}, {500.0, 500.0}, 5.1);
+    require(near(move.speed, 50.0),
+            "sample after stale timestamp recovers from last trustworthy timing anchor");
+
     auto scroll = engine.scroll({0.2, 8.0});
     require(scroll.valid && scroll.changed, "finite two-axis scroll is accepted");
     require(near(scroll.delta.x, 0.0) && near(scroll.delta.y, -8.0),
@@ -95,8 +104,6 @@ int main() {
                 sanitized.policy().scrollAxisLockRatio >= 1.0,
             "policy sanitization prevents malformed frontend configuration from escaping");
 
-    // Deterministic stress for the relative integrator. Mix tiny/large deltas,
-    // held-button drags and irregular timestamps and keep the invariants valid.
     std::uint64_t randomState = UINT64_C(0x545241434b504144);
     auto nextRandom = [&]() noexcept {
         randomState ^= randomState << 13;
