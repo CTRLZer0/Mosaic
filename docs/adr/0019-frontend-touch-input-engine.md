@@ -97,6 +97,10 @@ A future multi-click extension must therefore be implemented atomically across t
 - schedules the engine's short armed-pointer deadline without owning gesture policy;
 - translates returned actions into the existing typed guest input transport.
 
+The adapter has its own contract and implementation under `apps/mobile-host/include/runtime/input` and `apps/mobile-host/src/runtime/input`. `MosaicGuestConsoleController` only embeds it and wires its normalized mouse/key/scroll callbacks into guest coordinate mapping and transport. The controller therefore no longer contains UIKit touch arbitration, hardware-key mapping or `TouchInputEngine` state.
+
+Because the input view is now a real runtime-input surface, the Qt software-keyboard bridge references `MosaicGuestInputView` directly. It no longer needs KVC to recover `guestImageView` or `NSClassFromString` to find the private input class.
+
 The phone external-display controller similarly treats its pan recognizers as sampling adapters. It no longer consumes recognizer velocity to decide pointer acceleration; translation and timestamp are passed into `TrackpadInputEngine`, and only the resulting normalized cursor/scroll actions are routed to the guest.
 
 No guest backend owns touch or trackpad gesture semantics.
@@ -144,5 +148,5 @@ No guest backend owns touch or trackpad gesture semantics.
 - desktop-like tap, drag, scroll and secondary-click semantics are decided before the backend sees an event;
 - Apple Pencil/palm arbitration is deterministic and unit-testable outside UIKit;
 - external-display cursor acceleration no longer depends on `UIPanGestureRecognizer.velocity`;
-- UIKit becomes a source/scheduler adapter instead of the owner of interaction semantics;
+- UIKit acquisition is physically isolated from guest presentation rather than merely logically separated inside one controller file;
 - the existing coordinate mapping and mmap input transport remain unchanged and can evolve independently.
