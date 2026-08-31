@@ -31,9 +31,7 @@ AOT32Condition conditionFromBits(uint32_t bits) {
     return static_cast<AOT32Condition>(bits & 0xFU);
 }
 
-void initialize(AOT32IRInstruction& out,
-                uint32_t guestPC,
-                uint8_t guestSize,
+void initialize(AOT32IRInstruction& out, uint32_t guestPC, uint8_t guestSize,
                 AOT32BlockMode sourceMode) {
     out = {};
     out.guestPC = guestPC;
@@ -63,25 +61,22 @@ uint8_t Arm32Decoder::thumbInstructionSize(uint16_t firstHalfword) {
     return prefix == 0b11101U || prefix == 0b11110U || prefix == 0b11111U ? 4U : 2U;
 }
 
-core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
-                                     uint32_t instruction,
+core::Status Arm32Decoder::decodeArm(uint32_t guestPC, uint32_t instruction,
                                      AOT32IRInstruction& out) {
     if ((guestPC & 3U) != 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "ARM instruction PC is not 4-byte aligned");
     }
-
     initialize(out, guestPC, 4, AOT32BlockMode::Arm);
     const uint32_t condBits = instruction >> 28U;
 
     if ((instruction & 0xFE000000U) == 0xFA000000U) {
         const uint32_t h = (instruction >> 24U) & 1U;
         const uint32_t encoded = ((instruction & 0x00FFFFFFU) << 2U) | (h << 1U);
-        const int32_t offset = signExtend(encoded, 26);
         out.op = AOT32IROp::CallDirect;
         out.condition = AOT32Condition::Always;
         out.targetMode = AOT32TargetMode::Thumb;
-        out.targetPC = addSigned(guestPC + 8U, offset) & ~1U;
+        out.targetPC = addSigned(guestPC + 8U, signExtend(encoded, 26)) & ~1U;
         return core::Status::ok();
     }
 
@@ -106,8 +101,6 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // ARM single-data-transfer immediate. PC-relative LDR is normalized to an
-    // absolute guest address; other PC/writeback forms remain fail-closed.
     if ((instruction & 0x0C000000U) == 0x04000000U &&
         (instruction & 0x02000000U) == 0) {
         const bool preIndexed = (instruction & 0x01000000U) != 0;
@@ -120,15 +113,11 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         if (!preIndexed || writeback) {
             return unsupported("ARM load/store writeback and post-index are not implemented yet");
         }
-        if (rd == 15U) {
-            return unsupported("ARM load to PC requires dedicated control-flow semantics");
-        }
+        if (rd == 15U) return unsupported("ARM load to PC requires dedicated control-flow semantics");
         const int32_t magnitude = static_cast<int32_t>(instruction & 0x0FFFU);
         const int32_t offset = addOffset ? magnitude : -magnitude;
         if (rn == 15U) {
-            if (!load || byteTransfer) {
-                return unsupported("ARM PC-relative store/byte transfer is not implemented");
-            }
+            if (!load || byteTransfer) return unsupported("ARM PC-relative store/byte transfer is not implemented");
             out.op = AOT32IROp::LoadLiteralWord;
             out.rd = rd;
             out.targetPC = addSigned(guestPC + 8U, offset);
@@ -156,12 +145,10 @@ core::Status Arm32Decoder::decodeArm(uint32_t guestPC,
         out.immediate = instruction & 0x00FFFFFFU;
         return core::Status::ok();
     }
-
     return unsupported("ARM instruction is not implemented by the AOT32 decoder yet");
 }
 
-core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
-                                         uint16_t instruction,
+core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC, uint16_t instruction,
                                          AOT32IRInstruction& out) {
     if ((guestPC & 1U) != 0) {
         return core::Status::error(core::StatusCode::InvalidFormat,
@@ -170,7 +157,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
     if (thumbInstructionSize(instruction) != 2U) {
         return unsupported("Thumb-2 instruction routed through Thumb-16 decoder");
     }
-
     initialize(out, guestPC, 2, AOT32BlockMode::Thumb);
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
@@ -190,7 +176,6 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
-    // LDR literal T1: address = Align(guestPC + 4, 4) + imm8 * 4.
     if ((instruction & 0xF800U) == 0x4800U) {
         out.op = AOT32IROp::LoadLiteralWord;
         out.rd = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
@@ -199,37 +184,50 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
+    // High-register ADD/CMP/MOV. PC-writing variants require control-flow
+    // semantics and remain fail-closed; SP and r8-r12 are normal operands here.
+    if ((instruction & 0xFC00U) == 0x4400U) {
+        const uint8_t op = static_cast<uint8_t>((instruction >> 8U) & 0x3U);
+        if (op != 3U) {
+            const uint8_t rd = static_cast<uint8_t>((instruction & 0x7U) |
+                                                    ((instruction >> 4U) & 0x8U));
+            const uint8_t rm = static_cast<uint8_t>((instruction >> 3U) & 0xFU);
+            if (rd == 15U || rm == 15U) {
+                return unsupported("Thumb high-register operation involving PC is not implemented");
+            }
+            if (op == 0U) {
+                out.op = AOT32IROp::AddRegister;
+                out.rd = rd;
+                out.rn = rd;
+                out.rm = rm;
+            } else if (op == 1U) {
+                out.op = AOT32IROp::CompareRegister;
+                out.rn = rd;
+                out.rm = rm;
+                out.flagsWritten = kAOT32FlagsNZCV;
+                out.flagPolicy = AOT32FlagPolicy::Always;
+            } else {
+                out.op = AOT32IROp::MoveRegister;
+                out.rd = rd;
+                out.rm = rm;
+            }
+            return core::Status::ok();
+        }
+    }
+
     if ((instruction & 0xE000U) == 0x2000U) {
         const uint8_t op = static_cast<uint8_t>((instruction >> 11U) & 0x3U);
         const uint8_t reg = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
         out.immediate = instruction & 0x00FFU;
         switch (op) {
-            case 0:
-                out.op = AOT32IROp::MoveImmediate;
-                out.rd = reg;
-                out.flagsWritten = kAOT32FlagsNZ;
-                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
-                break;
-            case 1:
-                out.op = AOT32IROp::CompareImmediate;
-                out.rn = reg;
-                out.flagsWritten = kAOT32FlagsNZCV;
-                out.flagPolicy = AOT32FlagPolicy::Always;
-                break;
-            case 2:
-                out.op = AOT32IROp::AddImmediate;
-                out.rd = reg;
-                out.rn = reg;
-                out.flagsWritten = kAOT32FlagsNZCV;
-                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
-                break;
-            case 3:
-                out.op = AOT32IROp::SubImmediate;
-                out.rd = reg;
-                out.rn = reg;
-                out.flagsWritten = kAOT32FlagsNZCV;
-                out.flagPolicy = AOT32FlagPolicy::OutsideIT;
-                break;
+            case 0: out.op = AOT32IROp::MoveImmediate; out.rd = reg;
+                    out.flagsWritten = kAOT32FlagsNZ; out.flagPolicy = AOT32FlagPolicy::OutsideIT; break;
+            case 1: out.op = AOT32IROp::CompareImmediate; out.rn = reg;
+                    out.flagsWritten = kAOT32FlagsNZCV; out.flagPolicy = AOT32FlagPolicy::Always; break;
+            case 2: out.op = AOT32IROp::AddImmediate; out.rd = reg; out.rn = reg;
+                    out.flagsWritten = kAOT32FlagsNZCV; out.flagPolicy = AOT32FlagPolicy::OutsideIT; break;
+            case 3: out.op = AOT32IROp::SubImmediate; out.rd = reg; out.rn = reg;
+                    out.flagsWritten = kAOT32FlagsNZCV; out.flagPolicy = AOT32FlagPolicy::OutsideIT; break;
         }
         return core::Status::ok();
     }
@@ -248,6 +246,25 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         } else {
             out.op = subtract ? AOT32IROp::SubRegister : AOT32IROp::AddRegister;
             out.rm = operand;
+        }
+        return core::Status::ok();
+    }
+
+    // Register-offset memory T1. Signed-extending loads are left unsupported
+    // until the matching AArch64 sign-extension lowering is added.
+    if ((instruction & 0xF000U) == 0x5000U) {
+        const uint8_t op = static_cast<uint8_t>((instruction >> 9U) & 0x7U);
+        out.rm = static_cast<uint8_t>((instruction >> 6U) & 0x7U);
+        out.rn = static_cast<uint8_t>((instruction >> 3U) & 0x7U);
+        out.rd = static_cast<uint8_t>(instruction & 0x7U);
+        switch (op) {
+            case 0: out.op = AOT32IROp::StoreWord; break;
+            case 1: out.op = AOT32IROp::StoreHalfword; break;
+            case 2: out.op = AOT32IROp::StoreByte; break;
+            case 4: out.op = AOT32IROp::LoadWord; break;
+            case 5: out.op = AOT32IROp::LoadHalfword; break;
+            case 6: out.op = AOT32IROp::LoadByte; break;
+            default: return unsupported("Thumb signed register-offset load is not implemented yet");
         }
         return core::Status::ok();
     }
@@ -284,6 +301,31 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         return core::Status::ok();
     }
 
+    // ADR and ADD Rd,SP,#imm are common address-generation forms.
+    if ((instruction & 0xF800U) == 0xA000U) {
+        out.op = AOT32IROp::MoveImmediate;
+        out.rd = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
+        out.immediate = ((guestPC + 4U) & ~3U) + ((instruction & 0x00FFU) << 2U);
+        return core::Status::ok();
+    }
+    if ((instruction & 0xF800U) == 0xA800U) {
+        out.op = AOT32IROp::AddImmediate;
+        out.rd = static_cast<uint8_t>((instruction >> 8U) & 0x7U);
+        out.rn = 13U;
+        out.immediate = (instruction & 0x00FFU) << 2U;
+        return core::Status::ok();
+    }
+
+    // ADD/SUB SP,#imm7*4, no flags.
+    if ((instruction & 0xFF00U) == 0xB000U) {
+        const bool subtract = (instruction & 0x0080U) != 0;
+        out.op = subtract ? AOT32IROp::SubImmediate : AOT32IROp::AddImmediate;
+        out.rd = 13U;
+        out.rn = 13U;
+        out.immediate = (instruction & 0x007FU) << 2U;
+        return core::Status::ok();
+    }
+
     if ((instruction & 0xFE00U) == 0xB400U) {
         uint16_t mask = static_cast<uint16_t>(instruction & 0x00FFU);
         if ((instruction & 0x0100U) != 0) mask |= static_cast<uint16_t>(1U << 14U);
@@ -298,9 +340,8 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         if (mask == 0) return unsupported("Thumb POP has an empty register list");
         out.op = AOT32IROp::PopRegisters;
         out.immediate = mask;
-        out.targetMode = (mask & (1U << 15U)) != 0
-            ? AOT32TargetMode::FromAddressBit0
-            : AOT32TargetMode::Thumb;
+        out.targetMode = (mask & (1U << 15U)) != 0 ? AOT32TargetMode::FromAddressBit0
+                                                    : AOT32TargetMode::Thumb;
         return core::Status::ok();
     }
 
@@ -322,29 +363,26 @@ core::Status Arm32Decoder::decodeThumb16(uint32_t guestPC,
         out.immediate = instruction & 0x00FFU;
         return core::Status::ok();
     }
-
     if ((instruction & 0xF000U) == 0xD000U) {
         const uint32_t cond = (instruction >> 8U) & 0xFU;
         if (cond >= 0xEU) return unsupported("reserved Thumb conditional branch encoding");
-        const int32_t offset = signExtend((instruction & 0x00FFU) << 1U, 9);
         out.op = AOT32IROp::BranchDirect;
         out.condition = conditionFromBits(cond);
-        out.targetPC = addSigned(guestPC + 4U, offset) & ~1U;
+        out.targetPC = addSigned(guestPC + 4U,
+                                 signExtend((instruction & 0x00FFU) << 1U, 9)) & ~1U;
         return core::Status::ok();
     }
-
     if ((instruction & 0xF800U) == 0xE000U) {
-        const int32_t offset = signExtend((instruction & 0x07FFU) << 1U, 12);
         out.op = AOT32IROp::BranchDirect;
-        out.targetPC = addSigned(guestPC + 4U, offset) & ~1U;
+        out.targetPC = addSigned(guestPC + 4U,
+                                 signExtend((instruction & 0x07FFU) << 1U, 12)) & ~1U;
         return core::Status::ok();
     }
 
     return unsupported("Thumb-16 instruction is not implemented by the AOT32 decoder yet");
 }
 
-core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC,
-                                         uint16_t firstHalfword,
+core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC, uint16_t firstHalfword,
                                          uint16_t secondHalfword,
                                          AOT32IRInstruction& out) {
     if ((guestPC & 1U) != 0) {
@@ -355,7 +393,6 @@ core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC,
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "16-bit Thumb instruction routed through Thumb-2 decoder");
     }
-
     initialize(out, guestPC, 4, AOT32BlockMode::Thumb);
     out.condition = AOT32Condition::Always;
     out.targetMode = AOT32TargetMode::Thumb;
@@ -363,14 +400,12 @@ core::Status Arm32Decoder::decodeThumb32(uint32_t guestPC,
     if ((firstHalfword & 0xF800U) == 0xF000U) {
         const uint16_t branchClass = secondHalfword & 0xD000U;
         if (branchClass == 0x9000U || branchClass == 0xD000U) {
-            out.op = branchClass == 0xD000U ? AOT32IROp::CallDirect
-                                             : AOT32IROp::BranchDirect;
-            const int32_t offset = decodeThumbBranch25(firstHalfword, secondHalfword);
-            out.targetPC = addSigned(guestPC + 4U, offset) & ~1U;
+            out.op = branchClass == 0xD000U ? AOT32IROp::CallDirect : AOT32IROp::BranchDirect;
+            out.targetPC = addSigned(guestPC + 4U,
+                                     decodeThumbBranch25(firstHalfword, secondHalfword)) & ~1U;
             return core::Status::ok();
         }
     }
-
     return unsupported("Thumb-2 instruction is not implemented by the AOT32 decoder yet");
 }
 
