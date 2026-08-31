@@ -428,6 +428,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/swiftui/MosaicSwiftUICompat.m
+      - path: ../../src/compatibility/shims/ios/swiftui/MosaicSwiftUIAppIntrospection.swift
     settings:
       base:
         PRODUCT_NAME: MSUI
@@ -436,6 +437,7 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
+        SWIFT_STRICT_CONCURRENCY: minimal
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,SwiftUI -framework SwiftUI -framework Foundation
 
   MosaicAOTSlot0:
