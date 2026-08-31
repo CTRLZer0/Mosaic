@@ -6,6 +6,7 @@
  * Module: default SDK/category mappings used by dependency inspection and
  * guest install-name routing.
  * Changelog:
+ * - 2026-08-31: route desktop WebKit through the native hosted iPadOS provider.
  * - 2026-08-30: fail closed WebGPU install-name routing until the verified facade is enabled.
  * - 2026-08-30: register the generated WebGPU facade identity for packaging-gated routing.
  * - 2026-08-30: route common Vulkan loader identities through the MoltenVK-backed shim.
@@ -130,6 +131,9 @@ ShimRegistry ShimRegistry::makeBuiltIn() {
     add("system", "libSystem.B", "@rpath/MSys.framework/MSys",
         ShimImplementation::NativeAugmented, ShimMaturity::FunctionalSubset,
         "Re-exports libSystem and layers Mosaic process, DNS, socket-policy and dynamic-loading compatibility.");
+    add("web", "WebKit", "@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat",
+        ShimImplementation::NativeAugmented, ShimMaturity::FunctionalSubset,
+        "Desktop WebKit/Wry ABI is translated to a generation-bound hosted provider; DOM, JavaScript, networking, input and GPU composition remain native iPadOS WKWebView behavior in the mobile host.");
 
     // Mosaic-owned implementations.
     add("appkit", "AppKit", "@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat",
