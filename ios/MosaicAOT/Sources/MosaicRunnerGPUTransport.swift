@@ -6,6 +6,8 @@
  * Module: connects the isolated runner to the anonymous host GPU endpoint and
  * installs indexed C shared-surface callbacks. Present waits for an explicit
  * host-Metal consumption acknowledgement, preventing IOSurface reuse races.
+ * Changelog:
+ * - 2026-09-01: propagate eager indexed capability unbind to the host.
  */
 import Foundation
 import IOSurface
@@ -17,6 +19,8 @@ private protocol MosaicGuestGPUTransportXPC {
                        surfaceIndex: UInt32,
                        width: UInt32,
                        height: UInt32)
+    func unbindWindowID(_ windowID: UInt64,
+                        surfaceIndex: UInt32)
     func presentWindowID(_ windowID: UInt64,
                          surfaceIndex: UInt32,
                          generation: UInt32,
@@ -29,12 +33,20 @@ private typealias MosaicSharedSurfaceIndexedBindCallback = @convention(c) (
 private typealias MosaicSharedSurfaceIndexedPresentCallback = @convention(c) (
     UnsafeMutableRawPointer?, UInt64, UInt32, UInt32
 ) -> Int32
+private typealias MosaicSharedSurfaceIndexedUnbindCallback = @convention(c) (
+    UnsafeMutableRawPointer?, UInt64, UInt32
+) -> Int32
 
 @_silgen_name("MOSAICSharedSurfaceTransportSetIndexedCallbacks")
 private func MOSAICSharedSurfaceTransportSetIndexedCallbacks(
     _ bind: MosaicSharedSurfaceIndexedBindCallback?,
     _ present: MosaicSharedSurfaceIndexedPresentCallback?,
     _ context: UnsafeMutableRawPointer?
+)
+
+@_silgen_name("MOSAICSharedSurfaceTransportSetIndexedUnbindCallback")
+private func MOSAICSharedSurfaceTransportSetIndexedUnbindCallback(
+    _ unbind: MosaicSharedSurfaceIndexedUnbindCallback?
 )
 
 private final class MosaicRunnerGPUClient: @unchecked Sendable {
@@ -85,6 +97,12 @@ private final class MosaicRunnerGPUClient: @unchecked Sendable {
                            surfaceIndex: surfaceIndex,
                            width: width,
                            height: height)
+        return true
+    }
+
+    func unbind(windowID: UInt64, surfaceIndex: UInt32) -> Bool {
+        guard windowID != 0, surfaceIndex < 8, let proxy = proxy() else { return false }
+        proxy.unbindWindowID(windowID, surfaceIndex: surfaceIndex)
         return true
     }
 
@@ -143,6 +161,14 @@ private let mosaicRunnerGPUBind: MosaicSharedSurfaceIndexedBindCallback = {
                        height: height) ? 1 : 0
 }
 
+private let mosaicRunnerGPUUnbind: MosaicSharedSurfaceIndexedUnbindCallback = {
+    context, windowID, surfaceIndex in
+    guard let context else { return 0 }
+    let client = Unmanaged<MosaicRunnerGPUClient>
+        .fromOpaque(context).takeUnretainedValue()
+    return client.unbind(windowID: windowID, surfaceIndex: surfaceIndex) ? 1 : 0
+}
+
 private let mosaicRunnerGPUPresent: MosaicSharedSurfaceIndexedPresentCallback = {
     context, windowID, surfaceIndex, generation in
     guard let context else { return 0 }
@@ -163,9 +189,13 @@ func mosaicInstallRunnerGPUTransport(endpoint: NSXPCListenerEndpoint?) {
         mosaicRunnerGPUPresent,
         Unmanaged.passUnretained(client).toOpaque()
     )
+    MOSAICSharedSurfaceTransportSetIndexedUnbindCallback(mosaicRunnerGPUUnbind)
 }
 
 func mosaicUninstallRunnerGPUTransport() {
+    // Remove the lifecycle callback first. Shared surface destructors racing
+    // teardown then fail locally instead of dereferencing a released client.
+    MOSAICSharedSurfaceTransportSetIndexedUnbindCallback(nil)
     MOSAICSharedSurfaceTransportSetIndexedCallbacks(nil, nil, nil)
     mosaicRunnerGPUClient?.invalidate()
     mosaicRunnerGPUClient = nil
