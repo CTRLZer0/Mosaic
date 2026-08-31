@@ -23,7 +23,13 @@ void writeText(const std::filesystem::path& path, const std::string& text) {
     assert(stream.good());
 }
 
-std::string plist(const std::string& identifier, const std::string& executable) {
+std::string plist(const std::string& identifier,
+                  const std::string& executable,
+                  const std::string& minimumSystemVersion = {}) {
+    std::string minimum;
+    if (!minimumSystemVersion.empty()) {
+        minimum = "<key>MinimumOSVersion</key><string>" + minimumSystemVersion + "</string>\n";
+    }
     return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
@@ -31,7 +37,8 @@ std::string plist(const std::string& identifier, const std::string& executable) 
            "<key>CFBundleIdentifier</key><string>" + identifier + "</string>\n"
            "<key>CFBundleExecutable</key><string>" + executable + "</string>\n"
            "<key>CFBundleDisplayName</key><string>Mosaic Test</string>\n"
-           "<key>CFBundleShortVersionString</key><string>1.0</string>\n"
+           "<key>CFBundleShortVersionString</key><string>1.0</string>\n" +
+           minimum +
            "</dict></plist>\n";
 }
 
@@ -44,7 +51,7 @@ int main() {
     std::filesystem::create_directories(root);
 
     const auto mobile = root / "Mobile.app";
-    writeText(mobile / "Info.plist", plist("dev.mosaic.test.mobile", "MobileGuest"));
+    writeText(mobile / "Info.plist", plist("dev.mosaic.test.mobile", "MobileGuest", "17.4"));
     writeText(mobile / "MobileGuest", "native-mobile-placeholder");
 
     mosaic::process::ApplicationInfo mobileInfo;
@@ -52,6 +59,7 @@ int main() {
     assert(status);
     assert(mobileInfo.layout == mosaic::process::ApplicationBundleLayout::AppleMobileRoot);
     assert(mobileInfo.isNativeMobileApplication());
+    assert(mobileInfo.minimumSystemVersion == "17.4");
     assert(std::filesystem::path(mobileInfo.executablePath).filename() == "MobileGuest");
     assert(std::filesystem::path(mobileInfo.infoPlistPath).parent_path().filename() == "Mobile.app");
 
@@ -64,6 +72,7 @@ int main() {
     assert(status);
     assert(macInfo.layout == mosaic::process::ApplicationBundleLayout::MacOSContents);
     assert(!macInfo.isNativeMobileApplication());
+    assert(macInfo.minimumSystemVersion.empty());
     assert(std::filesystem::path(macInfo.executablePath).parent_path().filename() == "MacOS");
 
     const auto invalid = root / "Invalid.app";
