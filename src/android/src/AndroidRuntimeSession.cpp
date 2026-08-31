@@ -6,6 +6,7 @@
  * Module: validates APK runtime payloads and drives interpreted launcher
  *         lifecycle over Mosaic's existing backend and WindowServer stack.
  * Changelog:
+ * - 2026-08-31: retain the platform backend across native-window/EGL handles.
  * - 2026-08-31: bind launcher Activity objects to the authoritative WindowServer identity before onCreate.
  * - 2026-08-31: execute app-defined launcher onCreate before start/resume.
  * - 2026-08-31: resolve launcher class ownership and app-side onCreate inheritance during preflight.
@@ -13,6 +14,7 @@
  */
 #include <mosaic/android/AndroidRuntimeSession.h>
 
+#include <mosaic/android/AndroidBackendOwnership.h>
 #include <mosaic/core/GuestWindowProtocol.h>
 
 #include <cmath>
@@ -235,7 +237,7 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
         return invalid("Android backend package name does not match APK manifest");
     }
 
-    auto backend = std::make_unique<MosaicAndroidBackend>();
+    auto backend = std::make_shared<MosaicAndroidBackend>();
     status = MosaicAndroidBackend::create(config.backend, *backend);
     if (!status) return status;
 
@@ -248,6 +250,8 @@ core::Status AndroidRuntimeSession::create(AndroidPreparedPackage package,
                                                  backend.get(), execution);
         if (!status) return status;
     }
+
+    registerAndroidBackendOwner(backend);
 
     AndroidRuntimeSession candidate;
     candidate.package_ = std::move(package);
@@ -450,13 +454,22 @@ core::Status AndroidRuntimeSession::flushPresentation() {
     return status;
 }
 
+void AndroidRuntimeSession::releaseRuntimeObjects() noexcept {
+    launcherGraphics_.reset();
+    execution_.reset();
+    launcherActivityHandle_ = 0;
+    launcherOnCreateExecuted_ = false;
+    if (backend_ != nullptr) unregisterAndroidBackendOwner(backend_.get());
+    backend_.reset();
+}
+
 core::Status AndroidRuntimeSession::terminate() {
-    if (state_ == AndroidRuntimeSessionState::Terminated) return core::Status::ok();
+    if (state_ == AndroidRuntimeSessionState::Terminated) {
+        releaseRuntimeObjects();
+        return core::Status::ok();
+    }
     if (!launcherCreated_) {
-        execution_.reset();
-        launcherActivityHandle_ = 0;
-        launcherOnCreateExecuted_ = false;
-        backend_.reset();
+        releaseRuntimeObjects();
         state_ = AndroidRuntimeSessionState::Terminated;
         return core::Status::ok();
     }
@@ -466,10 +479,7 @@ core::Status AndroidRuntimeSession::terminate() {
         synchronizeStateFromLauncher();
         if (!status) return status;
         launcherCreated_ = false;
-        execution_.reset();
-        launcherActivityHandle_ = 0;
-        launcherOnCreateExecuted_ = false;
-        backend_.reset();
+        releaseRuntimeObjects();
         state_ = AndroidRuntimeSessionState::Terminated;
         return core::Status::ok();
     }
@@ -482,10 +492,7 @@ core::Status AndroidRuntimeSession::terminate() {
     if (!status) return status;
 
     launcherCreated_ = false;
-    execution_.reset();
-    launcherActivityHandle_ = 0;
-    launcherOnCreateExecuted_ = false;
-    backend_.reset();
+    releaseRuntimeObjects();
     state_ = AndroidRuntimeSessionState::Terminated;
     return core::Status::ok();
 }
