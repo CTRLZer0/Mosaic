@@ -171,9 +171,17 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
                 if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 break;
             case AOT32IROp::BranchRegister:
-                // The taken target is dynamic. A conditional BX/BLX-style
-                // branch still has a statically reachable fallthrough when its
-                // predicate is false, so preserve that block in the AOT graph.
+                if (terminal.condition != AOT32Condition::Always) {
+                    if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
+                }
+                break;
+            case AOT32IROp::PopRegisters:
+                if ((terminal.registerMask() & (1U << 15U)) == 0) {
+                    return core::Status::error(core::StatusCode::IntegrityFailure,
+                                               "non-terminal POP reached AOT32 graph boundary");
+                }
+                // The popped PC is dynamic and selects ARM/Thumb from bit 0.
+                // A conditional POP-PC still has a static false-path successor.
                 if (terminal.condition != AOT32Condition::Always) {
                     if (!(status = schedule({terminal.fallthroughPC, key.mode}))) return status;
                 }
