@@ -47,6 +47,7 @@ enum class AOT32IROp : uint8_t {
     StoreByte,
     LoadHalfword,
     StoreHalfword,
+    LoadLiteralWord,
     PushRegisters,
     PopRegisters,
     BranchDirect,
@@ -93,9 +94,9 @@ struct AOT32IRInstruction {
     uint8_t rm = kAOT32InvalidRegister;
     uint8_t flagsWritten = 0;
 
-    // Direct branch/call target. Canonical/aligned; targetMode carries state.
+    // Direct branch/call target. For LoadLiteralWord this is instead the exact
+    // 32-bit guest virtual address computed from the architectural PC value.
     uint32_t targetPC = 0;
-    // Sequential successor for conditional control flow.
     uint32_t fallthroughPC = 0;
     // Arithmetic/memory offset, SVC immediate, ITSTATE, or register mask.
     // Signed memory offsets are stored in two's-complement form.
@@ -115,9 +116,6 @@ struct AOT32IRInstruction {
         if (op == AOT32IROp::CallDirect || op == AOT32IROp::CallRegister ||
             op == AOT32IROp::SupervisorCall) {
             return true;
-        }
-        if (op == AOT32IROp::PopRegisters && (registerMask() & (1U << 15U)) != 0) {
-            return condition != AOT32Condition::Always;
         }
         return condition != AOT32Condition::Always;
     }
