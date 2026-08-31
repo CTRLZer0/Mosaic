@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: verifies that Android runtime services terminate in Mosaic's existing
- *         VFS/sandbox/process/window-server substrate instead of parallel code.
+ *         VFS/sandbox/process/window-server/graphics substrate instead of parallel code.
  * Changelog:
+ * - 2026-08-31: require host WindowServer injection and existing IOSurface presentation policy.
  * - 2026-08-31: verify Android surface publication uses generic window protocol.
  * - 2026-08-31: initial backend reuse and window routing contracts.
  */
@@ -18,6 +19,7 @@
 
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/core/GuestWindowProtocol.h>
+#include <mosaic/graphics/PresentationBridge.h>
 
 #include "TestSupport.h"
 
@@ -32,18 +34,20 @@ int main() {
     std::filesystem::create_directories(systemRoot / "bin");
 
     auto transport = std::make_shared<process::ProcessTransport>();
+    windowserver::WindowServer sharedWindowServer;
     android::MosaicAndroidBackendConfig config;
     config.storageRoot = (root / "containers").string();
     config.packageName = "com.example.mosaic.android";
     config.packageRoot = packageRoot.string();
     config.transport = transport;
+    config.windowServer = &sharedWindowServer;
     config.systemMounts.push_back({"/system", systemRoot.string(), true});
 
     android::MosaicAndroidBackend backend;
     require(static_cast<bool>(android::MosaicAndroidBackend::create(std::move(config), backend)),
             "Android backend composes Mosaic core services");
-    require(backend.windowServer() != nullptr,
-            "Android backend owns a Mosaic WindowServer instead of a parallel window model");
+    require(backend.windowServer() == &sharedWindowServer && !backend.ownsWindowServer(),
+            "production-style Android backend reuses the host Mosaic WindowServer instance");
 
     std::string resolved;
     const std::string package = "com.example.mosaic.android";
@@ -99,8 +103,25 @@ int main() {
                 backend.takeSignals(1).size() == 1,
             "Android runtime signals reuse ProcessTransport queues");
 
+#if defined(__APPLE__)
+    graphics::PresentationRequirements presentationRequirements;
+    presentationRequirements.requireGPU = true;
+    presentationRequirements.requireCrossProcess = true;
+    presentationRequirements.preferZeroCopy = true;
+    presentationRequirements.preferLowLatency = true;
+    presentationRequirements.allowCPUReadback = false;
+    presentationRequirements.allowHeadless = false;
+    const auto presentation = graphics::PresentationBridge::selectTransport(
+        presentationRequirements);
+    require(presentation.has_value() &&
+                *presentation == graphics::PresentationTransport::IOSurface,
+            "Android cross-process GPU presentation reuses Mosaic IOSurface transport");
+#endif
+
     const auto activity = backend.createWindow("MainActivity", {20, 30, 640, 480});
     require(activity != 0, "Android Activity creates a Mosaic WindowServer window");
+    require(sharedWindowServer.window(activity).has_value(),
+            "Android-created window is immediately visible in the injected host WindowServer");
 
     windowserver::WindowMutation activityState;
     activityState.visible = true;
@@ -108,12 +129,12 @@ int main() {
     require(static_cast<bool>(backend.mutateWindow(activity, std::move(activityState))),
             "Android Activity visibility/focus is one WindowServer transaction");
 
-    const auto snapshot = backend.windowSnapshot();
+    const auto snapshot = sharedWindowServer.snapshot();
     require(snapshot.windows.size() == 1 &&
                 snapshot.focusedWindow.value_or(0) == activity &&
                 snapshot.windows.front().title == "MainActivity" &&
                 snapshot.windows.front().frame.width == 640,
-            "Android presenter observes authoritative Mosaic window state");
+            "Android presenter observes authoritative shared Mosaic window state");
 
     input::InputEvent pointer{input::EventType::PointerDown,
                               input::PointerType::Touch, 120.0, 130.0};
@@ -153,7 +174,7 @@ int main() {
                 published.x == 20 && published.y == 30 &&
                 published.width == 640 && published.height == 480 &&
                 published.visible && published.alive && published.zOrder > 0,
-            "surface record derives geometry/visibility/z-order from Mosaic WindowServer");
+            "surface record derives geometry/visibility/z-order from shared Mosaic WindowServer");
 
     android::AndroidWindowSurface forged = surface;
     forged.inputKey = "invalid,key";
@@ -166,8 +187,8 @@ int main() {
             "Android cannot publish a surface for a window absent from WindowServer");
 
     require(static_cast<bool>(backend.destroyWindow(activity)) &&
-                backend.windowSnapshot().windows.empty(),
-            "Android Activity destruction removes authoritative Mosaic window state");
+                sharedWindowServer.snapshot().windows.empty(),
+            "Android Activity destruction removes authoritative shared Mosaic window state");
 
     std::error_code error;
     std::filesystem::remove_all(root, error);
