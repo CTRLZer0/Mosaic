@@ -6,6 +6,7 @@
  * Module: Activity lifecycle adaptation over Mosaic WindowServer and the shared
  *         guest-window surface transport.
  * Changelog:
+ * - 2026-08-31: make Activity retirement one-way until tombstone delivery completes.
  * - 2026-08-31: preserve WindowServer lifecycle state under presentation backpressure.
  * - 2026-08-31: initial Activity visibility/focus/resize/surface lifecycle.
  */
@@ -95,7 +96,7 @@ core::Status AndroidActivityWindowSession::publishMetadata(bool alive) {
     const auto status = publicationStatus(backend_->publishWindowSurface(metadata),
                                           alive ? "Android Activity metadata publication"
                                                 : "Android Activity tombstone publication");
-    if (alive) presentationDirty_ = !status;
+    presentationDirty_ = !status;
     return status;
 }
 
@@ -111,8 +112,7 @@ core::Status AndroidActivityWindowSession::mutateAndPublish(
     // soon as its atomic mutation succeeds; host transport backpressure only
     // marks presentation dirty and must never create a second logical truth.
     state_ = nextState;
-    status = publishMetadata(true);
-    return status;
+    return publishMetadata(true);
 }
 
 core::Status AndroidActivityWindowSession::start() {
@@ -188,34 +188,45 @@ core::Status AndroidActivityWindowSession::presentSurface(uint32_t surfaceID,
 }
 
 core::Status AndroidActivityWindowSession::flushPresentation() {
-    if (!valid()) return invalid("Android Activity presentation retry requires an active window");
+    if (backend_ == nullptr || windowID_ == 0 ||
+        state_ == AndroidActivityWindowState::Destroyed) {
+        return invalid("Android Activity presentation retry requires an allocated window");
+    }
     if (!presentationDirty_) return core::Status::ok();
-    return publishMetadata(true);
+    return publishMetadata(!retirementPending_);
 }
 
 core::Status AndroidActivityWindowSession::destroy() {
     if (state_ == AndroidActivityWindowState::Destroyed) return core::Status::ok();
     if (backend_ == nullptr || windowID_ == 0) {
         presentationDirty_ = false;
+        retirementPending_ = false;
         state_ = AndroidActivityWindowState::Destroyed;
         return core::Status::ok();
     }
 
+    // Retirement is one-way. Once requested, normal lifecycle/surface methods
+    // stop accepting work even if the tombstone is temporarily backpressured.
+    retirementPending_ = true;
+
     // Keep WindowServer state alive while the tombstone is encoded so the
     // publication derives its final geometry/z-order from the authoritative
-    // descriptor. A backpressured tombstone is retried before logical removal.
-    auto status = publishMetadata(false);
-    if (!status) {
-        presentationDirty_ = true;
-        return status;
+    // descriptor. If flushPresentation already delivered it, do not duplicate.
+    if (presentationDirty_) {
+        auto status = publishMetadata(false);
+        if (!status) return status;
+    } else {
+        auto status = publishMetadata(false);
+        if (!status) return status;
     }
 
-    status = backend_->destroyWindow(windowID_);
+    auto status = backend_->destroyWindow(windowID_);
     if (!status) return status;
 
     windowID_ = 0;
     backend_ = nullptr;
     presentationDirty_ = false;
+    retirementPending_ = false;
     state_ = AndroidActivityWindowState::Destroyed;
     return core::Status::ok();
 }
