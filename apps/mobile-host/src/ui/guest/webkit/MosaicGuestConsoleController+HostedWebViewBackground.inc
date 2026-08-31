@@ -3,12 +3,12 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: applies reviewed background properties to the real iPadOS WKWebView.
- *         The guest sends only RGBA and boolean values; arbitrary KVC never
- *         crosses the runner boundary through this provider.
+ * Module: applies the public under-page background property to the real iPadOS
+ *         WKWebView. The guest sends reviewed RGBA values only; configuration
+ *         KVC such as drawsBackground remains in the separate pre-init allowlist.
  *
  * Changelog:
- * - 2026-08-31: add native under-page color and transparency forwarding.
+ * - 2026-08-31: add native under-page color forwarding.
  */
 
 #include <math.h>
@@ -27,25 +27,6 @@ static UIColor* MosaicHostedNativeColorFromRecord(NSDictionary* record) {
                            alpha:(CGFloat)MAX(0.0, MIN(1.0, alpha))];
 }
 
-static void MosaicHostedApplyDrawsBackground(MOSAICHostedWebViewState* state, BOOL value) {
-    if (state.webView == nil) return;
-    // Newer WebKit builds understand the desktop-style private backing key.
-    // Keep it allowlisted and exception-contained rather than forwarding KVC.
-    @try { [state.webView setValue:@(value) forKey:@"drawsBackground"]; }
-    @catch (__unused NSException* exception) {}
-
-    // UIKit's transparent WKWebView contract is the authoritative fallback on
-    // iPadOS when the WebKit build does not expose drawsBackground directly.
-    state.webView.opaque = value;
-    if (!value) {
-        state.webView.backgroundColor = UIColor.clearColor;
-        id scrollView = MosaicHostedSend0(state.webView, "scrollView");
-        if ([scrollView isKindOfClass:UIScrollView.class]) {
-            ((UIScrollView*)scrollView).backgroundColor = UIColor.clearColor;
-        }
-    }
-}
-
 @interface MOSAICHostedWebViewManager (MosaicHostedBackgroundProvider)
 - (void)mosaic_backgroundHandleRecord:(NSDictionary*)record;
 @end
@@ -53,8 +34,7 @@ static void MosaicHostedApplyDrawsBackground(MOSAICHostedWebViewState* state, BO
 @implementation MOSAICHostedWebViewManager (MosaicHostedBackgroundProvider)
 - (void)mosaic_backgroundHandleRecord:(NSDictionary*)record {
     NSString* op = [record[@"op"] isKindOfClass:NSString.class] ? record[@"op"] : nil;
-    if (![op isEqualToString:@"setUnderPageBackgroundColor"] &&
-        ![op isEqualToString:@"setDrawsBackground"]) {
+    if (![op isEqualToString:@"setUnderPageBackgroundColor"]) {
         [self mosaic_backgroundHandleRecord:record];
         return;
     }
@@ -64,11 +44,6 @@ static void MosaicHostedApplyDrawsBackground(MOSAICHostedWebViewState* state, BO
         ? record[@"inputKey"] : nil;
     if (state == nil || inputKey.length == 0 ||
         ![inputKey isEqualToString:state.inputKey] || state.webView == nil) return;
-
-    if ([op isEqualToString:@"setDrawsBackground"]) {
-        MosaicHostedApplyDrawsBackground(state, [record[@"value"] boolValue]);
-        return;
-    }
 
     NSDictionary* colorRecord = [record[@"color"] isKindOfClass:NSDictionary.class]
         ? record[@"color"] : nil;
@@ -82,7 +57,8 @@ static void MosaicHostedApplyDrawsBackground(MOSAICHostedWebViewState* state, BO
     }
 
     // Older iOS WebKit builds do not expose the under-page property. Preserve
-    // the nearest native UIKit semantics instead of fabricating guest state.
+    // the nearest native UIKit view background semantics rather than inventing
+    // a second browser-side state object.
     state.webView.backgroundColor = clear ? UIColor.clearColor : color;
 }
 @end
