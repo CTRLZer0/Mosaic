@@ -42,13 +42,12 @@ struct AOT32RuntimeExit {
 //   x2 = translated block body address
 //   x3 = base of the reserved 4-GiB guest virtual-address arena
 //
-// The trampoline first copies x3 into reserved x23, then loads guest r0 into w3
-// and the remaining guest register state. Direct-linked blocks preserve x0/x1,
-// x23 and host x30. Runtime boundaries spill guest state, fill AOT32RuntimeExit
-// and RET to the original host caller. Guest memory is data-only from the host
-// perspective: ARM32 executable pages are never mapped PROT_EXEC as host code.
+// The trampoline saves every callee-saved host register used by AOT32, copies
+// x3 into reserved x23, then loads guest state. Runtime boundaries spill guest
+// state, restore the host callee-saved frame and RET to the original caller.
+// Guest memory remains data-only from the host perspective.
 struct AOT32ExecutionABI {
-    static constexpr uint32_t kVersion = 2;
+    static constexpr uint32_t kVersion = 3;
 
     static constexpr uint8_t kStatePointer = 0;
     static constexpr uint8_t kExitPointer = 1;
@@ -65,6 +64,13 @@ struct AOT32ExecutionABI {
     static constexpr uint8_t kGuestMemoryBase = 23;
     static constexpr uint8_t kGuestAddressScratch = 24;
     static constexpr uint8_t kHostLinkRegister = 30;
+
+    // x19-x24 are callee-saved under AAPCS64 and all are repurposed by AOT32.
+    // Six 64-bit values occupy 48 bytes, preserving the mandatory 16-byte host
+    // stack alignment without conflating host SP with guest r13.
+    static constexpr uint8_t kHostSavedFirst = 19;
+    static constexpr uint8_t kHostSavedLast = 24;
+    static constexpr uint16_t kHostSaveAreaBytes = 48;
 };
 
 using AOT32EntryFunction = void (*)(Arm32State* state,
@@ -72,6 +78,7 @@ using AOT32EntryFunction = void (*)(Arm32State* state,
                                     const void* targetBlock,
                                     const void* guestMemoryBase);
 
+static_assert(AOT32ExecutionABI::kHostSaveAreaBytes % 16U == 0);
 static_assert(sizeof(AOT32RuntimeExit) == 24);
 static_assert(offsetof(Arm32State, sp) == 52);
 static_assert(offsetof(Arm32State, lr) == 56);
