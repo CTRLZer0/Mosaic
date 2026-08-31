@@ -3,6 +3,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/packaging/archive/MosaicZip.mm
     src/packaging/archive/MosaicDiskImage.mm
     src/packaging/macho/MosaicMachO.mm
+    src/packaging/macho/MosaicNativeEmbeddedMachO.mm
     src/packaging/signing/MosaicSigner.mm
     src/packaging/signing/MosaicCertificate.mm
 
