@@ -12,6 +12,7 @@
  * - frameworks/base/libs/androidfw/AssetManager2.cpp
  * - frameworks/native/include/android/asset_manager.h
  * Changelog:
+ * - 2026-09-01: cache validated member descriptors for direct asset opens.
  * - 2026-09-01: add directory snapshots over the validated APK asset index.
  * - 2026-09-01: initial bounded APK-backed asset manager and cursor contract.
  */
@@ -25,6 +26,7 @@
 #include <string_view>
 #include <vector>
 
+#include <mosaic/android/ApkPackage.h>
 #include <mosaic/core/Status.h>
 
 namespace mosaic::android {
@@ -117,9 +119,14 @@ public:
     bool valid() const noexcept { return !apkPath_.empty() && config_.maxAssetBytes != 0; }
 
 private:
+    struct IndexedAsset {
+        std::string name;
+        ApkEntryDescriptor entry;
+    };
+
     std::filesystem::path apkPath_;
     AndroidAssetManagerConfig config_;
-    std::vector<std::string> assetFiles_;
+    std::vector<IndexedAsset> assets_;
 };
 
 }  // namespace mosaic::android
