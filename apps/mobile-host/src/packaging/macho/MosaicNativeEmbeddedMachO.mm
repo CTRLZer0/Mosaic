@@ -1,11 +1,11 @@
 /*
- * Mosaic — native Apple embedded Mach-O path adapter.
+ * Mosaic — native Apple guest path adapter.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: preserves @executable_path semantics for frameworks/dylibs that
- * belong to the primary staged iOS/iPadOS application while Mosaic hosts the
- * application main image inside a separate runner executable.
+ * Module: preserves @executable_path semantics when Apple guest images are
+ * loaded by Mosaic's separate runner executable. Converted main images anchor
+ * directly at @loader_path; embedded images derive a path back to Guest.app.
  */
 #import "MosaicMachO.h"
 
@@ -72,20 +72,20 @@ BOOL RewriteCommandString(struct load_command* command,
     return YES;
 }
 
-BOOL RewriteEmbeddedExecutableAnchors(struct mach_header_64* header,
-                                      NSString* loaderAnchor,
-                                      NSError** error) {
+BOOL RewriteExecutableAnchors(struct mach_header_64* header,
+                              NSString* loaderAnchor,
+                              NSError** error) {
     uint8_t* cursor = reinterpret_cast<uint8_t*>(header) + sizeof(*header);
     uint8_t* commandsEnd = cursor + header->sizeofcmds;
     for (uint32_t index = 0; index < header->ncmds; ++index) {
         if (cursor + sizeof(struct load_command) > commandsEnd) {
-            if (error != nullptr) *error = EmbeddedPathError(@"Load command embedded troncati.");
+            if (error != nullptr) *error = EmbeddedPathError(@"Load command guest troncati.");
             return NO;
         }
         auto* command = reinterpret_cast<struct load_command*>(cursor);
         if (command->cmdsize < sizeof(struct load_command) ||
             cursor + command->cmdsize > commandsEnd) {
-            if (error != nullptr) *error = EmbeddedPathError(@"Load command embedded non valido.");
+            if (error != nullptr) *error = EmbeddedPathError(@"Load command guest non valido.");
             return NO;
         }
 
@@ -93,13 +93,13 @@ BOOL RewriteEmbeddedExecutableAnchors(struct mach_header_64* header,
         if (command->cmd == LC_LOAD_DYLIB || command->cmd == LC_LOAD_WEAK_DYLIB ||
             command->cmd == LC_REEXPORT_DYLIB || command->cmd == LC_LOAD_UPWARD_DYLIB) {
             if (command->cmdsize < sizeof(struct dylib_command)) {
-                if (error != nullptr) *error = EmbeddedPathError(@"Dipendenza embedded troncata.");
+                if (error != nullptr) *error = EmbeddedPathError(@"Dipendenza guest troncata.");
                 return NO;
             }
             stringOffset = reinterpret_cast<struct dylib_command*>(command)->dylib.name.offset;
         } else if (command->cmd == LC_RPATH) {
             if (command->cmdsize < sizeof(struct rpath_command)) {
-                if (error != nullptr) *error = EmbeddedPathError(@"LC_RPATH embedded troncato.");
+                if (error != nullptr) *error = EmbeddedPathError(@"LC_RPATH guest troncato.");
                 return NO;
             }
             stringOffset = reinterpret_cast<struct rpath_command*>(command)->path.offset;
@@ -109,13 +109,13 @@ BOOL RewriteEmbeddedExecutableAnchors(struct mach_header_64* header,
         }
 
         if (stringOffset >= command->cmdsize) {
-            if (error != nullptr) *error = EmbeddedPathError(@"Offset percorso embedded non valido.");
+            if (error != nullptr) *error = EmbeddedPathError(@"Offset percorso guest non valido.");
             return NO;
         }
         const char* raw = reinterpret_cast<const char*>(command) + stringOffset;
         const size_t capacity = command->cmdsize - stringOffset;
         if (std::memchr(raw, '\0', capacity) == nullptr) {
-            if (error != nullptr) *error = EmbeddedPathError(@"Percorso embedded non terminato.");
+            if (error != nullptr) *error = EmbeddedPathError(@"Percorso guest non terminato.");
             return NO;
         }
         NSString* path = [NSString stringWithUTF8String:raw];
@@ -123,8 +123,8 @@ BOOL RewriteEmbeddedExecutableAnchors(struct mach_header_64* header,
         if (replacement != nil && !RewriteCommandString(command, stringOffset, replacement)) {
             if (error != nullptr) {
                 *error = EmbeddedPathError([NSString stringWithFormat:
-                    @"Il load command di %@ non ha spazio per preservare %@ dalla posizione %@.",
-                    path, @"@executable_path", loaderAnchor]);
+                    @"Il load command di %@ non ha spazio per preservare @executable_path dalla posizione %@.",
+                    path, loaderAnchor]);
             }
             return NO;
         }
@@ -134,6 +134,24 @@ BOOL RewriteEmbeddedExecutableAnchors(struct mach_header_64* header,
 }
 
 }  // namespace
+
+NSData* MOSAICPatchConvertedGuestExecutablePaths(NSData* machO, NSError** error) {
+    MOSAICMachOInfo* info = MOSAICParseMachO(machO, error);
+    if (info == nil) return nil;
+    // This adapter is intentionally post-conversion: the core patcher owns
+    // MH_EXECUTE -> MH_DYLIB, platform normalization and signing layout.
+    if (info.filetype != MH_DYLIB) {
+        if (error != nullptr) {
+            *error = EmbeddedPathError(@"Il main guest convertito non è una dylib Mach-O.");
+        }
+        return nil;
+    }
+
+    NSMutableData* patched = [machO mutableCopy];
+    auto* header = reinterpret_cast<struct mach_header_64*>(patched.mutableBytes);
+    if (!RewriteExecutableAnchors(header, @"@loader_path", error)) return nil;
+    return patched;
+}
 
 NSData* MOSAICPatchNativeEmbeddedMachO(NSData* machO,
                                        NSString* bundleRelativePath,
@@ -152,6 +170,6 @@ NSData* MOSAICPatchNativeEmbeddedMachO(NSData* machO,
     if (loaderAnchor == nil) return nil;
     NSMutableData* patched = [machO mutableCopy];
     auto* header = reinterpret_cast<struct mach_header_64*>(patched.mutableBytes);
-    if (!RewriteEmbeddedExecutableAnchors(header, loaderAnchor, error)) return nil;
+    if (!RewriteExecutableAnchors(header, loaderAnchor, error)) return nil;
     return patched;
 }
