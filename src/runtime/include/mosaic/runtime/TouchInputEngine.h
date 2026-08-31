@@ -96,6 +96,7 @@ struct TouchPolicy {
     /// decided before any scroll action is emitted.
     bool twoFingerTapSecondaryClick = true;
     double secondaryTapMaxDuration = 0.32;
+    double secondaryTapMaxContactTravel = 4.0;
 };
 
 /// Frontend-owned touch state machine. It has no knowledge of UIKit, AppKit,
@@ -178,7 +179,6 @@ public:
         double primaryTerminalPressure = 0.0;
         double primaryTerminalTimestamp = 0.0;
         bool anyBegan = false;
-        bool anyCancelled = false;
 
         for (std::size_t i = 0; i < sampleCount; ++i) {
             const TouchSample& sample = samples[i];
@@ -191,12 +191,21 @@ public:
                 if (contact == nullptr) continue;
                 update(*contact, sample);
                 contact->active = true;
+                if (beforeMode == Mode::Scroll) {
+                    contact->scrollAnchor = sample.point;
+                    contact->scrollAnchorValid = true;
+                    secondaryTapCandidate_ = false;
+                }
                 anyBegan = true;
                 continue;
             }
 
             if (contact == nullptr || !contact->active) continue;
             update(*contact, sample);
+            if (beforeMode == Mode::Scroll && contact->scrollAnchorValid) {
+                gestureMaxContactTravel_ = std::max(
+                    gestureMaxContactTravel_, distance(sample.point, contact->scrollAnchor));
+            }
             if (sample.id == primaryId_) {
                 primaryMoved |= sample.phase == TouchPhase::Moved;
                 if (sample.phase == TouchPhase::Ended || sample.phase == TouchPhase::Cancelled) {
@@ -208,7 +217,6 @@ public:
                     primaryTerminalTimestamp = sample.timestamp;
                 }
             }
-            anyCancelled |= sample.phase == TouchPhase::Cancelled;
             if (sample.phase == TouchPhase::Ended || sample.phase == TouchPhase::Cancelled) {
                 contact->active = false;
             }
@@ -216,7 +224,7 @@ public:
 
         const std::size_t afterCount = activeCount();
 
-        if (anyCancelled && pointerDown_) {
+        if (primaryCancelled && pointerDown_) {
             const Contact* primary = findConst(primaryId_);
             emit(result, TouchActionKind::PointerUp,
                  primaryEnded ? primaryTerminalPoint :
@@ -245,6 +253,7 @@ public:
             if (beforeMode != Mode::Scroll) {
                 beginScrollGesture(now, newestTimestamp);
             } else {
+                if (afterCount != 2) secondaryTapCandidate_ = false;
                 updateScrollGesture(result, now, beforeCentroid, newestTimestamp);
             }
             mode_ = Mode::Scroll;
@@ -371,6 +380,8 @@ private:
         double timestamp = 0.0;
         double pressure = 0.0;
         double majorRadius = 0.0;
+        InputPoint scrollAnchor{};
+        bool scrollAnchorValid = false;
         bool active = false;
     };
 
@@ -384,6 +395,7 @@ private:
         if (!std::isfinite(policy.scrollGainY)) policy.scrollGainY = 1.0;
         sanitizeNonNegative(policy.scrollEpsilon, 1e-7);
         sanitizeNonNegative(policy.secondaryTapMaxDuration, 0.32);
+        sanitizeNonNegative(policy.secondaryTapMaxContactTravel, 4.0);
         return policy;
     }
 
@@ -520,7 +532,13 @@ private:
         scrollCentroidValid_ = true;
         scrollStartTimestamp_ = timestamp;
         scrollActivated_ = false;
-        secondaryTapCandidate_ = policy_.twoFingerTapSecondaryClick;
+        gestureMaxContactTravel_ = 0.0;
+        secondaryTapCandidate_ = policy_.twoFingerTapSecondaryClick && activeCount() == 2;
+        for (Contact& contact : contacts_) {
+            if (!contact.active) continue;
+            contact.scrollAnchor = contact.point;
+            contact.scrollAnchorValid = true;
+        }
     }
 
     void updateScrollGesture(Result& result,
@@ -540,7 +558,8 @@ private:
     }
 
     void finishScrollGesture(Result& result, double timestamp) noexcept {
-        if (!secondaryTapCandidate_ || scrollActivated_ || !std::isfinite(timestamp)) return;
+        if (!secondaryTapCandidate_ || scrollActivated_ || !std::isfinite(timestamp) ||
+            gestureMaxContactTravel_ > policy_.secondaryTapMaxContactTravel) return;
         const double duration = std::max(0.0, timestamp - scrollStartTimestamp_);
         if (duration > policy_.secondaryTapMaxDuration) return;
         emit(result, TouchActionKind::PointerDown, scrollStartCentroid_, {}, 2, 1,
@@ -589,6 +608,7 @@ private:
         scrollStartTimestamp_ = 0.0;
         scrollActivated_ = false;
         secondaryTapCandidate_ = false;
+        gestureMaxContactTravel_ = 0.0;
     }
 
     static void emit(Result& result,
@@ -621,6 +641,7 @@ private:
     double scrollStartTimestamp_ = 0.0;
     bool scrollActivated_ = false;
     bool secondaryTapCandidate_ = false;
+    double gestureMaxContactTravel_ = 0.0;
 };
 
 }  // namespace mosaic::runtime
