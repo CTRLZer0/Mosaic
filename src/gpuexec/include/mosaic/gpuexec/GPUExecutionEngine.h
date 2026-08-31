@@ -47,6 +47,7 @@ struct MicroOp {
 };
 
 static_assert(sizeof(MicroOp) == 24, "GPU IR ABI changed");
+static_assert(alignof(MicroOp) == 8, "GPU IR alignment changed");
 
 enum class ExecutionStatus : uint32_t {
     Running = 0,
@@ -68,6 +69,9 @@ struct MachineState {
     uint32_t predicate = 0;
     uint32_t status = static_cast<uint32_t>(ExecutionStatus::Running);
 };
+
+static_assert(sizeof(MachineState) == 280, "GPU machine-state ABI changed");
+static_assert(alignof(MachineState) == 8, "GPU machine-state alignment changed");
 
 struct Capabilities {
     bool available = false;
