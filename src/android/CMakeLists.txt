@@ -47,4 +47,14 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_native_window_test)
     add_test(NAME android_native_window_contracts
         COMMAND mosaic_android_native_window_test)
+
+    add_executable(mosaic_android_surfaceview_session_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_surfaceview_session_test.cpp")
+    target_include_directories(mosaic_android_surfaceview_session_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_surfaceview_session_test PRIVATE
+        mosaic::android ZLIB::ZLIB)
+    mosaic_enable_warnings(mosaic_android_surfaceview_session_test)
+    add_test(NAME android_surfaceview_session_contracts
+        COMMAND mosaic_android_surfaceview_session_test)
 endif()
