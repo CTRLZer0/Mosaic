@@ -51,6 +51,8 @@ targetTemplates:
         embed: true
       - target: MosaicMetalCompat
         embed: true
+      - target: MosaicSwiftUICompat
+        embed: true
     settings:
       base:
         ENABLE_DEBUG_DYLIB: NO
@@ -421,6 +423,20 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork
+  MosaicSwiftUICompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/swiftui/MosaicSwiftUICompat.m
+    settings:
+      base:
+        PRODUCT_NAME: MSUI
+        LD_DYLIB_INSTALL_NAME: "@rpath/MSUI.framework/MSUI"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicSwiftUICompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,SwiftUI -framework SwiftUI -framework Foundation
 
   MosaicAOTSlot0:
     templates: [MosaicAOTRunner]
