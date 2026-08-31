@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: validated lowering contract from straight-line XIR blocks to
- * specialized Metal compute kernels. The generated kernel contains no XIR
- * fetch/decode loop and no opcode switch.
+ * specialized Metal compute kernels. Kernels contain no XIR fetch/decode loop
+ * and may use dependency-wave parallelism for safe register-only blocks.
  * Changelog:
+ * - 2026-09-01: add register-dataflow parallel hot-block metadata.
  * - 2026-09-01: introduce specialized Metal hot-block source generation.
  */
 #pragma once
@@ -38,6 +39,8 @@ struct MetalHotBlockSource {
     bool readsMemory = false;
     bool writesMemory = false;
     bool halts = false;
+    bool dataflowParallel = false;
+    uint32_t threadgroupWidth = 1;
 };
 
 struct MetalHotBlockBuildResult {
@@ -51,8 +54,8 @@ struct MetalHotBlockBuildResult {
 };
 
 /// Lowers one validated, straight-line XIR basic block into an MSL kernel.
-/// Branches are intentionally rejected: trace formation/scheduling owns control
-/// flow, while this compiler turns a selected block into direct GPU code.
+/// Branches remain the responsibility of trace formation/scheduling. Safe
+/// register-only blocks may be transformed into dependency-wave threadgroups.
 [[nodiscard]] MetalHotBlockBuildResult buildMetalHotBlockSource(
     std::span<const exec::XIRInstruction> program);
 
