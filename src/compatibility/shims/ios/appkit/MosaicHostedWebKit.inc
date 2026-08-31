@@ -6,6 +6,8 @@
  * Module: composes the desktop WebKit ABI over Mosaic's single native iPadOS
  *         WKWebView provider. Rust/Wry is one consumer; Objective-C, Swift,
  *         C++, legacy WebView and other system-WebKit wrappers share it.
+ * Changelog:
+ * - 2026-08-31: add one generation-lease gate before the composed callback chain.
  */
 
 // Modern AppKit color construction is a framework-level contract used by Wry
@@ -17,6 +19,18 @@
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
 #include "MosaicHostedWebKitCore.inc"
 #undef MosaicHostedWebViewHandleControlPayload
+
+// All host -> guest WebKit callbacks are runner-lease scoped. Keep this check
+// outside the feature adapters so adding a new module cannot accidentally make
+// a stale/malformed callback observable before it reaches the stricter core.
+static BOOL MosaicHostedWebViewPayloadMatchesCurrentLease(NSDictionary* payload) {
+    if (![payload isKindOfClass:NSDictionary.class]) return NO;
+    NSString* expectedKey = MosaicHostedWebViewInputKey();
+    NSString* suppliedKey = [payload[@"inputKey"] isKindOfClass:NSString.class]
+        ? payload[@"inputKey"] : nil;
+    return expectedKey.length > 0 && suppliedKey.length > 0 &&
+           [suppliedKey isEqualToString:expectedKey];
+}
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadEdgeCases
 #include "MosaicHostedWebKitEdgeCases.inc"
@@ -85,6 +99,20 @@
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadFrameSnapshots
 #include "MosaicHostedWebKitFrameSnapshots.inc"
 #undef MosaicHostedWebViewHandleControlPayload
+
+// This is the one entry point consumed by MosaicAppKitInput. The feature chain
+// above is deliberately macro-renamed so it can compose multiple adapters; do
+// not expose any adapter directly to the transport. Invalid WebKit callbacks
+// are consumed and dropped so they cannot fall through as ordinary NSEvents.
+static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
+    NSString* kind = [payload[@"kind"] isKindOfClass:NSString.class]
+        ? payload[@"kind"] : nil;
+    if (![kind hasPrefix:@"webView"]) {
+        return MosaicHostedWebViewHandleControlPayloadFrameSnapshots(payload);
+    }
+    if (!MosaicHostedWebViewPayloadMatchesCurrentLease(payload)) return YES;
+    return MosaicHostedWebViewHandleControlPayloadFrameSnapshots(payload);
+}
 
 #include "MosaicHostedWebKitSharedDataStore.inc"
 #include "MosaicHostedWebKitProcessPool.inc"
