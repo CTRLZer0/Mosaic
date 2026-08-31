@@ -5,6 +5,7 @@
  *
  * Module: safe import, persistence and lifecycle metadata for Apple guest bundles.
  * Changelog:
+ * - 2026-08-31: make shared bundle layout metadata authoritative for native mobile readiness.
  * - 2026-08-31: import native iOS/iPadOS bundles and IPA archives through the shared library.
  * - 2026-08-29: make shared VFS storage authoritative for Applications and AppData.
  * - 2026-08-27: accept DMG sources through the disk-image backend and report progress.
@@ -101,24 +102,12 @@ static BOOL MOSAICInspectAppleBundle(NSURL* bundleURL,
         return NO;
     }
 
-    NSString* bundleRoot = bundleURL.URLByStandardizingPath.path;
-    NSString* plistRoot = [bundleURL URLByAppendingPathComponent:@"Info.plist"].URLByStandardizingPath.path;
-    BOOL rootLayout = [plistPath isEqualToString:plistRoot];
-    if (!rootLayout) {
-        NSString* contentsPlist = [bundleURL URLByAppendingPathComponent:@"Contents/Info.plist"]
-            .URLByStandardizingPath.path;
-        if (![plistPath isEqualToString:contentsPlist]) {
-            if (error != nullptr) {
-                *error = MOSAICLibraryError(2,
-                    [NSString stringWithFormat:@"Layout applicazione non riconosciuto in %@.", bundleRoot]);
-            }
-            return NO;
-        }
-    }
-
     if (infoDictionary != nullptr) *infoDictionary = info;
     if (executableRelativePath != nullptr) *executableRelativePath = relativeExecutable;
-    if (guestKind != nullptr) *guestKind = rootLayout ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
+    if (guestKind != nullptr) {
+        *guestKind = application.isNativeMobileApplication()
+            ? MOSAICGuestKindUIKit : MOSAICGuestKindMacOS;
+    }
     return YES;
 }
 
@@ -388,7 +377,10 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 }
 
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry {
-    if (entry.nativeMobileApplication) return NO;
+    // This legacy readiness API is consumed by launch/detail surfaces that
+    // historically only knew the macOS AOT path. A native mobile app requires
+    // no AOT artifact, so it is already preparation-ready for those callers.
+    if (entry.nativeMobileApplication) return YES;
     NSString* aotPath = AOTImagePathForBundle([self bundleURLForEntry:entry].path);
     return [NSFileManager.defaultManager fileExistsAtPath:aotPath];
 }
