@@ -9,6 +9,7 @@
  * mutating the same machine state concurrently and serializes guest-memory
  * writers against readers/writers until range-aware alias analysis exists.
  * Changelog:
+ * - 2026-09-01: keep diagnostic-producing reservation outside noexcept.
  * - 2026-09-01: initial bounded context and memory ownership model.
  */
 #pragma once
@@ -38,7 +39,7 @@ public:
     [[nodiscard]] bool reserve(uint64_t ticket,
                                std::span<const uint32_t> contexts,
                                XECInFlightAccess access,
-                               std::string& diagnostic) noexcept;
+                               std::string& diagnostic);
 
     /// Releases contexts still owned by `ticket` and the corresponding memory
     /// access. Mismatched/stale releases are ignored rather than clearing a
