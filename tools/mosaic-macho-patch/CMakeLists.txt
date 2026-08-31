@@ -1,11 +1,11 @@
 set(MOSAIC_MACHO_PATCH_SOURCES
     main.mm
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/MosaicMachO.mm)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/runtime/signing/MosaicMachO.mm)
 
 add_executable(mosaic_macho_patch ${MOSAIC_MACHO_PATCH_SOURCES})
 set_target_properties(mosaic_macho_patch PROPERTIES OUTPUT_NAME mosaic-macho-patch)
 target_include_directories(mosaic_macho_patch PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/mobile-host/runtime/signing)
 find_library(MOSAIC_MACHO_PATCH_FOUNDATION_FRAMEWORK Foundation REQUIRED)
 target_link_libraries(mosaic_macho_patch PRIVATE
     mosaic_compatibility
