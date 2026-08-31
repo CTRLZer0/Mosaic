@@ -158,7 +158,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
             @[ NSStringFromSelector(@selector(handleRunnerOutput:logSessionID:)),
                NSStringFromSelector(@selector(mosaic_liveHandleRunnerOutput:logSessionID:)) ],
             @[ NSStringFromSelector(@selector(appendLine:)),
-               NSStringFromSelector(@selector(mosaic_liveAppendLine)) ],
+               NSStringFromSelector(@selector(mosaic_liveAppendLine:)) ],
         ];
         for (NSArray<NSString*>* pair in pairs) {
             Method original = class_getInstanceMethod(self, NSSelectorFromString(pair[0]));
@@ -208,14 +208,7 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
 - (void)mosaic_liveViewDidLoad {
     [self mosaic_liveViewDidLoad];
-    // Keep TextKit's layout contiguous. Prefix deletion combined with
-    // non-contiguous layout can leave stale line fragments while UIScrollView
-    // is decelerating (observed as _NSLayoutTreeLineFragment... crashes).
     self.consoleView.layoutManager.allowsNonContiguousLayout = NO;
-
-    // PR #19 already owns the one authoritative guest presentation swizzle.
-    // Install the HUD here rather than adding another swizzle or touching the
-    // Cocoa/Metal/window compositor path.
     [self mosaic_installPerformanceHUD];
 }
 
@@ -253,9 +246,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
                                 textView.adjustedContentInset.bottom;
         BOOL pinnedToBottom = textView.contentSize.height <= CGRectGetHeight(textView.bounds) + 1.0 ||
                               visibleBottom >= textView.contentSize.height - 48.0;
-        // Never mutate TextKit while UIScrollView owns an active gesture or
-        // while the reader is inspecting older output. The accumulator stays
-        // bounded and the complete stream is already persisted to disk.
         if (textView.tracking || textView.dragging || textView.decelerating || !pinnedToBottom) {
             [self mosaic_scheduleLiveConsoleRetry];
             return;
@@ -265,10 +255,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
     BOOL backlogTrimmed = NO;
     NSString* text = [[self mosaic_liveConsoleAccumulator] drainBacklogTrimmed:&backlogTrimmed];
     if (text.length == 0) return;
-
-    // Once a graphical guest surface is active there is no reason to spend
-    // TextKit/layout time maintaining a hidden console. The complete output is
-    // still persisted by MOSAICLogManager.
     if (self.consoleView == nil || self.consoleView.hidden) return;
 
     if (backlogTrimmed) {
@@ -318,8 +304,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         mosaic::core::GuestWindowSurfaceUpdate guestWindow;
         const BOOL hasGuestWindow = MOSAICDecodeGuestWindowLine(line, &guestWindow);
 
-        // Reuse the existing parser and copy only what each metric needs.
-        // SurfaceSlot paths are markers, not ordinary console output.
         if ([line hasPrefix:frameMarker]) appendHUDLine(frameMarker);
         else if ([line hasPrefix:surfaceMarker]) appendHUDLine(surfaceMarker);
         else if ([line hasPrefix:metalMarker]) appendHUDLine(metalMarker);
@@ -452,9 +436,6 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
         updated = [updated substringFromIndex:start];
     }
 
-    // Replace the bounded snapshot atomically. Avoid incremental prefix edits:
-    // TextKit 1 may recalculate stale line fragments at endEditing while a
-    // UIScrollView pan is ending on iPadOS 27.
     textView.text = updated;
 
     if (pinnedToBottom && textView.window != nil && updated.length > 0) {
