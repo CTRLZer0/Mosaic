@@ -10,6 +10,8 @@
  * Changelog:
  * - 2026-08-31: add frame-snapshot proxies and frame-targeted JavaScript calls.
  * - 2026-08-31: preserve source/target snapshots on navigation actions.
+ * - 2026-08-31: resolve WKFrameInfo.webView through the weak registry instead
+ *               of retaining a non-zeroing associated object pointer.
  */
 
 static char MosaicHostedFrameTokenKey;
@@ -52,11 +54,15 @@ static NSString* const MosaicHostedCurrentFramePayloadThreadKey =
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 - (WKWebView*)webView {
-    return objc_getAssociatedObject(self, &MosaicHostedFrameWebViewKey);
+    NSString* webViewID = objc_getAssociatedObject(self, &MosaicHostedFrameWebViewKey);
+    if (webViewID.length == 0) return nil;
+    return MosaicHostedWeakWebViewLookup(@{ @"id": webViewID });
 }
 - (void)setWebView:(WKWebView*)value {
-    objc_setAssociatedObject(self, &MosaicHostedFrameWebViewKey, value,
-                             OBJC_ASSOCIATION_ASSIGN);
+    NSString* webViewID = value.mosaicWebViewID;
+    objc_setAssociatedObject(self, &MosaicHostedFrameWebViewKey,
+                             webViewID.length > 0 ? [webViewID copy] : nil,
+                             OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 - (instancetype)mosaic_frameSnapshotInit {
     WKFrameInfo* frame = [self mosaic_frameSnapshotInit];
