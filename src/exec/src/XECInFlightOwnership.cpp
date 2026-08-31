@@ -7,7 +7,6 @@
 #include <mosaic/exec/XECInFlightOwnership.h>
 
 #include <algorithm>
-#include <limits>
 
 namespace mosaic::exec {
 
@@ -24,7 +23,7 @@ void XECInFlightOwnership::advanceValidationEpoch() noexcept {
 bool XECInFlightOwnership::reserve(uint64_t ticket,
                                    std::span<const uint32_t> contexts,
                                    XECInFlightAccess access,
-                                   std::string& diagnostic) noexcept {
+                                   std::string& diagnostic) {
     diagnostic.clear();
     if (ticket == 0) {
         diagnostic = "XEC in-flight ticket zero is reserved";
@@ -87,6 +86,10 @@ void XECInFlightOwnership::release(uint64_t ticket,
     }
     ownedContextCount_ -= std::min(ownedContextCount_, released);
 
+    // Every valid reservation owns at least one context, so released==0 means
+    // this is a stale/duplicate release and its memory accounting was already
+    // removed with the original ticket.
+    if (released == 0) return;
     if (access.writesMemory) {
         if (memoryWriterTicket_ == ticket) memoryWriterTicket_ = 0;
     } else if (access.readsMemory && memoryReaderCount_ != 0) {
