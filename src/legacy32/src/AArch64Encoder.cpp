@@ -133,130 +133,120 @@ core::Status AArch64Encoder::branchConditional(int64_t byteOffset,
     return core::Status::ok();
 }
 
-core::Status AArch64Encoder::addImmediate32(uint8_t rd,
-                                            uint8_t rn,
-                                            uint16_t immediate,
-                                            bool setFlags,
+core::Status AArch64Encoder::addImmediate32(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, bool setFlags,
                                             uint32_t& word) {
     return encodeAddSubImmediate(setFlags ? 0x31000000U : 0x11000000U,
                                  rd, rn, immediate, word);
 }
 
-core::Status AArch64Encoder::subImmediate32(uint8_t rd,
-                                            uint8_t rn,
-                                            uint16_t immediate,
-                                            bool setFlags,
+core::Status AArch64Encoder::subImmediate32(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, bool setFlags,
                                             uint32_t& word) {
     return encodeAddSubImmediate(setFlags ? 0x71000000U : 0x51000000U,
                                  rd, rn, immediate, word);
 }
 
-core::Status AArch64Encoder::addRegister32(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
-                                           bool setFlags,
-                                           uint32_t& word) {
+core::Status AArch64Encoder::addImmediate64(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, bool setFlags,
+                                            uint32_t& word) {
+    return encodeAddSubImmediate(setFlags ? 0xB1000000U : 0x91000000U,
+                                 rd, rn, immediate, word);
+}
+
+core::Status AArch64Encoder::subImmediate64(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, bool setFlags,
+                                            uint32_t& word) {
+    return encodeAddSubImmediate(setFlags ? 0xF1000000U : 0xD1000000U,
+                                 rd, rn, immediate, word);
+}
+
+core::Status AArch64Encoder::addRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                           bool setFlags, uint32_t& word) {
     return encodeThreeRegister(setFlags ? 0x2B000000U : 0x0B000000U,
                                rd, rn, rm,
                                "AArch64 add register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::subRegister32(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
-                                           bool setFlags,
-                                           uint32_t& word) {
+core::Status AArch64Encoder::subRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                           bool setFlags, uint32_t& word) {
     return encodeThreeRegister(setFlags ? 0x6B000000U : 0x4B000000U,
                                rd, rn, rm,
                                "AArch64 sub register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::addRegister64(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
+core::Status AArch64Encoder::addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return encodeThreeRegister(0x8B000000U, rd, rn, rm,
                                "AArch64 64-bit add register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::andRegister32(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
+core::Status AArch64Encoder::andRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return encodeThreeRegister(0x0A000000U, rd, rn, rm,
                                "AArch64 AND register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::orrRegister32(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
+core::Status AArch64Encoder::orrRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return encodeThreeRegister(0x2A000000U, rd, rn, rm,
                                "AArch64 ORR register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::orrRegister64(uint8_t rd,
-                                           uint8_t rn,
-                                           uint8_t rm,
+core::Status AArch64Encoder::orrRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return encodeThreeRegister(0xAA000000U, rd, rn, rm,
                                "AArch64 64-bit ORR register operand is out of range", word);
 }
 
-core::Status AArch64Encoder::movz32(uint8_t rd,
-                                    uint16_t immediate,
-                                    uint8_t shift,
+core::Status AArch64Encoder::movz32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                     uint32_t& word) {
     return encodeMoveWide(0x52800000U, rd, immediate, shift, word);
 }
 
-core::Status AArch64Encoder::movk32(uint8_t rd,
-                                    uint16_t immediate,
-                                    uint8_t shift,
+core::Status AArch64Encoder::movk32(uint8_t rd, uint16_t immediate, uint8_t shift,
                                     uint32_t& word) {
     return encodeMoveWide(0x72800000U, rd, immediate, shift, word);
 }
 
-core::Status AArch64Encoder::loadUnsignedImmediate8(uint8_t rt,
-                                                    uint8_t rn,
-                                                    uint16_t byteOffset,
-                                                    uint32_t& word) {
+core::Status AArch64Encoder::loadUnsignedImmediate8(uint8_t rt, uint8_t rn,
+                                                    uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0x39400000U, rt, rn, byteOffset, 1U, word);
 }
 
-core::Status AArch64Encoder::storeUnsignedImmediate8(uint8_t rt,
-                                                     uint8_t rn,
-                                                     uint16_t byteOffset,
-                                                     uint32_t& word) {
+core::Status AArch64Encoder::storeUnsignedImmediate8(uint8_t rt, uint8_t rn,
+                                                     uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0x39000000U, rt, rn, byteOffset, 1U, word);
 }
 
-core::Status AArch64Encoder::loadUnsignedImmediate16(uint8_t rt,
-                                                     uint8_t rn,
-                                                     uint16_t byteOffset,
-                                                     uint32_t& word) {
+core::Status AArch64Encoder::loadUnsignedImmediate16(uint8_t rt, uint8_t rn,
+                                                     uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0x79400000U, rt, rn, byteOffset, 2U, word);
 }
 
-core::Status AArch64Encoder::storeUnsignedImmediate16(uint8_t rt,
-                                                      uint8_t rn,
-                                                      uint16_t byteOffset,
-                                                      uint32_t& word) {
+core::Status AArch64Encoder::storeUnsignedImmediate16(uint8_t rt, uint8_t rn,
+                                                      uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0x79000000U, rt, rn, byteOffset, 2U, word);
 }
 
-core::Status AArch64Encoder::loadUnsignedImmediate32(uint8_t rt,
-                                                     uint8_t rn,
-                                                     uint16_t byteOffset,
-                                                     uint32_t& word) {
+core::Status AArch64Encoder::loadUnsignedImmediate32(uint8_t rt, uint8_t rn,
+                                                     uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0xB9400000U, rt, rn, byteOffset, 4U, word);
 }
 
-core::Status AArch64Encoder::storeUnsignedImmediate32(uint8_t rt,
-                                                      uint8_t rn,
-                                                      uint16_t byteOffset,
-                                                      uint32_t& word) {
+core::Status AArch64Encoder::storeUnsignedImmediate32(uint8_t rt, uint8_t rn,
+                                                      uint16_t byteOffset, uint32_t& word) {
     return encodeLoadStoreUnsigned(0xB9000000U, rt, rn, byteOffset, 4U, word);
+}
+
+core::Status AArch64Encoder::loadUnsignedImmediate64(uint8_t rt, uint8_t rn,
+                                                     uint16_t byteOffset, uint32_t& word) {
+    return encodeLoadStoreUnsigned(0xF9400000U, rt, rn, byteOffset, 8U, word);
+}
+
+core::Status AArch64Encoder::storeUnsignedImmediate64(uint8_t rt, uint8_t rn,
+                                                      uint16_t byteOffset, uint32_t& word) {
+    return encodeLoadStoreUnsigned(0xF9000000U, rt, rn, byteOffset, 8U, word);
 }
 
 core::Status AArch64Encoder::branchRegister(uint8_t rn, uint32_t& word) {
