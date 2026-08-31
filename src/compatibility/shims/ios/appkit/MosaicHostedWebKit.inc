@@ -40,7 +40,11 @@
 #include "MosaicHostedWebKitNavigation.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+#define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadArtifacts
 #include "MosaicHostedWebKitArtifacts.inc"
+#undef MosaicHostedWebViewHandleControlPayload
+
+#include "MosaicHostedWebKitFileUpload.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitOrdering.inc"
