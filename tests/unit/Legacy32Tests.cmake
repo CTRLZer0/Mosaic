@@ -21,3 +21,7 @@ add_test(NAME legacy32_objc_bridge_contracts COMMAND mosaic_legacy32_objc_bridge
 add_executable(mosaic_legacy32_aot32_image_test legacy32_aot32_image_test.cpp)
 target_link_libraries(mosaic_legacy32_aot32_image_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_aot32_image_contracts COMMAND mosaic_legacy32_aot32_image_test)
+
+add_executable(mosaic_legacy32_decoder_test legacy32_decoder_test.cpp)
+target_link_libraries(mosaic_legacy32_decoder_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_decoder_contracts COMMAND mosaic_legacy32_decoder_test)
