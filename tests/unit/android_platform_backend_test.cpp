@@ -6,6 +6,7 @@
  * Module: verifies that Android runtime services terminate in Mosaic's existing
  *         VFS/sandbox/process/window-server/graphics substrate instead of parallel code.
  * Changelog:
+ * - 2026-08-31: prove first Activity resolves NativeMetal + IOSurface through Mosaic graphics.
  * - 2026-08-31: require host WindowServer injection and existing IOSurface presentation policy.
  * - 2026-08-31: verify Android surface publication uses generic window protocol.
  * - 2026-08-31: initial backend reuse and window routing contracts.
@@ -48,6 +49,8 @@ int main() {
             "Android backend composes Mosaic core services");
     require(backend.windowServer() == &sharedWindowServer && !backend.ownsWindowServer(),
             "production-style Android backend reuses the host Mosaic WindowServer instance");
+    require(backend.platformGraphicsSelection() == nullptr,
+            "Android graphics pipeline remains lazy until UI becomes presentable");
 
     std::string resolved;
     const std::string package = "com.example.mosaic.android";
@@ -122,6 +125,14 @@ int main() {
     require(activity != 0, "Android Activity creates a Mosaic WindowServer window");
     require(sharedWindowServer.window(activity).has_value(),
             "Android-created window is immediately visible in the injected host WindowServer");
+
+#if defined(__APPLE__)
+    const auto* platformGraphics = backend.platformGraphicsSelection();
+    require(platformGraphics != nullptr && platformGraphics->hardwareAccelerated &&
+                platformGraphics->metalBacked && platformGraphics->backendName == "metal" &&
+                platformGraphics->presentationName == "iosurface",
+            "first Android Activity resolves Mosaic NativeMetal plus IOSurface presentation");
+#endif
 
     windowserver::WindowMutation activityState;
     activityState.visible = true;
