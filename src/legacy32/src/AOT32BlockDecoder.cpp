@@ -28,6 +28,26 @@ core::Status truncated(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
 
+bool inITBlock(uint8_t state) {
+    return (state & 0x0FU) != 0;
+}
+
+bool lastInITBlock(uint8_t state) {
+    return (state & 0x0FU) == 0x08U;
+}
+
+AOT32Condition currentITCondition(uint8_t state) {
+    return static_cast<AOT32Condition>((state >> 4U) & 0x0FU);
+}
+
+void advanceITState(uint8_t& state) {
+    if ((state & 0x07U) == 0) {
+        state = 0;
+        return;
+    }
+    state = static_cast<uint8_t>((state & 0xE0U) | ((state << 1U) & 0x1FU));
+}
+
 }  // namespace
 
 core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
@@ -57,6 +77,7 @@ core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
 
     size_t cursor = 0;
     uint32_t pc = guestPC;
+    uint8_t itState = 0;
     out.instructions.reserve(maxInstructions);
 
     for (size_t index = 0; index < maxInstructions; ++index) {
@@ -92,6 +113,34 @@ core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
                                        "ARM32 decoder returned inconsistent instruction size");
         }
 
+        const bool insideIT = inITBlock(itState);
+        const bool lastIT = lastInITBlock(itState);
+
+        if (instruction.op == AOT32IROp::It) {
+            if (mode != AOT32BlockMode::Thumb || insideIT) {
+                return core::Status::error(core::StatusCode::InvalidFormat,
+                                           "nested or non-Thumb IT instruction");
+            }
+            itState = static_cast<uint8_t>(instruction.immediate & 0xFFU);
+        } else if (insideIT) {
+            // Thumb instructions inside IT inherit the current IT condition.
+            // Encodings with an independent explicit condition are rejected;
+            // combining both would be architecturally invalid/unpredictable.
+            if (instruction.condition != AOT32Condition::Always) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "explicitly conditional instruction inside Thumb IT block");
+            }
+            instruction.condition = currentITCondition(itState);
+            if (instruction.flagPolicy == AOT32FlagPolicy::OutsideIT) {
+                instruction.flagsWritten = 0;
+            }
+            if (instruction.terminatesBasicBlock() && !lastIT) {
+                return core::Status::error(core::StatusCode::Unsupported,
+                                           "control flow before final instruction of Thumb IT block");
+            }
+            advanceITState(itState);
+        }
+
         out.instructions.push_back(instruction);
         cursor += instructionSize;
         if (cursor > std::numeric_limits<uint32_t>::max()) {
@@ -110,7 +159,9 @@ core::Status AOT32BlockDecoder::decode(std::span<const uint8_t> bytes,
     }
 
     return core::Status::error(core::StatusCode::Unsupported,
-                               "AOT32 basic block exceeded instruction budget before a boundary");
+                               inITBlock(itState)
+                                   ? "AOT32 block budget ended inside a Thumb IT block"
+                                   : "AOT32 basic block exceeded instruction budget before a boundary");
 }
 
 }  // namespace mosaic::legacy32
