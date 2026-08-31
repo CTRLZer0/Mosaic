@@ -28,4 +28,3 @@
 #include "MosaicGuestConsoleController+HostedWebViewConfiguration.inc"
 #include "MosaicGuestConsoleController+HostedWebViewNewWindows.inc"
 #include "MosaicGuestConsoleController+HostedWebViewConstructionBarrier.inc"
-#include "MosaicGuestConsoleController+HostedWebViewCoreHardening.inc"
