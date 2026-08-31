@@ -8,6 +8,7 @@ on:
       - 'apps/mobile-host/src/library/**'
       - 'src/process/**'
       - 'src/core/include/mosaic/core/InputRing.h'
+      - 'src/core/include/mosaic/core/WindowSurfaceProtocol.h'
       - '.github/workflows/native-mobile-runtime.yml'
 
 permissions:
