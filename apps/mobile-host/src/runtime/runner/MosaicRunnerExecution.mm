@@ -5,11 +5,14 @@
  *
  * Module: generation-bound runner request transport, launch acceptance and
  * authoritative termination supervision. Kept separate from guest preparation.
+ * Changelog:
+ * - 2026-08-31: attach a per-lease anonymous XPC GPU capability endpoint.
  */
 #import "MosaicLaunchInternal.h"
 
 #import <TargetConditionals.h>
 
+#import "MosaicRunnerGPUBridge.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
 
@@ -151,6 +154,11 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         return result;
     }
 
+    // This listener is reachable only by the process that receives this exact
+    // endpoint in the generation-bound extension request. If it cannot be
+    // created, graphics continue through SurfaceSlot without affecting launch.
+    MosaicRunnerGPUBridge* gpuBridge = [MosaicRunnerGPUBridge activeBridge];
+
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
     NSMutableDictionary* requestInfo = [@{
         @"requestID" : requestID,
@@ -161,6 +169,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         @"executableRelativePath" : preparedBundle.executableRelativePath,
         @"guestArguments" : guestArguments ?: @[],
     } mutableCopy];
+    if (gpuBridge != nil) requestInfo[@"gpuSurfaceEndpoint"] = gpuBridge.endpoint;
 
     NSMutableDictionary* guestEnvironment = [NSMutableDictionary dictionary];
     NSString* token = nil;
@@ -174,6 +183,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     item.userInfo = requestInfo;
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[item] error:&error];
     if (request == nil) {
+        [gpuBridge invalidate];
         result.title = @"Avvio runner fallito";
         result.message = error.localizedDescription ?: @"La richiesta NSExtension è fallita.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
@@ -196,6 +206,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
 
         if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
+            [gpuBridge invalidate];
             result.inputKey = requestID;
             result.ran = NO;
             result.title = @"Guest crash rilevato";
@@ -233,6 +244,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         : [[NSDate date] timeIntervalSinceDate:startedAt];
 
                     MOSAICRunnerLease* tailLease = [lease copy];
+                    MosaicRunnerGPUBridge* tailGPUBridge = gpuBridge;
                     const NSUInteger initialOutputOffset = outputOffset;
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:outputURL error:nil];
@@ -305,6 +317,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             [NSThread sleepForTimeInterval:0.25];
                         }
 
+                        [tailGPUBridge invalidate];
                         [tail closeFile];
                         [fileManager removeItemAtURL:responseURL error:nil];
                         [fileManager removeItemAtURL:requestDirectory error:nil];
@@ -326,6 +339,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         }
         [NSThread sleepForTimeInterval:0.05];
     }
+
+    [gpuBridge invalidate];
 
     if (response == nil) {
         result.title = @"Runner AOT in attesa";
