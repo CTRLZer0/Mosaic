@@ -58,6 +58,15 @@ if(MOSAIC_BUILD_TESTS)
     add_test(NAME android_asset_manager_contracts
         COMMAND mosaic_android_asset_manager_test)
 
+    add_executable(mosaic_android_libandroid_abi_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_libandroid_abi_test.cpp")
+    target_include_directories(mosaic_android_libandroid_abi_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_libandroid_abi_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_libandroid_abi_test)
+    add_test(NAME android_libandroid_abi_contracts
+        COMMAND mosaic_android_libandroid_abi_test)
+
     add_executable(mosaic_android_surfaceview_session_test
         "${PROJECT_SOURCE_DIR}/tests/unit/android_surfaceview_session_test.cpp")
     target_include_directories(mosaic_android_surfaceview_session_test PRIVATE
