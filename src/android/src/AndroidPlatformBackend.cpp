@@ -5,12 +5,13 @@
  *
  * Module: Android semantic services backed directly by Mosaic core facilities.
  * Changelog:
- * - 2026-08-31: gate Apple Activity window creation on NativeMetal + IOSurface presentation.
+ * - 2026-08-31: use SurfaceSlot as cross-runner presentation and retire slot files with windows.
+ * - 2026-08-31: gate Apple Activity creation on Mosaic NativeMetal without requiring IOSurfaceLookup.
  * - 2026-08-31: route Mosaic-owned Android framework UI directly to Native Metal.
- * - 2026-08-31: prefer existing ANGLE/MoltenVK Metal providers and IOSurface presentation.
+ * - 2026-08-31: prefer existing ANGLE/MoltenVK Metal providers.
  * - 2026-08-31: accept the host WindowServer instead of creating parallel production state.
  * - 2026-08-31: bound window geometry before integer protocol conversion.
- * - 2026-08-31: publish Android IOSurfaces from authoritative WindowServer state.
+ * - 2026-08-31: publish Android surfaces from authoritative WindowServer state.
  * - 2026-08-31: keep Android device-protected storage inside the existing writable app root.
  * - 2026-08-31: reuse WindowServer for Android window/focus/input state.
  * - 2026-08-31: compose ApplicationContainer, VFS, sandbox, process transport and graphics.
@@ -19,7 +20,6 @@
 
 #include <mosaic/core/GuestWindowProtocol.h>
 #include <mosaic/graphics/GraphicsBackendC.h>
-#include <mosaic/graphics/PresentationBridge.h>
 
 #include <cmath>
 #include <filesystem>
@@ -111,26 +111,6 @@ bool hardwareBackend(uint32_t backend) noexcept {
            backend != MOSAIC_GRAPHICS_BACKEND_AUTOMATIC;
 }
 
-core::Status selectPresentation(AndroidGraphicsSelection& out) {
-    graphics::PresentationRequirements requirements;
-    requirements.requireGPU = true;
-    requirements.requireCrossProcess = true;
-    requirements.preferZeroCopy = true;
-    requirements.preferLowLatency = true;
-    requirements.allowCPUReadback = false;
-    requirements.allowHeadless = false;
-
-    const auto selected = graphics::PresentationBridge::selectTransport(requirements);
-    if (!selected.has_value()) {
-        return core::Status::error(core::StatusCode::Unsupported,
-                                   "Android requires Mosaic GPU cross-process presentation");
-    }
-
-    out.presentationTransport = static_cast<uint32_t>(*selected);
-    out.presentationName.assign(graphics::PresentationBridge::transportName(*selected));
-    return core::Status::ok();
-}
-
 const char* priorityName(AndroidLogPriority priority) {
     switch (priority) {
         case AndroidLogPriority::Verbose: return "V";
@@ -159,6 +139,9 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
     if (!storage.is_absolute() || !packageRoot.is_absolute()) {
         return invalid("Android backend roots must be absolute");
     }
+    if (!config.surfaceSlotRoot.empty() && !fs::path(config.surfaceSlotRoot).is_absolute()) {
+        return invalid("Android SurfaceSlot root must be absolute when supplied");
+    }
 
     std::error_code ec;
     if (!fs::is_directory(packageRoot, ec) || ec) {
@@ -168,6 +151,9 @@ core::Status MosaicAndroidBackend::create(MosaicAndroidBackendConfig config,
 
     config.storageRoot = normalizedAbsolute(config.storageRoot);
     config.packageRoot = normalizedAbsolute(config.packageRoot);
+    if (!config.surfaceSlotRoot.empty()) {
+        config.surfaceSlotRoot = normalizedAbsolute(config.surfaceSlotRoot);
+    }
     if (config.transport == nullptr) {
         config.transport = std::make_shared<process::ProcessTransport>();
     }
@@ -332,10 +318,10 @@ core::Status MosaicAndroidBackend::selectGraphicsBackend(AndroidGraphicsAPI api,
     out.hardwareAccelerated = hardwareBackend(backend);
     out.metalBacked = metalBackedBackend(backend);
 
-    if (presentation) {
-        auto status = selectPresentation(out);
-        if (!status) return status;
-    }
+    // Cross-runner presentation is intentionally not selected here. Android,
+    // Qt and AppKit now use core::SurfaceSlotFile for the App Extension boundary
+    // and converge on MosaicMetalSurfaceView in the host. Direct IOSurface is a
+    // separate in-process compatibility path, not the Android default.
     return core::Status::ok();
 }
 
@@ -344,19 +330,15 @@ AndroidWindowID MosaicAndroidBackend::createWindow(std::string title,
     if (windowServer_ == nullptr) return 0;
 
 #if defined(__APPLE__)
-    // Creating an Android top-level window is the first point where framework UI
-    // becomes presentable. Resolve the existing Mosaic graphics stack here so
-    // an Activity can never acquire WindowServer identity and then silently use
-    // a parallel Android renderer. The provider/presentation implementations
-    // remain entirely owned by mosaic::graphics and the shared mobile compositor.
+    // Activity identity is admitted only after Mosaic's native hardware path is
+    // available. Pixel transport remains SurfaceSlot, so IOSurfaceLookup is not
+    // a prerequisite across the runner extension boundary.
     if (!platformGraphicsReady_) {
         AndroidGraphicsSelection selection;
         const auto status = selectGraphicsBackend(AndroidGraphicsAPI::PlatformUI,
                                                   true, selection);
         if (!status || !selection.hardwareAccelerated || !selection.metalBacked ||
-            selection.mosaicBackend != MOSAICGraphicsBackendNativeMetal ||
-            selection.presentationTransport != static_cast<uint32_t>(
-                graphics::PresentationTransport::IOSurface)) {
+            selection.mosaicBackend != MOSAICGraphicsBackendNativeMetal) {
             return 0;
         }
         platformGraphics_ = std::move(selection);
@@ -375,7 +357,15 @@ core::Status MosaicAndroidBackend::mutateWindow(AndroidWindowID id,
 
 core::Status MosaicAndroidBackend::destroyWindow(AndroidWindowID id) {
     if (windowServer_ == nullptr) return unavailable("window server");
-    return windowServer_->destroyWindow(id);
+    auto status = windowServer_->destroyWindow(id);
+    if (!status) return status;
+
+    const auto slot = surfaceSlots_.find(id);
+    if (slot != surfaceSlots_.end()) {
+        slot->second.file.remove();
+        surfaceSlots_.erase(slot);
+    }
+    return core::Status::ok();
 }
 
 windowserver::WindowSnapshot MosaicAndroidBackend::windowSnapshot() const {
