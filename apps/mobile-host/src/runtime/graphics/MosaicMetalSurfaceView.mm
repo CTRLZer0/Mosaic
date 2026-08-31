@@ -5,18 +5,19 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: presents IOSurface-backed guest frames with the host Metal layer.
  * Changelog:
- * - 2026-08-31 — never acquire a Metal drawable synchronously from a UIKit
- *   layout pass; guest presentation owns drawable submission.
- * - 2026-08-31 — never block the main thread on nextDrawable while inactive (Control Center / screenshot UI).
- * - 2026-08-31 — fill Qt window surfaces to the host view instead of stacking a second aspect-fit.
+ * - 2026-08-31 — bind capability-scoped non-global IOSurfaces without lookup/copy.
+ * - 2026-08-31 — never acquire a Metal drawable synchronously from a UIKit layout pass.
+ * - 2026-08-31 — never block the main thread on nextDrawable while inactive.
+ * - 2026-08-31 — fill guest window surfaces without a second aspect-fit.
  * - 2026-08-29 — use the unified aspect-fit viewport shared with guest input mapping.
  * - 2026-08-29 — harden bounded IOSurface preview scaling and overflow checks.
- * - 2026-08-29 — downscale switcher snapshots without first duplicating the full IOSurface.
+ * - 2026-08-29 — downscale switcher snapshots without duplicating the full IOSurface.
  * - 2026-08-28 — add the native guest surface presentation view.
  */
 
 #import "MosaicMetalSurfaceView.h"
 
+#import <IOSurface/IOSurface.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -192,10 +193,6 @@ fragment float4 mosaic_fragment(
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // Layout is invoked synchronously by window resize/fullscreen operations.
-    // Calling nextDrawable from this stack can wait on the compositor and make
-    // UIKit appear hung while Core Animation animations continue. Update only
-    // the layer geometry here; the paced guest presenter submits the next frame.
     (void)[self mosaic_updateDrawableSize];
     if (self.deferredSurfaceID != 0 && !self.deferredPresentationScheduled &&
         [self mosaic_canPresentDrawable]) {
@@ -239,6 +236,19 @@ fragment float4 mosaic_fragment(
         NSLog(@"[MosaicMetal] IOSurface lookup failed id=%u", surfaceID);
         return;
     }
+    [self mosaic_bindSurfaceRef:surface width:width height:height];
+    CFRelease(surface);
+    [self renderCurrentTexture];
+}
+
+- (BOOL)mosaic_bindSurfaceRef:(IOSurfaceRef)surface
+                        width:(NSUInteger)width
+                       height:(NSUInteger)height {
+    if (surface == NULL || width == 0 || height == 0 || self.device == nil ||
+        IOSurfaceGetWidth(surface) < width || IOSurfaceGetHeight(surface) < height ||
+        IOSurfaceGetBytesPerElement(surface) != 4 || IOSurfaceGetBytesPerRow(surface) < width * 4) {
+        return NO;
+    }
     MTLTextureDescriptor* descriptor = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                      width:width height:height mipmapped:NO];
@@ -246,16 +256,31 @@ fragment float4 mosaic_fragment(
     descriptor.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> texture = [self.device newTextureWithDescriptor:descriptor
                                                             iosurface:surface plane:0];
-    if (texture == nil) {
-        CFRelease(surface);
-        NSLog(@"[MosaicMetal] texture creation failed id=%u size=%lux%lu",
-              surfaceID, (unsigned long)width, (unsigned long)height);
-        return;
-    }
+    if (texture == nil) return NO;
+
+    CFRetain(surface);
     [self clearSurface];
     self.surface = surface;
     self.texture = texture;
     self.guestSize = CGSizeMake(width, height);
+    self.deferredSurfaceID = 0;
+    self.deferredWidth = 0;
+    self.deferredHeight = 0;
+    return YES;
+}
+
+- (void)bindSharedIOSurface:(IOSurface*)surface
+                      width:(NSUInteger)width
+                     height:(NSUInteger)height {
+    if (surface == nil) return;
+    IOSurfaceRef surfaceRef = (__bridge IOSurfaceRef)surface;
+    if (![self mosaic_bindSurfaceRef:surfaceRef width:width height:height]) {
+        NSLog(@"[MosaicMetal] rejected shared IOSurface size=%lux%lu",
+              (unsigned long)width, (unsigned long)height);
+    }
+}
+
+- (void)presentCurrentSurface {
     [self renderCurrentTexture];
 }
 
