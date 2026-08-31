@@ -5,18 +5,21 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Bounds-checked baseline interpreter for self-contained Dalvik/DEX
- *         register operations, constants, branches and returns.
+ *         register operations, constants, branches, invokes and returns.
  * AOSP references:
  * - platform/art/runtime/interpreter/interpreter_switch_impl.*
  * - platform/art/libdexfile/dex/instruction.*
  * - source.android.com/docs/core/runtime/dalvik-bytecode
  * Changelog:
+ * - 2026-08-31: decode invoke 35c/3rc, delegate calls and implement move-result semantics.
  * - 2026-08-31: initial baseline interpreter and code_item reader.
  */
 #include <mosaic/android/DexInterpreter.h>
 
+#include <array>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 namespace mosaic::android {
 namespace {
@@ -86,6 +89,47 @@ int32_t asSigned32(DexRegister value) {
     return static_cast<int32_t>(value);
 }
 
+DexInvokeKind invokeKind(uint8_t opcode) {
+    switch (opcode) {
+        case 0x6f: case 0x75: return DexInvokeKind::Super;
+        case 0x70: case 0x76: return DexInvokeKind::Direct;
+        case 0x71: case 0x77: return DexInvokeKind::Static;
+        case 0x72: case 0x78: return DexInvokeKind::Interface;
+        case 0x6e: case 0x74:
+        default: return DexInvokeKind::Virtual;
+    }
+}
+
+core::Status dispatchInvoke(DexInterpreterDelegate* delegate,
+                            uint8_t opcode,
+                            uint32_t pc,
+                            uint32_t methodIndex,
+                            std::span<const DexRegister> arguments,
+                            DexResult& result,
+                            DexInterpreterOutcome& out) {
+    if (delegate == nullptr) {
+        out.exit = DexInterpreterExit::UnhandledOpcode;
+        out.dexPc = pc;
+        out.opcode = opcode;
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "DEX invoke requires a runtime delegate");
+    }
+
+    DexInvokeRequest request;
+    request.kind = invokeKind(opcode);
+    request.methodIndex = methodIndex;
+    request.dexPc = pc;
+    request.argumentWords = arguments;
+    result = {};
+    auto status = delegate->invoke(request, result);
+    if (!status) {
+        out.exit = DexInterpreterExit::RuntimeError;
+        out.dexPc = pc;
+        out.opcode = opcode;
+    }
+    return status;
+}
+
 }  // namespace
 
 core::Status parseDexCodeItem(std::span<const uint8_t> dex,
@@ -143,6 +187,7 @@ core::Status parseDexCodeItem(std::span<const uint8_t> dex,
 
 core::Status interpretDexCode(const DexCodeItemView& code,
                               DexFrame& frame,
+                              DexInterpreterDelegate* delegate,
                               uint64_t maxSteps,
                               DexInterpreterOutcome& out) {
     out = {};
@@ -168,8 +213,16 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                                    "DEX frame PC starts outside method code");
     }
 
+    std::optional<DexResult> pendingInvokeResult;
+    uint32_t pendingResultPc = std::numeric_limits<uint32_t>::max();
+
     for (uint64_t step = 0; step < maxSteps; ++step) {
         const uint32_t pc = frame.dexPc;
+        if (pendingInvokeResult.has_value() && pc != pendingResultPc) {
+            pendingInvokeResult.reset();
+            pendingResultPc = std::numeric_limits<uint32_t>::max();
+        }
+
         const uint16_t first = code.instructions[pc];
         const uint8_t opcode = static_cast<uint8_t>(first & 0xffu);
         out.dexPc = pc;
@@ -228,6 +281,39 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 }
                 const uint64_t value = readWide(frame, src);
                 writeWide(frame, dst, value);
+                frame.dexPc = pc + 1;
+                break;
+            }
+            case 0x0a:  // move-result vAA (11x)
+            case 0x0b:  // move-result-wide vAA (11x)
+            case 0x0c: {  // move-result-object vAA (11x)
+                const uint32_t dst = first >> 8u;
+                if (!pendingInvokeResult.has_value() || pendingResultPc != pc) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX move-result does not immediately follow an invoke result");
+                }
+                const DexResult result = *pendingInvokeResult;
+                if (opcode == 0x0a) {
+                    if (result.kind != DexValueKind::Int32 || !validRegister(frame, dst)) {
+                        return invalidInstruction(out, pc, opcode,
+                                                  "DEX move-result type/register is invalid");
+                    }
+                    frame.registers[dst] = static_cast<uint32_t>(result.bits);
+                } else if (opcode == 0x0b) {
+                    if (result.kind != DexValueKind::Wide64 || !validWideRegister(frame, dst)) {
+                        return invalidInstruction(out, pc, opcode,
+                                                  "DEX move-result-wide type/register is invalid");
+                    }
+                    writeWide(frame, dst, result.bits);
+                } else {
+                    if (result.kind != DexValueKind::ObjectReference || !validRegister(frame, dst)) {
+                        return invalidInstruction(out, pc, opcode,
+                                                  "DEX move-result-object type/register is invalid");
+                    }
+                    frame.registers[dst] = static_cast<uint32_t>(result.bits);
+                }
+                pendingInvokeResult.reset();
+                pendingResultPc = std::numeric_limits<uint32_t>::max();
                 frame.dexPc = pc + 1;
                 break;
             }
@@ -466,6 +552,82 @@ core::Status interpretDexCode(const DexCodeItemView& code,
                 frame.dexPc = target;
                 break;
             }
+            case 0x6e: case 0x6f: case 0x70: case 0x71: case 0x72: {
+                // invoke-kind {vC,vD,vE,vF,vG}, meth@BBBB (35c)
+                if (!validCodeRange(code, pc, 3)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX invoke-kind");
+                }
+                const uint32_t argumentCount = first >> 12u;
+                const uint32_t registerG = (first >> 8u) & 0x0fu;
+                if (argumentCount > 5 || argumentCount > code.outsSize) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX invoke-kind argument count exceeds call frame");
+                }
+                const uint16_t packed = code.instructions[pc + 2];
+                const std::array<uint32_t, 5> registerIndices = {
+                    static_cast<uint32_t>(packed & 0x0fu),
+                    static_cast<uint32_t>((packed >> 4u) & 0x0fu),
+                    static_cast<uint32_t>((packed >> 8u) & 0x0fu),
+                    static_cast<uint32_t>((packed >> 12u) & 0x0fu),
+                    registerG,
+                };
+                std::array<DexRegister, 5> arguments{};
+                for (uint32_t index = 0; index < argumentCount; ++index) {
+                    if (!validRegister(frame, registerIndices[index])) {
+                        return invalidInstruction(out, pc, opcode,
+                                                  "DEX invoke-kind argument register exceeds frame");
+                    }
+                    arguments[index] = frame.registers[registerIndices[index]];
+                }
+
+                DexResult result;
+                auto status = dispatchInvoke(delegate, opcode, pc,
+                                             code.instructions[pc + 1],
+                                             std::span<const DexRegister>(arguments.data(), argumentCount),
+                                             result, out);
+                if (!status) return status;
+                frame.dexPc = pc + 3;
+                if (result.kind != DexValueKind::Void) {
+                    pendingInvokeResult = result;
+                    pendingResultPc = frame.dexPc;
+                }
+                break;
+            }
+            case 0x74: case 0x75: case 0x76: case 0x77: case 0x78: {
+                // invoke-kind/range {vCCCC .. vNNNN}, meth@BBBB (3rc)
+                if (!validCodeRange(code, pc, 3)) {
+                    return invalidInstruction(out, pc, opcode, "truncated DEX invoke-kind/range");
+                }
+                const uint32_t argumentCount = first >> 8u;
+                const uint32_t firstRegister = code.instructions[pc + 2];
+                if (argumentCount > code.outsSize) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX invoke-kind/range argument count exceeds call frame");
+                }
+                if (argumentCount != 0 &&
+                    (firstRegister >= frame.registers.size() ||
+                     argumentCount > frame.registers.size() - firstRegister)) {
+                    return invalidInstruction(out, pc, opcode,
+                                              "DEX invoke-kind/range registers exceed frame");
+                }
+                std::span<const DexRegister> arguments;
+                if (argumentCount != 0) {
+                    arguments = std::span<const DexRegister>(
+                        frame.registers.data() + firstRegister, argumentCount);
+                }
+
+                DexResult result;
+                auto status = dispatchInvoke(delegate, opcode, pc,
+                                             code.instructions[pc + 1], arguments,
+                                             result, out);
+                if (!status) return status;
+                frame.dexPc = pc + 3;
+                if (result.kind != DexValueKind::Void) {
+                    pendingInvokeResult = result;
+                    pendingResultPc = frame.dexPc;
+                }
+                break;
+            }
             default:
                 out.exit = DexInterpreterExit::UnhandledOpcode;
                 return core::Status::error(core::StatusCode::Unsupported,
@@ -483,6 +645,13 @@ core::Status interpretDexCode(const DexCodeItemView& code,
     out.opcode = static_cast<uint8_t>(code.instructions[frame.dexPc] & 0xffu);
     return core::Status::error(core::StatusCode::Unsupported,
                                "DEX interpreter step limit exceeded");
+}
+
+core::Status interpretDexCode(const DexCodeItemView& code,
+                              DexFrame& frame,
+                              uint64_t maxSteps,
+                              DexInterpreterOutcome& out) {
+    return interpretDexCode(code, frame, nullptr, maxSteps, out);
 }
 
 }  // namespace mosaic::android
