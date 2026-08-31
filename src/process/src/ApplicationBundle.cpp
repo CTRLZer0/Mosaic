@@ -5,6 +5,7 @@
  *
  * Module: validates Apple application bundles and resolves their main executable.
  * Changelog:
+ * - 2026-08-31: parse minimum system version into shared application metadata.
  * - 2026-08-31: distinguish macOS Contents bundles from root-layout iOS/iPadOS bundles.
  */
 #include <mosaic/process/ApplicationBundle.h>
@@ -137,6 +138,9 @@ core::Status ApplicationBundle::inspect(const std::string& bundlePath, Applicati
         parsed.displayName = bundle.stem().string();
     }
     parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+    parsed.minimumSystemVersion = layout == ApplicationBundleLayout::AppleMobileRoot
+        ? stringValue(dictionary, CFSTR("MinimumOSVersion"))
+        : stringValue(dictionary, CFSTR("LSMinimumSystemVersion"));
     parsed.layout = layout;
 
     if (parsed.bundleIdentifier.empty()) {
