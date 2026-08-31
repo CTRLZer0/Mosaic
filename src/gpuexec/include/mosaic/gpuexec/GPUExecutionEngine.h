@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: expose register-dataflow hot-block metadata.
  * - 2026-09-01: add asynchronous hot-block compilation and batched submission.
  * - 2026-08-31: add persistent Metal execution sessions.
  */
@@ -78,6 +79,8 @@ struct HotBlockSnapshot {
     size_t instructionCount = 0;
     bool readsMemory = false;
     bool writesMemory = false;
+    bool dataflowParallel = false;
+    uint32_t threadgroupWidth = 1;
     std::string diagnostic;
 };
 
