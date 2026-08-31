@@ -6,6 +6,7 @@
  * Module: CPU lock/post and GPU-surface creation on an existing Mosaic window.
  *         SurfaceSlot, AngleProvider and MoltenVK remain external owners.
  * Changelog:
+ * - 2026-08-31: keep staging storage stable until SurfaceSlot publication completes.
  * - 2026-08-31: initial bounded RGBA/RGBX lock/post and GPU target routing.
  */
 #include <mosaic/android/AndroidNativeWindow.h>
@@ -130,10 +131,6 @@ core::Status AndroidNativeWindow::lock(AndroidNativeWindowBuffer& out) {
 }
 
 core::Status AndroidNativeWindow::unlockAndPost() {
-    AndroidPlatformBackend* backend = nullptr;
-    AndroidNativeWindowConfig config;
-    std::span<const uint8_t> bgra;
-
     std::unique_lock<std::mutex> lockGuard(mutex_);
     if (!locked_ || backend_ == nullptr || config_.windowID == 0) {
         return invalid("Android native window unlock/post requires a locked buffer");
@@ -152,16 +149,15 @@ core::Status AndroidNativeWindow::unlockAndPost() {
         bgraPixels_[index + 3u] = forceOpaque ? 255u : androidPixels_[index + 3u];
     }
 
-    backend = backend_;
-    config = config_;
-    bgra = std::span<const uint8_t>(bgraPixels_.data(), bgraPixels_.size());
+    // Posting consumes the locked buffer. Keep the mutex until the backend has
+    // synchronously copied it into SurfaceSlot so setBuffersGeometry/lock cannot
+    // reallocate the vectors underneath the span.
     locked_ = false;
-    lockGuard.unlock();
-
-    return backend->publishWindowBGRA(config.windowID, bgra,
-                                      config.width, config.height, config.width * 4u,
-                                      config.inputKey,
-                                      config.screenWidth, config.screenHeight);
+    const std::span<const uint8_t> bgra(bgraPixels_.data(), bgraPixels_.size());
+    return backend_->publishWindowBGRA(config_.windowID, bgra,
+                                       config_.width, config_.height, config_.width * 4u,
+                                       config_.inputKey,
+                                       config_.screenWidth, config_.screenHeight);
 }
 
 core::Status AndroidNativeWindow::cancelLockedBuffer() {
