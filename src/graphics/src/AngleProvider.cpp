@@ -3,10 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: owns EGL display/config/context/pbuffer state over Mosaic's staged
- * ANGLE provider. This is the single ANGLE implementation shared by AppKit and
- * Android; no runtime-specific EGL loader or context factory belongs elsewhere.
+ * Module: owns EGL display/config/context/surface state over Mosaic's staged
+ * ANGLE provider. AppKit, Android and future runtimes share this one provider.
  * Changelog:
+ * - 2026-08-31: add EGL_ANGLE_iosurface_client_buffer zero-copy render targets.
  * - 2026-08-31: extracted from the FreeCAD-validated AppKit ANGLE backend.
  */
 #include <mosaic/graphics/AngleProvider.h>
@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <new>
 
@@ -24,7 +25,9 @@ using EGLDisplay = void*;
 using EGLConfig = void*;
 using EGLContext = void*;
 using EGLSurface = void*;
+using EGLClientBuffer = void*;
 using EGLint = int32_t;
+using EGLenum = uint32_t;
 using EGLBoolean = uint32_t;
 
 using EGLGetDisplayProc = EGLDisplay (*)(void* nativeDisplay);
@@ -45,6 +48,11 @@ using EGLCreateContextProc = EGLContext (*)(EGLDisplay display,
 using EGLCreatePbufferSurfaceProc = EGLSurface (*)(EGLDisplay display,
                                                     EGLConfig config,
                                                     const EGLint* attributes);
+using EGLCreatePbufferFromClientBufferProc = EGLSurface (*)(EGLDisplay display,
+                                                             EGLenum bufferType,
+                                                             EGLClientBuffer buffer,
+                                                             EGLConfig config,
+                                                             const EGLint* attributes);
 using EGLMakeCurrentProc = EGLBoolean (*)(EGLDisplay display,
                                            EGLSurface draw,
                                            EGLSurface read,
@@ -57,8 +65,10 @@ using EGLGetConfigAttribProc = EGLBoolean (*)(EGLDisplay display,
                                                EGLint attribute,
                                                EGLint* value);
 using EGLGetProcAddressProc = void* (*)(const char* symbol);
+using EGLQueryStringProc = const char* (*)(EGLDisplay display, EGLint name);
 
 constexpr EGLint kEGLNone = 0x3038;
+constexpr EGLint kEGLExtensions = 0x3055;
 constexpr EGLint kEGLSurfaceType = 0x3033;
 constexpr EGLint kEGLPbufferBit = 0x0001;
 constexpr EGLint kEGLRenderableType = 0x3040;
@@ -72,19 +82,37 @@ constexpr EGLint kEGLDepthSize = 0x3025;
 constexpr EGLint kEGLStencilSize = 0x3026;
 constexpr EGLint kEGLWidth = 0x3057;
 constexpr EGLint kEGLHeight = 0x3056;
+constexpr EGLint kEGLTextureFormat = 0x3080;
+constexpr EGLint kEGLTextureRGBA = 0x305e;
+constexpr EGLint kEGLTextureTarget = 0x3081;
+constexpr EGLint kEGLTexture2D = 0x305f;
 constexpr EGLint kEGLContextClientVersion = 0x3098;
-constexpr EGLint kEGLOpenGLESAPI = 0x30A0;
+constexpr EGLint kEGLOpenGLESAPI = 0x30a0;
 constexpr EGLint kEGLPlatformANGLE = 0x3202;
 constexpr EGLint kEGLPlatformANGLEType = 0x3203;
 constexpr EGLint kEGLPlatformANGLETypeMetal = 0x3489;
+
+// EGL_ANGLE_iosurface_client_buffer.
+constexpr EGLenum kEGLIOSurfaceANGLE = 0x3454u;
+constexpr EGLint kEGLIOSurfacePlaneANGLE = 0x345a;
+constexpr EGLint kEGLTextureTypeANGLE = 0x345c;
+constexpr EGLint kEGLTextureInternalFormatANGLE = 0x345d;
+constexpr EGLint kEGLIOSurfaceUsageHintANGLE = 0x348a;
+constexpr EGLint kEGLIOSurfaceWriteHintANGLE = 0x0002;
+constexpr EGLint kEGLBindToTextureTargetANGLE = 0x348d;
+constexpr EGLint kGLUnsignedByte = 0x1401;
+constexpr EGLint kGLBGRAExt = 0x80e1;
+
 constexpr uint32_t kMaximumExtent = 8192;
 
 struct GlobalState {
     EGLDisplay display = nullptr;
     EGLConfig config = nullptr;
     EGLint clientVersion = 0;
+    EGLint iosurfaceTextureTarget = kEGLTexture2D;
     bool hasDepthStencil = false;
     bool usingMetal = false;
+    bool supportsIOSurface = false;
     bool ready = false;
 };
 
@@ -105,6 +133,20 @@ void* resolveEGL(const char* symbol) {
 
 EGLGetPlatformDisplayProc platformDisplayProc() {
     return reinterpret_cast<EGLGetPlatformDisplayProc>(resolveEGL("eglGetPlatformDisplayEXT"));
+}
+
+bool extensionPresent(const char* extensions, const char* name) {
+    if (extensions == nullptr || name == nullptr || name[0] == '\0') return false;
+    const size_t nameLength = std::strlen(name);
+    const char* match = extensions;
+    while ((match = std::strstr(match, name)) != nullptr) {
+        const bool startsAtBoundary = match == extensions || match[-1] == ' ';
+        const char tail = match[nameLength];
+        const bool endsAtBoundary = tail == '\0' || tail == ' ';
+        if (startsAtBoundary && endsAtBoundary) return true;
+        match += nameLength;
+    }
+    return false;
 }
 
 bool chooseConfig(EGLDisplay display,
@@ -186,8 +228,9 @@ void initializeProvider() {
             }
         }
 
-        if (auto getConfigAttrib = reinterpret_cast<EGLGetConfigAttribProc>(
-                resolveEGL("eglGetConfigAttrib"))) {
+        auto getConfigAttrib = reinterpret_cast<EGLGetConfigAttribProc>(
+            resolveEGL("eglGetConfigAttrib"));
+        if (getConfigAttrib != nullptr) {
             EGLint depth = 0;
             EGLint stencil = 0;
             if (!getConfigAttrib(display, config, kEGLDepthSize, &depth) ||
@@ -197,17 +240,37 @@ void initializeProvider() {
             }
         }
 
+        bool supportsIOSurface = false;
+        EGLint iosurfaceTextureTarget = kEGLTexture2D;
+        auto queryString = reinterpret_cast<EGLQueryStringProc>(resolveEGL("eglQueryString"));
+        auto createClientBuffer = reinterpret_cast<EGLCreatePbufferFromClientBufferProc>(
+            resolveEGL("eglCreatePbufferFromClientBuffer"));
+        if (queryString != nullptr && createClientBuffer != nullptr && getConfigAttrib != nullptr) {
+            const char* extensions = queryString(display, kEGLExtensions);
+            if (extensionPresent(extensions, "EGL_ANGLE_iosurface_client_buffer")) {
+                EGLint target = 0;
+                if (getConfigAttrib(display, config, kEGLBindToTextureTargetANGLE, &target) &&
+                    target != 0) {
+                    iosurfaceTextureTarget = target;
+                    supportsIOSurface = true;
+                }
+            }
+        }
+
         gState.display = display;
         gState.config = config;
         gState.clientVersion = version;
         gState.hasDepthStencil = hasDepthStencil;
+        gState.iosurfaceTextureTarget = iosurfaceTextureTarget;
+        gState.supportsIOSurface = supportsIOSurface;
         gState.ready = true;
 
         std::fprintf(stderr,
-                     "[MosaicGraphics] ANGLE provider ready renderer=%s EGL=%d.%d GLES=%d depthStencil=%s\n",
+                     "[MosaicGraphics] ANGLE provider ready renderer=%s EGL=%d.%d GLES=%d depthStencil=%s iosurface=%s\n",
                      gState.usingMetal ? "metal" : "default",
                      static_cast<int>(major), static_cast<int>(minor),
-                     static_cast<int>(version), hasDepthStencil ? "24/8" : "none");
+                     static_cast<int>(version), hasDepthStencil ? "24/8" : "none",
+                     supportsIOSurface ? "direct" : "unavailable");
         std::fflush(stderr);
     });
 }
@@ -228,9 +291,11 @@ struct MOSAICAngleContext {
     EGLConfig config = nullptr;
     EGLContext context = nullptr;
     EGLSurface surface = nullptr;
+    void* externalIOSurface = nullptr;
     EGLint clientVersion = 0;
     bool hasDepthStencil = false;
     bool usingMetal = false;
+    bool externalSurface = false;
     uint32_t width = 0;
     uint32_t height = 0;
 };
@@ -261,22 +326,70 @@ bool unbindIfCurrent(MOSAICAngleContext* state) {
     return clearCurrentInternal(state->guestAPI, state->display);
 }
 
-bool createSurface(MOSAICAngleContext* state, uint32_t width, uint32_t height) {
+EGLSurface createOrdinarySurface(MOSAICAngleContext* state,
+                                 uint32_t width,
+                                 uint32_t height) {
     if (state == nullptr || state->display == nullptr || state->config == nullptr ||
         state->context == nullptr || !validExtent(width, height)) {
-        return false;
+        return nullptr;
     }
     auto create = reinterpret_cast<EGLCreatePbufferSurfaceProc>(
         resolveEGL("eglCreatePbufferSurface"));
-    if (create == nullptr) return false;
+    if (create == nullptr) return nullptr;
     const EGLint attributes[] = {
         kEGLWidth, static_cast<EGLint>(width),
         kEGLHeight, static_cast<EGLint>(height),
         kEGLNone,
     };
-    EGLSurface surface = create(state->display, state->config, attributes);
-    if (surface == nullptr) return false;
+    return create(state->display, state->config, attributes);
+}
+
+EGLSurface createIOSurfaceSurface(MOSAICAngleContext* state,
+                                  void* iosurface,
+                                  uint32_t width,
+                                  uint32_t height) {
+    if (state == nullptr || iosurface == nullptr || !gState.supportsIOSurface ||
+        state->display == nullptr || state->config == nullptr ||
+        state->context == nullptr || !validExtent(width, height)) {
+        return nullptr;
+    }
+    auto create = reinterpret_cast<EGLCreatePbufferFromClientBufferProc>(
+        resolveEGL("eglCreatePbufferFromClientBuffer"));
+    if (create == nullptr) return nullptr;
+
+    // ANGLE requires these attributes for EGL_IOSURFACE_ANGLE. BGRA8 matches
+    // Mosaic's Metal compositor and therefore needs no channel conversion.
+    const EGLint attributes[] = {
+        kEGLWidth, static_cast<EGLint>(width),
+        kEGLHeight, static_cast<EGLint>(height),
+        kEGLTextureFormat, kEGLTextureRGBA,
+        kEGLTextureTarget, gState.iosurfaceTextureTarget,
+        kEGLIOSurfacePlaneANGLE, 0,
+        kEGLTextureTypeANGLE, kGLUnsignedByte,
+        kEGLTextureInternalFormatANGLE, kGLBGRAExt,
+        kEGLIOSurfaceUsageHintANGLE, kEGLIOSurfaceWriteHintANGLE,
+        kEGLNone,
+    };
+    return create(state->display, kEGLIOSurfaceANGLE,
+                  static_cast<EGLClientBuffer>(iosurface),
+                  state->config, attributes);
+}
+
+bool destroyEGLSurface(EGLDisplay display, EGLSurface surface) {
+    if (surface == nullptr) return true;
+    auto destroy = reinterpret_cast<EGLDestroySurfaceProc>(resolveEGL("eglDestroySurface"));
+    return destroy != nullptr && display != nullptr && destroy(display, surface) != 0;
+}
+
+bool installSurface(MOSAICAngleContext* state,
+                    EGLSurface surface,
+                    void* iosurface,
+                    uint32_t width,
+                    uint32_t height) {
+    if (state == nullptr || surface == nullptr) return false;
     state->surface = surface;
+    state->externalIOSurface = iosurface;
+    state->externalSurface = iosurface != nullptr;
     state->width = width;
     state->height = height;
     return true;
@@ -285,10 +398,66 @@ bool createSurface(MOSAICAngleContext* state, uint32_t width, uint32_t height) {
 bool destroySurface(MOSAICAngleContext* state) {
     if (state == nullptr || state->surface == nullptr) return true;
     if (!unbindIfCurrent(state)) return false;
-    auto destroy = reinterpret_cast<EGLDestroySurfaceProc>(resolveEGL("eglDestroySurface"));
-    if (destroy == nullptr || !destroy(state->display, state->surface)) return false;
+    if (!destroyEGLSurface(state->display, state->surface)) return false;
     state->surface = nullptr;
+    state->externalIOSurface = nullptr;
+    state->externalSurface = false;
     return true;
+}
+
+MOSAICAngleContext* createContext(uint32_t guestAPI,
+                                  MOSAICAngleContext* shared,
+                                  void* iosurface,
+                                  uint32_t width,
+                                  uint32_t height) {
+    if (!validGuestAPI(guestAPI) || !validExtent(width, height)) return nullptr;
+    initializeProvider();
+    if (!gState.ready || (iosurface != nullptr && !gState.supportsIOSurface)) return nullptr;
+    if (shared != nullptr &&
+        (shared->display != gState.display || shared->guestAPI != guestAPI)) {
+        return nullptr;
+    }
+
+    auto create = reinterpret_cast<EGLCreateContextProc>(resolveEGL("eglCreateContext"));
+    if (create == nullptr) return nullptr;
+    const EGLint attributes[] = {
+        kEGLContextClientVersion, gState.clientVersion,
+        kEGLNone,
+    };
+    EGLContext eglContext = create(gState.display, gState.config,
+                                   shared != nullptr ? shared->context : nullptr,
+                                   attributes);
+    if (eglContext == nullptr) return nullptr;
+
+    auto* state = new (std::nothrow) MOSAICAngleContext;
+    if (state == nullptr) {
+        if (auto destroy = reinterpret_cast<EGLDestroyContextProc>(
+                resolveEGL("eglDestroyContext"))) {
+            (void)destroy(gState.display, eglContext);
+        }
+        return nullptr;
+    }
+
+    state->guestAPI = guestAPI;
+    state->display = gState.display;
+    state->config = gState.config;
+    state->context = eglContext;
+    state->clientVersion = gState.clientVersion;
+    state->hasDepthStencil = gState.hasDepthStencil;
+    state->usingMetal = gState.usingMetal;
+
+    EGLSurface eglSurface = iosurface != nullptr
+        ? createIOSurfaceSurface(state, iosurface, width, height)
+        : createOrdinarySurface(state, width, height);
+    if (!installSurface(state, eglSurface, iosurface, width, height)) {
+        if (auto destroy = reinterpret_cast<EGLDestroyContextProc>(
+                resolveEGL("eglDestroyContext"))) {
+            (void)destroy(state->display, state->context);
+        }
+        delete state;
+        return nullptr;
+    }
+    return state;
 }
 
 }  // namespace
@@ -300,54 +469,76 @@ int MOSAICAngleProviderIsReady(void) {
     return gState.ready ? 1 : 0;
 }
 
+int MOSAICAngleProviderSupportsIOSurface(void) {
+    initializeProvider();
+    return gState.ready && gState.supportsIOSurface ? 1 : 0;
+}
+
 MOSAICAngleContext* MOSAICAngleContextCreate(uint32_t guest_api,
                                              MOSAICAngleContext* shared,
                                              uint32_t width,
                                              uint32_t height) {
-    if (!validGuestAPI(guest_api) || !validExtent(width, height)) return nullptr;
-    initializeProvider();
-    if (!gState.ready) return nullptr;
-    if (shared != nullptr &&
-        (shared->display != gState.display || shared->guestAPI != guest_api)) {
-        return nullptr;
+    return createContext(guest_api, shared, nullptr, width, height);
+}
+
+MOSAICAngleContext* MOSAICAngleContextCreateWithIOSurface(
+    uint32_t guest_api,
+    MOSAICAngleContext* shared,
+    void* iosurface,
+    uint32_t width,
+    uint32_t height) {
+    if (iosurface == nullptr) return nullptr;
+    return createContext(guest_api, shared, iosurface, width, height);
+}
+
+int MOSAICAngleContextReplaceIOSurface(MOSAICAngleContext* context,
+                                       void* iosurface,
+                                       uint32_t width,
+                                       uint32_t height) {
+    if (context == nullptr || iosurface == nullptr || !validExtent(width, height) ||
+        !gState.supportsIOSurface) {
+        return 0;
     }
 
-    auto create = reinterpret_cast<EGLCreateContextProc>(resolveEGL("eglCreateContext"));
-    if (create == nullptr) return nullptr;
-    const EGLint attributes[] = {
-        kEGLContextClientVersion, gState.clientVersion,
-        kEGLNone,
-    };
-    EGLContext context = create(gState.display, gState.config,
-                                shared != nullptr ? shared->context : nullptr,
-                                attributes);
-    if (context == nullptr) return nullptr;
+    EGLSurface replacement = createIOSurfaceSurface(context, iosurface, width, height);
+    if (replacement == nullptr) return 0;
 
-    auto* state = new (std::nothrow) MOSAICAngleContext;
-    if (state == nullptr) {
-        if (auto destroy = reinterpret_cast<EGLDestroyContextProc>(
-                resolveEGL("eglDestroyContext"))) {
-            (void)destroy(gState.display, context);
-        }
-        return nullptr;
+    const bool wasCurrent = contextIsCurrent(context);
+    if (wasCurrent && !clearCurrentInternal(context->guestAPI, context->display)) {
+        (void)destroyEGLSurface(context->display, replacement);
+        return 0;
     }
 
-    state->guestAPI = guest_api;
-    state->display = gState.display;
-    state->config = gState.config;
-    state->context = context;
-    state->clientVersion = gState.clientVersion;
-    state->hasDepthStencil = gState.hasDepthStencil;
-    state->usingMetal = gState.usingMetal;
-    if (!createSurface(state, width, height)) {
-        if (auto destroy = reinterpret_cast<EGLDestroyContextProc>(
-                resolveEGL("eglDestroyContext"))) {
-            (void)destroy(state->display, state->context);
-        }
-        delete state;
-        return nullptr;
+    EGLSurface oldSurface = context->surface;
+    void* oldIOSurface = context->externalIOSurface;
+    const bool oldExternal = context->externalSurface;
+    const uint32_t oldWidth = context->width;
+    const uint32_t oldHeight = context->height;
+
+    installSurface(context, replacement, iosurface, width, height);
+    if (wasCurrent && !MOSAICAngleContextMakeCurrent(context)) {
+        context->surface = oldSurface;
+        context->externalIOSurface = oldIOSurface;
+        context->externalSurface = oldExternal;
+        context->width = oldWidth;
+        context->height = oldHeight;
+        (void)destroyEGLSurface(context->display, replacement);
+        (void)MOSAICAngleContextMakeCurrent(context);
+        return 0;
     }
-    return state;
+
+    if (!destroyEGLSurface(context->display, oldSurface)) {
+        if (wasCurrent) (void)clearCurrentInternal(context->guestAPI, context->display);
+        context->surface = oldSurface;
+        context->externalIOSurface = oldIOSurface;
+        context->externalSurface = oldExternal;
+        context->width = oldWidth;
+        context->height = oldHeight;
+        if (wasCurrent) (void)MOSAICAngleContextMakeCurrent(context);
+        (void)destroyEGLSurface(context->display, replacement);
+        return 0;
+    }
+    return 1;
 }
 
 int MOSAICAngleContextDestroy(MOSAICAngleContext* context) {
@@ -389,14 +580,32 @@ int MOSAICAngleClearCurrent(uint32_t guest_api) {
 int MOSAICAngleContextResize(MOSAICAngleContext* context,
                              uint32_t width,
                              uint32_t height) {
-    if (context == nullptr || !validExtent(width, height)) return 0;
+    if (context == nullptr || !validExtent(width, height) || context->externalSurface) return 0;
     if (context->width == width && context->height == height && context->surface != nullptr) {
         return 1;
     }
+    EGLSurface replacement = createOrdinarySurface(context, width, height);
+    if (replacement == nullptr) return 0;
+
     const bool wasCurrent = contextIsCurrent(context);
-    if (!destroySurface(context)) return 0;
-    if (!createSurface(context, width, height)) return 0;
-    return !wasCurrent || MOSAICAngleContextMakeCurrent(context);
+    if (wasCurrent && !clearCurrentInternal(context->guestAPI, context->display)) {
+        (void)destroyEGLSurface(context->display, replacement);
+        return 0;
+    }
+    EGLSurface oldSurface = context->surface;
+    const uint32_t oldWidth = context->width;
+    const uint32_t oldHeight = context->height;
+    installSurface(context, replacement, nullptr, width, height);
+    if (wasCurrent && !MOSAICAngleContextMakeCurrent(context)) {
+        context->surface = oldSurface;
+        context->width = oldWidth;
+        context->height = oldHeight;
+        (void)destroyEGLSurface(context->display, replacement);
+        (void)MOSAICAngleContextMakeCurrent(context);
+        return 0;
+    }
+    if (!destroyEGLSurface(context->display, oldSurface)) return 0;
+    return 1;
 }
 
 void* MOSAICAngleResolveGLSymbol(const char* symbol) {
@@ -413,6 +622,7 @@ int MOSAICAngleContextGetInfo(const MOSAICAngleContext* context,
     info->has_depth_stencil = context->hasDepthStencil ? 1 : 0;
     info->using_metal = context->usingMetal ? 1 : 0;
     info->has_surface = context->surface != nullptr ? 1 : 0;
+    info->external_iosurface = context->externalSurface ? 1 : 0;
     return 1;
 }
 
