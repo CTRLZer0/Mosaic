@@ -26,15 +26,18 @@ mosaic::runtime::TouchSample sample(std::uint64_t id,
                                     mosaic::runtime::TouchPhase phase,
                                     double x,
                                     double y,
-                                    double timestamp) {
+                                    double timestamp,
+                                    mosaic::runtime::TouchTool tool =
+                                        mosaic::runtime::TouchTool::Finger,
+                                    double majorRadius = 4.0) {
     mosaic::runtime::TouchSample value{};
     value.id = id;
     value.phase = phase;
-    value.tool = mosaic::runtime::TouchTool::Finger;
+    value.tool = tool;
     value.point = {x, y};
     value.timestamp = timestamp;
     value.pressure = 0.5;
-    value.majorRadius = 4.0;
+    value.majorRadius = majorRadius;
     return value;
 }
 
@@ -44,81 +47,146 @@ int main() {
     using namespace mosaic::runtime;
 
     TouchInputEngine engine;
-
     TouchSample down = sample(1, TouchPhase::Began, 100.25, 80.5, 1.0);
     auto result = engine.processFrame(&down, 1);
-    require(result.count == 1 && result[0].kind == TouchActionKind::PointerDown,
-            "first contact begins an exact pointer sequence");
-    require(near(result[0].point.x, 100.25) && near(result[0].point.y, 80.5),
-            "direct touch keeps sub-pixel coordinates");
-    require(engine.pointerSequenceActive(), "pointer sequence is tracked by frontend engine");
+    require(result.count == 0 && engine.pointerIntentArmed(),
+            "finger contact is armed before committing a guest click");
+    require(!engine.pointerSequenceActive(),
+            "the chord window does not leak an early left mouse-down");
 
-    TouchSample move = sample(1, TouchPhase::Moved, 100.625, 80.875, 1.1);
+    result = engine.advanceTime(1.02);
+    require(result.count == 0, "stationary press is not committed before its deadline");
+    result = engine.advanceTime(1.05);
+    require(result.count == 1 && result[0].kind == TouchActionKind::PointerDown,
+            "frontend timer commits a stationary press after the short chord window");
+    require(near(result[0].point.x, 100.25) && near(result[0].point.y, 80.5),
+            "timer commit preserves exact sub-pixel contact position");
+
+    TouchSample move = sample(1, TouchPhase::Moved, 100.625, 80.875, 1.06);
     result = engine.processFrame(&move, 1);
     require(result.count == 1 && result[0].kind == TouchActionKind::PointerMove,
-            "primary contact movement remains continuous");
-    require(near(result[0].point.x, 100.625), "movement does not quantize coordinates");
+            "committed direct pointer preserves precise movement");
 
-    TouchSample second = sample(2, TouchPhase::Began, 140.0, 100.0, 1.2);
+    TouchSample second = sample(2, TouchPhase::Began, 140.0, 100.0, 1.07);
     result = engine.processFrame(&second, 1);
     require(result.count == 1 && result[0].kind == TouchActionKind::PointerUp,
-            "second contact closes provisional direct pointer before scrolling");
-    require(!engine.pointerSequenceActive(), "multi-touch cannot leave a guest button stuck");
-    require(engine.activeContactCount() == 2, "both contacts remain tracked for gesture arbitration");
+            "a second contact closes an already committed drag before scrolling");
+    require(!engine.pointerSequenceActive(),
+            "multi-touch promotion cannot strand a guest mouse button");
 
     TouchSample twoMoves[] = {
-        sample(1, TouchPhase::Moved, 104.625, 86.875, 1.3),
-        sample(2, TouchPhase::Moved, 144.0, 106.0, 1.3),
+        sample(1, TouchPhase::Moved, 104.625, 86.875, 1.08),
+        sample(2, TouchPhase::Moved, 144.0, 106.0, 1.08),
     };
     result = engine.processFrame(twoMoves, 2);
     require(result.count == 1 && result[0].kind == TouchActionKind::Scroll,
-            "two-contact centroid movement becomes one normalized scroll action");
+            "two-finger motion crossing the intent threshold activates scrolling");
     require(near(result[0].delta.x, 4.0) && near(result[0].delta.y, -6.0),
-            "scroll uses exact centroid delta and frontend-owned Y convention");
+            "first scroll event includes full centroid motion without precision loss");
 
-    TouchSample endSecond = sample(2, TouchPhase::Ended, 144.0, 106.0, 1.4);
+    TouchSample endSecond = sample(2, TouchPhase::Ended, 144.0, 106.0, 1.10);
     result = engine.processFrame(&endSecond, 1);
-    require(result.count == 0, "collapsing a scroll gesture does not synthesize a click");
-
-    TouchSample remainingMove = sample(1, TouchPhase::Moved, 110.0, 90.0, 1.5);
-    result = engine.processFrame(&remainingMove, 1);
-    require(result.count == 0, "remaining finger is suppressed until full gesture release");
-
-    TouchSample endFirst = sample(1, TouchPhase::Ended, 110.0, 90.0, 1.6);
+    require(result.count == 0,
+            "collapsing an active scroll gesture does not synthesize pointer input");
+    TouchSample endFirst = sample(1, TouchPhase::Ended, 104.625, 86.875, 1.11);
     result = engine.processFrame(&endFirst, 1);
     require(result.count == 0 && engine.activeContactCount() == 0,
-            "full release rearms the engine without phantom transitions");
+            "activated scrolling cannot later become a secondary click");
 
-    TouchSample simultaneous[] = {
-        sample(3, TouchPhase::Began, 20.0, 20.0, 2.0),
-        sample(4, TouchPhase::Began, 40.0, 40.0, 2.0),
+    TouchInputEngine chord;
+    TouchSample firstChord = sample(3, TouchPhase::Began, 20.0, 20.0, 2.0);
+    result = chord.processFrame(&firstChord, 1);
+    require(result.count == 0, "first finger of a chord remains provisional");
+    TouchSample secondChord = sample(4, TouchPhase::Began, 40.0, 40.0, 2.02);
+    result = chord.processFrame(&secondChord, 1);
+    require(result.count == 0 && !chord.pointerSequenceActive(),
+            "second finger inside chord window prevents transient left click");
+    TouchSample chordEnds[] = {
+        sample(3, TouchPhase::Ended, 20.0, 20.0, 2.10),
+        sample(4, TouchPhase::Ended, 40.0, 40.0, 2.10),
     };
-    result = engine.processFrame(simultaneous, 2);
-    require(result.count == 0 && !engine.pointerSequenceActive(),
-            "simultaneous two-finger contact enters gesture mode without click flash");
+    result = chord.processFrame(chordEnds, 2);
+    require(result.count == 2 &&
+                result[0].kind == TouchActionKind::PointerDown &&
+                result[1].kind == TouchActionKind::PointerUp,
+            "stationary short two-finger chord becomes one secondary click");
+    require(result[0].button == 1 && result[0].buttons == 2 &&
+                result[1].button == 1 && result[1].buttons == 0,
+            "secondary click uses backend-neutral right-button semantics");
+    require(near(result[0].point.x, 30.0) && near(result[0].point.y, 30.0),
+            "secondary click targets the two-finger centroid");
 
-    TouchSample cancelBoth[] = {
-        sample(3, TouchPhase::Cancelled, 20.0, 20.0, 2.1),
-        sample(4, TouchPhase::Cancelled, 40.0, 40.0, 2.1),
-    };
-    result = engine.processFrame(cancelBoth, 2);
-    require(engine.activeContactCount() == 0, "cancelled gesture releases every contact");
+    TouchInputEngine tap;
+    TouchSample tapDown = sample(5, TouchPhase::Began, 5.25, 6.75, 3.0);
+    result = tap.processFrame(&tapDown, 1);
+    require(result.count == 0, "fast tap begins as uncommitted intent");
+    TouchSample tapUp = sample(5, TouchPhase::Ended, 5.4, 6.8, 3.02);
+    result = tap.processFrame(&tapUp, 1);
+    require(result.count == 2 &&
+                result[0].kind == TouchActionKind::PointerDown &&
+                result[1].kind == TouchActionKind::PointerUp,
+            "fast single tap commits atomically on release");
+    require(near(result[0].point.x, 5.25) && near(result[0].point.y, 6.75),
+            "tap down uses stable initial targeting point");
 
-    TouchSample fresh = sample(5, TouchPhase::Began, 1.0, 2.0, 3.0);
-    result = engine.processFrame(&fresh, 1);
-    require(result.count == 1 && result[0].kind == TouchActionKind::PointerDown,
-            "engine rearms after a cancelled multi-touch gesture");
-
-    TouchSample cancelled = sample(5, TouchPhase::Cancelled, 3.0, 4.0, 3.1);
-    result = engine.processFrame(&cancelled, 1);
+    TouchInputEngine drag;
+    TouchSample dragDown = sample(6, TouchPhase::Began, 0.0, 0.0, 4.0);
+    (void)drag.processFrame(&dragDown, 1);
+    TouchSample dragMove = sample(6, TouchPhase::Moved, 3.0, 0.0, 4.01);
+    result = drag.processFrame(&dragMove, 1);
+    require(result.count == 2 &&
+                result[0].kind == TouchActionKind::PointerDown &&
+                result[1].kind == TouchActionKind::PointerMove,
+            "intentional movement commits a drag immediately without waiting for timer");
+    TouchSample dragCancel = sample(6, TouchPhase::Cancelled, 4.0, 0.0, 4.02);
+    result = drag.processFrame(&dragCancel, 1);
     require(result.count == 1 && result[0].kind == TouchActionKind::PointerUp,
-            "cancelling direct touch always emits the matching pointer-up");
-    require(!engine.pointerSequenceActive(), "cancel cannot strand button state");
+            "cancelling a committed drag emits the matching release");
 
-    TouchSample invalid = sample(6, TouchPhase::Began, NAN, 0.0, 4.0);
-    result = engine.processFrame(&invalid, 1);
-    require(result.count == 0 && engine.activeContactCount() == 0,
-            "non-finite frontend samples are rejected before backend transport");
+    TouchInputEngine cancelArmed;
+    TouchSample armed = sample(7, TouchPhase::Began, 0.0, 0.0, 5.0);
+    (void)cancelArmed.processFrame(&armed, 1);
+    TouchSample armedCancel = sample(7, TouchPhase::Cancelled, 0.0, 0.0, 5.01);
+    result = cancelArmed.processFrame(&armedCancel, 1);
+    require(result.count == 0,
+            "cancelling uncommitted intent does not manufacture a fake click");
+
+    TouchInputEngine palm;
+    TouchSample palmContact = sample(8, TouchPhase::Began, 10.0, 10.0, 6.0,
+                                     TouchTool::Finger, 40.0);
+    result = palm.processFrame(&palmContact, 1);
+    require(result.count == 0 && palm.activeContactCount() == 0,
+            "large new finger contact is rejected as a palm before arbitration");
+
+    TouchInputEngine pencil;
+    TouchSample pencilDown = sample(9, TouchPhase::Began, 10.0, 10.0, 7.0,
+                                    TouchTool::Stylus, 1.0);
+    result = pencil.processFrame(&pencilDown, 1);
+    require(result.count == 1 && result[0].kind == TouchActionKind::PointerDown,
+            "stylus input bypasses finger chord delay for low latency");
+    TouchSample incidentalFinger = sample(10, TouchPhase::Began, 12.0, 12.0, 7.01,
+                                          TouchTool::Finger, 4.0);
+    result = pencil.processFrame(&incidentalFinger, 1);
+    require(result.count == 0 && pencil.activeContactCount() == 1,
+            "finger contact is ignored while a stylus is active");
+
+    TouchInputEngine preempt;
+    TouchSample provisionalFinger = sample(11, TouchPhase::Began, 1.0, 1.0, 8.0);
+    (void)preempt.processFrame(&provisionalFinger, 1);
+    TouchSample preferredStylus = sample(12, TouchPhase::Began, 2.0, 2.0, 8.01,
+                                         TouchTool::Stylus, 1.0);
+    result = preempt.processFrame(&preferredStylus, 1);
+    require(result.count == 1 &&
+                result[0].kind == TouchActionKind::PointerDown &&
+                result[0].tool == TouchTool::Stylus,
+            "stylus preempts provisional finger without leaking a left click");
+    require(preempt.activeContactCount() == 1,
+            "stylus preference removes provisional non-stylus contact state");
+
+    TouchSample invalid = sample(13, TouchPhase::Began, NAN, 0.0, 9.0);
+    result = preempt.processFrame(&invalid, 1);
+    require(result.count == 0,
+            "non-finite samples are rejected before any backend transport");
 
     std::cout << "mosaic touch input engine tests passed\n";
     return 0;
