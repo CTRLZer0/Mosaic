@@ -18,6 +18,7 @@
 #include <mosaic/legacy32/AOT32AArch64Emitter.h>
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
 #include <mosaic/legacy32/AOT32Image.h>
+#include <mosaic/legacy32/Dyld32ImageSetLoader.h>
 #include <mosaic/legacy32/ObjC32MetadataScanner.h>
 
 namespace mosaic::legacy32 {
@@ -35,6 +36,7 @@ struct AOT32CompileConfig {
 struct AOT32CompileReport {
     uint32_t guestEntryPoint = 0;
     AOT32BlockMode entryMode = AOT32BlockMode::Arm;
+    size_t loadedImageCount = 1;
     size_t callerSeedCount = 0;
     size_t functionStartSeedCount = 0;
     size_t exportSeedCount = 0;
@@ -42,25 +44,44 @@ struct AOT32CompileReport {
     size_t objectiveCIMPSeedCount = 0;
     size_t totalStaticSeedCount = 0;
     size_t compiledBlockCount = 0;
+    uint64_t dyldBindOperationCount = 0;
     ObjC32MetadataReport objectiveCMetadata;
 };
 
 class AOT32Compiler {
 public:
-    // Compile a complete ARMv7/ARMv7s executable into an in-memory immutable
-    // artifact. All guest instruction decoding and target discovery happens
-    // here, before the runner is allowed to execute anything.
+    // Compile one already self-contained ARMv7/ARMv7s executable. This remains
+    // useful for focused contracts and dependency-free research binaries.
     static core::Status compileExecutable(const std::string& sourcePath,
                                           const AOT32CompileConfig& config,
                                           AOT32Artifact& artifact,
                                           AOT32CompileReport* report = nullptr);
 
-    // Compile and persist a validated AOT32 image. The destination is written
-    // only after graph/link validation succeeds.
     static core::Status compileExecutableToFile(const std::string& sourcePath,
                                                 const std::string& artifactPath,
                                                 const AOT32CompileConfig& config,
                                                 AOT32CompileReport* report = nullptr);
+
+    // Full process-image compiler. Resolves the recursive ARM32 dylib graph,
+    // deterministically slides images, applies all preparation-time rebase/bind
+    // work, discovers targets across every image and emits one immutable .mo32
+    // artifact containing the complete translated process code set.
+    static core::Status compileImageSet(const std::string& mainSourcePath,
+                                        const std::string& mainGuestPath,
+                                        const Dyld32ImageLocator& locator,
+                                        const Dyld32ImageSetConfig& imageSetConfig,
+                                        const AOT32CompileConfig& config,
+                                        AOT32Artifact& artifact,
+                                        AOT32CompileReport* report = nullptr);
+
+    static core::Status compileImageSetToFile(
+        const std::string& mainSourcePath,
+        const std::string& mainGuestPath,
+        const Dyld32ImageLocator& locator,
+        const Dyld32ImageSetConfig& imageSetConfig,
+        const std::string& artifactPath,
+        const AOT32CompileConfig& config,
+        AOT32CompileReport* report = nullptr);
 };
 
 }  // namespace mosaic::legacy32
