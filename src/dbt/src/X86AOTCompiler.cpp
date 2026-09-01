@@ -114,6 +114,7 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     result.functionStartSeedCount = discoveryReport.functionStartSeeds;
     result.initializerSeedCount = discoveryReport.initializerPointerSeeds +
                                   discoveryReport.initializerOffsetSeeds;
+    result.fixupRebaseSeedCount = discoveryReport.fixupRebaseSeeds;
     result.rejectedStaticSeeds = discoveryReport.rejectedCandidates;
 
     const TranslationProfile profile = TranslationProfile::darwinX86_64ToAArch64();
