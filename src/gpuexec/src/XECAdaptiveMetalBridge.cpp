@@ -131,6 +131,59 @@ std::optional<XECMetalRoute> xecSelectMetalRoute(
     return route;
 }
 
+bool xecPrepareMetalRoute(
+    GPUExecutionSession& session,
+    const XECMetalRoute& route,
+    std::span<const MicroOp> program,
+    HotBlockHandle& handle,
+    std::string& diagnostic) {
+    handle = 0;
+    diagnostic.clear();
+    if (route.state != XECMetalRouteState::PrepareMetal) {
+        diagnostic = "adaptive XEC route does not request Metal preparation";
+        return false;
+    }
+    if (program.empty()) {
+        diagnostic = "adaptive XEC Metal preparation requires non-empty XIR";
+        return false;
+    }
+
+    switch (route.decision.variant) {
+        case exec::XECBackendVariant::MetalHot:
+            return session.prepareHotBlock(program, handle, diagnostic);
+        case exec::XECBackendVariant::MetalDataflow:
+            return session.prepareRegisterDataflowBlock(program, handle, diagnostic);
+        case exec::XECBackendVariant::MetalStitched:
+            return session.prepareStitchedBlock(program, handle, diagnostic);
+        case exec::XECBackendVariant::CPU:
+            diagnostic = "CPU XEC routes do not prepare Metal artifacts";
+            return false;
+    }
+
+    diagnostic = "unknown adaptive XEC backend variant";
+    return false;
+}
+
+bool xecSubmitMetalRoute(
+    GPUExecutionSession& session,
+    const XECMetalRoute& route,
+    std::span<const uint32_t> contextIndices,
+    SubmissionTicket& ticket,
+    std::string& diagnostic) {
+    ticket = {};
+    diagnostic.clear();
+    if (route.state != XECMetalRouteState::MetalReady ||
+        !isMetalVariant(route.decision.variant) || route.handle == 0) {
+        diagnostic = "adaptive XEC route is not a resident Metal submission";
+        return false;
+    }
+    if (contextIndices.empty()) {
+        diagnostic = "adaptive XEC Metal submission requires at least one context";
+        return false;
+    }
+    return session.submitHotBlock(route.handle, contextIndices, ticket, diagnostic);
+}
+
 bool xecRecordMetalSubmission(
     exec::XECAdaptiveScheduler& scheduler,
     exec::XECBlockKey block,
