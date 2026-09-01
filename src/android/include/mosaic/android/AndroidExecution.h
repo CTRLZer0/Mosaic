@@ -14,6 +14,7 @@
  * - platform/frameworks/base/core/java/android/view/SurfaceView.java
  * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-09-01: expose loaded-DEX class/method lookup for JNI registration.
  * - 2026-08-31: retain production platform backend through Surface/NDK lifetimes.
  * - 2026-08-31: expose retained Surface native-window ownership for JNI/NDK handles.
  * - 2026-08-31: expose one SurfaceView/Holder/Surface materialization operation.
@@ -88,14 +89,9 @@ public:
     AndroidExecutionContext(const AndroidExecutionContext&) = delete;
     AndroidExecutionContext& operator=(const AndroidExecutionContext&) = delete;
 
-    /// Non-owning form retained for isolated contract tests/tools.
     static core::Status create(AndroidExecutionConfig config,
                                AndroidPlatformBackend* backend,
                                std::shared_ptr<AndroidExecutionContext>& out);
-
-    /// Production form used by AndroidRuntimeSession. Surface/NDK objects created
-    /// by the execution context inherit this ownership, preventing backend UAF
-    /// when native handles outlive their Java Surface or session wrapper.
     static core::Status create(AndroidExecutionConfig config,
                                std::shared_ptr<AndroidPlatformBackend> backend,
                                std::shared_ptr<AndroidExecutionContext>& out);
@@ -104,9 +100,17 @@ public:
                                 AndroidObjectHandle& out);
     const AndroidObjectInfo* object(AndroidObjectHandle handle) const noexcept;
 
+    /// JNI/class-linker consumers reuse the already loaded DEX images instead of
+    /// reopening the APK or maintaining a second metadata index.
+    core::Status resolveApplicationClass(std::string_view classDescriptor,
+                                         DexClassDefinition& out) const;
+    core::Status resolveApplicationMethod(std::string_view classDescriptor,
+                                          std::string_view name,
+                                          std::string_view prototype,
+                                          DexMethodDefinition& out) const;
+
     core::Status bindActivityWindow(AndroidObjectHandle activity,
                                     AndroidActivityWindowBinding binding);
-
     core::Status materializeSurfaceView(AndroidObjectHandle context,
                                         AndroidObjectHandle& surfaceView,
                                         AndroidObjectHandle& holder,
@@ -124,7 +128,6 @@ public:
                                       const DexMethodDefinition& method,
                                       std::span<const DexRegister> incomingWords,
                                       DexResult& result);
-
     core::Status executeActivityOnCreate(std::string_view launcherClassDescriptor,
                                          const DexApkMethodDefinition& method,
                                          AndroidObjectHandle activity,
