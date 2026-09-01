@@ -7,6 +7,9 @@
 
 #import <CommonCrypto/CommonDigest.h>
 
+#import "MosaicCertificate.h"
+#import "MosaicSigner.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <string>
@@ -14,6 +17,7 @@
 #include <vector>
 
 #include <mosaic/legacy32/AOT32ArtifactCache.h>
+#include <mosaic/legacy32/AOT32Carrier.h>
 #include <mosaic/legacy32/AOT32Compiler.h>
 #include <mosaic/legacy32/AOT32ExecutionABI.h>
 #include <mosaic/loader/MachO32Inspector.h>
@@ -25,6 +29,8 @@ namespace {
 constexpr uint32_t kLegacy32CompilerVersion = 1U;
 static NSString* const kLegacy32Profile = @"ios-10.3.4-armv7";
 static NSString* const kSyntheticGuestRoot = @"/Applications/Guest.app";
+static NSString* const kCarrierName = @"guest-aot32.dylib";
+static NSString* const kCarrierStampName = @"guest-aot32.identity";
 
 void SetError(NSError** error, NSInteger code, const mosaic::core::Status& status) {
     if (error == nullptr) return;
@@ -253,6 +259,72 @@ BOOL GuestPathAndLocator(NSString* bundlePath,
     return YES;
 }
 
+NSString* CarrierStamp(NSString* runnerExtensionIdentifier) {
+    NSString* certificate = MOSAICCertificateDescription() ?: @"<unknown-certificate>";
+    return [NSString stringWithFormat:@"v1|%@|%@",
+        runnerExtensionIdentifier ?: @"", certificate];
+}
+
+BOOL EnsureSignedCarrier(const mosaic::legacy32::AOT32Artifact& artifact,
+                         NSURL* cacheRoot,
+                         NSString* runnerExtensionIdentifier,
+                         NSURL** carrierURL,
+                         NSError** error) {
+    if (carrierURL != nullptr) *carrierURL = nil;
+    if (runnerExtensionIdentifier.length == 0) {
+        SetNSError(error, 14, @"Identità della runner Legacy32 mancante.");
+        return NO;
+    }
+
+    NSURL* output = [cacheRoot URLByAppendingPathComponent:kCarrierName];
+    NSURL* stampURL = [cacheRoot URLByAppendingPathComponent:kCarrierStampName];
+    NSString* expectedStamp = CarrierStamp(runnerExtensionIdentifier);
+    NSString* existingStamp = [NSString stringWithContentsOfURL:stampURL
+        encoding:NSUTF8StringEncoding error:nil];
+    if ([existingStamp isEqualToString:expectedStamp] &&
+        [NSFileManager.defaultManager fileExistsAtPath:output.path]) {
+        if (carrierURL != nullptr) *carrierURL = output;
+        return YES;
+    }
+
+    std::vector<uint8_t> carrierBytes;
+    mosaic::legacy32::AOT32CarrierLayout layout;
+    auto status = mosaic::legacy32::AOT32Carrier::build(
+        std::span<const uint8_t>(artifact.code), carrierBytes, &layout);
+    if (!status) {
+        SetError(error, 15, status);
+        return NO;
+    }
+    if (layout.codeSize != artifact.code.size()) {
+        SetNSError(error, 15, @"Il carrier AOT32 non contiene l'intero payload tradotto.");
+        return NO;
+    }
+
+    NSData* unsignedCarrier = [NSData dataWithBytes:carrierBytes.data()
+                                             length:carrierBytes.size()];
+    NSError* signingError = nil;
+    MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&signingError);
+    if (identity == nil) {
+        if (error != nullptr) *error = signingError;
+        return NO;
+    }
+    NSData* signedCarrier = MOSAICSignGuestMachO(
+        unsignedCarrier, identity, runnerExtensionIdentifier, &signingError);
+    if (signedCarrier == nil) {
+        if (error != nullptr) *error = signingError;
+        return NO;
+    }
+
+    if (![signedCarrier writeToURL:output options:NSDataWritingAtomic error:error]) return NO;
+    if (![expectedStamp writeToURL:stampURL atomically:YES
+                          encoding:NSUTF8StringEncoding error:error]) {
+        [NSFileManager.defaultManager removeItemAtURL:output error:nil];
+        return NO;
+    }
+    if (carrierURL != nullptr) *carrierURL = output;
+    return YES;
+}
+
 }  // namespace
 
 @implementation MOSAICLegacy32PreparedArtifact
@@ -275,6 +347,7 @@ BOOL MOSAICBundleUsesLegacyARM32(NSString* bundlePath,
 MOSAICLegacy32PreparedArtifact* MOSAICPrepareLegacy32Artifact(
     NSString* bundlePath,
     NSString* appGroupIdentifier,
+    NSString* runnerExtensionIdentifier,
     void (^outputHandler)(NSString* line),
     NSError** error) {
     mosaic::process::ApplicationInfo application;
@@ -287,6 +360,10 @@ MOSAICLegacy32PreparedArtifact* MOSAICPrepareLegacy32Artifact(
         SetNSError(error, 10, @"Il contenitore della runner slot Legacy32 non è accessibile.");
         return nil;
     }
+
+    std::string mainGuestPath;
+    mosaic::legacy32::Dyld32ImageLocator locator;
+    if (!GuestPathAndLocator(bundlePath, application, mainGuestPath, locator, error)) return nil;
 
     NSString* digest = nil;
     if (!BundleFingerprint(bundlePath, &digest, error)) return nil;
@@ -312,71 +389,60 @@ MOSAICLegacy32PreparedArtifact* MOSAICPrepareLegacy32Artifact(
         withIntermediateDirectories:YES attributes:nil error:error]) return nil;
     NSURL* artifactURL = [cacheRoot URLByAppendingPathComponent:@"guest.mo32"];
 
-    mosaic::legacy32::AOT32Artifact cached;
-    mosaic::legacy32::AOT32ArtifactManifest cachedManifest;
+    mosaic::legacy32::AOT32Artifact artifact;
+    mosaic::legacy32::AOT32ArtifactManifest manifest;
     status = mosaic::legacy32::AOT32ArtifactCache::loadValidated(
         std::string(artifactURL.path.fileSystemRepresentation), identity,
-        cached, &cachedManifest);
-    if (status) {
-        if (outputHandler != nil) {
-            outputHandler([NSString stringWithFormat:
-                @"Legacy32 AOT cache hit: %llu blocchi, %llu byte host code.",
-                (unsigned long long)cachedManifest.blockCount,
-                (unsigned long long)cachedManifest.codeSize]);
-        }
-        MOSAICLegacy32PreparedArtifact* prepared = [[MOSAICLegacy32PreparedArtifact alloc] init];
-        prepared.artifactURL = artifactURL;
-        prepared.cacheKey = [NSString stringWithUTF8String:key.c_str()];
-        prepared.architecture = ArchitectureLabel(mainImage.architecture);
-        prepared.mainGuestPath = @"";
-        prepared.imageCount = 0U;
-        prepared.blockCount = static_cast<NSUInteger>(cachedManifest.blockCount);
-        prepared.staticSeedCount = static_cast<NSUInteger>(cachedManifest.seedCount);
-        prepared.dyldBindCount = 0U;
-        prepared.cacheHit = YES;
-        return prepared;
-    }
+        artifact, &manifest);
+    const BOOL cacheHit = !!status;
 
-    std::string mainGuestPath;
-    mosaic::legacy32::Dyld32ImageLocator locator;
-    if (!GuestPathAndLocator(bundlePath, application, mainGuestPath, locator, error)) return nil;
-
-    if (outputHandler != nil) {
-        outputHandler(@"Legacy32: compilazione AOT ARMv7/Thumb → AArch64 in preparazione…");
-    }
-
-    mosaic::legacy32::AOT32CompileConfig compileConfig;
-    compileConfig.graph.maximumBlocks = 262'144U;
-    compileConfig.graph.maximumInstructionsPerBlock = 2'048U;
-    compileConfig.graph.maximumBytesPerBlock = 64U * 1024U;
-
-    mosaic::legacy32::Dyld32ImageSetConfig imageSetConfig;
-    mosaic::legacy32::AOT32Artifact artifact;
     mosaic::legacy32::AOT32CompileReport report;
-    status = mosaic::legacy32::AOT32Compiler::compileImageSet(
-        application.executablePath, mainGuestPath, locator,
-        imageSetConfig, compileConfig, artifact, &report);
-    if (!status) {
-        SetError(error, 12, status);
-        return nil;
-    }
+    if (!cacheHit) {
+        if (outputHandler != nil) {
+            outputHandler(@"Legacy32: compilazione AOT ARMv7/Thumb → AArch64 in preparazione…");
+        }
 
-    mosaic::legacy32::AOT32ArtifactManifest manifest;
-    manifest.identity = identity;
-    manifest.blockCount = artifact.blocks.size();
-    manifest.codeSize = artifact.code.size();
-    manifest.seedCount = report.totalStaticSeedCount;
-    manifest.unsupportedInstructionCount = 0U;
-    status = mosaic::legacy32::AOT32ArtifactCache::storeAtomic(
-        std::string(artifactURL.path.fileSystemRepresentation), artifact, manifest);
-    if (!status) {
-        SetError(error, 13, status);
-        return nil;
-    }
+        mosaic::legacy32::AOT32CompileConfig compileConfig;
+        compileConfig.graph.maximumBlocks = 262'144U;
+        compileConfig.graph.maximumInstructionsPerBlock = 2'048U;
+        compileConfig.graph.maximumBytesPerBlock = 64U * 1024U;
 
-    if (outputHandler != nil) {
+        mosaic::legacy32::Dyld32ImageSetConfig imageSetConfig;
+        status = mosaic::legacy32::AOT32Compiler::compileImageSet(
+            application.executablePath, mainGuestPath, locator,
+            imageSetConfig, compileConfig, artifact, &report);
+        if (!status) {
+            SetError(error, 12, status);
+            return nil;
+        }
+
+        manifest.identity = identity;
+        manifest.blockCount = artifact.blocks.size();
+        manifest.codeSize = artifact.code.size();
+        manifest.seedCount = report.totalStaticSeedCount;
+        manifest.unsupportedInstructionCount = 0U;
+        status = mosaic::legacy32::AOT32ArtifactCache::storeAtomic(
+            std::string(artifactURL.path.fileSystemRepresentation), artifact, manifest);
+        if (!status) {
+            SetError(error, 13, status);
+            return nil;
+        }
+    } else if (outputHandler != nil) {
         outputHandler([NSString stringWithFormat:
-            @"Legacy32 AOT pronto: %lu immagini, %lu blocchi, %lu seed statici, %llu bind dyld.",
+            @"Legacy32 AOT cache hit: %llu blocchi, %llu byte host code.",
+            (unsigned long long)manifest.blockCount,
+            (unsigned long long)manifest.codeSize]);
+    }
+
+    NSURL* carrierURL = nil;
+    if (!EnsureSignedCarrier(artifact, cacheRoot, runnerExtensionIdentifier,
+                             &carrierURL, error)) {
+        return nil;
+    }
+
+    if (!cacheHit && outputHandler != nil) {
+        outputHandler([NSString stringWithFormat:
+            @"Legacy32 AOT pronto: %lu immagini, %lu blocchi, %lu seed statici, %llu bind dyld; carrier ARM64 firmato.",
             (unsigned long)report.loadedImageCount,
             (unsigned long)report.compiledBlockCount,
             (unsigned long)report.totalStaticSeedCount,
@@ -385,14 +451,15 @@ MOSAICLegacy32PreparedArtifact* MOSAICPrepareLegacy32Artifact(
 
     MOSAICLegacy32PreparedArtifact* prepared = [[MOSAICLegacy32PreparedArtifact alloc] init];
     prepared.artifactURL = artifactURL;
+    prepared.carrierURL = carrierURL;
     prepared.cacheKey = [NSString stringWithUTF8String:key.c_str()];
     prepared.architecture = ArchitectureLabel(mainImage.architecture);
     prepared.mainGuestPath = [NSString stringWithUTF8String:mainGuestPath.c_str()];
-    prepared.imageCount = report.loadedImageCount;
-    prepared.blockCount = report.compiledBlockCount;
-    prepared.staticSeedCount = report.totalStaticSeedCount;
-    prepared.dyldBindCount = report.dyldBindOperationCount;
-    prepared.cacheHit = NO;
+    prepared.imageCount = cacheHit ? 0U : report.loadedImageCount;
+    prepared.blockCount = static_cast<NSUInteger>(manifest.blockCount);
+    prepared.staticSeedCount = static_cast<NSUInteger>(manifest.seedCount);
+    prepared.dyldBindCount = cacheHit ? 0U : report.dyldBindOperationCount;
+    prepared.cacheHit = cacheHit;
     return prepared;
 }
 
