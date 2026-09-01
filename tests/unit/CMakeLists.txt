@@ -72,6 +72,10 @@ add_executable(mosaic_runtime_io_ring_test runtime_io_ring_test.cpp)
 target_link_libraries(mosaic_runtime_io_ring_test PRIVATE mosaic::core)
 add_test(NAME runtime_io_ring_contracts COMMAND mosaic_runtime_io_ring_test)
 
+add_executable(mosaic_checked_arithmetic_test checked_arithmetic_test.cpp)
+target_link_libraries(mosaic_checked_arithmetic_test PRIVATE mosaic::core)
+add_test(NAME checked_arithmetic_contracts COMMAND mosaic_checked_arithmetic_test)
+
 add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
 target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
 add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
