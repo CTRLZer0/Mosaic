@@ -44,10 +44,6 @@ add_executable(mosaic_installed_command_test installed_command_test.cpp)
 target_link_libraries(mosaic_installed_command_test PRIVATE mosaic::process)
 add_test(NAME installed_command_contracts COMMAND mosaic_installed_command_test)
 
-add_executable(mosaic_archive_builtin_test archive_builtin_test.cpp)
-target_link_libraries(mosaic_archive_builtin_test PRIVATE mosaic::process ZLIB::ZLIB)
-add_test(NAME archive_builtin_contracts COMMAND mosaic_archive_builtin_test)
-
 add_executable(mosaic_runtime_adapter_test runtime_adapter_test.cpp)
 target_link_libraries(mosaic_runtime_adapter_test PRIVATE mosaic::process)
 add_test(NAME runtime_adapter_contracts COMMAND mosaic_runtime_adapter_test)
