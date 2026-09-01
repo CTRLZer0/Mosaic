@@ -28,6 +28,12 @@ struct AOT32GraphBuildConfig {
     size_t maximumBlocks = 65'536;
     size_t maximumInstructionsPerBlock = 256;
     size_t maximumBytesPerBlock = 2'048;
+
+    // Additional immutable entry points discovered during AOT preparation.
+    // Typical sources are LC_FUNCTION_STARTS, initializers, exported functions
+    // and Objective-C IMP metadata. They are compiled before launch so an
+    // indirect BX/BLX never needs to translate guest code at runtime.
+    std::vector<AOT32BlockKey> staticSeeds;
 };
 
 struct AOT32CompiledBlock {
