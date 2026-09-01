@@ -1,0 +1,124 @@
+/*
+ * Mosaic — x86-64 compiler glue translation contracts.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <array>
+#include <cstdlib>
+#include <iostream>
+
+#include <mosaic/codegen/AArch64Encoder.h>
+#include <mosaic/dbt/TranslationEngine.h>
+#include <mosaic/dbt/X86_64Decoder.h>
+#include <mosaic/exec/AArch64ExecutionABI.h>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        std::exit(1);
+    }
+}
+
+}  // namespace
+
+int main() {
+    using namespace mosaic::dbt;
+
+    X86_64Decoder decoder;
+    {
+        // MOV qword ptr [RBP-8],-1
+        const std::array<uint8_t, 8> bytes{
+            0x48, 0xc7, 0x45, 0xf8, 0xff, 0xff, 0xff, 0xff};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(bytes, 0x1000, instruction)),
+                "decoder accepts MOV r/m64,imm32");
+        require(instruction.opcode == X86Opcode::MoveImmediate64 &&
+                    instruction.hasMemoryOperand && instruction.memoryIsDestination &&
+                    instruction.memory.base == X86Register::RBP &&
+                    instruction.memory.displacement == -8 &&
+                    instruction.immediate == UINT64_MAX,
+                "MOV r/m64,imm32 sign-extends and reuses shared addressing");
+    }
+    {
+        const std::array<uint8_t, 2> bytes{0x6a, 0xff};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(bytes, 0x1100, instruction)),
+                "decoder accepts PUSH imm8");
+        require(instruction.opcode == X86Opcode::PushImmediate64 &&
+                    instruction.immediate == UINT64_MAX,
+                "PUSH imm8 sign-extends to the 64-bit guest stack value");
+    }
+    {
+        const std::array<uint8_t, 3> bytes{0xc2, 0x20, 0x00};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(bytes, 0x1200, instruction)),
+                "decoder accepts RET imm16");
+        require(instruction.opcode == X86Opcode::Return &&
+                    instruction.hasImmediateOperand && instruction.immediate == 0x20,
+                "RET imm16 keeps its caller stack-cleanup amount");
+    }
+    {
+        const std::array<uint8_t, 5> bytes{0x0f, 0x1f, 0x44, 0x00, 0x00};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(bytes, 0x1300, instruction)),
+                "decoder accepts ModRM/SIB multi-byte NOP");
+        require(instruction.opcode == X86Opcode::Nop &&
+                    instruction.length == bytes.size(),
+                "multi-byte NOP consumes addressing bytes without dereferencing memory");
+    }
+    {
+        const std::array<uint8_t, 2> rexNop{0x48, 0x90};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(rexNop, 0x1400, instruction)) &&
+                    instruction.opcode == X86Opcode::Nop,
+                "REX.W XCHG RAX,RAX is accepted as a semantic NOP");
+
+        const std::array<uint8_t, 2> rexBExchange{0x41, 0x90};
+        require(!static_cast<bool>(decoder.decodeOne(
+                    rexBExchange, 0x1410, instruction)),
+                "REX.B opcode 90 fails closed because it exchanges RAX/R8");
+    }
+
+    {
+        // PUSH -1; MOV [RBP-8],0; LEAVE; RET 0x10
+        const std::array<uint8_t, 15> guest{
+            0x6a, 0xff,
+            0x48, 0xc7, 0x45, 0xf8, 0x00, 0x00, 0x00, 0x00,
+            0xc9,
+            0xc2, 0x10, 0x00,
+            0x90};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x2000, block)),
+                "translator lowers PUSH imm, MOV imm-to-memory, LEAVE and RET imm16");
+        require(block.guestSize == 14 && block.exitKind == BlockExitKind::Return &&
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister &&
+                    block.hostWords.back() == mosaic::codegen::AArch64Encoder::ret(),
+                "compiler glue remains an immutable translated fragment");
+    }
+    {
+        // CMP RAX,0; MOV RCX,1; NOP dword ptr [RAX+RAX]; JNE +2.
+        // MOV/NOP are flag-transparent on both ISAs, so the local NZCV fast path
+        // remains valid across them.
+        const std::array<uint8_t, 16> guest{
+            0x48, 0x83, 0xf8, 0x00,
+            0x48, 0xc7, 0xc1, 0x01, 0x00, 0x00, 0x00,
+            0x0f, 0x1f, 0x00,
+            0x75, 0x02};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x2100, block)),
+                "flag-transparent compiler glue preserves local CMP/Jcc NZCV");
+        require(block.exitKind == BlockExitKind::ConditionalJump &&
+                    block.exitTarget == 0x2112 &&
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister,
+                "conditional target remains selected before returning to AOT dispatcher");
+    }
+
+    std::cout << "x86 compiler glue contracts passed\n";
+    return 0;
+}
