@@ -160,9 +160,25 @@ int main() {
     assert(ticket);
     assert(ticket.contextCount == contexts.size());
 
+    // Context ownership, rather than a global in-flight flag, is the CPU/GPU
+    // concurrency boundary. Contexts 1 and 2 are GPU-owned; 0 and 3 remain
+    // available to CPU-side state access. The block does not touch guest RAM,
+    // so a concurrent CPU read is also safe.
+    MachineState disjointState{};
+    assert(session->readState(0, disjointState));
+    MachineState cpuWrittenState{};
+    cpuWrittenState.registers[31] = 0xc0ffeeULL;
+    assert(session->writeState(3, cpuWrittenState));
+    std::array<std::byte, 8> concurrentMemory{};
+    assert(session->readMemory(0, concurrentMemory));
+
     MachineState inFlightState{};
-    if (!session->submissionComplete(ticket))
-        assert(!session->readState(1, inFlightState));
+    if (!session->submissionComplete(ticket)) {
+        const bool ownedReadSucceeded = session->readState(1, inFlightState);
+        // Avoid a false failure if the GPU completes between the ownership read
+        // and this assertion. If work is still live, the owned context is sealed.
+        if (!session->submissionComplete(ticket)) assert(!ownedReadSucceeded);
+    }
 
     assert(waitForSubmission(*session, ticket, diagnostic));
 
