@@ -16,6 +16,7 @@
 #include <mosaic/loader/MachO32Exports.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
+#include <mosaic/loader/MachO32LegacyProfile.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -62,6 +63,8 @@ core::Status inspectNode(const std::string& sourcePath,
         return invalid("Legacy32 LC_LOAD_* dependency is not MH_DYLIB");
     }
 
+    status = loader::MachO32LegacyProfile::validate(sourcePath, image);
+    if (!status) return status;
     status = validateDependencyIndexLists(image);
     if (!status) return status;
 
@@ -120,14 +123,10 @@ core::Status Dyld32DependencyGraphBuilder::build(
     std::unordered_map<std::string, size_t> nodeByGuestPath;
     nodeByGuestPath.emplace(canonicalMainGuestPath, 0U);
 
-    // Expanded runpaths inherited from the image that first loaded each node.
-    // The root has no upstream loader.
     std::vector<std::vector<std::string>> inheritedRunPaths;
     inheritedRunPaths.emplace_back();
 
     for (size_t nodeIndex = 0U; nodeIndex < out.nodes.size(); ++nodeIndex) {
-        // Copy metadata needed during this iteration so vector growth while
-        // discovering children cannot invalidate references.
         const std::string guestPath = out.nodes[nodeIndex].guestPath;
         const loader::ImageInfo image = out.nodes[nodeIndex].image;
         const size_t depth = out.nodes[nodeIndex].loadDepth;
@@ -207,9 +206,6 @@ core::Status Dyld32DependencyGraphBuilder::build(
                 return unresolvedDependency(installName, guestPath);
             }
 
-            // Candidates are already canonical, but normalize again before
-            // using the string as the graph identity. This protects the graph
-            // against future locator/candidate sources that preserve aliases.
             std::string canonicalSelectedGuestPath;
             status = Dyld32PathResolver::canonicalGuestPath(
                 selectedGuestPath, canonicalSelectedGuestPath);
