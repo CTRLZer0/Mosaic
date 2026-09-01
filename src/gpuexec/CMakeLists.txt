@@ -6,13 +6,11 @@ mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 if(APPLE)
     set_source_files_properties(
         src/MetalStitchCompilerUnavailable.cpp
-        src/MetalRuntimeCapabilitiesUnavailable.cpp
         PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties(
         src/MetalExecutionCapabilities.mm
         src/MetalExecutionSessionV3.mm
         src/MetalStitchCompiler.mm
-        src/MetalRuntimeCapabilities.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
     include(CheckOBJCXXSourceCompiles)
@@ -67,7 +65,6 @@ else()
         src/MetalExecutionSessionV3Factory.cpp
         src/MetalStitchCompiler.mm
         src/Metal4SubmissionRuntime.mm
-        src/MetalRuntimeCapabilities.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
     target_compile_definitions(mosaic_gpuexec PUBLIC MOSAIC_HAS_METAL4_XEC=0)
 endif()
