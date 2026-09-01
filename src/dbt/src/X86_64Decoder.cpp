@@ -202,7 +202,10 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
     X86Opcode aluOperation = X86Opcode::Nop;
     bool registerDestination = false;
     if (opcode == 0x90) {
-        if (rex != 0) return unsupported("REX-prefixed opcode 90 is not implemented");
+        // Opcode 90 selects register zero. REX.W still exchanges RAX with
+        // itself and is therefore a semantic NOP; only REX.B changes the
+        // encoded register to R8 and introduces observable state changes.
+        if (rexB) return unsupported("REX.B-prefixed opcode 90 XCHG is not implemented");
         instruction.opcode = X86Opcode::Nop;
     } else if (opcode >= 0xb8 && opcode <= 0xbf) {
         if (!rexW) return unsupported("x86 MOV immediate form is not 64-bit");
@@ -212,6 +215,27 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         instruction.destination = registerFromIndex(
             static_cast<uint8_t>((opcode - 0xb8U) + (rexB ? 8U : 0U)));
         instruction.immediate = immediate;
+        instruction.hasImmediateOperand = true;
+    } else if (opcode == 0xc7) {
+        if (!rexW) return unsupported("x86 MOV r/m,imm form is not 64-bit");
+        X86ModRMOperand operand;
+        auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
+        if (!status) return status;
+        if (operand.extension != 0U) {
+            return unsupported("x86 C7 group opcode is not MOV /0");
+        }
+        int32_t immediate = 0;
+        if (!cursor.readLittle(immediate)) return invalid("x86 MOV r/m64,imm32 is truncated");
+        instruction.opcode = X86Opcode::MoveImmediate64;
+        instruction.immediate = static_cast<uint64_t>(static_cast<int64_t>(immediate));
+        instruction.hasImmediateOperand = true;
+        if (operand.registerDirect) {
+            instruction.destination = operand.rmRegister;
+        } else {
+            instruction.hasMemoryOperand = true;
+            instruction.memoryIsDestination = true;
+            instruction.memory = operand.memory;
+        }
     } else if (opcode == 0x89 || opcode == 0x8b) {
         if (!rexW) return unsupported("x86 MOV r/m form is not 64-bit");
         X86ModRMOperand operand;
@@ -297,6 +321,12 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         instruction.hasImmediateOperand = opcode != 0x3d;
         auto status = readSignExtendedImmediate(cursor, false, instruction.immediate);
         if (!status) return status;
+    } else if (opcode == 0x68 || opcode == 0x6a) {
+        instruction.opcode = X86Opcode::PushImmediate64;
+        instruction.hasImmediateOperand = true;
+        auto status = readSignExtendedImmediate(cursor, opcode == 0x6a,
+                                                instruction.immediate);
+        if (!status) return status;
     } else if (opcode >= 0x50 && opcode <= 0x57) {
         instruction.opcode = X86Opcode::PushRegister64;
         instruction.source = registerFromIndex(
@@ -352,13 +382,29 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
             instruction.hasMemoryOperand = true;
             instruction.memory = operand.memory;
         }
-    } else if (opcode == 0xc3) {
+    } else if (opcode == 0xc9) {
+        instruction.opcode = X86Opcode::Leave;
+    } else if (opcode == 0xc3 || opcode == 0xc2) {
         instruction.opcode = X86Opcode::Return;
+        if (opcode == 0xc2) {
+            uint16_t stackAdjustment = 0;
+            if (!cursor.readLittle(stackAdjustment)) return invalid("x86 RET imm16 is truncated");
+            instruction.immediate = stackAdjustment;
+            instruction.hasImmediateOperand = true;
+        }
     } else if (opcode == 0x0f) {
         uint8_t second = 0;
         if (!cursor.read8(second)) return invalid("x86 two-byte opcode is truncated");
         if (second == 0x05) {
             instruction.opcode = X86Opcode::Syscall;
+        } else if (second == 0x1f) {
+            X86ModRMOperand operand;
+            auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
+            if (!status) return status;
+            if (operand.extension != 0U) {
+                return unsupported("x86 multi-byte NOP requires 0F 1F /0");
+            }
+            instruction.opcode = X86Opcode::Nop;
         } else if (second >= 0x80 && second <= 0x8f) {
             int32_t displacement = 0;
             if (!cursor.readLittle(displacement)) return invalid("x86 Jcc rel32 is truncated");
