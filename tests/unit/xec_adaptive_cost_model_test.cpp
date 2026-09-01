@@ -25,6 +25,8 @@ int main() {
         .metalDataflow = true,
         .metalHotResident = true,
         .metalDataflowResident = true,
+        .metalStitched = true,
+        .metalStitchedResident = true,
     };
 
     auto decision = model.decide(block, 1, 0, 1000, availability);
@@ -68,8 +70,14 @@ int main() {
     assert(timing->estimatedQueueNanoseconds > 0.0);
     assert(timing->estimatedGPUNanoseconds > 0.0);
 
-    // Dataflow having enough samples must not hide an unmeasured MetalHot tier.
+    // Every viable tier is sampled before a measured winner is selected.
     decision = model.decide(block, 1, 10, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalStitched);
+    assert(decision.probe);
+    assert(model.recordExecution(block, XECBackendVariant::MetalStitched, 1, 70));
+    assert(model.recordExecution(block, XECBackendVariant::MetalStitched, 1, 70));
+
+    decision = model.decide(block, 1, 11, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalHot);
     assert(decision.probe);
     assert(model.recordExecution(block, XECBackendVariant::MetalHot, 1, 80));
@@ -87,10 +95,18 @@ int main() {
 
     assert(model.recordExecution(block, XECBackendVariant::CPU, 32, 3000));
     assert(model.recordExecution(block, XECBackendVariant::CPU, 32, 3000));
+
+    // Multi-context exploration intentionally tries shape-reusable stitching
+    // before full source specialization.
     decision = model.decide(block, 32, 12, 1000, availability);
+    assert(decision.variant == XECBackendVariant::MetalStitched);
+    assert(decision.probe);
+    assert(model.recordExecution(block, XECBackendVariant::MetalStitched, 32, 1100));
+    assert(model.recordExecution(block, XECBackendVariant::MetalStitched, 32, 1150));
+
+    decision = model.decide(block, 32, 14, 1000, availability);
     assert(decision.variant == XECBackendVariant::MetalHot);
     assert(decision.probe);
-
     assert(model.recordExecutionTiming(
         block, XECBackendVariant::MetalHot, 32,
         {.endToEndNanoseconds = 900,
@@ -131,6 +147,7 @@ int main() {
 
     auto dataflowOnly = availability;
     dataflowOnly.metalHot = false;
+    dataflowOnly.metalStitched = false;
     dataflowOnly.metalDataflowResident = false;
     decision = model.decide(expensive, 1, 100, 1, dataflowOnly);
     assert(decision.variant == XECBackendVariant::CPU);
@@ -147,6 +164,26 @@ int main() {
     assert(model.recordExecution(unknownCompile, XECBackendVariant::MetalDataflow, 1, 40));
     decision = model.decide(unknownCompile, 1, 100, 1000, dataflowOnly);
     assert(decision.variant == XECBackendVariant::CPU);
+
+    // Stitched compilation has its own amortization history; it must never
+    // borrow source-specialization compilation cost.
+    const XECBlockKey stitchedCompile{.guestAddress = 0x4000, .generation = 2};
+    assert(model.recordExecution(stitchedCompile, XECBackendVariant::CPU, 32, 2000));
+    assert(model.recordExecution(stitchedCompile, XECBackendVariant::CPU, 32, 2000));
+    assert(model.recordExecution(stitchedCompile, XECBackendVariant::MetalStitched, 32, 700));
+    assert(model.recordExecution(stitchedCompile, XECBackendVariant::MetalStitched, 32, 700));
+    assert(model.recordCompilation(stitchedCompile, XECBackendVariant::MetalStitched, 6000));
+
+    XECVariantAvailability stitchedOnly{
+        .cpu = true,
+        .metalStitched = true,
+        .metalStitchedResident = false,
+    };
+    decision = model.decide(stitchedCompile, 32, 100, 1, stitchedOnly);
+    assert(decision.variant == XECBackendVariant::CPU);
+    stitchedOnly.metalStitchedResident = true;
+    decision = model.decide(stitchedCompile, 32, 100, 1, stitchedOnly);
+    assert(decision.variant == XECBackendVariant::MetalStitched);
 
     model.eraseBlock(block);
     assert(!model.estimate(block, XECBackendVariant::CPU, 1).has_value());
