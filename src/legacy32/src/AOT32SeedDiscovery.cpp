@@ -15,6 +15,10 @@ namespace {
 
 constexpr uint64_t kMaximumModuleInitializers = 65'536U;
 constexpr int32_t kVmProtExecute = 0x04;
+constexpr uint64_t kExportKindMask = 0x03U;
+constexpr uint64_t kExportKindRegular = 0x00U;
+constexpr uint64_t kExportFlagReexport = 0x08U;
+constexpr uint64_t kExportFlagStubAndResolver = 0x10U;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -34,21 +38,18 @@ bool executableAddress(const loader::ImageInfo& image, uint32_t address) {
 
 core::Status appendEncodedFunctionPointer(const loader::ImageInfo& image,
                                           uint32_t encodedAddress,
-                                          std::vector<AOT32BlockKey>& seeds) {
-    if (encodedAddress == 0) {
-        return invalid("AOT32 initializer contains a null function pointer");
-    }
+                                          std::vector<AOT32BlockKey>& seeds,
+                                          const char* nullMessage,
+                                          const char* alignmentMessage,
+                                          const char* executableMessage) {
+    if (encodedAddress == 0) return invalid(nullMessage);
 
     const bool thumb = (encodedAddress & 1U) != 0;
     const uint32_t pc = encodedAddress & ~1U;
     const AOT32BlockMode mode = thumb ? AOT32BlockMode::Thumb : AOT32BlockMode::Arm;
     const uint32_t alignment = thumb ? 2U : 4U;
-    if ((pc & (alignment - 1U)) != 0) {
-        return invalid("AOT32 initializer target is misaligned for its instruction mode");
-    }
-    if (!executableAddress(image, pc)) {
-        return invalid("AOT32 initializer target is outside executable guest segments");
-    }
+    if ((pc & (alignment - 1U)) != 0) return invalid(alignmentMessage);
+    if (!executableAddress(image, pc)) return invalid(executableMessage);
     seeds.push_back({pc, mode});
     return core::Status::ok();
 }
@@ -58,6 +59,28 @@ uint32_t readLittle32(const std::array<uint8_t, 4>& bytes) {
            (static_cast<uint32_t>(bytes[1]) << 8U) |
            (static_cast<uint32_t>(bytes[2]) << 16U) |
            (static_cast<uint32_t>(bytes[3]) << 24U);
+}
+
+core::Status textBaseAddress(const loader::ImageInfo& image, uint64_t& base) {
+    for (const auto& segment : image.segments) {
+        if (segment.name == "__TEXT") {
+            base = segment.virtualAddress;
+            return core::Status::ok();
+        }
+    }
+    return invalid("ARM32 exported-symbol image has no __TEXT segment");
+}
+
+core::Status exportOffsetToEncodedAddress(const loader::ImageInfo& image,
+                                          uint64_t textBase,
+                                          uint64_t imageOffset,
+                                          uint32_t& encodedAddress) {
+    if (imageOffset > std::numeric_limits<uint32_t>::max() ||
+        textBase > std::numeric_limits<uint32_t>::max() - imageOffset) {
+        return invalid("ARM32 exported symbol exceeds 32-bit guest address range");
+    }
+    encodedAddress = static_cast<uint32_t>(textBase + imageOffset);
+    return core::Status::ok();
 }
 
 }  // namespace
@@ -91,6 +114,66 @@ core::Status AOT32SeedDiscovery::appendFunctionStarts(
             return invalid("AOT32 function-start seed is outside executable guest segments");
         }
         seeds.push_back({pc, mode});
+    }
+    return core::Status::ok();
+}
+
+core::Status AOT32SeedDiscovery::appendExports(
+    const loader::ImageInfo& image,
+    std::vector<AOT32BlockKey>& seeds) {
+    if (!loader::is32BitArchitecture(image.architecture)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 export seeds require an ARM32 image");
+    }
+    if (image.exports.empty()) return core::Status::ok();
+
+    if (image.exports.size() >
+        (std::numeric_limits<size_t>::max() - seeds.size()) / 2U) {
+        return invalid("AOT32 export seed count overflows host size_t");
+    }
+    seeds.reserve(seeds.size() + image.exports.size() * 2U);
+
+    uint64_t textBase = 0;
+    auto status = textBaseAddress(image, textBase);
+    if (!status) return status;
+
+    for (const auto& symbol : image.exports) {
+        const uint64_t kind = symbol.flags & kExportKindMask;
+        if ((symbol.flags & kExportFlagReexport) != 0 || kind != kExportKindRegular) {
+            continue;
+        }
+
+        uint32_t encodedAddress = 0;
+        status = exportOffsetToEncodedAddress(image, textBase,
+                                              symbol.imageOffset, encodedAddress);
+        if (!status) return status;
+
+        // Regular export tries contain both functions and data. Only executable
+        // addresses are AOT seeds; a normal exported global is not an error.
+        const uint32_t canonical = encodedAddress & ~1U;
+        if (executableAddress(image, canonical)) {
+            status = appendEncodedFunctionPointer(
+                image, encodedAddress, seeds,
+                "AOT32 export contains a null executable address",
+                "AOT32 export target is misaligned for its instruction mode",
+                "AOT32 export target is outside executable guest segments");
+            if (!status) return status;
+        }
+
+        if ((symbol.flags & kExportFlagStubAndResolver) != 0 &&
+            symbol.resolverOffset != 0) {
+            uint32_t resolverAddress = 0;
+            status = exportOffsetToEncodedAddress(image, textBase,
+                                                  symbol.resolverOffset,
+                                                  resolverAddress);
+            if (!status) return status;
+            status = appendEncodedFunctionPointer(
+                image, resolverAddress, seeds,
+                "AOT32 export resolver contains a null address",
+                "AOT32 export resolver is misaligned for its instruction mode",
+                "AOT32 export resolver is outside executable guest segments");
+            if (!status) return status;
+        }
     }
     return core::Status::ok();
 }
@@ -142,11 +225,15 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
                 }
 
                 std::array<uint8_t, sizeof(uint32_t)> bytes{};
-                auto status = memory.read(static_cast<uint32_t>(pointerAddress64),
-                                          std::span<uint8_t>(bytes));
+                status = memory.read(static_cast<uint32_t>(pointerAddress64),
+                                     std::span<uint8_t>(bytes));
                 if (!status) return status;
 
-                status = appendEncodedFunctionPointer(image, readLittle32(bytes), seeds);
+                status = appendEncodedFunctionPointer(
+                    image, readLittle32(bytes), seeds,
+                    "AOT32 initializer contains a null function pointer",
+                    "AOT32 initializer target is misaligned for its instruction mode",
+                    "AOT32 initializer target is outside executable guest segments");
                 if (!status) return status;
             }
         }
