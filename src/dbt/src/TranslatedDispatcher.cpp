@@ -39,6 +39,7 @@ core::Status TranslatedDispatcher::complete(
         case BlockExitKind::Return:
         case BlockExitKind::IndirectJump:
         case BlockExitKind::IndirectCall:
+        case BlockExitKind::ConditionalJump:
             if (block.dynamicTargetHostRegister == 0xffU) {
                 decision = {DispatchAction::AOTCoverageFailure, dynamicTarget};
                 return core::Status::error(
