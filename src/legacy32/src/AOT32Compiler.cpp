@@ -8,6 +8,7 @@
 #include <mosaic/legacy32/AOT32Compiler.h>
 
 #include <limits>
+#include <utility>
 
 #include <mosaic/legacy32/AOT32Linker.h>
 #include <mosaic/legacy32/AOT32SeedDiscovery.h>
@@ -49,6 +50,17 @@ core::Status accumulateObjCReport(ObjC32MetadataReport& total,
     return core::Status::ok();
 }
 
+void recordRange(const AOT32GraphBuildConfig& graph,
+                 size_t begin,
+                 AOT32SeedSource source,
+                 size_t imageIndex,
+                 const std::string& imagePath,
+                 std::vector<AOT32SeedProvenanceRecord>& provenance) {
+    AOT32Diagnostics::recordSeedRange(
+        std::span<const AOT32BlockKey>(graph.staticSeeds), begin,
+        graph.staticSeeds.size(), source, imageIndex, imagePath, provenance);
+}
+
 core::Status proveImageSetEntry(const Dyld32LoadedImageSet& loaded,
                                 Arm32State& initial,
                                 AOT32BlockKey& entry) {
@@ -88,11 +100,16 @@ core::Status linkAndValidate(const GuestAddressSpace& memory,
                              loader::Architecture sourceArchitecture,
                              uint32_t guestPreferredBase,
                              AOT32Artifact& artifact,
-                             size_t& compiledBlockCount) {
+                             size_t& compiledBlockCount,
+                             std::vector<AOT32SeedProvenanceRecord>* provenance) {
     AOT32CompiledGraph graph;
     auto status = AOT32GraphBuilder::build(memory, entry, graphConfig,
                                            registers, graph);
     if (!status) return status;
+
+    if (provenance != nullptr) {
+        AOT32Diagnostics::completeGraphProvenance(graph, *provenance);
+    }
 
     AOT32LinkConfig linkConfig;
     linkConfig.sourceArchitecture = sourceArchitecture;
@@ -146,6 +163,10 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
 
     AOT32GraphBuildConfig graphConfig = config.graph;
     const size_t callerSeedCount = graphConfig.staticSeeds.size();
+    std::vector<AOT32SeedProvenanceRecord> provenance;
+    AOT32Diagnostics::recordSeedRange(
+        std::span<const AOT32BlockKey>(graphConfig.staticSeeds), 0U,
+        callerSeedCount, AOT32SeedSource::Caller, 0U, sourcePath, provenance);
 
     size_t functionStartSeedCount = 0U;
     if (config.discoverFunctionStarts) {
@@ -154,6 +175,8 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
             loaded.image, graphConfig.staticSeeds);
         if (!status) return status;
         functionStartSeedCount = graphConfig.staticSeeds.size() - before;
+        recordRange(graphConfig, before, AOT32SeedSource::FunctionStart,
+                    0U, sourcePath, provenance);
     }
 
     size_t exportSeedCount = 0U;
@@ -163,6 +186,8 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
                                                    graphConfig.staticSeeds);
         if (!status) return status;
         exportSeedCount = graphConfig.staticSeeds.size() - before;
+        recordRange(graphConfig, before, AOT32SeedSource::Export,
+                    0U, sourcePath, provenance);
     }
 
     size_t moduleInitializerSeedCount = 0U;
@@ -172,6 +197,8 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
             memory, loaded.image, graphConfig.staticSeeds);
         if (!status) return status;
         moduleInitializerSeedCount = graphConfig.staticSeeds.size() - before;
+        recordRange(graphConfig, before, AOT32SeedSource::ModuleInitializer,
+                    0U, sourcePath, provenance);
     }
 
     ObjC32MetadataReport objcMetadata;
@@ -182,13 +209,15 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
             memory, loaded.image, graphConfig.staticSeeds, &objcMetadata);
         if (!status) return status;
         objectiveCIMPSeedCount = graphConfig.staticSeeds.size() - before;
+        recordRange(graphConfig, before, AOT32SeedSource::ObjectiveCIMP,
+                    0U, sourcePath, provenance);
     }
 
     size_t compiledBlockCount = 0U;
     status = linkAndValidate(memory, entry, graphConfig, config.registers,
                              loaded.image.architecture,
                              loaded.preferredBaseAddress,
-                             artifact, compiledBlockCount);
+                             artifact, compiledBlockCount, &provenance);
     if (!status) return status;
 
     if (report != nullptr) {
@@ -204,6 +233,7 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
         report->compiledBlockCount = compiledBlockCount;
         report->dyldBindOperationCount = 0U;
         report->objectiveCMetadata = objcMetadata;
+        report->seedProvenance = std::move(provenance);
     }
     return core::Status::ok();
 }
@@ -252,6 +282,12 @@ core::Status AOT32Compiler::compileImageSet(
 
     AOT32GraphBuildConfig graphConfig = config.graph;
     const size_t callerSeedCount = graphConfig.staticSeeds.size();
+    std::vector<AOT32SeedProvenanceRecord> provenance;
+    AOT32Diagnostics::recordSeedRange(
+        std::span<const AOT32BlockKey>(graphConfig.staticSeeds), 0U,
+        callerSeedCount, AOT32SeedSource::Caller, loaded.graph.mainNode,
+        mainSourcePath, provenance);
+
     size_t functionStartSeedCount = 0U;
     size_t exportSeedCount = 0U;
     size_t moduleInitializerSeedCount = 0U;
@@ -259,7 +295,8 @@ core::Status AOT32Compiler::compileImageSet(
     ObjC32MetadataReport objcMetadata;
 
     for (size_t imageIndex = 0U; imageIndex < loaded.graph.nodes.size(); ++imageIndex) {
-        const auto& image = loaded.graph.nodes[imageIndex].image;
+        const auto& node = loaded.graph.nodes[imageIndex];
+        const auto& image = node.image;
         const int64_t slide = loaded.layouts[imageIndex].slide;
 
         if (config.discoverFunctionStarts) {
@@ -271,6 +308,8 @@ core::Status AOT32Compiler::compileImageSet(
                          functionStartSeedCount)) {
                 return invalid("AOT32 function-start report count overflows");
             }
+            recordRange(graphConfig, before, AOT32SeedSource::FunctionStart,
+                        imageIndex, node.guestPath, provenance);
         }
 
         if (config.discoverExports) {
@@ -281,6 +320,8 @@ core::Status AOT32Compiler::compileImageSet(
             if (!addSize(graphConfig.staticSeeds.size() - before, exportSeedCount)) {
                 return invalid("AOT32 export report count overflows");
             }
+            recordRange(graphConfig, before, AOT32SeedSource::Export,
+                        imageIndex, node.guestPath, provenance);
         }
 
         if (config.discoverModuleInitializers) {
@@ -292,6 +333,8 @@ core::Status AOT32Compiler::compileImageSet(
                          moduleInitializerSeedCount)) {
                 return invalid("AOT32 initializer report count overflows");
             }
+            recordRange(graphConfig, before, AOT32SeedSource::ModuleInitializer,
+                        imageIndex, node.guestPath, provenance);
         }
 
         if (config.discoverObjectiveCIMPs) {
@@ -304,6 +347,8 @@ core::Status AOT32Compiler::compileImageSet(
                          objectiveCIMPSeedCount)) {
                 return invalid("AOT32 Objective-C IMP report count overflows");
             }
+            recordRange(graphConfig, before, AOT32SeedSource::ObjectiveCIMP,
+                        imageIndex, node.guestPath, provenance);
             status = accumulateObjCReport(objcMetadata, imageObjC);
             if (!status) return status;
         }
@@ -323,7 +368,7 @@ core::Status AOT32Compiler::compileImageSet(
     status = linkAndValidate(memory, entry, graphConfig, config.registers,
                              mainImage.architecture,
                              loaded.images[loaded.graph.mainNode].preferredBaseAddress,
-                             artifact, compiledBlockCount);
+                             artifact, compiledBlockCount, &provenance);
     if (!status) return status;
 
     if (report != nullptr) {
@@ -339,6 +384,7 @@ core::Status AOT32Compiler::compileImageSet(
         report->compiledBlockCount = compiledBlockCount;
         report->dyldBindOperationCount = bindOperationCount;
         report->objectiveCMetadata = objcMetadata;
+        report->seedProvenance = std::move(provenance);
     }
     return core::Status::ok();
 }
