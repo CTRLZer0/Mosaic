@@ -12,6 +12,7 @@
 
 #include <mosaic/core/Status.h>
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
+#include <mosaic/legacy32/GuestAddressSpace.h>
 #include <mosaic/loader/MachOLoader.h>
 
 namespace mosaic::legacy32 {
@@ -23,6 +24,17 @@ public:
     // blocks, so callers can safely combine multiple metadata sources.
     static core::Status appendFunctionStarts(const loader::ImageInfo& image,
                                              std::vector<AOT32BlockKey>& seeds);
+
+    // Adds function pointers stored in __mod_init_func sections from the
+    // materialized guest image. ARM's historical low bit is normalized into
+    // explicit Thumb mode before the seed reaches graph discovery.
+    //
+    // This intentionally consumes guest memory rather than raw file bytes so
+    // future dyld rebase/fixup application can happen before seed discovery
+    // without changing this API.
+    static core::Status appendModuleInitializers(const GuestAddressSpace& memory,
+                                                 const loader::ImageInfo& image,
+                                                 std::vector<AOT32BlockKey>& seeds);
 };
 
 }  // namespace mosaic::legacy32
