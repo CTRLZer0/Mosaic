@@ -28,18 +28,20 @@ std::vector<uint8_t> makeExecutable() {
     constexpr size_t kFileSize = 0x1000U;
     constexpr uint32_t kSegmentCommandSize = 56U;
     constexpr uint32_t kThreadCommandSize = 16U + 17U * sizeof(uint32_t);
-    constexpr uint32_t kFunctionStartsCommandSize = 16U;
+    constexpr uint32_t kLinkeditDataCommandSize = 16U;
     constexpr uint32_t kCodeOffset = 0x200U;
     constexpr uint32_t kFunctionStartsOffset = 0x300U;
+    constexpr uint32_t kExportsOffset = 0x320U;
+    constexpr uint32_t kExportsSize = 15U;
 
     std::vector<uint8_t> bytes(kFileSize, 0);
     putLE32(bytes, 0U, 0xfeedfaceU); // MH_MAGIC
     putLE32(bytes, 4U, 12U);         // CPU_TYPE_ARM
     putLE32(bytes, 8U, 9U);          // CPU_SUBTYPE_ARM_V7
     putLE32(bytes, 12U, 2U);         // MH_EXECUTE
-    putLE32(bytes, 16U, 3U);
+    putLE32(bytes, 16U, 4U);
     putLE32(bytes, 20U, kSegmentCommandSize + kThreadCommandSize +
-                           kFunctionStartsCommandSize);
+                           2U * kLinkeditDataCommandSize);
     putLE32(bytes, 24U, 0U);
 
     const size_t segment = 28U;
@@ -69,15 +71,34 @@ std::vector<uint8_t> makeExecutable() {
 
     const size_t starts = thread + kThreadCommandSize;
     putLE32(bytes, starts + 0U, 0x26U); // LC_FUNCTION_STARTS
-    putLE32(bytes, starts + 4U, kFunctionStartsCommandSize);
+    putLE32(bytes, starts + 4U, kLinkeditDataCommandSize);
     putLE32(bytes, starts + 8U, kFunctionStartsOffset);
     putLE32(bytes, starts + 12U, 3U);
+
+    const size_t exports = starts + kLinkeditDataCommandSize;
+    putLE32(bytes, exports + 0U, 0x80000033U); // LC_DYLD_EXPORTS_TRIE
+    putLE32(bytes, exports + 4U, kLinkeditDataCommandSize);
+    putLE32(bytes, exports + 8U, kExportsOffset);
+    putLE32(bytes, exports + 12U, kExportsSize);
 
     // __TEXT + 0x201 = encoded function pointer 0x1201. The low bit records
     // Thumb while the AOT block key is canonicalized to (0x1200, Thumb).
     bytes[kFunctionStartsOffset + 0U] = 0x81U;
     bytes[kFunctionStartsOffset + 1U] = 0x04U;
     bytes[kFunctionStartsOffset + 2U] = 0x00U;
+
+    // Minimal export trie:
+    //   root --"_entry"--> regular export at image offset 0x201.
+    // This deliberately names the same code as LC_FUNCTION_STARTS so the
+    // compiler report sees both sources while graph identity deduplicates them.
+    constexpr uint8_t exportTrie[kExportsSize] = {
+        0x00U, 0x01U,
+        '_', 'e', 'n', 't', 'r', 'y', 0x00U, 0x0AU,
+        0x03U, 0x00U, 0x81U, 0x04U, 0x00U,
+    };
+    for (size_t index = 0; index < kExportsSize; ++index) {
+        bytes[kExportsOffset + index] = exportTrie[index];
+    }
 
     // Thumb: B .
     bytes[kCodeOffset + 0U] = 0xFEU;
@@ -116,8 +137,9 @@ int main() {
     assert(report.entryMode == AOT32BlockMode::Thumb);
     assert(report.callerSeedCount == 0U);
     assert(report.functionStartSeedCount == 1U);
+    assert(report.exportSeedCount == 1U);
     assert(report.moduleInitializerSeedCount == 0U);
-    assert(report.totalStaticSeedCount == 1U);
+    assert(report.totalStaticSeedCount == 2U);
     assert(report.compiledBlockCount == 1U);
     assert((artifact.header.flags & kAOT32FlagEntryThumb) != 0U);
     assert(artifact.header.guestEntryPoint == 0x1200U);
@@ -129,6 +151,7 @@ int main() {
     assert(AOT32Compiler::compileExecutableToFile(executablePath.string(),
                                                   artifactPath.string(),
                                                   config, &report));
+    assert(report.exportSeedCount == 1U);
     assert(report.compiledBlockCount == 1U);
     assert(std::filesystem::exists(artifactPath));
 
