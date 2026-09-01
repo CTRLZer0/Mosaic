@@ -23,6 +23,11 @@ namespace mosaic::dbt {
 
 constexpr size_t kX86MaximumInstructionLength = 15;
 
+enum class X86OperandWidth : uint8_t {
+    Bits32 = 32,
+    Bits64 = 64,
+};
+
 enum class X86Condition : uint8_t {
     Overflow = 0x0,
     NotOverflow = 0x1,
@@ -44,19 +49,19 @@ enum class X86Condition : uint8_t {
 
 enum class X86Opcode : uint8_t {
     Nop,
-    MoveImmediate64,
-    MoveRegister64,
-    MoveLoad64,
-    MoveStore64,
-    Lea64,
-    Add64,
-    Subtract64,
-    And64,
-    Or64,
-    Xor64,
-    Compare64,
-    CompareImmediate64,
-    Test64,
+    MoveImmediate,
+    MoveRegister,
+    MoveLoad,
+    MoveStore,
+    Lea,
+    Add,
+    Subtract,
+    And,
+    Or,
+    Xor,
+    Compare,
+    CompareImmediate,
+    Test,
     PushRegister64,
     PushImmediate64,
     PopRegister64,
@@ -68,10 +73,28 @@ enum class X86Opcode : uint8_t {
     JumpConditional,
     Return,
     Syscall,
+
+    // Compatibility aliases for the first 64-bit-only frontend iteration.
+    // Width-sensitive consumers must use X86Instruction::width rather than
+    // inferring operand size from these historical names.
+    MoveImmediate64 = MoveImmediate,
+    MoveRegister64 = MoveRegister,
+    MoveLoad64 = MoveLoad,
+    MoveStore64 = MoveStore,
+    Lea64 = Lea,
+    Add64 = Add,
+    Subtract64 = Subtract,
+    And64 = And,
+    Or64 = Or,
+    Xor64 = Xor,
+    Compare64 = Compare,
+    CompareImmediate64 = CompareImmediate,
+    Test64 = Test,
 };
 
 struct X86Instruction {
     X86Opcode opcode = X86Opcode::Nop;
+    X86OperandWidth width = X86OperandWidth::Bits64;
     uint64_t pc = 0;
     uint8_t length = 0;
     X86Register destination = X86Register::None;
