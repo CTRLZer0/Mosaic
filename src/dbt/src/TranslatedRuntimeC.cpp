@@ -10,9 +10,11 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 #include <mosaic/dbt/DarwinX86Runtime.h>
 #include <mosaic/dbt/TranslatedAOT.h>
+#include <mosaic/dbt/TranslatedBridgeTable.h>
 #include <mosaic/dbt/TranslatedExecutionSession.h>
 
 #if defined(__APPLE__)
@@ -25,6 +27,7 @@ namespace {
 struct CarrierRegions {
     std::span<const uint8_t> code;
     std::span<const uint8_t> metadata;
+    std::span<const uint8_t> bridges;
     std::span<uint8_t> guest;
 };
 
@@ -74,7 +77,7 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
         uint64_t address = 0;
         uint64_t size = 0;
         bool found = false;
-    } code, metadata, guest;
+    } code, metadata, bridges, guest;
 
     for (uint32_t index = 0; index < header->ncmds; ++index) {
         if (remaining < sizeof(load_command)) return false;
@@ -107,6 +110,9 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
                 } else if (machNameEquals(section.segname, "__DATA_CONST") &&
                            machNameEquals(section.sectname, "__mosaic_meta")) {
                     destination = &metadata;
+                } else if (machNameEquals(section.segname, "__DATA_CONST") &&
+                           machNameEquals(section.sectname, "__mosaic_bridges")) {
+                    destination = &bridges;
                 } else if (machNameEquals(section.segname, "__DATA") &&
                            machNameEquals(section.sectname, "__mosaic_guest")) {
                     destination = &guest;
@@ -125,9 +131,12 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
 
     if (remaining != 0 || !haveTextSegment || !code.found || !metadata.found || !guest.found ||
         code.address < textVMAddress || metadata.address < textVMAddress ||
-        guest.address < textVMAddress || code.size > std::numeric_limits<size_t>::max() ||
+        guest.address < textVMAddress ||
+        (bridges.found && bridges.address < textVMAddress) ||
+        code.size > std::numeric_limits<size_t>::max() ||
         metadata.size > std::numeric_limits<size_t>::max() ||
-        guest.size > std::numeric_limits<size_t>::max()) {
+        guest.size > std::numeric_limits<size_t>::max() ||
+        (bridges.found && bridges.size > std::numeric_limits<size_t>::max())) {
         return false;
     }
 
@@ -135,9 +144,13 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
     uintptr_t codeHost = 0;
     uintptr_t metadataHost = 0;
     uintptr_t guestHost = 0;
+    uintptr_t bridgesHost = 0;
     if (!addHostOffset(loadedTextBase, code.address - textVMAddress, codeHost) ||
         !addHostOffset(loadedTextBase, metadata.address - textVMAddress, metadataHost) ||
-        !addHostOffset(loadedTextBase, guest.address - textVMAddress, guestHost)) {
+        !addHostOffset(loadedTextBase, guest.address - textVMAddress, guestHost) ||
+        (bridges.found && !addHostOffset(loadedTextBase,
+                                        bridges.address - textVMAddress,
+                                        bridgesHost))) {
         return false;
     }
 
@@ -145,6 +158,10 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
                     static_cast<size_t>(code.size)};
     regions.metadata = {reinterpret_cast<const uint8_t*>(metadataHost),
                         static_cast<size_t>(metadata.size)};
+    if (bridges.found) {
+        regions.bridges = {reinterpret_cast<const uint8_t*>(bridgesHost),
+                           static_cast<size_t>(bridges.size)};
+    }
     regions.guest = {reinterpret_cast<uint8_t*>(guestHost),
                      static_cast<size_t>(guest.size)};
     return true;
@@ -205,6 +222,27 @@ extern "C" int32_t mosaic_translated_carrier_run(
         return -1;
     }
 
+    if (!regions.bridges.empty()) {
+        mosaic::dbt::TranslatedBridgeTableData bridgeTable;
+        status = mosaic::dbt::TranslatedBridgeTable().parse(regions.bridges, bridgeTable);
+        if (!status) {
+            result->stop_reason = MOSAIC_TRANSLATED_RUNTIME_ERROR;
+            setStatusMessage(result, status);
+            return -1;
+        }
+        std::vector<uint64_t> externalTargets;
+        externalTargets.reserve(bridgeTable.records.size());
+        for (const auto& bridge : bridgeTable.records) {
+            externalTargets.push_back(bridge.guestPC);
+        }
+        status = session.setExternalTargets(externalTargets);
+        if (!status) {
+            result->stop_reason = MOSAIC_TRANSLATED_RUNTIME_ERROR;
+            setStatusMessage(result, status);
+            return -1;
+        }
+    }
+
     mosaic::dbt::DarwinX86RunResult run;
     status = mosaic::dbt::DarwinX86Runtime().run(
         session, argc, argv, envp, {}, run);
@@ -225,7 +263,10 @@ extern "C" int32_t mosaic_translated_carrier_run(
             return 0;
         case mosaic::dbt::DarwinX86StopReason::RuntimeExit:
             result->stop_reason = MOSAIC_TRANSLATED_RUNTIME_EXIT;
-            setMessage(result, "translated guest reached an unhandled ABI transition");
+            setMessage(result,
+                       run.runtimeExitKind == mosaic::dbt::RuntimeExitKind::ExternalTarget
+                           ? "translated guest reached a precompiled external import bridge"
+                           : "translated guest reached an unhandled ABI transition");
             return 0;
         case mosaic::dbt::DarwinX86StopReason::AOTCoverageFailure:
             result->stop_reason = MOSAIC_TRANSLATED_AOT_COVERAGE_FAILURE;
