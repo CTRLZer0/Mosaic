@@ -3,13 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: toolkit-neutral BGRA file published by guest adapters and consumed by
- * the host WindowServer presenter. SurfaceSlot is the primary CPU/raster path
- * and the bounded compatibility fallback when a secure shared-GPU capability
- * transport is unavailable or interrupted. GPU-capable runners may instead
- * transfer a non-global IOSurface capability over their generation-bound XPC
- * endpoint and publish only frame generations; this file format remains the
- * runtime-independent recovery path and never depends on global IOSurface IDs.
+ * Module: toolkit-neutral BGRA file published by guest adapters (Qt QPA, AppKit,
+ * Metal, GL) and consumed by the host WindowServer presenter. App-group files
+ * are the iPadOS-legal substitute for IOSurfaceLookup across the runner
+ * extension boundary.
  */
 #pragma once
 
