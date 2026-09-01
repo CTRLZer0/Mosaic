@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Changelog:
+ * - 2026-09-01: reuse the shared CC_LONG-safe incremental SHA-256 helper.
  * - 2026-09-01: hash SHA-256 incrementally in CC_LONG-bounded chunks so large
  *   signature/code-page spans cannot be truncated by CommonCrypto length casts.
  * - 2026-09-01: reuse core checked arithmetic for signature tables, hash spans
@@ -13,11 +14,9 @@
 #include <mosaic/loader/CodeSignature.h>
 
 #include <mosaic/core/CheckedArithmetic.h>
-
-#include <CommonCrypto/CommonDigest.h>
+#include <mosaic/loader/SHA256.h>
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -87,26 +86,6 @@ std::string nullTerminatedString(std::span<const uint8_t> blob, uint32_t offset)
     return end == nullptr ? std::string() : std::string(begin, end);
 }
 
-std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> sha256(std::span<const uint8_t> bytes) {
-    std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> digest{};
-    CC_SHA256_CTX context{};
-    CC_SHA256_Init(&context);
-
-    constexpr size_t kMaximumCommonCryptoChunk =
-        static_cast<size_t>(std::numeric_limits<CC_LONG>::max());
-    size_t offset = 0;
-    while (offset < bytes.size()) {
-        const size_t chunkSize = std::min(kMaximumCommonCryptoChunk, bytes.size() - offset);
-        CC_SHA256_Update(&context,
-                         bytes.data() + offset,
-                         static_cast<CC_LONG>(chunkSize));
-        offset += chunkSize;
-    }
-
-    CC_SHA256_Final(digest.data(), &context);
-    return digest;
-}
-
 std::string hexadecimal(std::span<const uint8_t> bytes) {
     std::ostringstream stream;
     stream << std::hex << std::setfill('0');
@@ -168,7 +147,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
                                    "CodeDirectory uses an unsupported hash algorithm");
     }
     const uint8_t expectedHashSize =
-        directory.hashType == kSHA256 ? CC_SHA256_DIGEST_LENGTH : 20;
+        directory.hashType == kSHA256 ? static_cast<uint8_t>(kSHA256DigestBytes) : 20;
     if (directory.hashSize != expectedHashSize)
         return invalid("CodeDirectory hash size does not match SHA-256 hash type");
     if (directory.codeLimit > fileSlice.size())
@@ -210,7 +189,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
 
         const uint64_t pageLength =
             std::min<uint64_t>(effectivePageSize, directory.codeLimit - pageOffset);
-        const auto digest = sha256(fileSlice.subspan(
+        const auto digest = sha256Digest(fileSlice.subspan(
             static_cast<size_t>(pageOffset), static_cast<size_t>(pageLength)));
         const auto expected = blob.subspan(
             static_cast<size_t>(hashSlotOffset), directory.hashSize);
@@ -221,7 +200,7 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
         }
     }
 
-    const auto directoryDigest = sha256(blob);
+    const auto directoryDigest = sha256Digest(blob);
     directory.cdHash = hexadecimal(std::span(directoryDigest).first(20));
     directory.codeSlotsValid = true;
     out = std::move(directory);
