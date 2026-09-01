@@ -8,10 +8,12 @@
  *         may point at the same Java identity while retaining distinct lifetime.
  * AOSP reference: platform/libnativehelper/include_jni/jni.h.
  * Changelog:
+ * - 2026-09-01: enforce thread ownership when resolving local references.
  * - 2026-09-01: initial local/global class and object reference table.
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
