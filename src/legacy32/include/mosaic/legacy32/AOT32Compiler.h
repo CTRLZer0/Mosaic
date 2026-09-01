@@ -18,6 +18,7 @@
 #include <mosaic/legacy32/AOT32AArch64Emitter.h>
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
 #include <mosaic/legacy32/AOT32Image.h>
+#include <mosaic/legacy32/ObjC32MetadataScanner.h>
 
 namespace mosaic::legacy32 {
 
@@ -28,6 +29,7 @@ struct AOT32CompileConfig {
     bool discoverFunctionStarts = true;
     bool discoverExports = true;
     bool discoverModuleInitializers = true;
+    bool discoverObjectiveCIMPs = true;
 };
 
 struct AOT32CompileReport {
@@ -37,8 +39,10 @@ struct AOT32CompileReport {
     size_t functionStartSeedCount = 0;
     size_t exportSeedCount = 0;
     size_t moduleInitializerSeedCount = 0;
+    size_t objectiveCIMPSeedCount = 0;
     size_t totalStaticSeedCount = 0;
     size_t compiledBlockCount = 0;
+    ObjC32MetadataReport objectiveCMetadata;
 };
 
 class AOT32Compiler {
