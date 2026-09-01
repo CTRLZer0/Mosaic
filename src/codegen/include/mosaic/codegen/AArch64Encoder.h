@@ -26,6 +26,8 @@ public:
     static core::Status orr64(uint8_t rd, uint8_t rn, uint8_t rm, uint32_t& word);
     static core::Status addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                       uint32_t& word);
+    static core::Status addRegisterShifted64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                             uint8_t leftShift, uint32_t& word);
     static core::Status addImmediate64(uint8_t rd, uint8_t rn, uint16_t immediate,
                                        uint32_t& word);
     static core::Status subImmediate64(uint8_t rd, uint8_t rn, uint16_t immediate,
