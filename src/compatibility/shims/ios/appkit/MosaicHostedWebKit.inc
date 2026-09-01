@@ -7,22 +7,14 @@
  *         WKWebView provider. Rust/Wry is one consumer; Objective-C, Swift,
  *         C++, legacy WebView and other system-WebKit wrappers share it.
  * Changelog:
- * - 2026-09-01: bind WKWebView child ownership to the shared AppKit/WindowServer identity.
- * - 2026-09-01: publish AppKit top-level metadata through the shared WindowServer protocol.
  * - 2026-08-31: add one generation-lease gate before the composed callback chain.
  */
 
-#include "MosaicAppKitWindowServerBridge.inc"
 #include "MosaicAppKitModernColor.inc"
 
 #define MosaicHostedWebViewHandleControlPayload MosaicHostedWebViewHandleControlPayloadCore
 #include "MosaicHostedWebKitCore.inc"
 #undef MosaicHostedWebViewHandleControlPayload
-
-// WKWebView is declared by the core facade above. Ownership is resolved only
-// after NSWindow has attached its content view, so Wry/AppKit construction order
-// never becomes a timing heuristic in the host presenter.
-#include "MosaicHostedWebKitWindowOwnership.inc"
 
 static BOOL MosaicHostedWebViewPayloadMatchesCurrentLease(NSDictionary* payload) {
     if (![payload isKindOfClass:NSDictionary.class]) return NO;
