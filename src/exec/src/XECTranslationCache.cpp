@@ -10,27 +10,6 @@
 #include <mutex>
 
 namespace mosaic::exec {
-namespace {
-
-constexpr uint64_t kFNVOffset = 1469598103934665603ULL;
-constexpr uint64_t kFNVPrime = 1099511628211ULL;
-
-void hashByte(uint64_t& hash, uint8_t value) noexcept {
-    hash ^= value;
-    hash *= kFNVPrime;
-}
-
-void hashU32(uint64_t& hash, uint32_t value) noexcept {
-    for (uint32_t shift = 0; shift < 32; shift += 8)
-        hashByte(hash, static_cast<uint8_t>((value >> shift) & 0xffU));
-}
-
-void hashU64(uint64_t& hash, uint64_t value) noexcept {
-    for (uint32_t shift = 0; shift < 64; shift += 8)
-        hashByte(hash, static_cast<uint8_t>((value >> shift) & 0xffU));
-}
-
-}  // namespace
 
 XECTranslationCache::XECTranslationCache(XECTranslationCacheLimits limits) : limits_(limits) {
     if (limits_.maxBlocks == 0) limits_.maxBlocks = 1;
@@ -39,16 +18,7 @@ XECTranslationCache::XECTranslationCache(XECTranslationCacheLimits limits) : lim
 
 uint64_t XECTranslationCache::hashXIR(
     std::span<const XIRInstruction> instructions) noexcept {
-    uint64_t hash = kFNVOffset;
-    hashU64(hash, static_cast<uint64_t>(instructions.size()));
-    for (const auto& instruction : instructions) {
-        hashU32(hash, instruction.opcode);
-        hashU32(hash, instruction.destination);
-        hashU32(hash, instruction.source0);
-        hashU32(hash, instruction.source1);
-        hashU64(hash, instruction.immediate);
-    }
-    return hash;
+    return hashXIRContent(instructions);
 }
 
 bool XECTranslationCache::insert(XECBlockKey key,
