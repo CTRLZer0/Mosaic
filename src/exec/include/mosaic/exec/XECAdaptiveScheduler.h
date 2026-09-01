@@ -5,9 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: backend-neutral runtime scheduler combining generational block
- * telemetry with measured per-tier execution and compilation cost. The
- * scheduler selects a backend variant but never calls Metal directly.
+ * telemetry with measured code-strategy and submission-backend cost.
  * Changelog:
+ * - 2026-09-01: propagate classic-Metal/Metal-4 submission identity.
  * - 2026-09-01: initial profiler-backed adaptive scheduler.
  */
 #pragma once
@@ -26,12 +26,9 @@ struct XECAdaptiveSchedulerConfig {
     XECAdaptiveCostConfig costModel{};
 };
 
-/// One measured execution sample reported after a backend completes. The
-/// scheduler records the same event in both the generational block profiler and
-/// the variant-specific cost model so hotness and latency cannot silently drift
-/// into separate scheduling histories.
 struct XECAdaptiveExecutionSample {
     XECBackendVariant variant = XECBackendVariant::CPU;
+    XECSubmissionBackend submissionBackend = XECSubmissionBackend::CPU;
     size_t contextCount = 1;
     uint64_t executedInstructions = 0;
     size_t readyContexts = 1;
@@ -55,9 +52,6 @@ public:
                                          XECBackendVariant variant,
                                          uint64_t elapsedNanoseconds);
 
-    /// Uses the profiler's execution count as the hotness signal. Callers only
-    /// provide live backend availability/residency and their estimate of future
-    /// reuse; they cannot accidentally pass a stale block-execution counter.
     [[nodiscard]] std::optional<XECAdaptiveDecision> decide(
         XECBlockKey key,
         size_t contextCount,
@@ -69,7 +63,20 @@ public:
     [[nodiscard]] std::optional<XECCostEstimate> estimate(
         XECBlockKey key,
         XECBackendVariant variant,
+        XECSubmissionBackend submissionBackend,
         size_t contextCount) const;
+
+    [[nodiscard]] std::optional<XECCostEstimate> estimate(
+        XECBlockKey key,
+        XECBackendVariant variant,
+        size_t contextCount) const {
+        return estimate(
+            key, variant,
+            variant == XECBackendVariant::CPU
+                ? XECSubmissionBackend::CPU
+                : XECSubmissionBackend::ClassicMetal,
+            contextCount);
+    }
 
 private:
     XECProfiler profiler_;
