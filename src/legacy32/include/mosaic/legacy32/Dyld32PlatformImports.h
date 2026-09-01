@@ -33,9 +33,10 @@ struct Dyld32PlatformImport {
 class Dyld32PlatformImportRegistry {
 public:
     // Keep this range outside dependency placement (which ends at 0xf0000000)
-    // and below the historical commpage at 0xffff4000. Tokens are never mapped.
+    // and below generation-local proxy handles (0xf8000000+). Tokens are never
+    // mapped, so accidental guest dereferences fail instead of exposing host RAM.
     static constexpr uint32_t kAddressStart = 0xf1000000U;
-    static constexpr uint32_t kAddressEndExclusive = 0xff000000U;
+    static constexpr uint32_t kAddressEndExclusive = 0xf8000000U;
     static constexpr uint32_t kAddressStride = 4U;
 
     static bool isPlatformPath(std::string_view guestPath);
