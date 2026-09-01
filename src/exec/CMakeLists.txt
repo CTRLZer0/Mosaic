@@ -8,7 +8,7 @@ mosaic_add_module(mosaic_exec DEPS core loader)
 if(MOSAIC_USE_EXTERNAL_XEC)
     get_target_property(_mosaic_exec_sources mosaic_exec SOURCES)
     list(FILTER _mosaic_exec_sources EXCLUDE REGEX
-        ".*/(XIRAnalysis|XIRArtifactIdentity|XIRDataflow|XIRLiveness|XIRMemoryFootprint|XIRRegisterUsage)\\.cpp$")
+        ".*/(XIRAnalysis|XIRArtifactIdentity|XIRDataflow|XIRLiveness|XIRMemoryFootprint|XIRRegisterUsage|XECTranslationCache)\\.cpp$")
     set_property(TARGET mosaic_exec PROPERTY SOURCES "${_mosaic_exec_sources}")
     target_link_libraries(mosaic_exec PUBLIC mosaicxec::core)
 endif()
