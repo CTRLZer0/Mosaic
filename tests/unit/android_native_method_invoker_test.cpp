@@ -6,6 +6,7 @@
  * Module: Verifies ACC_NATIVE dispatch, weak invoker lifetime and fail-closed
  *         treatment of abstract/malformed code-less DEX methods.
  * Changelog:
+ * - 2026-09-01: make contract includes explicit for warnings-as-errors builds.
  * - 2026-09-01: initial native invocation boundary coverage.
  */
 #include <mosaic/android/AndroidExecution.h>
@@ -13,6 +14,7 @@
 
 #include <zlib.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
