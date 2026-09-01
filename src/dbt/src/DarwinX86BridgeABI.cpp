@@ -141,8 +141,11 @@ TranslatedBridgeABI darwinX86BridgeABIForSymbol(std::string_view symbolName) {
     }
     if (symbol == "mach_timebase_info") return cABI(Value::GPR, {Value::GPR});
 
-    if (symbolIsAny(symbol, {"dlopen", "dlsym", "pthread_getname_np"})) {
+    if (symbolIsAny(symbol, {"dlopen", "dlsym"})) {
         return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_getname_np") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
     }
     if (symbol == "_dyld_image_count") return cABI(Value::GPR, {});
 
@@ -196,6 +199,12 @@ TranslatedBridgeABI darwinX86BridgeABIForSymbol(std::string_view symbolName) {
         return cABI(Value::GPR, {Value::GPR});
     }
     if (symbol == "objc_autoreleasePoolPush") return cABI(Value::GPR, {});
+    if (symbol == "_Block_object_assign") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_Block_object_dispose") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
 
     if (symbolIsAny(symbol, {"sel_registerName", "sel_getName", "objc_getClass",
                              "objc_lookUpClass", "objc_getMetaClass", "class_getName",
