@@ -6,6 +6,7 @@
  * Module: canonical source stamps and metadata serialization shared by AOT
  * preparation and diagnostics.
  * Changelog:
+ * - 2026-09-01: expose atomic metadata publication for translated AOT caches.
  * - 2026-08-30: initial shared metadata contract.
  */
 #pragma once
@@ -35,5 +36,7 @@ bool decodeAOTMetadata(std::string_view text, AOTMetadata& metadata) noexcept;
 bool loadAOTMetadata(const std::filesystem::path& path, AOTMetadata& metadata) noexcept;
 bool aotMetadataMatches(const AOTMetadata& metadata, const AOTSourceStamp& source,
                         uint32_t requiredFormatVersion) noexcept;
+core::Status writeAOTMetadataAtomically(const std::filesystem::path& path,
+                                        const AOTMetadata& metadata);
 
 }  // namespace mosaic::aot

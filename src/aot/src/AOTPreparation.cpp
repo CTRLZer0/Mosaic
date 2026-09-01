@@ -5,6 +5,7 @@
  *
  * Module: validates, creates and atomically refreshes bundle-local AOT images.
  * Changelog:
+ * - 2026-09-01: reuse shared atomic AOT metadata publication.
  * - 2026-08-30: share canonical source metadata with AOT health diagnostics.
  * - 2026-08-27: initial automatic preparation service.
  */
@@ -12,7 +13,6 @@
 
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string_view>
 #include <unistd.h>
@@ -22,52 +22,24 @@
 #include <mosaic/process/ApplicationBundle.h>
 
 namespace mosaic::aot {
-
 namespace {
-
 constexpr std::string_view kRelativeImagePath = "Contents/Resources/Mosaic/main.aot";
 constexpr std::string_view kRelativeMetadataPath = "Contents/Resources/Mosaic/main.aot.meta";
-
 core::Status failure(core::StatusCode code, std::string_view message) {
     return core::Status::error(code, message);
 }
-
 bool validImage(const std::filesystem::path& path) {
     AOTImageBuilder builder;
     AOTHeader header;
     std::vector<AOTSegmentDescriptor> segments;
     return static_cast<bool>(builder.describe(path.string(), header, segments));
 }
-
-core::Status writeAtomically(const std::filesystem::path& path, std::string_view contents) {
-    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto temporary = path.string() + "." + std::to_string(getpid()) + "." +
-        std::to_string(static_cast<long long>(nonce)) + ".tmp";
-    {
-        std::ofstream stream(temporary, std::ios::out | std::ios::trunc);
-        if (!stream || !(stream << contents) || !stream.flush()) {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            return failure(core::StatusCode::InternalError,
-                           "unable to write AOT metadata");
-        }
-    }
-    std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    if (error) {
-        std::filesystem::remove(temporary, error);
-        return failure(core::StatusCode::InternalError, "unable to publish AOT metadata");
-    }
-    return core::Status::ok();
-}
-
 }  // namespace
 
 core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePath,
                                                     AOTPreparationResult& result) const {
     static std::mutex preparationMutex;
     std::lock_guard lock(preparationMutex);
-
     process::ApplicationInfo application;
     process::ApplicationBundle inspector;
     auto status = inspector.inspect(bundlePath, application);
@@ -77,7 +49,6 @@ core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePat
     status = aotSourceStamp(application.executablePath, stamp);
     if (!status) return status;
     const AOTMetadata expectedMetadata{kAOTVersion, stamp};
-
     const std::filesystem::path imagePath =
         std::filesystem::path(application.bundlePath) / kRelativeImagePath;
     const std::filesystem::path metadataPath =
@@ -93,7 +64,6 @@ core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePat
     std::error_code error;
     std::filesystem::create_directories(imagePath.parent_path(), error);
     if (error) return failure(core::StatusCode::InternalError, "unable to create AOT directory");
-
     const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto temporaryImage = imagePath.string() + "." + std::to_string(getpid()) + "." +
         std::to_string(static_cast<long long>(nonce)) + ".tmp";
@@ -109,7 +79,7 @@ core::Status AOTPreparationService::ensureForBundle(const std::string& bundlePat
         std::filesystem::remove(temporaryImage, error);
         return failure(core::StatusCode::InternalError, "unable to publish AOT image");
     }
-    status = writeAtomically(metadataPath, encodeAOTMetadata(expectedMetadata));
+    status = writeAOTMetadataAtomically(metadataPath, expectedMetadata);
     if (!status) return status;
     result.generated = true;
     return core::Status::ok();
