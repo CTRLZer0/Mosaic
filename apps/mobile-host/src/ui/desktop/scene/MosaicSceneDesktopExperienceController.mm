@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: scene-local guest focus, in-place fullscreen presentation and
+ * Module: scene-local guest focus, native fullscreen presentation and
  *         authoritative terminal presentation cleanup.
  * Changelog:
+ * - 2026-09-01: keep desktop zoom/maximize separate from green-button fullscreen.
  * - 2026-08-31: integrate fullscreen directly into the scene controller and
  *               forbid three-finger desktop paging.
  * - 2026-08-31: keep fullscreen applications on their current desktop.
@@ -87,9 +88,9 @@ NS_ASSUME_NONNULL_BEGIN
     [super viewDidLoad];
     [self mosaic_installNativeFullscreenPresentation];
 
-    // A downward three-finger gesture normally maps to Show Desktop. When an
-    // in-place fullscreen window is active, reveal its enlarged,
-    // touch-friendly toolbar instead.
+    // A downward three-finger gesture normally maps to Show Desktop. When a
+    // native fullscreen window is active, reveal its enlarged, touch-friendly
+    // toolbar instead.
     __weak __typeof__(self) weakSelf = self;
     self.fullscreenGestureCoordinator.verticalGestureHandler = ^(NSInteger direction) {
         __strong __typeof__(weakSelf) self = weakSelf;
@@ -212,7 +213,11 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)desktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window {
-    if (window.isZoomed) [self desktopWindowDidRequestToggleZoom:window];
+    if ([self mosaic_hasActiveNativeFullscreenWindow] && window.isZoomed) {
+        [self desktopWindowDidRequestToggleFullscreen:window];
+    } else if (window.isZoomed) {
+        [self desktopWindowDidRequestToggleZoom:window];
+    }
     MosaicGuestConsoleController* guest = [self guestControllerForWindow:window];
     [super desktopWindowDidRequestMinimize:window];
     if (guest != nil && guest == self.sceneFocusedGuestController) {
@@ -220,14 +225,21 @@ NS_ASSUME_NONNULL_BEGIN
     }
 }
 
+// Desktop zoom remains the base workspace operation. In particular, the
+// top-edge snap path calls this selector and therefore maximizes the window in
+// the current Space instead of accidentally entering fullscreen.
 - (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window {
+    [super desktopWindowDidRequestToggleZoom:window];
+}
+
+- (void)desktopWindowDidRequestToggleFullscreen:(MosaicDesktopWindowView*)window {
     if (window == nil) return;
     BOOL entering = !window.isZoomed;
     CGRect initialFrame = window.frame;
 
     // The base window manager remains the single owner of the restore frame.
-    // Native fullscreen then applies an explicit full-display presentation on
-    // the same desktop, without creating, moving or deleting a Space.
+    // Native fullscreen is layered on top only for an explicit green-button
+    // request; ordinary zoom/maximize never reaches this path.
     [super desktopWindowDidRequestToggleZoom:window];
     [self mosaic_finishNativeFullscreenTransitionForWindow:window
                                                    entering:entering
@@ -235,7 +247,11 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window {
-    if (window.isZoomed) [self desktopWindowDidRequestToggleZoom:window];
+    if ([self mosaic_hasActiveNativeFullscreenWindow] && window.isZoomed) {
+        [self desktopWindowDidRequestToggleFullscreen:window];
+    } else if (window.isZoomed) {
+        [self desktopWindowDidRequestToggleZoom:window];
+    }
     MosaicGuestConsoleController* guest = [self guestControllerForWindow:window];
     if (guest == nil) {
         [super desktopWindowDidRequestClose:window];
