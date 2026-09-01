@@ -14,6 +14,7 @@
 
 #include <mosaic/legacy32/Dyld32PathResolver.h>
 #include <mosaic/loader/MachO32Exports.h>
+#include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
 
 namespace mosaic::legacy32 {
@@ -64,9 +65,11 @@ core::Status inspectNode(const std::string& sourcePath,
     status = validateDependencyIndexLists(image);
     if (!status) return status;
 
-    // Decode export metadata once when the graph node is created. Symbol bind
-    // resolution can then operate entirely over the immutable graph metadata
-    // instead of reparsing guest files on demand.
+    // Decode immutable code/export metadata exactly once per graph node. The
+    // AOT compiler and symbol resolver can then consume graph metadata without
+    // reparsing guest files or inventing runtime discovery paths.
+    status = loader::MachO32FunctionStarts::decode(sourcePath, image);
+    if (!status) return status;
     return loader::MachO32Exports::decode(sourcePath, image);
 }
 
