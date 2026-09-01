@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/loader/MachO32Inspector.h>
+#include <mosaic/loader/MachO32FunctionStarts.h>
 
 #include <algorithm>
 #include <cassert>
@@ -29,18 +30,24 @@ void putBE32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
     bytes[offset + 3] = static_cast<uint8_t>(value);
 }
 
-std::vector<uint8_t> makeThin(uint32_t subtype, uint32_t pc = 0x1080) {
+std::vector<uint8_t> makeThin(uint32_t subtype,
+                              uint32_t pc = 0x1080,
+                              bool withFunctionStarts = false,
+                              bool terminateFunctionStarts = true) {
     constexpr size_t kFileSize = 0x1000;
     constexpr uint32_t kSegmentCommandSize = 56;
     constexpr uint32_t kThreadCommandSize = 16 + 17 * 4;
+    constexpr uint32_t kFunctionStartsCommandSize = 16;
+    constexpr uint32_t kFunctionStartsOffset = 0x300;
     std::vector<uint8_t> bytes(kFileSize, 0);
 
     putLE32(bytes, 0, 0xfeedfaceU);
     putLE32(bytes, 4, 12);
     putLE32(bytes, 8, subtype);
     putLE32(bytes, 12, 2);
-    putLE32(bytes, 16, 2);
-    putLE32(bytes, 20, kSegmentCommandSize + kThreadCommandSize);
+    putLE32(bytes, 16, withFunctionStarts ? 3U : 2U);
+    putLE32(bytes, 20, kSegmentCommandSize + kThreadCommandSize +
+                           (withFunctionStarts ? kFunctionStartsCommandSize : 0U));
     putLE32(bytes, 24, 0);
 
     const size_t segment = 28;
@@ -63,6 +70,20 @@ std::vector<uint8_t> makeThin(uint32_t subtype, uint32_t pc = 0x1080) {
     putLE32(bytes, thread + 8, 1);
     putLE32(bytes, thread + 12, 17);
     putLE32(bytes, thread + 16 + 15 * 4, pc);
+
+    if (withFunctionStarts) {
+        const size_t starts = thread + kThreadCommandSize;
+        putLE32(bytes, starts + 0, 0x26U);
+        putLE32(bytes, starts + 4, kFunctionStartsCommandSize);
+        putLE32(bytes, starts + 8, kFunctionStartsOffset);
+        putLE32(bytes, starts + 12, terminateFunctionStarts ? 3U : 2U);
+
+        // __TEXT+0x10 = 0x1010 ARM. The next encoded address is 0x1021:
+        // delta 0x11 and low bit 1 mark canonical Thumb entry 0x1020.
+        bytes[kFunctionStartsOffset + 0] = 0x10U;
+        bytes[kFunctionStartsOffset + 1] = 0x11U;
+        if (terminateFunctionStarts) bytes[kFunctionStartsOffset + 2] = 0x00U;
+    }
     return bytes;
 }
 
@@ -90,9 +111,24 @@ int main() {
     assert(info.entryPointOffset.has_value());
     assert(*info.entryPointOffset == 0x80);
     assert(info.segments.size() == 1);
+    assert(mosaic::loader::MachO32FunctionStarts::decode(thinPath.string(), info));
+    assert(info.functionStarts.empty());
+
+    const auto startsPath = root / "thin-armv7-function-starts";
+    writeFile(startsPath, makeThin(9, 0x1080, true));
+    info = {};
+    assert(inspector.inspectImage(startsPath.string(), info));
+    assert(mosaic::loader::MachO32FunctionStarts::decode(startsPath.string(), info));
+    assert(info.functionStartsData.has_value());
+    assert(info.functionStartsData->fileOffset == 0x300U);
+    assert(info.functionStarts.size() == 2U);
+    assert(info.functionStarts[0].address == 0x1010U);
+    assert(!info.functionStarts[0].thumb);
+    assert(info.functionStarts[1].address == 0x1020U);
+    assert(info.functionStarts[1].thumb);
 
     const auto armv7s = makeThin(11, 0x1090);
-    const auto armv7 = makeThin(9, 0x1080);
+    const auto armv7 = makeThin(9, 0x1080, true);
     std::vector<uint8_t> fat(0x2100, 0);
     putBE32(fat, 0, 0xcafebabeU);
     putBE32(fat, 4, 2);
@@ -119,11 +155,20 @@ int main() {
     assert(info.architecture == mosaic::loader::Architecture::Armv7);
     assert(info.sliceOffset == 0x1100);
     assert(info.entryPointOffset.has_value() && *info.entryPointOffset == 0x80);
+    assert(mosaic::loader::MachO32FunctionStarts::decode(fatPath.string(), info));
+    assert(info.functionStarts.size() == 2U);
+    assert(info.functionStarts[1].address == 0x1020U && info.functionStarts[1].thumb);
 
     const auto malformedPath = root / "bad-entry";
     writeFile(malformedPath, makeThin(9, 0x50000000));
     info = {};
     assert(!inspector.inspectImage(malformedPath.string(), info));
+
+    const auto badStartsPath = root / "bad-function-starts";
+    writeFile(badStartsPath, makeThin(9, 0x1080, true, false));
+    info = {};
+    assert(inspector.inspectImage(badStartsPath.string(), info));
+    assert(!mosaic::loader::MachO32FunctionStarts::decode(badStartsPath.string(), info));
 
     std::error_code ignored;
     std::filesystem::remove_all(root, ignored);
