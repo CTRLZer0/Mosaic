@@ -8,6 +8,7 @@
  * CPU/Metal execution tiers. XIR is data and is never mapped as CPU executable
  * memory.
  * Changelog:
+ * - 2026-09-01: expose field-wise structural equality for cache/admission reuse.
  * - 2026-08-31: introduce common XIR/XEC state contract.
  */
 #pragma once
@@ -44,6 +45,8 @@ struct XIRInstruction {
     uint32_t source0 = 0;
     uint32_t source1 = 0;
     uint64_t immediate = 0;
+
+    [[nodiscard]] bool operator==(const XIRInstruction&) const noexcept = default;
 };
 
 static_assert(std::is_trivially_copyable_v<XIRInstruction>);
