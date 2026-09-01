@@ -1,15 +1,17 @@
 mosaic_add_module(mosaic_exec DEPS core loader)
 
-# MosaicXEC is being extracted incrementally. In external mode, stop compiling
-# the portable XIR implementations already owned by the standalone package and
-# consume them through its public CMake target. The remaining Mosaic-specific
-# gateway/runtime integration stays local until its corresponding backend layer
-# has moved, avoiding a disruptive all-at-once migration.
+# In external mode MosaicXEC is the sole implementation owner for XIR/XEC.
+# Mosaic keeps the broader execution-provider module for non-XEC facilities, but
+# no local XEC/XIR translation unit is compiled into the process. The external
+# include surface is ordered before Mosaic's historical copies so consumers
+# cannot accidentally compile against a stale local XEC declaration.
 if(MOSAIC_USE_EXTERNAL_XEC)
     get_target_property(_mosaic_exec_sources mosaic_exec SOURCES)
     list(FILTER _mosaic_exec_sources EXCLUDE REGEX
-        ".*/(XIRAnalysis|XIRArtifactIdentity|XIRDataflow|XIRLiveness|XIRMemoryFootprint|XIRRegisterUsage|XECTranslationCache)\\.cpp$")
+        ".*/(XEC.*|XIR.*)\\.cpp$")
     set_property(TARGET mosaic_exec PROPERTY SOURCES "${_mosaic_exec_sources}")
+    target_include_directories(mosaic_exec BEFORE PUBLIC
+        "$<TARGET_PROPERTY:mosaicxec::core,INTERFACE_INCLUDE_DIRECTORIES>")
     target_link_libraries(mosaic_exec PUBLIC mosaicxec::core)
 endif()
 
