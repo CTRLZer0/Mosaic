@@ -2,16 +2,17 @@
  * Mosaic — bundle-local translated AOT preparation.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: x86-64 producer facade over Mosaic's shared pre-execution AOT
+ * preparation lifecycle. Cache/stamp/publication policy lives in src/aot.
  */
 #include <mosaic/dbt/TranslatedAOTPreparation.h>
 
 #include <filesystem>
-#include <mutex>
 #include <string_view>
 
-#include <mosaic/aot/AOTMetadata.h>
+#include <mosaic/aot/AOTArtifactPreparation.h>
 #include <mosaic/dbt/TranslatedAOT.h>
-#include <mosaic/process/ApplicationBundle.h>
 
 namespace mosaic::dbt {
 namespace {
@@ -36,48 +37,28 @@ bool validTranslatedImage(const std::filesystem::path& path) {
 
 core::Status TranslatedAOTPreparationService::ensureForBundle(
     const std::string& bundlePath, TranslatedAOTPreparationResult& result) const {
-    static std::mutex preparationMutex;
-    std::lock_guard lock(preparationMutex);
-
-    process::ApplicationInfo application;
-    process::ApplicationBundle inspector;
-    auto status = inspector.inspect(bundlePath, application);
-    if (!status) return status;
-
-    aot::AOTSourceStamp stamp;
-    status = aot::aotSourceStamp(application.executablePath, stamp);
-    if (!status) return status;
-    const aot::AOTMetadata expectedMetadata{kTranslatedAOTCacheVersion, stamp};
-
-    const std::filesystem::path imagePath =
-        std::filesystem::path(application.bundlePath) / kRelativeImagePath;
-    const std::filesystem::path metadataPath =
-        std::filesystem::path(application.bundlePath) / kRelativeMetadataPath;
     result = {};
-    result.imagePath = imagePath.string();
 
-    aot::AOTMetadata storedMetadata;
-    if (validTranslatedImage(imagePath) &&
-        aot::loadAOTMetadata(metadataPath, storedMetadata) &&
-        aot::aotMetadataMatches(storedMetadata, stamp, kTranslatedAOTCacheVersion)) {
-        return core::Status::ok();
-    }
+    X86AOTCompileReport compileReport;
+    aot::AOTArtifactPreparationSpec spec;
+    spec.relativeImagePath = kRelativeImagePath;
+    spec.relativeMetadataPath = kRelativeMetadataPath;
+    spec.formatVersion = kTranslatedAOTCacheVersion;
+    spec.validateArtifact = validTranslatedImage;
+    spec.buildArtifact = [&compileReport](
+        const std::string& executablePath,
+        const std::filesystem::path& unpublishedPath) {
+        return X86AOTCompiler().compileMachOUnpublished(
+            executablePath, unpublishedPath.string(), compileReport);
+    };
 
-    std::error_code error;
-    std::filesystem::create_directories(imagePath.parent_path(), error);
-    if (error) {
-        return core::Status::error(core::StatusCode::InternalError,
-                                   "unable to create translated AOT directory");
-    }
-
-    X86AOTCompiler compiler;
-    status = compiler.compileMachO(application.executablePath, imagePath.string(),
-                                   result.compileReport);
-    if (!status) return status;
-    status = aot::writeAOTMetadataAtomically(metadataPath, expectedMetadata);
-    if (!status) return status;
-    result.generated = true;
-    return core::Status::ok();
+    aot::AOTArtifactPreparationResult prepared;
+    const auto status = aot::AOTArtifactPreparationService().ensureForBundle(
+        bundlePath, spec, prepared);
+    result.imagePath = prepared.imagePath;
+    result.generated = prepared.generated;
+    if (prepared.generated) result.compileReport = compileReport;
+    return status;
 }
 
 }  // namespace mosaic::dbt
