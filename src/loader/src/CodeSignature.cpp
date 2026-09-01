@@ -3,8 +3,14 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Changelog:
+ * - 2026-09-01: reuse core checked arithmetic for signature tables, hash spans
+ *   and page offsets; avoid overflow-prone ceil division.
  */
 #include <mosaic/loader/CodeSignature.h>
+
+#include <mosaic/core/CheckedArithmetic.h>
 
 #include <CommonCrypto/CommonDigest.h>
 
@@ -37,10 +43,6 @@ constexpr size_t kCodeDirectoryCodeLimit64End = 64;
 constexpr size_t kSuperBlobHeaderSize = 12;
 constexpr size_t kBlobIndexSize = 8;
 constexpr size_t kGenericBlobHeaderSize = 8;
-
-bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
-    return offset <= limit && size <= limit - offset;
-}
 
 uint32_t readBig32(std::span<const uint8_t> bytes, size_t offset) {
     return (static_cast<uint32_t>(bytes[offset]) << 24U) |
@@ -155,10 +157,16 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
         return invalid("CodeDirectory hash size does not match SHA-256 hash type");
     if (directory.codeLimit > fileSlice.size())
         return invalid("CodeDirectory code limit exceeds Mach-O slice bounds");
-    if (!rangeFits(hashOffset,
-                   static_cast<uint64_t>(directory.codeSlotCount) * directory.hashSize,
-                   blob.size()) ||
-        static_cast<uint64_t>(directory.specialSlotCount) * directory.hashSize > hashOffset) {
+
+    uint64_t codeHashBytes = 0;
+    uint64_t specialHashBytes = 0;
+    if (!core::checkedMultiply(static_cast<uint64_t>(directory.codeSlotCount),
+                               static_cast<uint64_t>(directory.hashSize), codeHashBytes) ||
+        !core::checkedMultiply(static_cast<uint64_t>(directory.specialSlotCount),
+                               static_cast<uint64_t>(directory.hashSize), specialHashBytes) ||
+        !core::rangeFits(static_cast<uint64_t>(hashOffset), codeHashBytes,
+                         static_cast<uint64_t>(blob.size())) ||
+        specialHashBytes > hashOffset) {
         return invalid("CodeDirectory hash slots exceed blob bounds");
     }
 
@@ -166,20 +174,30 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
                                            ? std::max<uint64_t>(directory.codeLimit, 1)
                                            : directory.pageSize;
     const uint64_t expectedSlots = directory.codeLimit == 0
-                                       ? 0
-                                       : (directory.codeLimit + effectivePageSize - 1) /
-                                             effectivePageSize;
+        ? 0
+        : directory.codeLimit / effectivePageSize +
+              (directory.codeLimit % effectivePageSize != 0 ? 1 : 0);
     if (expectedSlots != directory.codeSlotCount)
         return invalid("CodeDirectory code-slot count does not match its code limit");
 
     for (uint32_t slot = 0; slot < directory.codeSlotCount; ++slot) {
-        const uint64_t pageOffset = static_cast<uint64_t>(slot) * effectivePageSize;
+        uint64_t pageOffset = 0;
+        uint64_t hashSlotOffset = 0;
+        if (!core::checkedMultiply(static_cast<uint64_t>(slot), effectivePageSize, pageOffset) ||
+            pageOffset > directory.codeLimit ||
+            !core::checkedMultiply(static_cast<uint64_t>(slot),
+                                   static_cast<uint64_t>(directory.hashSize), hashSlotOffset) ||
+            !core::checkedAdd(static_cast<uint64_t>(hashOffset), hashSlotOffset,
+                              hashSlotOffset)) {
+            return invalid("CodeDirectory slot offset overflows its validated layout");
+        }
+
         const uint64_t pageLength =
             std::min<uint64_t>(effectivePageSize, directory.codeLimit - pageOffset);
-        const auto digest = sha256(fileSlice.subspan(pageOffset, pageLength));
+        const auto digest = sha256(fileSlice.subspan(
+            static_cast<size_t>(pageOffset), static_cast<size_t>(pageLength)));
         const auto expected = blob.subspan(
-            hashOffset + static_cast<uint64_t>(slot) * directory.hashSize,
-            directory.hashSize);
+            static_cast<size_t>(hashSlotOffset), directory.hashSize);
         if (!std::equal(expected.begin(), expected.end(), digest.begin())) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "CodeDirectory page hash mismatch at slot " +
@@ -207,10 +225,12 @@ core::Status parseEmbeddedSignatureBlobs(
 
     const uint32_t length = readBig32(signature, 4);
     const uint32_t count = readBig32(signature, 8);
-    if (length < kSuperBlobHeaderSize || length > signature.size() ||
-        !rangeFits(kSuperBlobHeaderSize,
-                   static_cast<uint64_t>(count) * kBlobIndexSize,
-                   length)) {
+    uint64_t indexTableBytes = 0;
+    if (!core::checkedMultiply(static_cast<uint64_t>(count),
+                               static_cast<uint64_t>(kBlobIndexSize), indexTableBytes) ||
+        length < kSuperBlobHeaderSize || length > signature.size() ||
+        !core::rangeFits(static_cast<uint64_t>(kSuperBlobHeaderSize), indexTableBytes,
+                         static_cast<uint64_t>(length))) {
         return invalid("embedded signature SuperBlob table is truncated");
     }
     signature = signature.first(length);
@@ -218,17 +238,22 @@ core::Status parseEmbeddedSignatureBlobs(
     try {
         out.reserve(count);
         for (uint32_t index = 0; index < count; ++index) {
-            const uint64_t entryOffset =
-                kSuperBlobHeaderSize + static_cast<uint64_t>(index) * kBlobIndexSize;
-            const uint32_t slot = readBig32(signature, entryOffset);
-            const uint32_t blobOffset = readBig32(signature, entryOffset + 4);
-            if (!rangeFits(blobOffset, kGenericBlobHeaderSize, signature.size()))
+            uint64_t entryOffset = 0;
+            if (!core::checkedMultiply(static_cast<uint64_t>(index),
+                                       static_cast<uint64_t>(kBlobIndexSize), entryOffset) ||
+                !core::checkedAdd(static_cast<uint64_t>(kSuperBlobHeaderSize), entryOffset,
+                                  entryOffset)) {
+                return invalid("embedded signature blob index offset overflows");
+            }
+            const uint32_t slot = readBig32(signature, static_cast<size_t>(entryOffset));
+            const uint32_t blobOffset = readBig32(signature, static_cast<size_t>(entryOffset + 4));
+            if (!core::rangeFits(blobOffset, kGenericBlobHeaderSize, signature.size()))
                 return invalid("embedded signature blob index exceeds SuperBlob bounds");
 
             const uint32_t magic = readBig32(signature, blobOffset);
             const uint32_t blobLength = readBig32(signature, blobOffset + 4);
             if (blobLength < kGenericBlobHeaderSize ||
-                !rangeFits(blobOffset, blobLength, signature.size())) {
+                !core::rangeFits(blobOffset, blobLength, signature.size())) {
                 return invalid("embedded signature blob exceeds SuperBlob bounds");
             }
             out.push_back({
@@ -256,13 +281,13 @@ core::Status CodeSignatureVerifier::verify(const std::string& path,
     std::vector<uint8_t> fileBytes;
     auto status = readFile(path, fileBytes);
     if (!status) return status;
-    if (!rangeFits(image.sliceOffset, image.sliceSize, fileBytes.size()))
+    if (!core::rangeFits(image.sliceOffset, image.sliceSize, fileBytes.size()))
         return invalid("Mach-O slice exceeds signed file bounds");
 
     const auto fileSlice = std::span<const uint8_t>(fileBytes).subspan(
         image.sliceOffset, image.sliceSize);
     const auto signatureRange = *image.codeSignature;
-    if (!rangeFits(signatureRange.fileOffset, signatureRange.size, fileSlice.size()))
+    if (!core::rangeFits(signatureRange.fileOffset, signatureRange.size, fileSlice.size()))
         return invalid("embedded signature range is invalid");
 
     std::vector<EmbeddedSignatureBlobView> blobs;
