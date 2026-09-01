@@ -25,6 +25,14 @@ core::Status unsupported(const char* message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
 }
 
+bool is64Bit(X86OperandWidth width) {
+    return width == X86OperandWidth::Bits64;
+}
+
+uint64_t normalizedImmediate(X86OperandWidth width, uint64_t value) {
+    return is64Bit(width) ? value : static_cast<uint32_t>(value);
+}
+
 core::Status hostRegisterFor(const RegisterAssignment& assignment,
                              X86Register guest, uint8_t& host) {
     const uint8_t index = static_cast<uint8_t>(guest);
@@ -42,11 +50,22 @@ core::Status appendWord(core::Status status, uint32_t word,
     return core::Status::ok();
 }
 
-core::Status copyRegister(uint8_t destination, uint8_t source,
-                          std::vector<uint32_t>& words) {
+core::Status copyRegister64(uint8_t destination, uint8_t source,
+                            std::vector<uint32_t>& words) {
     uint32_t word = 0;
     return appendWord(AArch64Encoder::orr64(destination, 31U, source, word),
                       word, words);
+}
+
+core::Status copyIntegerRegister(X86OperandWidth width,
+                                 uint8_t destination,
+                                 uint8_t source,
+                                 std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    return appendWord(
+        is64Bit(width) ? AArch64Encoder::orr64(destination, 31U, source, word)
+                       : AArch64Encoder::orr32(destination, 31U, source, word),
+        word, words);
 }
 
 core::Status materializeHostAddress(uint8_t guestAddressRegister,
@@ -136,7 +155,7 @@ core::Status emitEffectiveGuestAddress(const X86MemoryAddress& memory,
         uint8_t base = 0;
         auto status = hostRegisterFor(assignment, memory.base, base);
         if (!status) return status;
-        status = copyRegister(address, base, words);
+        status = copyRegister64(address, base, words);
         if (!status) return status;
         initialized = true;
     }
@@ -190,8 +209,20 @@ core::Status loadMemoryOperand(const X86Instruction& instruction,
     if (!status) return status;
     uint32_t word = 0;
     return appendWord(
-        AArch64Encoder::load64(target, exec::kAArch64AddressScratchRegister,
-                               0U, word),
+        is64Bit(instruction.width)
+            ? AArch64Encoder::load64(target, exec::kAArch64AddressScratchRegister, 0U, word)
+            : AArch64Encoder::load32(target, exec::kAArch64AddressScratchRegister, 0U, word),
+        word, words);
+}
+
+core::Status storeIntegerValue(X86OperandWidth width,
+                               uint8_t source,
+                               std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    return appendWord(
+        is64Bit(width)
+            ? AArch64Encoder::store64(source, exec::kAArch64AddressScratchRegister, 0U, word)
+            : AArch64Encoder::store32(source, exec::kAArch64AddressScratchRegister, 0U, word),
         word, words);
 }
 
@@ -234,7 +265,7 @@ core::Status emitIndirectTarget(const X86Instruction& instruction,
         uint8_t source = 0;
         auto status = hostRegisterFor(assignment, instruction.source, source);
         if (!status) return status;
-        status = copyRegister(target, source, words);
+        status = copyRegister64(target, source, words);
         if (!status) return status;
         if (afterCallPush && instruction.source == X86Register::RSP) {
             uint32_t word = 0;
@@ -386,48 +417,58 @@ core::Status conditionSelection(X86Condition condition,
     return core::Status::ok();
 }
 
-core::Status emitALURegisterOperation(X86Opcode opcode,
+core::Status emitALURegisterOperation(const X86Instruction& instruction,
                                       uint8_t destination,
                                       uint8_t left,
                                       uint8_t right,
                                       std::vector<uint32_t>& words,
                                       LocalFlagsProducer& producer) {
+    const bool wide = is64Bit(instruction.width);
     uint32_t word = 0;
     core::Status status;
-    switch (opcode) {
-        case X86Opcode::Add64:
+    switch (instruction.opcode) {
+        case X86Opcode::Add:
             status = appendWord(
-                AArch64Encoder::addsRegister64(destination, left, right, word),
+                wide ? AArch64Encoder::addsRegister64(destination, left, right, word)
+                     : AArch64Encoder::addsRegister32(destination, left, right, word),
                 word, words);
             producer = LocalFlagsProducer::Add;
             return status;
-        case X86Opcode::Subtract64:
+        case X86Opcode::Subtract:
             status = appendWord(
-                AArch64Encoder::subsRegister64(destination, left, right, word),
+                wide ? AArch64Encoder::subsRegister64(destination, left, right, word)
+                     : AArch64Encoder::subsRegister32(destination, left, right, word),
                 word, words);
             producer = LocalFlagsProducer::Subtract;
             return status;
-        case X86Opcode::And64:
+        case X86Opcode::And:
             status = appendWord(
-                AArch64Encoder::andsRegister64(destination, left, right, word),
+                wide ? AArch64Encoder::andsRegister64(destination, left, right, word)
+                     : AArch64Encoder::andsRegister32(destination, left, right, word),
                 word, words);
             producer = LocalFlagsProducer::Logical;
             return status;
-        case X86Opcode::Or64:
-            status = appendWord(AArch64Encoder::orr64(destination, left, right, word),
-                                word, words);
+        case X86Opcode::Or:
+            status = appendWord(
+                wide ? AArch64Encoder::orr64(destination, left, right, word)
+                     : AArch64Encoder::orr32(destination, left, right, word),
+                word, words);
             if (!status) return status;
             status = appendWord(
-                AArch64Encoder::andsRegister64(31U, destination, destination, word),
+                wide ? AArch64Encoder::andsRegister64(31U, destination, destination, word)
+                     : AArch64Encoder::andsRegister32(31U, destination, destination, word),
                 word, words);
             producer = LocalFlagsProducer::Logical;
             return status;
-        case X86Opcode::Xor64:
-            status = appendWord(AArch64Encoder::eor64(destination, left, right, word),
-                                word, words);
+        case X86Opcode::Xor:
+            status = appendWord(
+                wide ? AArch64Encoder::eor64(destination, left, right, word)
+                     : AArch64Encoder::eor32(destination, left, right, word),
+                word, words);
             if (!status) return status;
             status = appendWord(
-                AArch64Encoder::andsRegister64(31U, destination, destination, word),
+                wide ? AArch64Encoder::andsRegister64(31U, destination, destination, word)
+                     : AArch64Encoder::andsRegister32(31U, destination, destination, word),
                 word, words);
             producer = LocalFlagsProducer::Logical;
             return status;
@@ -461,7 +502,8 @@ core::Status emitALUInstruction(const X86Instruction& instruction,
 
     if (instruction.hasImmediateOperand) {
         status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
-                                     instruction.immediate, words);
+                                     normalizedImmediate(instruction.width,
+                                                         instruction.immediate), words);
         if (!status) return status;
         right = exec::kAArch64DynamicTargetRegister;
     } else if (instruction.hasMemoryOperand && !memoryDestination) {
@@ -474,16 +516,11 @@ core::Status emitALUInstruction(const X86Instruction& instruction,
         if (!status) return status;
     }
 
-    status = emitALURegisterOperation(instruction.opcode, destination, left, right,
+    status = emitALURegisterOperation(instruction, destination, left, right,
                                       words, producer);
     if (!status) return status;
-
     if (!memoryDestination) return core::Status::ok();
-    uint32_t word = 0;
-    return appendWord(
-        AArch64Encoder::store64(destination,
-                                exec::kAArch64AddressScratchRegister, 0U, word),
-        word, words);
+    return storeIntegerValue(instruction.width, destination, words);
 }
 
 core::Status emitCompareOperands(const X86Instruction& instruction,
@@ -515,10 +552,14 @@ core::Status emitCompareOperands(const X86Instruction& instruction,
         right = exec::kAArch64DynamicTargetRegister;
     }
 
+    const bool wide = is64Bit(instruction.width);
     uint32_t word = 0;
     return appendWord(
-        logicalTest ? AArch64Encoder::andsRegister64(31U, left, right, word)
-                    : AArch64Encoder::subsRegister64(31U, left, right, word),
+        logicalTest
+            ? (wide ? AArch64Encoder::andsRegister64(31U, left, right, word)
+                    : AArch64Encoder::andsRegister32(31U, left, right, word))
+            : (wide ? AArch64Encoder::subsRegister64(31U, left, right, word)
+                    : AArch64Encoder::subsRegister32(31U, left, right, word)),
         word, words);
 }
 
@@ -538,12 +579,16 @@ core::Status emitCompareImmediate(const X86Instruction& instruction,
     }
 
     status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
-                                 instruction.immediate, words);
+                                 normalizedImmediate(instruction.width,
+                                                     instruction.immediate), words);
     if (!status) return status;
     uint32_t word = 0;
     return appendWord(
-        AArch64Encoder::subsRegister64(31U, left,
-                                       exec::kAArch64DynamicTargetRegister, word),
+        is64Bit(instruction.width)
+            ? AArch64Encoder::subsRegister64(31U, left,
+                                             exec::kAArch64DynamicTargetRegister, word)
+            : AArch64Encoder::subsRegister32(31U, left,
+                                             exec::kAArch64DynamicTargetRegister, word),
         word, words);
 }
 
@@ -567,8 +612,8 @@ core::Status emitConditionalTarget(const X86Instruction& instruction,
 
     if (selection.constant) {
         if (!selection.value) {
-            return copyRegister(exec::kAArch64DynamicTargetRegister,
-                                exec::kAArch64AddressScratchRegister, words);
+            return copyRegister64(exec::kAArch64DynamicTargetRegister,
+                                  exec::kAArch64AddressScratchRegister, words);
         }
         return core::Status::ok();
     }
@@ -613,103 +658,96 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 block.hostWords.push_back(AArch64Encoder::nop());
                 break;
 
-            case X86Opcode::MoveImmediate64:
+            case X86Opcode::MoveImmediate:
                 if (instruction.hasMemoryOperand) {
                     status = materializeMemoryHostAddress(instruction.memory, instruction,
                                                           assignment, block.hostWords);
                     if (!status) return status;
                     status = emitMoveImmediate64(exec::kAArch64ValueScratchRegister,
-                                                 instruction.immediate, block.hostWords);
+                                                 normalizedImmediate(instruction.width,
+                                                                     instruction.immediate),
+                                                 block.hostWords);
                     if (!status) return status;
-                    status = appendWord(
-                        AArch64Encoder::store64(exec::kAArch64ValueScratchRegister,
-                                                exec::kAArch64AddressScratchRegister,
-                                                0U, word),
-                        word, block.hostWords);
+                    status = storeIntegerValue(instruction.width,
+                                               exec::kAArch64ValueScratchRegister,
+                                               block.hostWords);
                     if (!status) return status;
                     break;
                 }
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
-                status = emitMoveImmediate64(destination, instruction.immediate,
+                status = emitMoveImmediate64(destination,
+                                             normalizedImmediate(instruction.width,
+                                                                 instruction.immediate),
                                              block.hostWords);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::MoveRegister64:
+            case X86Opcode::MoveRegister:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
-                status = copyRegister(destination, source, block.hostWords);
+                status = copyIntegerRegister(instruction.width, destination, source,
+                                             block.hostWords);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::MoveLoad64:
+            case X86Opcode::MoveLoad:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
-                status = materializeMemoryHostAddress(instruction.memory, instruction,
-                                                      assignment, block.hostWords);
-                if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::load64(destination,
-                                           exec::kAArch64AddressScratchRegister,
-                                           0U, word),
-                    word, block.hostWords);
+                status = loadMemoryOperand(instruction, assignment, destination,
+                                           block.hostWords);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::MoveStore64:
+            case X86Opcode::MoveStore:
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
                 status = materializeMemoryHostAddress(instruction.memory, instruction,
                                                       assignment, block.hostWords);
                 if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::store64(source,
-                                            exec::kAArch64AddressScratchRegister,
-                                            0U, word),
-                    word, block.hostWords);
+                status = storeIntegerValue(instruction.width, source, block.hostWords);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::Lea64:
+            case X86Opcode::Lea:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
                 status = emitEffectiveGuestAddress(instruction.memory, instruction,
                                                    assignment, block.hostWords);
                 if (!status) return status;
-                status = copyRegister(destination,
-                                      exec::kAArch64AddressScratchRegister,
-                                      block.hostWords);
+                status = copyIntegerRegister(instruction.width, destination,
+                                             exec::kAArch64AddressScratchRegister,
+                                             block.hostWords);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::Add64:
-            case X86Opcode::Subtract64:
-            case X86Opcode::And64:
-            case X86Opcode::Or64:
-            case X86Opcode::Xor64:
+            case X86Opcode::Add:
+            case X86Opcode::Subtract:
+            case X86Opcode::And:
+            case X86Opcode::Or:
+            case X86Opcode::Xor:
                 status = emitALUInstruction(instruction, assignment,
                                             block.hostWords, localFlags);
                 if (!status) return status;
                 break;
 
-            case X86Opcode::Compare64:
+            case X86Opcode::Compare:
                 status = emitCompareOperands(instruction, assignment, false,
                                              block.hostWords);
                 if (!status) return status;
                 localFlags = LocalFlagsProducer::Compare;
                 break;
 
-            case X86Opcode::CompareImmediate64:
+            case X86Opcode::CompareImmediate:
                 status = emitCompareImmediate(instruction, assignment,
                                               block.hostWords);
                 if (!status) return status;
                 localFlags = LocalFlagsProducer::Compare;
                 break;
 
-            case X86Opcode::Test64:
+            case X86Opcode::Test:
                 status = emitCompareOperands(instruction, assignment, true,
                                              block.hostWords);
                 if (!status) return status;
@@ -720,8 +758,8 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
                 if (instruction.source == X86Register::RSP) {
-                    status = copyRegister(exec::kAArch64DynamicTargetRegister,
-                                          source, block.hostWords);
+                    status = copyRegister64(exec::kAArch64DynamicTargetRegister,
+                                            source, block.hostWords);
                     if (!status) return status;
                     source = exec::kAArch64DynamicTargetRegister;
                 }
@@ -753,9 +791,9 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                     if (!status) return status;
                     status = advanceGuestStack(8U, assignment, block.hostWords);
                     if (!status) return status;
-                    status = copyRegister(assignment.guestStackRegister,
-                                          exec::kAArch64DynamicTargetRegister,
-                                          block.hostWords);
+                    status = copyRegister64(assignment.guestStackRegister,
+                                            exec::kAArch64DynamicTargetRegister,
+                                            block.hostWords);
                     if (!status) return status;
                     break;
                 }
@@ -773,8 +811,8 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 uint8_t base = 0;
                 status = hostRegisterFor(assignment, X86Register::RBP, base);
                 if (!status) return status;
-                status = copyRegister(assignment.guestStackRegister, base,
-                                      block.hostWords);
+                status = copyRegister64(assignment.guestStackRegister, base,
+                                        block.hostWords);
                 if (!status) return status;
                 status = materializeHostAddress(assignment.guestStackRegister,
                                                 block.hostWords);
