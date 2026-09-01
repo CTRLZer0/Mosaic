@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: compact executor-side projection of pre-launch external targets.
- * The table contains no resolver/codegen policy; it only records guest PCs and
- * the host install-name/symbol identities selected before guest launch.
+ * The table contains no resolver/codegen policy; it only records guest PCs,
+ * host symbol identities and validated call-shape metadata selected before
+ * guest launch.
  */
 #pragma once
 
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/dbt/TranslatedBridgeABI.h>
 
 namespace mosaic::dbt {
 
@@ -29,12 +31,14 @@ struct TranslatedBridgeRecord {
     uint64_t guestPC = 0;
     std::string installName;
     std::string symbolName;
+    TranslatedBridgeABI abi;
 };
 
 struct TranslatedBridgeTableData {
     std::vector<TranslatedBridgeRecord> records;
 };
 
+core::Status validateTranslatedBridgeABI(const TranslatedBridgeABI& abi);
 core::Status validateTranslatedBridgeTable(
     const TranslatedBridgeTableData& table);
 
