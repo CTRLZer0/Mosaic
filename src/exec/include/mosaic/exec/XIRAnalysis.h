@@ -4,10 +4,12 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: validation, side-effect, and workload analysis for XIR. The analysis
- * is backend neutral and feeds frontend validation, cache invalidation,
- * profiling, and tier selection.
+ * Module: validation, side-effect, operand-access and workload analysis for
+ * XIR. Backend-neutral instruction semantics feed frontend validation, register
+ * liveness, dataflow scheduling, cache invalidation, profiling and tier choice.
  * Changelog:
+ * - 2026-09-01: centralize opcode register/predicate access semantics for
+ *   validation, liveness and dataflow consumers.
  * - 2026-08-31: add structural XIR validation at frontend boundaries.
  */
 #pragma once
@@ -43,6 +45,23 @@ enum class XIREffect : uint32_t {
 [[nodiscard]] constexpr bool hasEffect(XIREffect value, XIREffect effect) noexcept {
     return static_cast<uint32_t>(value & effect) != 0;
 }
+
+/// Canonical register/predicate operand semantics for one XIR instruction.
+/// Register masks are valid only when `validRegisters` is true. Keeping this in
+/// one place prevents validation, liveness and dataflow scheduling from drifting
+/// as the XIR opcode set evolves.
+struct XIRInstructionAccess {
+    uint32_t readRegisterMask = 0;
+    uint32_t writeRegisterMask = 0;
+    bool readsPredicate = false;
+    bool writesPredicate = false;
+    bool dataflowEligible = false;
+    bool validOpcode = true;
+    bool validRegisters = true;
+};
+
+[[nodiscard]] XIRInstructionAccess xirInstructionAccess(
+    const XIRInstruction& instruction) noexcept;
 
 enum class XIRValidationError : uint8_t {
     None = 0,
