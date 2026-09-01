@@ -8,6 +8,7 @@
 #include <iostream>
 
 #include <mosaic/codegen/AArch64Encoder.h>
+#include <mosaic/dbt/DarwinX86BridgeABI.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/dbt/X86_64Decoder.h>
 #include <mosaic/exec/AArch64ExecutionABI.h>
@@ -117,6 +118,34 @@ int main() {
                     block.dynamicTargetHostRegister ==
                         mosaic::exec::kAArch64DynamicTargetRegister,
                 "conditional target remains selected before returning to AOT dispatcher");
+    }
+
+    {
+        const auto memcpyABI = darwinX86BridgeABIForSymbol("_memcpy");
+        require(memcpyABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    memcpyABI.result == TranslatedBridgeValueClass::GPR &&
+                    memcpyABI.argumentCount == 3 &&
+                    memcpyABI.arguments[0] == TranslatedBridgeValueClass::GPR &&
+                    memcpyABI.arguments[1] == TranslatedBridgeValueClass::GPR &&
+                    memcpyABI.arguments[2] == TranslatedBridgeValueClass::GPR,
+                "pre-launch bridge catalog describes common Darwin C ABI exactly");
+
+        const auto messageABI = darwinX86BridgeABIForSymbol("_objc_msgSend");
+        require(messageABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64ObjectiveCMessage &&
+                    messageABI.runtimeSignature &&
+                    messageABI.result == TranslatedBridgeValueClass::Dynamic &&
+                    messageABI.argumentCount == 2,
+                "objc_msgSend uses selector-specific runtime ABI instead of a guessed prototype");
+
+        const auto unknownABI =
+            darwinX86BridgeABIForSymbol("_mosaic_unknown_external_symbol");
+        require(unknownABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::Unspecified &&
+                    unknownABI.result == TranslatedBridgeValueClass::Unknown &&
+                    unknownABI.argumentCount == 0,
+                "unknown host imports remain fail-closed and untyped");
     }
 
     std::cout << "x86 compiler glue contracts passed\n";
