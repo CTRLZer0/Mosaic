@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <unistd.h>
 
@@ -29,13 +30,6 @@ constexpr uint32_t kLoadDylib = 0x0cU;
 constexpr uint32_t kIdDylib = 0x0dU;
 constexpr uint32_t kLoadWeakDylib = 0x80000018U;
 constexpr uint32_t kRPath = 0x8000001cU;
-
-void appendLE32(std::vector<uint8_t>& bytes, uint32_t value) {
-    bytes.push_back(static_cast<uint8_t>(value));
-    bytes.push_back(static_cast<uint8_t>(value >> 8U));
-    bytes.push_back(static_cast<uint8_t>(value >> 16U));
-    bytes.push_back(static_cast<uint8_t>(value >> 24U));
-}
 
 void putLE32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
     bytes[offset + 0U] = static_cast<uint8_t>(value);
