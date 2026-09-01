@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guardrails for Hosted WebKit integration with Mosaic's WindowServer presentation hierarchy."""
+"""Guardrails for Hosted WebKit integration with Mosaic's current mobile-host presentation."""
 
 from pathlib import Path
 
@@ -29,8 +29,7 @@ presentation = read(HOST / "MosaicGuestConsoleController+HostedWebViewPresentati
 qt_windows = read(CONSOLE / "MosaicGuestConsoleController+QtWindows.mm")
 controller = read(CONSOLE / "MosaicGuestConsoleController.mm")
 
-# Hosted WebKit must participate in the existing guest presentation container,
-# not mount an independent fullscreen view on the controller root.
+# Hosted WebKit must use the same guest canvas that current main already uses.
 require(composition, "MosaicGuestConsoleController+HostedWebViewPresentation.inc",
         "host composition")
 for token in ("guestSurfaceView", "guestCanvasView", "MosaicHostedActivateGuestCanvas"):
@@ -40,51 +39,54 @@ require(controller, "[self.guestSurfaceView addSubview:self.guestCanvasView]",
 forbid(presentation, "manager.owner.view insertSubview", "parallel root presentation")
 forbid(presentation, "owner.view insertSubview", "parallel root presentation")
 
-# Geometry has one owner. Hosted WebKit stores the guest-logical rectangle and
-# asks WindowServer's existing mapper for the derived UIKit rectangle.
-require(qt_windows, "mosaic_qtHostFrameForLogicalFrame", "WindowServer geometry")
+# Geometry must reuse the mapper that exists in current main. WebKit may retain
+# its own child-local rectangle, but it must not implement a second scale/aspect
+# formula or mutate WindowServer state.
+require(qt_windows, "mosaic_qtHostFrameForLogicalFrame", "current-main geometry")
 for token in (
-    "MosaicHostedWebViewPresentationMetadata",
-    "MOSAICHostedWebViewPresentationContext",
+    "MOSAICHostedWebViewPresentationMetadata",
     "logicalFrame",
-    "logicalScreenSize",
+    "MosaicHostedObserveLogicalScreenSize",
     "mosaic_qtHostFrameForLogicalFrame:metadata.logicalFrame",
-    "screenSize:screenSize",
+    "screenSize:logicalScreenSize",
 ):
     require(presentation, token, "shared guest-to-host geometry")
-require(presentation, "if (state.fillsHostView) return canvas.bounds;",
-        "fullscreen canvas geometry")
-require(presentation, "return CGSizeZero;", "no synthetic logical-screen fallback")
+require(presentation, "hostFrame = canvas.bounds;", "fullscreen canvas geometry")
 forbid(presentation, "MIN(bounds.width", "duplicated scaling formula")
 forbid(presentation, "MAX(bounds.width", "duplicated scaling formula")
-forbid(presentation, "CGSizeMake(1400", "fallback logical screen duplication")
-forbid(presentation, "return owner.guestLogicalSize", "historical fallback reuse")
+forbid(presentation, "WindowMutation", "WebKit-owned WindowServer mutation")
+forbid(presentation, "createWindow(", "WebKit-owned WindowServer window")
 
-# AppKit's normal state presenter knows the real guest dimensions but rebuilds
-# guestCanvasView. Hosted WebKit must capture those dimensions and restore its
-# native views in the same call instead of depending on a later layout tick.
+# The controller starts with a historical 1400x900 fallback. Hosted WebKit may
+# accept logical size only from real current-main producers: visible AppKit UI
+# state, or QPA/Metal after they have promoted guestLogicalSize.
+require(presentation,
+        "return context.hasLogicalScreenSize ? context.logicalScreenSize : CGSizeZero;",
+        "no implicit logical-screen fallback")
 for token in (
     "mosaic_webkitPresentGuestState",
     "[state[@\"width\"] doubleValue]",
     "[state[@\"height\"] doubleValue]",
-    "MosaicHostedRememberLogicalSize(manager, logicalSize)",
-    "method_exchangeImplementations(currentState, replacementState)",
+    "MosaicHostedObserveLogicalScreenSize(",
+    "!self.guestImageView.hidden || !self.guestMetalView.hidden",
 ):
-    require(presentation, token, "AppKit state integration")
-
-# A WebKit-only root view may be the first source of logical dimensions. This
-# must be explicit and bounded to a single origin-aligned root, not inherited
-# accidentally from MosaicGuestConsoleController's historical 1400x900 default.
+    require(presentation, token, "real logical-size producers")
 for token in (
     "self.states.count == 1",
-    "fabs(CGRectGetMinX(metadata.logicalFrame)) <= 1.0",
-    "fabs(CGRectGetMinY(metadata.logicalFrame)) <= 1.0",
-    "MosaicHostedRememberLogicalSize(self, metadata.logicalFrame.size)",
+    "fabs(CGRectGetMinX",
+    "fabs(CGRectGetMinY",
+    "metadata.logicalFrame.size",
+    "CGSizeMake(1400",
 ):
-    require(presentation, token, "WebKit root logical-size bootstrap")
+    forbid(presentation, token, "synthetic WebKit screen bootstrap")
 
-# Rotation, split view and host resizing must be driven by the WindowServer
-# layout pass instead of a competing viewDidLayoutSubviews override.
+# Without a real logical size, an embedded WebView must not remain mounted on
+# the controller root using guest coordinates as UIKit coordinates.
+require(presentation, "[state.webView removeFromSuperview];\n            return NO;",
+        "fail-closed unresolved geometry")
+
+# Rotation, split view and host resizing chain after the current WindowServer
+# layout instead of adding another viewDidLayoutSubviews owner.
 for token in (
     "mosaic_layoutFromWindowServer",
     "mosaic_webkitLayoutFromWindowServer",
@@ -93,25 +95,23 @@ for token in (
     require(presentation, token, "shared layout lifecycle")
 forbid(presentation, "viewDidLayoutSubviews", "parallel layout owner")
 
-# WKWebView keeps UIKit input ownership. Surface-backed windows retain their
-# own existing overlay authority when present; WebKit must not invent a second
-# cross-family z-order or forward native touches through MosaicGuestInputView.
+# WKWebView keeps UIKit input ownership. If QPA/Metal is active, current main's
+# existing overlay remains authoritative; this PR must not patch TouchInputEngine
+# or add a WebKit-specific passthrough/hit-test model.
 require(presentation, "state.webView.userInteractionEnabled = YES;", "native WebKit input")
 forbid(presentation, "layer.zPosition", "parallel cross-family z-order")
-forbid(presentation, "bringSubviewToFront", "stealing WindowServer overlay order")
-forbid(presentation, "guestImageView.userInteractionEnabled = NO", "stealing surface input")
-
-# Until Mosaic has an explicit cross-family view ordering model, reattaching a
-# hosted WKWebView must be conservative: keep it behind pre-existing AppKit,
-# WindowServer and input siblings rather than making addSubview's implicit
-# front-most order part of the compatibility ABI.
+forbid(presentation, "bringSubviewToFront", "stealing current-main overlay order")
+forbid(presentation, "passthroughHandler", "parallel input routing")
 require(presentation, "[canvas insertSubview:state.webView atIndex:0];",
         "conservative unordered WebKit placement")
 forbid(presentation, "[canvas addSubview:state.webView];",
        "implicit front-most cross-family ordering")
 
-# The WebKit provider should reuse the already-associated manager during host
-# relayout rather than constructing a new runtime state as a side effect.
+# AppKit guest-state presentation rebuilds guestCanvasView. Hosted WebKit must
+# restore its native views after that existing pass, using the already-associated
+# manager rather than constructing another presentation runtime.
+require(presentation, "[self mosaic_webkitPresentGuestState:state];",
+        "current AppKit presenter first")
 require(presentation, "objc_getAssociatedObject(self, MosaicHostedWebViewManagerKey)",
         "layout manager reuse")
 
