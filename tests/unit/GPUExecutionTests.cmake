@@ -99,6 +99,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_adaptive_scheduler_test PRIVATE mosaic::exec)
     add_test(NAME xec_adaptive_scheduler_contracts COMMAND mosaic_xec_adaptive_scheduler_test)
 
+    add_executable(mosaic_xec_adaptive_metal_bridge_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_adaptive_metal_bridge_test.cpp")
+    target_link_libraries(mosaic_xec_adaptive_metal_bridge_test PRIVATE mosaic::gpuexec)
+    add_test(NAME xec_adaptive_metal_bridge_contracts COMMAND mosaic_xec_adaptive_metal_bridge_test)
+
     add_executable(mosaic_dynamic_execution_intent_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/dynamic_execution_intent_test.cpp")
     target_link_libraries(mosaic_dynamic_execution_intent_test PRIVATE mosaic::process)
