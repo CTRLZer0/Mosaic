@@ -113,4 +113,31 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_relocations_test)
     add_test(NAME android_relocations_contracts
         COMMAND mosaic_android_relocations_test)
+
+    add_executable(mosaic_android_native_symbols_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_native_symbols_test.cpp")
+    target_include_directories(mosaic_android_native_symbols_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_native_symbols_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_native_symbols_test)
+    add_test(NAME android_native_symbols_contracts
+        COMMAND mosaic_android_native_symbols_test)
+
+    add_executable(mosaic_android_native_relocator_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_native_relocator_test.cpp")
+    target_include_directories(mosaic_android_native_relocator_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_native_relocator_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_native_relocator_test)
+    add_test(NAME android_native_relocator_contracts
+        COMMAND mosaic_android_native_relocator_test)
+
+    add_executable(mosaic_android_jni_bootstrap_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_jni_bootstrap_test.cpp")
+    target_include_directories(mosaic_android_jni_bootstrap_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_jni_bootstrap_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_jni_bootstrap_test)
+    add_test(NAME android_jni_bootstrap_contracts
+        COMMAND mosaic_android_jni_bootstrap_test)
 endif()
