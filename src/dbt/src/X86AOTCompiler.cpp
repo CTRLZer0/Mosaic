@@ -64,6 +64,26 @@ bool addBlockTarget(const loader::MappedImage& image, uint64_t target,
 core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
                                           const std::string& outputPath,
                                           X86AOTCompileReport& report) const {
+    core::AtomicFilePublisher publisher;
+    auto status = core::AtomicFilePublisher::prepare(outputPath, publisher);
+    if (!status) return status;
+
+    X86AOTCompileReport generated;
+    status = compileMachOUnpublished(executablePath,
+                                     publisher.temporaryPath().string(),
+                                     generated);
+    if (!status) return status;
+    status = publisher.commit();
+    if (!status) return status;
+
+    report = generated;
+    return core::Status::ok();
+}
+
+core::Status X86AOTCompiler::compileMachOUnpublished(
+    const std::string& executablePath,
+    const std::string& unpublishedPath,
+    X86AOTCompileReport& report) const {
     loader::MachOLoader loader;
     loader::MappedImage image;
     auto status = loader.materializeImage(executablePath, 0, image);
@@ -150,17 +170,11 @@ core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
                                    "x86 AOT compiler found no translatable code");
     }
 
-    core::AtomicFilePublisher publisher;
-    status = core::AtomicFilePublisher::prepare(outputPath, publisher);
-    if (!status) return status;
-
     TranslatedAOTImage artifact;
-    status = artifact.write(publisher.temporaryPath().string(), profile, image, blocks);
+    status = artifact.write(unpublishedPath, profile, image, blocks);
     if (!status) return status;
     TranslatedAOTDescription validation;
-    status = artifact.describe(publisher.temporaryPath().string(), validation);
-    if (!status) return status;
-    status = publisher.commit();
+    status = artifact.describe(unpublishedPath, validation);
     if (!status) return status;
 
     result.translatedBlocks = blocks.size();
