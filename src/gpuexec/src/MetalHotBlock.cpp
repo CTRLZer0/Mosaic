@@ -8,6 +8,7 @@
  * kernels. Linear blocks keep guest registers in private shader registers;
  * register-dataflow blocks use a cooperative threadgroup register file.
  * Changelog:
+ * - 2026-09-01: reuse canonical XIR content identity for all Metal artifacts.
  * - 2026-09-01: eliminate per-op device-memory register traffic in hot blocks.
  * - 2026-09-01: add explicit register-dataflow Metal lowering.
  * - 2026-09-01: introduce specialized Metal hot-block source generation.
@@ -28,7 +29,6 @@ namespace {
 
 constexpr size_t kMaximumHotBlockInstructions = 4096;
 constexpr size_t kMaximumDataflowWidth = 32;
-constexpr uint64_t kFNVOffsetBasis = 1469598103934665603ULL;
 constexpr uint64_t kFNVPrime = 1099511628211ULL;
 
 void hashWord(uint64_t& hash, uint64_t value) noexcept {
@@ -36,19 +36,6 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
         hash ^= static_cast<uint8_t>((value >> shift) & 0xffU);
         hash *= kFNVPrime;
     }
-}
-
-[[nodiscard]] uint64_t hashXIR(std::span<const exec::XIRInstruction> program) noexcept {
-    uint64_t hash = kFNVOffsetBasis;
-    hashWord(hash, program.size());
-    for (const auto& instruction : program) {
-        hashWord(hash, instruction.opcode);
-        hashWord(hash, instruction.destination);
-        hashWord(hash, instruction.source0);
-        hashWord(hash, instruction.source1);
-        hashWord(hash, instruction.immediate);
-    }
-    return hash == 0 ? 1 : hash;
 }
 
 [[nodiscard]] uint64_t dataflowHash(uint64_t contentHash) noexcept {
@@ -409,8 +396,6 @@ void emitThreadgroupInstruction(std::ostringstream& source,
            << "        localPredicate = 0u;\n"
            << "    }\n";
 
-    // Distribute live-in loads across the actual threadgroup width. No lane
-    // count assumption is required even when a block exposes only two lanes.
     uint32_t assignment = 0;
     for (uint32_t index = 0; index < 32; ++index) {
         const uint32_t bit = uint32_t{1} << index;
@@ -469,7 +454,7 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
         }
     }
 
-    const uint64_t contentHash = hashXIR(program);
+    const uint64_t contentHash = exec::hashXIRContent(program);
     result.block.contentHash = contentHash;
     result.block.functionName = makeFunctionName(contentHash, false);
     result.block.instructionCount = program.size();
@@ -530,7 +515,8 @@ MetalHotBlockBuildResult buildMetalRegisterDataflowSource(
         return result;
     }
 
-    result.block = buildDataflowSource(program, dataflow.plan, hashXIR(program));
+    result.block = buildDataflowSource(
+        program, dataflow.plan, exec::hashXIRContent(program));
     return result;
 }
 
