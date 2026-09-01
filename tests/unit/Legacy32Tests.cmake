@@ -6,6 +6,10 @@ add_executable(mosaic_legacy32_memory_test legacy32_memory_test.cpp)
 target_link_libraries(mosaic_legacy32_memory_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_memory_contracts COMMAND mosaic_legacy32_memory_test)
 
+add_executable(mosaic_legacy32_commpage_test legacy32_commpage_test.cpp)
+target_link_libraries(mosaic_legacy32_commpage_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_commpage_contracts COMMAND mosaic_legacy32_commpage_test)
+
 add_executable(mosaic_legacy32_syscall_test legacy32_syscall_test.cpp)
 target_link_libraries(mosaic_legacy32_syscall_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_syscall_contracts COMMAND mosaic_legacy32_syscall_test)
