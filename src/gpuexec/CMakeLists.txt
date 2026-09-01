@@ -1,11 +1,10 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# Keep previous/replacement session implementations as review references. Only
-# the selected implementation may define createGPUExecutionSession in the
-# archive; V3 remains HEADER_FILE_ONLY until its ObjC++ review is complete.
+# V3 is the selected Apple session. Keep both older implementations in-tree as
+# short-lived review references, but never compile more than one public factory.
 set_source_files_properties(
     src/MetalExecutionSession.mm
-    src/MetalExecutionSessionV3.mm
+    src/MetalExecutionSessionV2.mm
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 if(APPLE)
@@ -14,7 +13,7 @@ if(APPLE)
         PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties(
         src/MetalExecutionEngine.mm
-        src/MetalExecutionSessionV2.mm
+        src/MetalExecutionSessionV3.mm
         src/MetalStitchCompiler.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     find_library(MOSAIC_GPUEXEC_FOUNDATION_FRAMEWORK Foundation REQUIRED)
@@ -24,11 +23,14 @@ if(APPLE)
         "${MOSAIC_GPUEXEC_METAL_FRAMEWORK}")
 else()
     # The module still exposes deterministic unavailable backends on non-Apple
-    # hosts, but Objective-C++ Metal implementations must not be compiled.
+    # hosts, but Objective-C++ Metal implementations and the Apple-only factory
+    # bridge must not be compiled.
     set_source_files_properties(
         src/MetalExecutionEngine.mm
+        src/MetalExecutionSession.mm
         src/MetalExecutionSessionV2.mm
         src/MetalExecutionSessionV3.mm
+        src/MetalExecutionSessionV3Factory.cpp
         src/MetalStitchCompiler.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
 endif()
