@@ -69,9 +69,47 @@ int main() {
         X86Instruction instruction;
         require(static_cast<bool>(decoder.decodeOne(lea, 0x2000, instruction)),
                 "decoder accepts RIP-relative LEA");
-        require(instruction.opcode == X86Opcode::LeaRipRelative &&
-                    instruction.immediate == 0x2017,
-                "RIP-relative LEA resolves against next guest PC");
+        require(instruction.opcode == X86Opcode::Lea64 &&
+                    instruction.hasMemoryOperand && instruction.memory.ripRelative &&
+                    instruction.memory.displacement == 0x10 &&
+                    instruction.length == lea.size(),
+                "RIP-relative LEA preserves the address expression for translation");
+    }
+    {
+        // LEA RAX,[RBP + R9*4 + 0x20]
+        const std::array<uint8_t, 5> lea{0x4a, 0x8d, 0x44, 0x8d, 0x20};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(lea, 0x2100, instruction)),
+                "decoder accepts base+index*scale+disp LEA");
+        require(instruction.opcode == X86Opcode::Lea64 &&
+                    instruction.memory.base == X86Register::RBP &&
+                    instruction.memory.index == X86Register::R9 &&
+                    instruction.memory.scale == 4 &&
+                    instruction.memory.displacement == 0x20,
+                "SIB base/index/scale/displacement semantics are preserved");
+    }
+    {
+        // MOV RAX,[RIP+0x10]
+        const std::array<uint8_t, 7> mov{0x48, 0x8b, 0x05, 0x10, 0x00, 0x00, 0x00};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(mov, 0x2200, instruction)),
+                "decoder accepts RIP-relative MOV load");
+        require(instruction.opcode == X86Opcode::MoveLoad64 &&
+                    instruction.destination == X86Register::RAX &&
+                    instruction.memory.ripRelative,
+                "MOV memory load is represented independently from addressing");
+    }
+    {
+        // REX.B must not turn mod=00/rm=101 into R13; it remains RIP-relative.
+        const std::array<uint8_t, 8> jump{
+            0x41, 0xff, 0x25, 0x10, 0x00, 0x00, 0x00, 0x00};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(jump, 0x2300, instruction)),
+                "decoder accepts indirect RIP-relative JMP with redundant REX.B");
+        require(instruction.opcode == X86Opcode::JumpIndirect64 &&
+                    instruction.hasMemoryOperand && instruction.memory.ripRelative &&
+                    instruction.memory.base == X86Register::None,
+                "RIP-relative ModRM special case ignores REX.B");
     }
     {
         std::array<uint8_t, 16> tooLong{};
@@ -94,6 +132,9 @@ int main() {
                 mosaic::exec::kAArch64GuestAddressBiasRegister, word)) &&
                 word == 0x8b1c0091U,
             "shared AArch64 encoder materializes guest->host addresses deterministically");
+    require(static_cast<bool>(AArch64Encoder::addRegisterShifted64(17, 17, 9, 2, word)) &&
+                word == 0x8b090a31U,
+            "shared AArch64 encoder lowers SIB scales with shifted register ADD");
 
     {
         std::array<uint8_t, 32> hostBytes{};
@@ -135,6 +176,44 @@ int main() {
                     block.hostWords.back() == AArch64Encoder::ret(),
                 "direct CALL translates guest RSP through the shared address bias");
     }
+    {
+        const std::array<uint8_t, 2> call{0xff, 0xd0}; // CALL RAX
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(call, 0x5100, block)),
+                "translation engine handles register-indirect CALL");
+        require(block.exitKind == BlockExitKind::IndirectCall &&
+                    block.guestSize == call.size() &&
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister,
+                "indirect CALL exposes only a precompiled dynamic target to dispatcher");
+    }
+    {
+        const std::array<uint8_t, 6> jump{0xff, 0x25, 0x10, 0x00, 0x00, 0x00};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(jump, 0x5200, block)),
+                "translation engine handles RIP-relative memory-indirect JMP");
+        require(block.exitKind == BlockExitKind::IndirectJump &&
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister &&
+                    block.hostWords.back() == AArch64Encoder::ret(),
+                "memory-indirect JMP resolves through guest memory then returns to dispatcher");
+    }
+    {
+        // MOV [RBP + R9*4 + 0x20],RAX; MOV RBX,[RBP + R9*4 + 0x20]; RET
+        const std::array<uint8_t, 12> guest{
+            0x4a, 0x89, 0x44, 0x8d, 0x20,
+            0x4a, 0x8b, 0x5c, 0x8d, 0x20,
+            0xc3, 0x90};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x5300, block)),
+                "translation engine lowers shared SIB addressing for MOV load/store");
+        require(block.guestSize == 11 && block.exitKind == BlockExitKind::Return &&
+                    block.hostWords.size() > 8,
+                "memory MOV forms remain inside the immutable translated block");
+    }
 
     {
         TranslatedAOTDescription artifact;
@@ -162,7 +241,15 @@ int main() {
         require(static_cast<bool>(TranslatedDispatcher::complete(returned, 0x7200, decision)) &&
                     decision.action == DispatchAction::ExecuteTranslatedBlock &&
                     decision.guestPC == 0x7200,
-                "generic dispatcher accepts a runtime-provided indirect target");
+                "generic dispatcher accepts a runtime-provided return target");
+
+        TranslatedAOTBlockDescriptor indirect;
+        indirect.exitKind = static_cast<uint32_t>(BlockExitKind::IndirectJump);
+        indirect.dynamicTargetHostRegister = mosaic::exec::kAArch64DynamicTargetRegister;
+        require(static_cast<bool>(TranslatedDispatcher::complete(indirect, 0x7250, decision)) &&
+                    decision.action == DispatchAction::ExecuteTranslatedBlock &&
+                    decision.guestPC == 0x7250,
+                "generic dispatcher routes an indirect target only through the AOT PC map");
 
         TranslatedAOTBlockDescriptor syscall;
         syscall.exitKind = static_cast<uint32_t>(BlockExitKind::Syscall);
