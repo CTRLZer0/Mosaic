@@ -140,4 +140,13 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_jni_bootstrap_test)
     add_test(NAME android_jni_bootstrap_contracts
         COMMAND mosaic_android_jni_bootstrap_test)
+
+    add_executable(mosaic_android_native_loader_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_native_loader_test.cpp")
+    target_include_directories(mosaic_android_native_loader_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_native_loader_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_native_loader_test)
+    add_test(NAME android_native_loader_contracts
+        COMMAND mosaic_android_native_loader_test)
 endif()
