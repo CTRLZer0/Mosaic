@@ -100,7 +100,6 @@ core::Status joinAndNormalize(std::string_view base,
 
 core::Status expandTokenPath(std::string_view value,
                              const Dyld32PathContext& context,
-                             bool allowRPath,
                              std::string& out) {
     std::string executableDirectory;
     std::string loaderDirectory;
@@ -120,10 +119,7 @@ core::Status expandTokenPath(std::string_view value,
     }
 
     if (tokenMatches(value, "@rpath")) {
-        if (!allowRPath) {
-            return unsupported("nested @rpath expansion is not supported");
-        }
-        return unsupported("@rpath requires candidate expansion");
+        return unsupported("nested @rpath expansion is not supported");
     }
 
     if (!value.empty() && value.front() == '/') {
@@ -133,52 +129,37 @@ core::Status expandTokenPath(std::string_view value,
     return unsupported("relative dyld install names are not enabled for Legacy32");
 }
 
-core::Status appendCandidate(std::string candidate, std::vector<std::string>& out) {
+core::Status appendUnique(std::string candidate,
+                          std::vector<std::string>& out,
+                          size_t maximum,
+                          const char* overflowMessage) {
     if (candidate.empty()) return invalid("dyld candidate path is empty");
     if (std::find(out.begin(), out.end(), candidate) != out.end()) {
         return core::Status::ok();
     }
-    if (out.size() >= kMaximumCandidates) {
-        return invalid("dyld candidate count exceeds safety limit");
-    }
+    if (out.size() >= maximum) return invalid(overflowMessage);
     out.push_back(std::move(candidate));
     return core::Status::ok();
 }
 
-}  // namespace
-
-core::Status Dyld32PathResolver::candidates(std::string_view installName,
-                                            const Dyld32PathContext& context,
-                                            std::vector<std::string>& out) {
-    out.clear();
-    if (installName.empty() || installName.size() > kMaximumGuestPathBytes ||
-        hasEmbeddedNul(installName)) {
-        return invalid("dyld install name is empty or exceeds safety limits");
-    }
+core::Status validateContext(const Dyld32PathContext& context) {
     if (context.runPaths.size() > kMaximumRunPaths) {
         return invalid("dyld LC_RPATH count exceeds safety limit");
     }
-
-    // Validate the two anchor paths even for absolute dependencies so a broken
-    // context never becomes observable only for one token form later.
     std::string validated;
     auto status = normalizeAbsolute(context.executablePath, validated);
     if (!status) return status;
-    status = normalizeAbsolute(context.loaderPath, validated);
+    return normalizeAbsolute(context.loaderPath, validated);
+}
+
+}  // namespace
+
+core::Status Dyld32PathResolver::expandedRunPaths(
+    const Dyld32PathContext& context,
+    std::vector<std::string>& out) {
+    out.clear();
+    auto status = validateContext(context);
     if (!status) return status;
-
-    if (!tokenMatches(installName, "@rpath")) {
-        std::string candidate;
-        status = expandTokenPath(installName, context, false, candidate);
-        if (!status) return status;
-        return appendCandidate(std::move(candidate), out);
-    }
-
-    const std::string_view suffix = installName.substr(std::string_view("@rpath").size());
-    if (context.runPaths.empty()) {
-        return core::Status::error(core::StatusCode::NotFound,
-                                   "@rpath dependency has no LC_RPATH candidates");
-    }
 
     for (const std::string& runPath : context.runPaths) {
         if (runPath.empty() || runPath.size() > kMaximumGuestPathBytes ||
@@ -189,14 +170,50 @@ core::Status Dyld32PathResolver::candidates(std::string_view installName,
             return unsupported("nested @rpath LC_RPATH entries are not enabled");
         }
 
-        std::string expandedBase;
-        status = expandTokenPath(runPath, context, false, expandedBase);
+        std::string expanded;
+        status = expandTokenPath(runPath, context, expanded);
         if (!status) return status;
+        status = appendUnique(std::move(expanded), out, kMaximumRunPaths,
+                              "expanded dyld runpath count exceeds safety limit");
+        if (!status) return status;
+    }
+    return core::Status::ok();
+}
 
+core::Status Dyld32PathResolver::candidates(std::string_view installName,
+                                            const Dyld32PathContext& context,
+                                            std::vector<std::string>& out) {
+    out.clear();
+    if (installName.empty() || installName.size() > kMaximumGuestPathBytes ||
+        hasEmbeddedNul(installName)) {
+        return invalid("dyld install name is empty or exceeds safety limits");
+    }
+    auto status = validateContext(context);
+    if (!status) return status;
+
+    if (!tokenMatches(installName, "@rpath")) {
         std::string candidate;
-        status = joinAndNormalize(expandedBase, suffix, candidate);
+        status = expandTokenPath(installName, context, candidate);
         if (!status) return status;
-        status = appendCandidate(std::move(candidate), out);
+        return appendUnique(std::move(candidate), out, kMaximumCandidates,
+                            "dyld candidate count exceeds safety limit");
+    }
+
+    const std::string_view suffix = installName.substr(std::string_view("@rpath").size());
+    std::vector<std::string> runPaths;
+    status = expandedRunPaths(context, runPaths);
+    if (!status) return status;
+    if (runPaths.empty()) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "@rpath dependency has no LC_RPATH candidates");
+    }
+
+    for (const std::string& runPath : runPaths) {
+        std::string candidate;
+        status = joinAndNormalize(runPath, suffix, candidate);
+        if (!status) return status;
+        status = appendUnique(std::move(candidate), out, kMaximumCandidates,
+                              "dyld candidate count exceeds safety limit");
         if (!status) return status;
     }
 
