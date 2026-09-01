@@ -45,17 +45,11 @@ void failClosedForEffects(std::span<const XIRInstruction> program,
     }
 }
 
-void appendRange(std::vector<XIRMemoryRange>& ranges,
-                 XIRMemoryRange range,
-                 size_t maximum,
-                 bool& unknown) {
-    if (unknown) return;
-    if (maximum == 0 || ranges.size() >= maximum) {
-        ranges.clear();
-        unknown = true;
-        return;
-    }
-    ranges.push_back(range);
+[[nodiscard]] bool mergeable(XIRMemoryRange lhs,
+                             XIRMemoryRange rhs) noexcept {
+    // Half-open intervals that overlap or directly touch can be represented by
+    // one conservative interval without losing conflict information.
+    return lhs.begin <= rhs.end && rhs.begin <= lhs.end;
 }
 
 void normalizeRanges(std::vector<XIRMemoryRange>& ranges) {
@@ -76,6 +70,41 @@ void normalizeRanges(std::vector<XIRMemoryRange>& ranges) {
         }
     }
     ranges.resize(output + 1);
+}
+
+void appendRange(std::vector<XIRMemoryRange>& ranges,
+                 XIRMemoryRange range,
+                 size_t maximum,
+                 bool& unknown) {
+    if (unknown) return;
+    if (maximum == 0) {
+        ranges.clear();
+        unknown = true;
+        return;
+    }
+
+    // Merge before charging the metadata budget. This keeps the limit tied to
+    // actual footprint complexity rather than raw memory-op count; repeated or
+    // adjacent accesses to one region don't cause an unnecessary unknown result.
+    bool merged = false;
+    for (auto& existing : ranges) {
+        if (!mergeable(existing, range)) continue;
+        existing.begin = std::min(existing.begin, range.begin);
+        existing.end = std::max(existing.end, range.end);
+        merged = true;
+        break;
+    }
+    if (merged) {
+        normalizeRanges(ranges);
+        return;
+    }
+
+    if (ranges.size() >= maximum) {
+        ranges.clear();
+        unknown = true;
+        return;
+    }
+    ranges.push_back(range);
 }
 
 [[nodiscard]] std::optional<uint64_t> binaryConstant(
