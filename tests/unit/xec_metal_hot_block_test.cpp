@@ -160,6 +160,24 @@ int main() {
     assert(flow.block.contentHash != first.block.contentHash);
     requireSingleSharedABI(flow.block.source, false);
 
+    // Dataflow planning uses the compacted live program, but backend identity
+    // and architectural accounting continue to describe all original guest ops.
+    const std::array compactedFlow = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 2),
+        op(XIROpcode::MoveImmediate, 1, 0, 0, 3),
+        op(XIROpcode::MoveImmediate, 2, 0, 0, 4),
+        op(XIROpcode::Add, 3, 0, 1),
+        op(XIROpcode::Add, 4, 2, 1),
+    };
+    const auto compactFlow = buildMetalRegisterDataflowSource(compactedFlow);
+    assert(compactFlow.succeeded());
+    assert(compactFlow.block.instructionCount == compactedFlow.size());
+    assert(compactFlow.block.source.find("localRegisters[0] = 1ul;") == std::string::npos);
+    assert(compactFlow.block.source.find("localRegisters[0] = 2ul;") != std::string::npos);
+    assert(compactFlow.block.source.find("state.programCounter += 6ul;") != std::string::npos);
+    assert(compactFlow.block.source.find("state.steps += 6ul;") != std::string::npos);
+
     const auto memoryFlow = buildMetalRegisterDataflowSource(straightLine);
     assert(!memoryFlow.succeeded());
     assert(memoryFlow.error == MetalHotBlockError::DataflowUnavailable);
