@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: expose operand-independent Metal function-stitching preparation.
  * - 2026-09-01: expose bounded per-session hot-block/code-cache residency.
  * - 2026-09-01: expose decomposed asynchronous submission timing metrics.
  * - 2026-09-01: expose explicit register-dataflow preparation.
@@ -152,6 +153,17 @@ public:
                                                             HotBlockHandle&,
                                                             std::string& diagnostic) {
         diagnostic = "Metal register-dataflow compilation is unavailable";
+        return false;
+    }
+
+    /// Compiles only the operand-independent opcode topology through Metal
+    /// function stitching. Registers and immediates remain in a per-block XIR
+    /// descriptor buffer, allowing one stitched pipeline shape to serve many
+    /// dynamic blocks without recompiling full MSL source.
+    [[nodiscard]] virtual bool prepareStitchedBlock(std::span<const MicroOp>,
+                                                    HotBlockHandle&,
+                                                    std::string& diagnostic) {
+        diagnostic = "Metal function-stitching compilation is unavailable";
         return false;
     }
 
