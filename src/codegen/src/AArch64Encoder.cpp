@@ -74,10 +74,20 @@ core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
 
 core::Status AArch64Encoder::addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
+    return addRegisterShifted64(rd, rn, rm, 0U, word);
+}
+
+core::Status AArch64Encoder::addRegisterShifted64(uint8_t rd, uint8_t rn,
+                                                  uint8_t rm, uint8_t leftShift,
+                                                  uint32_t& word) {
     if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
         return invalid("AArch64 ADD register is out of range");
     }
+    if (leftShift > 63U) {
+        return invalid("AArch64 ADD register shift exceeds imm6");
+    }
     word = 0x8b000000U | (static_cast<uint32_t>(rm) << 16U) |
+           (static_cast<uint32_t>(leftShift) << 10U) |
            (static_cast<uint32_t>(rn) << 5U) | rd;
     return core::Status::ok();
 }
