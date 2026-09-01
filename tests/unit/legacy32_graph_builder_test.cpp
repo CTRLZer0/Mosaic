@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
+#include <mosaic/legacy32/AOT32SeedDiscovery.h>
 
 #include <array>
 #include <cassert>
@@ -12,11 +13,23 @@
 
 using namespace mosaic::legacy32;
 
+namespace {
+
+bool hasBlock(const AOT32CompiledGraph& graph, uint32_t pc, AOT32BlockMode mode) {
+    for (const auto& block : graph.blocks) {
+        if (block.key.guestPC == pc && block.key.mode == mode) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 int main() {
     GuestAddressSpace memory;
     const auto rwx = MemoryAccess::Read | MemoryAccess::Write | MemoryAccess::Execute;
     assert(memory.map(0x1000U, GuestAddressSpace::kPageSize, rwx));
     assert(memory.map(0x2000U, GuestAddressSpace::kPageSize, rwx));
+    assert(memory.map(0x3000U, GuestAddressSpace::kPageSize, rwx));
 
     {
         // 1000: MOVS r0,#1
@@ -49,9 +62,18 @@ int main() {
         assert(memory.write(0x2000U, std::span<const uint8_t>(code)));
     }
 
+    {
+        // 3000: B 3000. This function is intentionally unreachable from the
+        // normal CFG and can only enter the artifact through static metadata.
+        constexpr std::array<uint8_t, 2> code = {0xFE, 0xE7};
+        assert(memory.write(0x3000U, std::span<const uint8_t>(code)));
+    }
+
     assert(memory.protect(0x1000U, GuestAddressSpace::kPageSize,
                           MemoryAccess::Read | MemoryAccess::Execute));
     assert(memory.protect(0x2000U, GuestAddressSpace::kPageSize,
+                          MemoryAccess::Read | MemoryAccess::Execute));
+    assert(memory.protect(0x3000U, GuestAddressSpace::kPageSize,
                           MemoryAccess::Read | MemoryAccess::Execute));
 
     const auto registers = AOT32RegisterMap::mosaicDefault();
@@ -73,6 +95,37 @@ int main() {
         assert(graph.blocks[0].emitted.terminal.op == AOT32IROp::BranchDirect);
         assert(graph.blocks[1].emitted.terminal.op == AOT32IROp::SupervisorCall);
         assert(graph.blocks[2].emitted.terminal.targetPC == 0x100AU);
+    }
+
+    {
+        // LC_FUNCTION_STARTS-style metadata pre-seeds an otherwise unreachable
+        // function. Duplicate seeds collapse into the same immutable block key.
+        mosaic::loader::ImageInfo image;
+        image.architecture = mosaic::loader::Architecture::Armv7;
+        image.functionStarts = {
+            {0x3000U, true},
+            {0x3000U, true},
+        };
+
+        auto seeded = config;
+        assert(AOT32SeedDiscovery::appendFunctionStarts(image, seeded.staticSeeds));
+        assert(seeded.staticSeeds.size() == 2U); // graph builder owns deduplication
+
+        AOT32CompiledGraph graph;
+        assert(AOT32GraphBuilder::build(memory,
+                                         {0x1000U, AOT32BlockMode::Thumb},
+                                         seeded, registers, graph));
+        assert(graph.blocks.size() == 4U);
+        assert(hasBlock(graph, 0x3000U, AOT32BlockMode::Thumb));
+    }
+
+    {
+        // Invalid metadata never reaches graph discovery silently.
+        mosaic::loader::ImageInfo image;
+        image.architecture = mosaic::loader::Architecture::Armv7;
+        image.functionStarts = {{0x3002U, false}}; // ARM target must be 4-byte aligned
+        std::vector<AOT32BlockKey> seeds;
+        assert(!AOT32SeedDiscovery::appendFunctionStarts(image, seeds));
     }
 
     {
@@ -99,7 +152,7 @@ int main() {
     {
         AOT32CompiledGraph graph;
         assert(!AOT32GraphBuilder::build(memory,
-                                          {0x3000U, AOT32BlockMode::Thumb},
+                                          {0x4000U, AOT32BlockMode::Thumb},
                                           config, registers, graph));
     }
 
