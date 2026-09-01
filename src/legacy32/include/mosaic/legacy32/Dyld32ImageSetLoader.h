@@ -19,6 +19,7 @@
 #include <mosaic/legacy32/Dyld32Binder.h>
 #include <mosaic/legacy32/Dyld32DependencyGraph.h>
 #include <mosaic/legacy32/Dyld32GraphSymbolResolver.h>
+#include <mosaic/legacy32/Dyld32PlatformImports.h>
 #include <mosaic/legacy32/GuestAddressSpace.h>
 #include <mosaic/legacy32/ImageMaterializer.h>
 
@@ -33,6 +34,11 @@ struct Dyld32ImageSetConfig {
     uint32_t dylibRegionEndExclusive = 0xf0000000U;
     uint32_t imageAlignment = 0x10000U;
     uint32_t imageGuardGap = 0x10000U;
+
+    // Production Legacy32 enables both this and graph.allowPlatformDependencies.
+    // Missing historical system images then bind to deterministic virtual import
+    // tokens, never to host pointers or runtime-generated code.
+    bool enablePlatformImports = false;
 };
 
 struct Dyld32ImageBindSummary {
@@ -46,6 +52,7 @@ struct Dyld32LoadedImageSet {
     std::vector<Dyld32ImageRuntimeLayout> layouts;
     std::vector<MaterializedImage> images;
     std::vector<Dyld32ImageBindSummary> binds;
+    Dyld32PlatformImportRegistry platformImports;
 
     uint32_t entryAddress = 0;
     std::optional<Arm32State> initialThreadState;
