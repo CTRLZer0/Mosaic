@@ -37,8 +37,21 @@ option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC
     "Build the public-Metal dynamic execution prototype" OFF)
+option(MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC
+    "Build the SDK-gated Metal 4 XEC submission backend" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
+
+if(MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC)
+    if(NOT MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
+        message(FATAL_ERROR
+            "MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC requires MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC=ON")
+    endif()
+    if(NOT APPLE)
+        message(FATAL_ERROR
+            "MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC requires an Apple SDK/toolchain")
+    endif()
+endif()
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
