@@ -67,10 +67,13 @@ struct Capabilities {
     bool indirectCompute = false;
     bool dynamicFunctions = false;
     bool residencySets = false;
-    uint32_t threadExecutionWidth = 0;
     std::string deviceName;
     MetalSubmissionCapabilities submission{};
 };
+
+/// Returns the capabilities of the actual persistent Metal runtime. This is the
+/// only XEC Metal capability source; no throwaway one-shot pipeline is created.
+[[nodiscard]] Capabilities queryGPUExecutionCapabilities();
 
 struct SessionDescriptor {
     size_t maxProgramInstructions = 0;
@@ -219,12 +222,28 @@ public:
     [[nodiscard]] virtual SessionSnapshot snapshot() const = 0;
 };
 
-/// Returns the capabilities of the actual persistent Metal runtime. This is the
-/// only XEC Metal capability source; no throwaway one-shot pipeline is created.
-[[nodiscard]] Capabilities queryGPUExecutionCapabilities();
-
 [[nodiscard]] std::unique_ptr<GPUExecutionSession> createGPUExecutionSession(
     const SessionDescriptor& descriptor,
     std::string& diagnostic);
+
+/// Stateless compatibility/factory facade. It owns no Metal device, queue,
+/// pipeline or guest state; every execution path is delegated to the single
+/// persistent-session implementation above.
+class GPUExecutionEngine {
+public:
+    [[nodiscard]] Capabilities capabilities() const {
+        return queryGPUExecutionCapabilities();
+    }
+
+    [[nodiscard]] std::unique_ptr<GPUExecutionSession> createSession(
+        const SessionDescriptor& descriptor,
+        std::string& diagnostic) const {
+        return createGPUExecutionSession(descriptor, diagnostic);
+    }
+
+    [[nodiscard]] static std::unique_ptr<GPUExecutionEngine> create() {
+        return std::make_unique<GPUExecutionEngine>();
+    }
+};
 
 }  // namespace mosaic::gpuexec
