@@ -185,6 +185,10 @@ add_executable(mosaic_mapped_image_translation_test mapped_image_translation_tes
 target_link_libraries(mosaic_mapped_image_translation_test PRIVATE mosaic::loader)
 add_test(NAME mapped_image_translation_contracts COMMAND mosaic_mapped_image_translation_test)
 
+add_executable(mosaic_loader_sha256_test sha256_test.cpp)
+target_link_libraries(mosaic_loader_sha256_test PRIVATE mosaic::loader)
+add_test(NAME loader_sha256_contracts COMMAND mosaic_loader_sha256_test)
+
 if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
    TARGET mosaic_legacy_fixups_app)
     add_executable(mosaic_fixups_test fixups_test.cpp)
