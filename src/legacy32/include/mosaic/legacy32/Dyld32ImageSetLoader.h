@@ -35,10 +35,10 @@ struct Dyld32ImageSetConfig {
     uint32_t imageAlignment = 0x10000U;
     uint32_t imageGuardGap = 0x10000U;
 
-    // Production Legacy32 enables both this and graph.allowPlatformDependencies.
-    // Missing historical system images then bind to deterministic virtual import
-    // tokens, never to host pointers or runtime-generated code.
-    bool enablePlatformImports = false;
+    // Missing historical system images bind to deterministic virtual import
+    // tokens by default. No host pointer or runtime-generated code enters guest
+    // memory; callers may disable this for self-contained image-set audits.
+    bool enablePlatformImports = true;
 };
 
 struct Dyld32ImageBindSummary {
