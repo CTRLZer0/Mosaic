@@ -9,6 +9,7 @@ enum class StatusCode {
     Ok,
     Unsupported,
     NotFound,
+    InvalidArgument,
     InvalidFormat,
     IntegrityFailure,
     ResourceExhausted,
