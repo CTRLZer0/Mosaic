@@ -1,13 +1,13 @@
 /*
  * Mosaic — minimal Android JNI 1.6 runtime bridge.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
- * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: ABI-shaped JavaVM/JNIEnv callback tables for JNI_OnLoad and
- *         RegisterNatives without embedding ART.
+ * Module: ABI-shaped JavaVM/JNIEnv callback tables for JNI_OnLoad,
+ *         RegisterNatives and bounded local/global reference capabilities.
  * AOSP reference: platform/libnativehelper/include_jni/jni.h.
  * Changelog:
+ * - 2026-09-01: centralize local/global class/object reference capabilities.
  * - 2026-09-01: harden capability publication, allocation rollback and lock ordering.
  * - 2026-09-01: initial JNI invocation/environment callback implementation.
  */
@@ -30,14 +30,14 @@ namespace {
 constexpr size_t kJniEnvironmentFunctionCount = 233;
 constexpr size_t kJniVmFunctionCount = 8;
 constexpr size_t kJniNativeMethodRecordSize = 24;
-constexpr size_t kMaximumClassReferences = 8'192;
 constexpr size_t kMaximumAttachedThreads = 1'024;
 constexpr size_t kMaximumPublishedJniHandles = 4'096;
 constexpr size_t kMaximumClassNameBytes = 1'024;
 constexpr size_t kMaximumNativeNameBytes = 512;
 constexpr size_t kMaximumNativeSignatureBytes = 2'048;
 
-// JNI 1.6 function-table slots from AOSP include_jni/jni.h.
+// JNI 1.6 function-table slots from AOSP include_jni/jni.h. Unsupported slots
+// deliberately remain null until the corresponding semantic service exists.
 constexpr size_t kEnvGetVersion = 4;
 constexpr size_t kEnvFindClass = 6;
 constexpr size_t kEnvExceptionOccurred = 15;
@@ -57,8 +57,6 @@ constexpr size_t kVmAttachCurrentThread = 4;
 constexpr size_t kVmDetachCurrentThread = 5;
 constexpr size_t kVmGetEnv = 6;
 constexpr size_t kVmAttachCurrentThreadAsDaemon = 7;
-
-constexpr uint64_t kClassReferenceMagic = 0x4d4f534149434a43ull;  // MOSAICJC
 
 std::mutex& handleRegistryMutex() {
     static auto* mutex = new std::mutex;
@@ -106,8 +104,7 @@ void unregisterRuntimeHandle(uint64_t address) noexcept {
         std::lock_guard lock(handleRegistryMutex());
         handleRegistry().erase(address);
     } catch (...) {
-        // Registration initializes the registry before any handle can be visible.
-        // Teardown must never throw even during process shutdown.
+        // Teardown must never throw across the runtime boundary.
     }
 }
 
@@ -155,6 +152,34 @@ bool frameworkClassName(std::string_view name) noexcept {
            name.starts_with("kotlin/");
 }
 
+core::Status normalizeJniClassName(std::string_view jniName,
+                                   std::string& descriptor) {
+    descriptor.clear();
+    if (jniName.empty() || jniName.size() > kMaximumClassNameBytes ||
+        jniName.find('\0') != std::string_view::npos) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "JNI FindClass name is invalid");
+    }
+    try {
+        if (jniName.front() == '[') {
+            descriptor.assign(jniName);
+        } else if (jniName.front() == 'L' && jniName.back() == ';') {
+            descriptor.assign(jniName);
+        } else {
+            descriptor.reserve(jniName.size() + 2);
+            descriptor.push_back('L');
+            descriptor.append(jniName);
+            descriptor.push_back(';');
+        }
+        std::replace(descriptor.begin(), descriptor.end(), '.', '/');
+        return core::Status::ok();
+    } catch (const std::bad_alloc&) {
+        descriptor.clear();
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "JNI FindClass descriptor allocation failed");
+    }
+}
+
 }  // namespace
 
 struct AndroidJniRuntime::Impl {
@@ -166,15 +191,12 @@ struct AndroidJniRuntime::Impl {
         bool pendingException = false;
     };
 
-    struct ClassReference {
-        uint64_t magic = kClassReferenceMagic;
-        std::string descriptor;
-    };
-
     std::shared_ptr<AndroidExecutionContext> execution;
     std::shared_ptr<AndroidNativeLoadedNamespace> nativeNamespace;
     std::shared_ptr<AndroidNativeMemoryAccess> memory;
     std::shared_ptr<AndroidJniRegistry> registry;
+    std::shared_ptr<AndroidJniReferenceTable> references;
+    AndroidObjectHandle exceptionObject = 0;
 
     std::array<void*, kJniEnvironmentFunctionCount> envFunctions{};
     std::array<void*, kJniVmFunctionCount> vmFunctions{};
@@ -183,18 +205,19 @@ struct AndroidJniRuntime::Impl {
     std::mutex stateMutex;
     std::unordered_map<std::thread::id, std::unique_ptr<EnvHandle>> environments;
     std::unordered_map<uint64_t, EnvHandle*> environmentsByAddress;
-    std::unordered_map<std::string, std::unique_ptr<ClassReference>> classes;
-    std::unordered_map<uint64_t, ClassReference*> classesByAddress;
-    uint64_t exceptionSentinel = 0x4d4f534149434558ull;  // MOSAICEX
 
     Impl(std::shared_ptr<AndroidExecutionContext> executionValue,
          std::shared_ptr<AndroidNativeLoadedNamespace> namespaceValue,
          std::shared_ptr<AndroidNativeMemoryAccess> memoryValue,
-         std::shared_ptr<AndroidJniRegistry> registryValue)
+         std::shared_ptr<AndroidJniRegistry> registryValue,
+         std::shared_ptr<AndroidJniReferenceTable> referenceValue,
+         AndroidObjectHandle exceptionObjectValue)
         : execution(std::move(executionValue)),
           nativeNamespace(std::move(namespaceValue)),
           memory(std::move(memoryValue)),
-          registry(std::move(registryValue)) {}
+          registry(std::move(registryValue)),
+          references(std::move(referenceValue)),
+          exceptionObject(exceptionObjectValue) {}
 
     void installTables() {
         envFunctions.fill(nullptr);
@@ -205,8 +228,8 @@ struct AndroidJniRuntime::Impl {
         envFunctions[kEnvExceptionOccurred] = functionAddress(&Impl::jniExceptionOccurred);
         envFunctions[kEnvExceptionClear] = functionAddress(&Impl::jniExceptionClear);
         envFunctions[kEnvNewGlobalRef] = functionAddress(&Impl::jniNewGlobalRef);
-        envFunctions[kEnvDeleteGlobalRef] = functionAddress(&Impl::jniDeleteRef);
-        envFunctions[kEnvDeleteLocalRef] = functionAddress(&Impl::jniDeleteRef);
+        envFunctions[kEnvDeleteGlobalRef] = functionAddress(&Impl::jniDeleteGlobalRef);
+        envFunctions[kEnvDeleteLocalRef] = functionAddress(&Impl::jniDeleteLocalRef);
         envFunctions[kEnvIsSameObject] = functionAddress(&Impl::jniIsSameObject);
         envFunctions[kEnvNewLocalRef] = functionAddress(&Impl::jniNewLocalRef);
         envFunctions[kEnvRegisterNatives] = functionAddress(&Impl::jniRegisterNatives);
@@ -281,7 +304,6 @@ struct AndroidJniRuntime::Impl {
                 return core::Status::error(core::StatusCode::ResourceExhausted,
                                            "JNI attached-thread limit exceeded");
             }
-
             try {
                 environments.reserve(environments.size() + 1);
                 environmentsByAddress.reserve(environmentsByAddress.size() + 1);
@@ -327,10 +349,11 @@ struct AndroidJniRuntime::Impl {
     }
 
     core::Status detach() {
+        const auto thread = std::this_thread::get_id();
         uint64_t address = 0;
         {
             std::lock_guard lock(stateMutex);
-            const auto iterator = environments.find(std::this_thread::get_id());
+            const auto iterator = environments.find(thread);
             if (iterator == environments.end()) {
                 return core::Status::error(core::StatusCode::NotFound,
                                            "JNI current thread is not attached");
@@ -339,101 +362,9 @@ struct AndroidJniRuntime::Impl {
             environmentsByAddress.erase(address);
             environments.erase(iterator);
         }
+        references->releaseLocalsForThread(thread);
         unregisterRuntimeHandle(address);
         return core::Status::ok();
-    }
-
-    core::Status descriptorForClassHandle(uint64_t classHandle, std::string& out) {
-        out.clear();
-        std::lock_guard lock(stateMutex);
-        const auto iterator = classesByAddress.find(classHandle);
-        if (iterator == classesByAddress.end() || iterator->second == nullptr ||
-            iterator->second->magic != kClassReferenceMagic) {
-            return core::Status::error(core::StatusCode::InvalidArgument,
-                                       "JNI class reference is not owned by this runtime");
-        }
-        try {
-            out = iterator->second->descriptor;
-        } catch (const std::bad_alloc&) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI class descriptor copy failed");
-        }
-        return core::Status::ok();
-    }
-
-    core::Status classHandleForName(std::string_view jniName, uint64_t& outHandle) {
-        outHandle = 0;
-        if (jniName.empty() || jniName.size() > kMaximumClassNameBytes ||
-            jniName.find('\0') != std::string_view::npos) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "JNI FindClass name is invalid");
-        }
-
-        std::string descriptor;
-        try {
-            if (jniName.front() == '[') {
-                descriptor.assign(jniName);
-            } else if (jniName.front() == 'L' && jniName.back() == ';') {
-                descriptor.assign(jniName);
-            } else {
-                descriptor.reserve(jniName.size() + 2);
-                descriptor.push_back('L');
-                descriptor.append(jniName);
-                descriptor.push_back(';');
-            }
-            std::replace(descriptor.begin(), descriptor.end(), '.', '/');
-        } catch (const std::bad_alloc&) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI FindClass descriptor allocation failed");
-        }
-
-        DexClassDefinition definition;
-        auto status = execution->resolveApplicationClass(descriptor, definition);
-        if (!status && status.code != core::StatusCode::NotFound) return status;
-        if (!status && !frameworkClassName(jniName)) return status;
-
-        std::lock_guard lock(stateMutex);
-        const auto existing = classes.find(descriptor);
-        if (existing != classes.end()) {
-            outHandle = pointerValue(existing->second.get());
-            return core::Status::ok();
-        }
-        if (classes.size() >= kMaximumClassReferences) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI class-reference limit exceeded");
-        }
-        try {
-            classes.reserve(classes.size() + 1);
-            classesByAddress.reserve(classesByAddress.size() + 1);
-            auto reference = std::make_unique<ClassReference>();
-            reference->descriptor = descriptor;
-            const uint64_t address = pointerValue(reference.get());
-            ClassReference* raw = reference.get();
-            const auto [classIterator, classInserted] =
-                classes.emplace(descriptor, std::move(reference));
-            if (!classInserted) {
-                outHandle = pointerValue(classIterator->second.get());
-                return core::Status::ok();
-            }
-            try {
-                const auto [addressIterator, addressInserted] =
-                    classesByAddress.emplace(address, raw);
-                (void)addressIterator;
-                if (!addressInserted) {
-                    classes.erase(classIterator);
-                    return core::Status::error(core::StatusCode::IntegrityFailure,
-                                               "JNI class-reference address capability collided");
-                }
-            } catch (...) {
-                classes.erase(classIterator);
-                throw;
-            }
-            outHandle = address;
-            return core::Status::ok();
-        } catch (const std::bad_alloc&) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI class-reference allocation failed");
-        }
     }
 
     core::Status decodeNativeMethods(
@@ -516,7 +447,11 @@ struct AndroidJniRuntime::Impl {
             !runtime->impl_->exceptionPending(pointerValue(env))) {
             return nullptr;
         }
-        return &runtime->impl_->exceptionSentinel;
+        uint64_t reference = 0;
+        const auto status = runtime->makeLocalObjectReference(
+            runtime->impl_->exceptionObject, reference);
+        if (!status) return nullptr;
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(reference));
     }
 
     static void jniExceptionClear(void* env) {
@@ -532,22 +467,60 @@ struct AndroidJniRuntime::Impl {
     static void* jniNewGlobalRef(void* env, void* object) {
         auto runtime = runtimeFrom(env);
         if (!runtime || !runtime->impl_->validEnvironmentAddress(pointerValue(env))) return nullptr;
-        return object;
+        uint64_t reference = 0;
+        const auto status = runtime->impl_->references->duplicate(
+            pointerValue(object), AndroidJniReferenceStrength::Global, reference);
+        if (!status) {
+            runtime->impl_->setException(pointerValue(env), true);
+            return nullptr;
+        }
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(reference));
     }
 
-    static void jniDeleteRef(void* env, void*) {
+    static void jniDeleteGlobalRef(void* env, void* object) {
         auto runtime = runtimeFrom(env);
-        if (runtime) (void)runtime->impl_->validEnvironmentAddress(pointerValue(env));
+        if (!runtime || !runtime->impl_->validEnvironmentAddress(pointerValue(env))) return;
+        const auto status = runtime->impl_->references->release(
+            pointerValue(object), AndroidJniReferenceStrength::Global);
+        if (!status && pointerValue(object) != 0) {
+            runtime->impl_->setException(pointerValue(env), true);
+        }
+    }
+
+    static void jniDeleteLocalRef(void* env, void* object) {
+        auto runtime = runtimeFrom(env);
+        if (!runtime || !runtime->impl_->validEnvironmentAddress(pointerValue(env))) return;
+        const auto status = runtime->impl_->references->release(
+            pointerValue(object), AndroidJniReferenceStrength::Local);
+        if (!status && pointerValue(object) != 0) {
+            runtime->impl_->setException(pointerValue(env), true);
+        }
     }
 
     static uint8_t jniIsSameObject(void* env, void* lhs, void* rhs) {
         auto runtime = runtimeFrom(env);
         if (!runtime || !runtime->impl_->validEnvironmentAddress(pointerValue(env))) return 0;
-        return lhs == rhs ? 1u : 0u;
+        bool same = false;
+        const auto status = runtime->impl_->references->sameObject(
+            pointerValue(lhs), pointerValue(rhs), same);
+        if (!status) {
+            runtime->impl_->setException(pointerValue(env), true);
+            return 0;
+        }
+        return same ? 1u : 0u;
     }
 
     static void* jniNewLocalRef(void* env, void* object) {
-        return jniNewGlobalRef(env, object);
+        auto runtime = runtimeFrom(env);
+        if (!runtime || !runtime->impl_->validEnvironmentAddress(pointerValue(env))) return nullptr;
+        uint64_t reference = 0;
+        const auto status = runtime->impl_->references->duplicate(
+            pointerValue(object), AndroidJniReferenceStrength::Local, reference);
+        if (!status) {
+            runtime->impl_->setException(pointerValue(env), true);
+            return nullptr;
+        }
+        return reinterpret_cast<void*>(static_cast<uintptr_t>(reference));
     }
 
     static int32_t jniRegisterNatives(void* env,
@@ -581,6 +554,7 @@ struct AndroidJniRuntime::Impl {
         }
         const auto status = runtime->impl_->writePointer(pointerValue(vmOut),
                                                          runtime->javaVmAddress());
+        if (!status) runtime->impl_->setException(pointerValue(env), true);
         return status ? kAndroidJniOk : kAndroidJniErr;
     }
 
@@ -637,6 +611,8 @@ AndroidJniRuntime::~AndroidJniRuntime() {
         (void)environment;
         unregisterRuntimeHandle(address);
     }
+    // Local references belong to native threads; runtime teardown destroys the
+    // entire table, including any global capabilities still owned by guest code.
 }
 
 core::Status AndroidJniRuntime::create(
@@ -654,9 +630,18 @@ core::Status AndroidJniRuntime::create(
     auto status = AndroidJniRegistry::create(execution, nativeNamespace, registry);
     if (!status) return status;
 
+    std::shared_ptr<AndroidJniReferenceTable> references;
+    status = AndroidJniReferenceTable::create(execution, references);
+    if (!status) return status;
+
+    AndroidObjectHandle exceptionObject = 0;
+    status = execution->allocateObject("Ljava/lang/Throwable;", exceptionObject);
+    if (!status) return status;
+
     try {
         auto impl = std::make_unique<Impl>(std::move(execution), std::move(nativeNamespace),
-                                          std::move(memoryAccess), std::move(registry));
+                                          std::move(memoryAccess), std::move(registry),
+                                          std::move(references), exceptionObject);
         impl->installTables();
         out = std::shared_ptr<AndroidJniRuntime>(new AndroidJniRuntime(std::move(impl)));
     } catch (const std::bad_alloc&) {
@@ -715,14 +700,60 @@ std::shared_ptr<AndroidJniRegistry> AndroidJniRuntime::registry() const noexcept
     return impl_ ? impl_->registry : nullptr;
 }
 
+std::shared_ptr<AndroidJniReferenceTable> AndroidJniRuntime::references() const noexcept {
+    return impl_ ? impl_->references : nullptr;
+}
+
 core::Status AndroidJniRuntime::findClass(std::string_view jniName,
                                           uint64_t& classHandle) {
+    classHandle = 0;
     if (!impl_) {
-        classHandle = 0;
         return core::Status::error(core::StatusCode::IntegrityFailure,
                                    "Android JNI runtime is detached");
     }
-    return impl_->classHandleForName(jniName, classHandle);
+    if (impl_->currentEnvironment() == nullptr) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "JNI FindClass requires an attached native thread");
+    }
+
+    std::string descriptor;
+    auto status = normalizeJniClassName(jniName, descriptor);
+    if (!status) return status;
+
+    DexClassDefinition definition;
+    status = impl_->execution->resolveApplicationClass(descriptor, definition);
+    if (!status && status.code != core::StatusCode::NotFound) return status;
+    if (!status && !frameworkClassName(jniName)) return status;
+
+    return impl_->references->makeClass(descriptor,
+                                        AndroidJniReferenceStrength::Local,
+                                        classHandle);
+}
+
+core::Status AndroidJniRuntime::makeLocalObjectReference(AndroidObjectHandle object,
+                                                         uint64_t& reference) {
+    reference = 0;
+    if (!impl_) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Android JNI runtime is detached");
+    }
+    if (impl_->currentEnvironment() == nullptr) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "JNI object reference requires an attached native thread");
+    }
+    return impl_->references->makeObject(object,
+                                         AndroidJniReferenceStrength::Local,
+                                         reference);
+}
+
+core::Status AndroidJniRuntime::resolveObjectReference(uint64_t reference,
+                                                       AndroidObjectHandle& object) const {
+    object = 0;
+    if (!impl_) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Android JNI runtime is detached");
+    }
+    return impl_->references->resolveObject(reference, object);
 }
 
 core::Status AndroidJniRuntime::registerNativesFromGuest(uint64_t classHandle,
@@ -733,7 +764,7 @@ core::Status AndroidJniRuntime::registerNativesFromGuest(uint64_t classHandle,
                                    "Android JNI runtime is detached");
     }
     std::string classDescriptor;
-    auto status = impl_->descriptorForClassHandle(classHandle, classDescriptor);
+    auto status = impl_->references->resolveClass(classHandle, classDescriptor);
     if (!status) return status;
 
     std::vector<AndroidJniNativeMethodRegistration> registrations;
@@ -748,7 +779,7 @@ core::Status AndroidJniRuntime::unregisterNatives(uint64_t classHandle) {
                                    "Android JNI runtime is detached");
     }
     std::string classDescriptor;
-    auto status = impl_->descriptorForClassHandle(classHandle, classDescriptor);
+    auto status = impl_->references->resolveClass(classHandle, classDescriptor);
     if (!status) return status;
     return impl_->registry->unregisterNatives(classDescriptor);
 }
