@@ -8,6 +8,8 @@
  * kernels. Linear blocks keep guest registers in private shader registers;
  * register-dataflow blocks use a cooperative threadgroup register file.
  * Changelog:
+ * - 2026-09-01: compact dead pure operations before register-dataflow planning
+ *   while preserving original guest instruction accounting and artifact identity.
  * - 2026-09-01: eliminate trap-safe dead pure writes and coalesce architectural
  *   instruction accounting in long scalar hot blocks.
  * - 2026-09-01: reuse the shared Metal XIR ABI/memory source across all tiers.
@@ -25,10 +27,12 @@
 
 #include "MetalXIRSharedSource.h"
 
+#include <exception>
 #include <iomanip>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace mosaic::gpuexec {
 namespace {
@@ -339,11 +343,12 @@ void emitThreadgroupInstruction(std::ostringstream& source,
 [[nodiscard]] MetalHotBlockSource buildDataflowSource(
     std::span<const exec::XIRInstruction> program,
     const exec::XIRDataflowPlan& plan,
-    uint64_t contentHash) {
+    uint64_t contentHash,
+    size_t guestInstructionCount) {
     MetalHotBlockSource block;
     block.contentHash = dataflowHash(contentHash);
     block.functionName = makeFunctionName(block.contentHash, true);
-    block.instructionCount = program.size();
+    block.instructionCount = guestInstructionCount;
     block.dataflowParallel = true;
     block.threadgroupWidth = static_cast<uint32_t>(plan.maximumParallelWidth);
 
@@ -403,8 +408,8 @@ void emitThreadgroupInstruction(std::ostringstream& source,
     source << "    threadgroup_barrier(mem_device);\n"
            << "    if (lane == 0u) {\n";
     if (usage.writesPredicate) source << "        state.predicate = localPredicate;\n";
-    source << "        state.programCounter += " << program.size() << "ul;\n"
-           << "        state.steps += " << program.size() << "ul;\n"
+    source << "        state.programCounter += " << guestInstructionCount << "ul;\n"
+           << "        state.steps += " << guestInstructionCount << "ul;\n"
            << "    }\n"
            << "}\n";
     block.source = source.str();
@@ -488,7 +493,31 @@ MetalHotBlockBuildResult buildMetalRegisterDataflowSource(
     MetalHotBlockBuildResult result;
     if (!validateHotBlock(program, result, false)) return result;
 
-    const auto dataflow = exec::buildRegisterDataflowPlan(program);
+    std::span<const exec::XIRInstruction> loweringProgram = program;
+    std::vector<exec::XIRInstruction> compactedProgram;
+    const auto usage = exec::analyzeXIRRegisterUsage(program);
+    const auto liveness = exec::buildXIRLivenessPlan(program, {
+        .liveOutRegisterMask = usage.writeMask,
+        .predicateLiveOut = usage.writesPredicate,
+        .preservePreciseObservationState = true,
+    });
+    if (liveness.succeeded() && liveness.plan.deadPureInstructionCount != 0) {
+        try {
+            compactedProgram.reserve(
+                program.size() - liveness.plan.deadPureInstructionCount);
+            for (size_t index = 0; index < program.size(); ++index) {
+                if (exec::xirInstructionIsDeadPureWrite(
+                        program[index], liveness.plan.liveAfter[index])) continue;
+                compactedProgram.push_back(program[index]);
+            }
+            if (!compactedProgram.empty()) loweringProgram = compactedProgram;
+        } catch (const std::exception&) {
+            compactedProgram.clear();
+            loweringProgram = program;
+        }
+    }
+
+    const auto dataflow = exec::buildRegisterDataflowPlan(loweringProgram);
     if (!dataflow.succeeded()) {
         result.error = MetalHotBlockError::DataflowUnavailable;
         result.diagnostic = dataflow.diagnostic.empty()
@@ -508,7 +537,7 @@ MetalHotBlockBuildResult buildMetalRegisterDataflowSource(
     }
 
     result.block = buildDataflowSource(
-        program, dataflow.plan, exec::hashXIRContent(program));
+        loweringProgram, dataflow.plan, exec::hashXIRContent(program), program.size());
     return result;
 }
 
