@@ -69,8 +69,8 @@ core::Status AOT32Executor::run(const AOT32Artifact& artifact,
         ++result.runtimeBoundaries;
 
         AOT32DispatchDecision decision;
-        status = AOT32RuntimeDispatcher::dispatch(artifact, state, exit,
-                                                   syscalls, decision);
+        status = AOT32RuntimeDispatcher::dispatch(
+            artifact, state, exit, syscalls, decision, {}, config.externalRuntime);
         if (!status) {
             result.finalPC = state.pc;
             return status;
