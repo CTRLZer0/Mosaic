@@ -18,11 +18,11 @@ namespace mosaic::dbt {
 enum class DispatchAction : uint8_t {
     ExecuteTranslatedBlock,
     RuntimeExit,
-    MissingTarget,
+    AOTCoverageFailure,
 };
 
 struct DispatchDecision {
-    DispatchAction action = DispatchAction::MissingTarget;
+    DispatchAction action = DispatchAction::AOTCoverageFailure;
     uint64_t guestPC = 0;
 };
 
