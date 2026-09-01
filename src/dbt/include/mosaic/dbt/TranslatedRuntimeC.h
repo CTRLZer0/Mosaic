@@ -40,6 +40,23 @@ int32_t mosaic_translated_carrier_run(const void* image_header,
                                       char* const* envp,
                                       mosaic_translated_run_result* result);
 
+/// Layout-independent form for language/runtime bridges. The executor owns its
+/// internal result struct; callers receive primitive fields and a bounded UTF-8
+/// message, so future additions to mosaic_translated_run_result do not alter
+/// this ABI or require hard-coded offsets in Swift.
+int32_t mosaic_translated_carrier_run_flat(
+    const void* image_header,
+    int32_t argc,
+    char* const* argv,
+    char* const* envp,
+    int32_t* stop_reason,
+    int32_t* exit_code,
+    uint64_t* guest_pc,
+    uint64_t* runtime_value,
+    uint64_t* executed_blocks,
+    char* message,
+    size_t message_capacity);
+
 #ifdef __cplusplus
 }
 #endif
