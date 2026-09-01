@@ -13,6 +13,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
 #include <mosaic/legacy32/GuestAddressSpace.h>
+#include <mosaic/legacy32/ObjC32MetadataScanner.h>
 #include <mosaic/loader/MachOLoader.h>
 
 namespace mosaic::legacy32 {
@@ -41,6 +42,14 @@ public:
     static core::Status appendModuleInitializers(const GuestAddressSpace& memory,
                                                  const loader::ImageInfo& image,
                                                  std::vector<AOT32BlockKey>& seeds);
+
+    // Adds every guest Objective-C IMP discovered from ObjC2 class/metaclass and
+    // category metadata. Relative method lists remain fail-closed until their
+    // encoding has a dedicated bounded decoder.
+    static core::Status appendObjectiveCIMPs(const GuestAddressSpace& memory,
+                                             const loader::ImageInfo& image,
+                                             std::vector<AOT32BlockKey>& seeds,
+                                             ObjC32MetadataReport* report = nullptr);
 };
 
 }  // namespace mosaic::legacy32
