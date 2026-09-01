@@ -125,7 +125,8 @@ static BOOL MosaicHostedNewWindowRespondsToSelector(id self, SEL selector) {
         windowFeatures:(id)windowFeatures {
     (void)webView;
     MOSAICHostedWebViewState* state = self.state;
-    MOSAICHostedWebViewManager* manager = state.navigationDelegate.manager;
+    MOSAICHostedWebViewManager* manager =
+        ((MOSAICHostedNavigationDelegate*)state.navigationDelegate).manager;
     if (state == nil || manager == nil || configuration == nil ||
         ![MosaicHostedUICapabilities(state) containsObject:@"createWindow"]) return nil;
 
@@ -252,7 +253,6 @@ static BOOL MosaicHostedNewWindowRespondsToSelector(id self, SEL selector) {
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallNewWindowProvider(void) {
     Class delegateClass = NSClassFromString(@"MOSAICHostedUIDelegate");
     if (delegateClass != Nil) {

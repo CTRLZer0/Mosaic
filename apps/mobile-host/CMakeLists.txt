@@ -110,6 +110,14 @@ set_target_properties(mosaic_mobile_host PROPERTIES
     XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
     XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER
         "${CMAKE_CURRENT_SOURCE_DIR}/include/device-lab/bridge/MosaicDeviceLab-Bridging-Header.h")
+if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+    # Xcode translates SWIFT_OBJC_BRIDGING_HEADER into the compiler argument.
+    # Keep the same contract for Ninja/Makefile device builds so a headless
+    # smoke run does not silently lose the Objective-C Device Lab API.
+    target_compile_options(mosaic_mobile_host PRIVATE
+        "$<$<COMPILE_LANGUAGE:Swift>:-import-objc-header>"
+        "$<$<COMPILE_LANGUAGE:Swift>:${CMAKE_CURRENT_SOURCE_DIR}/include/device-lab/bridge/MosaicDeviceLab-Bridging-Header.h>")
+endif()
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)

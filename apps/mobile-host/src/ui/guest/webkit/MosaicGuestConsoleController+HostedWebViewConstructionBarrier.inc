@@ -60,7 +60,6 @@ MosaicHostedConstructionEnvelopes(MOSAICHostedWebViewManager* manager) {
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallConstructionBarrier(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

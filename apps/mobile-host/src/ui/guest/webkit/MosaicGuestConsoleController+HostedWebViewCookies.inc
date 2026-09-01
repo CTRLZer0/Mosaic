@@ -206,7 +206,6 @@ static void MosaicHostedSendCookieAck(MOSAICHostedWebViewState* state,
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallNativeDataStoreProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

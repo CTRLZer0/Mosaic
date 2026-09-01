@@ -19,6 +19,7 @@
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
+#import "MosaicHostedWebKit.inc"
 #import "MosaicAppKitMenuBridge.inc"
 #import "MosaicRunnerTerminationMonitor.m"
 
@@ -304,6 +305,7 @@ static BOOL MosaicEnsureInputStream(NSString* path) {
 @end
 
 static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
+    if (MosaicHostedWebViewHandleControlPayload(payload)) return YES;
     NSString* kind = payload[@"kind"];
     if ([kind isEqualToString:@"menuSnapshot"]) {
         MosaicPublishMainMenuSnapshot();

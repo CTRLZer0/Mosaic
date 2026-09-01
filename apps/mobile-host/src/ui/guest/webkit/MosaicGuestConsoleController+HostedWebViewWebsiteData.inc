@@ -123,7 +123,6 @@ static NSSet<NSString*>* MosaicHostedWebsiteDataTypesFromRecord(NSDictionary* re
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallWebsiteDataProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

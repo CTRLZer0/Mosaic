@@ -131,7 +131,12 @@ ShimRegistry ShimRegistry::makeBuiltIn() {
     add("system", "libSystem.B", "@rpath/MSys.framework/MSys",
         ShimImplementation::NativeAugmented, ShimMaturity::FunctionalSubset,
         "Re-exports libSystem and layers Mosaic process, DNS, socket-policy and dynamic-loading compatibility.");
-    add("web", "WebKit", "@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat",
+    // WebKit and AppKit are implemented by the same hosted provider, but they
+    // must retain distinct Mach-O install names. A guest commonly links both
+    // frameworks; rewriting both to one path makes dyld reject the image with
+    // “duplicate linked dylib”. MosaicWebKitCompat is a thin re-export alias
+    // staged next to MosaicAppKitCompat by the mobile packager.
+    add("web", "WebKit", "@rpath/MosaicWebKitCompat.framework/MosaicWebKitCompat",
         ShimImplementation::NativeAugmented, ShimMaturity::FunctionalSubset,
         "Desktop WebKit/Wry ABI is translated to a generation-bound hosted provider; DOM, JavaScript, networking, input and GPU composition remain native iPadOS WKWebView behavior in the mobile host.");
 

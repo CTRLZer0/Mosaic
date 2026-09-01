@@ -205,7 +205,6 @@ static void MosaicHostedSendURLCookies(MOSAICHostedWebViewState* state,
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallAdvancedCookieProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

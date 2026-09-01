@@ -133,13 +133,13 @@ static BOOL MosaicHostedAuthenticationIsOpaqueSecurityChallenge(NSURLProtectionS
     if (user != nil || password != nil) {
         credential = [NSURLCredential credentialWithUser:user ?: @""
                                                 password:password ?: @""
-                                             persistence:[payload[@"persistence"] integerValue]];
+                                             persistence:(NSURLCredentialPersistence)
+                                                [payload[@"persistence"] integerValue]];
     }
     completion([record[@"disposition"] integerValue], credential);
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallAuthenticationProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

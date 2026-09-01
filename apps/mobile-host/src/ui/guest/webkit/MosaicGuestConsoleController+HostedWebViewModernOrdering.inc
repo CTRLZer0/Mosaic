@@ -47,7 +47,6 @@
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallModernOrderingGuard(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

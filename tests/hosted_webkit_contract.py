@@ -119,7 +119,7 @@ forbid(all_guest, "/System/Library/Frameworks/WebKit.framework/WebKit",
        "guest browser-engine ownership")
 require(host_core, '/System/Library/Frameworks/WebKit.framework/WebKit', "native host")
 require(host_core, 'NSClassFromString(@"WKWebView")', "native host")
-require(registry, 'add("web", "WebKit", "@rpath/MosaicAppKitCompat.framework/MosaicAppKitCompat"',
+require(registry, 'add("web", "WebKit", "@rpath/MosaicWebKitCompat.framework/MosaicWebKitCompat"',
         "shim registry")
 
 # Transport is lease-only on both sides. No PID identity and no shared fallback.

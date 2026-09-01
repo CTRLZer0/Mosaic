@@ -274,6 +274,18 @@ lifecycle and native WebKit input ownership.
 syntax-checks both the composed guest facade and native provider against the
 iPhoneOS SDK.
 
+The merge gate also includes a physical-device smoke test:
+
+```sh
+scripts/test_hosted_webkit_device.sh
+```
+
+It builds and imports two ARM64 macOS fixtures: a direct Objective-C `WKWebView`
+app and a current Wry app. Each fixture must complete a native WebKit
+JavaScript/IPC round-trip, emit its durable readiness marker through the guest
+run journal, and produce an on-device screenshot. A process that merely enters
+its event loop is not accepted as Hosted WebKit readiness.
+
 ## Consequences
 
 System-WebKit applications can reuse iPadOS WebKit quality and performance while

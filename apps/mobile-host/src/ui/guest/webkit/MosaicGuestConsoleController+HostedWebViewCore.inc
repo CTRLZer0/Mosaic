@@ -21,6 +21,22 @@
 
 @class MOSAICHostedWebViewManager;
 
+static BOOL MosaicHostedIsModernJavaScriptOperation(NSString* op) {
+    return [op isEqualToString:@"addWorldScriptMessageHandler"] ||
+        [op isEqualToString:@"addReplyScriptMessageHandler"] ||
+        [op isEqualToString:@"removeWorldScriptMessageHandler"] ||
+        [op isEqualToString:@"removeAllWorldScriptMessageHandlers"] ||
+        [op isEqualToString:@"removeAllScriptMessageHandlers"] ||
+        [op isEqualToString:@"scriptMessageReply"] ||
+        [op isEqualToString:@"evaluateJavaScriptInWorld"] ||
+        [op isEqualToString:@"callAsyncJavaScript"];
+}
+
+// Provider hooks are installed lazily after UIApplication has initialized.
+// Running them from Mach-O pre-main constructors is unsafe on iPadOS 27:
+// Foundation's class/formatting runtime is not ready yet.
+static void MosaicHostedInstallAllProviders(void);
+
 static BOOL MosaicHostedLoadNativeWebKit(void) {
     static BOOL available = NO;
     static dispatch_once_t onceToken;
@@ -45,6 +61,14 @@ static void MosaicHostedSendObject(id target, const char* selectorName, id value
     SEL selector = sel_registerName(selectorName);
     if ([target respondsToSelector:selector])
         ((void (*)(id, SEL, id))objc_msgSend)(target, selector, value);
+}
+
+static BOOL MosaicHostedSetNativeBool(id target, const char* selectorName, BOOL value) {
+    if (target == nil) return NO;
+    SEL selector = sel_registerName(selectorName);
+    if (![target respondsToSelector:selector]) return NO;
+    ((void (*)(id, SEL, BOOL))objc_msgSend)(target, selector, value);
+    return YES;
 }
 
 @interface MOSAICHostedWebViewState : NSObject
@@ -116,6 +140,7 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
 @property(nonatomic, strong) NSMutableDictionary<NSString*, MOSAICHostedWebViewState*>* states;
 - (instancetype)initWithOwner:(MosaicGuestConsoleController*)owner;
 - (void)handleRecord:(NSDictionary*)record;
+- (void)mosaic_modernJavaScriptHandleRecord:(NSDictionary*)record;
 - (void)sendScriptMessage:(id)message state:(MOSAICHostedWebViewState*)state name:(NSString*)name;
 - (void)startSchemeTask:(id)task state:(MOSAICHostedWebViewState*)state scheme:(NSString*)scheme;
 - (void)stopSchemeTask:(id)task state:(MOSAICHostedWebViewState*)state;
@@ -182,6 +207,14 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
     if (self) {
         _owner = owner;
         _states = [NSMutableDictionary dictionary];
+        // Provider dispatch is installed on a later main-thread turn, after
+        // UIKit has finished constructing and presenting this guest controller.
+        // Mutating Objective-C method tables from init races iPadOS 27's
+        // view/event observers.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            MosaicHostedInstallAllProviders();
+        });
     }
     return self;
 }
@@ -393,6 +426,13 @@ static BOOL MosaicHostedSendGuestEvent(MOSAICHostedWebViewState* state,
 - (void)handleRecord:(NSDictionary*)record {
     if (![record isKindOfClass:NSDictionary.class] || [record[@"version"] integerValue] != 1) return;
     NSString* op = [record[@"op"] isKindOfClass:NSString.class] ? record[@"op"] : nil;
+    // Keep modern JavaScript off the runtime swizzle chain. iPadOS 27 may
+    // dispatch UIKit bookkeeping through that table while WebKit is creating
+    // a view; direct dispatch is equivalent and does not mutate live selectors.
+    if (MosaicHostedIsModernJavaScriptOperation(op)) {
+        [self mosaic_modernJavaScriptHandleRecord:record];
+        return;
+    }
     if ([op isEqualToString:@"create"]) {
         [self createRecord:record];
         return;

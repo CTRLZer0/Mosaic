@@ -248,7 +248,6 @@ static void MosaicHostedApplyContentRuleRecord(MOSAICHostedWebViewState* state,
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallContentRuleProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

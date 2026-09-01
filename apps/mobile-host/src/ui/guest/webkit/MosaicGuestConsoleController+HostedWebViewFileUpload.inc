@@ -152,7 +152,6 @@ static void MosaicHostedCleanupUploads(MOSAICHostedWebViewState* state) {
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallFileUploadProvider(void) {
     Class delegateClass = NSClassFromString(@"MOSAICHostedUIDelegate");
     if (delegateClass != Nil) {

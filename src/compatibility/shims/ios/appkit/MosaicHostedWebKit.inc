@@ -16,6 +16,11 @@
 #include "MosaicHostedWebKitCore.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
+// Process-pool metadata is consumed by the child-window and construction
+// adapters below, so its category and identity helper must be declared before
+// those adapters are composed.
+#include "MosaicHostedWebKitProcessPool.inc"
+
 static BOOL MosaicHostedWebViewPayloadMatchesCurrentLease(NSDictionary* payload) {
     if (![payload isKindOfClass:NSDictionary.class]) return NO;
     NSString* expectedKey = MosaicHostedWebViewInputKey();
@@ -104,7 +109,6 @@ static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
 }
 
 #include "MosaicHostedWebKitSharedDataStore.inc"
-#include "MosaicHostedWebKitProcessPool.inc"
 #include "MosaicLegacyWebKitAdapter.inc"
 #include "MosaicHostedWebKitConfiguration.inc"
 #include "MosaicHostedWebKitOrdering.inc"

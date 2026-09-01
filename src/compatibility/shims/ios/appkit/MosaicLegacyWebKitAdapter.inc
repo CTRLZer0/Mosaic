@@ -121,6 +121,8 @@
     WebFrame* _mainFrame;
     WebPreferences* _preferences;
     MOSAICLegacyWebKitDelegateBridge* _mosaicDelegateBridge;
+    NSString* _mainFrameURL;
+    NSString* _customUserAgent;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     return [self initWithFrame:frame frameName:nil groupName:nil];
@@ -160,6 +162,7 @@
 - (NSString*)mainFrameURL {
     return _mosaicHostedWebView.URL.absoluteString ?: _mainFrameURL ?: @"";
 }
+- (NSString*)customUserAgent { return _customUserAgent; }
 - (void)setCustomUserAgent:(NSString*)customUserAgent {
     _customUserAgent = [customUserAgent copy];
     _mosaicHostedWebView.customUserAgent = _customUserAgent;

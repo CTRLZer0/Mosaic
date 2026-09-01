@@ -20,6 +20,11 @@ static NSDictionary* MosaicHostedCredentialRecord(NSURLCredential* credential) {
     return record;
 }
 
+static BOOL MosaicHostedAuthenticationIsOpaqueSecurityMethod(NSString* method) {
+    return [method isEqualToString:NSURLAuthenticationMethodServerTrust] ||
+           [method isEqualToString:NSURLAuthenticationMethodClientCertificate];
+}
+
 static BOOL MosaicHostedHandleAuthenticationPayload(NSDictionary* payload) {
     NSString* kind = [payload[@"kind"] isKindOfClass:NSString.class] ? payload[@"kind"] : nil;
     if (![kind isEqualToString:@"webViewAuthenticationChallenge"]) return NO;
@@ -42,6 +47,16 @@ static BOOL MosaicHostedHandleAuthenticationPayload(NSDictionary* payload) {
         ? protection[@"realm"] : nil;
     NSString* method = [protection[@"authenticationMethod"] isKindOfClass:NSString.class]
         ? protection[@"authenticationMethod"] : NSURLAuthenticationMethodDefault;
+    // Trust and client-identity objects must never be reconstructed from a
+    // serialized guest payload. The native provider normally consumes these
+    // challenges before transport; keep the guest fail-closed as well.
+    if (MosaicHostedAuthenticationIsOpaqueSecurityMethod(method)) {
+        MosaicHostedWebViewPublish(@{
+            @"op": @"authenticationDecision", @"id": webView.mosaicWebViewID ?: @"",
+            @"request": requestID ?: @"", @"disposition": @1,
+        });
+        return YES;
+    }
     NSURLProtectionSpace* space = [[NSURLProtectionSpace alloc]
         initWithHost:host port:port protocol:protocol realm:realm authenticationMethod:method];
 

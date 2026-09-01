@@ -239,7 +239,6 @@ static void MosaicHostedBeginNativeDownload(MOSAICHostedNavigationDelegate* navi
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallDownloadProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

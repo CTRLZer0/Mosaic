@@ -66,7 +66,6 @@
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallFindProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

@@ -52,14 +52,6 @@ static NSMutableDictionary<NSString*, id>* MosaicHostedNativeProcessPools(id man
     return value;
 }
 
-static BOOL MosaicHostedSetNativeBool(id target, const char* selectorName, BOOL value) {
-    if (target == nil) return NO;
-    SEL selector = sel_registerName(selectorName);
-    if (![target respondsToSelector:selector]) return NO;
-    ((void (*)(id, SEL, BOOL))objc_msgSend)(target, selector, value);
-    return YES;
-}
-
 static BOOL MosaicHostedApplyNativeKVC(id target, NSString* key, id value) {
     if (target == nil || key.length == 0) return NO;
     @try {
@@ -373,7 +365,6 @@ static BOOL MosaicHostedMaterializeConfiguredWebView(MOSAICHostedWebViewManager*
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallCreationConfigurationProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

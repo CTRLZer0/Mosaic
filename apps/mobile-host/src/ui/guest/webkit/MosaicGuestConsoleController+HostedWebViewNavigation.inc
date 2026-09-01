@@ -140,7 +140,6 @@ static void MosaicHostedDetachNavigationObserver(MOSAICHostedWebViewState* state
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallNavigationStateProvider(void) {
     Class delegateClass = NSClassFromString(@"MOSAICHostedNavigationDelegate");
     if (delegateClass != Nil) {

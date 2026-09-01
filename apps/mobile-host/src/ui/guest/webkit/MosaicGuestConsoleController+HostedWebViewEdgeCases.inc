@@ -288,7 +288,6 @@ static void MosaicHostedInstallHostExchange(Class cls, SEL original, SEL replace
     if (a != NULL && b != NULL) method_exchangeImplementations(a, b);
 }
 
-__attribute__((constructor))
 static void MosaicHostedInstallNativeRustContracts(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass != Nil) {

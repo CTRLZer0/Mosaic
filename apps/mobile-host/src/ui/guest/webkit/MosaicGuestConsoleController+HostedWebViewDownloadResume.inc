@@ -60,7 +60,6 @@ static void MosaicHostedDownloadFailureWithLosslessResume(
     (void)download; (void)selector;
 }
 
-__attribute__((constructor))
 static void MosaicHostedInstallDownloadResumeProvider(void) {
     Class cls = NSClassFromString(@"MOSAICHostedDownloadDelegate");
     SEL selector = sel_registerName("download:didFailWithError:resumeData:");

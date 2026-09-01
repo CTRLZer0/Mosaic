@@ -221,7 +221,6 @@ static void MosaicHostedLayoutAllStates(MOSAICHostedWebViewManager* manager) {
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallPresentationProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass != Nil) {

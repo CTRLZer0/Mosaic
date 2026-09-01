@@ -26,7 +26,9 @@
 // intentionally limited to OpenGL.framework; every other allowed call is
 // delegated unchanged to libSystem through RTLD_NEXT.
 typedef void* (*MosaicNativeDlopen)(const char*, int);
-typedef const char* (*MosaicNativeDlerror)(void);
+// Darwin declares dlerror() as returning a mutable char*; keep the interposer
+// ABI-identical so the iOS SDK does not reject the definition at compile time.
+typedef char* (*MosaicNativeDlerror)(void);
 
 static MosaicNativeDlopen MosaicNativeDlopenImpl;
 static MosaicNativeDlerror MosaicNativeDlerrorImpl;
@@ -65,7 +67,7 @@ static void MosaicSetPolicyLoaderError(const char* path) {
 }
 
 __attribute__((visibility("default")))
-const char* dlerror(void) {
+char* dlerror(void) {
     MosaicResolveNativeLoader();
     if (MosaicSyntheticDlerrorPending) {
         MosaicSyntheticDlerrorPending = 0;

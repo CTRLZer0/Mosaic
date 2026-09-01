@@ -8,11 +8,9 @@
  */
 #pragma once
 
-#import <Foundation/Foundation.h>
+#import "MosaicGuestConsoleController.h"
 
 NS_ASSUME_NONNULL_BEGIN
-
-@class MosaicGuestConsoleController;
 
 /// Consumes one guest stdout line when it is a hosted-WebKit protocol record.
 /// Returns NO for unrelated output so LiveConsole remains the single parser and

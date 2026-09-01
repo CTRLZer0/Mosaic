@@ -227,10 +227,7 @@ static void MosaicHostedSendModernJavaScriptResult(MOSAICHostedWebViewState* sta
         [op isEqualToString:@"scriptMessageReply"] ||
         [op isEqualToString:@"evaluateJavaScriptInWorld"] ||
         [op isEqualToString:@"callAsyncJavaScript"];
-    if (!modernOperation) {
-        [self mosaic_modernJavaScriptHandleRecord:record];
-        return;
-    }
+    if (!modernOperation) return;
 
     MOSAICHostedWebViewState* state = [self stateForRecord:record];
     NSString* inputKey = [record[@"inputKey"] isKindOfClass:NSString.class] ? record[@"inputKey"] : nil;
@@ -368,12 +365,8 @@ static void MosaicHostedSendModernJavaScriptResult(MOSAICHostedWebViewState* sta
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallModernJavaScriptProvider(void) {
-    Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
-    if (managerClass == Nil) return;
-    Method current = class_getInstanceMethod(managerClass, @selector(handleRecord:));
-    Method replacement = class_getInstanceMethod(managerClass,
-        @selector(mosaic_modernJavaScriptHandleRecord:));
-    if (current != NULL && replacement != NULL) method_exchangeImplementations(current, replacement);
+    // Modern JavaScript records are dispatched directly by the core manager.
+    // Avoid swizzling handleRecord: here: on iPadOS 27 the live method-table
+    // exchange can corrupt UIKit's private event bookkeeping during startup.
 }

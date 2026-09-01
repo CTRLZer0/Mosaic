@@ -294,6 +294,13 @@ make_reexport_alias() {
 }
 
 prepare_runner_aliases() {
+    # WebKit and AppKit both resolve into the hosted provider, but guests may
+    # link both frameworks. Keep a distinct WebKit install name so dyld does
+    # not report the same MosaicAppKitCompat path as a duplicate dependency.
+    make_reexport_alias MosaicWebKitCompat MosaicAppKitCompat \
+        dev.mosaic.Mobile.MosaicWebKitCompat \
+        "@rpath/MosaicWebKitCompat.framework/MosaicWebKitCompat"
+
     for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
         if [ "$alias" = M2 ]; then
             continue

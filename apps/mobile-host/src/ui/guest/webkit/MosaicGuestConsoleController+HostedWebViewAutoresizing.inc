@@ -33,7 +33,6 @@
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallAutoresizingProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

@@ -393,7 +393,6 @@ static void MosaicHostedSendInvalidFrameResult(MOSAICHostedWebViewState* state,
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallFrameSnapshotProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass != Nil) {

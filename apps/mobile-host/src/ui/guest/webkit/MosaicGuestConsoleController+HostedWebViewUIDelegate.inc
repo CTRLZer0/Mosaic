@@ -85,6 +85,15 @@ static BOOL MosaicHostedQueueUIDecision(MOSAICHostedWebViewState* state,
 
 @implementation MOSAICHostedUIDelegate
 
+// iPadOS 27 asks the WKUIDelegate for its private data-detection context as
+// part of the first page presentation.  WebKit sends this selector directly
+// (without the usual respondsToSelector: guard), so a minimal hosted delegate
+// must provide a nil fallback even though the selector is not public API.
+- (id)_dataDetectionContextForWebView:(id)webView {
+    (void)webView;
+    return nil;
+}
+
 - (void)webView:(id)webView
         runJavaScriptAlertPanelWithMessage:(NSString*)message
         initiatedByFrame:(id)frame
@@ -228,7 +237,6 @@ static void MosaicHostedCancelPendingUIDecisions(MOSAICHostedWebViewState* state
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallUIDelegateProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

@@ -23,6 +23,7 @@ TIMEOUT=180
 QT_PLATFORM=""
 QT_STYLE=""
 REQUESTED_APPS=()
+REQUIRED_LOG_MARKERS=()
 
 usage() {
     cat <<'EOF'
@@ -33,6 +34,10 @@ Options:
   --app-id ID         Test only this imported bundle identifier (repeatable)
   --all               Test every imported app, FreeCAD first (default)
   --new-app PATH      Copy a new .app/.zip/.dmg to the iPad, import and run it
+  --only-new-app PATH Copy, import and run only this new app
+  --require-log-marker TEXT
+                      Wait for TEXT in the guest run journal before passing
+                      (repeatable)
   --no-build          Reuse the installed host instead of rebuilding/installing
   --timeout SECONDS   Per-app result timeout (default: 180)
   --qt-platform NAME  Override Qt QPA backend for diagnostics (e.g. offscreen)
@@ -63,6 +68,16 @@ while (($# > 0)); do
             ;;
         --new-app)
             NEW_APP_SOURCE="${2:?missing application path}"
+            shift 2
+            ;;
+        --only-new-app)
+            NEW_APP_SOURCE="${2:?missing application path}"
+            RUN_ALL=0
+            REQUESTED_APPS=()
+            shift 2
+            ;;
+        --require-log-marker)
+            REQUIRED_LOG_MARKERS+=("${2:?missing log marker}")
             shift 2
             ;;
         --no-build)
@@ -268,7 +283,8 @@ session_state() {
     local baseline_logs="$1"
     local snapshot="$2"
     local bundle_identifier="$3"
-    python3 - "$baseline_logs" "$snapshot/Logs" "$bundle_identifier" <<'PY'
+    shift 3
+    python3 - "$baseline_logs" "$snapshot/Logs" "$bundle_identifier" "$@" <<'PY'
 import json
 import pathlib
 import re
@@ -276,6 +292,7 @@ import sys
 
 baseline = {path.name for path in pathlib.Path(sys.argv[1]).glob("*.log")}
 target = sys.argv[3]
+required_markers = sys.argv[4:]
 selected = None
 selected_text = ""
 current_paths = sorted(
@@ -321,6 +338,10 @@ result = {
         "legacyGlobalFrameSeen": legacy_frame_seen,
     },
 }
+missing_markers = [marker for marker in required_markers if marker not in selected_text]
+if required_markers:
+    result["requiredLogMarkers"] = required_markers
+    result["missingLogMarkers"] = missing_markers
 failure_markers = (
     "guest fatal signal:",
     "Guest crash rilevato",
@@ -334,6 +355,16 @@ if any(marker in selected_text for marker in failure_markers):
     result["reason"] = "guest/runtime failure marker"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
+
+if missing_markers:
+    if "Guest terminato" in selected_text:
+        result["state"] = "failed"
+        result["reason"] = "guest exited before required log markers: " + ", ".join(missing_markers)
+        print(json.dumps(result, ensure_ascii=False))
+        raise SystemExit(1)
+    result["reason"] = "waiting for log markers: " + ", ".join(missing_markers)
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(2)
 
 if is_freecad:
     # FreeCAD is the end-to-end GUI acceptance case. Merely starting its event
@@ -401,7 +432,8 @@ wait_for_result() {
             local state
             local code
             set +e
-            state=$(session_state "$baseline" "$snapshot" "$bundle_identifier")
+            state=$(session_state "$baseline" "$snapshot" "$bundle_identifier" \
+                "${REQUIRED_LOG_MARKERS[@]}")
             code=$?
             set -e
             if [[ "$code" == "0" || "$code" == "1" ]]; then
@@ -514,6 +546,7 @@ test_one_app() {
 
 overall_status=0
 index=1
+if [[ -n "${IMPORTED_APP_IDS[*]:-}" ]]; then
 for bundle_identifier in "${IMPORTED_APP_IDS[@]}"; do
     label=$(python3 - "$ARTIFACT_ROOT/initial-library.json" "$bundle_identifier" <<'PY'
 import json
@@ -532,6 +565,7 @@ PY
     copy_from_device Documents/Logs/sessions.plist "$ARTIFACT_ROOT/baseline-sessions.plist" \
         || true
 done
+fi
 
 if [[ -n "$NEW_APP_SOURCE" ]]; then
     new_name="$(basename "$NEW_APP_SOURCE")"

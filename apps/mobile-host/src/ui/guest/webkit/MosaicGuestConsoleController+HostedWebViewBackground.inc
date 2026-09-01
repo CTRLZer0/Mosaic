@@ -63,7 +63,6 @@ static UIColor* MosaicHostedNativeColorFromRecord(NSDictionary* record) {
 }
 @end
 
-__attribute__((constructor))
 static void MosaicHostedInstallBackgroundProvider(void) {
     Class managerClass = NSClassFromString(@"MOSAICHostedWebViewManager");
     if (managerClass == Nil) return;

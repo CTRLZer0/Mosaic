@@ -654,6 +654,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         let bundledFrameworksURL = Bundle.main.bundleURL.appendingPathComponent("Frameworks", isDirectory: true)
         let shimCandidates = [
             bundledFrameworksURL.appendingPathComponent("MosaicAppKitCompat.framework/MosaicAppKitCompat").path,
+            bundledFrameworksURL.appendingPathComponent("MosaicWebKitCompat.framework/MosaicWebKitCompat").path,
             bundledFrameworksURL.appendingPathComponent("MC.framework/MC").path,
             bundledFrameworksURL.appendingPathComponent("M2.framework/M2").path,
             bundledFrameworksURL.appendingPathComponent("CFN.framework/CFN").path,

@@ -32,7 +32,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         self.assertIn("main non esportato; entry point risolto da LC_MAIN", runner)
         self.assertLess(
             runner.index('dlsym(handle, "main")'),
-            runner.index("mosaicLoadedGuestLCMain(executablePath:", runner),
+            runner.index("guard let lcMain = mosaicLoadedGuestLCMain(executablePath:"),
         )
 
     def test_optional_runner_symbol_probe_cannot_leak_dlerror(self) -> None:
@@ -43,7 +43,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
 
         facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
         self.assertIn("static _Thread_local char MosaicSyntheticDlerror", facade)
-        self.assertIn("const char* dlerror(void)", facade)
+        self.assertIn("char* dlerror(void)", facade)
         self.assertIn("MosaicSetPolicyLoaderError(path)", facade)
         self.assertIn("MosaicSetLoaderErrorText(reason)", facade)
 
