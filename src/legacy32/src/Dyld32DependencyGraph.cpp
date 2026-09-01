@@ -6,6 +6,7 @@
 #include <mosaic/legacy32/Dyld32DependencyGraph.h>
 
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -88,12 +89,17 @@ core::Status Dyld32DependencyGraphBuilder::build(
         return invalid("Legacy32 dependency graph limits must be non-zero");
     }
 
+    std::string canonicalMainGuestPath;
+    auto status = Dyld32PathResolver::canonicalGuestPath(
+        mainGuestPath, canonicalMainGuestPath);
+    if (!status) return status;
+
     loader::ImageInfo mainImage;
-    auto status = inspectNode(mainSourcePath, true, mainImage);
+    status = inspectNode(mainSourcePath, true, mainImage);
     if (!status) return status;
 
     Dyld32DependencyNode root;
-    root.guestPath = mainGuestPath;
+    root.guestPath = canonicalMainGuestPath;
     root.sourcePath = mainSourcePath;
     root.image = std::move(mainImage);
     root.loadDepth = 0U;
@@ -101,7 +107,7 @@ core::Status Dyld32DependencyGraphBuilder::build(
     out.mainNode = 0U;
 
     std::unordered_map<std::string, size_t> nodeByGuestPath;
-    nodeByGuestPath.emplace(mainGuestPath, 0U);
+    nodeByGuestPath.emplace(canonicalMainGuestPath, 0U);
 
     // Expanded runpaths inherited from the image that first loaded each node.
     // The root has no upstream loader.
@@ -120,7 +126,7 @@ core::Status Dyld32DependencyGraphBuilder::build(
         }
 
         Dyld32PathContext context;
-        context.executablePath = mainGuestPath;
+        context.executablePath = canonicalMainGuestPath;
         context.loaderPath = guestPath;
         context.runPaths = image.runPaths;
         if (context.runPaths.size() >
@@ -190,8 +196,16 @@ core::Status Dyld32DependencyGraphBuilder::build(
                 return unresolvedDependency(installName, guestPath);
             }
 
-            edge.resolvedGuestPath = selectedGuestPath;
-            const auto existing = nodeByGuestPath.find(selectedGuestPath);
+            // Candidates are already canonical, but normalize again before
+            // using the string as the graph identity. This protects the graph
+            // against future locator/candidate sources that preserve aliases.
+            std::string canonicalSelectedGuestPath;
+            status = Dyld32PathResolver::canonicalGuestPath(
+                selectedGuestPath, canonicalSelectedGuestPath);
+            if (!status) return status;
+            edge.resolvedGuestPath = canonicalSelectedGuestPath;
+
+            const auto existing = nodeByGuestPath.find(canonicalSelectedGuestPath);
             if (existing != nodeByGuestPath.end()) {
                 edge.targetNode = existing->second;
                 edges.push_back(std::move(edge));
@@ -210,13 +224,13 @@ core::Status Dyld32DependencyGraphBuilder::build(
             if (!status) return status;
 
             Dyld32DependencyNode child;
-            child.guestPath = selectedGuestPath;
+            child.guestPath = canonicalSelectedGuestPath;
             child.sourcePath = selectedSourcePath;
             child.image = std::move(childImage);
             child.loadDepth = depth + 1U;
 
             const size_t childIndex = out.nodes.size();
-            nodeByGuestPath.emplace(selectedGuestPath, childIndex);
+            nodeByGuestPath.emplace(canonicalSelectedGuestPath, childIndex);
             out.nodes.push_back(std::move(child));
             inheritedRunPaths.push_back(expandedRunPaths);
 
