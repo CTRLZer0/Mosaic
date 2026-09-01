@@ -1,10 +1,10 @@
 /*
- * Mosaic — reusable guest virtual-address registry.
+ * Mosaic — reusable guest virtual-address registry and static layout planner.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: validates guest-visible memory regions produced by a shared linear
- * guest/host bias. It is independent of object format and guest OS policy.
+ * Module: validates guest-visible memory regions and plans non-overlapping
+ * virtual ranges independently of object format and guest OS policy.
  */
 #pragma once
 
@@ -52,6 +52,33 @@ struct GuestAddressPolicy {
 struct GuestMemoryRegion {
     GuestAddressRange range;
     GuestMemoryRegionKind kind = GuestMemoryRegionKind::Anonymous;
+};
+
+/// Pre-launch deterministic guest-VA allocator. It owns no host memory and is
+/// therefore usable by AOT compilers before a runner exists.
+class GuestAddressLayoutPlanner {
+public:
+    static core::Status create(GuestAddressPolicy policy,
+                               uint64_t allocationBase,
+                               GuestAddressLayoutPlanner& out);
+
+    core::Status reserve(uint64_t guestBase,
+                         uint64_t size,
+                         GuestMemoryRegionKind kind,
+                         GuestAddressRange* range = nullptr);
+
+    core::Status allocate(uint64_t size,
+                          uint64_t alignment,
+                          GuestMemoryRegionKind kind,
+                          GuestAddressRange& range);
+
+    const GuestAddressPolicy& policy() const noexcept { return policy_; }
+    const std::vector<GuestMemoryRegion>& regions() const noexcept { return regions_; }
+
+private:
+    GuestAddressPolicy policy_;
+    uint64_t allocationBase_ = 0;
+    std::vector<GuestMemoryRegion> regions_;
 };
 
 class GuestAddressSpace {
