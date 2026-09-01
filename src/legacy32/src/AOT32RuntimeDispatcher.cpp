@@ -5,6 +5,8 @@
  */
 #include <mosaic/legacy32/AOT32RuntimeDispatcher.h>
 
+#include <string>
+
 namespace mosaic::legacy32 {
 namespace {
 
@@ -68,19 +70,34 @@ core::Status resumeMode(AOT32TargetMode mode, AOT32BlockMode& blockMode) {
     return invalid("AOT32 runtime exit contains an invalid target mode");
 }
 
+core::Status contextualizeMissingTarget(
+    core::Status status,
+    const AOT32RuntimeExit& exit,
+    std::span<const AOT32SeedProvenanceRecord> provenance) {
+    if (status || status.code != core::StatusCode::Unsupported) return status;
+    return core::Status::error(
+        status.code,
+        AOT32Diagnostics::unresolvedIndirectTarget(
+            exit.boundaryPC, exit.targetAddress, provenance));
+}
+
 }  // namespace
 
-core::Status AOT32RuntimeDispatcher::dispatch(const AOT32Artifact& artifact,
-                                               Arm32State& state,
-                                               const AOT32RuntimeExit& exit,
-                                               Darwin32SyscallDispatcher& syscalls,
-                                               AOT32DispatchDecision& decision) {
+core::Status AOT32RuntimeDispatcher::dispatch(
+    const AOT32Artifact& artifact,
+    Arm32State& state,
+    const AOT32RuntimeExit& exit,
+    Darwin32SyscallDispatcher& syscalls,
+    AOT32DispatchDecision& decision,
+    std::span<const AOT32SeedProvenanceRecord> provenance) {
     decision = {};
 
     switch (exit.reason) {
         case AOT32RuntimeExitReason::IndirectBranch:
-        case AOT32RuntimeExitReason::IndirectCall:
-            return resolveIndirect(artifact, state, exit.targetAddress, decision);
+        case AOT32RuntimeExitReason::IndirectCall: {
+            auto status = resolveIndirect(artifact, state, exit.targetAddress, decision);
+            return contextualizeMissingTarget(status, exit, provenance);
+        }
 
         case AOT32RuntimeExitReason::SupervisorCall: {
             SyscallOutcome outcome;
