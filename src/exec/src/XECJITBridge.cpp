@@ -3,17 +3,21 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Changelog:
+ * - 2026-09-01: serialize runner lifecycle against concurrent bridge operations.
  */
 #include <mosaic/exec/XECJITBridge.h>
 
 #include <mosaic/exec/XECVirtualJIT.h>
 
 #include <atomic>
+#include <shared_mutex>
 #include <string>
 
 namespace {
 
 std::atomic<bool> gActive{false};
+std::shared_mutex gLifecycleMutex;
 mosaic::exec::XECVirtualJITRegistry gRegistry;
 thread_local std::string gLastError;
 
@@ -52,7 +56,10 @@ void exportMutation(const mosaic::exec::XECVirtualJITMutation& source,
     };
 }
 
-[[nodiscard]] bool ensureActive() {
+[[nodiscard]] bool ensureActiveLocked() {
+    // Caller holds gLifecycleMutex in shared or exclusive mode. Keeping the
+    // active check under that gate prevents an operation from racing past a
+    // Deactivate()+clear() and repopulating the registry for a dead runner.
     if (gActive.load(std::memory_order_acquire)) return true;
     gLastError = "XEC JIT compatibility is inactive";
     return false;
@@ -61,6 +68,7 @@ void exportMutation(const mosaic::exec::XECVirtualJITMutation& source,
 }  // namespace
 
 extern "C" int MosaicXECJITActivate(void) {
+    std::unique_lock lifecycleLock(gLifecycleMutex);
     // Activation happens at a runner generation boundary, before guest threads
     // begin executing. Clear first, then publish active state with release
     // semantics so interposed calls cannot observe stale region metadata.
@@ -72,6 +80,7 @@ extern "C" int MosaicXECJITActivate(void) {
 }
 
 extern "C" void MosaicXECJITDeactivate(void) {
+    std::unique_lock lifecycleLock(gLifecycleMutex);
     gActive.store(false, std::memory_order_release);
     gRegistry.clear();
     gLastError.clear();
@@ -85,7 +94,8 @@ extern "C" int MosaicXECJITRegister(void* base,
                                      size_t length,
                                      uint8_t guestProtection,
                                      MosaicXECJITMutation* mutation) {
-    if (!ensureActive()) return 0;
+    std::shared_lock lifecycleLock(gLifecycleMutex);
+    if (!ensureActiveLocked()) return 0;
     gLastError.clear();
     mosaic::exec::XECVirtualJITMutation nativeMutation;
     if (!gRegistry.registerRegion(reinterpret_cast<uintptr_t>(base), length,
@@ -101,7 +111,8 @@ extern "C" int MosaicXECJITProtect(void* base,
                                     size_t length,
                                     uint8_t guestProtection,
                                     MosaicXECJITMutation* mutation) {
-    if (!ensureActive()) return 0;
+    std::shared_lock lifecycleLock(gLifecycleMutex);
+    if (!ensureActiveLocked()) return 0;
     gLastError.clear();
     mosaic::exec::XECVirtualJITMutation nativeMutation;
     if (!gRegistry.protectRange(reinterpret_cast<uintptr_t>(base), length,
@@ -116,7 +127,8 @@ extern "C" int MosaicXECJITProtect(void* base,
 extern "C" int MosaicXECJITMarkDirty(void* base,
                                       size_t length,
                                       MosaicXECJITMutation* mutation) {
-    if (!ensureActive()) return 0;
+    std::shared_lock lifecycleLock(gLifecycleMutex);
+    if (!ensureActiveLocked()) return 0;
     gLastError.clear();
     mosaic::exec::XECVirtualJITMutation nativeMutation;
     if (!gRegistry.markDirty(reinterpret_cast<uintptr_t>(base), length,
@@ -128,14 +140,16 @@ extern "C" int MosaicXECJITMarkDirty(void* base,
 }
 
 extern "C" int MosaicXECJITUnregister(void* base, size_t length) {
-    if (!ensureActive()) return 0;
+    std::shared_lock lifecycleLock(gLifecycleMutex);
+    if (!ensureActiveLocked()) return 0;
     gLastError.clear();
     return gRegistry.unregisterRange(reinterpret_cast<uintptr_t>(base), length,
                                      gLastError) ? 1 : 0;
 }
 
 extern "C" int MosaicXECJITLookup(const void* address, MosaicXECJITRegion* region) {
-    if (!ensureActive() || address == nullptr || region == nullptr) return 0;
+    std::shared_lock lifecycleLock(gLifecycleMutex);
+    if (!ensureActiveLocked() || address == nullptr || region == nullptr) return 0;
     const auto found = gRegistry.lookup(reinterpret_cast<uintptr_t>(address));
     if (!found.has_value()) return 0;
     *region = {
