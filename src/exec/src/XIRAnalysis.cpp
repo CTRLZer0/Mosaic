@@ -12,8 +12,12 @@
 namespace mosaic::exec {
 namespace {
 
-[[nodiscard]] bool validRegister(uint32_t index) noexcept {
+[[nodiscard]] constexpr bool validRegister(uint32_t index) noexcept {
     return index < 32;
+}
+
+[[nodiscard]] constexpr uint32_t registerBit(uint32_t index) noexcept {
+    return validRegister(index) ? (uint32_t{1} << index) : 0;
 }
 
 [[nodiscard]] XIRValidationResult invalid(
@@ -24,84 +28,37 @@ namespace {
 
 }  // namespace
 
-XIRValidationResult validateXIR(std::span<const XIRInstruction> program) noexcept {
-    if (program.empty()) return invalid(XIRValidationError::EmptyProgram, 0);
-
-    for (size_t index = 0; index < program.size(); ++index) {
-        const auto& instruction = program[index];
-        switch (static_cast<XIROpcode>(instruction.opcode)) {
-            case XIROpcode::Nop:
-            case XIROpcode::Halt:
-                break;
-
-            case XIROpcode::MoveImmediate:
-                if (!validRegister(instruction.destination))
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                break;
-
-            case XIROpcode::Move:
-                if (!validRegister(instruction.destination) ||
-                    !validRegister(instruction.source0)) {
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                }
-                break;
-
-            case XIROpcode::Add:
-            case XIROpcode::Subtract:
-            case XIROpcode::BitAnd:
-            case XIROpcode::BitOr:
-            case XIROpcode::BitXor:
-            case XIROpcode::ShiftLeft:
-            case XIROpcode::ShiftRight:
-                if (!validRegister(instruction.destination) ||
-                    !validRegister(instruction.source0) ||
-                    !validRegister(instruction.source1)) {
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                }
-                break;
-
-            case XIROpcode::Load64:
-                if (!validRegister(instruction.destination) ||
-                    !validRegister(instruction.source0)) {
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                }
-                break;
-
-            case XIROpcode::Store64:
-                if (!validRegister(instruction.source0) ||
-                    !validRegister(instruction.source1)) {
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                }
-                break;
-
-            case XIROpcode::CompareEqual:
-                if (!validRegister(instruction.source0) ||
-                    !validRegister(instruction.source1)) {
-                    return invalid(XIRValidationError::InvalidRegister, index);
-                }
-                break;
-
-            case XIROpcode::BranchIf:
-                if (instruction.immediate >= program.size())
-                    return invalid(XIRValidationError::InvalidBranchTarget, index);
-                break;
-
-            default:
-                return invalid(XIRValidationError::InvalidOpcode, index);
+XIRInstructionAccess xirInstructionAccess(
+    const XIRInstruction& instruction) noexcept {
+    XIRInstructionAccess access;
+    const auto read = [&](uint32_t index) {
+        if (!validRegister(index)) {
+            access.validRegisters = false;
+            return;
         }
-    }
+        access.readRegisterMask |= registerBit(index);
+    };
+    const auto write = [&](uint32_t index) {
+        if (!validRegister(index)) {
+            access.validRegisters = false;
+            return;
+        }
+        access.writeRegisterMask |= registerBit(index);
+    };
 
-    return {};
-}
-
-XIREffect effectsForInstruction(const XIRInstruction& instruction) noexcept {
     switch (static_cast<XIROpcode>(instruction.opcode)) {
         case XIROpcode::Nop:
-            return XIREffect::None;
+            access.dataflowEligible = true;
+            break;
         case XIROpcode::MoveImmediate:
-            return XIREffect::WritesRegisters | XIREffect::MayTrap;
+            write(instruction.destination);
+            access.dataflowEligible = true;
+            break;
         case XIROpcode::Move:
-            return XIREffect::ReadsRegisters | XIREffect::WritesRegisters | XIREffect::MayTrap;
+            read(instruction.source0);
+            write(instruction.destination);
+            access.dataflowEligible = true;
+            break;
         case XIROpcode::Add:
         case XIROpcode::Subtract:
         case XIROpcode::BitAnd:
@@ -109,20 +66,96 @@ XIREffect effectsForInstruction(const XIRInstruction& instruction) noexcept {
         case XIROpcode::BitXor:
         case XIROpcode::ShiftLeft:
         case XIROpcode::ShiftRight:
-            return XIREffect::ReadsRegisters | XIREffect::WritesRegisters | XIREffect::MayTrap;
+            read(instruction.source0);
+            read(instruction.source1);
+            write(instruction.destination);
+            access.dataflowEligible = true;
+            break;
         case XIROpcode::Load64:
-            return XIREffect::ReadsRegisters | XIREffect::WritesRegisters |
-                   XIREffect::ReadsMemory | XIREffect::MayTrap;
+            read(instruction.source0);
+            write(instruction.destination);
+            break;
         case XIROpcode::Store64:
-            return XIREffect::ReadsRegisters | XIREffect::WritesMemory | XIREffect::MayTrap;
+            read(instruction.source0);
+            read(instruction.source1);
+            break;
         case XIROpcode::CompareEqual:
-            return XIREffect::ReadsRegisters | XIREffect::Predicate | XIREffect::MayTrap;
+            read(instruction.source0);
+            read(instruction.source1);
+            access.writesPredicate = true;
+            access.dataflowEligible = true;
+            break;
         case XIROpcode::BranchIf:
-            return XIREffect::Predicate | XIREffect::ControlFlow | XIREffect::MayTrap;
+            access.readsPredicate = true;
+            break;
         case XIROpcode::Halt:
-            return XIREffect::Terminal | XIREffect::ControlFlow;
+            break;
+        default:
+            access.validOpcode = false;
+            access.validRegisters = false;
+            access.dataflowEligible = false;
+            break;
     }
-    return XIREffect::MayTrap;
+    return access;
+}
+
+XIRValidationResult validateXIR(std::span<const XIRInstruction> program) noexcept {
+    if (program.empty()) return invalid(XIRValidationError::EmptyProgram, 0);
+
+    for (size_t index = 0; index < program.size(); ++index) {
+        const auto& instruction = program[index];
+        const auto access = xirInstructionAccess(instruction);
+        if (!access.validOpcode)
+            return invalid(XIRValidationError::InvalidOpcode, index);
+        if (!access.validRegisters)
+            return invalid(XIRValidationError::InvalidRegister, index);
+        if (static_cast<XIROpcode>(instruction.opcode) == XIROpcode::BranchIf &&
+            instruction.immediate >= program.size()) {
+            return invalid(XIRValidationError::InvalidBranchTarget, index);
+        }
+    }
+    return {};
+}
+
+XIREffect effectsForInstruction(const XIRInstruction& instruction) noexcept {
+    const auto access = xirInstructionAccess(instruction);
+    if (!access.validOpcode) return XIREffect::MayTrap;
+
+    XIREffect effects = XIREffect::None;
+    if (access.readRegisterMask != 0) effects = effects | XIREffect::ReadsRegisters;
+    if (access.writeRegisterMask != 0) effects = effects | XIREffect::WritesRegisters;
+    if (access.readsPredicate || access.writesPredicate)
+        effects = effects | XIREffect::Predicate;
+
+    switch (static_cast<XIROpcode>(instruction.opcode)) {
+        case XIROpcode::Nop:
+            break;
+        case XIROpcode::MoveImmediate:
+        case XIROpcode::Move:
+        case XIROpcode::Add:
+        case XIROpcode::Subtract:
+        case XIROpcode::BitAnd:
+        case XIROpcode::BitOr:
+        case XIROpcode::BitXor:
+        case XIROpcode::ShiftLeft:
+        case XIROpcode::ShiftRight:
+        case XIROpcode::CompareEqual:
+            effects = effects | XIREffect::MayTrap;
+            break;
+        case XIROpcode::Load64:
+            effects = effects | XIREffect::ReadsMemory | XIREffect::MayTrap;
+            break;
+        case XIROpcode::Store64:
+            effects = effects | XIREffect::WritesMemory | XIREffect::MayTrap;
+            break;
+        case XIROpcode::BranchIf:
+            effects = effects | XIREffect::ControlFlow | XIREffect::MayTrap;
+            break;
+        case XIROpcode::Halt:
+            effects = effects | XIREffect::Terminal | XIREffect::ControlFlow;
+            break;
+    }
+    return effects;
 }
 
 XIRProgramProfile analyzeXIR(std::span<const XIRInstruction> program) {
