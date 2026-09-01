@@ -22,6 +22,9 @@ using AOTArtifactValidator =
 using AOTArtifactBuilder = std::function<core::Status(
     const std::string& executablePath,
     const std::filesystem::path& unpublishedArtifactPath)>;
+using AOTArtifactFreshnessProvider = std::function<core::Status(
+    const std::string& executablePath,
+    std::string& producerToken)>;
 
 struct AOTArtifactPreparationSpec {
     std::filesystem::path relativeImagePath;
@@ -29,6 +32,10 @@ struct AOTArtifactPreparationSpec {
     uint32_t formatVersion = 0;
     AOTArtifactValidator validateArtifact;
     AOTArtifactBuilder buildArtifact;
+    /// Optional deterministic cache dependency token. Producers whose output
+    /// depends on additional source files can include them without replacing
+    /// the shared source-stamp/publication lifecycle.
+    AOTArtifactFreshnessProvider freshnessProvider;
 };
 
 struct AOTArtifactPreparationResult {
