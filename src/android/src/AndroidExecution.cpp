@@ -6,6 +6,7 @@
  * Module: package-scoped DEX loading, recursive interpreted calls and Android
  *         framework semantics backed by Mosaic rather than a parallel VM.
  * Changelog:
+ * - 2026-09-01: delegate ACC_NATIVE methods through the runtime-neutral invoker.
  * - 2026-08-31: route SurfaceView/SurfaceHolder/Surface to AndroidNativeWindow.
  * - 2026-08-31: use validated DEX pool caches in interpreter hot dispatch paths.
  * - 2026-08-31: add delegated String/new-instance and basic Activity/TextView semantics.
@@ -13,6 +14,7 @@
  */
 #include <mosaic/android/AndroidExecution.h>
 
+#include <mosaic/android/AndroidNativeMethodInvoker.h>
 #include <mosaic/android/AndroidPlatformBackend.h>
 #include <mosaic/android/ApkPackage.h>
 #include <mosaic/android/DexFile.h>
@@ -300,7 +302,7 @@ core::Status AndroidExecutionContext::findAppClass(std::string_view classDescrip
         if (status.code != core::StatusCode::NotFound) return status;
     }
     return core::Status::error(core::StatusCode::NotFound,
-                               "Android class is outside application DEX files");
+                               "Android class is outside application DEX definitions");
 }
 
 core::Status AndroidExecutionContext::findAppMethod(std::string_view classDescriptor,
@@ -588,8 +590,18 @@ core::Status AndroidExecutionContext::executeDefinedMethodInternal(
     if ((method.accessFlags & kAccAbstract) != 0) {
         return unsupported("Android attempted to execute an abstract application method");
     }
-    if ((method.accessFlags & kAccNative) != 0 || method.codeOffset == 0) {
-        return unsupported("Android application native/JNI method dispatch is not implemented yet");
+    if ((method.accessFlags & kAccNative) != 0) {
+        if (method.codeOffset != 0) {
+            return invalid("Android native DEX method unexpectedly has a code_item");
+        }
+        auto invoker = nativeMethodInvoker_.lock();
+        if (!invoker) {
+            return unsupported("Android application native/JNI method has no attached native invoker");
+        }
+        return invoker->invokeNativeMethod(method, incomingWords, result);
+    }
+    if (method.codeOffset == 0) {
+        return invalid("Android non-native application method has no code_item");
     }
 
     DexCodeItemView code;
