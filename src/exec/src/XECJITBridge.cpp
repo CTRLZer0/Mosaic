@@ -11,6 +11,7 @@
 #include <mosaic/exec/XECVirtualJIT.h>
 
 #include <atomic>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
 
