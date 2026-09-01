@@ -15,7 +15,6 @@ targets:
     sources:
       - path: ../../src/core/src/Status.cpp
       - path: ../../src/exec/src/AArch64BlockInvoker.cpp
-      - path: ../../src/exec/src/GuestAddressBias.cpp
       - path: ../../src/exec/src/GuestStack.cpp
       - path: ../../src/dbt/src/TranslatedAOTValidation.cpp
       - path: ../../src/dbt/src/TranslatedDispatcher.cpp
