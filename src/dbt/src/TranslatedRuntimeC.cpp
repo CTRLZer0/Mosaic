@@ -153,21 +153,23 @@ bool locateCarrierRegions(const void* imageHeader, CarrierRegions& regions) {
 
 }  // namespace
 
-extern "C" bool mosaic_translated_carrier_probe(const void* image_header) {
+extern "C" int32_t mosaic_translated_carrier_probe(const void* image_header) {
 #if !defined(__APPLE__)
     (void)image_header;
-    return false;
+    return 0;
 #else
     CarrierRegions regions;
     if (!locateCarrierRegions(image_header, regions) ||
         regions.metadata.size() < sizeof(mosaic::dbt::TranslatedAOTHeader)) {
-        return false;
+        return 0;
     }
     mosaic::dbt::TranslatedAOTHeader header;
     std::memcpy(&header, regions.metadata.data(), sizeof(header));
     return header.magic == mosaic::dbt::kTranslatedAOTMagic &&
-           header.version == mosaic::dbt::kTranslatedAOTVersion &&
-           header.hostISA == static_cast<uint8_t>(mosaic::dbt::HostISA::AArch64);
+                   header.version == mosaic::dbt::kTranslatedAOTVersion &&
+                   header.hostISA == static_cast<uint8_t>(mosaic::dbt::HostISA::AArch64)
+               ? 1
+               : 0;
 #endif
 }
 
