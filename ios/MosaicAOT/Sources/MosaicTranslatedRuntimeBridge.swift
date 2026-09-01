@@ -24,7 +24,7 @@ private let mosaicTranslatedMessageOffset = 32
 
 private typealias MosaicTranslatedCarrierProbe = @convention(c) (
     UnsafeRawPointer?
-) -> Bool
+) -> Int32
 
 private typealias MosaicTranslatedCarrierRun = @convention(c) (
     UnsafeRawPointer?,
@@ -137,7 +137,7 @@ enum MosaicTranslatedRuntimeBridge {
         }
 
         let functions = try mosaicTranslatedRuntimeFunctions()
-        guard functions.probe(imageHeader) else { return nil }
+        guard functions.probe(imageHeader) != 0 else { return nil }
 
         var arguments: [UnsafeMutablePointer<CChar>?] = []
         arguments.reserveCapacity(argumentStrings.count + 1)
