@@ -15,6 +15,7 @@ Last structural update: 2026-09-01.
 - [x] **No guest-triggered writable+executable code pages.** Runtime execution may only enter pretranslated AArch64 blocks.
 - [x] **Canonical block identity is `(guest PC, ARM/Thumb mode)`.** The historical Thumb low bit is normalized before lookup.
 - [x] **Reuse Mosaic runtime infrastructure.** VFS, runner isolation, window/input backend and lifecycle remain shared with the native mobile runtime instead of becoming a parallel LiveContainer-style stack.
+- [x] **PR #36 remains full-AOT.** XEC/#35 is deliberately deferred until its performance characteristics are measured and validated; Legacy32 must not depend on XEC, Virtual JIT, runtime XIR execution or XEC translation caches in this experimental phase.
 
 ## Implemented and wired
 
@@ -29,6 +30,8 @@ Last structural update: 2026-09-01.
 - [x] Guarded guest stack (`PROT_NONE | RW stack | PROT_NONE`).
 - [x] Darwin32 commpage personality at the historical guest address.
 - [x] Darwin initial stack builder for `argc`, `argv`, `envp` and `apple` vectors.
+- [x] Classic dyld ARM32 rebase opcode engine with bounded ULEB parsing, operation caps and support for `POINTER`, `TEXT_ABSOLUTE32` and validated `TEXT_PCREL32` locations.
+- [x] Main executable materialization runs classic rebasing before final segment protections and before pointer-bearing metadata scanning. The current main-image slide is zero by design.
 
 ### AOT32 frontend / artifact
 
@@ -77,10 +80,19 @@ Last structural update: 2026-09-01.
 - [x] Native host Objective-C adapter groundwork.
 - [x] Host-to-guest callback boundary restricted to already-translated AOT blocks.
 
+## Implemented/tested infrastructure not yet wired into the production dependency loader
+
+- [x] **Non-zero classic rebasing engine.** Dedicated contract applies a real non-zero slide and verifies pointer, text-absolute and PC-relative behavior. Production main-image loading still uses slide zero until recursive dylib placement exists.
+- [x] **Classic bind parser/applicator.** Regular, weak and lazy bind streams are decoded with bounded ULEB/SLEB parsing, library-ordinal validation, addends and lazy `DONE` semantics.
+- [x] **Bind resolver boundary.** Binding is decoupled from dependency policy through a resolver callback returning final guest runtime symbol addresses.
+- [x] **Weak/special ordinal contracts.** Tests cover positive ordinals, `MAIN_EXECUTABLE` (`-1`), implicit weak lookup (`-3`) and weak imports.
+- [ ] Wire the binder to the recursive image graph and actual export/weak/reexport lookup policy.
+- [ ] Enable `TEXT_PCREL32` binding only after its ARMv7 behavior is validated against the selected real regression corpus; it currently fails closed.
+
 ## Wired but not yet considered production-complete
 
 - [ ] **Objective-C bridge on a physical device.** Contracts exist, but real UIKit/Foundation message traffic, blocks, callbacks and exceptional signatures still need device validation.
-- [ ] **Pointer-bearing metadata after dyld transformations.** Initializer/ObjC scanning consumes materialized guest memory by design, but classic rebasing/binding/chained fixups are not yet applied. Current coverage therefore describes preferred-address main-image metadata, not arbitrary slid dependency images.
+- [ ] **Pointer-bearing metadata across slid dependency images.** Main-image rebase ordering is now correct, and the non-zero rebase engine is tested, but recursive dependency loading/binding/chained fixups are not yet wired. Arbitrary slid dependency metadata is therefore not yet claimed complete.
 - [ ] **Darwin process personality parity.** Commpage and initial stack are implemented; more observable iOS 10.x process state must be compared against real historical binaries.
 - [ ] **AArch64 emitter coverage.** Core forms are implemented, but unsupported ARM/Thumb/VFP/NEON instructions still intentionally fail AOT preparation.
 - [ ] **Runner integration.** The compiler/artifact path must be called by Mosaic mobile guest preparation and consumed by the generation-bound runner.
@@ -90,8 +102,10 @@ Last structural update: 2026-09-01.
 
 These items are required before Mosaic can claim that arbitrary valid indirect branches have a high probability of resolving without a JIT.
 
-- [ ] Apply classic dyld rebase opcodes before reading pointer-bearing metadata.
-- [ ] Apply classic bind / weak-bind / lazy-bind metadata where required by the preparation model.
+- [x] Implement classic dyld rebase opcode processing and order main-image rebasing before pointer-bearing metadata scanning.
+- [ ] Apply non-zero classic rebasing to recursively loaded dependency images once their placement/slide is determined.
+- [x] Implement classic regular / weak / lazy bind opcode parsing and a dependency-agnostic symbol resolver boundary.
+- [ ] Apply classic bind / weak-bind / lazy-bind streams through the real dependency/export lookup graph.
 - [ ] Decode chained fixups for ARM32 images that contain them.
 - [x] Add executable export targets and resolver functions as AOT seeds.
 - [x] Parse absolute ObjC2 class/metaclass/category method metadata and seed guest IMPs.
@@ -105,9 +119,11 @@ These items are required before Mosaic can claim that arbitrary valid indirect b
 
 - [ ] Load ARM32 dylib dependencies recursively with deterministic image identity.
 - [ ] Implement `@rpath`, `@loader_path` and `@executable_path` resolution for Legacy32 dependencies.
+- [ ] Build a dependency graph that understands positive ordinals, self/main/flat/weak lookup, weak imports and reexports.
+- [ ] Apply the existing non-zero `Dyld32Rebaser` and `Dyld32Binder` while dependency segments are still writable.
 - [ ] Build the historical dyld image-info view required by guest runtime queries.
-- [ ] Support rebasing/sliding while keeping artifact block identities deterministic.
-- [ ] Handle weak imports and reexports correctly.
+- [ ] Support deterministic sliding while keeping artifact block identities stable per loaded image.
+- [ ] Implement chained fixups where present.
 - [ ] Implement TLS/thread-local sections and per-thread state.
 - [ ] Model image initializers in dyld order, not merely as discoverable code targets.
 - [ ] Add unload semantics only if a real supported application requires them; otherwise keep the generation immutable.
@@ -157,8 +173,9 @@ These items are required before Mosaic can claim that arbitrary valid indirect b
 - [ ] Reject stale artifacts when any compiler/runtime contract changes.
 - [ ] Make artifact persistence atomic (`temporary -> fsync -> rename`) before production use.
 - [ ] Add an artifact manifest with seed-source statistics and unsupported-instruction diagnostics.
-- [ ] Fuzz Mach-O32, ULEB128, export-trie, ObjC metadata, dyld metadata and AOT32 artifact parsers.
+- [ ] Fuzz Mach-O32, ULEB128, SLEB128, export-trie, ObjC metadata, dyld rebase/bind metadata and AOT32 artifact parsers.
 - [x] Apply explicit entry/list/depth/count caps to the new function-start/export/initializer/ObjC metadata paths.
+- [x] Apply explicit opcode-byte, symbol-name and operation-count caps to classic rebase/bind streams.
 - [ ] Audit every runtime code path for accidental JIT/WX behavior.
 - [ ] Verify all runtime indirect dispatches can only resolve immutable artifact blocks.
 - [ ] Verify generation teardown invalidates Objective-C proxy/callback state.
@@ -203,13 +220,23 @@ Do **not** remove draft status until all of the following are true:
 
 ## Development log
 
+### 2026-09-01 — full-AOT policy reaffirmed + classic dyld substrate
+
+- Reaffirmed that PR #36 remains fully AOT and does not consume XEC/#35 while XEC performance remains experimental/unmeasured for this use case.
+- Added bounded classic ARM32 dyld rebase parsing/application.
+- Wired main-image rebase validation/application before final protections and pointer-bearing metadata scanning.
+- Added a non-zero-slide rebase contract covering pointer, text-absolute and PC-relative behavior.
+- Added bounded classic regular/weak/lazy bind parsing with resolver abstraction.
+- Added bind contracts for positive/special/weak ordinals, signed addends and multiple lazy records separated by `DONE`.
+- Kept production bind application explicitly blocked on the recursive dependency/export resolution graph rather than introducing ad-hoc symbol shims.
+
 ### 2026-09-01 — target-discovery expansion
 
 - Added bounded ARM32 export-trie decoding and executable export/resolver seeds.
 - Added bounded ObjC2 metadata scanning for classes, metaclasses and categories.
 - Added Objective-C IMP seeds to the production `AOT32Compiler` pipeline and compile report.
 - Added a dedicated Objective-C metadata contract, including duplicate IMP canonicalization and fail-closed relative lists.
-- Kept rebase/bind/fixup support explicitly open: pointer-bearing metadata is not considered globally complete until those transformations precede scanning for every loaded image.
+- Kept dependency-wide rebase/bind/fixup support explicitly open: pointer-bearing metadata is not considered globally complete until those transformations precede scanning for every loaded image.
 
 ### 2026-09-01 — static target completeness + Darwin bootstrap
 
