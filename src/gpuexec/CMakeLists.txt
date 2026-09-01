@@ -9,8 +9,12 @@ set_source_files_properties(
 
 if(APPLE)
     set_source_files_properties(
+        src/MetalStitchCompilerUnavailable.cpp
+        PROPERTIES HEADER_FILE_ONLY TRUE)
+    set_source_files_properties(
         src/MetalExecutionEngine.mm
         src/MetalExecutionSessionV2.mm
+        src/MetalStitchCompiler.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     find_library(MOSAIC_GPUEXEC_FOUNDATION_FRAMEWORK Foundation REQUIRED)
     find_library(MOSAIC_GPUEXEC_METAL_FRAMEWORK Metal REQUIRED)
@@ -23,5 +27,6 @@ else()
     set_source_files_properties(
         src/MetalExecutionEngine.mm
         src/MetalExecutionSessionV2.mm
+        src/MetalStitchCompiler.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
 endif()
