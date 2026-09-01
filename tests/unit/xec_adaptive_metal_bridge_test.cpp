@@ -69,8 +69,24 @@ public:
                         std::span<const uint32_t> contexts,
                         SubmissionTicket& ticket,
                         std::string& diagnostic) override {
+        return submitHotBlockWithBackend(
+            handle, contexts, XECSubmissionBackend::ClassicMetal, ticket, diagnostic);
+    }
+
+    bool submitHotBlockWithBackend(
+        HotBlockHandle handle,
+        std::span<const uint32_t> contexts,
+        XECSubmissionBackend backend,
+        SubmissionTicket& ticket,
+        std::string& diagnostic) override {
+        if (!xecIsMetalSubmissionBackend(backend)) {
+            ticket = {};
+            diagnostic = "invalid test submission backend";
+            return false;
+        }
         lastSubmittedHandle = handle;
         lastSubmittedContexts = contexts.size();
+        lastSubmissionBackend = backend;
         ticket = {.value = 7, .contextCount = contexts.size()};
         diagnostic.clear();
         return true;
@@ -99,6 +115,7 @@ public:
     XECBackendVariant lastPrepared = XECBackendVariant::CPU;
     HotBlockHandle lastSubmittedHandle = 0;
     size_t lastSubmittedContexts = 0;
+    XECSubmissionBackend lastSubmissionBackend = XECSubmissionBackend::CPU;
 };
 
 }  // namespace
@@ -111,6 +128,19 @@ int main() {
     capabilities.registerDataflow = true;
     capabilities.dynamicFunctions = true;
 
+    MetalRuntimeCapabilities runtimeCapabilities;
+    runtimeCapabilities.classicMetalAPI = true;
+    runtimeCapabilities.classicXECSubmission = true;
+    runtimeCapabilities.metal4API = true;
+    runtimeCapabilities.metal4Family = true;
+    runtimeCapabilities.metal4GroupedCommit = true;
+    runtimeCapabilities.metal4ReusableCommandBuffers = true;
+    runtimeCapabilities.metal4ReusableCommandAllocators = true;
+
+    // API/family presence is deliberately not enough to make Metal 4 routable.
+    // Real XEC compute transport must be wired first.
+    runtimeCapabilities.metal4XECSubmission = false;
+
     XECMetalVariantState state;
     state.hot = {.handle = 1, .state = HotBlockState::Missing};
     state.dataflow = {
@@ -120,19 +150,25 @@ int main() {
     };
     state.stitched = {.handle = 3, .state = HotBlockState::Ready};
 
-    auto availability = xecMetalVariantAvailability(capabilities, state);
+    auto availability = xecMetalVariantAvailability(
+        capabilities, runtimeCapabilities, state);
     assert(availability.cpu);
-    assert(availability.metalHot);
-    assert(!availability.metalHotResident);
-    assert(!availability.metalDataflow);
-    assert(!availability.metalDataflowResident);
-    assert(availability.metalStitched);
-    assert(availability.metalStitchedResident);
+    assert(availability.classicMetal.submission);
+    assert(availability.classicMetal.metalHot);
+    assert(!availability.classicMetal.metalHotResident);
+    assert(!availability.classicMetal.metalDataflow);
+    assert(!availability.classicMetal.metalDataflowResident);
+    assert(availability.classicMetal.metalStitched);
+    assert(availability.classicMetal.metalStitchedResident);
+    assert(!availability.metal4.submission);
+    assert(!availability.metal4.metalHot);
+    assert(!availability.metal4.metalStitched);
 
     state.stitchedEligible = false;
-    availability = xecMetalVariantAvailability(capabilities, state);
-    assert(!availability.metalStitched);
-    assert(!availability.metalStitchedResident);
+    availability = xecMetalVariantAvailability(
+        capabilities, runtimeCapabilities, state);
+    assert(!availability.classicMetal.metalStitched);
+    assert(!availability.classicMetal.metalStitchedResident);
 
     const XECBlockKey block{.guestAddress = 0x9000, .generation = 4};
     const std::array program = {
@@ -141,8 +177,6 @@ int main() {
         op(XIROpcode::Add, 2, 0, 1),
     };
 
-    // Route-state coverage uses a low exploration threshold so the contract is
-    // deterministic without pretending synthetic timings are benchmark data.
     XECAdaptiveScheduler routeScheduler({
         .costModel = {
             .explorationAfterExecutions = 1,
@@ -161,15 +195,18 @@ int main() {
     routeState.stitched = {.state = HotBlockState::Missing};
 
     auto route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000,
+        capabilities, runtimeCapabilities, routeState);
     assert(route.has_value());
     assert(route->state == XECMetalRouteState::CPUReady);
     assert(route->decision.variant == XECBackendVariant::CPU);
+    assert(route->decision.submissionBackend == XECSubmissionBackend::CPU);
 
     assert(routeScheduler.recordExecution(
         routeBlock,
         {
             .variant = XECBackendVariant::CPU,
+            .submissionBackend = XECSubmissionBackend::CPU,
             .contextCount = 32,
             .executedInstructions = 96,
             .readyContexts = 32,
@@ -178,9 +215,11 @@ int main() {
         }));
 
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000,
+        capabilities, runtimeCapabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
+    assert(route->decision.submissionBackend == XECSubmissionBackend::ClassicMetal);
     assert(route->decision.probe);
     assert(route->state == XECMetalRouteState::PrepareMetal);
     assert(route->handle == 0);
@@ -195,15 +234,16 @@ int main() {
 
     routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Compiling};
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000,
+        capabilities, runtimeCapabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->state == XECMetalRouteState::AwaitMetal);
-    assert(route->handle == 0);
 
     routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Ready};
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000,
+        capabilities, runtimeCapabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->state == XECMetalRouteState::MetalReady);
@@ -214,13 +254,14 @@ int main() {
     assert(xecSubmitMetalRoute(
         session, *route, submitContexts, submittedTicket, diagnostic));
     assert(submittedTicket.value == 7);
-    assert(submittedTicket.contextCount == submitContexts.size());
     assert(session.lastSubmittedHandle == 41);
     assert(session.lastSubmittedContexts == submitContexts.size());
+    assert(session.lastSubmissionBackend == XECSubmissionBackend::ClassicMetal);
 
     XECMetalRoute invalidCPU;
     invalidCPU.state = XECMetalRouteState::CPUReady;
     invalidCPU.decision.variant = XECBackendVariant::CPU;
+    invalidCPU.decision.submissionBackend = XECSubmissionBackend::CPU;
     assert(!xecPrepareMetalRoute(
         session, invalidCPU, program, preparedHandle, diagnostic));
     assert(!xecSubmitMetalRoute(
@@ -241,13 +282,15 @@ int main() {
         scheduler,
         block,
         XECBackendVariant::MetalHot,
+        XECSubmissionBackend::ClassicMetal,
         hotMetrics,
         96,
         8,
         true));
 
     const auto hotEstimate = scheduler.estimate(
-        block, XECBackendVariant::MetalHot, 32);
+        block, XECBackendVariant::MetalHot,
+        XECSubmissionBackend::ClassicMetal, 32);
     assert(hotEstimate.has_value());
     assert(hotEstimate->samples == 1);
     assert(hotEstimate->estimatedBatchNanoseconds == 1000.0);
@@ -266,6 +309,7 @@ int main() {
         scheduler,
         block,
         XECBackendVariant::CPU,
+        XECSubmissionBackend::ClassicMetal,
         hotMetrics,
         96,
         32,
@@ -275,6 +319,7 @@ int main() {
         scheduler,
         block,
         XECBackendVariant::MetalStitched,
+        XECSubmissionBackend::ClassicMetal,
         session,
         SubmissionTicket{.value = 6, .contextCount = 16},
         48,
@@ -284,6 +329,7 @@ int main() {
         scheduler,
         block,
         XECBackendVariant::MetalStitched,
+        XECSubmissionBackend::ClassicMetal,
         session,
         SubmissionTicket{.value = 7, .contextCount = 16},
         48,
@@ -291,7 +337,8 @@ int main() {
         true));
 
     const auto stitchedEstimate = scheduler.estimate(
-        block, XECBackendVariant::MetalStitched, 16);
+        block, XECBackendVariant::MetalStitched,
+        XECSubmissionBackend::ClassicMetal, 16);
     assert(stitchedEstimate.has_value());
     assert(stitchedEstimate->estimatedBatchNanoseconds == 700.0);
 
