@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: shared declarations for the AppKit compatibility surfaces.
  * Changelog:
+ * - 2026-09-01 — declare the typed local NSEvent monitor contract shared by input paths.
  * - 2026-08-30 — expose trust-gated semantic host binding and state-pair registration.
  * - 2026-08-29 — merge Qt/IOSurface capture contracts with slot-aware transport helpers.
  * - 2026-08-28 — centralize runner app-group selection for slot-aware transport migration.
@@ -29,6 +30,7 @@ typedef NSString* NSPasteboardType;
 
 typedef NSUInteger NSEventType;
 typedef NSUInteger NSEventGestureAxis;
+typedef NSUInteger NSEventMask;
 enum {
     NSEventTypeLeftMouseDown = 1,
     NSEventTypeLeftMouseUp = 2,
@@ -92,6 +94,9 @@ enum {
                          characters:(NSString*)characters
               charactersIgnoringModifiers:(NSString*)charactersIgnoringModifiers
                             isRepeat:(BOOL)isRepeat;
++ (id)addLocalMonitorForEventsMatchingMask:(NSEventMask)mask
+                                   handler:(NSEvent* (^)(NSEvent* event))block;
++ (void)removeMonitor:(id)eventMonitor;
 + (CGPoint)mouseLocation;
 + (CGPoint)mouseLocationOutsideOfEventStream;
 - (BOOL)hasPreciseScrollingDeltas;
