@@ -28,12 +28,24 @@ struct ObjC32MetadataReport {
 
 class ObjC32MetadataScanner {
 public:
-    // Returns raw ARM32 IMP function pointers. The historical low Thumb bit is
-    // intentionally preserved here and normalized by AOT32SeedDiscovery.
+    // Returns raw ARM32 IMP function pointers from the materialized image. The
+    // historical low Thumb bit is intentionally preserved and normalized later
+    // by AOT32SeedDiscovery. `slide` relocates section VM addresses; pointer
+    // fields read from guest memory are already rebased and must not be slid a
+    // second time.
+    static core::Status collectIMPs(const GuestAddressSpace& memory,
+                                    const loader::ImageInfo& image,
+                                    int64_t slide,
+                                    std::vector<uint32_t>& encodedIMPs,
+                                    ObjC32MetadataReport* report = nullptr);
+
+    // Preferred-address compatibility overload used by single-image callers.
     static core::Status collectIMPs(const GuestAddressSpace& memory,
                                     const loader::ImageInfo& image,
                                     std::vector<uint32_t>& encodedIMPs,
-                                    ObjC32MetadataReport* report = nullptr);
+                                    ObjC32MetadataReport* report = nullptr) {
+        return collectIMPs(memory, image, 0, encodedIMPs, report);
+    }
 };
 
 }  // namespace mosaic::legacy32
