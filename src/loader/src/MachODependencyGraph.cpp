@@ -59,6 +59,11 @@ bool required(MachODependencyEdgeKind kind) {
 
 }  // namespace
 
+bool isMachOSystemInstallName(const std::string& installName) {
+    return hasPrefix(installName, "/System/Library/") ||
+           hasPrefix(installName, "/usr/lib/");
+}
+
 MachODependencyResolver::MachODependencyResolver(MachODependencyResolverOptions options)
     : options_(std::move(options)) {}
 
@@ -137,7 +142,7 @@ core::Status MachODependencyGraph::build(
         const std::string key = canonical.string();
         if (const auto found = nodeByPath.find(key); found != nodeByPath.end()) {
             index = found->second;
-            ++graph.report.cyclesCollapsed;
+            ++graph.report.reusedNodes;
             return core::Status::ok();
         }
         if (graph.nodes.size() >= kMaximumDependencyNodes) {
@@ -180,8 +185,17 @@ core::Status MachODependencyGraph::build(
             edge.installName = importer.dependencies[dependencyIndex];
             edge.kind = edgeKind(importer, dependencyIndex);
 
+            if (isMachOSystemInstallName(edge.installName) &&
+                !resolver.resolve(importer, edge.installName).has_value()) {
+                edge.targetKind = MachODependencyTargetKind::ExternalSystem;
+                ++graph.report.externalSystemEdges;
+                graph.edges.push_back(std::move(edge));
+                continue;
+            }
+
             const auto resolved = resolver.resolve(importer, edge.installName);
             if (!resolved.has_value()) {
+                edge.targetKind = MachODependencyTargetKind::Unresolved;
                 if (required(edge.kind)) ++graph.report.unresolvedRequiredEdges;
                 else ++graph.report.unresolvedWeakEdges;
                 graph.edges.push_back(std::move(edge));
@@ -199,6 +213,7 @@ core::Status MachODependencyGraph::build(
                 }
                 return status;
             }
+            edge.targetKind = MachODependencyTargetKind::PrivateImage;
             edge.targetIndex = targetIndex;
             edge.resolvedPath = graph.nodes[targetIndex].path;
             graph.edges.push_back(std::move(edge));
