@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-09-01 — preserve native loader diagnostics consumed by compatibility logging.
  * - 2026-09-01 — keep policy failures in thread-local dlerror state and clear stale runner diagnostics.
  * - 2026-08-28 — enforce strict per-guest dynamic-load boundaries before dyld.
  * - 2026-08-28 — resolve every Qt plugin eagerly to prevent lazy-binding crashes.
@@ -48,6 +49,12 @@ static void MosaicClearLoaderError(void) {
         // runner-side dlsym probes before the guest starts a new loader call.
         (void)MosaicNativeDlerrorImpl();
     }
+}
+
+static void MosaicSetLoaderErrorText(const char* reason) {
+    snprintf(MosaicSyntheticDlerror, sizeof(MosaicSyntheticDlerror), "%s",
+             reason != NULL ? reason : "dynamic loader failed without diagnostic");
+    MosaicSyntheticDlerrorPending = 1;
 }
 
 static void MosaicSetPolicyLoaderError(const char* path) {
@@ -117,6 +124,9 @@ void* dlopen(const char* path, int mode) {
         fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
                 path, reason != NULL ? reason : "unknown");
         fflush(stderr);
+        // Logging consumed the native thread-local error. Copy it into Mosaic's
+        // own one-shot slot so the guest observes the same dlerror() result.
+        MosaicSetLoaderErrorText(reason);
     }
     return handle;
 }
