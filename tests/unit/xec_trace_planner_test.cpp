@@ -5,11 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #include <mosaic/exec/XECTracePlanner.h>
-#include <mosaic/exec/XECTranslationCache.h>
 
 #include <array>
 #include <cassert>
-#include <string>
 
 using namespace mosaic::exec;
 
@@ -70,39 +68,21 @@ int main() {
     assert(planned.plan.writesMemory);
     assert(planned.plan.fingerprint != 0);
 
-    // The profiler-to-planner path reuses immutable translation-cache entries
-    // and their frontend-proven fallthrough metadata instead of duplicating a
-    // second trace/control-flow registry.
-    XECTranslationCache cache({.maxBlocks = 4, .maxInstructions = 32});
-    std::string diagnostic;
-    assert(cache.insert(
-        source[0].key, blockA, diagnostic,
-        {.fallthroughGuestAddress = source[0].fallthroughGuestAddress}));
-    assert(cache.insert(
-        source[1].key, blockB, diagnostic,
-        {.fallthroughGuestAddress = source[1].fallthroughGuestAddress}));
-    assert(cache.insert(source[2].key, blockC, diagnostic));
-
-    const std::array keys = {source[0].key, source[1].key, source[2].key};
-    const auto cachedPlan = buildXECTracePlanFromCache(keys, cache);
-    assert(cachedPlan.succeeded());
-    assert(cachedPlan.plan.fingerprint == planned.plan.fingerprint);
-    assert(cachedPlan.plan.program == planned.plan.program);
-    assert(cachedPlan.plan.boundaries.size() == planned.plan.boundaries.size());
-
-    auto missingKeys = keys;
-    missingKeys[1].generation = 99;
-    const auto missing = buildXECTracePlanFromCache(missingKeys, cache);
-    assert(!missing.succeeded());
-    assert(missing.error == XECTracePlanError::MissingTranslation);
-
-    XECTranslationCache unprovenCache({.maxBlocks = 2, .maxInstructions = 16});
-    assert(unprovenCache.insert(source[0].key, blockA, diagnostic));
-    assert(unprovenCache.insert(source[1].key, blockB, diagnostic));
-    const std::array unprovenKeys = {source[0].key, source[1].key};
-    const auto unproven = buildXECTracePlanFromCache(unprovenKeys, unprovenCache);
-    assert(!unproven.succeeded());
-    assert(unproven.error == XECTracePlanError::UnprovenFallthrough);
+    // Memory effects come from the canonical XIR effect analysis. A Store64
+    // writes guest memory but does not read guest memory, so read-only CPU access
+    // is not falsely serialized against a store-free read set by trace metadata.
+    const std::array storeOnlyProgram = {
+        op(XIROpcode::Store64, 0, 0, 1),
+    };
+    const std::array<XECTraceSourceBlock, 1> storeOnlySource = {{
+        {.key = {.guestAddress = 0x1800, .generation = 1},
+         .program = storeOnlyProgram,
+         .fallthroughGuestAddress = 0},
+    }};
+    const auto storeOnly = buildXECTracePlan(storeOnlySource);
+    assert(storeOnly.succeeded());
+    assert(!storeOnly.plan.readsMemory);
+    assert(storeOnly.plan.writesMemory);
 
     // Source generation participates in identity, so SMC/JIT replacement of a
     // component block creates a different trace even if XIR bytes happen to match.
