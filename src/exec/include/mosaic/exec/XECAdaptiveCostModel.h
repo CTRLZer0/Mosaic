@@ -4,9 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: measured per-block/per-batch backend selection. XEC uses observed
- * latency rather than assuming GPU execution is universally faster than CPU.
+ * Module: measured per-block/per-batch backend selection. Code-generation
+ * strategy and work-submission API are modeled independently so classic Metal
+ * and Metal 4 can coexist in one process and compete on the same compiled XIR.
  * Changelog:
+ * - 2026-09-01: make Metal submission backend orthogonal to code strategy.
  * - 2026-09-01: model Metal function-stitching as an independent execution tier.
  * - 2026-09-01: require enough baseline samples, explore every viable Metal tier,
  *   and estimate compilation cost with EWMA rather than historical minimum.
@@ -32,6 +34,12 @@ enum class XECBackendVariant : uint8_t {
     MetalStitched,
 };
 
+enum class XECSubmissionBackend : uint8_t {
+    CPU = 0,
+    ClassicMetal,
+    Metal4,
+};
+
 enum class XECAdaptiveDecisionReason : uint8_t {
     CPUWarmup = 0,
     CPUOnly,
@@ -40,8 +48,23 @@ enum class XECAdaptiveDecisionReason : uint8_t {
     InsufficientSpeedup,
 };
 
+struct XECMetalBackendAvailability {
+    bool submission = false;
+    bool metalHot = false;
+    bool metalDataflow = false;
+    bool metalStitched = false;
+    bool metalHotResident = false;
+    bool metalDataflowResident = false;
+    bool metalStitchedResident = false;
+};
+
 struct XECVariantAvailability {
     bool cpu = true;
+    XECMetalBackendAvailability classicMetal{};
+    XECMetalBackendAvailability metal4{};
+
+    // Compatibility surface for pre multi-Metal callers. These fields are
+    // interpreted as classic-Metal availability only.
     bool metalHot = false;
     bool metalDataflow = false;
     bool metalHotResident = false;
@@ -57,10 +80,6 @@ struct XECAdaptiveCostConfig {
     double minimumSpeedupRatio = 1.05;
 };
 
-/// Host/GPU timing decomposition for one execution sample. End-to-end latency is
-/// the quantity used for tier selection; the other fields explain where Metal
-/// spends that latency so scheduling and runtime policy can optimize the right
-/// bottleneck. Fields unavailable on a backend remain zero.
 struct XECExecutionTiming {
     uint64_t endToEndNanoseconds = 0;
     uint64_t submissionNanoseconds = 0;
@@ -81,6 +100,7 @@ struct XECCostEstimate {
 
 struct XECAdaptiveDecision {
     XECBackendVariant variant = XECBackendVariant::CPU;
+    XECSubmissionBackend submissionBackend = XECSubmissionBackend::CPU;
     XECAdaptiveDecisionReason reason = XECAdaptiveDecisionReason::CPUWarmup;
     bool probe = false;
     double estimatedBatchNanoseconds = 0.0;
@@ -90,18 +110,45 @@ class XECAdaptiveCostModel {
 public:
     explicit XECAdaptiveCostModel(XECAdaptiveCostConfig config = {});
 
-    /// Compatibility shorthand for backends that only have an end-to-end
-    /// measurement (for example the CPU tier).
     [[nodiscard]] bool recordExecution(XECBlockKey block,
                                        XECBackendVariant variant,
+                                       XECSubmissionBackend submissionBackend,
                                        size_t contextCount,
                                        uint64_t elapsedNanoseconds);
 
     [[nodiscard]] bool recordExecutionTiming(XECBlockKey block,
                                              XECBackendVariant variant,
+                                             XECSubmissionBackend submissionBackend,
                                              size_t contextCount,
                                              const XECExecutionTiming& timing);
 
+    [[nodiscard]] bool recordExecution(XECBlockKey block,
+                                       XECBackendVariant variant,
+                                       size_t contextCount,
+                                       uint64_t elapsedNanoseconds) {
+        return recordExecution(
+            block, variant,
+            variant == XECBackendVariant::CPU
+                ? XECSubmissionBackend::CPU
+                : XECSubmissionBackend::ClassicMetal,
+            contextCount, elapsedNanoseconds);
+    }
+
+    [[nodiscard]] bool recordExecutionTiming(XECBlockKey block,
+                                             XECBackendVariant variant,
+                                             size_t contextCount,
+                                             const XECExecutionTiming& timing) {
+        return recordExecutionTiming(
+            block, variant,
+            variant == XECBackendVariant::CPU
+                ? XECSubmissionBackend::CPU
+                : XECSubmissionBackend::ClassicMetal,
+            contextCount, timing);
+    }
+
+    /// Compilation is keyed only by code strategy. Classic Metal and Metal 4
+    /// can submit the same compiled pipeline on the same device, so recording a
+    /// second synthetic compilation cost would bias the scheduler.
     [[nodiscard]] bool recordCompilation(XECBlockKey block,
                                          XECBackendVariant variant,
                                          uint64_t elapsedNanoseconds);
@@ -109,7 +156,20 @@ public:
     [[nodiscard]] std::optional<XECCostEstimate> estimate(
         XECBlockKey block,
         XECBackendVariant variant,
+        XECSubmissionBackend submissionBackend,
         size_t contextCount) const;
+
+    [[nodiscard]] std::optional<XECCostEstimate> estimate(
+        XECBlockKey block,
+        XECBackendVariant variant,
+        size_t contextCount) const {
+        return estimate(
+            block, variant,
+            variant == XECBackendVariant::CPU
+                ? XECSubmissionBackend::CPU
+                : XECSubmissionBackend::ClassicMetal,
+            contextCount);
+    }
 
     [[nodiscard]] XECAdaptiveDecision decide(
         XECBlockKey block,
@@ -125,6 +185,7 @@ private:
     struct SampleKey {
         XECBlockKey block;
         XECBackendVariant variant = XECBackendVariant::CPU;
+        XECSubmissionBackend submissionBackend = XECSubmissionBackend::CPU;
         uint32_t contextBucket = 1;
 
         [[nodiscard]] bool operator==(const SampleKey&) const noexcept = default;
@@ -160,10 +221,6 @@ private:
     };
 
     [[nodiscard]] static uint32_t contextBucket(size_t contextCount) noexcept;
-    [[nodiscard]] bool variantAvailable(XECBackendVariant variant,
-                                        const XECVariantAvailability& availability) const noexcept;
-    [[nodiscard]] bool variantResident(XECBackendVariant variant,
-                                       const XECVariantAvailability& availability) const noexcept;
 
     XECAdaptiveCostConfig config_;
     mutable std::shared_mutex mutex_;
