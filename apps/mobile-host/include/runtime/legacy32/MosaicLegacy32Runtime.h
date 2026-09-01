@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface MOSAICLegacy32PreparedArtifact : NSObject
 @property(nonatomic, strong) NSURL* artifactURL;
+@property(nonatomic, strong) NSURL* carrierURL;
 @property(nonatomic, copy) NSString* cacheKey;
 @property(nonatomic, copy) NSString* architecture;
 @property(nonatomic, copy) NSString* mainGuestPath;
@@ -33,12 +34,15 @@ FOUNDATION_EXPORT BOOL MOSAICBundleUsesLegacyARM32(
     NSString* _Nullable * _Nullable architecture,
     NSError** _Nullable error);
 
-/// Generates or reuses an immutable .mo32 artifact in the selected runner
-/// app-group cache. All translation happens before the runner request starts.
+/// Generates or reuses an immutable .mo32 artifact plus a signed ARM64 carrier
+/// in the selected runner app-group cache. All ARM32 -> AArch64 translation
+/// happens before the runner request starts. The carrier is signed specifically
+/// for the acquired runner extension identity and contains no guest data pages.
 FOUNDATION_EXPORT MOSAICLegacy32PreparedArtifact* _Nullable
 MOSAICPrepareLegacy32Artifact(
     NSString* bundlePath,
     NSString* appGroupIdentifier,
+    NSString* runnerExtensionIdentifier,
     void (^_Nullable outputHandler)(NSString* line),
     NSError** _Nullable error);
 
