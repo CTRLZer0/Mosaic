@@ -5,6 +5,7 @@
  */
 #include <mosaic/legacy32/Dyld32Binder.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
