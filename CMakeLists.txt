@@ -34,8 +34,19 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
+option(MOSAIC_ENABLE_XEC
+    "Enable the external MosaicXEC execution backend contract" OFF)
+option(MOSAIC_ENABLE_XEC_METAL
+    "Enable MosaicXEC's optional Metal execution target" ${APPLE})
+set(MOSAIC_XEC_SOURCE_DIR "" CACHE PATH
+    "Optional MosaicXEC source checkout; empty uses third_party/MosaicXEC when present or find_package(MosaicXEC CONFIG)")
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
+
+if(MOSAIC_ENABLE_XEC)
+    include(MosaicXECDependency)
+    mosaic_resolve_xec_dependency()
+endif()
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
@@ -60,6 +71,9 @@ add_subdirectory(src/windowserver)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
+if(MOSAIC_ENABLE_XEC)
+    add_subdirectory(src/xec)
+endif()
 add_subdirectory(src/aot)
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
@@ -101,6 +115,9 @@ if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
+    if(MOSAIC_ENABLE_XEC)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/XECIntegrationTests.cmake")
+    endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME plugin_reference_contracts
