@@ -29,8 +29,10 @@ struct LoadedImage {
 };
 
 struct InitialStack {
+    uint32_t guardLow = 0;
     uint32_t base = 0;
     uint32_t size = 0;
+    uint32_t guardHigh = 0;
     uint32_t stackPointer = 0;
 };
 
