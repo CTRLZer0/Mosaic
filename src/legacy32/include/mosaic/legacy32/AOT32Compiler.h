@@ -1,0 +1,60 @@
+/*
+ * Mosaic — production ARM32 -> AArch64 AOT compilation pipeline.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Original Mosaic AOT32 work. See docs/legacy32/PROVENANCE.md.
+ *
+ * Module: owns the complete preparation order from validated ARM32 Mach-O to
+ * immutable AOT32 artifact. Runtime execution never enters this component.
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include <mosaic/core/Status.h>
+#include <mosaic/legacy32/AOT32AArch64Emitter.h>
+#include <mosaic/legacy32/AOT32GraphBuilder.h>
+#include <mosaic/legacy32/AOT32Image.h>
+
+namespace mosaic::legacy32 {
+
+struct AOT32CompileConfig {
+    AOT32GraphBuildConfig graph;
+    AOT32RegisterMap registers = AOT32RegisterMap::mosaicDefault();
+
+    bool discoverFunctionStarts = true;
+    bool discoverModuleInitializers = true;
+};
+
+struct AOT32CompileReport {
+    uint32_t guestEntryPoint = 0;
+    AOT32BlockMode entryMode = AOT32BlockMode::Arm;
+    size_t callerSeedCount = 0;
+    size_t functionStartSeedCount = 0;
+    size_t moduleInitializerSeedCount = 0;
+    size_t totalStaticSeedCount = 0;
+    size_t compiledBlockCount = 0;
+};
+
+class AOT32Compiler {
+public:
+    // Compile a complete ARMv7/ARMv7s executable into an in-memory immutable
+    // artifact. All guest instruction decoding and target discovery happens
+    // here, before the runner is allowed to execute anything.
+    static core::Status compileExecutable(const std::string& sourcePath,
+                                          const AOT32CompileConfig& config,
+                                          AOT32Artifact& artifact,
+                                          AOT32CompileReport* report = nullptr);
+
+    // Compile and persist a validated AOT32 image. The destination is written
+    // only after graph/link validation succeeds.
+    static core::Status compileExecutableToFile(const std::string& sourcePath,
+                                                const std::string& artifactPath,
+                                                const AOT32CompileConfig& config,
+                                                AOT32CompileReport* report = nullptr);
+};
+
+}  // namespace mosaic::legacy32
