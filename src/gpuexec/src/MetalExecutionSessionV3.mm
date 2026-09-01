@@ -14,6 +14,7 @@
  * with an SDK that declares the official Metal 4 interfaces.
  *
  * Changelog:
+ * - 2026-09-01: retire every completed slot before new ownership reservation.
  * - 2026-09-01: replace hash-derived handles with bounded structural admission.
  * - 2026-09-01: replace O(n^2) context checks with XECInFlightOwnership.
  * - 2026-09-01: keep Metal 3 queue timing unset; consume GPU timestamps only
@@ -539,13 +540,16 @@ public:
             return false;
         }
 
+        // Completion is distinct from retirement: completed tickets remain
+        // queryable until slot reuse. Retire all completed slots before trying
+        // to reserve new contexts so stale ownership can never block a new batch.
+        retireCompletedSubmissionsLocked();
+
         InFlightSlot* slot = nullptr;
         size_t slotIndex = 0;
         for (size_t index = 0; index < inFlightSlots_.size(); ++index) {
-            auto& candidate = inFlightSlots_[index];
-            if (!slotCompletedLocked(candidate)) continue;
-            retireSubmissionLocked(candidate);
-            slot = &candidate;
+            if (inFlightSlots_[index].ticket != 0) continue;
+            slot = &inFlightSlots_[index];
             slotIndex = index;
             break;
         }
@@ -945,7 +949,12 @@ private:
 
         ICBSet candidate;
         candidate.dispatchCapacity = dispatchCapacity;
-        candidate.bySlot.reserve(inFlightSlots_.size());
+        try {
+            candidate.bySlot.reserve(inFlightSlots_.size());
+        } catch (const std::exception&) {
+            diagnostic = "failed to allocate Metal XEC bucketed ICB registry";
+            return false;
+        }
 
         NSUInteger executionWidth = record.pipeline.threadExecutionWidth;
         if (executionWidth == 0) executionWidth = 1;
@@ -1015,7 +1024,10 @@ private:
     }
 
     [[nodiscard]] bool hasOutstandingBatchesLocked() const {
-        return ownership_.ownedContextCount() != 0;
+        for (const auto& slot : inFlightSlots_) {
+            if (slot.ticket != 0 && !slotCompletedLocked(slot)) return true;
+        }
+        return false;
     }
 
     [[nodiscard]] size_t inFlightCountLocked() const {
@@ -1089,6 +1101,13 @@ private:
         }
         slot.ticket = 0;
         slot.access = {};
+    }
+
+    void retireCompletedSubmissionsLocked() {
+        for (auto& slot : inFlightSlots_) {
+            if (slot.ticket != 0 && slotCompletedLocked(slot))
+                retireSubmissionLocked(slot);
+        }
     }
 
     id<MTLDevice> device_ = nil;
