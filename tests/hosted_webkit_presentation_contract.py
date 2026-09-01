@@ -29,6 +29,19 @@ presentation = read(HOST / "MosaicGuestConsoleController+HostedWebViewPresentati
 qt_windows = read(CONSOLE / "MosaicGuestConsoleController+QtWindows.mm")
 controller = read(CONSOLE / "MosaicGuestConsoleController.mm")
 
+# Historical PRs are not an architectural dependency. Current main does not
+# expose a generic AppKit/native-child WindowServer API, so Hosted WebKit must
+# not grow one privately inside this feature branch.
+for relative in (
+    "src/compatibility/shims/ios/appkit/MosaicAppKitWindowServerBridge.inc",
+    "src/compatibility/shims/ios/appkit/MosaicHostedWebKitWindowOwnership.inc",
+    "apps/mobile-host/include/ui/guest/windowing/MosaicGuestConsoleController+NativeViews.h",
+    "apps/mobile-host/src/ui/guest/windowing/MosaicGuestConsoleController+NativeViews.mm",
+):
+    path = ROOT / relative
+    if path.exists():
+        raise AssertionError(f"current-main boundary: speculative WindowServer layer returned: {relative}")
+
 # Hosted WebKit must use the same guest canvas that current main already uses.
 require(composition, "MosaicGuestConsoleController+HostedWebViewPresentation.inc",
         "host composition")
