@@ -17,3 +17,12 @@ if(APPLE AND MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     find_library(MOSAIC_EXEC_SECURITY_LIBRARY Security REQUIRED)
     target_link_libraries(mosaic_exec PUBLIC "${MOSAIC_EXEC_SECURITY_LIBRARY}")
 endif()
+
+if(MOSAIC_BUILD_TESTS)
+    add_executable(mosaic_guest_address_space_test
+        tests/guest_address_space_test.cpp)
+    target_link_libraries(mosaic_guest_address_space_test PRIVATE mosaic::exec)
+    mosaic_enable_warnings(mosaic_guest_address_space_test)
+    add_test(NAME guest_address_space_contracts
+             COMMAND mosaic_guest_address_space_test)
+endif()

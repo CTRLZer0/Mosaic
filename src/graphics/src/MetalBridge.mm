@@ -8,6 +8,7 @@
  * MoltenVK and Dawn framework discovery without hard runtime dependencies.
  * Also exposes Apple presentation-transport availability to the portable policy.
  * Changelog:
+ * - 2026-09-01: own one process-wide native Metal device for graphics/compute reuse.
  * - 2026-08-30: keep MoltenVK/Dawn provider images distinct from MVK/MWG guest facades.
  * - 2026-08-30: detect live MWG guest-facade readiness without a link-time cycle.
  * - 2026-08-30: add MetalLayer/IOSurface/DirectLayer presentation probes.
@@ -29,6 +30,11 @@
 
 namespace mosaic::graphics {
 namespace {
+
+id<MTLDevice> sharedMetalDevice() {
+    static id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    return device;
+}
 
 void* openFrameworkAtPath(NSString* path) {
     if (path.length == 0) return nullptr;
@@ -167,13 +173,12 @@ bool hasSymbols(void* handle, std::initializer_list<std::string_view> symbols) {
 
 }  // namespace
 
-void* GraphicsBridge::forwardMetalDevice() {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    return (__bridge void*)device;
+void* GraphicsBridge::nativeMetalDevice() {
+    return (__bridge void*)sharedMetalDevice();
 }
 
 bool GraphicsBridge::nativeMetalAvailable() {
-    return metalHandle() != nullptr && MTLCreateSystemDefaultDevice() != nil;
+    return metalHandle() != nullptr && sharedMetalDevice() != nil;
 }
 
 bool GraphicsBridge::nativeOpenGLESAvailable() {
