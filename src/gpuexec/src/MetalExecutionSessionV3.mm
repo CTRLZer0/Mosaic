@@ -14,6 +14,8 @@
  * with an SDK that declares the official Metal 4 interfaces.
  *
  * Changelog:
+ * - 2026-09-01: allow CPU access to disjoint contexts and compatible guest
+ *   memory while asynchronous Metal batches are in flight.
  * - 2026-09-01: retire every completed slot before new ownership reservation.
  * - 2026-09-01: replace hash-derived handles with bounded structural admission.
  * - 2026-09-01: replace O(n^2) context checks with XECInFlightOwnership.
@@ -326,7 +328,8 @@ public:
                                   std::string& diagnostic) override {
         std::lock_guard lock(mutex_);
         diagnostic.clear();
-        if (!ensureCPUAccessLocked(diagnostic)) return false;
+        retireCompletedSubmissionsLocked();
+        if (!ensureExclusiveCPUAccessLocked(diagnostic)) return false;
         if (program.empty()) {
             diagnostic = "XEC session requires non-empty XIR";
             return false;
@@ -365,8 +368,9 @@ public:
     [[nodiscard]] bool writeMemory(size_t offset,
                                    std::span<const std::byte> source) override {
         std::lock_guard lock(mutex_);
-        std::string diagnostic;
-        if (!ensureCPUAccessLocked(diagnostic) ||
+        retireCompletedSubmissionsLocked();
+        if (!ready_ || ownership_.memoryWriterTicket() != 0 ||
+            ownership_.memoryReaderCount() != 0 ||
             !rangeFits(offset, source.size(), descriptor_.guestMemoryBytes)) return false;
         if (!source.empty()) {
             auto* destination = static_cast<std::byte*>(memoryBuffer_.contents) + offset;
@@ -379,7 +383,7 @@ public:
     [[nodiscard]] bool readMemory(size_t offset,
                                   std::span<std::byte> destination) const override {
         std::lock_guard lock(mutex_);
-        if (!ready_ || hasOutstandingBatchesLocked() ||
+        if (!ready_ || hasOutstandingMemoryWriterLocked() ||
             !rangeFits(offset, destination.size(), descriptor_.guestMemoryBytes)) return false;
         if (!destination.empty()) {
             const auto* source = static_cast<const std::byte*>(memoryBuffer_.contents) + offset;
@@ -391,8 +395,9 @@ public:
     [[nodiscard]] bool writeState(size_t contextIndex,
                                   const MachineState& state) override {
         std::lock_guard lock(mutex_);
-        std::string diagnostic;
-        if (!ensureCPUAccessLocked(diagnostic) || contextIndex >= descriptor_.contextCount) return false;
+        retireCompletedSubmissionsLocked();
+        if (!ready_ || contextIndex >= descriptor_.contextCount ||
+            ownership_.owner(contextIndex) != 0) return false;
         std::memcpy(statePointer(contextIndex), &state, sizeof(state));
         advanceGeneration(stateGeneration_);
         return true;
@@ -401,8 +406,8 @@ public:
     [[nodiscard]] bool readState(size_t contextIndex,
                                  MachineState& state) const override {
         std::lock_guard lock(mutex_);
-        if (!ready_ || hasOutstandingBatchesLocked() || contextIndex >= descriptor_.contextCount)
-            return false;
+        if (!ready_ || contextIndex >= descriptor_.contextCount ||
+            contextHasOutstandingOwnerLocked(contextIndex)) return false;
         std::memcpy(&state, statePointer(contextIndex), sizeof(state));
         return true;
     }
@@ -1030,6 +1035,21 @@ private:
         return false;
     }
 
+    [[nodiscard]] bool contextHasOutstandingOwnerLocked(size_t contextIndex) const {
+        const uint64_t ticket = ownership_.owner(contextIndex);
+        if (ticket == 0) return false;
+        const InFlightSlot* slot = findSlotLocked(ticket);
+        return slot != nullptr && !slotCompletedLocked(*slot);
+    }
+
+    [[nodiscard]] bool hasOutstandingMemoryWriterLocked() const {
+        for (const auto& slot : inFlightSlots_) {
+            if (slot.ticket != 0 && slot.access.writesMemory && !slotCompletedLocked(slot))
+                return true;
+        }
+        return false;
+    }
+
     [[nodiscard]] size_t inFlightCountLocked() const {
         size_t count = 0;
         for (const auto& slot : inFlightSlots_) {
@@ -1038,13 +1058,13 @@ private:
         return count;
     }
 
-    [[nodiscard]] bool ensureCPUAccessLocked(std::string& diagnostic) const {
+    [[nodiscard]] bool ensureExclusiveCPUAccessLocked(std::string& diagnostic) const {
         if (!ready_) {
             diagnostic = diagnostic_;
             return false;
         }
-        if (hasOutstandingBatchesLocked()) {
-            diagnostic = "CPU access rejected while asynchronous Metal XEC work is in flight";
+        if (ownership_.ownedContextCount() != 0) {
+            diagnostic = "exclusive CPU access rejected while asynchronous Metal XEC work is in flight";
             return false;
         }
         return true;
