@@ -15,8 +15,6 @@ namespace mosaic::exec {
 XECTraceMaterializeResult materializeXECTrace(
     std::span<const XECBlockKey> candidate,
     const XECTranslationCache& translations,
-    XECTraceFallthroughResolver fallthroughResolver,
-    void* resolverContext,
     XECTracePlanLimits limits) {
     XECTraceMaterializeResult result;
     if (candidate.empty()) {
@@ -47,21 +45,13 @@ XECTraceMaterializeResult materializeXECTrace(
                 return result;
             }
 
-            uint64_t fallthroughGuestAddress = 0;
-            if (index + 1 < candidate.size()) {
-                if (fallthroughResolver == nullptr) {
-                    result.error = XECTraceMaterializeError::MissingFallthroughProof;
-                    result.diagnostic =
-                        "XEC trace candidate requires a frontend fallthrough resolver";
-                    return result;
-                }
-                fallthroughGuestAddress = fallthroughResolver(resolverContext, key);
-                if (fallthroughGuestAddress == 0) {
-                    result.error = XECTraceMaterializeError::MissingFallthroughProof;
-                    result.diagnostic =
-                        "XEC trace frontend could not prove a required fallthrough edge";
-                    return result;
-                }
+            const uint64_t fallthroughGuestAddress =
+                translation->metadata.fallthroughGuestAddress;
+            if (index + 1 < candidate.size() && fallthroughGuestAddress == 0) {
+                result.error = XECTraceMaterializeError::MissingFallthroughProof;
+                result.diagnostic =
+                    "XEC trace translation metadata lacks a required fallthrough proof";
+                return result;
             }
 
             retained.push_back(translation);
@@ -99,8 +89,6 @@ XECTraceMaterializeResult selectAndMaterializeXECTrace(
     const XECTraceProfiler& profiler,
     XECBlockKey start,
     const XECTranslationCache& translations,
-    XECTraceFallthroughResolver fallthroughResolver,
-    void* resolverContext,
     XECTracePlanLimits limits) {
     const auto candidate = profiler.selectTrace(start);
     if (candidate.empty()) {
@@ -109,8 +97,7 @@ XECTraceMaterializeResult selectAndMaterializeXECTrace(
         result.diagnostic = "XEC trace profiler did not produce a materializable candidate";
         return result;
     }
-    return materializeXECTrace(
-        candidate, translations, fallthroughResolver, resolverContext, limits);
+    return materializeXECTrace(candidate, translations, limits);
 }
 
 }  // namespace mosaic::exec
