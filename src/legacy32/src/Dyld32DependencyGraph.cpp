@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <mosaic/legacy32/Dyld32PathResolver.h>
+#include <mosaic/legacy32/Dyld32PlatformImports.h>
 #include <mosaic/loader/MachO32Exports.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
@@ -181,7 +182,13 @@ core::Status Dyld32DependencyGraphBuilder::build(
 
             std::string selectedGuestPath;
             std::string selectedSourcePath;
+            std::string platformGuestPath;
             for (const std::string& candidate : candidates) {
+                if (config.allowPlatformDependencies && platformGuestPath.empty() &&
+                    Dyld32PlatformImportRegistry::isPlatformPath(candidate)) {
+                    platformGuestPath = candidate;
+                }
+
                 std::string sourcePath;
                 const core::Status locateStatus = locator(candidate, sourcePath);
                 if (locateStatus) {
@@ -195,6 +202,23 @@ core::Status Dyld32DependencyGraphBuilder::build(
                 if (locateStatus.code != core::StatusCode::NotFound) {
                     return locateStatus;
                 }
+            }
+
+            // Modern iOS cannot provide historical ARM32 copies of public/private
+            // system frameworks. Preserve the dylib ordinal and exact guest path
+            // as a virtual platform edge; binding later replaces each imported
+            // symbol with a deterministic non-mapped token serviced by the
+            // generation-bound runtime bridge. Embedded dependencies still win
+            // if the locator supplied an actual ARM32 image above.
+            if (selectedGuestPath.empty() && !platformGuestPath.empty()) {
+                std::string canonicalPlatformGuestPath;
+                status = Dyld32PathResolver::canonicalGuestPath(
+                    platformGuestPath, canonicalPlatformGuestPath);
+                if (!status) return status;
+                edge.resolvedGuestPath = std::move(canonicalPlatformGuestPath);
+                edge.platform = true;
+                edges.push_back(std::move(edge));
+                continue;
             }
 
             if (selectedGuestPath.empty()) {
