@@ -39,6 +39,14 @@ bool XECAdaptiveScheduler::recordExecution(
 
     const size_t readyContexts = std::max(sample.readyContexts, sample.contextCount);
     const bool isMetal = sample.variant != XECBackendVariant::CPU;
+    XECSubmissionBackend submissionBackend = sample.submissionBackend;
+
+    // Preserve source compatibility for pre multi-Metal callers that populated
+    // only `variant`. New callers must provide Metal4 explicitly when used.
+    if (isMetal && submissionBackend == XECSubmissionBackend::CPU)
+        submissionBackend = XECSubmissionBackend::ClassicMetal;
+    if (!isMetal && submissionBackend != XECSubmissionBackend::CPU) return false;
+
     const XECExecutionTier tier = isMetal
         ? XECExecutionTier::Metal
         : XECExecutionTier::CPU;
@@ -55,6 +63,7 @@ bool XECAdaptiveScheduler::recordExecution(
     return costModel_.recordExecutionTiming(
         key,
         sample.variant,
+        submissionBackend,
         sample.contextCount,
         sample.timing);
 }
@@ -92,9 +101,10 @@ std::optional<XECBlockTelemetry> XECAdaptiveScheduler::telemetry(
 std::optional<XECCostEstimate> XECAdaptiveScheduler::estimate(
     XECBlockKey key,
     XECBackendVariant variant,
+    XECSubmissionBackend submissionBackend,
     size_t contextCount) const {
     if (!profiler_.snapshot(key).has_value()) return std::nullopt;
-    return costModel_.estimate(key, variant, contextCount);
+    return costModel_.estimate(key, variant, submissionBackend, contextCount);
 }
 
 }  // namespace mosaic::exec
