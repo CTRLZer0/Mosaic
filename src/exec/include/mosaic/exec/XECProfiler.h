@@ -6,8 +6,10 @@
  *
  * Module: thread-safe runtime telemetry for XIR blocks. Blocks are keyed by
  * guest address and code generation so self-modifying code cannot inherit stale
- * scheduling history.
+ * scheduling history. Scheduling decisions belong exclusively to the adaptive
+ * cost model; the profiler only records facts.
  * Changelog:
+ * - 2026-09-01: remove the superseded static CPU/Metal policy decision path.
  * - 2026-08-31: reuse common XEC block identity.
  */
 #pragma once
@@ -20,7 +22,7 @@
 #include <unordered_map>
 
 #include <mosaic/exec/XECBlock.h>
-#include <mosaic/exec/XECExecutionPolicy.h>
+#include <mosaic/exec/XIRAnalysis.h>
 
 namespace mosaic::exec {
 
@@ -43,19 +45,12 @@ public:
     void clear();
 
     [[nodiscard]] bool recordExecution(XECBlockKey key,
-                                       XECExecutionTier tier,
+                                       bool metalExecution,
                                        uint64_t executedInstructions,
                                        size_t readyContexts,
                                        bool metalProgramResident);
 
     [[nodiscard]] std::optional<XECBlockTelemetry> snapshot(XECBlockKey key) const;
-
-    [[nodiscard]] std::optional<XECExecutionDecision> decide(
-        XECBlockKey key,
-        const XECExecutionPolicy& policy,
-        bool metalAvailable,
-        size_t readyContexts) const;
-
     [[nodiscard]] size_t blockCount() const;
 
 private:
