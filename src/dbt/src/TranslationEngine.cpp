@@ -56,6 +56,190 @@ core::Status materializeHostAddress(uint8_t guestAddressRegister,
         word, words);
 }
 
+bool addSignedAddress(uint64_t base, int64_t displacement, uint64_t& out) {
+    if (displacement >= 0) {
+        const uint64_t positive = static_cast<uint64_t>(displacement);
+        if (positive > std::numeric_limits<uint64_t>::max() - base) return false;
+        out = base + positive;
+        return true;
+    }
+    const uint64_t magnitude = static_cast<uint64_t>(-(displacement + 1)) + 1U;
+    if (magnitude > base) return false;
+    out = base - magnitude;
+    return true;
+}
+
+core::Status addSignedOffset(uint8_t destination, int64_t displacement,
+                             std::vector<uint32_t>& words) {
+    if (displacement == 0) return core::Status::ok();
+
+    uint32_t word = 0;
+    if (displacement > 0 && displacement <= 0x0fff) {
+        return appendWord(
+            AArch64Encoder::addImmediate64(destination, destination,
+                                           static_cast<uint16_t>(displacement), word),
+            word, words);
+    }
+    if (displacement < 0) {
+        const uint64_t magnitude = static_cast<uint64_t>(-(displacement + 1)) + 1U;
+        if (magnitude <= 0x0fffU) {
+            return appendWord(
+                AArch64Encoder::subImmediate64(destination, destination,
+                                               static_cast<uint16_t>(magnitude), word),
+                word, words);
+        }
+    }
+
+    auto status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                      static_cast<uint64_t>(displacement), words);
+    if (!status) return status;
+    return appendWord(
+        AArch64Encoder::addRegister64(destination, destination,
+                                      exec::kAArch64DynamicTargetRegister, word),
+        word, words);
+}
+
+core::Status scaleShift(uint8_t scale, uint8_t& shift) {
+    switch (scale) {
+        case 1U: shift = 0U; return core::Status::ok();
+        case 2U: shift = 1U; return core::Status::ok();
+        case 4U: shift = 2U; return core::Status::ok();
+        case 8U: shift = 3U; return core::Status::ok();
+        default: return invalid("x86 memory operand has an invalid SIB scale");
+    }
+}
+
+core::Status emitEffectiveGuestAddress(const X86MemoryAddress& memory,
+                                       const X86Instruction& instruction,
+                                       const RegisterAssignment& assignment,
+                                       std::vector<uint32_t>& words) {
+    const uint8_t address = exec::kAArch64AddressScratchRegister;
+    if (memory.ripRelative) {
+        if (memory.base != X86Register::None || memory.index != X86Register::None ||
+            instruction.pc > std::numeric_limits<uint64_t>::max() - instruction.length) {
+            return invalid("x86 RIP-relative memory operand is malformed");
+        }
+        uint64_t target = 0;
+        if (!addSignedAddress(instruction.pc + instruction.length,
+                              memory.displacement, target)) {
+            return invalid("x86 RIP-relative effective address overflows");
+        }
+        return emitMoveImmediate64(address, target, words);
+    }
+
+    bool initialized = false;
+    if (memory.base != X86Register::None) {
+        uint8_t base = 0;
+        auto status = hostRegisterFor(assignment, memory.base, base);
+        if (!status) return status;
+        status = copyRegister(address, base, words);
+        if (!status) return status;
+        initialized = true;
+    }
+
+    if (memory.index != X86Register::None) {
+        uint8_t index = 0;
+        uint8_t shift = 0;
+        auto status = hostRegisterFor(assignment, memory.index, index);
+        if (!status) return status;
+        status = scaleShift(memory.scale, shift);
+        if (!status) return status;
+        if (!initialized) {
+            status = emitMoveImmediate64(address, 0, words);
+            if (!status) return status;
+            initialized = true;
+        }
+        uint32_t word = 0;
+        status = appendWord(
+            AArch64Encoder::addRegisterShifted64(address, address, index, shift, word),
+            word, words);
+        if (!status) return status;
+    }
+
+    if (!initialized) {
+        return emitMoveImmediate64(address,
+                                   static_cast<uint64_t>(memory.displacement), words);
+    }
+    return addSignedOffset(address, memory.displacement, words);
+}
+
+core::Status materializeMemoryHostAddress(const X86MemoryAddress& memory,
+                                          const X86Instruction& instruction,
+                                          const RegisterAssignment& assignment,
+                                          std::vector<uint32_t>& words) {
+    auto status = emitEffectiveGuestAddress(memory, instruction, assignment, words);
+    if (!status) return status;
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::addRegister64(exec::kAArch64AddressScratchRegister,
+                                      exec::kAArch64AddressScratchRegister,
+                                      exec::kAArch64GuestAddressBiasRegister, word),
+        word, words);
+}
+
+core::Status emitCallReturnPush(const X86Instruction& instruction,
+                                const RegisterAssignment& assignment,
+                                std::vector<uint32_t>& words) {
+    if (instruction.pc > std::numeric_limits<uint64_t>::max() - instruction.length) {
+        return invalid("x86 call return address overflows");
+    }
+    const uint64_t returnPC = instruction.pc + instruction.length;
+    auto status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                      returnPC, words);
+    if (!status) return status;
+    uint32_t word = 0;
+    status = appendWord(
+        AArch64Encoder::subImmediate64(assignment.guestStackRegister,
+                                       assignment.guestStackRegister, 8U, word),
+        word, words);
+    if (!status) return status;
+    status = materializeHostAddress(assignment.guestStackRegister, words);
+    if (!status) return status;
+    return appendWord(
+        AArch64Encoder::store64(exec::kAArch64DynamicTargetRegister,
+                                exec::kAArch64AddressScratchRegister, 0U, word),
+        word, words);
+}
+
+core::Status emitIndirectTarget(const X86Instruction& instruction,
+                                const RegisterAssignment& assignment,
+                                bool afterCallPush,
+                                std::vector<uint32_t>& words) {
+    const uint8_t target = exec::kAArch64DynamicTargetRegister;
+    if (!instruction.hasMemoryOperand) {
+        uint8_t source = 0;
+        auto status = hostRegisterFor(assignment, instruction.source, source);
+        if (!status) return status;
+        status = copyRegister(target, source, words);
+        if (!status) return status;
+        if (afterCallPush && instruction.source == X86Register::RSP) {
+            uint32_t word = 0;
+            status = appendWord(
+                AArch64Encoder::addImmediate64(target, target, 8U, word),
+                word, words);
+        }
+        return status;
+    }
+
+    X86MemoryAddress memory = instruction.memory;
+    if (afterCallPush && memory.base == X86Register::RSP) {
+        if (memory.displacement > std::numeric_limits<int64_t>::max() - 8) {
+            return invalid("x86 indirect CALL stack-relative address overflows");
+        }
+        // x86 evaluates a CALL memory operand using the pre-push RSP. The
+        // translated sequence pushes first so the return PC can use X16, then
+        // compensates the base by +8 while resolving the target.
+        memory.displacement += 8;
+    }
+    auto status = materializeMemoryHostAddress(memory, instruction, assignment, words);
+    if (!status) return status;
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::load64(target, exec::kAArch64AddressScratchRegister,
+                               0U, word),
+        word, words);
+}
+
 }  // namespace
 
 core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestBytes,
@@ -75,7 +259,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
     block.guestSize = decoded.guestSize;
     block.exitKind = decoded.exitKind;
     block.exitTarget = decoded.exitTarget;
-    block.hostWords.reserve(decoded.instructions.size() * 4U + 1U);
+    block.hostWords.reserve(decoded.instructions.size() * 7U + 1U);
 
     uint32_t word = 0;
     for (const auto& instruction : decoded.instructions) {
@@ -103,13 +287,43 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 if (!status) return status;
                 break;
 
-            case X86Opcode::LeaRipRelative:
+            case X86Opcode::MoveLoad64:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
-                // Keep guest pointers in guest virtual-address form. Memory
-                // dereferences apply the runtime bias separately.
-                status = emitMoveImmediate64(destination, instruction.immediate,
-                                             block.hostWords);
+                status = materializeMemoryHostAddress(instruction.memory, instruction,
+                                                      assignment, block.hostWords);
+                if (!status) return status;
+                status = appendWord(
+                    AArch64Encoder::load64(destination,
+                                           exec::kAArch64AddressScratchRegister,
+                                           0U, word),
+                    word, block.hostWords);
+                if (!status) return status;
+                break;
+
+            case X86Opcode::MoveStore64:
+                status = hostRegisterFor(assignment, instruction.source, source);
+                if (!status) return status;
+                status = materializeMemoryHostAddress(instruction.memory, instruction,
+                                                      assignment, block.hostWords);
+                if (!status) return status;
+                status = appendWord(
+                    AArch64Encoder::store64(source,
+                                            exec::kAArch64AddressScratchRegister,
+                                            0U, word),
+                    word, block.hostWords);
+                if (!status) return status;
+                break;
+
+            case X86Opcode::Lea64:
+                status = hostRegisterFor(assignment, instruction.destination, destination);
+                if (!status) return status;
+                status = emitEffectiveGuestAddress(instruction.memory, instruction,
+                                                   assignment, block.hostWords);
+                if (!status) return status;
+                status = copyRegister(destination,
+                                      exec::kAArch64AddressScratchRegister,
+                                      block.hostWords);
                 if (!status) return status;
                 break;
 
@@ -180,32 +394,26 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 if (!status) return status;
                 break;
 
-            case X86Opcode::CallRelative: {
-                if (instruction.pc > std::numeric_limits<uint64_t>::max() -
-                                         instruction.length) {
-                    return invalid("x86 call return address overflows");
-                }
-                const uint64_t returnPC = instruction.pc + instruction.length;
-                status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
-                                             returnPC, block.hostWords);
-                if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::subImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister,
-                                                   8U, word),
-                    word, block.hostWords);
-                if (!status) return status;
-                status = materializeHostAddress(assignment.guestStackRegister,
-                                                block.hostWords);
-                if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::store64(exec::kAArch64DynamicTargetRegister,
-                                            exec::kAArch64AddressScratchRegister,
-                                            0U, word),
-                    word, block.hostWords);
+            case X86Opcode::CallRelative:
+                status = emitCallReturnPush(instruction, assignment, block.hostWords);
                 if (!status) return status;
                 break;
-            }
+
+            case X86Opcode::CallIndirect64:
+                status = emitCallReturnPush(instruction, assignment, block.hostWords);
+                if (!status) return status;
+                status = emitIndirectTarget(instruction, assignment, true,
+                                            block.hostWords);
+                if (!status) return status;
+                block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
+                break;
+
+            case X86Opcode::JumpIndirect64:
+                status = emitIndirectTarget(instruction, assignment, false,
+                                            block.hostWords);
+                if (!status) return status;
+                block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
+                break;
 
             case X86Opcode::Return:
                 status = materializeHostAddress(assignment.guestStackRegister,
