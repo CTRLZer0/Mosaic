@@ -5,6 +5,7 @@
  */
 #include <mosaic/dbt/TranslatedAOT.h>
 
+#include <cstring>
 #include <limits>
 
 namespace mosaic::dbt {
@@ -107,6 +108,37 @@ core::Status validateTranslatedAOTFileLayout(const TranslatedAOTDescription& des
         fileSize < header.guestPayloadOffset + header.guestPayloadSize) {
         return invalid("translated AOT file layout is invalid");
     }
+    return core::Status::ok();
+}
+
+core::Status parseTranslatedAOTMetadata(
+    std::span<const uint8_t> metadata,
+    TranslatedAOTDescription& description) {
+    description = {};
+    if (metadata.size() < sizeof(TranslatedAOTHeader)) {
+        return invalid("translated runtime metadata is truncated");
+    }
+
+    TranslatedAOTDescription parsed;
+    std::memcpy(&parsed.header, metadata.data(), sizeof(parsed.header));
+    if (parsed.header.blockCount >
+        std::numeric_limits<size_t>::max() / sizeof(TranslatedAOTBlockDescriptor)) {
+        return invalid("translated runtime block table is too large");
+    }
+    const size_t tableBytes = static_cast<size_t>(parsed.header.blockCount) *
+                              sizeof(TranslatedAOTBlockDescriptor);
+    if (tableBytes > metadata.size() - sizeof(TranslatedAOTHeader) ||
+        metadata.size() != sizeof(TranslatedAOTHeader) + tableBytes) {
+        return invalid("translated runtime metadata size is inconsistent");
+    }
+    parsed.blocks.resize(static_cast<size_t>(parsed.header.blockCount));
+    if (tableBytes != 0) {
+        std::memcpy(parsed.blocks.data(), metadata.data() + sizeof(TranslatedAOTHeader),
+                    tableBytes);
+    }
+    auto status = validateTranslatedAOTModel(parsed);
+    if (!status) return status;
+    description = std::move(parsed);
     return core::Status::ok();
 }
 
