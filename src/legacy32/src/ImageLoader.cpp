@@ -5,16 +5,14 @@
  */
 #include <mosaic/legacy32/ImageLoader.h>
 
-#include <mosaic/legacy32/Dyld32Rebaser.h>
+#include <mosaic/legacy32/ImageMaterializer.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/loader/MachO32ThreadState.h>
 
 #include <algorithm>
-#include <fstream>
+#include <cstdint>
 #include <limits>
-#include <span>
-#include <vector>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -27,33 +25,8 @@ uint32_t alignUp(uint32_t value, uint32_t alignment) {
     const uint64_t rounded = (static_cast<uint64_t>(value) + alignment - 1U) &
                              ~static_cast<uint64_t>(alignment - 1U);
     return rounded <= std::numeric_limits<uint32_t>::max()
-        ? static_cast<uint32_t>(rounded) : 0;
-}
-
-MemoryAccess accessFromVmProtection(int32_t protection) {
-    uint8_t value = 0;
-    if ((protection & 0x1) != 0) value |= static_cast<uint8_t>(MemoryAccess::Read);
-    if ((protection & 0x2) != 0) value |= static_cast<uint8_t>(MemoryAccess::Write);
-    if ((protection & 0x4) != 0) value |= static_cast<uint8_t>(MemoryAccess::Execute);
-    return static_cast<MemoryAccess>(value);
-}
-
-core::Status readFile(const std::string& path, std::vector<uint8_t>& bytes) {
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    if (!stream) {
-        return core::Status::error(core::StatusCode::NotFound,
-                                   "unable to open ARM32 executable: " + path);
-    }
-    const auto end = stream.tellg();
-    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
-        return invalid("unable to determine ARM32 executable size");
-    }
-    bytes.resize(static_cast<size_t>(end));
-    stream.seekg(0);
-    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
-        return invalid("unable to read complete ARM32 executable");
-    }
-    return core::Status::ok();
+        ? static_cast<uint32_t>(rounded)
+        : 0U;
 }
 
 bool overlaps(uint32_t address, uint32_t size, const MemoryRegionInfo& region) {
@@ -124,102 +97,23 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
 core::Status ImageLoader::materialize(const std::string& path,
                                       const loader::ImageInfo& image,
                                       LoadedImage& out) {
-    std::vector<uint8_t> fileBytes;
-    auto status = readFile(path, fileBytes);
+    MaterializedImage prepared;
+    auto status = ImageMaterializer::prepare(path, image, memory_, 0, prepared);
     if (!status) return status;
-    if (image.sliceOffset > fileBytes.size() ||
-        image.sliceSize > fileBytes.size() - image.sliceOffset) {
-        return invalid("ARM32 selected slice exceeds executable bounds");
-    }
-    const auto slice = std::span<const uint8_t>(fileBytes).subspan(
-        static_cast<size_t>(image.sliceOffset), static_cast<size_t>(image.sliceSize));
-
-    uint32_t preferredBase = std::numeric_limits<uint32_t>::max();
-    uint32_t entryAddress = 0;
-    bool entryResolved = false;
-
-    struct ProtectionRecord {
-        uint32_t address;
-        uint32_t size;
-        MemoryAccess access;
-    };
-    std::vector<ProtectionRecord> protections;
-
-    for (const auto& segment : image.segments) {
-        if (segment.name == "__PAGEZERO" || segment.virtualSize == 0) continue;
-        if (segment.virtualAddress > std::numeric_limits<uint32_t>::max() ||
-            segment.virtualSize > std::numeric_limits<uint32_t>::max() ||
-            segment.fileOffset > std::numeric_limits<uint32_t>::max() ||
-            segment.fileSize > std::numeric_limits<uint32_t>::max()) {
-            return invalid("ARM32 segment contains a value outside the 32-bit address model");
-        }
-        if (segment.fileSize > segment.virtualSize) {
-            return invalid("ARM32 segment file size exceeds virtual size");
-        }
-
-        const uint32_t vmAddress = static_cast<uint32_t>(segment.virtualAddress);
-        const uint32_t vmSize = static_cast<uint32_t>(segment.virtualSize);
-        if ((vmAddress & (GuestAddressSpace::kPageSize - 1U)) != 0) {
-            return invalid("ARM32 segment virtual address is not page aligned");
-        }
-        const uint32_t mappedSize = alignUp(vmSize, GuestAddressSpace::kPageSize);
-        if (mappedSize == 0) return invalid("ARM32 segment mapping size overflows");
-
-        MemoryAccess finalAccess = accessFromVmProtection(segment.initialProtection);
-        MemoryAccess loadAccess = finalAccess | MemoryAccess::Write;
-        if (!hasAccess(loadAccess, MemoryAccess::Read)) loadAccess = loadAccess | MemoryAccess::Read;
-        status = memory_.map(vmAddress, mappedSize, loadAccess);
-        if (!status) return status;
-        protections.push_back({vmAddress, mappedSize, finalAccess});
-        preferredBase = std::min(preferredBase, vmAddress);
-
-        if (segment.fileSize != 0) {
-            if (segment.fileOffset > slice.size() ||
-                segment.fileSize > slice.size() - segment.fileOffset) {
-                return invalid("ARM32 segment source range exceeds selected slice");
-            }
-            status = memory_.write(vmAddress,
-                slice.subspan(static_cast<size_t>(segment.fileOffset),
-                              static_cast<size_t>(segment.fileSize)));
-            if (!status) return status;
-        }
-
-        if (!entryResolved && image.entryPointOffset.has_value() &&
-            *image.entryPointOffset >= segment.fileOffset &&
-            *image.entryPointOffset < segment.fileOffset + segment.fileSize) {
-            const uint64_t delta = *image.entryPointOffset - segment.fileOffset;
-            const uint64_t runtime = segment.virtualAddress + delta;
-            if (runtime > std::numeric_limits<uint32_t>::max()) {
-                return invalid("ARM32 entry point exceeds 32-bit address space");
-            }
-            entryAddress = static_cast<uint32_t>(runtime);
-            entryResolved = true;
-        }
+    if (!prepared.entryAddress.has_value()) {
+        ImageMaterializer::rollback(memory_, prepared);
+        return invalid("ARM32 executable has no materialized entry point");
     }
 
-    if (preferredBase == std::numeric_limits<uint32_t>::max()) {
-        return invalid("ARM32 executable has no materializable segment");
-    }
-    if (!entryResolved) return invalid("ARM32 entry point is outside file-backed segments");
-
-    // Main executables are currently materialized at their preferred VM
-    // addresses, so the active slide is zero. Running the classic dyld opcode
-    // stream here still validates it and, more importantly, fixes the ordering
-    // contract: all rebasing happens while segments are writable and before
-    // pointer-bearing ObjC/initializer metadata is consumed. Dependency loading
-    // can later pass a non-zero slide through the same rebaser without changing
-    // those consumers.
-    status = Dyld32Rebaser::apply(path, image, memory_, 0, nullptr);
-    if (!status) return status;
-
-    for (const auto& protection : protections) {
-        status = memory_.protect(protection.address, protection.size, protection.access);
-        if (!status) return status;
+    status = ImageMaterializer::finalizeProtections(memory_, prepared);
+    if (!status) {
+        ImageMaterializer::rollback(memory_, prepared);
+        return status;
     }
 
-    out.image = image;
-    out.entryAddress = entryAddress;
-    out.preferredBaseAddress = preferredBase;
+    out.image = prepared.image;
+    out.entryAddress = *prepared.entryAddress;
+    out.preferredBaseAddress = prepared.preferredBaseAddress;
     return core::Status::ok();
 }
 
