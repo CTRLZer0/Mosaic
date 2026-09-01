@@ -225,9 +225,9 @@ extern "C" int32_t mosaic_translated_carrier_run(
             result->stop_reason = MOSAIC_TRANSLATED_RUNTIME_EXIT;
             setMessage(result, "translated guest reached an unhandled ABI transition");
             return 0;
-        case mosaic::dbt::DarwinX86StopReason::MissingTarget:
-            result->stop_reason = MOSAIC_TRANSLATED_MISSING_TARGET;
-            setMessage(result, "translated guest reached a PC without AOT code");
+        case mosaic::dbt::DarwinX86StopReason::AOTCoverageFailure:
+            result->stop_reason = MOSAIC_TRANSLATED_AOT_COVERAGE_FAILURE;
+            setMessage(result, "translated guest reached a PC not present in the precompiled AOT map");
             return 0;
         case mosaic::dbt::DarwinX86StopReason::StepLimit:
             result->stop_reason = MOSAIC_TRANSLATED_STEP_LIMIT;
