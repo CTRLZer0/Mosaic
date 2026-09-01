@@ -64,11 +64,14 @@ public:
     [[nodiscard]] virtual void* nativePipeline(
         MetalStitchedHandle handle) const noexcept = 0;
 
-    /// Releases one resident stitched artifact. Compiling entries are never
-    /// released through this API: the caller must wait for Ready/Failed state so
-    /// asynchronous Metal callbacks cannot be mistaken for an evicted compile.
-    /// In-flight GPU lifetime remains the session backend's responsibility.
-    [[nodiscard]] virtual bool release(MetalStitchedHandle handle) noexcept = 0;
+    /// Releases one resident stitched artifact. Compiling entries must not be
+    /// released: the caller waits for Ready/Failed state and separately proves
+    /// that no in-flight GPU submission references the artifact. Implementations
+    /// without explicit eviction support return false and remain safe/bounded.
+    [[nodiscard]] virtual bool release(MetalStitchedHandle handle) noexcept {
+        (void)handle;
+        return false;
+    }
 };
 
 /// Creates a bounded compiler. On non-Apple hosts or unsupported Metal devices
