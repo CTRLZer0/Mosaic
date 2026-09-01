@@ -92,15 +92,9 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
                                    "ARM32 executable has no LC_MAIN/LC_UNIXTHREAD entry point");
     }
 
-    // Resolve static indirect-call targets while the original Mach-O is still
-    // available. These entries become immutable AOT graph seeds later; runtime
-    // BX/BLX dispatch is never allowed to translate a missing target on demand.
     status = loader::MachO32FunctionStarts::decode(path, image);
     if (!status) return status;
 
-    // Preserve the complete historical entry state. Live iOS ARM32 binaries can
-    // begin in Thumb mode; treating LC_UNIXTHREAD as only a file-offset source
-    // would silently discard CPSR.T and start the AOT frontend in the wrong ISA.
     std::optional<loader::Arm32InitialThreadState> threadState;
     status = loader::MachO32ThreadState::decode(path, image, threadState);
     if (!status) return status;
@@ -112,8 +106,6 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
         out.initialThreadState = convertThreadState(*threadState);
         out.entryAddress = threadState->pc;
     } else {
-        // LC_MAIN does not carry ARM/Thumb mode. Function-start metadata is an
-        // acceptable static authority when it names the exact entry address.
         const auto match = std::find_if(image.functionStarts.begin(), image.functionStarts.end(),
             [&](const loader::FunctionStartInfo& function) {
                 return function.address == out.entryAddress;
@@ -223,38 +215,65 @@ core::Status ImageLoader::materialize(const std::string& path,
 core::Status ImageLoader::reserveStack(uint32_t requestedSize, InitialStack& out,
                                        uint32_t preferredTop) {
     out = {};
+    constexpr uint32_t page = GuestAddressSpace::kPageSize;
+    constexpr MemoryAccess noAccess = static_cast<MemoryAccess>(0);
+
     if (requestedSize == 0) requestedSize = 8U * 1024U * 1024U;
-    requestedSize = alignUp(requestedSize, GuestAddressSpace::kPageSize);
-    if (requestedSize == 0 || preferredTop < requestedSize + GuestAddressSpace::kPageSize) {
-        return invalid("ARM32 stack reservation is invalid");
+    requestedSize = alignUp(requestedSize, page);
+    if (requestedSize == 0) return invalid("ARM32 stack reservation size overflows");
+
+    const uint64_t total64 = static_cast<uint64_t>(requestedSize) + 2U * page;
+    if (total64 > std::numeric_limits<uint32_t>::max()) {
+        return invalid("ARM32 guarded stack exceeds 32-bit size range");
     }
+    const uint32_t total = static_cast<uint32_t>(total64);
+    uint32_t top = preferredTop & ~(page - 1U);
+    if (top <= total) return invalid("ARM32 stack reservation is invalid");
 
     const auto existing = memory_.regions();
-    uint32_t top = preferredTop & ~(GuestAddressSpace::kPageSize - 1U);
-    while (top > requestedSize + GuestAddressSpace::kPageSize) {
-        const uint32_t base = top - requestedSize;
+    while (top > total) {
+        const uint32_t guardLow = top - total;
+        const uint32_t stackBase = guardLow + page;
+        const uint32_t guardHigh = stackBase + requestedSize;
+
         bool collision = false;
-        uint32_t nextTop = base;
+        uint32_t nextTop = guardLow;
         for (const auto& region : existing) {
-            if (!overlaps(base, requestedSize, region)) continue;
+            if (!overlaps(guardLow, total, region)) continue;
             collision = true;
-            nextTop = region.address & ~(GuestAddressSpace::kPageSize - 1U);
+            nextTop = region.address & ~(page - 1U);
             break;
         }
         if (!collision) {
-            auto mapStatus = memory_.map(base, requestedSize,
-                                         MemoryAccess::Read | MemoryAccess::Write);
-            if (!mapStatus) return mapStatus;
-            out.base = base;
+            auto status = memory_.map(guardLow, page, noAccess);
+            if (!status) return status;
+
+            status = memory_.map(stackBase, requestedSize,
+                                 MemoryAccess::Read | MemoryAccess::Write);
+            if (!status) {
+                (void)memory_.unmap(guardLow, page);
+                return status;
+            }
+
+            status = memory_.map(guardHigh, page, noAccess);
+            if (!status) {
+                (void)memory_.unmap(stackBase, requestedSize);
+                (void)memory_.unmap(guardLow, page);
+                return status;
+            }
+
+            out.guardLow = guardLow;
+            out.base = stackBase;
             out.size = requestedSize;
-            out.stackPointer = top - 16U;
+            out.guardHigh = guardHigh;
+            out.stackPointer = guardHigh - 16U;
             return core::Status::ok();
         }
         if (nextTop >= top) break;
         top = nextTop;
     }
     return core::Status::error(core::StatusCode::Unsupported,
-                               "unable to reserve a collision-free ARM32 stack");
+                               "unable to reserve a collision-free guarded ARM32 stack");
 }
 
 }  // namespace mosaic::legacy32
