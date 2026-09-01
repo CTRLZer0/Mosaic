@@ -19,6 +19,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/graphics/MosaicMetalSurfaceView.mm
     src/runtime/graphics/MosaicRunnerGPUBridge.mm
 
+    src/runtime/input/MosaicGuestInputView.mm
     src/runtime/input/MosaicInputTransport.mm
     src/runtime/input/MosaicRemoteInputRouter.mm
 )
