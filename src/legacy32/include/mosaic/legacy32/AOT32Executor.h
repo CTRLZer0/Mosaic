@@ -14,6 +14,7 @@
 
 #include <mosaic/core/Status.h>
 #include <mosaic/legacy32/AOT32ExecutionABI.h>
+#include <mosaic/legacy32/AOT32ExternalRuntime.h>
 #include <mosaic/legacy32/AOT32Image.h>
 #include <mosaic/legacy32/AOT32RuntimeDispatcher.h>
 
@@ -34,6 +35,10 @@ public:
 
 struct AOT32ExecuteConfig {
     size_t maximumRuntimeBoundaries = 1'000'000;
+
+    // Optional generation-local service for preparation-time virtual imports.
+    // Ownership remains with the caller for the whole run.
+    AOT32ExternalRuntime* externalRuntime = nullptr;
 };
 
 struct AOT32ExecuteResult {
