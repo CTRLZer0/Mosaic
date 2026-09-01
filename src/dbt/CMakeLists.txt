@@ -4,6 +4,7 @@
 set(MOSAIC_TRANSLATED_RUNTIME_SOURCES
     src/DarwinX86Runtime.cpp
     src/TranslatedAOTValidation.cpp
+    src/TranslatedBridgeTable.cpp
     src/TranslatedDispatcher.cpp
     src/TranslatedExecutionSession.cpp
     src/TranslatedRuntimeC.cpp
@@ -25,6 +26,7 @@ mosaic_enable_warnings(mosaic_translated_runtime)
 # decoding x86 or emitting AArch64 and is never linked into the runner slots.
 set(MOSAIC_DBT_COMPILER_SOURCES
     src/TranslatedAOT.cpp
+    src/TranslatedAOTGraphCarrier.cpp
     src/TranslatedAOTLayout.cpp
     src/TranslatedAOTMapping.cpp
     src/TranslatedAOTPreparation.cpp
