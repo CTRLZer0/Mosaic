@@ -8,6 +8,7 @@
  * Included privately by MosaicAppKitInput.m through the transport companion
  * include so the explicit MosaicAOT source graph stays unchanged.
  * Changelog:
+ * - 2026-09-01: preserve NSEvent local-monitor semantics on the SPSC fast path.
  * - 2026-08-29: replace 120/30 Hz draining with race-free edge-triggered wakeups.
  * - 2026-08-29: adapt the ring drain from 120 Hz active to 30 Hz idle.
  * - 2026-08-29: protect ring mmap/attach/watcher paths with no-follow openat traversal.
@@ -41,6 +42,12 @@ static BOOL MosaicFastInputRetryScheduled = NO;
 static BOOL MosaicFastInputLogged = NO;
 static BOOL MosaicFastInputDrainScheduled = NO;
 static int MosaicFastInputNotifyToken = -1;
+
+// Defined later in MosaicAppKitInput.m. This include is pulled in by the menu
+// transport before the concrete local-monitor implementation, so keep only the
+// declarations here and share the same dispatch semantics with the JSON path.
+static NSEvent* MosaicApplyLocalEventMonitors(NSEvent* event);
+static SEL MosaicSelectorForEvent(NSEvent* event);
 
 static int MosaicFastInputOpenDirectoryAt(int parentFD, const char* name) {
     if (parentFD < 0 || name == NULL || name[0] == '\0') return -1;
@@ -270,55 +277,41 @@ static void MosaicFastInputDispatchRecord(const MosaicInputRingRecord* record) {
     const CGPoint location = CGPointMake((CGFloat)x, (CGFloat)(height - y));
 
     NSEventType eventType = NSEventTypeApplicationDefined;
-    SEL selector = NULL;
     switch (record->kind) {
         case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN:
             eventType = record->button == 1 ? NSEventTypeRightMouseDown :
                         record->button == 2 ? NSEventTypeOtherMouseDown : NSEventTypeLeftMouseDown;
-            selector = record->button == 1 ? @selector(rightMouseDown:) :
-                       record->button == 2 ? @selector(otherMouseDown:) : @selector(mouseDown:);
             break;
         case MOSAIC_INPUT_RING_KIND_MOUSE_UP:
             eventType = record->button == 1 ? NSEventTypeRightMouseUp :
                         record->button == 2 ? NSEventTypeOtherMouseUp : NSEventTypeLeftMouseUp;
-            selector = record->button == 1 ? @selector(rightMouseUp:) :
-                       record->button == 2 ? @selector(otherMouseUp:) : @selector(mouseUp:);
             break;
         case MOSAIC_INPUT_RING_KIND_MOUSE_MOVE:
             if ((record->buttons & 2u) != 0) {
                 eventType = NSEventTypeRightMouseDragged;
-                selector = @selector(rightMouseDragged:);
             } else if ((record->buttons & 4u) != 0) {
                 eventType = NSEventTypeOtherMouseDragged;
-                selector = @selector(otherMouseDragged:);
             } else if (record->buttons != 0) {
                 eventType = NSEventTypeLeftMouseDragged;
-                selector = @selector(mouseDragged:);
             } else {
                 eventType = NSEventTypeMouseMoved;
-                selector = @selector(mouseMoved:);
             }
             break;
         case MOSAIC_INPUT_RING_KIND_SCROLL:
             eventType = NSEventTypeScrollWheel;
-            selector = @selector(scrollWheel:);
             break;
         case MOSAIC_INPUT_RING_KIND_KEY_DOWN:
             eventType = NSEventTypeKeyDown;
-            selector = @selector(keyDown:);
             break;
         case MOSAIC_INPUT_RING_KIND_KEY_UP:
             eventType = NSEventTypeKeyUp;
-            selector = @selector(keyUp:);
             break;
         case MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED:
             eventType = NSEventTypeFlagsChanged;
-            selector = @selector(flagsChanged:);
             break;
         default:
             return;
     }
-    if (selector == NULL || ![eventView respondsToSelector:selector]) return;
 
     NSString* characters =
         (record->kind == MOSAIC_INPUT_RING_KIND_KEY_DOWN ||
@@ -335,6 +328,11 @@ static void MosaicFastInputDispatchRecord(const MosaicInputRingRecord* record) {
                                        characters:characters
                             charactersIgnoringModifiers:characters
                                           isRepeat:record->is_repeat != 0];
+    event = MosaicApplyLocalEventMonitors(event);
+    if (event == nil) return;
+
+    SEL selector = MosaicSelectorForEvent(event);
+    if (selector == NULL || ![eventView respondsToSelector:selector]) return;
     typedef void (*EventMessage)(id, SEL, id);
     ((EventMessage)objc_msgSend)(eventView, selector, event);
 }
