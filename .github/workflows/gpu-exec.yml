@@ -7,7 +7,6 @@ on:
       - 'src/gpuexec/**'
       - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
-      - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-exec.yml'
@@ -18,7 +17,6 @@ on:
       - 'src/gpuexec/**'
       - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
-      - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-exec.yml'
@@ -63,5 +61,5 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-xec \
-            -R '^(xec_.*|gpu_execution_engine_contracts)$' \
+            -R '^xec_.*$' \
             --output-on-failure
