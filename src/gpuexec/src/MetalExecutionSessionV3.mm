@@ -14,6 +14,8 @@
  * with an SDK that declares the official Metal 4 interfaces.
  *
  * Changelog:
+ * - 2026-09-01: route operand-independent function-stitched pipelines through
+ *   the existing V3 admission, ICB, submission-ring and ownership machinery.
  * - 2026-09-01: allow CPU access to disjoint contexts and compatible guest
  *   memory while asynchronous Metal batches are in flight.
  * - 2026-09-01: retire every completed slot before new ownership reservation.
@@ -28,10 +30,12 @@
 
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
 #include <mosaic/gpuexec/MetalHotBlock.h>
+#include <mosaic/gpuexec/MetalStitchCompiler.h>
 
 #include <mosaic/exec/XECBatchGeometry.h>
 #include <mosaic/exec/XECHotBlockAdmission.h>
 #include <mosaic/exec/XECInFlightOwnership.h>
+#include <mosaic/exec/XECStitchPlan.h>
 #include <mosaic/exec/XIRAnalysis.h>
 
 #include "MetalXIRKernelSource.h"
@@ -56,7 +60,7 @@ constexpr size_t kMaximumInFlightBatches = 64;
 constexpr size_t kMaximumRetiredSubmissions = 256;
 constexpr size_t kAbsoluteMaximumHotBlocks = 65'536;
 constexpr size_t kAbsoluteMaximumHotBlockInstructions = 16U << 20U;
-constexpr NSUInteger kHotBlockKernelBufferCount = 4;
+constexpr NSUInteger kHotBlockKernelBufferCount = 5;
 
 struct alignas(8) XECMetalBatchDescriptor {
     uint32_t submittedContextCount = 0;
@@ -133,6 +137,8 @@ struct ICBSet {
 struct HotBlockRecord {
     HotBlockSnapshot snapshot;
     id<MTLComputePipelineState> pipeline = nil;
+    MetalStitchedHandle stitchedPipelineHandle = 0;
+    id<MTLBuffer> stitchedProgramBuffer = nil;
     std::unordered_map<size_t, ICBSet> indirectCommandsByCapacity;
 };
 
@@ -157,6 +163,7 @@ void failHotBlock(const std::shared_ptr<HotBlockRegistry>& registry,
     found->second.snapshot.state = HotBlockState::Failed;
     found->second.snapshot.diagnostic = std::move(diagnostic);
     found->second.pipeline = nil;
+    found->second.stitchedProgramBuffer = nil;
     found->second.indirectCommandsByCapacity.clear();
 }
 
@@ -318,6 +325,9 @@ public:
                 inFlightSlots_.size() == descriptor_.maxInFlightBatches;
         }
 
+        std::string stitchDiagnostic;
+        stitchCompiler_ = createMetalStitchCompiler(descriptor_.maxHotBlocks, stitchDiagnostic);
+        stitchDiagnostic_ = std::move(stitchDiagnostic);
         ready_ = true;
     }
 
@@ -510,10 +520,126 @@ public:
         return prepareHotBlockImpl(program, true, handle, diagnostic);
     }
 
+    [[nodiscard]] bool prepareStitchedBlock(std::span<const MicroOp> program,
+                                            HotBlockHandle& handle,
+                                            std::string& diagnostic) override {
+        handle = 0;
+        diagnostic.clear();
+        if (!ready_) {
+            diagnostic = diagnostic_;
+            return false;
+        }
+        if (!stitchCompiler_) {
+            diagnostic = stitchDiagnostic_.empty()
+                ? "Metal function stitching is unavailable for this session"
+                : stitchDiagnostic_;
+            return false;
+        }
+
+        const auto planned = exec::buildXECStitchPlan(program);
+        if (!planned.succeeded()) {
+            diagnostic = planned.diagnostic.empty()
+                ? "XIR block cannot be represented as a stitched Metal shape"
+                : planned.diagnostic;
+            return false;
+        }
+
+        id<MTLBuffer> descriptorBuffer = [device_ newBufferWithBytes:program.data()
+                                                             length:program.size_bytes()
+                                                            options:MTLResourceStorageModeShared];
+        if (descriptorBuffer == nil) {
+            diagnostic = "failed to allocate stitched XEC descriptor buffer";
+            return false;
+        }
+
+        {
+            std::lock_guard registryLock(hotBlocks_->mutex);
+            const auto admission = hotBlocks_->admission.acquire(
+                planned.plan.contentHash, exec::XECHotBlockModel::MetalStitched, program);
+            if (!admission.succeeded()) {
+                switch (admission.status) {
+                    case exec::XECHotBlockAdmissionStatus::EntryCapacityExceeded:
+                        diagnostic = "Metal XEC hot-block cache reached its entry limit";
+                        break;
+                    case exec::XECHotBlockAdmissionStatus::InstructionBudgetExceeded:
+                        diagnostic = "Metal XEC hot-block cache reached its instruction budget";
+                        break;
+                    case exec::XECHotBlockAdmissionStatus::HandleSpaceExhausted:
+                        diagnostic = "Metal XEC hot-block handle space exhausted";
+                        break;
+                    default:
+                        diagnostic = "Metal XEC stitched-block admission failed";
+                        break;
+                }
+                return false;
+            }
+            handle = admission.handle;
+
+            const auto found = hotBlocks_->records.find(handle);
+            if (admission.reused()) {
+                if (found == hotBlocks_->records.end()) {
+                    diagnostic = "Metal XEC stitched admission/registry invariant failed";
+                    return false;
+                }
+                refreshStitchedRecordLocked(found->second);
+                diagnostic = found->second.snapshot.diagnostic;
+                return found->second.snapshot.state != HotBlockState::Failed;
+            }
+            if (found != hotBlocks_->records.end()) {
+                diagnostic = "Metal XEC stitched handle collision invariant failed";
+                (void)hotBlocks_->admission.erase(handle);
+                handle = 0;
+                return false;
+            }
+
+            try {
+                HotBlockRecord record;
+                record.snapshot = {
+                    .handle = handle,
+                    .state = HotBlockState::Compiling,
+                    .instructionCount = program.size(),
+                    .readsMemory = planned.plan.readsMemory,
+                    .writesMemory = planned.plan.writesMemory,
+                    .dataflowParallel = false,
+                    .threadgroupWidth = 1,
+                    .diagnostic = {},
+                };
+                record.stitchedProgramBuffer = descriptorBuffer;
+                hotBlocks_->records.emplace(handle, std::move(record));
+            } catch (const std::exception&) {
+                (void)hotBlocks_->admission.erase(handle);
+                handle = 0;
+                diagnostic = "failed to allocate Metal stitched-block registry entry";
+                return false;
+            }
+        }
+
+        MetalStitchedHandle stitchedHandle = 0;
+        if (!stitchCompiler_->prepare(program, stitchedHandle, diagnostic) || stitchedHandle == 0) {
+            if (diagnostic.empty()) diagnostic = "Metal XEC stitched compilation did not return a handle";
+            failHotBlock(hotBlocks_, handle, diagnostic);
+            return false;
+        }
+
+        {
+            std::lock_guard registryLock(hotBlocks_->mutex);
+            const auto found = hotBlocks_->records.find(handle);
+            if (found == hotBlocks_->records.end()) {
+                diagnostic = "Metal XEC stitched registry entry disappeared during compilation";
+                return false;
+            }
+            found->second.stitchedPipelineHandle = stitchedHandle;
+            refreshStitchedRecordLocked(found->second);
+            diagnostic = found->second.snapshot.diagnostic;
+            return found->second.snapshot.state != HotBlockState::Failed;
+        }
+    }
+
     [[nodiscard]] HotBlockSnapshot hotBlockSnapshot(HotBlockHandle handle) const override {
         std::lock_guard lock(hotBlocks_->mutex);
         const auto found = hotBlocks_->records.find(handle);
         if (found == hotBlocks_->records.end()) return {.handle = handle};
+        refreshStitchedRecordLocked(found->second);
         return found->second.snapshot;
     }
 
@@ -565,6 +691,7 @@ public:
 
         exec::XECInFlightAccess access{};
         id<MTLIndirectCommandBuffer> indirectCommandBuffer = nil;
+        id<MTLBuffer> stitchedProgramBuffer = nil;
         {
             std::lock_guard registryLock(hotBlocks_->mutex);
             const auto found = hotBlocks_->records.find(handle);
@@ -573,6 +700,7 @@ public:
                 return false;
             }
             auto& record = found->second;
+            refreshStitchedRecordLocked(record);
             if (record.snapshot.state != HotBlockState::Ready || record.pipeline == nil) {
                 diagnostic = record.snapshot.state == HotBlockState::Failed
                     ? record.snapshot.diagnostic
@@ -581,6 +709,7 @@ public:
             }
             access.readsMemory = record.snapshot.readsMemory;
             access.writesMemory = record.snapshot.writesMemory;
+            stitchedProgramBuffer = record.stitchedProgramBuffer;
             if (!indirectCommandLocked(record, dispatchCapacity, slotIndex,
                                        indirectCommandBuffer, diagnostic)) return false;
         }
@@ -647,6 +776,8 @@ public:
         }
         [encoder useResource:slot->contextIndices usage:MTLResourceUsageRead];
         [encoder useResource:slot->batchDescriptor usage:MTLResourceUsageRead];
+        if (stitchedProgramBuffer != nil)
+            [encoder useResource:stitchedProgramBuffer usage:MTLResourceUsageRead];
         [encoder executeCommandsInBuffer:indirectCommandBuffer withRange:NSMakeRange(0, 1)];
         [encoder endEncoding];
         [commandBuffer encodeSignalEvent:completionEvent_ value:ticketValue];
@@ -753,7 +884,8 @@ public:
         {
             std::lock_guard registryLock(hotBlocks_->mutex);
             hotBlockCount = hotBlocks_->records.size();
-            for (const auto& [_, record] : hotBlocks_->records) {
+            for (auto& [_, record] : hotBlocks_->records) {
+                refreshStitchedRecordLocked(record);
                 if (record.snapshot.state == HotBlockState::Compiling) ++compilingCount;
             }
         }
@@ -772,6 +904,53 @@ public:
     }
 
 private:
+    void refreshStitchedRecordLocked(HotBlockRecord& record) const {
+        if (record.stitchedPipelineHandle == 0 ||
+            record.snapshot.state != HotBlockState::Compiling || !stitchCompiler_) return;
+
+        const auto stitched = stitchCompiler_->snapshot(record.stitchedPipelineHandle);
+        if (stitched.state == MetalStitchedState::Compiling ||
+            stitched.state == MetalStitchedState::Missing) return;
+        if (stitched.state == MetalStitchedState::Failed) {
+            record.snapshot.state = HotBlockState::Failed;
+            record.snapshot.diagnostic = stitched.diagnostic.empty()
+                ? "Metal XEC stitched pipeline compilation failed"
+                : stitched.diagnostic;
+            record.pipeline = nil;
+            record.stitchedProgramBuffer = nil;
+            record.indirectCommandsByCapacity.clear();
+            return;
+        }
+
+        void* nativePipeline = stitchCompiler_->nativePipeline(record.stitchedPipelineHandle);
+        if (nativePipeline == nullptr) {
+            record.snapshot.state = HotBlockState::Failed;
+            record.snapshot.diagnostic =
+                "Metal XEC stitched compiler reported ready without a pipeline";
+            record.stitchedProgramBuffer = nil;
+            return;
+        }
+        id<MTLComputePipelineState> compiledPipeline =
+            (__bridge id<MTLComputePipelineState>)nativePipeline;
+        if (compiledPipeline.device != device_) {
+            record.snapshot.state = HotBlockState::Failed;
+            record.snapshot.diagnostic =
+                "Metal XEC stitched pipeline belongs to a different Metal device";
+            record.stitchedProgramBuffer = nil;
+            return;
+        }
+        if (!compiledPipeline.supportIndirectCommandBuffers) {
+            record.snapshot.state = HotBlockState::Failed;
+            record.snapshot.diagnostic =
+                "Metal XEC stitched pipeline lacks indirect-command support";
+            record.stitchedProgramBuffer = nil;
+            return;
+        }
+        record.pipeline = compiledPipeline;
+        record.snapshot.state = HotBlockState::Ready;
+        record.snapshot.diagnostic.clear();
+    }
+
     [[nodiscard]] bool prepareHotBlockImpl(std::span<const MicroOp> program,
                                            bool dataflowParallel,
                                            HotBlockHandle& handle,
@@ -988,6 +1167,8 @@ private:
             [command setKernelBuffer:memoryBuffer_ offset:0 atIndex:1];
             [command setKernelBuffer:slot.contextIndices offset:0 atIndex:2];
             [command setKernelBuffer:slot.batchDescriptor offset:0 atIndex:3];
+            if (record.stitchedProgramBuffer != nil)
+                [command setKernelBuffer:record.stitchedProgramBuffer offset:0 atIndex:4];
 
             if (record.snapshot.dataflowParallel) {
                 [command concurrentDispatchThreadgroups:MTLSizeMake(dispatchCapacity, 1, 1)
@@ -1141,6 +1322,8 @@ private:
     std::vector<InFlightSlot> inFlightSlots_;
     exec::XECInFlightOwnership ownership_;
     std::shared_ptr<HotBlockRegistry> hotBlocks_;
+    std::unique_ptr<MetalStitchCompiler> stitchCompiler_;
+    std::string stitchDiagnostic_;
     mutable std::unordered_map<uint64_t, RetiredSubmission> retiredSubmissions_;
     mutable std::deque<uint64_t> retiredSubmissionOrder_;
     size_t programInstructions_ = 0;
