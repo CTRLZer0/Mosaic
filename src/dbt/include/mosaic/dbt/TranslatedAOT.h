@@ -24,6 +24,12 @@ namespace mosaic::dbt {
 constexpr uint32_t kTranslatedAOTMagic = 0x58534f4dU;  // "MOSX" little-endian
 constexpr uint32_t kTranslatedAOTVersion = 1;
 constexpr uint64_t kTranslatedAOTAlignment = 0x4000;
+constexpr uint32_t kTranslatedAOTFlagLibraryImage = 1U << 0U;
+
+enum class TranslatedAOTImageRole : uint8_t {
+    Executable,
+    Library,
+};
 
 struct TranslatedAOTHeader {
     uint32_t magic = kTranslatedAOTMagic;
@@ -70,7 +76,9 @@ public:
     core::Status write(const std::string& outputPath,
                        const TranslationProfile& profile,
                        const loader::MappedImage& guestImage,
-                       const std::vector<TranslatedBlock>& blocks) const;
+                       const std::vector<TranslatedBlock>& blocks,
+                       TranslatedAOTImageRole role =
+                           TranslatedAOTImageRole::Executable) const;
 
     core::Status describe(const std::string& path,
                           TranslatedAOTDescription& out) const;
