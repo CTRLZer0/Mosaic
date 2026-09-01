@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <unordered_map>
 
@@ -25,6 +26,8 @@ class VirtualFileSystem;
 
 namespace mosaic::legacy32 {
 
+class AOT32MemoryArena;
+
 struct SyscallOutcome {
     bool handled = false;
     bool stopRequested = false;
@@ -33,7 +36,14 @@ struct SyscallOutcome {
 
 class Darwin32SyscallDispatcher {
 public:
+    // Preparation/unit-test path backed by sparse guest memory.
     Darwin32SyscallDispatcher(GuestAddressSpace& memory,
+                              const vfs::VirtualFileSystem& vfs);
+
+    // Runtime path backed by the exact 4-GiB arena used by translated AOT
+    // loads/stores. This prevents syscall/framework services from observing a
+    // stale copy of guest RAM after execution begins.
+    Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
                               const vfs::VirtualFileSystem& vfs);
     ~Darwin32SyscallDispatcher();
 
@@ -55,6 +65,13 @@ private:
     core::Status sysClose(Arm32State& state);
     core::Status sysAccess(Arm32State& state);
 
+    core::Status memoryRead(uint32_t address, std::span<uint8_t> out) const;
+    core::Status memoryWrite(uint32_t address, std::span<const uint8_t> data);
+    core::Status memoryReadCString(uint32_t address, size_t maximumBytes,
+                                   std::string& out) const;
+    core::Status memoryValidate(uint32_t address, size_t size,
+                                MemoryAccess access) const;
+
     void setSuccess(Arm32State& state, uint32_t value, uint32_t second = 0);
     void setError(Arm32State& state, int errorNumber);
 
@@ -62,7 +79,8 @@ private:
     int hostFdForGuest(int guestFd) const;
     void closeGuestFd(int guestFd);
 
-    GuestAddressSpace& memory_;
+    GuestAddressSpace* sparseMemory_ = nullptr;
+    AOT32MemoryArena* directMemory_ = nullptr;
     const vfs::VirtualFileSystem& vfs_;
     std::unordered_map<int, int> fileDescriptors_;
     int nextGuestFd_ = 3;
