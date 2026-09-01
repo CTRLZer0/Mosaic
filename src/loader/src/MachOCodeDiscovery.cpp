@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 
+#include <mosaic/loader/MachOFixupDiscovery.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -97,6 +98,7 @@ void incrementSourceCount(MachOCodeSeedSource source,
         case MachOCodeSeedSource::FunctionStart: ++report.functionStartSeeds; break;
         case MachOCodeSeedSource::InitializerPointer: ++report.initializerPointerSeeds; break;
         case MachOCodeSeedSource::InitializerOffset: ++report.initializerOffsetSeeds; break;
+        case MachOCodeSeedSource::FixupRebase: ++report.fixupRebaseSeeds; break;
     }
 }
 
@@ -263,6 +265,21 @@ core::Status discoverInitializerSections(const MappedImage& image,
     return core::Status::ok();
 }
 
+core::Status discoverFixupRebases(const MappedImage& image,
+                                  std::map<uint64_t, uint32_t>& accumulated,
+                                  MachOCodeDiscoveryReport& report) {
+    ChainedFixupsInfo fixups;
+    auto status = MachOFixupDiscovery().discover(image, fixups);
+    if (!status) return status;
+    for (const auto& fixup : fixups.fixups) {
+        if (fixup.kind != FixupKind::Rebase) continue;
+        addCandidate(image, fixup.targetAddress,
+                     MachOCodeSeedSource::FixupRebase,
+                     accumulated, report);
+    }
+    return core::Status::ok();
+}
+
 }  // namespace
 
 core::Status MachOCodeDiscovery::discover(
@@ -303,6 +320,8 @@ core::Status MachOCodeDiscovery::discover(
     auto status = discoverFunctionStarts(image, accumulated, discovered);
     if (!status) return status;
     status = discoverInitializerSections(image, accumulated, discovered);
+    if (!status) return status;
+    status = discoverFixupRebases(image, accumulated, discovered);
     if (!status) return status;
 
     seeds.reserve(accumulated.size());
