@@ -55,6 +55,21 @@ int main() {
     assert(a.plan.steps.size() == first.size());
     assert(xecStitchPrimitiveName(a.plan.steps[2].primitive) == "mosaic_xec_stitch_add");
 
+    // Primitive names are an internal ABI shared with MetalStitchCompiler.mm.
+    // Pin the easily-confused Move spelling so planner/compiler drift fails in
+    // portable CI before reaching asynchronous Metal compilation.
+    const std::array moveBlock = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 7),
+        op(XIROpcode::Move, 1, 0),
+    };
+    const auto movePlan = buildXECStitchPlan(moveBlock);
+    assert(movePlan.succeeded());
+    assert(movePlan.plan.steps.size() == 2);
+    assert(xecStitchPrimitiveName(movePlan.plan.steps[1].primitive) ==
+           "mosaic_xec_stitch_move");
+    for (size_t index = 0; index < movePlan.plan.steps.size(); ++index)
+        assert(movePlan.plan.steps[index].instructionIndex == index);
+
     const std::array differentShape = {
         op(XIROpcode::MoveImmediate, 0, 0, 0, 11),
         op(XIROpcode::MoveImmediate, 1, 0, 0, 31),
