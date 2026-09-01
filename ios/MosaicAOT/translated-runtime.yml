@@ -17,6 +17,7 @@ targets:
       - path: ../../src/exec/src/AArch64BlockInvoker.cpp
       - path: ../../src/exec/src/GuestStack.cpp
       - path: ../../src/dbt/src/TranslatedAOTValidation.cpp
+      - path: ../../src/dbt/src/TranslatedBridgeTable.cpp
       - path: ../../src/dbt/src/TranslatedDispatcher.cpp
       - path: ../../src/dbt/src/TranslatedExecutionSession.cpp
       - path: ../../src/dbt/src/TranslationProfile.cpp
