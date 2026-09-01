@@ -8,6 +8,8 @@
  * XIR. Backend-neutral instruction semantics feed frontend validation, register
  * liveness, dataflow scheduling, cache invalidation, profiling and tier choice.
  * Changelog:
+ * - 2026-09-01: centralize stable XIR content hashing for translation and
+ *   backend-artifact identity.
  * - 2026-09-01: centralize opcode register/predicate access semantics for
  *   validation, liveness and dataflow consumers.
  * - 2026-08-31: add structural XIR validation at frontend boundaries.
@@ -62,6 +64,12 @@ struct XIRInstructionAccess {
 
 [[nodiscard]] XIRInstructionAccess xirInstructionAccess(
     const XIRInstruction& instruction) noexcept;
+
+/// Stable FNV-1a content identity over the canonical serialized XIR fields.
+/// Hash equality is only a lookup hint; callers that require identity must still
+/// perform structural comparison.
+[[nodiscard]] uint64_t hashXIRContent(
+    std::span<const XIRInstruction> program) noexcept;
 
 enum class XIRValidationError : uint8_t {
     None = 0,
