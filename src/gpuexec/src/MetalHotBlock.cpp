@@ -8,6 +8,8 @@
  * kernels. Linear blocks keep guest registers in private shader registers;
  * register-dataflow blocks use a cooperative threadgroup register file.
  * Changelog:
+ * - 2026-09-01: eliminate trap-safe dead pure writes and coalesce architectural
+ *   instruction accounting in long scalar hot blocks.
  * - 2026-09-01: reuse the shared Metal XIR ABI/memory source across all tiers.
  * - 2026-09-01: reuse canonical XIR content identity for all Metal artifacts.
  * - 2026-09-01: eliminate per-op device-memory register traffic in hot blocks.
@@ -18,6 +20,7 @@
 
 #include <mosaic/exec/XIRAnalysis.h>
 #include <mosaic/exec/XIRDataflow.h>
+#include <mosaic/exec/XIRLiveness.h>
 #include <mosaic/exec/XIRRegisterUsage.h>
 
 #include "MetalXIRSharedSource.h"
@@ -113,9 +116,11 @@ void emitPrivateTrap(std::ostringstream& source,
     source << "        return;\n";
 }
 
-void emitPrivateInstructionPrefix(std::ostringstream& source) {
-    source << "    localPC += 1ul;\n"
-           << "    localSteps += 1ul;\n";
+void emitPrivateInstructionAccounting(std::ostringstream& source,
+                                      size_t instructionCount) {
+    if (instructionCount == 0) return;
+    source << "    localPC += " << instructionCount << "ul;\n"
+           << "    localSteps += " << instructionCount << "ul;\n";
 }
 
 void emitPrivateAddressCalculation(std::ostringstream& source,
@@ -144,7 +149,6 @@ void emitPrivateSerialInstruction(std::ostringstream& source,
                                   uint32_t& writtenMask,
                                   bool& predicateWritten) {
     const auto opcode = static_cast<exec::XIROpcode>(instruction.opcode);
-    emitPrivateInstructionPrefix(source);
 
     switch (opcode) {
         case exec::XIROpcode::Nop:
@@ -416,6 +420,11 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
 
     const auto profile = exec::analyzeXIR(program);
     const auto usage = exec::analyzeXIRRegisterUsage(program);
+    const auto liveness = exec::buildXIRLivenessPlan(program, {
+        .liveOutRegisterMask = usage.writeMask,
+        .predicateLiveOut = usage.writesPredicate,
+        .preservePreciseObservationState = true,
+    });
     bool sawHalt = false;
     for (const auto& instruction : program) {
         if (static_cast<exec::XIROpcode>(instruction.opcode) == exec::XIROpcode::Halt) {
@@ -451,8 +460,22 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
 
     uint32_t writtenMask = 0;
     bool predicateWritten = false;
-    for (size_t index = 0; index < program.size(); ++index)
-        emitPrivateSerialInstruction(source, program[index], index, writtenMask, predicateWritten);
+    size_t deferredAccounting = 0;
+    for (size_t index = 0; index < program.size(); ++index) {
+        const bool deadPureWrite = liveness.succeeded() &&
+            exec::xirInstructionIsDeadPureWrite(
+                program[index], liveness.plan.liveAfter[index]);
+        if (deadPureWrite) {
+            ++deferredAccounting;
+            continue;
+        }
+
+        emitPrivateInstructionAccounting(source, deferredAccounting + 1);
+        deferredAccounting = 0;
+        emitPrivateSerialInstruction(
+            source, program[index], index, writtenMask, predicateWritten);
+    }
+    emitPrivateInstructionAccounting(source, deferredAccounting);
 
     if (!sawHalt) emitPrivateCommit(source, writtenMask, predicateWritten);
     source << "}\n";
