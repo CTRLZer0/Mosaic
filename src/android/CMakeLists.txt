@@ -95,4 +95,13 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_native_image_test)
     add_test(NAME android_native_image_contracts
         COMMAND mosaic_android_native_image_test)
+
+    add_executable(mosaic_android_elf_dynamic_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_elf_dynamic_test.cpp")
+    target_include_directories(mosaic_android_elf_dynamic_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_elf_dynamic_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_elf_dynamic_test)
+    add_test(NAME android_elf_dynamic_contracts
+        COMMAND mosaic_android_elf_dynamic_test)
 endif()
