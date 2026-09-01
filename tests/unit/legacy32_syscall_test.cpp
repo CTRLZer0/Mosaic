@@ -2,6 +2,7 @@
  * Mosaic — legacy ARM32 Darwin syscall contracts.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+#include <mosaic/legacy32/AOT32MemoryArena.h>
 #include <mosaic/legacy32/Darwin32Syscall.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
@@ -72,6 +73,49 @@ int main() {
     state.r[0] = guestFd;
     state.r[12] = 6;
     assert(dispatcher.dispatch(state, 0x80, outcome));
+    assert(state.r[0] == 0);
+
+    // Runtime contract: translated AOT blocks and Darwin services must share
+    // one memory backing. Snapshot the sparse preparation memory into the direct
+    // arena, then mutate the sparse copy so the two diverge deliberately.
+    AOT32MemoryArena arena;
+    assert(arena.populate(memory));
+    const std::string wrongPath = "/sandbox/missing.txt";
+    assert(memory.write(0x1000,
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(wrongPath.c_str()),
+                                 wrongPath.size() + 1)));
+
+    Darwin32SyscallDispatcher runtimeDispatcher(arena, vfs);
+    state = {};
+    state.r[0] = 0x1000;
+    state.r[1] = 0;
+    state.r[2] = 0;
+    state.r[12] = 5;
+    assert(runtimeDispatcher.dispatch(state, 0x80, outcome));
+    assert((state.cpsr & (1U << 29U)) == 0);
+    const uint32_t runtimeGuestFd = state.r[0];
+    assert(runtimeGuestFd >= 3);
+
+    state = {};
+    state.r[0] = runtimeGuestFd;
+    state.r[1] = 0x1300;
+    state.r[2] = 5;
+    state.r[12] = 3;
+    assert(runtimeDispatcher.dispatch(state, 0x80, outcome));
+    assert(state.r[0] == 5);
+
+    std::array<uint8_t, 5> arenaBytes{};
+    assert(arena.read(0x1300, arenaBytes));
+    assert(arenaBytes == expected);
+
+    std::array<uint8_t, 5> staleSparse{};
+    assert(memory.read(0x1300, staleSparse));
+    assert(staleSparse != expected);
+
+    state = {};
+    state.r[0] = runtimeGuestFd;
+    state.r[12] = 6;
+    assert(runtimeDispatcher.dispatch(state, 0x80, outcome));
     assert(state.r[0] == 0);
 
     // Unknown syscall must fail through Darwin carry semantics, not crash.
