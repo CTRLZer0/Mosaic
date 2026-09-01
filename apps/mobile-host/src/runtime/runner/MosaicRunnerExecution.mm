@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Changelog:
+ * - 2026-09-01 — retain the NSExtension request owner for the lifetime of a running guest.
  * - 2026-08-31 — do not treat Control Center / screenshot inactivity as a lost runner heartbeat.
  */
 #import "MosaicLaunchInternal.h"
@@ -273,8 +274,15 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         : [[NSDate date] timeIntervalSinceDate:startedAt];
 
                     MOSAICRunnerLease* tailLease = [lease copy];
+                    // `beginExtensionRequestWithInputItems:` starts the PlugInKit request but
+                    // does not make this local client object part of the tail supervisor's
+                    // ownership graph.  Once this function returns, releasing it can tear down
+                    // a still-running runner before its first heartbeat.  Capture it in the
+                    // supervisor until an authoritative terminal response is observed.
+                    NSExtension* activeExtension = extension;
                     const NSUInteger initialOutputOffset = outputOffset;
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        (void)activeExtension;
                         NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:outputURL error:nil];
                         if (tail != nil && initialOutputOffset > 0) {
                             @try { [tail seekToFileOffset:initialOutputOffset]; }
