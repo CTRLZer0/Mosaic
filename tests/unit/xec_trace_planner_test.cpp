@@ -68,9 +68,9 @@ int main() {
     assert(planned.plan.writesMemory);
     assert(planned.plan.fingerprint != 0);
 
-    // Memory effects come from the canonical XIR effect analysis. A Store64
-    // writes guest memory but does not read guest memory, so read-only CPU access
-    // is not falsely serialized against a store-free read set by trace metadata.
+    // Memory effects come from the canonical XIR effect analysis. Store64 writes
+    // guest memory but does not read it; trace metadata must not inflate read
+    // intensity or drift from the semantics used by other XIR consumers.
     const std::array storeOnlyProgram = {
         op(XIROpcode::Store64, 0, 0, 1),
     };
