@@ -14,6 +14,7 @@
  * - platform/frameworks/base/core/java/android/view/SurfaceView.java
  * - platform/frameworks/base/core/java/android/view/Surface.java
  * Changelog:
+ * - 2026-09-01: add weak native-method invocation boundary for ACC_NATIVE DEX methods.
  * - 2026-09-01: expose loaded-DEX class/method lookup for JNI registration.
  * - 2026-08-31: retain production platform backend through Surface/NDK lifetimes.
  * - 2026-08-31: expose retained Surface native-window ownership for JNI/NDK handles.
@@ -42,6 +43,7 @@
 namespace mosaic::android {
 
 class AndroidPlatformBackend;
+class AndroidNativeMethodInvoker;
 
 using AndroidObjectHandle = uint32_t;
 
@@ -108,6 +110,13 @@ public:
                                           std::string_view name,
                                           std::string_view prototype,
                                           DexMethodDefinition& out) const;
+
+    /// Installs the package-scoped provider for ACC_NATIVE methods. Ownership is
+    /// weak by design: the JNI/native runtime may own this execution context and
+    /// attaching it here must never form a reference cycle.
+    void setNativeMethodInvoker(std::shared_ptr<AndroidNativeMethodInvoker> invoker) noexcept {
+        nativeMethodInvoker_ = std::move(invoker);
+    }
 
     core::Status bindActivityWindow(AndroidObjectHandle activity,
                                     AndroidActivityWindowBinding binding);
@@ -198,6 +207,7 @@ private:
     AndroidExecutionConfig config_;
     std::shared_ptr<AndroidPlatformBackend> backendOwner_;
     AndroidPlatformBackend* backend_ = nullptr;
+    std::weak_ptr<AndroidNativeMethodInvoker> nativeMethodInvoker_;
     std::vector<LoadedDex> dexFiles_;
     std::vector<AndroidObjectInfo> objects_;
     std::unordered_map<std::string, AndroidObjectHandle> internedStrings_;
