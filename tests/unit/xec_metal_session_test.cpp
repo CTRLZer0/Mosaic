@@ -205,6 +205,59 @@ int main() {
     assert(afterBatch.memoryGeneration == afterFirst.memoryGeneration);
     assert(afterBatch.stateGeneration != afterFirst.stateGeneration);
 
+    // MetalStitched uses the same session handle/submission surface as the
+    // specialized MSL tier, but its executable pipeline is keyed only by opcode
+    // shape while this content handle owns the operand descriptor buffer.
+    HotBlockHandle stitchedHandle = 0;
+    assert(session->prepareStitchedBlock(hotBlock, stitchedHandle, diagnostic));
+    assert(stitchedHandle != 0);
+    assert(stitchedHandle != hotHandle);
+    assert(waitForCompilation(*session, stitchedHandle, "Metal stitched block"));
+
+    const auto stitchedSnapshot = session->hotBlockSnapshot(stitchedHandle);
+    assert(stitchedSnapshot.instructionCount == hotBlock.size());
+    assert(!stitchedSnapshot.readsMemory);
+    assert(!stitchedSnapshot.writesMemory);
+    assert(!stitchedSnapshot.dataflowParallel);
+
+    assert(session->writeState(0, fresh));
+    const std::array<uint32_t, 1> stitchedContext = {0};
+    SubmissionTicket stitchedTicket{};
+    assert(session->submitHotBlock(stitchedHandle, stitchedContext,
+                                   stitchedTicket, diagnostic));
+    assert(waitForSubmission(*session, stitchedTicket, diagnostic));
+
+    MachineState stitchedState{};
+    assert(session->readState(0, stitchedState));
+    assert(stitchedState.registers[0] == 11);
+    assert(stitchedState.registers[1] == 31);
+    assert(stitchedState.registers[2] == 42);
+    assert(stitchedState.registers[3] == (42ULL ^ 31ULL));
+    assert(stitchedState.programCounter == hotBlock.size());
+    assert(stitchedState.steps == hotBlock.size());
+
+    SubmissionMetrics stitchedMetrics{};
+    assert(session->submissionMetrics(stitchedTicket, stitchedMetrics));
+    assert(stitchedMetrics.submittedContexts == 1);
+    assert(stitchedMetrics.dispatchCapacity == 1);
+    assert(stitchedMetrics.endToEndNanoseconds > 0);
+
+    const std::array sameShapeDifferentOperands = {
+        op(Opcode::MoveImmediate, 7, 0, 0, 0x1000),
+        op(Opcode::MoveImmediate, 9, 0, 0, 0x2000),
+        op(Opcode::Add, 10, 9, 7),
+        op(Opcode::BitXor, 11, 10, 9),
+    };
+    HotBlockHandle secondStitchedHandle = 0;
+    assert(session->prepareStitchedBlock(sameShapeDifferentOperands,
+                                         secondStitchedHandle, diagnostic));
+    assert(secondStitchedHandle != 0);
+    // Content identity must remain distinct even though the compiler is free to
+    // reuse the underlying operand-independent stitched pipeline shape.
+    assert(secondStitchedHandle != stitchedHandle);
+    assert(waitForCompilation(*session, secondStitchedHandle,
+                              "second Metal stitched block"));
+
     const std::array flowBlock = {
         op(Opcode::MoveImmediate, 0, 0, 0, 1),
         op(Opcode::MoveImmediate, 1, 0, 0, 2),
@@ -246,7 +299,7 @@ int main() {
     assert(flowState.steps == flowBlock.size());
 
     const auto afterFlow = session->snapshot();
-    assert(afterFlow.hotBlockCount >= 2);
+    assert(afterFlow.hotBlockCount >= 4);
     assert(afterFlow.compilingHotBlockCount == 0);
     assert(afterFlow.inFlightBatches == 0);
     assert(afterFlow.memoryGeneration == afterBatch.memoryGeneration);
