@@ -6,6 +6,8 @@
  */
 #include <mosaic/exec/XECTraceProfiler.h>
 
+#include <mosaic/core/CheckedArithmetic.h>
+
 #include <algorithm>
 #include <iterator>
 #include <limits>
@@ -25,12 +27,6 @@ namespace {
     if (lhs.to.guestAddress != rhs.to.guestAddress)
         return lhs.to.guestAddress < rhs.to.guestAddress;
     return lhs.to.generation < rhs.to.generation;
-}
-
-[[nodiscard]] uint64_t saturatingAdd(uint64_t lhs, uint64_t rhs) noexcept {
-    if (rhs > std::numeric_limits<uint64_t>::max() - lhs)
-        return std::numeric_limits<uint64_t>::max();
-    return lhs + rhs;
 }
 
 }  // namespace
@@ -94,7 +90,8 @@ bool XECTraceProfiler::recordTransition(XECBlockKey from,
     const XECTraceEdgeKey key{.from = from, .to = to};
     const auto found = edges_.find(key);
     if (found != edges_.end()) {
-        found->second.executions = saturatingAdd(found->second.executions, occurrences);
+        found->second.executions = core::saturatingAdd<uint64_t>(
+            found->second.executions, occurrences);
         found->second.lastUse = nextUseStampLocked();
         return true;
     }
