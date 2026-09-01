@@ -27,6 +27,7 @@ mosaic_enable_warnings(mosaic_translated_runtime)
 set(MOSAIC_DBT_COMPILER_SOURCES
     src/TranslatedAOT.cpp
     src/TranslatedAOTGraphCarrier.cpp
+    src/TranslatedAOTGraphPreparation.cpp
     src/TranslatedAOTLayout.cpp
     src/TranslatedAOTMapping.cpp
     src/TranslatedAOTPreparation.cpp
