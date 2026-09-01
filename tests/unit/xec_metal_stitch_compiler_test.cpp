@@ -6,8 +6,10 @@
 
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <iostream>
 #include <string>
+#include <thread>
 
 using namespace mosaic::exec;
 using namespace mosaic::gpuexec;
@@ -26,6 +28,17 @@ XIRInstruction op(XIROpcode opcode,
         .source1 = source1,
         .immediate = immediate,
     };
+}
+
+bool waitUntilSettled(MetalStitchCompiler& compiler,
+                      MetalStitchedHandle handle) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto state = compiler.snapshot(handle).state;
+        if (state != MetalStitchedState::Compiling) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return compiler.snapshot(handle).state != MetalStitchedState::Compiling;
 }
 
 }  // namespace
@@ -98,9 +111,29 @@ int main() {
     assert(!compiler->prepare(branching, rejected, diagnostic));
     assert(rejected == 0);
 
-    // nativePipeline() is intentionally opportunistic here: compilation is
-    // asynchronous, and a contract test must not introduce a CPU/GPU wait just
-    // to observe readiness.
+    assert(!compiler->release(0));
+    assert(!compiler->release(0xffff'ffff'ffff'ffffULL));
+
+    // A compiling artifact remains protected against eviction. Once the
+    // asynchronous pipeline settles, release() must actually reclaim the
+    // compiler registry entry so a bounded session can reuse that capacity.
+    assert(waitUntilSettled(*compiler, differentHandle));
+    const auto settled = compiler->snapshot(differentHandle);
+    assert(settled.state == MetalStitchedState::Ready ||
+           settled.state == MetalStitchedState::Failed);
+    assert(compiler->release(differentHandle));
+    assert(compiler->snapshot(differentHandle).state == MetalStitchedState::Missing);
+    assert(!compiler->release(differentHandle));
+
+    // The shape cache is independent from pipeline residency: preparing the
+    // released topology again must receive a fresh pipeline identity while
+    // still being free to reuse the validated operand-independent shape.
+    MetalStitchedHandle recreated = 0;
+    assert(compiler->prepare(differentShape, recreated, diagnostic));
+    assert(recreated != 0);
+    assert(recreated != differentHandle);
+
+    // nativePipeline() remains opportunistic for unrelated handles.
     if (compiler->snapshot(firstHandle).state == MetalStitchedState::Ready)
         assert(compiler->nativePipeline(firstHandle) != nullptr);
 
