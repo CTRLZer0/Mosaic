@@ -87,7 +87,8 @@ X86Register registerFromIndex(uint8_t index) {
 bool isTerminator(X86Opcode opcode) {
     return opcode == X86Opcode::JumpRelative || opcode == X86Opcode::CallRelative ||
            opcode == X86Opcode::JumpIndirect64 || opcode == X86Opcode::CallIndirect64 ||
-           opcode == X86Opcode::Return || opcode == X86Opcode::Syscall;
+           opcode == X86Opcode::JumpConditional || opcode == X86Opcode::Return ||
+           opcode == X86Opcode::Syscall;
 }
 
 core::Status consumeModRM(Cursor& cursor, bool rexR, bool rexX, bool rexB,
@@ -99,6 +100,30 @@ core::Status consumeModRM(Cursor& cursor, bool rexR, bool rexX, bool rexB,
         return invalid("x86 ModRM decoder consumed an invalid byte count");
     }
     return core::Status::ok();
+}
+
+void assignBinaryRMOperand(uint8_t opcode, const X86ModRMOperand& operand,
+                           X86Instruction& instruction) {
+    if (operand.registerDirect) {
+        if (opcode == 0x3bU) {
+            instruction.destination = operand.reg;
+            instruction.source = operand.rmRegister;
+        } else {
+            instruction.destination = operand.rmRegister;
+            instruction.source = operand.reg;
+        }
+        return;
+    }
+
+    instruction.hasMemoryOperand = true;
+    instruction.memory = operand.memory;
+    if (opcode == 0x3bU) {
+        instruction.destination = operand.reg;
+        instruction.memoryIsDestination = false;
+    } else {
+        instruction.source = operand.reg;
+        instruction.memoryIsDestination = true;
+    }
 }
 
 }  // namespace
@@ -125,8 +150,6 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
     const bool rexB = (rex & 0x01U) != 0;
 
     if (opcode == 0x90) {
-        // REX.B + 90 is an XCHG encoding, not a NOP. Keep the first frontend
-        // deliberately strict instead of silently dropping register effects.
         if (rex != 0) return unsupported("REX-prefixed opcode 90 is not implemented");
         instruction.opcode = X86Opcode::Nop;
     } else if (opcode >= 0xb8 && opcode <= 0xbf) {
@@ -174,6 +197,39 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         instruction.destination = operand.reg;
         instruction.hasMemoryOperand = true;
         instruction.memory = operand.memory;
+    } else if (opcode == 0x39 || opcode == 0x3b || opcode == 0x85) {
+        if (!rexW) return unsupported("x86 CMP/TEST r/m form is not 64-bit");
+        X86ModRMOperand operand;
+        auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
+        if (!status) return status;
+        instruction.opcode = opcode == 0x85 ? X86Opcode::Test64
+                                            : X86Opcode::Compare64;
+        assignBinaryRMOperand(opcode, operand, instruction);
+    } else if (opcode == 0x81 || opcode == 0x83) {
+        if (!rexW) return unsupported("x86 immediate group form is not 64-bit");
+        X86ModRMOperand operand;
+        auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
+        if (!status) return status;
+        if (operand.extension != 7U) {
+            return unsupported("x86 immediate group opcode is not CMP /7");
+        }
+        instruction.opcode = X86Opcode::CompareImmediate64;
+        if (operand.registerDirect) {
+            instruction.destination = operand.rmRegister;
+        } else {
+            instruction.hasMemoryOperand = true;
+            instruction.memoryIsDestination = true;
+            instruction.memory = operand.memory;
+        }
+        if (opcode == 0x83) {
+            int8_t immediate = 0;
+            if (!cursor.readLittle(immediate)) return invalid("x86 CMP imm8 is truncated");
+            instruction.immediate = static_cast<uint64_t>(static_cast<int64_t>(immediate));
+        } else {
+            int32_t immediate = 0;
+            if (!cursor.readLittle(immediate)) return invalid("x86 CMP imm32 is truncated");
+            instruction.immediate = static_cast<uint64_t>(static_cast<int64_t>(immediate));
+        }
     } else if (opcode >= 0x50 && opcode <= 0x57) {
         instruction.opcode = X86Opcode::PushRegister64;
         instruction.source = registerFromIndex(
@@ -182,6 +238,17 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         instruction.opcode = X86Opcode::PopRegister64;
         instruction.destination = registerFromIndex(
             static_cast<uint8_t>((opcode - 0x58U) + (rexB ? 8U : 0U)));
+    } else if (opcode >= 0x70 && opcode <= 0x7f) {
+        int8_t displacement = 0;
+        if (!cursor.readLittle(displacement)) return invalid("x86 Jcc rel8 is truncated");
+        instruction.opcode = X86Opcode::JumpConditional;
+        instruction.condition = static_cast<X86Condition>(opcode & 0x0fU);
+        instruction.length = static_cast<uint8_t>(cursor.position());
+        if (!addRelativeTarget(pc, instruction.length, displacement, instruction.target)) {
+            return invalid("x86 Jcc rel8 target overflows");
+        }
+        out = instruction;
+        return core::Status::ok();
     } else if (opcode == 0xe8 || opcode == 0xe9) {
         int32_t displacement = 0;
         if (!cursor.readLittle(displacement)) return invalid("x86 rel32 branch is truncated");
@@ -204,9 +271,6 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         out = instruction;
         return core::Status::ok();
     } else if (opcode == 0xff) {
-        // Near indirect CALL/JMP are 64-bit by default in 64-bit mode. Their
-        // ModRM.reg field is an opcode extension, so REX.R must not change /2
-        // or /4 selection even though it is still parsed for consistency.
         X86ModRMOperand operand;
         auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
         if (!status) return status;
@@ -226,8 +290,23 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
     } else if (opcode == 0x0f) {
         uint8_t second = 0;
         if (!cursor.read8(second)) return invalid("x86 two-byte opcode is truncated");
-        if (second != 0x05) return unsupported("x86 two-byte opcode is not implemented");
-        instruction.opcode = X86Opcode::Syscall;
+        if (second == 0x05) {
+            instruction.opcode = X86Opcode::Syscall;
+        } else if (second >= 0x80 && second <= 0x8f) {
+            int32_t displacement = 0;
+            if (!cursor.readLittle(displacement)) return invalid("x86 Jcc rel32 is truncated");
+            instruction.opcode = X86Opcode::JumpConditional;
+            instruction.condition = static_cast<X86Condition>(second & 0x0fU);
+            instruction.length = static_cast<uint8_t>(cursor.position());
+            if (!addRelativeTarget(pc, instruction.length, displacement,
+                                   instruction.target)) {
+                return invalid("x86 Jcc rel32 target overflows");
+            }
+            out = instruction;
+            return core::Status::ok();
+        } else {
+            return unsupported("x86 two-byte opcode is not implemented");
+        }
     } else {
         return unsupported("x86-64 opcode is not implemented by the experimental frontend");
     }
@@ -278,6 +357,10 @@ core::Status X86_64Decoder::decodeBlock(std::span<const uint8_t> bytes, uint64_t
                     break;
                 case X86Opcode::CallIndirect64:
                     block.exitKind = BlockExitKind::IndirectCall;
+                    break;
+                case X86Opcode::JumpConditional:
+                    block.exitKind = BlockExitKind::ConditionalJump;
+                    block.exitTarget = instruction.target;
                     break;
                 case X86Opcode::Return:
                     block.exitKind = BlockExitKind::Return;
