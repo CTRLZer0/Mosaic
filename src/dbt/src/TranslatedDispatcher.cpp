@@ -53,7 +53,8 @@ core::Status TranslatedDispatcher::complete(
             return core::Status::ok();
 
         case BlockExitKind::Syscall:
-            decision = {DispatchAction::RuntimeExit, block.exitTarget};
+            decision = {DispatchAction::RuntimeExit, block.exitTarget,
+                        RuntimeExitKind::Syscall};
             return core::Status::ok();
     }
 
