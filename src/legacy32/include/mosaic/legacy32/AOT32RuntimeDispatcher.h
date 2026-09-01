@@ -9,8 +9,10 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/legacy32/AOT32Diagnostics.h>
 #include <mosaic/legacy32/AOT32ExecutionABI.h>
 #include <mosaic/legacy32/AOT32Image.h>
 #include <mosaic/legacy32/Darwin32Syscall.h>
@@ -30,11 +32,13 @@ struct AOT32DispatchDecision {
 
 class AOT32RuntimeDispatcher {
 public:
-    static core::Status dispatch(const AOT32Artifact& artifact,
-                                 Arm32State& state,
-                                 const AOT32RuntimeExit& exit,
-                                 Darwin32SyscallDispatcher& syscalls,
-                                 AOT32DispatchDecision& decision);
+    static core::Status dispatch(
+        const AOT32Artifact& artifact,
+        Arm32State& state,
+        const AOT32RuntimeExit& exit,
+        Darwin32SyscallDispatcher& syscalls,
+        AOT32DispatchDecision& decision,
+        std::span<const AOT32SeedProvenanceRecord> provenance = {});
 };
 
 }  // namespace mosaic::legacy32
