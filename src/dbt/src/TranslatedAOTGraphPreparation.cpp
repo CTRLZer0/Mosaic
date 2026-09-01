@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <mosaic/aot/AOTArtifactPreparation.h>
@@ -25,10 +26,6 @@ constexpr const char* kRelativeCarrierPath =
 constexpr const char* kRelativeMetadataPath =
     "Contents/Resources/Mosaic/Translations/x86_64-darwin/graph.aot.dylib.meta";
 constexpr uint64_t kMaximumValidationSectionBytes = 256ULL * 1024ULL * 1024ULL;
-
-core::Status invalid(const char* message) {
-    return core::Status::error(core::StatusCode::InvalidFormat, message);
-}
 
 std::vector<std::string> dependencySearchRoots(
     const std::string& executablePath) {
@@ -126,8 +123,9 @@ core::Status dependencyFreshnessToken(const std::string& executablePath,
     options.executablePath = executablePath;
     options.searchRoots = dependencySearchRoots(executablePath);
     loader::MachODependencyGraphResult graph;
+    loader::MachODependencyResolver resolver(std::move(options));
     auto status = loader::MachODependencyGraph().build(
-        executablePath, loader::MachODependencyResolver(std::move(options)), graph);
+        executablePath, resolver, graph);
     if (!status) return status;
     return loader::MachODependencyFingerprint().compute(graph, token);
 }
@@ -156,6 +154,11 @@ core::Status buildGraphCarrier(const std::string& executablePath,
     status = TranslatedAOTGraphCarrierBuilder().build(
         staging.string(), graph.manifest, {}, carrier);
     if (!status) return status;
+    if (carrier.carrier.image.bytes.size() >
+        static_cast<size_t>(std::numeric_limits<std::streamsize>::max())) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "translated graph carrier exceeds stream size limits");
+    }
 
     std::ofstream stream(unpublishedPath, std::ios::binary | std::ios::trunc);
     if (!stream) {
