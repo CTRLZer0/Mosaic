@@ -8,6 +8,7 @@
  * Virtual JIT Gateway frontends. Entries are generation-keyed and are never
  * silently replaced or evicted.
  * Changelog:
+ * - 2026-09-01: retain frontend-proven fallthrough metadata for trace reuse.
  * - 2026-08-31: initial immutable generational translation cache.
  */
 #pragma once
@@ -26,11 +27,20 @@
 
 namespace mosaic::exec {
 
+struct XIRTranslationMetadata {
+    // Exact guest address reached by natural fallthrough after this block.
+    // Zero means the frontend cannot prove a fallthrough edge. Keeping this
+    // alongside immutable XIR lets trace formation reuse the translation cache
+    // rather than maintaining a second control-flow metadata registry.
+    uint64_t fallthroughGuestAddress = 0;
+};
+
 struct XIRTranslation {
     XECBlockKey key;
     std::vector<XIRInstruction> instructions;
     XIRProgramProfile profile;
     uint64_t contentHash = 0;
+    XIRTranslationMetadata metadata{};
 };
 
 struct XECTranslationCacheLimits {
@@ -51,7 +61,8 @@ public:
 
     [[nodiscard]] bool insert(XECBlockKey key,
                               std::span<const XIRInstruction> instructions,
-                              std::string& diagnostic);
+                              std::string& diagnostic,
+                              XIRTranslationMetadata metadata = {});
 
     [[nodiscard]] std::shared_ptr<const XIRTranslation> find(XECBlockKey key) const;
     [[nodiscard]] bool erase(XECBlockKey key);
