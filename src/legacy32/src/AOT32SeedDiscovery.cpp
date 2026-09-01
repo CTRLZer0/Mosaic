@@ -193,8 +193,6 @@ core::Status AOT32SeedDiscovery::appendExports(
         status = preferredEncodedToRuntime(preferredEncoded, slide, runtimeEncoded);
         if (!status) return status;
 
-        // Regular export tries contain both functions and data. Only runtime
-        // addresses that land in executable segments become AOT seeds.
         const uint32_t canonicalRuntime = runtimeEncoded & ~uint32_t{1U};
         if (runtimeExecutableAddress(image, slide, canonicalRuntime)) {
             status = appendRuntimeFunctionPointer(
@@ -255,6 +253,7 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
     }
     seeds.reserve(seeds.size() + static_cast<size_t>(initializerCount));
 
+    core::Status status;
     for (const auto& segment : image.segments) {
         for (const auto& section : segment.sections) {
             if (section.name != "__mod_init_func" || section.size == 0U) continue;
@@ -282,8 +281,6 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
                                      std::span<uint8_t>(bytes));
                 if (!status) return status;
 
-                // Pointer values have already been transformed by the dyld
-                // rebase/bind phase and are therefore runtime addresses.
                 status = appendRuntimeFunctionPointer(
                     image, slide, readLittle32(bytes), seeds,
                     "AOT32 initializer contains a null function pointer",
@@ -317,8 +314,6 @@ core::Status AOT32SeedDiscovery::appendObjectiveCIMPs(
     seeds.reserve(seeds.size() + encodedIMPs.size());
 
     for (const uint32_t encodedIMP : encodedIMPs) {
-        // IMP pointers are read after dyld preparation and are already runtime
-        // guest addresses; only executable-range validation is slide-aware.
         status = appendRuntimeFunctionPointer(
             image, slide, encodedIMP, seeds,
             "AOT32 Objective-C metadata contains a null IMP",
