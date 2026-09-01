@@ -61,6 +61,11 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_x86_alu_test)
     add_test(NAME x86_integer_alu_contracts COMMAND mosaic_x86_alu_test)
 
+    add_executable(mosaic_x86_compiler_glue_test tests/x86_compiler_glue_test.cpp)
+    target_link_libraries(mosaic_x86_compiler_glue_test PRIVATE mosaic::dbt)
+    mosaic_enable_warnings(mosaic_x86_compiler_glue_test)
+    add_test(NAME x86_compiler_glue_contracts COMMAND mosaic_x86_compiler_glue_test)
+
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(
