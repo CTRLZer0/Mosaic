@@ -7,6 +7,7 @@
  * Module: Materializes validated Android ELF PT_LOAD images, establishes stable
  *         link addresses and applies dependency-scoped AArch64 relocations.
  * Changelog:
+ * - 2026-09-01: expose bounded runtime-address helpers for JNI/constructors.
  * - 2026-09-01: make constructor failure terminal to prevent duplicate side effects.
  * - 2026-09-01: make loaded images move-only so host-derived loadBias stays valid.
  * - 2026-09-01: retain one-shot constructor initialization state.
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <mosaic/android/AndroidNativeImage.h>
@@ -40,23 +42,13 @@ struct AndroidNativeLoadedLibrary {
 
     size_t planLibraryIndex = 0;
     AndroidNativeImageLayout layout;
-
-    /// Immutable original ELF bytes. Dynamic hash/symbol/relocation metadata is
-    /// always decoded from this validated file image rather than mutable memory.
     std::vector<uint8_t> sourceBytes;
-
-    /// Contiguous materialization of [layout.imageStart, layout.imageEnd).
-    /// Relocations are applied here. This storage is not implicitly executable.
     std::vector<uint8_t> imageBytes;
     uint64_t loadBias = 0;
-
     AndroidNativeRelocationSet relocations;
     AndroidNativeRelocationReport relocationReport;
     bool relocated = false;
     bool initialized = false;
-
-    /// Once guest constructor execution begins, a call-gate failure is terminal.
-    /// Retrying could invoke already-run DT_INIT/DT_INIT_ARRAY functions twice.
     bool initializationFailed = false;
 };
 
@@ -68,28 +60,46 @@ struct AndroidNativeLoadedNamespace {
     AndroidNativeLoadedNamespace& operator=(AndroidNativeLoadedNamespace&&) noexcept = default;
 
     AndroidNativeLinkPlan plan;
-
-    /// Indexed exactly like plan.libraries.
     std::vector<AndroidNativeLoadedLibrary> libraries;
-
     bool requiresCopyMapping = false;
     bool requiresPagePermissionEmulation = false;
 
-    /// Builds non-owning resolver views. Valid until source/image storage is
-    /// resized or the namespace is destroyed.
     [[nodiscard]] std::vector<AndroidNativeLibraryImageView> symbolViews() const;
 };
 
-/// Copies PT_LOAD file bytes into zero-filled contiguous storage according to a
-/// previously validated ELF description. Host page constraints are classified
-/// by buildAndroidNativeImageLayout; no executable permission is granted here.
+/// Finds a runtime-address range inside one materialized guest image. The returned
+/// span never escapes imageBytes and therefore remains valid until the namespace is moved/destroyed.
+core::Status androidNativeRuntimeMemory(
+    AndroidNativeLoadedNamespace& loaded,
+    uint64_t runtimeAddress,
+    size_t size,
+    std::span<uint8_t>& out);
+
+core::Status androidNativeRuntimeMemory(
+    const AndroidNativeLoadedNamespace& loaded,
+    uint64_t runtimeAddress,
+    size_t size,
+    std::span<const uint8_t>& out);
+
+/// Reads a NUL-terminated string only from materialized guest memory. The maximum
+/// includes the terminator search bound; no direct guest pointer dereference occurs.
+core::Status readAndroidNativeCString(
+    const AndroidNativeLoadedNamespace& loaded,
+    uint64_t runtimeAddress,
+    size_t maximumBytes,
+    std::string& out);
+
+/// True only when the runtime address belongs to an executable PT_LOAD range of
+/// one library in the loaded namespace.
+bool androidNativeRuntimeAddressExecutable(
+    const AndroidNativeLoadedNamespace& loaded,
+    uint64_t runtimeAddress) noexcept;
+
 core::Status materializeAndroidNativeImage(std::span<const uint8_t> source,
                                            const AndroidElfInfo& elf,
                                            uint64_t hostPageSize,
                                            AndroidNativeLoadedLibrary& out);
 
-/// Links already supplied ELF source images. All images are materialized before
-/// the first relocation is applied, which preserves legitimate dependency SCCs.
 core::Status linkAndroidNativeImages(
     const AndroidNativeLinkPlan& plan,
     std::span<const AndroidNativeLibrarySourceView> sources,
@@ -97,8 +107,6 @@ core::Status linkAndroidNativeImages(
     const AndroidNativePlatformSymbolResolver* platformResolver,
     AndroidNativeLoadedNamespace& out);
 
-/// Convenience APK path: builds the dependency plan, reads each selected native
-/// library through the bounded APK reader, then delegates to linkAndroidNativeImages.
 core::Status loadAndroidNativeNamespaceFromApk(
     const std::filesystem::path& apkPath,
     const ApkPackageInfo& package,
