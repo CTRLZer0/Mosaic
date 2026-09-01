@@ -5,6 +5,7 @@
  */
 #include <mosaic/dbt/X86AOTDependencyCompiler.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -17,6 +18,7 @@
 #include <mosaic/exec/GuestAddressSpace.h>
 #include <mosaic/loader/ChainedFixups.h>
 #include <mosaic/loader/LegacyDyldFixups.h>
+#include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MachOFixupDiscovery.h>
 #include <mosaic/loader/MachOGraphSymbolResolver.h>
 #include <mosaic/loader/MappedImage.h>
@@ -230,6 +232,8 @@ core::Status X86AOTDependencyCompiler::compileUnpublished(
 
     std::vector<loader::MappedImage> images(graph.nodes.size());
     std::vector<loader::ChainedFixupsInfo> discoveredFixups(graph.nodes.size());
+    std::vector<std::vector<loader::MachOCodeSeed>> codeSeeds(graph.nodes.size());
+    std::vector<loader::MachOCodeDiscoveryReport> codeReports(graph.nodes.size());
     for (size_t index = 0; index < graph.nodes.size(); ++index) {
         status = loader::MachOLoader().materializeImage(
             graph.nodes[index].path, guestLoadAddresses[index], images[index]);
@@ -238,6 +242,9 @@ core::Status X86AOTDependencyCompiler::compileUnpublished(
             return core::Status::error(core::StatusCode::Unsupported,
                                        "materialized dependency graph node is not x86_64");
         }
+        status = loader::MachOCodeDiscovery().discover(
+            images[index], codeSeeds[index], &codeReports[index]);
+        if (!status) return status;
         status = fixupInfoFor(images[index], discoveredFixups[index]);
         if (!status) return status;
     }
@@ -367,7 +374,8 @@ core::Status X86AOTDependencyCompiler::compileUnpublished(
         const auto role = index == 0 ? TranslatedAOTImageRole::Executable
                                      : TranslatedAOTImageRole::Library;
         status = X86AOTCompiler().compileMappedImageUnpublished(
-            images[index], (staging / relative).string(), role,
+            images[index], codeSeeds[index], codeReports[index],
+            (staging / relative).string(), role,
             result.report.imageReports[index]);
         if (!status) return status;
 
