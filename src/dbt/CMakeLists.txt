@@ -54,4 +54,13 @@ if(MOSAIC_BUILD_TESTS)
     target_link_libraries(mosaic_x86_translation_test PRIVATE mosaic::dbt)
     mosaic_enable_warnings(mosaic_x86_translation_test)
     add_test(NAME x86_translation_contracts COMMAND mosaic_x86_translation_test)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(
+            NAME translated_aot_only_contract
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_SOURCE_DIR}/scripts/verify_translated_aot_contract.py"
+                --root "${CMAKE_SOURCE_DIR}")
+    endif()
 endif()
