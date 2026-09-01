@@ -10,10 +10,12 @@
  * implementation instead of subtly different local copies.
  *
  * Changelog:
+ * - 2026-09-01: add saturating addition for monotonic telemetry counters.
  * - 2026-09-01: initial range/add/multiply helpers.
  */
 #pragma once
 
+#include <limits>
 #include <type_traits>
 
 namespace mosaic::core {
@@ -37,7 +39,7 @@ template <typename Offset, typename Size, typename Limit>
 template <typename T>
 [[nodiscard]] constexpr bool checkedAdd(T lhs, T rhs, T& result) noexcept {
     static_assert(std::is_integral_v<T> && std::is_unsigned_v<T>);
-    const T maximum = static_cast<T>(~T{0});
+    const T maximum = std::numeric_limits<T>::max();
     if (lhs > maximum - rhs) return false;
     result = static_cast<T>(lhs + rhs);
     return true;
@@ -50,10 +52,17 @@ template <typename T>
         result = 0;
         return true;
     }
-    const T maximum = static_cast<T>(~T{0});
+    const T maximum = std::numeric_limits<T>::max();
     if (lhs > maximum / rhs) return false;
     result = static_cast<T>(lhs * rhs);
     return true;
+}
+
+template <typename T>
+[[nodiscard]] constexpr T saturatingAdd(T lhs, T rhs) noexcept {
+    static_assert(std::is_integral_v<T> && std::is_unsigned_v<T>);
+    const T maximum = std::numeric_limits<T>::max();
+    return rhs > maximum - lhs ? maximum : static_cast<T>(lhs + rhs);
 }
 
 }  // namespace mosaic::core
