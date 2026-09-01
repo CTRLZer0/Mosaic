@@ -59,6 +59,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_memory_footprint_test PRIVATE mosaic::exec)
     add_test(NAME xec_memory_footprint_contracts COMMAND mosaic_xec_memory_footprint_test)
 
+    add_executable(mosaic_xec_memory_hazard_tracker_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_memory_hazard_tracker_test.cpp")
+    target_link_libraries(mosaic_xec_memory_hazard_tracker_test PRIVATE mosaic::exec)
+    add_test(NAME xec_memory_hazard_tracker_contracts COMMAND mosaic_xec_memory_hazard_tracker_test)
+
     add_executable(mosaic_xec_stitch_plan_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_stitch_plan_test.cpp")
     target_link_libraries(mosaic_xec_stitch_plan_test PRIVATE mosaic::exec)
