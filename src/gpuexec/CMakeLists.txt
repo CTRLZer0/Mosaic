@@ -1,10 +1,11 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# Keep the previous persistent-session implementation as a short-lived review
-# reference while V2 receives physical-device validation. Only one file may
-# define createGPUExecutionSession in the archive.
+# Keep previous/replacement session implementations as review references. Only
+# the selected implementation may define createGPUExecutionSession in the
+# archive; V3 remains HEADER_FILE_ONLY until its ObjC++ review is complete.
 set_source_files_properties(
     src/MetalExecutionSession.mm
+    src/MetalExecutionSessionV3.mm
     PROPERTIES HEADER_FILE_ONLY TRUE)
 
 if(APPLE)
@@ -27,6 +28,7 @@ else()
     set_source_files_properties(
         src/MetalExecutionEngine.mm
         src/MetalExecutionSessionV2.mm
+        src/MetalExecutionSessionV3.mm
         src/MetalStitchCompiler.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
 endif()
