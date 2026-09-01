@@ -16,6 +16,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationProfile.h>
+#include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::dbt {
 
@@ -47,14 +48,19 @@ public:
                                               TranslatedAOTImageRole role,
                                               X86AOTCompileReport& report) const;
 
-    /// Compiles one graph node at its final pre-planned guest load address.
-    /// A zero load address keeps the Mach-O preferred base for compatibility
-    /// with standalone tools and single-image preparation.
     core::Status compileMachOImageUnpublished(const std::string& imagePath,
                                               const std::string& unpublishedPath,
                                               TranslatedAOTImageRole role,
                                               uint64_t guestLoadAddress,
                                               X86AOTCompileReport& report) const;
+
+    /// Core producer entry point for dependency-graph preparation. The caller
+    /// may materialize and relocate/fix up the guest image exactly once before
+    /// translation; this method never reopens the Mach-O source path.
+    core::Status compileMappedImageUnpublished(const loader::MappedImage& image,
+                                               const std::string& unpublishedPath,
+                                               TranslatedAOTImageRole role,
+                                               X86AOTCompileReport& report) const;
 };
 
 }  // namespace mosaic::dbt
