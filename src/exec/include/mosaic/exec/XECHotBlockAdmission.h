@@ -9,6 +9,7 @@
  * structural XIR comparison. Handles are monotonic identities and are never
  * derived directly from a potentially colliding content hash.
  * Changelog:
+ * - 2026-09-01: add caller-controlled recency tracking and LRU candidates.
  * - 2026-09-01: initial bounded collision-safe hot-block admission table.
  */
 #pragma once
@@ -61,6 +62,7 @@ struct XECHotBlockAdmissionStats {
     size_t residentInstructions = 0;
     uint64_t inserts = 0;
     uint64_t reuses = 0;
+    uint64_t touches = 0;
     uint64_t hashCollisions = 0;
     uint64_t rejectedByEntryBudget = 0;
     uint64_t rejectedByInstructionBudget = 0;
@@ -81,8 +83,19 @@ public:
         XECHotBlockModel model,
         std::span<const XIRInstruction> program);
 
-    /// Removes a resident identity. Intended for future measured/LRU eviction;
-    /// in-flight lifetime policy remains the caller's responsibility.
+    /// Marks an artifact as recently used. Runtime backends should call this
+    /// after successful dispatch/selection, not merely because an entry exists.
+    [[nodiscard]] bool touch(uint64_t handle) noexcept;
+
+    /// Returns the least-recently-used resident handle not listed in `excluded`.
+    /// Zero means no candidate. The table does not evict automatically because
+    /// only the backend knows whether a pipeline is compiling or referenced by
+    /// in-flight GPU work.
+    [[nodiscard]] uint64_t leastRecentlyUsed(
+        std::span<const uint64_t> excluded = {}) const noexcept;
+
+    /// Removes a resident identity after the caller has proven it is safe to
+    /// release the corresponding backend artifact.
     [[nodiscard]] bool erase(uint64_t handle) noexcept;
 
     [[nodiscard]] XECHotBlockAdmissionStats stats() const noexcept;
@@ -92,6 +105,7 @@ private:
     struct Entry {
         uint64_t handle = 0;
         uint64_t contentHash = 0;
+        uint64_t lastUse = 0;
         XECHotBlockModel model = XECHotBlockModel::MetalHot;
         std::vector<XIRInstruction> program;
     };
@@ -100,11 +114,16 @@ private:
         std::span<const XIRInstruction> lhs,
         std::span<const XIRInstruction> rhs) noexcept;
     [[nodiscard]] bool instructionBudgetAllows(size_t instructionCount) const noexcept;
+    [[nodiscard]] uint64_t nextUseStamp() noexcept;
+    [[nodiscard]] static bool containsHandle(
+        std::span<const uint64_t> handles,
+        uint64_t handle) noexcept;
 
     XECHotBlockAdmissionConfig config_;
     std::vector<Entry> entries_;
     size_t residentInstructions_ = 0;
     uint64_t nextHandle_ = 1;
+    uint64_t useClock_ = 0;
     XECHotBlockAdmissionStats stats_{};
 };
 
