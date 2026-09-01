@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: event objects and the append-only host input stream.
  * Changelog:
- * - 2026-08-31 — reuse the generation-bound JSON control lane for hosted WebKit/Wry callbacks.
+ * - 2026-09-01 — implement local NSEvent monitors over the existing Mosaic input path.
  * - 2026-08-29 — make input wakeup event-driven, keep a persistent descriptor, and bound flood work.
  * - 2026-08-29 — install generation-bound termination monitor outside the guest UI run loop.
  * - 2026-08-29 — reject non-finite pointer payloads and keep coordinates strictly inside logical bounds.
@@ -19,7 +19,6 @@
 #import <dispatch/dispatch.h>
 #import <objc/message.h>
 #import "MosaicAppKitCompatPrivate.h"
-#import "MosaicHostedWebKit.inc"
 #import "MosaicAppKitMenuBridge.inc"
 #import "MosaicRunnerTerminationMonitor.m"
 
@@ -48,6 +47,57 @@ static const NSUInteger MosaicInputMaxLineBytes = 16 * 1024;
 static const NSUInteger MosaicInputMaxRemainderBytes = 128 * 1024;
 static const NSUInteger MosaicInputMaxEventsPerPoll = 256;
 static const size_t MosaicInputReadBudget = 64 * 1024;
+
+@interface MosaicLocalEventMonitor : NSObject
+@property(nonatomic) NSUInteger mask;
+@property(nonatomic, copy) NSEvent* (^handler)(NSEvent* event);
+@end
+
+@implementation MosaicLocalEventMonitor
+@end
+
+static NSMutableArray<MosaicLocalEventMonitor*>* MosaicLocalEventMonitors;
+
+static NSUInteger MosaicEventMaskForType(NSEventType type) {
+    const NSInteger value = (NSInteger)type;
+    if (value < 0 || value >= (NSInteger)(sizeof(NSUInteger) * 8)) return 0;
+    return ((NSUInteger)1) << (NSUInteger)value;
+}
+
+static NSEvent* MosaicApplyLocalEventMonitors(NSEvent* event) {
+    if (event == nil) return nil;
+    NSArray<MosaicLocalEventMonitor*>* snapshot = nil;
+    @synchronized([NSEvent class]) {
+        snapshot = [MosaicLocalEventMonitors copy];
+    }
+    for (MosaicLocalEventMonitor* monitor in snapshot) {
+        const NSUInteger eventMask = MosaicEventMaskForType(event.type);
+        if (eventMask == 0 || (monitor.mask & eventMask) == 0) continue;
+        event = monitor.handler != nil ? monitor.handler(event) : event;
+        if (event == nil) return nil;
+    }
+    return event;
+}
+
+static SEL MosaicSelectorForEvent(NSEvent* event) {
+    switch (event.type) {
+        case NSEventTypeLeftMouseDown: return @selector(mouseDown:);
+        case NSEventTypeRightMouseDown: return @selector(rightMouseDown:);
+        case NSEventTypeOtherMouseDown: return @selector(otherMouseDown:);
+        case NSEventTypeLeftMouseUp: return @selector(mouseUp:);
+        case NSEventTypeRightMouseUp: return @selector(rightMouseUp:);
+        case NSEventTypeOtherMouseUp: return @selector(otherMouseUp:);
+        case NSEventTypeLeftMouseDragged: return @selector(mouseDragged:);
+        case NSEventTypeRightMouseDragged: return @selector(rightMouseDragged:);
+        case NSEventTypeOtherMouseDragged: return @selector(otherMouseDragged:);
+        case NSEventTypeMouseMoved: return @selector(mouseMoved:);
+        case NSEventTypeScrollWheel: return @selector(scrollWheel:);
+        case NSEventTypeKeyDown: return @selector(keyDown:);
+        case NSEventTypeKeyUp: return @selector(keyUp:);
+        case NSEventTypeFlagsChanged: return @selector(flagsChanged:);
+        default: return NULL;
+    }
+}
 
 static void MosaicLogInputState(const char* message) {
     fprintf(stderr, "[MosaicInput] %s\n", message);
@@ -222,6 +272,31 @@ static BOOL MosaicEnsureInputStream(NSString* path) {
     return event;
 }
 
++ (id)addLocalMonitorForEventsMatchingMask:(NSUInteger)mask
+                                   handler:(NSEvent* (^)(NSEvent* event))block {
+    if (block == nil) return nil;
+    MosaicLocalEventMonitor* monitor = [[MosaicLocalEventMonitor alloc] init];
+    monitor.mask = mask;
+    monitor.handler = block;
+    @synchronized([NSEvent class]) {
+        if (MosaicLocalEventMonitors == nil) {
+            MosaicLocalEventMonitors = [NSMutableArray array];
+        }
+        [MosaicLocalEventMonitors addObject:monitor];
+    }
+    return monitor;
+}
+
++ (void)removeMonitor:(id)eventMonitor {
+    if (eventMonitor == nil) return;
+    @synchronized([NSEvent class]) {
+        NSUInteger index = [MosaicLocalEventMonitors indexOfObjectIdenticalTo:eventMonitor];
+        if (index != NSNotFound) {
+            [MosaicLocalEventMonitors removeObjectAtIndex:index];
+        }
+    }
+}
+
 + (CGPoint)mouseLocation { return MosaicLastEventLocation; }
 + (CGPoint)mouseLocationOutsideOfEventStream { return MosaicLastEventLocation; }
 - (BOOL)hasPreciseScrollingDeltas { return YES; }
@@ -229,7 +304,6 @@ static BOOL MosaicEnsureInputStream(NSString* path) {
 @end
 
 static BOOL MosaicHandleControlPayload(NSDictionary* payload) {
-    if (MosaicHostedWebViewHandleControlPayload(payload)) return YES;
     NSString* kind = payload[@"kind"];
     if ([kind isEqualToString:@"menuSnapshot"]) {
         MosaicPublishMainMenuSnapshot();
@@ -298,27 +372,10 @@ static void MosaicSendInputEventToView(NSDictionary* payload) {
                                        characters:payload[@"characters"]
                             charactersIgnoringModifiers:payload[@"charactersIgnoringModifiers"]
                                           isRepeat:[payload[@"repeat"] boolValue]];
-    SEL selector = NULL;
-    if ([kind isEqualToString:@"mouseDown"]) {
-        selector = button == 1 ? @selector(rightMouseDown:) :
-                   button == 2 ? @selector(otherMouseDown:) : @selector(mouseDown:);
-    } else if ([kind isEqualToString:@"mouseUp"]) {
-        selector = button == 1 ? @selector(rightMouseUp:) :
-                   button == 2 ? @selector(otherMouseUp:) : @selector(mouseUp:);
-    } else if ([kind isEqualToString:@"mouseMove"]) {
-        NSInteger buttons = [payload[@"buttons"] integerValue];
-        if ((buttons & 2) != 0) selector = @selector(rightMouseDragged:);
-        else if ((buttons & 4) != 0) selector = @selector(otherMouseDragged:);
-        else selector = buttons != 0 ? @selector(mouseDragged:) : @selector(mouseMoved:);
-    } else if ([kind isEqualToString:@"scroll"]) {
-        selector = @selector(scrollWheel:);
-    } else if ([kind isEqualToString:@"keyDown"]) {
-        selector = @selector(keyDown:);
-    } else if ([kind isEqualToString:@"keyUp"]) {
-        selector = @selector(keyUp:);
-    } else if ([kind isEqualToString:@"flagsChanged"]) {
-        selector = @selector(flagsChanged:);
-    }
+    event = MosaicApplyLocalEventMonitors(event);
+    if (event == nil) return;
+
+    SEL selector = MosaicSelectorForEvent(event);
     if (selector == NULL || ![eventView respondsToSelector:selector]) return;
     typedef void (*EventMessage)(id, SEL, id);
     ((EventMessage)objc_msgSend)(MosaicEventView, selector, event);
