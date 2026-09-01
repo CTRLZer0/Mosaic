@@ -5,14 +5,17 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Bounded ELF64/AArch64 shared-object parser that validates load and
- *         dynamic-table ranges and discovers DT_NEEDED/DT_SONAME metadata.
+ *         dynamic-table ranges and discovers dependencies, symbols and native
+ *         relocation table metadata without executing guest code.
  * Changelog:
  * - 2026-08-31: initial Android AArch64 ELF dependency inspector.
+ * - 2026-09-01: validate RELA/REL/RELR, PLT and Android packed relocation metadata.
  */
 #include <mosaic/android/AndroidElf.h>
 #include <mosaic/android/ApkPackage.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -23,6 +26,10 @@ namespace {
 constexpr size_t kElf64HeaderSize = 64;
 constexpr size_t kElf64ProgramHeaderSize = 56;
 constexpr size_t kElf64DynamicEntrySize = 16;
+constexpr size_t kElf64SymbolEntrySize = 24;
+constexpr size_t kElf64RelaEntrySize = 24;
+constexpr size_t kElf64RelEntrySize = 16;
+constexpr size_t kElf64RelrEntrySize = 8;
 constexpr uint16_t kElfTypeDynamic = 3;
 constexpr uint16_t kElfMachineAArch64 = 183;
 constexpr uint32_t kElfVersionCurrent = 1;
@@ -31,13 +38,35 @@ constexpr uint8_t kElfDataLittleEndian = 1;
 constexpr uint8_t kElfIdentVersionCurrent = 1;
 constexpr uint32_t kProgramLoad = 1;
 constexpr uint32_t kProgramDynamic = 2;
+constexpr uint32_t kProgramFlagExecute = 0x1;
 constexpr int64_t kDynamicNull = 0;
 constexpr int64_t kDynamicNeeded = 1;
 constexpr int64_t kDynamicStringTable = 5;
+constexpr int64_t kDynamicSymbolTable = 6;
+constexpr int64_t kDynamicRela = 7;
+constexpr int64_t kDynamicRelaSize = 8;
+constexpr int64_t kDynamicRelaEntrySize = 9;
 constexpr int64_t kDynamicStringSize = 10;
+constexpr int64_t kDynamicSymbolEntrySize = 11;
+constexpr int64_t kDynamicInit = 12;
 constexpr int64_t kDynamicSoname = 14;
+constexpr int64_t kDynamicRel = 17;
+constexpr int64_t kDynamicRelSize = 18;
+constexpr int64_t kDynamicRelEntrySize = 19;
+constexpr int64_t kDynamicPltRel = 20;
 constexpr int64_t kDynamicTextRel = 22;
+constexpr int64_t kDynamicJumpRel = 23;
+constexpr int64_t kDynamicPltRelSize = 2;
+constexpr int64_t kDynamicInitArray = 25;
+constexpr int64_t kDynamicInitArraySize = 27;
 constexpr int64_t kDynamicFlags = 30;
+constexpr int64_t kDynamicRelrSize = 35;
+constexpr int64_t kDynamicRelr = 36;
+constexpr int64_t kDynamicRelrEntrySize = 37;
+constexpr int64_t kDynamicAndroidRel = 0x6000000f;
+constexpr int64_t kDynamicAndroidRelSize = 0x60000010;
+constexpr int64_t kDynamicAndroidRela = 0x60000011;
+constexpr int64_t kDynamicAndroidRelaSize = 0x60000012;
 constexpr uint64_t kDynamicFlagTextRel = 0x4;
 constexpr uint16_t kProgramHeaderExtendedCount = 0xffffu;
 constexpr uint16_t kMaxProgramHeaders = 4096;
@@ -102,6 +131,18 @@ std::optional<uint64_t> virtualToFileOffset(
     return std::nullopt;
 }
 
+bool virtualRangeInExecutableLoad(uint64_t virtualAddress,
+                                  uint64_t length,
+                                  const std::vector<ProgramHeader>& loads) {
+    for (const ProgramHeader& load : loads) {
+        if ((load.flags & kProgramFlagExecute) == 0 ||
+            virtualAddress < load.virtualAddress) continue;
+        const uint64_t delta = virtualAddress - load.virtualAddress;
+        if (delta <= load.memorySize && length <= load.memorySize - delta) return true;
+    }
+    return false;
+}
+
 core::Status readDynamicString(std::span<const uint8_t> bytes,
                                uint64_t stringTableFileOffset,
                                uint64_t stringTableSize,
@@ -121,7 +162,8 @@ core::Status readDynamicString(std::span<const uint8_t> bytes,
                                    "ELF dynamic string range exceeds file bounds");
     }
     const char* data = reinterpret_cast<const char*>(bytes.data() + begin);
-    const auto* terminator = static_cast<const char*>(std::memchr(data, '\0', static_cast<size_t>(maximum)));
+    const auto* terminator = static_cast<const char*>(
+        std::memchr(data, '\0', static_cast<size_t>(maximum)));
     if (terminator == nullptr) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "ELF dynamic string is not NUL terminated");
@@ -139,6 +181,17 @@ bool safeAndroidSoname(std::string_view value) {
         value.find('\\') != std::string_view::npos ||
         value.find('\0') != std::string_view::npos) return false;
     return value.size() <= 255;
+}
+
+core::Status requireVirtualFileRange(uint64_t virtualAddress,
+                                     uint64_t size,
+                                     const std::vector<ProgramHeader>& loads,
+                                     size_t fileSize,
+                                     const char* description) {
+    if (size == 0 || !virtualToFileOffset(virtualAddress, size, loads, fileSize).has_value()) {
+        return core::Status::error(core::StatusCode::InvalidFormat, description);
+    }
+    return core::Status::ok();
 }
 
 }  // namespace
@@ -253,9 +306,31 @@ core::Status inspectAndroidElf(std::span<const uint8_t> bytes,
 
     std::optional<uint64_t> stringTableVirtualAddress;
     std::optional<uint64_t> stringTableSize;
+    std::optional<uint64_t> symbolTableVirtualAddress;
+    std::optional<uint64_t> symbolEntrySize;
+    std::optional<uint64_t> relaVirtualAddress;
+    std::optional<uint64_t> relaSize;
+    std::optional<uint64_t> relaEntrySize;
+    std::optional<uint64_t> relVirtualAddress;
+    std::optional<uint64_t> relSize;
+    std::optional<uint64_t> relEntrySize;
+    std::optional<uint64_t> jumpRelVirtualAddress;
+    std::optional<uint64_t> pltRelSize;
+    std::optional<uint64_t> pltRelFormat;
+    std::optional<uint64_t> relrVirtualAddress;
+    std::optional<uint64_t> relrSize;
+    std::optional<uint64_t> relrEntrySize;
+    std::optional<uint64_t> androidRelaVirtualAddress;
+    std::optional<uint64_t> androidRelaSize;
+    std::optional<uint64_t> androidRelVirtualAddress;
+    std::optional<uint64_t> androidRelSize;
+    std::optional<uint64_t> initVirtualAddress;
+    std::optional<uint64_t> initArrayVirtualAddress;
+    std::optional<uint64_t> initArraySize;
     std::optional<uint64_t> sonameOffset;
     std::vector<uint64_t> neededOffsets;
     bool sawNull = false;
+
     const uint64_t dynamicCount = dynamic->fileSize / kElf64DynamicEntrySize;
     for (uint64_t index = 0; index < dynamicCount; ++index) {
         const uint64_t offset = dynamic->offset + index * kElf64DynamicEntrySize;
@@ -266,49 +341,204 @@ core::Status inspectAndroidElf(std::span<const uint8_t> bytes,
             break;
         }
         switch (tag) {
-            case kDynamicNeeded:
-                neededOffsets.push_back(value);
-                break;
-            case kDynamicStringTable:
-                stringTableVirtualAddress = value;
-                break;
-            case kDynamicStringSize:
-                stringTableSize = value;
-                break;
-            case kDynamicSoname:
-                sonameOffset = value;
-                break;
-            case kDynamicTextRel:
-                out.requestsTextRelocations = true;
-                break;
+            case kDynamicNeeded: neededOffsets.push_back(value); break;
+            case kDynamicStringTable: stringTableVirtualAddress = value; break;
+            case kDynamicSymbolTable: symbolTableVirtualAddress = value; break;
+            case kDynamicRela: relaVirtualAddress = value; break;
+            case kDynamicRelaSize: relaSize = value; break;
+            case kDynamicRelaEntrySize: relaEntrySize = value; break;
+            case kDynamicStringSize: stringTableSize = value; break;
+            case kDynamicSymbolEntrySize: symbolEntrySize = value; break;
+            case kDynamicInit: initVirtualAddress = value; break;
+            case kDynamicSoname: sonameOffset = value; break;
+            case kDynamicRel: relVirtualAddress = value; break;
+            case kDynamicRelSize: relSize = value; break;
+            case kDynamicRelEntrySize: relEntrySize = value; break;
+            case kDynamicPltRel: pltRelFormat = value; break;
+            case kDynamicTextRel: out.requestsTextRelocations = true; break;
+            case kDynamicJumpRel: jumpRelVirtualAddress = value; break;
+            case kDynamicPltRelSize: pltRelSize = value; break;
+            case kDynamicInitArray: initArrayVirtualAddress = value; break;
+            case kDynamicInitArraySize: initArraySize = value; break;
             case kDynamicFlags:
                 if ((value & kDynamicFlagTextRel) != 0) out.requestsTextRelocations = true;
                 break;
-            default:
-                break;
+            case kDynamicRelrSize: relrSize = value; break;
+            case kDynamicRelr: relrVirtualAddress = value; break;
+            case kDynamicRelrEntrySize: relrEntrySize = value; break;
+            case kDynamicAndroidRel: androidRelVirtualAddress = value; break;
+            case kDynamicAndroidRelSize: androidRelSize = value; break;
+            case kDynamicAndroidRela: androidRelaVirtualAddress = value; break;
+            case kDynamicAndroidRelaSize: androidRelaSize = value; break;
+            default: break;
         }
     }
     if (!sawNull) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "Android ELF dynamic table has no DT_NULL terminator");
     }
-    if (neededOffsets.empty() && !sonameOffset.has_value()) return core::Status::ok();
-    if (!stringTableVirtualAddress.has_value() || !stringTableSize.has_value() ||
-        *stringTableSize == 0 || *stringTableSize > bytes.size()) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "Android ELF dynamic strings lack a valid DT_STRTAB/DT_STRSZ");
+
+    const bool hasAnyStringMetadata = stringTableVirtualAddress.has_value() ||
+        stringTableSize.has_value() || sonameOffset.has_value() || !neededOffsets.empty() ||
+        symbolTableVirtualAddress.has_value();
+    std::optional<uint64_t> stringTableFileOffset;
+    if (hasAnyStringMetadata) {
+        if (!stringTableVirtualAddress.has_value() || !stringTableSize.has_value() ||
+            *stringTableSize == 0 || *stringTableSize > bytes.size()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF dynamic strings lack a valid DT_STRTAB/DT_STRSZ");
+        }
+        stringTableFileOffset = virtualToFileOffset(
+            *stringTableVirtualAddress, *stringTableSize, loads, bytes.size());
+        if (!stringTableFileOffset.has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_STRTAB cannot be mapped through PT_LOAD");
+        }
+        out.dynamic.hasStringTable = true;
+        out.dynamic.stringTableVirtualAddress = *stringTableVirtualAddress;
+        out.dynamic.stringTableSize = *stringTableSize;
     }
 
-    const auto stringTableFileOffset = virtualToFileOffset(
-        *stringTableVirtualAddress, *stringTableSize, loads, bytes.size());
-    if (!stringTableFileOffset.has_value()) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "Android ELF DT_STRTAB cannot be mapped through PT_LOAD");
+    if (symbolTableVirtualAddress.has_value() || symbolEntrySize.has_value()) {
+        if (!symbolTableVirtualAddress.has_value() || !symbolEntrySize.has_value() ||
+            *symbolEntrySize != kElf64SymbolEntrySize) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_SYMTAB/DT_SYMENT metadata is invalid");
+        }
+        auto status = requireVirtualFileRange(*symbolTableVirtualAddress,
+                                              kElf64SymbolEntrySize,
+                                              loads, bytes.size(),
+                                              "Android ELF DT_SYMTAB is outside file-backed PT_LOAD data");
+        if (!status) return status;
+        out.dynamic.hasSymbolTable = true;
+        out.dynamic.symbolTableVirtualAddress = *symbolTableVirtualAddress;
+        out.dynamic.symbolEntrySize = *symbolEntrySize;
+    }
+
+    auto appendFixedRelocations = [&](AndroidElfRelocationFormat format,
+                                      const std::optional<uint64_t>& address,
+                                      const std::optional<uint64_t>& size,
+                                      const std::optional<uint64_t>& entrySize,
+                                      uint64_t expectedEntrySize,
+                                      const char* description) -> core::Status {
+        if (!address.has_value() && !size.has_value() && !entrySize.has_value()) {
+            return core::Status::ok();
+        }
+        if (!address.has_value() || !size.has_value() || !entrySize.has_value() ||
+            *entrySize != expectedEntrySize || *size == 0 || *size % expectedEntrySize != 0) {
+            return core::Status::error(core::StatusCode::InvalidFormat, description);
+        }
+        auto status = requireVirtualFileRange(*address, *size, loads, bytes.size(), description);
+        if (!status) return status;
+        out.dynamic.relocationTables.push_back(AndroidElfRelocationTable{
+            format, *address, *size, *entrySize, false,
+        });
+        return core::Status::ok();
+    };
+
+    auto status = appendFixedRelocations(AndroidElfRelocationFormat::Rela,
+                                         relaVirtualAddress, relaSize, relaEntrySize,
+                                         kElf64RelaEntrySize,
+                                         "Android ELF DT_RELA metadata is invalid");
+    if (!status) return status;
+    status = appendFixedRelocations(AndroidElfRelocationFormat::Rel,
+                                    relVirtualAddress, relSize, relEntrySize,
+                                    kElf64RelEntrySize,
+                                    "Android ELF DT_REL metadata is invalid");
+    if (!status) return status;
+    status = appendFixedRelocations(AndroidElfRelocationFormat::Relr,
+                                    relrVirtualAddress, relrSize, relrEntrySize,
+                                    kElf64RelrEntrySize,
+                                    "Android ELF DT_RELR metadata is invalid");
+    if (!status) return status;
+
+    auto appendPackedRelocations = [&](AndroidElfRelocationFormat format,
+                                       const std::optional<uint64_t>& address,
+                                       const std::optional<uint64_t>& size,
+                                       const char* description) -> core::Status {
+        if (!address.has_value() && !size.has_value()) return core::Status::ok();
+        if (!address.has_value() || !size.has_value() || *size == 0) {
+            return core::Status::error(core::StatusCode::InvalidFormat, description);
+        }
+        auto packedStatus = requireVirtualFileRange(*address, *size, loads, bytes.size(), description);
+        if (!packedStatus) return packedStatus;
+        out.dynamic.relocationTables.push_back(AndroidElfRelocationTable{
+            format, *address, *size, 0, false,
+        });
+        return core::Status::ok();
+    };
+
+    status = appendPackedRelocations(AndroidElfRelocationFormat::AndroidPackedRela,
+                                     androidRelaVirtualAddress, androidRelaSize,
+                                     "Android ELF packed DT_ANDROID_RELA metadata is invalid");
+    if (!status) return status;
+    status = appendPackedRelocations(AndroidElfRelocationFormat::AndroidPackedRel,
+                                     androidRelVirtualAddress, androidRelSize,
+                                     "Android ELF packed DT_ANDROID_REL metadata is invalid");
+    if (!status) return status;
+
+    if (jumpRelVirtualAddress.has_value() || pltRelSize.has_value() || pltRelFormat.has_value()) {
+        if (!jumpRelVirtualAddress.has_value() || !pltRelSize.has_value() ||
+            !pltRelFormat.has_value() || *pltRelSize == 0) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF PLT relocation metadata is incomplete");
+        }
+        AndroidElfRelocationFormat format;
+        uint64_t entrySize = 0;
+        if (*pltRelFormat == static_cast<uint64_t>(kDynamicRela)) {
+            format = AndroidElfRelocationFormat::Rela;
+            entrySize = kElf64RelaEntrySize;
+        } else if (*pltRelFormat == static_cast<uint64_t>(kDynamicRel)) {
+            format = AndroidElfRelocationFormat::Rel;
+            entrySize = kElf64RelEntrySize;
+        } else {
+            return core::Status::error(core::StatusCode::Unsupported,
+                                       "Android ELF DT_PLTREL format is unsupported");
+        }
+        if (*pltRelSize % entrySize != 0) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF PLT relocation table has invalid size");
+        }
+        status = requireVirtualFileRange(*jumpRelVirtualAddress, *pltRelSize,
+                                         loads, bytes.size(),
+                                         "Android ELF DT_JMPREL is outside file-backed PT_LOAD data");
+        if (!status) return status;
+        out.dynamic.relocationTables.push_back(AndroidElfRelocationTable{
+            format, *jumpRelVirtualAddress, *pltRelSize, entrySize, true,
+        });
+    }
+
+    if (initVirtualAddress.has_value()) {
+        if (!virtualRangeInExecutableLoad(*initVirtualAddress, 1, loads)) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_INIT is outside executable PT_LOAD memory");
+        }
+        out.dynamic.hasInit = true;
+        out.dynamic.initVirtualAddress = *initVirtualAddress;
+    }
+
+    if (initArrayVirtualAddress.has_value() || initArraySize.has_value()) {
+        if (!initArrayVirtualAddress.has_value() || !initArraySize.has_value() ||
+            *initArraySize == 0 || *initArraySize % sizeof(uint64_t) != 0) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_INIT_ARRAY metadata is invalid");
+        }
+        status = requireVirtualFileRange(*initArrayVirtualAddress, *initArraySize,
+                                         loads, bytes.size(),
+                                         "Android ELF DT_INIT_ARRAY is outside file-backed PT_LOAD data");
+        if (!status) return status;
+        out.dynamic.hasInitArray = true;
+        out.dynamic.initArrayVirtualAddress = *initArrayVirtualAddress;
+        out.dynamic.initArraySize = *initArraySize;
     }
 
     if (sonameOffset.has_value()) {
-        auto status = readDynamicString(bytes, *stringTableFileOffset, *stringTableSize,
-                                        *sonameOffset, out.soname);
+        if (!stringTableFileOffset.has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_SONAME has no dynamic string table");
+        }
+        status = readDynamicString(bytes, *stringTableFileOffset, *stringTableSize,
+                                   *sonameOffset, out.soname);
         if (!status) return status;
         if (!safeAndroidSoname(out.soname)) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
@@ -317,9 +547,13 @@ core::Status inspectAndroidElf(std::span<const uint8_t> bytes,
     }
 
     for (uint64_t neededOffset : neededOffsets) {
+        if (!stringTableFileOffset.has_value()) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "Android ELF DT_NEEDED has no dynamic string table");
+        }
         std::string dependency;
-        auto status = readDynamicString(bytes, *stringTableFileOffset, *stringTableSize,
-                                        neededOffset, dependency);
+        status = readDynamicString(bytes, *stringTableFileOffset, *stringTableSize,
+                                   neededOffset, dependency);
         if (!status) return status;
         if (!safeAndroidSoname(dependency)) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
