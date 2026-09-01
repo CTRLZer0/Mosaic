@@ -154,6 +154,11 @@ core::Status validateContext(const Dyld32PathContext& context) {
 
 }  // namespace
 
+core::Status Dyld32PathResolver::canonicalGuestPath(std::string_view path,
+                                                    std::string& out) {
+    return normalizeAbsolute(path, out);
+}
+
 core::Status Dyld32PathResolver::expandedRunPaths(
     const Dyld32PathContext& context,
     std::vector<std::string>& out) {
