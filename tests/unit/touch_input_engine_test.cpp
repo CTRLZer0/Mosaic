@@ -154,11 +154,16 @@ int main() {
             "cancelling uncommitted intent does not manufacture a fake click");
 
     TouchInputEngine palm;
-    TouchSample palmContact = sample(8, TouchPhase::Began, 10.0, 10.0, 6.0,
-                                     TouchTool::Finger, 40.0);
-    result = palm.processFrame(&palmContact, 1);
-    require(result.count == 0 && palm.activeContactCount() == 0,
-            "large new finger contact is rejected as a palm before arbitration");
+    TouchSample loneLargeTap = sample(8, TouchPhase::Began, 10.0, 10.0, 6.0,
+                                      TouchTool::Finger, 70.0);
+    result = palm.processFrame(&loneLargeTap, 1);
+    require(result.count == 0 && palm.activeContactCount() == 1,
+            "a lone iPad-sized finger contact is armed, not discarded as a palm");
+    TouchSample extraPalm = sample(80, TouchPhase::Began, 80.0, 80.0, 6.01,
+                                   TouchTool::Finger, 80.0);
+    result = palm.processFrame(&extraPalm, 1);
+    require(result.count == 0 && palm.activeContactCount() == 1,
+            "an additional large finger contact is rejected as a palm");
 
     TouchInputEngine pencil;
     TouchSample pencilDown = sample(9, TouchPhase::Began, 10.0, 10.0, 7.0,

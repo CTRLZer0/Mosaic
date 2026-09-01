@@ -6,6 +6,7 @@
  * Module: routes legacy settings entry points to category-local controllers and
  *         owns the signing-certificate flow that has not yet been extracted.
  * Changelog:
+ * - 2026-08-31: restore the original credits presentation (banner, avatar, license).
  * - 2026-08-28: replace eager all-category model with lightweight routing.
  */
 #import "MosaicSettingsController.h"
@@ -20,6 +21,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+static NSString* const kGitHubAvatarURL =
+    @"https://avatars.githubusercontent.com/u/109359355?v=4";
+static NSString* const kGitHubProfileURL = @"https://github.com/seregonwar";
+
 typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     MOSAICCertificateRowCurrent = 0,
     MOSAICCertificateRowImport,
@@ -30,6 +35,8 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
 @interface MosaicSettingsController () <UIDocumentPickerDelegate>
 @property(nonatomic, assign) MOSAICSettingsCategory category;
 @property(nonatomic, strong, nullable) NSData* pendingCertificateData;
+@property(nonatomic, strong, nullable) UIImage* bannerImage;
+@property(nonatomic, strong, nullable) UIImage* contributorAvatar;
 @end
 
 @implementation MosaicSettingsController
@@ -62,6 +69,10 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(closeSettings)];
+    if (self.category == MOSAICSettingsCategoryCredits) {
+        self.bannerImage = [UIImage imageNamed:@"credits-banner"];
+        [self loadContributorAvatar];
+    }
 }
 
 - (UIViewController*)replacementControllerForCategory:(MOSAICSettingsCategory)category {
@@ -128,7 +139,7 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
             ? MOSAICCertificateRowCount : MOSAICCertificateRowCount - 1;
     }
     if (self.category == MOSAICSettingsCategoryCredits) {
-        return 2;
+        return 3;
     }
     return 0;
 }
@@ -140,27 +151,83 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
         return @"Il certificato viene usato per firmare le immagini guest AOT. Un certificato importato dall'utente ha priorità su quello integrato nel bundle.";
     }
     if (self.category == MOSAICSettingsCategoryCredits) {
-        return @"Mosaic è software open source distribuito sotto AGPL-3.0-only.";
+        return @"Grazie per usare Mosaic. Il progetto è open source: "
+               @"segnalazioni, idee e contributi sono benvenuti.";
     }
     return nil;
+}
+
+- (CGFloat)tableView:(UITableView*)tableView heightForRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    if (self.category == MOSAICSettingsCategoryCredits) {
+        if (indexPath.row == 0) return 140.0;
+        if (indexPath.row == 1) return 72.0;
+    }
+    return UITableViewAutomaticDimension;
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
         cellForRowAtIndexPath:(NSIndexPath*)indexPath {
     if (self.category == MOSAICSettingsCategoryCredits) {
+        if (indexPath.row == 0) {
+            static NSString* bannerID = @"BannerCell";
+            UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:bannerID];
+            if (cell == nil) {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                              reuseIdentifier:bannerID];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                UIImageView* banner = [[UIImageView alloc] initWithFrame:CGRectZero];
+                banner.translatesAutoresizingMaskIntoConstraints = NO;
+                banner.contentMode = UIViewContentModeScaleAspectFit;
+                banner.tag = 42;
+                [cell.contentView addSubview:banner];
+                [NSLayoutConstraint activateConstraints:@[
+                    [banner.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor
+                                                     constant:8],
+                    [banner.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor
+                                                        constant:-8],
+                    [banner.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor
+                                                         constant:16],
+                    [banner.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor
+                                                          constant:-16],
+                ]];
+            }
+            UIImageView* banner = [cell.contentView viewWithTag:42];
+            banner.image = self.bannerImage;
+            return cell;
+        }
+
+        if (indexPath.row == 1) {
+            static NSString* contributorID = @"ContributorCell";
+            UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:contributorID];
+            if (cell == nil) {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                              reuseIdentifier:contributorID];
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            }
+            UIImage* avatar =
+                self.contributorAvatar ?: [UIImage systemImageNamed:@"person.crop.circle.fill"];
+            cell.imageView.image = avatar;
+            cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
+            cell.imageView.layer.cornerRadius = 22;
+            cell.imageView.layer.cornerCurve = kCACornerCurveContinuous;
+            cell.imageView.clipsToBounds = YES;
+            cell.imageView.backgroundColor = UIColor.secondarySystemBackgroundColor;
+            cell.textLabel.text = @"@seregonwar";
+            cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+            cell.detailTextLabel.text = @"Creatore e mantenitore";
+            cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            return cell;
+        }
+
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        if (indexPath.row == 0) {
-            cell.textLabel.text = @"Mosaic";
-            cell.detailTextLabel.text = @"Native-first macOS compatibility runtime";
-            cell.imageView.image = [UIImage systemImageNamed:@"square.grid.3x3.fill"];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
-            cell.textLabel.text = @"@seregonwar";
-            cell.detailTextLabel.text = @"Creatore e mantenitore";
-            cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle.fill"];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        }
+        cell.textLabel.text = @"Progetto open source";
+        cell.detailTextLabel.text = @"© 2026 seregonwar — codice rilasciato sotto licenza open source.";
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
 
@@ -194,10 +261,7 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
 
     if (self.category == MOSAICSettingsCategoryCredits) {
         if (indexPath.row == 1) {
-            NSURL* url = [NSURL URLWithString:@"https://github.com/seregonwar"];
-            if (url != nil) {
-                [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-            }
+            [self openURL:kGitHubProfileURL];
         }
         return;
     }
@@ -211,6 +275,48 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
                MOSAICCertificateSourceActive() == MOSAICCertificateSourceImported) {
         [self confirmRemoveImportedCertificate];
     }
+}
+
+#pragma mark - Credits
+
+- (void)loadContributorAvatar {
+    NSURL* url = [NSURL URLWithString:kGitHubAvatarURL];
+    if (url == nil) return;
+    __weak __typeof__(self) weakSelf = self;
+    NSURLSessionDataTask* task = [NSURLSession.sharedSession
+        dataTaskWithURL:url
+      completionHandler:^(NSData* _Nullable data, NSURLResponse* _Nullable response,
+                          NSError* _Nullable error) {
+        (void)response;
+        UIImage* image = nil;
+        if (error == nil && data.length > 0) {
+            image = [UIImage imageWithData:data];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil || image == nil) return;
+            strongSelf.contributorAvatar = [strongSelf squareAvatarImage:image];
+            [strongSelf.tableView reloadRowsAtIndexPaths:@[
+                [NSIndexPath indexPathForRow:1 inSection:0]
+            ] withRowAnimation:UITableViewRowAnimationNone];
+        });
+    }];
+    [task resume];
+}
+
+- (UIImage*)squareAvatarImage:(UIImage*)image {
+    UIGraphicsImageRenderer* renderer =
+        [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(44, 44)];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+        (void)context;
+        [image drawInRect:CGRectMake(0, 0, 44, 44)];
+    }];
+}
+
+- (void)openURL:(NSString*)urlString {
+    NSURL* url = [NSURL URLWithString:urlString];
+    if (url == nil) return;
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
 }
 
 #pragma mark - Certificate import
