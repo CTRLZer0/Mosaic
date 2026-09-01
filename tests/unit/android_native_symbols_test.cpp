@@ -4,8 +4,10 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Synthetic GNU/SysV hash and dependency-scope resolver coverage.
+ * Module: Synthetic GNU/SysV hash, dependency-scope and platform ABI isolation
+ *         resolver coverage.
  * Changelog:
+ * - 2026-09-01: require libnativewindow to reject libandroid asset symbols.
  * - 2026-09-01: initial native symbol namespace contracts.
  */
 #include <mosaic/android/AndroidNativeSymbols.h>
@@ -216,6 +218,11 @@ int main() {
     assert(resolved.origin == AndroidNativeSymbolOrigin::Platform);
     assert(resolved.library == "libandroid.so");
     assert(resolved.address != 0);
+
+    MosaicAndroidPlatformSymbolResolver mosaicPlatform;
+    assert(mosaicPlatform.resolve("libandroid.so", "AAssetManager_open") != nullptr);
+    assert(mosaicPlatform.resolve("libnativewindow.so", "ANativeWindow_getWidth") != nullptr);
+    assert(mosaicPlatform.resolve("libnativewindow.so", "AAssetManager_open") == nullptr);
 
     // Unresolved DT_NEEDED dependencies fail the scope before symbol lookup.
     plan.libraries[0].dependencies.push_back(AndroidNativeDependency{
