@@ -72,6 +72,14 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_x86_width_test)
     add_test(NAME x86_operand_width_contracts COMMAND mosaic_x86_width_test)
 
+    add_executable(mosaic_translated_external_target_test
+        tests/translated_external_target_test.cpp)
+    target_link_libraries(mosaic_translated_external_target_test
+        PRIVATE mosaic::translated_runtime)
+    mosaic_enable_warnings(mosaic_translated_external_target_test)
+    add_test(NAME translated_external_target_contracts
+             COMMAND mosaic_translated_external_target_test)
+
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(
