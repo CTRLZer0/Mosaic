@@ -8,6 +8,7 @@
  */
 #include <mosaic/legacy32/Darwin32Syscall.h>
 
+#include <mosaic/legacy32/AOT32MemoryArena.h>
 #include <mosaic/vfs/VirtualFileSystem.h>
 
 #include <array>
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <fcntl.h>
 #include <limits>
+#include <vector>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -95,13 +97,54 @@ std::pair<uint32_t, uint32_t> timebase() {
 
 Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(GuestAddressSpace& memory,
                                                        const vfs::VirtualFileSystem& vfs)
-    : memory_(memory), vfs_(vfs) {}
+    : sparseMemory_(&memory), vfs_(vfs) {}
+
+Darwin32SyscallDispatcher::Darwin32SyscallDispatcher(AOT32MemoryArena& memory,
+                                                       const vfs::VirtualFileSystem& vfs)
+    : directMemory_(&memory), vfs_(vfs) {}
 
 Darwin32SyscallDispatcher::~Darwin32SyscallDispatcher() {
     for (const auto& [guestFd, hostFd] : fileDescriptors_) {
         (void)guestFd;
         if (hostFd >= 0) ::close(hostFd);
     }
+}
+
+core::Status Darwin32SyscallDispatcher::memoryRead(uint32_t address,
+                                                    std::span<uint8_t> out) const {
+    if (directMemory_ != nullptr) return directMemory_->read(address, out);
+    if (sparseMemory_ != nullptr) return sparseMemory_->read(address, out);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryWrite(
+    uint32_t address, std::span<const uint8_t> data) {
+    if (directMemory_ != nullptr) return directMemory_->write(address, data);
+    if (sparseMemory_ != nullptr) return sparseMemory_->write(address, data);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryReadCString(
+    uint32_t address, size_t maximumBytes, std::string& out) const {
+    if (directMemory_ != nullptr) {
+        return directMemory_->readCString(address, maximumBytes, out);
+    }
+    if (sparseMemory_ != nullptr) {
+        return sparseMemory_->readCString(address, maximumBytes, out);
+    }
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
+}
+
+core::Status Darwin32SyscallDispatcher::memoryValidate(uint32_t address,
+                                                        size_t size,
+                                                        MemoryAccess access) const {
+    if (directMemory_ != nullptr) return directMemory_->validate(address, size, access);
+    if (sparseMemory_ != nullptr) return sparseMemory_->validate(address, size, access);
+    return core::Status::error(core::StatusCode::InternalError,
+                               "Darwin32 syscall dispatcher has no guest-memory backing");
 }
 
 void Darwin32SyscallDispatcher::setSuccess(Arm32State& state, uint32_t value,
@@ -219,7 +262,7 @@ core::Status Darwin32SyscallDispatcher::dispatchMachTrap(Arm32State& state, int3
                 static_cast<uint8_t>(numer >> 16U), static_cast<uint8_t>(numer >> 24U),
                 static_cast<uint8_t>(denom), static_cast<uint8_t>(denom >> 8U),
                 static_cast<uint8_t>(denom >> 16U), static_cast<uint8_t>(denom >> 24U)};
-            auto status = memory_.write(destination, bytes);
+            auto status = memoryWrite(destination, bytes);
             if (!status) {
                 setSuccess(state, kKernNotSupported);
                 return core::Status::ok();
@@ -256,17 +299,31 @@ core::Status Darwin32SyscallDispatcher::sysRead(Arm32State& state) {
         setSuccess(state, 0);
         return core::Status::ok();
     }
-
-    GuestAddressSpace::WriteLease lease;
-    auto status = memory_.pinWrite(guestAddress, requested, lease);
-    if (!status) {
+    if (!memoryValidate(guestAddress, requested, MemoryAccess::Write)) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    const ssize_t count = ::read(hostFd, lease.bytes().data(), lease.bytes().size());
+
+    std::vector<uint8_t> buffer;
+    try {
+        buffer.resize(requested);
+    } catch (...) {
+        setError(state, ENOMEM);
+        return core::Status::ok();
+    }
+    const ssize_t count = ::read(hostFd, buffer.data(), buffer.size());
     if (count < 0) {
         setError(state, errno);
         return core::Status::ok();
+    }
+    if (count > 0) {
+        auto status = memoryWrite(
+            guestAddress,
+            std::span<const uint8_t>(buffer.data(), static_cast<size_t>(count)));
+        if (!status) {
+            setError(state, EFAULT);
+            return core::Status::ok();
+        }
     }
     setSuccess(state, static_cast<uint32_t>(count));
     return core::Status::ok();
@@ -290,13 +347,19 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
         return core::Status::ok();
     }
 
-    GuestAddressSpace::ReadLease lease;
-    auto status = memory_.pinRead(guestAddress, requested, lease);
+    std::vector<uint8_t> buffer;
+    try {
+        buffer.resize(requested);
+    } catch (...) {
+        setError(state, ENOMEM);
+        return core::Status::ok();
+    }
+    auto status = memoryRead(guestAddress, buffer);
     if (!status) {
         setError(state, EFAULT);
         return core::Status::ok();
     }
-    const ssize_t count = ::write(hostFd, lease.bytes().data(), lease.bytes().size());
+    const ssize_t count = ::write(hostFd, buffer.data(), buffer.size());
     if (count < 0) {
         setError(state, errno);
         return core::Status::ok();
@@ -307,7 +370,7 @@ core::Status Darwin32SyscallDispatcher::sysWrite(Arm32State& state) {
 
 core::Status Darwin32SyscallDispatcher::sysOpen(Arm32State& state) {
     std::string guestPath;
-    auto status = memory_.readCString(state.r[0], kMaximumPathBytes, guestPath);
+    auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
     if (!status) {
         setError(state, EFAULT);
         return core::Status::ok();
@@ -358,7 +421,7 @@ core::Status Darwin32SyscallDispatcher::sysClose(Arm32State& state) {
 
 core::Status Darwin32SyscallDispatcher::sysAccess(Arm32State& state) {
     std::string guestPath;
-    auto status = memory_.readCString(state.r[0], kMaximumPathBytes, guestPath);
+    auto status = memoryReadCString(state.r[0], kMaximumPathBytes, guestPath);
     if (!status) {
         setError(state, EFAULT);
         return core::Status::ok();
