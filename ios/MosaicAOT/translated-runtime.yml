@@ -1,0 +1,49 @@
+# Mosaic translated AOT executor shared by every isolated runner slot.
+# This spec is merged into project.yml by XcodeGen. It deliberately contains
+# no x86 decoder, translation engine, AOT compiler or AArch64 code generator.
+
+targetTemplates:
+  MosaicAOTRunner:
+    dependencies:
+      - target: MosaicTranslatedRuntime
+        embed: true
+
+targets:
+  MosaicTranslatedRuntime:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/core/src/Status.cpp
+      - path: ../../src/exec/src/AArch64BlockInvoker.cpp
+      - path: ../../src/exec/src/GuestAddressBias.cpp
+      - path: ../../src/exec/src/GuestStack.cpp
+      - path: ../../src/dbt/src/TranslatedAOTValidation.cpp
+      - path: ../../src/dbt/src/TranslatedDispatcher.cpp
+      - path: ../../src/dbt/src/TranslatedExecutionSession.cpp
+      - path: ../../src/dbt/src/TranslationProfile.cpp
+      - path: ../../src/dbt/src/DarwinX86Runtime.cpp
+      - path: ../../src/dbt/src/TranslatedRuntimeC.cpp
+    settings:
+      base:
+        PRODUCT_NAME: MTR
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicTranslatedRuntime
+        LD_DYLIB_INSTALL_NAME: "@rpath/MTR.framework/MTR"
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) MOSAIC_TRANSLATED_RUNTIME_AOT_ONLY=1
+        HEADER_SEARCH_PATHS: >-
+          $(inherited)
+          $(SRCROOT)/../../src/core/include
+          $(SRCROOT)/../../src/exec/include
+          $(SRCROOT)/../../src/dbt/include
+          $(SRCROOT)/../../src/loader/include
+        OTHER_LDFLAGS: $(inherited) -lc++
+    info:
+      path: .build/TranslatedRuntime-Info.plist
+      properties:
+        CFBundleDisplayName: Mosaic Translated Runtime
+        CFBundlePackageType: FMWK
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
