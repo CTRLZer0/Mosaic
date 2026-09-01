@@ -26,7 +26,14 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MosaicModules)
 
-option(MOSAIC_BUILD_DBT   "Build the x86_64 translated AOT backend" OFF)
+set(MOSAIC_BUILD_DBT_DEFAULT OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    # The mobile host owns pre-launch AOT compilation. Runner extensions receive
+    # only the executor-only runtime target from ios/MosaicAOT.
+    set(MOSAIC_BUILD_DBT_DEFAULT ON)
+endif()
+option(MOSAIC_BUILD_DBT "Build the x86_64 translated AOT backend"
+       ${MOSAIC_BUILD_DBT_DEFAULT})
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
