@@ -112,6 +112,26 @@ int main() {
                 "RIP-relative ModRM special case ignores REX.B");
     }
     {
+        const std::array<uint8_t, 2> jne{0x75, 0x05};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(jne, 0x2400, instruction)),
+                "decoder accepts short Jcc");
+        require(instruction.opcode == X86Opcode::JumpConditional &&
+                    instruction.condition == X86Condition::NotEqual &&
+                    instruction.target == 0x2407,
+                "short Jcc condition and target are preserved");
+    }
+    {
+        const std::array<uint8_t, 6> jge{0x0f, 0x8d, 0x10, 0x00, 0x00, 0x00};
+        X86Instruction instruction;
+        require(static_cast<bool>(decoder.decodeOne(jge, 0x2500, instruction)),
+                "decoder accepts near Jcc");
+        require(instruction.opcode == X86Opcode::JumpConditional &&
+                    instruction.condition == X86Condition::GreaterOrEqual &&
+                    instruction.target == 0x2516,
+                "near Jcc rel32 target is resolved against next guest PC");
+    }
+    {
         std::array<uint8_t, 16> tooLong{};
         tooLong.fill(0x40);
         tooLong.back() = 0x90;
@@ -135,6 +155,15 @@ int main() {
     require(static_cast<bool>(AArch64Encoder::addRegisterShifted64(17, 17, 9, 2, word)) &&
                 word == 0x8b090a31U,
             "shared AArch64 encoder lowers SIB scales with shifted register ADD");
+    require(static_cast<bool>(AArch64Encoder::subsRegister64(31, 0, 3, word)) &&
+                word == 0xeb03001fU,
+            "shared AArch64 SUBS encoding backs local x86 CMP flags");
+    require(static_cast<bool>(AArch64Encoder::andsRegister64(31, 0, 0, word)) &&
+                word == 0xea00001fU,
+            "shared AArch64 ANDS encoding backs local x86 TEST flags");
+    require(static_cast<bool>(AArch64Encoder::csel64(16, 16, 17, 1, word)) &&
+                word == 0x9a911210U,
+            "shared AArch64 CSEL encoding selects translated conditional targets");
 
     {
         std::array<uint8_t, 32> hostBytes{};
@@ -214,6 +243,58 @@ int main() {
                     block.hostWords.size() > 8,
                 "memory MOV forms remain inside the immutable translated block");
     }
+    {
+        // CMP RAX,RBX; JNE +5
+        const std::array<uint8_t, 5> guest{0x48, 0x39, 0xd8, 0x75, 0x05};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x5400, block)),
+                "translation engine lowers block-local CMP/Jcc through NZCV");
+        require(block.guestSize == 5 &&
+                    block.exitKind == BlockExitKind::ConditionalJump &&
+                    block.exitTarget == 0x540a &&
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister,
+                "conditional block exposes a selected precompiled guest PC");
+    }
+    {
+        // TEST RAX,RAX; JE +2
+        const std::array<uint8_t, 5> guest{0x48, 0x85, 0xc0, 0x74, 0x02};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x5500, block)),
+                "translation engine lowers block-local TEST/Jcc through NZCV");
+        require(block.exitKind == BlockExitKind::ConditionalJump &&
+                    block.exitTarget == 0x5507,
+                "TEST/Jcc keeps exact taken target metadata");
+    }
+    {
+        // CMP qword ptr [RBP-8],0; JE +2
+        const std::array<uint8_t, 7> guest{
+            0x48, 0x83, 0x7d, 0xf8, 0x00, 0x74, 0x02};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(static_cast<bool>(engine.translateBlock(guest, 0x5600, block)),
+                "memory CMP immediate reuses ModRM addressing before local Jcc");
+        require(block.exitKind == BlockExitKind::ConditionalJump &&
+                    block.exitTarget == 0x5609,
+                "memory CMP/Jcc keeps both branch endpoints statically knowable");
+    }
+    {
+        const std::array<uint8_t, 2> guest{0x75, 0x05};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(!static_cast<bool>(engine.translateBlock(guest, 0x5700, block)),
+                "Jcc without a local flag producer fails closed");
+    }
+    {
+        // PF is intentionally not represented by NZCV.
+        const std::array<uint8_t, 5> guest{0x48, 0x39, 0xd8, 0x7a, 0x05};
+        TranslationEngine engine;
+        TranslatedBlock block;
+        require(!static_cast<bool>(engine.translateBlock(guest, 0x5800, block)),
+                "parity-dependent Jcc remains unsupported instead of approximated");
+    }
 
     {
         TranslatedAOTDescription artifact;
@@ -250,6 +331,16 @@ int main() {
                     decision.action == DispatchAction::ExecuteTranslatedBlock &&
                     decision.guestPC == 0x7250,
                 "generic dispatcher routes an indirect target only through the AOT PC map");
+
+        TranslatedAOTBlockDescriptor conditional;
+        conditional.exitKind = static_cast<uint32_t>(BlockExitKind::ConditionalJump);
+        conditional.dynamicTargetHostRegister =
+            mosaic::exec::kAArch64DynamicTargetRegister;
+        require(static_cast<bool>(TranslatedDispatcher::complete(
+                    conditional, 0x7280, decision)) &&
+                    decision.action == DispatchAction::ExecuteTranslatedBlock &&
+                    decision.guestPC == 0x7280,
+                "generic dispatcher routes the Jcc-selected target through the AOT PC map");
 
         TranslatedAOTBlockDescriptor syscall;
         syscall.exitKind = static_cast<uint32_t>(BlockExitKind::Syscall);
