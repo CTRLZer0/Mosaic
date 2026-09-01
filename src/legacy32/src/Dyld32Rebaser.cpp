@@ -54,11 +54,19 @@ bool addUnsigned(uint64_t lhs, uint64_t rhs, uint64_t& out) {
 }
 
 bool addSlide32(uint32_t value, int64_t slide, uint32_t& out) {
-    const int64_t adjusted = static_cast<int64_t>(value) + slide;
-    if (adjusted < 0 || adjusted > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
-        return false;
+    if (slide >= 0) {
+        const uint64_t positive = static_cast<uint64_t>(slide);
+        if (positive > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max() - value)) {
+            return false;
+        }
+        out = value + static_cast<uint32_t>(positive);
+        return true;
     }
-    out = static_cast<uint32_t>(adjusted);
+
+    // Avoid negating INT64_MIN directly.
+    const uint64_t magnitude = static_cast<uint64_t>(-(slide + 1)) + 1U;
+    if (magnitude > value) return false;
+    out = value - static_cast<uint32_t>(magnitude);
     return true;
 }
 
