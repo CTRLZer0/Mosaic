@@ -7,6 +7,8 @@
  * WindowServer coordinate/stacking model used by QPA. The bridge owns no
  * top-level geometry, focus or screen model of its own.
  * Changelog:
+ * - 2026-09-01: let the surface input overlay pass through only when WindowServer
+ *               says a native child view's owner is top-most at the hit point.
  * - 2026-09-01: initial generic WindowServer-owned native child-view bridge.
  */
 #import "MosaicGuestConsoleController+NativeViews.h"
@@ -17,6 +19,8 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+
+#include <cmath>
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -44,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (CGRect)mosaic_qtHostFrameForLogicalFrame:(CGRect)frame screenSize:(CGSize)screenSize;
 - (void)mosaic_layoutFromWindowServer;
 - (void)presentGuestState:(NSDictionary*)state;
+- (BOOL)convertGuestPoint:(CGPoint)point clampOutside:(BOOL)clampOutside
+                toLogical:(CGPoint*)logical;
 @end
 
 @interface MosaicNativeGuestViewRecord : NSObject
@@ -60,6 +66,20 @@ NS_ASSUME_NONNULL_BEGIN
 static char MosaicNativeGuestViewRecordsKey;
 static uint64_t MosaicNativeGuestViewNextOrder = 1;
 
+@interface MosaicGuestInputView (MosaicNativeGuestPassthrough)
+- (BOOL)mosaic_nativeGuestPointInside:(CGPoint)point
+                             withEvent:(nullable UIEvent*)event;
+@end
+
+@implementation MosaicGuestInputView (MosaicNativeGuestPassthrough)
+- (BOOL)mosaic_nativeGuestPointInside:(CGPoint)point
+                             withEvent:(nullable UIEvent*)event {
+    MosaicGuestInputPassthroughHandler passthrough = self.passthroughHandler;
+    if (passthrough != nil && passthrough(point)) return NO;
+    return [self mosaic_nativeGuestPointInside:point withEvent:event];
+}
+@end
+
 @implementation MosaicGuestConsoleController (MosaicNativeGuestViews)
 
 - (NSMutableDictionary<NSString*, MosaicNativeGuestViewRecord*>*)mosaic_nativeGuestViewRecords {
@@ -68,6 +88,12 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
     records = [NSMutableDictionary dictionary];
     objc_setAssociatedObject(self, &MosaicNativeGuestViewRecordsKey, records,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak __typeof__(self) weakSelf = self;
+    self.guestImageView.passthroughHandler = ^BOOL(CGPoint point) {
+        __strong __typeof__(weakSelf) strongSelf = weakSelf;
+        return strongSelf != nil && [strongSelf mosaic_shouldPassthroughGuestInputAtPoint:point];
+    };
     return records;
 }
 
@@ -86,6 +112,28 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
         records[identifier] = record;
     }
     return record;
+}
+
+- (BOOL)mosaic_shouldPassthroughGuestInputAtPoint:(CGPoint)point {
+    NSMutableDictionary<NSString*, MosaicNativeGuestViewRecord*>* records =
+        [self mosaic_nativeGuestViewRecords];
+    if (records.count == 0) return NO;
+
+    CGPoint logical = CGPointZero;
+    if (![self convertGuestPoint:point clampOutside:NO toLogical:&logical]) return NO;
+
+    MosaicGuestWindowServerState* state = [self mosaic_windowServerState];
+    const auto hit = state.server.hitTest((double)logical.x, (double)logical.y);
+    if (!hit.has_value()) return NO;
+
+    for (MosaicNativeGuestViewRecord* record in records.allValues) {
+        UIView* view = record.view;
+        if (view == nil || view.hidden || view.superview != self.guestCanvasView ||
+            !CGRectContainsPoint(view.frame, point) || record.ownerWindowID == 0) continue;
+        MosaicGuestWindowRecord* ownerRecord = state.byGuestKey[@(record.ownerWindowID)];
+        if (ownerRecord != nil && ownerRecord.serverID == *hit) return YES;
+    }
+    return NO;
 }
 
 - (void)mosaic_registerNativeGuestView:(UIView*)view identifier:(NSString*)identifier {
@@ -114,9 +162,9 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
 
 - (void)mosaic_setNativeGuestViewLogicalFrame:(CGRect)logicalFrame
                                     identifier:(NSString*)identifier {
-    if (identifier.length == 0 || !isfinite(logicalFrame.origin.x) ||
-        !isfinite(logicalFrame.origin.y) || !isfinite(logicalFrame.size.width) ||
-        !isfinite(logicalFrame.size.height) || logicalFrame.size.width < 0.0 ||
+    if (identifier.length == 0 || !std::isfinite(logicalFrame.origin.x) ||
+        !std::isfinite(logicalFrame.origin.y) || !std::isfinite(logicalFrame.size.width) ||
+        !std::isfinite(logicalFrame.size.height) || logicalFrame.size.width < 0.0 ||
         logicalFrame.size.height < 0.0) return;
     MosaicNativeGuestViewRecord* record = [self mosaic_nativeRecordForIdentifier:identifier create:YES];
     record.logicalFrame = logicalFrame;
@@ -172,8 +220,7 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
 
     MosaicGuestWindowServerState* state = [self mosaic_windowServerState];
     const CGSize screenSize = state.screenSize;
-    if (screenSize.width <= 0.0 || screenSize.height <= 0.0 ||
-        self.guestCanvasView == nil) {
+    if (screenSize.width <= 0.0 || screenSize.height <= 0.0 || self.guestCanvasView == nil) {
         for (MosaicNativeGuestViewRecord* record in [self mosaic_nativeGuestViewRecords].allValues)
             record.view.hidden = YES;
         return;
@@ -216,10 +263,9 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
         CGRect absolute = CGRectMake(owner->frame.x + local.origin.x,
                                      owner->frame.y + local.origin.y,
                                      local.size.width, local.size.height);
-        CGRect hostFrame = [self mosaic_qtHostFrameForLogicalFrame:absolute
-                                                         screenSize:screenSize];
-        if (CGRectIsEmpty(hostFrame) || !isfinite(hostFrame.origin.x) ||
-            !isfinite(hostFrame.origin.y)) {
+        CGRect hostFrame = [self mosaic_qtHostFrameForLogicalFrame:absolute screenSize:screenSize];
+        if (CGRectIsEmpty(hostFrame) || !std::isfinite(hostFrame.origin.x) ||
+            !std::isfinite(hostFrame.origin.y)) {
             view.hidden = YES;
             continue;
         }
@@ -245,9 +291,6 @@ static uint64_t MosaicNativeGuestViewNextOrder = 1;
 
 - (void)mosaic_nativeViewsPresentGuestState:(NSDictionary*)state {
     [self mosaic_nativeViewsPresentGuestState:state];
-    // The legacy AppKit state presenter reconstructs simple UIKit controls and
-    // removes unknown children. Reattach registered native views immediately;
-    // their geometry still comes from WindowServer, not from the UI snapshot.
     [self mosaic_layoutNativeGuestViews];
 }
 
@@ -261,12 +304,19 @@ static void MosaicNativeViewsExchange(Class cls, SEL original, SEL replacement) 
 
 __attribute__((constructor))
 static void MosaicInstallNativeGuestViewPresentation(void) {
-    Class cls = NSClassFromString(@"MosaicGuestConsoleController");
-    if (cls == Nil) return;
-    MosaicNativeViewsExchange(cls, @selector(mosaic_layoutFromWindowServer),
-                              @selector(mosaic_nativeViewsLayoutFromWindowServer));
-    MosaicNativeViewsExchange(cls, @selector(presentGuestState:),
-                              @selector(mosaic_nativeViewsPresentGuestState:));
+    Class controllerClass = NSClassFromString(@"MosaicGuestConsoleController");
+    if (controllerClass != Nil) {
+        MosaicNativeViewsExchange(controllerClass, @selector(mosaic_layoutFromWindowServer),
+                                  @selector(mosaic_nativeViewsLayoutFromWindowServer));
+        MosaicNativeViewsExchange(controllerClass, @selector(presentGuestState:),
+                                  @selector(mosaic_nativeViewsPresentGuestState:));
+    }
+
+    Class inputClass = NSClassFromString(@"MosaicGuestInputView");
+    if (inputClass != Nil) {
+        MosaicNativeViewsExchange(inputClass, @selector(pointInside:withEvent:),
+                                  @selector(mosaic_nativeGuestPointInside:withEvent:));
+    }
 }
 
 NS_ASSUME_NONNULL_END
