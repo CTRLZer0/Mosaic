@@ -8,6 +8,7 @@
  * a compatibility/correctness path; persistent sessions expose the optimized
  * asynchronous hot-block execution path.
  * Changelog:
+ * - 2026-09-01: make one-shot Load64/Store64 address overflow semantics match CPU/persistent XEC.
  * - 2026-09-01: report implemented async/ICB XEC capabilities.
  * - 2026-08-31: initial Metal compute interpreter and capability probe.
  */
@@ -60,6 +61,12 @@ inline bool valid_register(uint index) {
 
 inline bool valid_memory_range(ulong address, ulong memorySize) {
     return address <= memorySize && memorySize - address >= 8;
+}
+
+inline bool checked_guest_address(ulong base, ulong offset, thread ulong& address) {
+    if (base > (~0ul - offset)) return false;
+    address = base + offset;
+    return true;
 }
 
 inline ulong load_u64(device const uchar* memory, ulong address) {
@@ -147,8 +154,10 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                     state->status = StatusInvalidRegister;
                     return;
                 }
-                const ulong address = state->registers[op.source0] + op.immediate;
-                if (!valid_memory_range(address, memorySize)) {
+                const ulong base = state->registers[op.source0];
+                ulong address = 0;
+                if (!checked_guest_address(base, op.immediate, address) ||
+                    !valid_memory_range(address, memorySize)) {
                     state->status = StatusInvalidMemoryAccess;
                     return;
                 }
@@ -160,8 +169,10 @@ kernel void mosaic_execute_ir(device const MicroOp* program [[buffer(0)]],
                     state->status = StatusInvalidRegister;
                     return;
                 }
-                const ulong address = state->registers[op.source0] + op.immediate;
-                if (!valid_memory_range(address, memorySize)) {
+                const ulong base = state->registers[op.source0];
+                ulong address = 0;
+                if (!checked_guest_address(base, op.immediate, address) ||
+                    !valid_memory_range(address, memorySize)) {
                     state->status = StatusInvalidMemoryAccess;
                     return;
                 }
