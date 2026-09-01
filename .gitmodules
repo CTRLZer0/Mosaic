@@ -12,3 +12,7 @@
 [submodule "third_party/MosaicX86-64"]
 	path = third_party/MosaicX86-64
 	url = https://github.com/CTRLZer0/MosaicX86-64.git
+[submodule "third_party/MosaicAndroid"]
+	path = third_party/MosaicAndroid
+	url = https://github.com/CTRLZer0/MosaicAndroid.git
+	shallow = true
