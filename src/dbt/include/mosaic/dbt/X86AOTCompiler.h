@@ -9,7 +9,6 @@
  */
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -28,9 +27,18 @@ struct X86AOTCompileReport {
 
 class X86AOTCompiler {
 public:
+    /// Standalone convenience entry point. Publishes the final artifact
+    /// atomically and is primarily used by host tools.
     core::Status compileMachO(const std::string& executablePath,
                               const std::string& outputPath,
                               X86AOTCompileReport& report) const;
+
+    /// Producer entry point for Mosaic's shared AOT preparation lifecycle.
+    /// Writes and validates a complete artifact at `unpublishedPath`, but does
+    /// not rename/publish it. The caller owns the publication transaction.
+    core::Status compileMachOUnpublished(const std::string& executablePath,
+                                         const std::string& unpublishedPath,
+                                         X86AOTCompileReport& report) const;
 };
 
 }  // namespace mosaic::dbt
