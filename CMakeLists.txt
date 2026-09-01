@@ -39,8 +39,13 @@ option(MOSAIC_ENABLE_XEC
     "Enable the external MosaicXEC execution backend contract" OFF)
 option(MOSAIC_ENABLE_XEC_METAL
     "Enable MosaicXEC's optional Metal execution target" ${APPLE})
+option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
+    "Build the experimental external MosaicAndroid runtime" OFF)
 set(MOSAIC_XEC_SOURCE_DIR "" CACHE PATH
     "Optional MosaicXEC source checkout; empty uses third_party/MosaicXEC when present or find_package(MosaicXEC CONFIG)")
+set(MOSAIC_ANDROID_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicAndroid" CACHE PATH
+    "MosaicAndroid source checkout; defaults to the pinned private third-party submodule")
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -78,6 +83,28 @@ endif()
 add_subdirectory(src/aot)
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
+endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    get_filename_component(_mosaic_android_source
+        "${MOSAIC_ANDROID_SOURCE_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT EXISTS "${_mosaic_android_source}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "MosaicAndroid external source is missing at '${_mosaic_android_source}'. "
+            "Initialize third_party/MosaicAndroid or set MOSAIC_ANDROID_SOURCE_DIR to a local checkout.")
+    endif()
+
+    # Mosaic owns integration tests. The external repository contributes only
+    # the Android runtime target and consumes Mosaic's already-created host
+    # contracts at the same build insertion point used by the original PR.
+    set(MOSAIC_ANDROID_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(
+        "${_mosaic_android_source}"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/MosaicAndroid"
+        EXCLUDE_FROM_ALL)
+    if(NOT TARGET mosaic::android)
+        message(FATAL_ERROR
+            "MosaicAndroid was added but did not export the mosaic::android target")
+    endif()
 endif()
 add_subdirectory(src/runtime)
 
@@ -128,6 +155,9 @@ if(MOSAIC_BUILD_TESTS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
     if(MOSAIC_ENABLE_XEC)
         include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/XECIntegrationTests.cmake")
+    endif()
+    if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/AndroidIntegrationTests.cmake")
     endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
