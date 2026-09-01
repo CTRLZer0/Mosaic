@@ -11,6 +11,7 @@ enum class StatusCode {
     NotFound,
     InvalidFormat,
     IntegrityFailure,
+    ResourceExhausted,
     InternalError,
 };
 
