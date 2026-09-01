@@ -5,8 +5,10 @@
  *
  * Module: Converts DEX register words to the integer/reference portion of the
  *         JNI AArch64 ABI and executes exact RegisterNatives bindings through
- *         AndroidNativeCallGate. FP arguments/returns remain fail-closed.
+ *         AndroidNativeCallGate. All jobject capabilities are owned by the
+ *         AndroidJniRuntime reference table. FP arguments/returns fail closed.
  * Changelog:
+ * - 2026-09-01: reuse runtime local/global reference capabilities for jobjects.
  * - 2026-09-01: initial primitive/reference native dispatch implementation.
  */
 #include <mosaic/android/AndroidJniMethodInvoker.h>
@@ -17,11 +19,8 @@
 #include <mosaic/android/AndroidJniRuntime.h>
 
 #include <cstdint>
-#include <limits>
-#include <mutex>
 #include <new>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,8 +28,6 @@ namespace mosaic::android {
 namespace {
 
 constexpr uint32_t kAccStatic = 0x0008u;
-constexpr uint64_t kObjectReferenceMagic = 0x4d4f534149434a4full;  // MOSAICJO
-constexpr size_t kMaximumObjectReferences = 65'536;
 constexpr size_t kMaximumNativeArguments = 256;
 
 enum class JniTypeKind : uint8_t {
@@ -133,87 +130,20 @@ uint32_t narrowIntResult(JniTypeKind kind, int32_t value) noexcept {
 }  // namespace
 
 struct AndroidJniMethodInvoker::Impl {
-    struct ObjectReference {
-        uint64_t magic = kObjectReferenceMagic;
-        AndroidObjectHandle object = 0;
-    };
-
-    std::shared_ptr<AndroidExecutionContext> execution;
     std::shared_ptr<AndroidJniRuntime> runtime;
     std::shared_ptr<AndroidNativeCallGate> callGate;
 
-    std::mutex objectMutex;
-    std::unordered_map<AndroidObjectHandle, std::unique_ptr<ObjectReference>> objectReferences;
-    std::unordered_map<uint64_t, AndroidObjectHandle> objectHandlesByAddress;
-
-    Impl(std::shared_ptr<AndroidExecutionContext> executionValue,
-         std::shared_ptr<AndroidJniRuntime> runtimeValue,
+    Impl(std::shared_ptr<AndroidJniRuntime> runtimeValue,
          std::shared_ptr<AndroidNativeCallGate> callGateValue)
-        : execution(std::move(executionValue)),
-          runtime(std::move(runtimeValue)),
+        : runtime(std::move(runtimeValue)),
           callGate(std::move(callGateValue)) {}
 
     core::Status objectReference(AndroidObjectHandle handle, uint64_t& out) {
-        out = 0;
-        if (handle == 0) return core::Status::ok();
-        if (execution->object(handle) == nullptr) {
-            return core::Status::error(core::StatusCode::InvalidArgument,
-                                       "JNI native argument references an invalid DEX object handle");
-        }
-
-        std::lock_guard lock(objectMutex);
-        const auto existing = objectReferences.find(handle);
-        if (existing != objectReferences.end()) {
-            out = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(existing->second.get()));
-            return core::Status::ok();
-        }
-        if (objectReferences.size() >= kMaximumObjectReferences) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI object-reference capability limit exceeded");
-        }
-        try {
-            auto reference = std::make_unique<ObjectReference>();
-            reference->object = handle;
-            const uint64_t address = static_cast<uint64_t>(
-                reinterpret_cast<uintptr_t>(reference.get()));
-            if (address == 0 || objectHandlesByAddress.contains(address)) {
-                return core::Status::error(core::StatusCode::IntegrityFailure,
-                                           "JNI object-reference capability address collided");
-            }
-            objectReferences.reserve(objectReferences.size() + 1);
-            objectHandlesByAddress.reserve(objectHandlesByAddress.size() + 1);
-            objectHandlesByAddress.emplace(address, handle);
-            try {
-                objectReferences.emplace(handle, std::move(reference));
-            } catch (...) {
-                objectHandlesByAddress.erase(address);
-                throw;
-            }
-            out = address;
-            return core::Status::ok();
-        } catch (const std::bad_alloc&) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI object-reference capability allocation failed");
-        }
+        return runtime->makeLocalObjectReference(handle, out);
     }
 
     core::Status objectHandle(uint64_t reference, AndroidObjectHandle& out) {
-        out = 0;
-        if (reference == 0) return core::Status::ok();
-        std::lock_guard lock(objectMutex);
-        const auto iterator = objectHandlesByAddress.find(reference);
-        if (iterator == objectHandlesByAddress.end()) {
-            return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "JNI native returned an unknown object reference capability");
-        }
-        const auto objectIterator = objectReferences.find(iterator->second);
-        if (objectIterator == objectReferences.end() || !objectIterator->second ||
-            objectIterator->second->magic != kObjectReferenceMagic) {
-            return core::Status::error(core::StatusCode::IntegrityFailure,
-                                       "JNI object-reference capability registry is inconsistent");
-        }
-        out = iterator->second;
-        return core::Status::ok();
+        return runtime->resolveObjectReference(reference, out);
     }
 
     core::Status invoke(const DexMethodDefinition& method,
@@ -224,6 +154,10 @@ struct AndroidJniMethodInvoker::Impl {
         if (!registry) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "JNI runtime has no native-method registry");
+        }
+        if (!runtime->references()) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "JNI runtime has no reference capability table");
         }
 
         AndroidJniRegisteredMethod registered;
@@ -383,12 +317,12 @@ core::Status AndroidJniMethodInvoker::create(
         return core::Status::error(core::StatusCode::InvalidArgument,
                                    "JNI method invoker requires execution, runtime and call gate owners");
     }
-    if (!runtime->registry()) {
+    if (!runtime->registry() || !runtime->references()) {
         return core::Status::error(core::StatusCode::IntegrityFailure,
-                                   "JNI method invoker runtime has no registry");
+                                   "JNI method invoker runtime is missing registry/reference services");
     }
     try {
-        auto impl = std::make_unique<Impl>(execution, std::move(runtime), std::move(callGate));
+        auto impl = std::make_unique<Impl>(std::move(runtime), std::move(callGate));
         out = std::shared_ptr<AndroidJniMethodInvoker>(
             new AndroidJniMethodInvoker(std::move(impl)));
     } catch (const std::bad_alloc&) {
