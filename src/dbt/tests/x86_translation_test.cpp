@@ -8,7 +8,8 @@
 #include <iostream>
 #include <vector>
 
-#include <mosaic/dbt/AArch64Encoder.h>
+#include <mosaic/codegen/AArch64Encoder.h>
+#include <mosaic/dbt/TranslatedDispatcher.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/dbt/TranslationProfile.h>
 #include <mosaic/dbt/X86_64Decoder.h>
@@ -26,6 +27,7 @@ void require(bool condition, const char* message) {
 
 int main() {
     using namespace mosaic::dbt;
+    using mosaic::codegen::AArch64Encoder;
 
     RegisterAssignment assignment;
     require(static_cast<bool>(registerAssignmentFor(
@@ -73,10 +75,10 @@ int main() {
     uint32_t word = 0;
     require(static_cast<bool>(AArch64Encoder::movz64(0, 0x1234, 0, word)) &&
                 word == 0xd2824680U,
-            "AArch64 MOVZ encoding is deterministic");
+            "shared AArch64 MOVZ encoding is deterministic");
     require(static_cast<bool>(AArch64Encoder::subImmediate64(4, 4, 8, word)) &&
                 word == 0xd1002084U,
-            "guest stack decrement encoding is deterministic");
+            "shared AArch64 stack decrement encoding is deterministic");
 
     {
         const std::array<uint8_t, 14> guest{
@@ -105,6 +107,39 @@ int main() {
         require(block.hostWords.size() >= 4 &&
                     block.hostWords.back() == AArch64Encoder::ret(),
                 "direct CALL pushes a guest return address before dispatcher exit");
+    }
+
+    {
+        TranslatedAOTDescription artifact;
+        artifact.header.guestEntryPC = 0x7000;
+        DispatchDecision decision = TranslatedDispatcher::entry(artifact);
+        require(decision.action == DispatchAction::ExecuteTranslatedBlock &&
+                    decision.guestPC == 0x7000,
+                "generic dispatcher starts from the artifact guest entry PC");
+
+        TranslatedAOTBlockDescriptor direct;
+        direct.exitKind = static_cast<uint32_t>(BlockExitKind::DirectJump);
+        direct.exitTarget = 0x7100;
+        require(static_cast<bool>(TranslatedDispatcher::complete(direct, 0, decision)) &&
+                    decision.action == DispatchAction::ExecuteTranslatedBlock &&
+                    decision.guestPC == 0x7100,
+                "generic dispatcher follows direct translated control flow");
+
+        TranslatedAOTBlockDescriptor returned;
+        returned.exitKind = static_cast<uint32_t>(BlockExitKind::Return);
+        returned.dynamicTargetHostRegister = kDispatcherTargetRegister;
+        require(static_cast<bool>(TranslatedDispatcher::complete(returned, 0x7200, decision)) &&
+                    decision.action == DispatchAction::ExecuteTranslatedBlock &&
+                    decision.guestPC == 0x7200,
+                "generic dispatcher accepts a runtime-provided indirect target");
+
+        TranslatedAOTBlockDescriptor syscall;
+        syscall.exitKind = static_cast<uint32_t>(BlockExitKind::Syscall);
+        syscall.exitTarget = 0x7300;
+        require(static_cast<bool>(TranslatedDispatcher::complete(syscall, 0, decision)) &&
+                    decision.action == DispatchAction::RuntimeExit &&
+                    decision.guestPC == 0x7300,
+                "generic dispatcher exposes ABI transitions without handling them itself");
     }
 
     std::cout << "x86 translation contracts passed\n";

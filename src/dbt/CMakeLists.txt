@@ -1,4 +1,4 @@
-mosaic_add_module(mosaic_dbt DEPS core loader aot)
+mosaic_add_module(mosaic_dbt DEPS core loader aot codegen)
 
 if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(mosaic-x86-aot tools/mosaic-x86-aot.cpp)

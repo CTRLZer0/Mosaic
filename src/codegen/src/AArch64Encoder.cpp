@@ -1,11 +1,11 @@
 /*
- * Mosaic — dependency-free AArch64 encoder for translated guest code.
+ * Mosaic — reusable AArch64 encoder.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-#include <mosaic/dbt/AArch64Encoder.h>
+#include <mosaic/codegen/AArch64Encoder.h>
 
-namespace mosaic::dbt {
+namespace mosaic::codegen {
 namespace {
 
 core::Status invalid(const char* message) {
@@ -108,4 +108,4 @@ core::Status emitMoveImmediate64(uint8_t rd, uint64_t value,
     return core::Status::ok();
 }
 
-}  // namespace mosaic::dbt
+}  // namespace mosaic::codegen
