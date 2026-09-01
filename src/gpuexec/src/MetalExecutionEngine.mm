@@ -8,6 +8,7 @@
  * a compatibility/correctness path; persistent sessions expose the optimized
  * asynchronous hot-block execution path.
  * Changelog:
+ * - 2026-09-01: probe function stitching and expose register-dataflow support.
  * - 2026-09-01: make one-shot Load64/Store64 address overflow semantics match CPU/persistent XEC.
  * - 2026-09-01: report implemented async/ICB XEC capabilities.
  * - 2026-08-31: initial Metal compute interpreter and capability probe.
@@ -16,6 +17,7 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
+#include <mosaic/gpuexec/MetalStitchCompiler.h>
 
 #include <algorithm>
 #include <cstring>
@@ -215,6 +217,15 @@ ExecutionStatus statusFromRaw(uint32_t value) {
     return ExecutionStatus::BackendFailure;
 }
 
+[[nodiscard]] bool functionStitchingAvailable() {
+    static const bool available = [] {
+        std::string diagnostic;
+        auto compiler = createMetalStitchCompiler(1, diagnostic);
+        return compiler != nullptr;
+    }();
+    return available;
+}
+
 class MetalGPUExecutionEngine final : public GPUExecutionEngine {
 public:
     MetalGPUExecutionEngine() {
@@ -268,8 +279,9 @@ public:
         result.sharedEvents = sharedEventProbe_ != nil;
         result.batchedDispatch = result.available && result.sharedEvents;
         result.hotBlockCompilation = result.available && result.runtimeMetalCompilation;
-        result.indirectCompute = result.hotBlockCompilation;
-        result.dynamicFunctions = false;
+        result.registerDataflow = result.hotBlockCompilation && result.batchedDispatch;
+        result.indirectCompute = result.hotBlockCompilation && result.batchedDispatch;
+        result.dynamicFunctions = result.available && functionStitchingAvailable();
         result.residencySets = false;
         result.threadExecutionWidth = pipeline_ == nil
             ? 0
