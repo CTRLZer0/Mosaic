@@ -13,9 +13,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 #include <mosaic/legacy32/AOT32AArch64Emitter.h>
+#include <mosaic/legacy32/AOT32Diagnostics.h>
 #include <mosaic/legacy32/AOT32GraphBuilder.h>
 #include <mosaic/legacy32/AOT32Image.h>
 #include <mosaic/legacy32/Dyld32ImageSetLoader.h>
@@ -46,6 +48,11 @@ struct AOT32CompileReport {
     size_t compiledBlockCount = 0;
     uint64_t dyldBindOperationCount = 0;
     ObjC32MetadataReport objectiveCMetadata;
+
+    // Diagnostic-only metadata. Duplicate keys are retained when independent
+    // sources prove the same target, making compatibility reports explain why
+    // a block was expected to exist without affecting artifact lookup/hot paths.
+    std::vector<AOT32SeedProvenanceRecord> seedProvenance;
 };
 
 class AOT32Compiler {
