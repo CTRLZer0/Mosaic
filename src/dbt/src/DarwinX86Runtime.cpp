@@ -147,14 +147,14 @@ core::Status DarwinX86Runtime::run(TranslatedExecutionSession& session,
         status = session.executeOne(state, decision);
         if (!status) return status;
 
-        if (decision.action == DispatchAction::MissingTarget) {
+        if (decision.action == DispatchAction::AOTCoverageFailure) {
             result.executedBlocks = step;
             result.guestPC = decision.guestPC;
             if (decision.guestPC == kReturnSentinel) {
                 result.reason = DarwinX86StopReason::Returned;
                 result.exitCode = static_cast<int32_t>(state.host.gpr[rax]);
             } else {
-                result.reason = DarwinX86StopReason::MissingTarget;
+                result.reason = DarwinX86StopReason::AOTCoverageFailure;
             }
             return core::Status::ok();
         }
