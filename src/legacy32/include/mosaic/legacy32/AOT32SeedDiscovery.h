@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include <mosaic/core/Status.h>
@@ -20,36 +21,52 @@ namespace mosaic::legacy32 {
 
 class AOT32SeedDiscovery {
 public:
-    // Adds all LC_FUNCTION_STARTS entries already decoded into ImageInfo.
-    // The graph builder performs final deduplication with branch-discovered
-    // blocks, so callers can safely combine multiple metadata sources.
+    // Adds LC_FUNCTION_STARTS entries for an image materialized at `slide`.
     static core::Status appendFunctionStarts(const loader::ImageInfo& image,
+                                             int64_t slide,
                                              std::vector<AOT32BlockKey>& seeds);
+    static core::Status appendFunctionStarts(const loader::ImageInfo& image,
+                                             std::vector<AOT32BlockKey>& seeds) {
+        return appendFunctionStarts(image, 0, seeds);
+    }
 
     // Adds executable symbols decoded from the Mach-O export trie. Data,
     // absolute, thread-local and re-export entries are ignored deliberately;
     // exported code and resolver functions become immutable AOT candidates.
     static core::Status appendExports(const loader::ImageInfo& image,
+                                      int64_t slide,
                                       std::vector<AOT32BlockKey>& seeds);
+    static core::Status appendExports(const loader::ImageInfo& image,
+                                      std::vector<AOT32BlockKey>& seeds) {
+        return appendExports(image, 0, seeds);
+    }
 
-    // Adds function pointers stored in __mod_init_func sections from the
-    // materialized guest image. ARM's historical low bit is normalized into
-    // explicit Thumb mode before the seed reaches graph discovery.
-    //
-    // This intentionally consumes guest memory rather than raw file bytes so
-    // future dyld rebase/fixup application can happen before seed discovery
-    // without changing this API.
+    // Adds function pointers stored in __mod_init_func sections from materialized
+    // guest memory. Section addresses are relocated by `slide`; function pointer
+    // values are already rebased in guest memory and are not slid twice.
     static core::Status appendModuleInitializers(const GuestAddressSpace& memory,
                                                  const loader::ImageInfo& image,
+                                                 int64_t slide,
                                                  std::vector<AOT32BlockKey>& seeds);
+    static core::Status appendModuleInitializers(const GuestAddressSpace& memory,
+                                                 const loader::ImageInfo& image,
+                                                 std::vector<AOT32BlockKey>& seeds) {
+        return appendModuleInitializers(memory, image, 0, seeds);
+    }
 
-    // Adds every guest Objective-C IMP discovered from ObjC2 class/metaclass and
-    // category metadata. Relative method lists remain fail-closed until their
-    // encoding has a dedicated bounded decoder.
+    // Adds guest Objective-C IMPs discovered from the slid materialized image.
+    // Pointer fields returned by the scanner are already runtime addresses.
+    static core::Status appendObjectiveCIMPs(const GuestAddressSpace& memory,
+                                             const loader::ImageInfo& image,
+                                             int64_t slide,
+                                             std::vector<AOT32BlockKey>& seeds,
+                                             ObjC32MetadataReport* report = nullptr);
     static core::Status appendObjectiveCIMPs(const GuestAddressSpace& memory,
                                              const loader::ImageInfo& image,
                                              std::vector<AOT32BlockKey>& seeds,
-                                             ObjC32MetadataReport* report = nullptr);
+                                             ObjC32MetadataReport* report = nullptr) {
+        return appendObjectiveCIMPs(memory, image, 0, seeds, report);
+    }
 };
 
 }  // namespace mosaic::legacy32
