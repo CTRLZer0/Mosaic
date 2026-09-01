@@ -47,16 +47,25 @@ Last structural update: 2026-09-01.
 ### Static target discovery
 
 - [x] `LC_FUNCTION_STARTS` decoding and AOT graph seeding.
+- [x] Bounded ARM32 `LC_DYLD_EXPORTS_TRIE` / dyld-info export decoding.
+- [x] Executable regular exports and resolver functions become AOT seeds; data/absolute/TLV/re-export entries do not.
 - [x] `__mod_init_func` function-pointer seeding from materialized guest memory.
+- [x] ObjC2 ARM32 `__objc_classlist` / `__objc_nlclslist` scanning.
+- [x] ObjC2 ARM32 class + metaclass `class_ro_t -> baseMethods` IMP discovery.
+- [x] ObjC2 ARM32 `__objc_catlist` / `__objc_nlcatlist` instance/class method IMP discovery.
+- [x] Relative Objective-C method-list encodings fail closed instead of being guessed.
 - [x] Static seed deduplication through canonical `(PC, mode)` graph identity.
 - [x] Executable-range and instruction-mode validation for metadata-derived targets.
 
 ### Production preparation pipeline
 
-- [x] `AOT32Compiler` orchestrates `ImageLoader -> target discovery -> graph build -> link -> validate`.
+- [x] `AOT32Compiler` orchestrates `ImageLoader -> metadata decode -> target discovery -> graph build -> link -> validate`.
 - [x] `AOT32Compiler::compileExecutableToFile` persists only a fully linked/validated artifact.
 - [x] Entry instruction mode must be statically proven; ambiguous entry mode fails preparation.
-- [x] End-to-end synthetic Mach-O contract covers inspector, thread state, function starts, graph, linker, serialization and artifact read-back.
+- [x] Compiler report records function-start, export, initializer and Objective-C IMP seed counts.
+- [x] Compiler report records Objective-C class/category/method traversal statistics for future manifests/diagnostics.
+- [x] End-to-end synthetic Mach-O contract covers inspector, thread state, function starts, export trie, graph, linker, serialization and artifact read-back.
+- [x] Dedicated Objective-C metadata contract covers class, metaclass, category, duplicate IMP deduplication and fail-closed relative method lists.
 
 ### Darwin / Objective-C compatibility groundwork
 
@@ -71,6 +80,7 @@ Last structural update: 2026-09-01.
 ## Wired but not yet considered production-complete
 
 - [ ] **Objective-C bridge on a physical device.** Contracts exist, but real UIKit/Foundation message traffic, blocks, callbacks and exceptional signatures still need device validation.
+- [ ] **Pointer-bearing metadata after dyld transformations.** Initializer/ObjC scanning consumes materialized guest memory by design, but classic rebasing/binding/chained fixups are not yet applied. Current coverage therefore describes preferred-address main-image metadata, not arbitrary slid dependency images.
 - [ ] **Darwin process personality parity.** Commpage and initial stack are implemented; more observable iOS 10.x process state must be compared against real historical binaries.
 - [ ] **AArch64 emitter coverage.** Core forms are implemented, but unsupported ARM/Thumb/VFP/NEON instructions still intentionally fail AOT preparation.
 - [ ] **Runner integration.** The compiler/artifact path must be called by Mosaic mobile guest preparation and consumed by the generation-bound runner.
@@ -83,12 +93,13 @@ These items are required before Mosaic can claim that arbitrary valid indirect b
 - [ ] Apply classic dyld rebase opcodes before reading pointer-bearing metadata.
 - [ ] Apply classic bind / weak-bind / lazy-bind metadata where required by the preparation model.
 - [ ] Decode chained fixups for ARM32 images that contain them.
-- [ ] Add exported-function targets as AOT seeds where the export kind denotes executable code.
-- [ ] Parse Objective-C class/category/method metadata and seed every guest IMP.
-- [ ] Parse Objective-C protocol/default implementation targets where executable pointers can escape indirectly.
+- [x] Add executable export targets and resolver functions as AOT seeds.
+- [x] Parse absolute ObjC2 class/metaclass/category method metadata and seed guest IMPs.
+- [ ] Decode relative Objective-C method-list encodings if a supported ARM32 corpus actually contains them.
 - [ ] Seed C/C++ constructor tables beyond `__mod_init_func` where historical toolchains use alternate sections.
-- [ ] Evaluate safe discovery of vtable/function-pointer targets without treating arbitrary data as executable code.
-- [ ] Add explicit diagnostics listing which static source caused each seed and which unresolved indirect target failed at runtime.
+- [ ] Evaluate safe discovery of C++ vtable/function-pointer targets without treating arbitrary data as executable code.
+- [ ] Add explicit provenance for every seed (`entry`, CFG, function-start, export, initializer, ObjC IMP, future source) to compiler diagnostics/artifact manifest.
+- [ ] Add unresolved-indirect-target diagnostics that report exact `(PC, mode)`, source block and available seed provenance.
 
 ## Remaining work — loader / dyld
 
@@ -129,7 +140,8 @@ These items are required before Mosaic can claim that arbitrary valid indirect b
 
 ## Remaining work — Objective-C / frameworks
 
-- [ ] Seed every guest Objective-C IMP before launch.
+- [x] Seed absolute ObjC2 guest IMPs declared by classes, metaclasses and categories before launch.
+- [ ] Decode any relative ObjC method-list form proven necessary by the regression corpus.
 - [ ] Validate `objc_msgSend` family variants and struct/floating return conventions used by ARM32 callers.
 - [ ] Validate blocks and block-copy/dispose helpers across 32/64-bit ABI boundaries.
 - [ ] Validate variadic Objective-C/C APIs or explicitly reject unsupported signatures.
@@ -145,8 +157,8 @@ These items are required before Mosaic can claim that arbitrary valid indirect b
 - [ ] Reject stale artifacts when any compiler/runtime contract changes.
 - [ ] Make artifact persistence atomic (`temporary -> fsync -> rename`) before production use.
 - [ ] Add an artifact manifest with seed-source statistics and unsupported-instruction diagnostics.
-- [ ] Fuzz Mach-O32, ULEB128, dyld metadata and AOT32 artifact parsers.
-- [ ] Add allocation/size caps to every newly introduced metadata table.
+- [ ] Fuzz Mach-O32, ULEB128, export-trie, ObjC metadata, dyld metadata and AOT32 artifact parsers.
+- [x] Apply explicit entry/list/depth/count caps to the new function-start/export/initializer/ObjC metadata paths.
 - [ ] Audit every runtime code path for accidental JIT/WX behavior.
 - [ ] Verify all runtime indirect dispatches can only resolve immutable artifact blocks.
 - [ ] Verify generation teardown invalidates Objective-C proxy/callback state.
@@ -182,12 +194,33 @@ Do **not** remove draft status until all of the following are true:
 
 - [ ] The mobile preparation path invokes `AOT32Compiler` for ARM32 guests.
 - [ ] The runner consumes a signed/staged immutable AOT32 artifact with no runtime translation fallback.
-- [ ] Static target discovery includes function starts, initializers, exports and Objective-C IMPs after required rebasing/fixups.
+- [ ] Static target discovery includes function starts, initializers, exports and Objective-C IMPs **after required rebasing/fixups** for every loaded image.
 - [ ] The minimum instruction subset required by the selected validation applications compiles without per-app decoder hacks.
 - [ ] Darwin/Objective-C startup reaches UIKit through the shared Mosaic runtime/window/input backend.
 - [ ] At least one real historical ARM32 UIKit app reaches a usable first window on a physical modern iOS/iPadOS device.
 - [ ] W^X / no-JIT / generation-isolation invariants are re-audited after runner integration.
 - [ ] CI is executing the tests rather than failing before job steps are scheduled.
+
+## Development log
+
+### 2026-09-01 — target-discovery expansion
+
+- Added bounded ARM32 export-trie decoding and executable export/resolver seeds.
+- Added bounded ObjC2 metadata scanning for classes, metaclasses and categories.
+- Added Objective-C IMP seeds to the production `AOT32Compiler` pipeline and compile report.
+- Added a dedicated Objective-C metadata contract, including duplicate IMP canonicalization and fail-closed relative lists.
+- Kept rebase/bind/fixup support explicitly open: pointer-bearing metadata is not considered globally complete until those transformations precede scanning for every loaded image.
+
+### 2026-09-01 — static target completeness + Darwin bootstrap
+
+- Added `LC_FUNCTION_STARTS` decoding and canonical ARM/Thumb seed generation.
+- Extended graph discovery with immutable static seeds for indirect-call coverage.
+- Added complete `LC_UNIXTHREAD` state decoding; CPSR.T is no longer guessed.
+- Added Darwin32 commpage personality and guarded guest stack.
+- Added Darwin dyld-style `argc/argv/envp/apple` initial stack builder.
+- Added `__mod_init_func` target discovery from materialized guest memory.
+- Added `AOT32Compiler` as the single end-to-end preparation orchestrator.
+- Added focused and end-to-end contracts for the new boundaries.
 
 ## Development discipline
 
