@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-09-01 — route signed translated carriers through the executor-only AOT runtime.
  * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
@@ -246,10 +247,23 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                     try self.writeProgress(
                         phase: "symbols",
-                        message: "Mach-O caricato; ricerca dell’entry point…",
+                        message: "Mach-O caricato; risoluzione del percorso di esecuzione…",
                         startedAt: startedAt,
                         to: responseURL
                     )
+
+                    if let translatedExit = try MosaicTranslatedRuntimeBridge.runIfCarrier(
+                        executablePath: executableURL.path,
+                        argumentStrings: [executableURL.path] + guestArguments,
+                        environment: environ
+                    ) {
+                        let diagnostic = "[MosaicRunner] carrier x86-64 eseguito dal runtime AOT-only; exit=\(translatedExit)\n"
+                        diagnostic.withCString { bytes in
+                            _ = write(STDERR_FILENO, bytes, strlen(bytes))
+                        }
+                        return translatedExit
+                    }
+
                     guard let symbol = dlsym(handle, "main") else {
                         throw self.runnerError("Il guest non esporta il simbolo main.")
                     }
