@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Original Mosaic AOT32 work. This dispatcher never translates or generates
- * code at runtime; it can only select blocks already present in an artifact.
+ * code at runtime; it can only select blocks already present in an artifact or
+ * invoke an explicitly registered non-code external runtime target.
  */
 #pragma once
 
@@ -14,6 +15,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/legacy32/AOT32Diagnostics.h>
 #include <mosaic/legacy32/AOT32ExecutionABI.h>
+#include <mosaic/legacy32/AOT32ExternalRuntime.h>
 #include <mosaic/legacy32/AOT32Image.h>
 #include <mosaic/legacy32/Darwin32Syscall.h>
 
@@ -38,7 +40,8 @@ public:
         const AOT32RuntimeExit& exit,
         Darwin32SyscallDispatcher& syscalls,
         AOT32DispatchDecision& decision,
-        std::span<const AOT32SeedProvenanceRecord> provenance = {});
+        std::span<const AOT32SeedProvenanceRecord> provenance = {},
+        AOT32ExternalRuntime* externalRuntime = nullptr);
 };
 
 }  // namespace mosaic::legacy32
