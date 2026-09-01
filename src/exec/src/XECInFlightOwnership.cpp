@@ -97,6 +97,18 @@ void XECInFlightOwnership::release(uint64_t ticket,
     }
 }
 
+size_t XECInFlightOwnership::releaseContextsOwnedByTicket(uint64_t ticket) noexcept {
+    if (ticket == 0) return 0;
+    size_t released = 0;
+    for (auto& ownerTicket : owners_) {
+        if (ownerTicket != ticket) continue;
+        ownerTicket = 0;
+        ++released;
+    }
+    ownedContextCount_ -= std::min(ownedContextCount_, released);
+    return released;
+}
+
 void XECInFlightOwnership::reset() noexcept {
     std::fill(owners_.begin(), owners_.end(), 0);
     std::fill(validationStamps_.begin(), validationStamps_.end(), 0);
