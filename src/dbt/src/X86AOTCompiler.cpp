@@ -15,7 +15,6 @@
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MachOLoader.h>
-#include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::dbt {
 namespace {
@@ -131,16 +130,23 @@ core::Status X86AOTCompiler::compileMachOImageUnpublished(
     TranslatedAOTImageRole role,
     uint64_t guestLoadAddress,
     X86AOTCompileReport& report) const {
-    report = {};
-    loader::MachOLoader loader;
     loader::MappedImage image;
-    auto status = loader.materializeImage(imagePath, guestLoadAddress, image);
+    auto status = loader::MachOLoader().materializeImage(imagePath, guestLoadAddress, image);
     if (!status) return status;
+    return compileMappedImageUnpublished(image, unpublishedPath, role, report);
+}
+
+core::Status X86AOTCompiler::compileMappedImageUnpublished(
+    const loader::MappedImage& image,
+    const std::string& unpublishedPath,
+    TranslatedAOTImageRole role,
+    X86AOTCompileReport& report) const {
+    report = {};
     if (image.info().architecture != loader::Architecture::X86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "x86 AOT compiler requires an x86_64 Mach-O image");
     }
-    status = validateRole(image, role);
+    auto status = validateRole(image, role);
     if (!status) return status;
 
     X86AOTCompileReport result;
