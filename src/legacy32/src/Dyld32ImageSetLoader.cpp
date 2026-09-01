@@ -217,7 +217,7 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
         return invalid("ARM32 main image has no materialized entry point");
     }
     prepared.layouts[0].slide = 0;
-    prepared.entryAddress = *mainImage.entryAddress;
+    prepared.entryAddress = *mainImage.entryAddress & ~uint32_t{1U};
     prepared.images.push_back(std::move(mainImage));
 
     std::optional<loader::Arm32InitialThreadState> threadState;
@@ -233,8 +233,10 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
         prepared.initialThreadState = convertThreadState(*threadState);
         if (prepared.initialThreadState->pc != prepared.entryAddress) {
             rollbackAll(memory, prepared.images);
-            return invalid("ARM32 LC_UNIXTHREAD PC disagrees with materialized main entry");
+            return invalid("ARM32 LC_UNIXTHREAD PC disagrees with canonical materialized main entry");
         }
+        // LC_UNIXTHREAD is authoritative for canonical PC and ARM/Thumb state.
+        prepared.entryAddress = prepared.initialThreadState->pc;
     }
 
     uint64_t searchCursor = config.dylibRegionStart;
