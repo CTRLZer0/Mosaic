@@ -30,6 +30,9 @@ class TranslatedDispatcher {
 public:
     static DispatchDecision entry(const TranslatedAOTDescription& artifact);
 
+    static const TranslatedAOTBlockDescriptor* findBlock(
+        const TranslatedAOTDescription& artifact, uint64_t guestPC);
+
     static core::Status complete(
         const TranslatedAOTBlockDescriptor& block,
         uint64_t dynamicTarget,

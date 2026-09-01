@@ -5,6 +5,7 @@
  */
 #include <array>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,10 +15,13 @@
 
 #include <mosaic/codegen/AArch64Encoder.h>
 #include <mosaic/dbt/TranslatedDispatcher.h>
+#include <mosaic/dbt/TranslatedExecutionSession.h>
 #include <mosaic/dbt/TranslatedMachOCarrier.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/dbt/TranslationProfile.h>
 #include <mosaic/dbt/X86_64Decoder.h>
+#include <mosaic/exec/AArch64ExecutionABI.h>
+#include <mosaic/exec/GuestAddressBias.h>
 #include <mosaic/loader/MachOLoader.h>
 
 namespace {
@@ -85,6 +89,22 @@ int main() {
     require(static_cast<bool>(AArch64Encoder::subImmediate64(4, 4, 8, word)) &&
                 word == 0xd1002084U,
             "shared AArch64 stack decrement encoding is deterministic");
+    require(static_cast<bool>(AArch64Encoder::addRegister64(
+                mosaic::exec::kAArch64AddressScratchRegister, 4,
+                mosaic::exec::kAArch64GuestAddressBiasRegister, word)) &&
+                word == 0x8b1c0091U,
+            "shared AArch64 encoder materializes guest->host addresses deterministically");
+
+    {
+        std::array<uint8_t, 32> hostBytes{};
+        mosaic::exec::GuestAddressBias bias;
+        require(static_cast<bool>(mosaic::exec::GuestAddressBias::create(
+                    0x1000, hostBytes.data(), bias)),
+                "guest address bias initializes from one guest/host anchor");
+        require(bias.hostPointer<uint8_t>(0x1008) == hostBytes.data() + 8 &&
+                    bias.guestPointer(hostBytes.data() + 12) == 0x100c,
+                "guest address bias is reversible for runtime-owned allocations");
+    }
 
     {
         const std::array<uint8_t, 14> guest{
@@ -95,11 +115,12 @@ int main() {
         require(static_cast<bool>(engine.translateBlock(guest, 0x4000, block)),
                 "translation engine emits a bounded x86 basic block");
         require(block.guestSize == 13 && block.exitKind == BlockExitKind::Return &&
-                    block.dynamicTargetHostRegister == kDispatcherTargetRegister,
+                    block.dynamicTargetHostRegister ==
+                        mosaic::exec::kAArch64DynamicTargetRegister,
                 "guest RET is represented as a dispatcher exit, not host RET semantics");
         require(!block.hostWords.empty() &&
                     block.hostWords.back() == AArch64Encoder::ret(),
-                "translated fragment returns to the Mosaic dispatcher");
+                "translated fragment returns to the Mosaic invoker");
     }
     {
         const std::array<uint8_t, 5> call{0xe8, 0x05, 0x00, 0x00, 0x00};
@@ -110,18 +131,22 @@ int main() {
         require(block.exitKind == BlockExitKind::DirectCall &&
                     block.exitTarget == 0x500a && block.guestSize == 5,
                 "direct CALL target and return-PC boundary are preserved");
-        require(block.hostWords.size() >= 4 &&
+        require(block.hostWords.size() >= 5 &&
                     block.hostWords.back() == AArch64Encoder::ret(),
-                "direct CALL pushes a guest return address before dispatcher exit");
+                "direct CALL translates guest RSP through the shared address bias");
     }
 
     {
         TranslatedAOTDescription artifact;
         artifact.header.guestEntryPC = 0x7000;
+        TranslatedAOTBlockDescriptor lookup;
+        lookup.guestPC = 0x7000;
+        artifact.blocks.push_back(lookup);
         DispatchDecision decision = TranslatedDispatcher::entry(artifact);
         require(decision.action == DispatchAction::ExecuteTranslatedBlock &&
-                    decision.guestPC == 0x7000,
-                "generic dispatcher starts from the artifact guest entry PC");
+                    decision.guestPC == 0x7000 &&
+                    TranslatedDispatcher::findBlock(artifact, 0x7000) == &artifact.blocks.front(),
+                "generic dispatcher owns the shared sorted guest-PC lookup");
 
         TranslatedAOTBlockDescriptor direct;
         direct.exitKind = static_cast<uint32_t>(BlockExitKind::DirectJump);
@@ -133,7 +158,7 @@ int main() {
 
         TranslatedAOTBlockDescriptor returned;
         returned.exitKind = static_cast<uint32_t>(BlockExitKind::Return);
-        returned.dynamicTargetHostRegister = kDispatcherTargetRegister;
+        returned.dynamicTargetHostRegister = mosaic::exec::kAArch64DynamicTargetRegister;
         require(static_cast<bool>(TranslatedDispatcher::complete(returned, 0x7200, decision)) &&
                     decision.action == DispatchAction::ExecuteTranslatedBlock &&
                     decision.guestPC == 0x7200,
@@ -148,41 +173,67 @@ int main() {
                 "generic dispatcher exposes ABI transitions without handling them itself");
     }
 
+    TranslatedAOTDescription runtimeArtifact;
+    runtimeArtifact.header.guestISA = static_cast<uint8_t>(GuestISA::X86_64);
+    runtimeArtifact.header.hostISA = static_cast<uint8_t>(HostISA::AArch64);
+    runtimeArtifact.header.binaryFormat = static_cast<uint8_t>(GuestBinaryFormat::MachO64);
+    runtimeArtifact.header.guestABI = static_cast<uint8_t>(GuestABI::DarwinX86_64);
+    runtimeArtifact.header.guestBase = 0x1000;
+    runtimeArtifact.header.guestImageSize = 16;
+    runtimeArtifact.header.guestEntryPC = 0x1000;
+    runtimeArtifact.header.blockTableOffset = sizeof(TranslatedAOTHeader);
+    runtimeArtifact.header.blockCount = 1;
+    runtimeArtifact.header.codeOffset = kTranslatedAOTAlignment;
+    runtimeArtifact.header.codeSize = sizeof(uint32_t);
+    runtimeArtifact.header.codeMappingSize = kTranslatedAOTAlignment;
+    runtimeArtifact.header.guestPayloadOffset = 2 * kTranslatedAOTAlignment;
+    runtimeArtifact.header.guestPayloadSize = 16;
+
+    TranslatedAOTBlockDescriptor runtimeDescriptor;
+    runtimeDescriptor.guestPC = 0x1000;
+    runtimeDescriptor.guestSize = 1;
+    runtimeDescriptor.exitKind = static_cast<uint32_t>(BlockExitKind::Return);
+    runtimeDescriptor.hostCodeOffset = 0;
+    runtimeDescriptor.hostCodeSize = sizeof(uint32_t);
+    runtimeDescriptor.dynamicTargetHostRegister =
+        mosaic::exec::kAArch64DynamicTargetRegister;
+    runtimeArtifact.blocks.push_back(runtimeDescriptor);
+
+    const uint32_t nativeWord = AArch64Encoder::ret();
+    const auto* nativeBytes = reinterpret_cast<const uint8_t*>(&nativeWord);
+    const std::span<const uint8_t> runtimeCode(nativeBytes, sizeof(nativeWord));
+    std::array<uint8_t, 16> runtimeGuest{};
+    std::vector<uint8_t> runtimeMetadata(
+        sizeof(TranslatedAOTHeader) + sizeof(TranslatedAOTBlockDescriptor));
+    std::memcpy(runtimeMetadata.data(), &runtimeArtifact.header,
+                sizeof(runtimeArtifact.header));
+    std::memcpy(runtimeMetadata.data() + sizeof(runtimeArtifact.header),
+                runtimeArtifact.blocks.data(), sizeof(TranslatedAOTBlockDescriptor));
+
+    {
+        TranslatedExecutionSession session;
+        require(static_cast<bool>(session.initialize(runtimeMetadata, runtimeCode,
+                                                     runtimeGuest)),
+                "translated execution session consumes carrier regions directly");
+        TranslatedExecutionState state;
+        require(static_cast<bool>(session.reset(state)) &&
+                    state.guestPC == runtimeArtifact.header.guestEntryPC &&
+                    session.addressBias().hostPointer<uint8_t>(
+                        runtimeArtifact.header.guestBase) == runtimeGuest.data(),
+                "execution reset installs entry PC and the shared guest address transform");
+        state.guestPC = 0x9999;
+        DispatchDecision missing;
+        require(static_cast<bool>(session.executeOne(state, missing)) &&
+                    missing.action == DispatchAction::MissingTarget &&
+                    missing.guestPC == 0x9999,
+                "missing translated PCs remain a first-class runtime fallback path");
+    }
+
 #if defined(__APPLE__)
     {
-        TranslatedAOTDescription artifact;
-        artifact.header.guestISA = static_cast<uint8_t>(GuestISA::X86_64);
-        artifact.header.hostISA = static_cast<uint8_t>(HostISA::AArch64);
-        artifact.header.binaryFormat = static_cast<uint8_t>(GuestBinaryFormat::MachO64);
-        artifact.header.guestABI = static_cast<uint8_t>(GuestABI::DarwinX86_64);
-        artifact.header.guestBase = 0x1000;
-        artifact.header.guestImageSize = 16;
-        artifact.header.guestEntryPC = 0x1000;
-        artifact.header.blockTableOffset = sizeof(TranslatedAOTHeader);
-        artifact.header.blockCount = 1;
-        artifact.header.codeOffset = kTranslatedAOTAlignment;
-        artifact.header.codeSize = sizeof(uint32_t);
-        artifact.header.codeMappingSize = kTranslatedAOTAlignment;
-        artifact.header.guestPayloadOffset = 2 * kTranslatedAOTAlignment;
-        artifact.header.guestPayloadSize = 16;
-
-        TranslatedAOTBlockDescriptor descriptor;
-        descriptor.guestPC = 0x1000;
-        descriptor.guestSize = 1;
-        descriptor.exitKind = static_cast<uint32_t>(BlockExitKind::Return);
-        descriptor.hostCodeOffset = 0;
-        descriptor.hostCodeSize = sizeof(uint32_t);
-        descriptor.dynamicTargetHostRegister = kDispatcherTargetRegister;
-        artifact.blocks.push_back(descriptor);
-
-        const uint32_t nativeWord = AArch64Encoder::ret();
-        const auto* nativeBytes = reinterpret_cast<const uint8_t*>(&nativeWord);
-        const std::span<const uint8_t> code(nativeBytes, sizeof(nativeWord));
-        const std::array<uint8_t, 16> guest{};
-
         TranslatedMachOCarrierResult carrier;
         require(static_cast<bool>(TranslatedMachOCarrierBuilder().build(
-                    artifact, code, guest, {}, carrier)),
+                    runtimeArtifact, runtimeCode, runtimeGuest, {}, carrier)),
                 "translated artifact packages into a reusable native Mach-O carrier");
         require(carrier.image.sections.size() == 3 &&
                     carrier.image.linkEditFileOffset % kTranslatedAOTAlignment == 0,

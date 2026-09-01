@@ -8,10 +8,14 @@
 #include <limits>
 #include <utility>
 
-#include <mosaic/dbt/AArch64Encoder.h>
+#include <mosaic/codegen/AArch64Encoder.h>
+#include <mosaic/exec/AArch64ExecutionABI.h>
 
 namespace mosaic::dbt {
 namespace {
+
+using codegen::AArch64Encoder;
+using codegen::emitMoveImmediate64;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -41,6 +45,17 @@ core::Status copyRegister(uint8_t destination, uint8_t source,
                       word, words);
 }
 
+core::Status materializeHostAddress(uint8_t guestAddressRegister,
+                                    std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::addRegister64(exec::kAArch64AddressScratchRegister,
+                                      guestAddressRegister,
+                                      exec::kAArch64GuestAddressBiasRegister,
+                                      word),
+        word, words);
+}
+
 }  // namespace
 
 core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestBytes,
@@ -60,7 +75,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
     block.guestSize = decoded.guestSize;
     block.exitKind = decoded.exitKind;
     block.exitTarget = decoded.exitTarget;
-    block.hostWords.reserve(decoded.instructions.size() * 3U + 1U);
+    block.hostWords.reserve(decoded.instructions.size() * 4U + 1U);
 
     uint32_t word = 0;
     for (const auto& instruction : decoded.instructions) {
@@ -91,6 +106,8 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
             case X86Opcode::LeaRipRelative:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
+                // Keep guest pointers in guest virtual-address form. Memory
+                // dereferences apply the runtime bias separately.
                 status = emitMoveImmediate64(destination, instruction.immediate,
                                              block.hostWords);
                 if (!status) return status;
@@ -99,21 +116,27 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
             case X86Opcode::PushRegister64:
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
-                // PUSH RSP reads the pre-decrement value. Preserve it in the
-                // dispatcher scratch register before updating guest RSP.
+                // PUSH RSP stores the pre-decrement guest value. X16 is a
+                // translated-execution scratch register, never guest state.
                 if (instruction.source == X86Register::RSP) {
-                    status = copyRegister(kDispatcherTargetRegister, source,
-                                          block.hostWords);
+                    status = copyRegister(exec::kAArch64DynamicTargetRegister,
+                                          source, block.hostWords);
                     if (!status) return status;
-                    source = kDispatcherTargetRegister;
+                    source = exec::kAArch64DynamicTargetRegister;
                 }
                 status = appendWord(
                     AArch64Encoder::subImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister, 8U, word),
+                                                   assignment.guestStackRegister,
+                                                   8U, word),
                     word, block.hostWords);
                 if (!status) return status;
+                status = materializeHostAddress(assignment.guestStackRegister,
+                                                block.hostWords);
+                if (!status) return status;
                 status = appendWord(
-                    AArch64Encoder::store64(source, assignment.guestStackRegister, 0U, word),
+                    AArch64Encoder::store64(source,
+                                            exec::kAArch64AddressScratchRegister,
+                                            0U, word),
                     word, block.hostWords);
                 if (!status) return status;
                 break;
@@ -121,33 +144,38 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
             case X86Opcode::PopRegister64:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
+                status = materializeHostAddress(assignment.guestStackRegister,
+                                                block.hostWords);
+                if (!status) return status;
                 if (instruction.destination == X86Register::RSP) {
-                    // POP RSP reads from the old top, increments RSP, then
-                    // writes the popped value to RSP. Use X16 so the load base
-                    // cannot be destroyed before the architectural update.
                     status = appendWord(
-                        AArch64Encoder::load64(kDispatcherTargetRegister,
-                                               assignment.guestStackRegister, 0U, word),
+                        AArch64Encoder::load64(exec::kAArch64DynamicTargetRegister,
+                                               exec::kAArch64AddressScratchRegister,
+                                               0U, word),
                         word, block.hostWords);
                     if (!status) return status;
                     status = appendWord(
                         AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                       assignment.guestStackRegister, 8U, word),
+                                                       assignment.guestStackRegister,
+                                                       8U, word),
                         word, block.hostWords);
                     if (!status) return status;
                     status = copyRegister(assignment.guestStackRegister,
-                                          kDispatcherTargetRegister,
+                                          exec::kAArch64DynamicTargetRegister,
                                           block.hostWords);
                     if (!status) return status;
                     break;
                 }
                 status = appendWord(
-                    AArch64Encoder::load64(destination, assignment.guestStackRegister, 0U, word),
+                    AArch64Encoder::load64(destination,
+                                           exec::kAArch64AddressScratchRegister,
+                                           0U, word),
                     word, block.hostWords);
                 if (!status) return status;
                 status = appendWord(
                     AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister, 8U, word),
+                                                   assignment.guestStackRegister,
+                                                   8U, word),
                     word, block.hostWords);
                 if (!status) return status;
                 break;
@@ -158,34 +186,44 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                     return invalid("x86 call return address overflows");
                 }
                 const uint64_t returnPC = instruction.pc + instruction.length;
-                status = emitMoveImmediate64(kDispatcherTargetRegister, returnPC,
-                                             block.hostWords);
+                status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                             returnPC, block.hostWords);
                 if (!status) return status;
                 status = appendWord(
                     AArch64Encoder::subImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister, 8U, word),
+                                                   assignment.guestStackRegister,
+                                                   8U, word),
                     word, block.hostWords);
                 if (!status) return status;
+                status = materializeHostAddress(assignment.guestStackRegister,
+                                                block.hostWords);
+                if (!status) return status;
                 status = appendWord(
-                    AArch64Encoder::store64(kDispatcherTargetRegister,
-                                            assignment.guestStackRegister, 0U, word),
+                    AArch64Encoder::store64(exec::kAArch64DynamicTargetRegister,
+                                            exec::kAArch64AddressScratchRegister,
+                                            0U, word),
                     word, block.hostWords);
                 if (!status) return status;
                 break;
             }
 
             case X86Opcode::Return:
+                status = materializeHostAddress(assignment.guestStackRegister,
+                                                block.hostWords);
+                if (!status) return status;
                 status = appendWord(
-                    AArch64Encoder::load64(kDispatcherTargetRegister,
-                                           assignment.guestStackRegister, 0U, word),
+                    AArch64Encoder::load64(exec::kAArch64DynamicTargetRegister,
+                                           exec::kAArch64AddressScratchRegister,
+                                           0U, word),
                     word, block.hostWords);
                 if (!status) return status;
                 status = appendWord(
                     AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister, 8U, word),
+                                                   assignment.guestStackRegister,
+                                                   8U, word),
                     word, block.hostWords);
                 if (!status) return status;
-                block.dynamicTargetHostRegister = kDispatcherTargetRegister;
+                block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
                 break;
 
             case X86Opcode::JumpRelative:
@@ -197,9 +235,8 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
         }
     }
 
-    // Every translated fragment is invoked with BLR by the future dispatcher.
-    // Guest RET is represented by BlockExitKind::Return and never maps to the
-    // host link register; this RET only returns the fragment to Mosaic.
+    // Every fragment is entered by the shared AArch64 invoker with BLR. Guest
+    // RET remains explicit metadata; this host RET only returns to Mosaic.
     block.hostWords.push_back(AArch64Encoder::ret());
     out = std::move(block);
     return core::Status::ok();
