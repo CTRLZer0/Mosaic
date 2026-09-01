@@ -8,6 +8,7 @@
  * kernels. Linear blocks keep guest registers in private shader registers;
  * register-dataflow blocks use a cooperative threadgroup register file.
  * Changelog:
+ * - 2026-09-01: reuse the shared Metal XIR ABI/memory source across all tiers.
  * - 2026-09-01: reuse canonical XIR content identity for all Metal artifacts.
  * - 2026-09-01: eliminate per-op device-memory register traffic in hot blocks.
  * - 2026-09-01: add explicit register-dataflow Metal lowering.
@@ -18,6 +19,8 @@
 #include <mosaic/exec/XIRAnalysis.h>
 #include <mosaic/exec/XIRDataflow.h>
 #include <mosaic/exec/XIRRegisterUsage.h>
+
+#include "MetalXIRSharedSource.h"
 
 #include <iomanip>
 #include <sstream>
@@ -57,39 +60,6 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
         case exec::XIRValidationError::InvalidBranchTarget: out << "invalid branch target"; break;
     }
     return out.str();
-}
-
-void emitSharedTypes(std::ostringstream& source) {
-    source << "#include <metal_stdlib>\n"
-           << "using namespace metal;\n\n"
-           << "struct XECMachineState {\n"
-           << "    ulong registers[32];\n"
-           << "    ulong programCounter;\n"
-           << "    ulong steps;\n"
-           << "    uint predicate;\n"
-           << "    uint status;\n"
-           << "};\n\n"
-           << "struct XECBatchDescriptor {\n"
-           << "    uint submittedContextCount;\n"
-           << "    uint stateCapacity;\n"
-           << "    ulong memorySize;\n"
-           << "};\n\n";
-}
-
-void emitMemoryHelpers(std::ostringstream& source) {
-    source << "inline bool xec_valid_u64_range(ulong address, ulong memorySize) {\n"
-           << "    return address <= memorySize && memorySize - address >= 8ul;\n"
-           << "}\n\n"
-           << "inline ulong xec_load_u64(device const uchar* memory, ulong address) {\n"
-           << "    ulong value = 0ul;\n"
-           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
-           << "        value |= ((ulong)memory[address + byteIndex]) << (byteIndex * 8u);\n"
-           << "    return value;\n"
-           << "}\n\n"
-           << "inline void xec_store_u64(device uchar* memory, ulong address, ulong value) {\n"
-           << "    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)\n"
-           << "        memory[address + byteIndex] = (uchar)((value >> (byteIndex * 8u)) & 0xfful);\n"
-           << "}\n\n";
 }
 
 [[nodiscard]] std::string privateRegister(uint32_t index) {
@@ -375,7 +345,7 @@ void emitThreadgroupInstruction(std::ostringstream& source,
 
     const auto usage = exec::analyzeXIRRegisterUsage(program);
     std::ostringstream source;
-    emitSharedTypes(source);
+    source << detail::kMetalXIRSharedTypes;
     source << "kernel void " << block.functionName << "(\n"
            << "    device XECMachineState* states [[buffer(0)]],\n"
            << "    device uchar* memory [[buffer(1)]],\n"
@@ -465,8 +435,7 @@ MetalHotBlockBuildResult buildMetalHotBlockSource(
     result.block.threadgroupWidth = 1;
 
     std::ostringstream source;
-    emitSharedTypes(source);
-    emitMemoryHelpers(source);
+    source << detail::kMetalXIRSharedTypes << detail::kMetalXIRMemoryHelpers;
     source << "kernel void " << result.block.functionName << "(\n"
            << "    device XECMachineState* states [[buffer(0)]],\n"
            << "    device uchar* memory [[buffer(1)]],\n"
