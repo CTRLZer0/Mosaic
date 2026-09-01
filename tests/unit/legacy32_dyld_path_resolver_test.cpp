@@ -23,6 +23,25 @@ int main() {
 
     std::vector<std::string> paths;
 
+    assert(Dyld32PathResolver::expandedRunPaths(context, paths));
+    // @loader_path/.. and @executable_path/Frameworks resolve to the same
+    // absolute runpath and are deduplicated before the stack is inherited.
+    assert(paths.size() == 2U);
+    assert(paths[0] == "/Applications/Legacy.app/Frameworks");
+    assert(paths[1] == "/usr/lib");
+
+    // Once inherited by another loader, the absolute stack preserves the
+    // declaring image's @loader_path meaning instead of being re-expanded.
+    Dyld32PathContext child;
+    child.executablePath = context.executablePath;
+    child.loaderPath = "/Applications/Legacy.app/Frameworks/B.framework/B";
+    child.runPaths = paths;
+    assert(Dyld32PathResolver::candidates(
+        "@rpath/C.framework/C", child, paths));
+    assert(paths.size() == 2U);
+    assert(paths[0] == "/Applications/Legacy.app/Frameworks/C.framework/C");
+    assert(paths[1] == "/usr/lib/C.framework/C");
+
     assert(Dyld32PathResolver::candidates(
         "@loader_path/../C.framework/C", context, paths));
     assert(paths.size() == 1U);
