@@ -36,6 +36,16 @@ public:
                        std::span<const uint8_t> guestPayload,
                        const TranslatedMachOCarrierOptions& options,
                        TranslatedMachOCarrierResult& out) const;
+
+    /// Extended form used by dependency-graph carriers. `bridgeTable` is an
+    /// immutable pre-launch runtime projection; an empty span preserves the
+    /// original three-section carrier layout.
+    core::Status build(const TranslatedAOTDescription& description,
+                       std::span<const uint8_t> code,
+                       std::span<const uint8_t> guestPayload,
+                       std::span<const uint8_t> bridgeTable,
+                       const TranslatedMachOCarrierOptions& options,
+                       TranslatedMachOCarrierResult& out) const;
 };
 
 }  // namespace mosaic::dbt
