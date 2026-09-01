@@ -20,6 +20,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEAM="${MOSAIC_DEVELOPMENT_TEAM:-TEAMID0000}"
 IDENTITY="${MOSAIC_SIGN_IDENTITY:-SIGNING_IDENTITY}"
 DEVICE="${1:-}"
+IOS_BUILD_DIR="${MOSAIC_IOS_BUILD_DIR:-$ROOT/build-ios}"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 RUNNER_SLOTS=(0 1 2 3)
 VFS_GROUP="group.dev.mosaic.vfs"
@@ -28,7 +29,7 @@ GRAPHICS_DEPS_ROOT="$ROOT/.build/graphics-deps"
 GRAPHICS_PROVIDER_ARGS=()
 RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt}"
 RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
-QT_QPA_PACKAGE_ROOT="$ROOT/build-ios/qt-qpa-package/MosaicQtQPA"
+QT_QPA_PACKAGE_ROOT="$IOS_BUILD_DIR/qt-qpa-package/MosaicQtQPA"
 
 if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
@@ -60,8 +61,8 @@ if [ -f "$GRAPHICS_DEPS_ROOT/state.json" ] &&
         --webgpu
 fi
 
-if [ ! -d build-ios ]; then
-    cmake -B build-ios -G Xcode \
+if [ ! -d "$IOS_BUILD_DIR" ]; then
+    cmake -B "$IOS_BUILD_DIR" -G Xcode \
         -DCMAKE_SYSTEM_NAME=iOS \
         -DCMAKE_OSX_SYSROOT=iphoneos \
         -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -71,7 +72,7 @@ if [ ! -d build-ios ]; then
         -DMOSAIC_BUILD_HOST_TOOLS=OFF \
         -DMOSAIC_DEVELOPMENT_TEAM="$TEAM"
 else
-    cmake -B build-ios > /dev/null
+    cmake -B "$IOS_BUILD_DIR" > /dev/null
 fi
 
 # The signed app always stages Qt facades from build-ios/qt-qpa-package. Keep
@@ -79,7 +80,7 @@ fi
 # otherwise an iterative device build can ship an old libqmosaic.dylib while
 # the repository contains a newer input pump. The custom target is incremental,
 # so an up-to-date package is a no-op and does not rebuild the mobile host.
-cmake --build build-ios \
+cmake --build "$IOS_BUILD_DIR" \
     --target mosaic_qt_qpa_facades \
     --config Debug
 
@@ -107,7 +108,7 @@ fi
 if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]; then
     echo "MOSAIC_SKIP_HOST_BUILD=1: riuso mosaic_mobile_host già compilato (Qt QPA verificato/aggiornato)."
 else
-    xcodebuild -project build-ios/Mosaic.xcodeproj \
+    xcodebuild -project "$IOS_BUILD_DIR/Mosaic.xcodeproj" \
         -target mosaic_mobile_host \
         -configuration Debug \
         -sdk iphoneos \
@@ -197,7 +198,7 @@ OUT_APP="/tmp/MosaicMobile.app"
 RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
 FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
 FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
-HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app}"
+HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-$IOS_BUILD_DIR/apps/mobile-host/Debug-iphoneos/MosaicMobile.app}"
 rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 mkdir -p "$RUNNER_TMP_ROOT"
 if [ ! -d "$HOST_APP_SOURCE" ]; then
@@ -500,6 +501,7 @@ if [ -n "$DEVICE" ]; then
             autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
                 "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" <<'PY'
 import json
+import os
 import sys
 
 values = {}
@@ -509,6 +511,14 @@ if sys.argv[2]:
     values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
 if sys.argv[3]:
     values["MOSAIC_AUTOTEST_RUN_ID"] = sys.argv[3]
+if os.environ.get("MOSAIC_AUTOTEST_XEC_BENCHMARK"):
+    values["MOSAIC_AUTOTEST_XEC_BENCHMARK"] = "1"
+if os.environ.get("MOSAIC_AUTOTEST_XEC_SOURCE_REVISION"):
+    values["MOSAIC_AUTOTEST_XEC_SOURCE_REVISION"] = os.environ[
+        "MOSAIC_AUTOTEST_XEC_SOURCE_REVISION"]
+for name in ("MOSAIC_XEC_BENCHMARK_SAMPLES", "MOSAIC_XEC_BENCHMARK_WARMUPS"):
+    if os.environ.get(name):
+        values[name] = os.environ[name]
 print(json.dumps(values, separators=(",", ":")))
 PY
             )

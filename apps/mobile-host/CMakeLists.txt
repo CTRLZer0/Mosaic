@@ -157,6 +157,9 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
+if(MOSAIC_ENABLE_XEC)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaic::xec)
+endif()
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
