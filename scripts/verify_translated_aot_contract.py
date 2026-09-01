@@ -48,11 +48,9 @@ def verify(root: Path) -> None:
     require(dbt_cmake, dbt_text, "add_library(mosaic_translated_runtime STATIC")
     require(dbt_cmake, dbt_text, "add_library(mosaic_dbt STATIC")
     require(dbt_cmake, dbt_text, "MOSAIC_TRANSLATED_RUNTIME_AOT_ONLY=1")
+    runtime_prefix = dbt_text.split("add_library(mosaic_translated_runtime STATIC", 1)[0]
+    runtime_list = runtime_prefix.split("set(MOSAIC_TRANSLATED_RUNTIME_SOURCES", 1)[-1]
     for forbidden in FORBIDDEN_RUNNER_SOURCES:
-        runtime_prefix = dbt_text.split("add_library(mosaic_translated_runtime STATIC", 1)[0]
-        # The runtime source list appears before add_library; only inspect that
-        # explicit list rather than the compiler list that follows it.
-        runtime_list = runtime_prefix.split("set(MOSAIC_TRANSLATED_RUNTIME_SOURCES", 1)[-1]
         if forbidden in runtime_list:
             fail(f"{dbt_cmake}: runtime source set contains forbidden generator {forbidden}")
 
@@ -83,7 +81,6 @@ def verify(root: Path) -> None:
 
     bridge = root / "ios/MosaicAOT/Sources/MosaicTranslatedRuntimeBridge.swift"
     bridge_text = text(bridge)
-    require(bridge, bridge_text, "MOSAIC_TRANSLATED_AOT_COVERAGE_FAILURE") if False else None
     require(bridge, bridge_text, "mosaicTranslatedAOTCoverageFailure")
     require(bridge, bridge_text, "Frameworks/MTR.framework/MTR")
     require(bridge, bridge_text, "runIfCarrier")
