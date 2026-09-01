@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-09-01 — keep policy failures in thread-local dlerror state and clear stale runner diagnostics.
  * - 2026-08-28 — enforce strict per-guest dynamic-load boundaries before dyld.
  * - 2026-08-28 — resolve every Qt plugin eagerly to prevent lazy-binding crashes.
  * - 2026-08-27 — moved from the app-extension tree into the shared compatibility layer.
@@ -26,20 +27,57 @@
 typedef void* (*MosaicNativeDlopen)(const char*, int);
 typedef const char* (*MosaicNativeDlerror)(void);
 
+static MosaicNativeDlopen MosaicNativeDlopenImpl;
+static MosaicNativeDlerror MosaicNativeDlerrorImpl;
+static _Thread_local char MosaicSyntheticDlerror[1024];
+static _Thread_local int MosaicSyntheticDlerrorPending;
+
+static void MosaicResolveNativeLoader(void) {
+    if (MosaicNativeDlopenImpl == NULL) {
+        MosaicNativeDlopenImpl = (MosaicNativeDlopen)dlsym(RTLD_NEXT, "dlopen");
+    }
+    if (MosaicNativeDlerrorImpl == NULL) {
+        MosaicNativeDlerrorImpl = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
+    }
+}
+
+static void MosaicClearLoaderError(void) {
+    MosaicSyntheticDlerrorPending = 0;
+    if (MosaicNativeDlerrorImpl != NULL) {
+        // dlerror() is intentionally destructive. Clear any diagnostic left by
+        // runner-side dlsym probes before the guest starts a new loader call.
+        (void)MosaicNativeDlerrorImpl();
+    }
+}
+
+static void MosaicSetPolicyLoaderError(const char* path) {
+    snprintf(MosaicSyntheticDlerror, sizeof(MosaicSyntheticDlerror),
+             "Mosaic sandbox denied dynamic load outside the guest boundary: %s",
+             path != NULL ? path : "(null)");
+    MosaicSyntheticDlerrorPending = 1;
+}
+
+__attribute__((visibility("default")))
+const char* dlerror(void) {
+    MosaicResolveNativeLoader();
+    if (MosaicSyntheticDlerrorPending) {
+        MosaicSyntheticDlerrorPending = 0;
+        return MosaicSyntheticDlerror;
+    }
+    return MosaicNativeDlerrorImpl != NULL ? MosaicNativeDlerrorImpl() : NULL;
+}
+
 __attribute__((visibility("default")))
 void* dlopen(const char* path, int mode) {
-    static MosaicNativeDlopen nativeDlopen;
-    static MosaicNativeDlerror nativeDlerror;
-    if (nativeDlopen == NULL) {
-        nativeDlopen = (MosaicNativeDlopen)dlsym(RTLD_NEXT, "dlopen");
-        nativeDlerror = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
-    }
-    if (nativeDlopen == NULL) {
+    MosaicResolveNativeLoader();
+    if (MosaicNativeDlopenImpl == NULL) {
         return NULL;
     }
+    MosaicClearLoaderError();
 
     if (!mosaicSandboxFastPathAllowsDynamicLoad(path)) {
         errno = EPERM;
+        MosaicSetPolicyLoaderError(path);
         fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
                 path != NULL ? path : "(null)");
         fflush(stderr);
@@ -50,13 +88,16 @@ void* dlopen(const char* path, int mode) {
     if (path != NULL && strcmp(path, desktopOpenGLPath) == 0) {
         const char* shimPath = getenv("MOSAIC_OPENGL_SHIM_PATH");
         void* handle = (shimPath != NULL && shimPath[0] != '\0')
-            ? nativeDlopen(shimPath, mode | RTLD_GLOBAL)
-            : nativeDlopen(NULL, mode | RTLD_GLOBAL);
+            ? MosaicNativeDlopenImpl(shimPath, mode | RTLD_GLOBAL)
+            : MosaicNativeDlopenImpl(NULL, mode | RTLD_GLOBAL);
         if (handle != NULL) {
             fprintf(stderr, "[MosaicSys] redirect OpenGL.framework -> %s\n",
                     shimPath != NULL && shimPath[0] != '\0' ? shimPath : "global shim");
             fflush(stderr);
             return handle;
+        }
+        if (MosaicNativeDlerrorImpl != NULL) {
+            (void)MosaicNativeDlerrorImpl();
         }
     }
     // Qt loads plugins with lazy/local handles. That is unsafe for desktop
@@ -68,11 +109,11 @@ void* dlopen(const char* path, int mode) {
     const int pluginMode = isQtPlugin
         ? (mode | RTLD_NOW | RTLD_GLOBAL)
         : mode;
-    void* handle = nativeDlopen(path, pluginMode);
+    void* handle = MosaicNativeDlopenImpl(path, pluginMode);
     if (handle == NULL && path != NULL &&
         (strstr(path, "/plugins/") != NULL ||
          strstr(path, "libQt6") != NULL)) {
-        const char* reason = nativeDlerror != NULL ? nativeDlerror() : NULL;
+        const char* reason = MosaicNativeDlerrorImpl != NULL ? MosaicNativeDlerrorImpl() : NULL;
         fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
                 path, reason != NULL ? reason : "unknown");
         fflush(stderr);
