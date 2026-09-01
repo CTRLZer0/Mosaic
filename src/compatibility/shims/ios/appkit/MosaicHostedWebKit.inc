@@ -7,8 +7,14 @@
  *         WKWebView provider. Rust/Wry is one consumer; Objective-C, Swift,
  *         C++, legacy WebView and other system-WebKit wrappers share it.
  * Changelog:
+ * - 2026-09-01: publish AppKit top-level metadata through the shared WindowServer protocol.
  * - 2026-08-31: add one generation-lease gate before the composed callback chain.
  */
+
+// AppKit top-levels and QPA now converge on the same metadata-only guest-window
+// record before Hosted WebKit attaches native child views. This is deliberately
+// generic and avoids a WebKit-only window/lifecycle transport.
+#include "MosaicAppKitWindowServerBridge.inc"
 
 // Modern AppKit color construction is a framework-level contract used by Wry
 // and other Cocoa consumers. It lives in its own generic module and reuses the
@@ -20,9 +26,6 @@
 #include "MosaicHostedWebKitCore.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
-// All host -> guest WebKit callbacks are runner-lease scoped. Keep this check
-// outside the feature adapters so adding a new module cannot accidentally make
-// a stale/malformed callback observable before it reaches the stricter core.
 static BOOL MosaicHostedWebViewPayloadMatchesCurrentLease(NSDictionary* payload) {
     if (![payload isKindOfClass:NSDictionary.class]) return NO;
     NSString* expectedKey = MosaicHostedWebViewInputKey();
@@ -100,10 +103,6 @@ static BOOL MosaicHostedWebViewPayloadMatchesCurrentLease(NSDictionary* payload)
 #include "MosaicHostedWebKitFrameSnapshots.inc"
 #undef MosaicHostedWebViewHandleControlPayload
 
-// This is the one entry point consumed by MosaicAppKitInput. The feature chain
-// above is deliberately macro-renamed so it can compose multiple adapters; do
-// not expose any adapter directly to the transport. Invalid WebKit callbacks
-// are consumed and dropped so they cannot fall through as ordinary NSEvents.
 static BOOL MosaicHostedWebViewHandleControlPayload(NSDictionary* payload) {
     NSString* kind = [payload[@"kind"] isKindOfClass:NSString.class]
         ? payload[@"kind"] : nil;
