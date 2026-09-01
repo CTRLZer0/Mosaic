@@ -79,8 +79,17 @@ def verify(root: Path) -> None:
     require(session, session_text, "Strict AOT-only invariant")
     require(session, session_text, "DispatchAction::AOTCoverageFailure")
 
+    runtime_c = root / "src/dbt/include/mosaic/dbt/TranslatedRuntimeC.h"
+    runtime_c_text = text(runtime_c)
+    require(runtime_c, runtime_c_text, "int32_t mosaic_translated_carrier_probe")
+    if "bool mosaic_translated_carrier_probe" in runtime_c_text:
+        fail(f"{runtime_c}: carrier probe ABI must not rely on language bool representation")
+
     bridge = root / "ios/MosaicAOT/Sources/MosaicTranslatedRuntimeBridge.swift"
     bridge_text = text(bridge)
+    require(bridge, bridge_text, "MosaicTranslatedCarrierProbe")
+    require(bridge, bridge_text, ") -> Int32")
+    require(bridge, bridge_text, "functions.probe(imageHeader) != 0")
     require(bridge, bridge_text, "mosaicTranslatedAOTCoverageFailure")
     require(bridge, bridge_text, "Frameworks/MTR.framework/MTR")
     require(bridge, bridge_text, "runIfCarrier")
