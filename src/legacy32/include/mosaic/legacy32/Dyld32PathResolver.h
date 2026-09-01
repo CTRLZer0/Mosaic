@@ -31,6 +31,12 @@ struct Dyld32PathContext {
 
 class Dyld32PathResolver {
 public:
+    // Canonicalizes an absolute path in the guest dyld namespace. This is a
+    // lexical operation only and is therefore safe to use as a stable graph key
+    // without consulting host filesystem state or resolving symlinks.
+    static core::Status canonicalGuestPath(std::string_view path,
+                                           std::string& out);
+
     // Expands one image's run-path stack into guest absolute paths. This is
     // useful when carrying LC_RPATH state into recursively loaded dependencies:
     // @loader_path is resolved relative to the image that declared it, once.
