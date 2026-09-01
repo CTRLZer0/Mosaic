@@ -25,6 +25,12 @@ public:
     static core::Status appendFunctionStarts(const loader::ImageInfo& image,
                                              std::vector<AOT32BlockKey>& seeds);
 
+    // Adds executable symbols decoded from the Mach-O export trie. Data,
+    // absolute, thread-local and re-export entries are ignored deliberately;
+    // exported code and resolver functions become immutable AOT candidates.
+    static core::Status appendExports(const loader::ImageInfo& image,
+                                      std::vector<AOT32BlockKey>& seeds);
+
     // Adds function pointers stored in __mod_init_func sections from the
     // materialized guest image. ARM's historical low bit is normalized into
     // explicit Thumb mode before the seed reaches graph discovery.
