@@ -8,6 +8,7 @@
  * pipelines. XIR operands stay ordinary RW/NX descriptor data; only opcode
  * topology participates in function-stitching compilation.
  * Changelog:
+ * - 2026-09-01: add explicit non-compiling pipeline release for backend LRU.
  * - 2026-09-01: initial asynchronous shape compiler contract.
  */
 #pragma once
@@ -62,6 +63,12 @@ public:
     /// session backend to bind the compiled artifact without another lookup.
     [[nodiscard]] virtual void* nativePipeline(
         MetalStitchedHandle handle) const noexcept = 0;
+
+    /// Releases one resident stitched artifact. Compiling entries are never
+    /// released through this API: the caller must wait for Ready/Failed state so
+    /// asynchronous Metal callbacks cannot be mistaken for an evicted compile.
+    /// In-flight GPU lifetime remains the session backend's responsibility.
+    [[nodiscard]] virtual bool release(MetalStitchedHandle handle) noexcept = 0;
 };
 
 /// Creates a bounded compiler. On non-Apple hosts or unsupported Metal devices
