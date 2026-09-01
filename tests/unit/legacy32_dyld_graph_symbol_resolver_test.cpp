@@ -33,6 +33,17 @@ mosaic::loader::ExportedSymbol regular(const char* name,
     return symbol;
 }
 
+mosaic::loader::ExportedSymbol reexported(const char* name,
+                                          const char* importName,
+                                          uint64_t ordinal) {
+    mosaic::loader::ExportedSymbol symbol;
+    symbol.name = name;
+    symbol.importName = importName;
+    symbol.flags = 0x08U;
+    symbol.reexportOrdinal = ordinal;
+    return symbol;
+}
+
 Dyld32BindRequest request(const char* symbol, int32_t ordinal, bool weak = false) {
     Dyld32BindRequest bind;
     bind.symbolName = symbol;
@@ -45,7 +56,6 @@ Dyld32BindRequest request(const char* symbol, int32_t ordinal, bool weak = false
 
 int main() {
     constexpr uint64_t weakDefinition = 0x04U;
-    constexpr uint64_t reexport = 0x08U;
     constexpr uint64_t absolute = 0x02U;
 
     Dyld32DependencyGraph graph;
@@ -73,13 +83,8 @@ int main() {
     a.image.architecture = mosaic::loader::Architecture::Armv7;
     a.image.segments.push_back(text(0x4000U));
     a.image.exports.push_back(regular("_foo", 0x80U));
-
-    mosaic::loader::ExportedSymbol alias;
-    alias.name = "_alias";
-    alias.importName = "_bar";
-    alias.flags = reexport;
-    alias.reexportOrdinal = 1U;
-    a.image.exports.push_back(alias);
+    a.image.exports.push_back(reexported("_alias", "_bar", 1U));
+    a.image.exports.push_back(reexported("_roundtrip", "_back", 1U));
 
     Dyld32DependencyEdge aToB;
     aToB.ordinalIndex = 0U;
@@ -95,6 +100,13 @@ int main() {
     b.image.segments.push_back(text(0x8000U));
     b.image.exports.push_back(regular("_bar", 0x40U));
     b.image.exports.push_back(regular("_coalesced", 0x60U));
+    b.image.exports.push_back(reexported("_back", "_foo", 1U));
+
+    Dyld32DependencyEdge bToA;
+    bToA.ordinalIndex = 0U;
+    bToA.installName = "@rpath/A.framework/A";
+    bToA.targetNode = 1U;
+    b.dependencies.push_back(bToA);
 
     const std::vector<Dyld32ImageRuntimeLayout> layouts = {
         {.slide = 0x10000},
@@ -122,7 +134,13 @@ int main() {
         graph, layouts, 1U, request("_alias", 0), address));
     assert(address == 0x38040U);
 
-    // Flat lookup follows deterministic graph load order.
+    // A valid renamed chain may re-enter the same image under another symbol:
+    // A::_roundtrip -> B::_back -> A::_foo. The cycle key is (image,symbol).
+    assert(Dyld32GraphSymbolResolver::resolve(
+        graph, layouts, 1U, request("_roundtrip", 0), address));
+    assert(address == 0x24080U);
+
+    // Flat lookup follows deterministic dyld map-dependents order.
     assert(Dyld32GraphSymbolResolver::resolve(
         graph, layouts, 0U, request("_bar", -2), address));
     assert(address == 0x38040U);
