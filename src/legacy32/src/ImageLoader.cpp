@@ -7,6 +7,7 @@
 
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
+#include <mosaic/loader/MachO32ThreadState.h>
 
 #include <algorithm>
 #include <fstream>
@@ -60,9 +61,21 @@ bool overlaps(uint32_t address, uint32_t size, const MemoryRegionInfo& region) {
     return address < regionEnd && region.address < end;
 }
 
+Arm32State convertThreadState(const loader::Arm32InitialThreadState& source) {
+    Arm32State state;
+    state.r = source.registers;
+    state.sp = source.sp;
+    state.lr = source.lr;
+    state.pc = source.pc;
+    state.cpsr = source.cpsr;
+    return state;
+}
+
 }  // namespace
 
 core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& out) {
+    out = {};
+
     loader::ImageInfo image;
     auto status = loader::MachO32Inspector().inspectImage(path, image);
     if (!status) return status;
@@ -85,7 +98,34 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
     status = loader::MachO32FunctionStarts::decode(path, image);
     if (!status) return status;
 
-    return materialize(path, image, out);
+    // Preserve the complete historical entry state. Live iOS ARM32 binaries can
+    // begin in Thumb mode; treating LC_UNIXTHREAD as only a file-offset source
+    // would silently discard CPSR.T and start the AOT frontend in the wrong ISA.
+    std::optional<loader::Arm32InitialThreadState> threadState;
+    status = loader::MachO32ThreadState::decode(path, image, threadState);
+    if (!status) return status;
+
+    status = materialize(path, image, out);
+    if (!status) return status;
+
+    if (threadState.has_value()) {
+        out.initialThreadState = convertThreadState(*threadState);
+        out.entryAddress = threadState->pc;
+    } else {
+        // LC_MAIN does not carry ARM/Thumb mode. Function-start metadata is an
+        // acceptable static authority when it names the exact entry address.
+        const auto match = std::find_if(image.functionStarts.begin(), image.functionStarts.end(),
+            [&](const loader::FunctionStartInfo& function) {
+                return function.address == out.entryAddress;
+            });
+        if (match != image.functionStarts.end()) {
+            Arm32State initial;
+            initial.pc = out.entryAddress;
+            initial.setThumb(match->thumb);
+            out.initialThreadState = initial;
+        }
+    }
+    return core::Status::ok();
 }
 
 core::Status ImageLoader::materialize(const std::string& path,
@@ -202,9 +242,9 @@ core::Status ImageLoader::reserveStack(uint32_t requestedSize, InitialStack& out
             break;
         }
         if (!collision) {
-            auto status = memory_.map(base, requestedSize,
-                                      MemoryAccess::Read | MemoryAccess::Write);
-            if (!status) return status;
+            auto mapStatus = memory_.map(base, requestedSize,
+                                         MemoryAccess::Read | MemoryAccess::Write);
+            if (!mapStatus) return mapStatus;
             out.base = base;
             out.size = requestedSize;
             out.stackPointer = top - 16U;
