@@ -9,6 +9,7 @@
  * control-flow instructions and cycles are rejected in this first tier so trace
  * formation cannot silently change guest semantics.
  * Changelog:
+ * - 2026-09-01: make allocation failure an explicit fail-closed result.
  * - 2026-09-01: initial bounded generational trace planner.
  */
 #pragma once
@@ -59,6 +60,7 @@ enum class XECTracePlanError : uint8_t {
     UnsupportedControlFlow,
     UnprovenFallthrough,
     Cycle,
+    AllocationFailure,
 };
 
 struct XECTracePlanResult {
