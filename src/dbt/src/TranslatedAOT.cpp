@@ -57,10 +57,12 @@ bool writeZeros(std::ofstream& stream, uint64_t count) {
 core::Status TranslatedAOTImage::write(const std::string& outputPath,
                                        const TranslationProfile& profile,
                                        const loader::MappedImage& guestImage,
-                                       const std::vector<TranslatedBlock>& blocks) const {
+                                       const std::vector<TranslatedBlock>& blocks,
+                                       TranslatedAOTImageRole role) const {
     if (blocks.empty()) return invalid("translated AOT image has no blocks");
-    if (!guestImage.entryPointAddress().has_value()) {
-        return invalid("translated guest image has no entry point");
+    if (role == TranslatedAOTImageRole::Executable &&
+        !guestImage.entryPointAddress().has_value()) {
+        return invalid("translated executable image has no entry point");
     }
     if (guestImage.bytes().empty()) return invalid("translated guest image is empty");
 
@@ -82,9 +84,12 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
     header.hostISA = static_cast<uint8_t>(profile.hostISA);
     header.binaryFormat = static_cast<uint8_t>(profile.binaryFormat);
     header.guestABI = static_cast<uint8_t>(profile.guestABI);
+    if (role == TranslatedAOTImageRole::Library) {
+        header.flags |= kTranslatedAOTFlagLibraryImage;
+    }
     header.guestBase = guestImage.preferredBaseAddress();
     header.guestImageSize = guestImage.bytes().size();
-    header.guestEntryPC = *guestImage.entryPointAddress();
+    header.guestEntryPC = guestImage.entryPointAddress().value_or(0);
     header.blockTableOffset = sizeof(TranslatedAOTHeader);
     header.blockCount = ordered.size();
 
