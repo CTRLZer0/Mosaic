@@ -92,25 +92,38 @@ core::Status validateOrdinalEdge(const Dyld32DependencyNode& node,
     return core::Status::ok();
 }
 
+struct ReexportVisit {
+    size_t nodeIndex = 0U;
+    std::string symbolName;
+};
+
+bool alreadyVisited(const std::vector<ReexportVisit>& stack,
+                    size_t nodeIndex,
+                    std::string_view symbolName) {
+    return std::find_if(stack.begin(), stack.end(), [&](const ReexportVisit& visit) {
+        return visit.nodeIndex == nodeIndex && visit.symbolName == symbolName;
+    }) != stack.end();
+}
+
 core::Status resolveNode(const Dyld32DependencyGraph& graph,
                          std::span<const Dyld32ImageRuntimeLayout> layouts,
                          size_t nodeIndex,
                          std::string_view symbolName,
-                         std::vector<size_t>& recursionStack,
+                         std::vector<ReexportVisit>& recursionStack,
                          uint32_t& runtimeAddress) {
     if (nodeIndex >= graph.nodes.size() || nodeIndex >= layouts.size()) {
         return invalid("ARM32 dyld symbol resolution node index is invalid");
     }
     if (recursionStack.size() >= kMaximumReexportDepth ||
-        std::find(recursionStack.begin(), recursionStack.end(), nodeIndex) != recursionStack.end()) {
-        return invalid("ARM32 dyld re-export graph is cyclic or exceeds depth limit");
+        alreadyVisited(recursionStack, nodeIndex, symbolName)) {
+        return invalid("ARM32 dyld re-export chain is cyclic or exceeds depth limit");
     }
 
     const auto& node = graph.nodes[nodeIndex];
     const loader::ExportedSymbol* symbol = findExport(node.image, symbolName);
     if (symbol == nullptr) return notFound(symbolName);
 
-    recursionStack.push_back(nodeIndex);
+    recursionStack.push_back({nodeIndex, std::string(symbolName)});
     const auto pop = [&]() { recursionStack.pop_back(); };
 
     if ((symbol->flags & kExportFlagReexport) != 0U) {
@@ -191,7 +204,7 @@ core::Status resolveFromSingleNode(const Dyld32DependencyGraph& graph,
                                    size_t nodeIndex,
                                    std::string_view symbolName,
                                    uint32_t& runtimeAddress) {
-    std::vector<size_t> recursionStack;
+    std::vector<ReexportVisit> recursionStack;
     recursionStack.reserve(8U);
     return resolveNode(graph, layouts, nodeIndex, symbolName,
                        recursionStack, runtimeAddress);
@@ -202,9 +215,9 @@ core::Status resolveLoadOrder(const Dyld32DependencyGraph& graph,
                               std::string_view symbolName,
                               bool weakLookup,
                               uint32_t& runtimeAddress) {
-    // For weak coalescing, prefer a non-weak definition in load order, then a
-    // weak/re-export definition. This captures the important main/strong-over-
-    // weak behavior without inventing host-side symbol policy.
+    // Graph nodes are appended in dyld's map-dependents order: direct
+    // dependencies first, then recursive dependencies. For weak coalescing,
+    // prefer a non-weak definition in that order, then a weak/re-export one.
     for (unsigned pass = 0U; pass < (weakLookup ? 2U : 1U); ++pass) {
         for (size_t nodeIndex = 0U; nodeIndex < graph.nodes.size(); ++nodeIndex) {
             const loader::ExportedSymbol* symbol = findExport(
