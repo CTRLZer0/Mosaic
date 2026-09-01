@@ -8,6 +8,7 @@
  *         RegisterNatives without embedding ART.
  * AOSP reference: platform/libnativehelper/include_jni/jni.h.
  * Changelog:
+ * - 2026-09-01: harden capability publication, allocation rollback and lock ordering.
  * - 2026-09-01: initial JNI invocation/environment callback implementation.
  */
 #include <mosaic/android/AndroidJniRuntime.h>
@@ -30,6 +31,8 @@ constexpr size_t kJniEnvironmentFunctionCount = 233;
 constexpr size_t kJniVmFunctionCount = 8;
 constexpr size_t kJniNativeMethodRecordSize = 24;
 constexpr size_t kMaximumClassReferences = 8'192;
+constexpr size_t kMaximumAttachedThreads = 1'024;
+constexpr size_t kMaximumPublishedJniHandles = 4'096;
 constexpr size_t kMaximumClassNameBytes = 1'024;
 constexpr size_t kMaximumNativeNameBytes = 512;
 constexpr size_t kMaximumNativeSignatureBytes = 2'048;
@@ -68,24 +71,58 @@ std::unordered_map<uint64_t, std::weak_ptr<AndroidJniRuntime>>& handleRegistry()
     return *registry;
 }
 
-void registerRuntimeHandle(uint64_t address,
-                           const std::shared_ptr<AndroidJniRuntime>& runtime) {
-    std::lock_guard lock(handleRegistryMutex());
-    handleRegistry()[address] = runtime;
+core::Status registerRuntimeHandle(
+    uint64_t address,
+    const std::shared_ptr<AndroidJniRuntime>& runtime) {
+    if (address == 0 || !runtime) {
+        return core::Status::error(core::StatusCode::InvalidArgument,
+                                   "JNI capability publication received invalid handle/runtime");
+    }
+    try {
+        std::lock_guard lock(handleRegistryMutex());
+        auto& registry = handleRegistry();
+        for (auto iterator = registry.begin(); iterator != registry.end();) {
+            if (iterator->second.expired()) {
+                iterator = registry.erase(iterator);
+            } else {
+                ++iterator;
+            }
+        }
+        if (registry.find(address) == registry.end() &&
+            registry.size() >= kMaximumPublishedJniHandles) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "JNI published-handle registry is full");
+        }
+        registry.insert_or_assign(address, runtime);
+        return core::Status::ok();
+    } catch (const std::bad_alloc&) {
+        return core::Status::error(core::StatusCode::ResourceExhausted,
+                                   "JNI capability publication allocation failed");
+    }
 }
 
-void unregisterRuntimeHandle(uint64_t address) {
-    std::lock_guard lock(handleRegistryMutex());
-    handleRegistry().erase(address);
+void unregisterRuntimeHandle(uint64_t address) noexcept {
+    try {
+        std::lock_guard lock(handleRegistryMutex());
+        handleRegistry().erase(address);
+    } catch (...) {
+        // Registration initializes the registry before any handle can be visible.
+        // Teardown must never throw even during process shutdown.
+    }
 }
 
-std::shared_ptr<AndroidJniRuntime> runtimeForHandle(uint64_t address) {
-    std::lock_guard lock(handleRegistryMutex());
-    const auto iterator = handleRegistry().find(address);
-    if (iterator == handleRegistry().end()) return {};
-    auto runtime = iterator->second.lock();
-    if (!runtime) handleRegistry().erase(iterator);
-    return runtime;
+std::shared_ptr<AndroidJniRuntime> runtimeForHandle(uint64_t address) noexcept {
+    try {
+        std::lock_guard lock(handleRegistryMutex());
+        auto& registry = handleRegistry();
+        const auto iterator = registry.find(address);
+        if (iterator == registry.end()) return {};
+        auto runtime = iterator->second.lock();
+        if (!runtime) registry.erase(iterator);
+        return runtime;
+    } catch (...) {
+        return {};
+    }
 }
 
 template <typename Function>
@@ -121,9 +158,7 @@ bool frameworkClassName(std::string_view name) noexcept {
 }  // namespace
 
 struct AndroidJniRuntime::Impl {
-    struct VmHandle {
-        void* functions = nullptr;
-    };
+    struct VmHandle { void* functions = nullptr; };
 
     struct EnvHandle {
         void* functions = nullptr;
@@ -161,8 +196,6 @@ struct AndroidJniRuntime::Impl {
           memory(std::move(memoryValue)),
           registry(std::move(registryValue)) {}
 
-    ~Impl() = default;
-
     void installTables() {
         envFunctions.fill(nullptr);
         vmFunctions.fill(nullptr);
@@ -187,7 +220,6 @@ struct AndroidJniRuntime::Impl {
         vmFunctions[kVmGetEnv] = functionAddress(&Impl::jniGetEnv);
         vmFunctions[kVmAttachCurrentThreadAsDaemon] =
             functionAddress(&Impl::jniAttachCurrentThreadAsDaemon);
-
         vm.functions = static_cast<void*>(vmFunctions.data());
     }
 
@@ -200,7 +232,7 @@ struct AndroidJniRuntime::Impl {
         }
         std::array<uint8_t, sizeof(uint64_t)> bytes{};
         std::memcpy(bytes.data(), &value, sizeof(value));
-        return memory->write(guestAddress, bytes);
+        return memory->write(guestAddress, std::span<const uint8_t>(bytes));
     }
 
     EnvHandle* currentEnvironment() {
@@ -212,8 +244,7 @@ struct AndroidJniRuntime::Impl {
     bool validEnvironmentAddress(uint64_t address) {
         std::lock_guard lock(stateMutex);
         const auto iterator = environmentsByAddress.find(address);
-        return iterator != environmentsByAddress.end() &&
-               iterator->second != nullptr &&
+        return iterator != environmentsByAddress.end() && iterator->second != nullptr &&
                iterator->second->ownerThread == std::this_thread::get_id();
     }
 
@@ -237,26 +268,61 @@ struct AndroidJniRuntime::Impl {
     core::Status attach(const std::shared_ptr<AndroidJniRuntime>& runtime,
                         uint64_t& envAddress) {
         envAddress = 0;
-        std::lock_guard lock(stateMutex);
         const auto thread = std::this_thread::get_id();
-        const auto existing = environments.find(thread);
-        if (existing != environments.end()) {
-            envAddress = pointerValue(existing->second.get());
-            return core::Status::ok();
+        uint64_t address = 0;
+        {
+            std::lock_guard lock(stateMutex);
+            const auto existing = environments.find(thread);
+            if (existing != environments.end()) {
+                envAddress = pointerValue(existing->second.get());
+                return core::Status::ok();
+            }
+            if (environments.size() >= kMaximumAttachedThreads) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "JNI attached-thread limit exceeded");
+            }
+
+            try {
+                environments.reserve(environments.size() + 1);
+                environmentsByAddress.reserve(environmentsByAddress.size() + 1);
+                auto environment = std::make_unique<EnvHandle>();
+                environment->functions = static_cast<void*>(envFunctions.data());
+                environment->ownerThread = thread;
+                address = pointerValue(environment.get());
+                EnvHandle* raw = environment.get();
+                const auto [threadIterator, threadInserted] =
+                    environments.emplace(thread, std::move(environment));
+                if (!threadInserted) {
+                    return core::Status::error(core::StatusCode::IntegrityFailure,
+                                               "JNI thread environment unexpectedly already exists");
+                }
+                try {
+                    const auto [addressIterator, addressInserted] =
+                        environmentsByAddress.emplace(address, raw);
+                    (void)addressIterator;
+                    if (!addressInserted) {
+                        environments.erase(threadIterator);
+                        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                                   "JNI environment address capability collided");
+                    }
+                } catch (...) {
+                    environments.erase(threadIterator);
+                    throw;
+                }
+            } catch (const std::bad_alloc&) {
+                return core::Status::error(core::StatusCode::ResourceExhausted,
+                                           "JNI environment allocation failed");
+            }
         }
-        if (environments.size() >= 1024) {
-            return core::Status::error(core::StatusCode::ResourceExhausted,
-                                       "JNI attached-thread limit exceeded");
+
+        auto status = registerRuntimeHandle(address, runtime);
+        if (!status) {
+            std::lock_guard lock(stateMutex);
+            environmentsByAddress.erase(address);
+            environments.erase(thread);
+            return status;
         }
-        auto environment = std::make_unique<EnvHandle>();
-        environment->functions = static_cast<void*>(envFunctions.data());
-        environment->ownerThread = thread;
-        const uint64_t address = pointerValue(environment.get());
-        EnvHandle* raw = environment.get();
-        environments.emplace(thread, std::move(environment));
-        environmentsByAddress.emplace(address, raw);
         envAddress = address;
-        registerRuntimeHandle(address, runtime);
         return core::Status::ok();
     }
 
@@ -286,7 +352,12 @@ struct AndroidJniRuntime::Impl {
             return core::Status::error(core::StatusCode::InvalidArgument,
                                        "JNI class reference is not owned by this runtime");
         }
-        out = iterator->second->descriptor;
+        try {
+            out = iterator->second->descriptor;
+        } catch (const std::bad_alloc&) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "JNI class descriptor copy failed");
+        }
         return core::Status::ok();
     }
 
@@ -299,17 +370,22 @@ struct AndroidJniRuntime::Impl {
         }
 
         std::string descriptor;
-        if (jniName.front() == '[') {
-            descriptor.assign(jniName);
-        } else if (jniName.front() == 'L' && jniName.back() == ';') {
-            descriptor.assign(jniName);
-        } else {
-            descriptor.reserve(jniName.size() + 2);
-            descriptor.push_back('L');
-            descriptor.append(jniName);
-            descriptor.push_back(';');
+        try {
+            if (jniName.front() == '[') {
+                descriptor.assign(jniName);
+            } else if (jniName.front() == 'L' && jniName.back() == ';') {
+                descriptor.assign(jniName);
+            } else {
+                descriptor.reserve(jniName.size() + 2);
+                descriptor.push_back('L');
+                descriptor.append(jniName);
+                descriptor.push_back(';');
+            }
+            std::replace(descriptor.begin(), descriptor.end(), '.', '/');
+        } catch (const std::bad_alloc&) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "JNI FindClass descriptor allocation failed");
         }
-        std::replace(descriptor.begin(), descriptor.end(), '.', '/');
 
         DexClassDefinition definition;
         auto status = execution->resolveApplicationClass(descriptor, definition);
@@ -326,19 +402,44 @@ struct AndroidJniRuntime::Impl {
             return core::Status::error(core::StatusCode::ResourceExhausted,
                                        "JNI class-reference limit exceeded");
         }
-        auto reference = std::make_unique<ClassReference>();
-        reference->descriptor = descriptor;
-        const uint64_t address = pointerValue(reference.get());
-        ClassReference* raw = reference.get();
-        classes.emplace(descriptor, std::move(reference));
-        classesByAddress.emplace(address, raw);
-        outHandle = address;
-        return core::Status::ok();
+        try {
+            classes.reserve(classes.size() + 1);
+            classesByAddress.reserve(classesByAddress.size() + 1);
+            auto reference = std::make_unique<ClassReference>();
+            reference->descriptor = descriptor;
+            const uint64_t address = pointerValue(reference.get());
+            ClassReference* raw = reference.get();
+            const auto [classIterator, classInserted] =
+                classes.emplace(descriptor, std::move(reference));
+            if (!classInserted) {
+                outHandle = pointerValue(classIterator->second.get());
+                return core::Status::ok();
+            }
+            try {
+                const auto [addressIterator, addressInserted] =
+                    classesByAddress.emplace(address, raw);
+                (void)addressIterator;
+                if (!addressInserted) {
+                    classes.erase(classIterator);
+                    return core::Status::error(core::StatusCode::IntegrityFailure,
+                                               "JNI class-reference address capability collided");
+                }
+            } catch (...) {
+                classes.erase(classIterator);
+                throw;
+            }
+            outHandle = address;
+            return core::Status::ok();
+        } catch (const std::bad_alloc&) {
+            return core::Status::error(core::StatusCode::ResourceExhausted,
+                                       "JNI class-reference allocation failed");
+        }
     }
 
-    core::Status decodeNativeMethods(uint64_t methodsAddress,
-                                     int32_t methodCount,
-                                     std::vector<AndroidJniNativeMethodRegistration>& out) {
+    core::Status decodeNativeMethods(
+        uint64_t methodsAddress,
+        int32_t methodCount,
+        std::vector<AndroidJniNativeMethodRegistration>& out) {
         out.clear();
         if (methodsAddress == 0 || methodCount <= 0 || methodCount > 4096) {
             return core::Status::error(core::StatusCode::InvalidArgument,
@@ -356,7 +457,7 @@ struct AndroidJniRuntime::Impl {
                 const uint64_t recordAddress = methodsAddress +
                     static_cast<uint64_t>(index) * kJniNativeMethodRecordSize;
                 std::array<uint8_t, kJniNativeMethodRecordSize> record{};
-                auto status = memory->read(recordAddress, record);
+                auto status = memory->read(recordAddress, std::span<uint8_t>(record));
                 if (!status) return status;
                 const uint64_t nameAddress = readWord(record.data());
                 const uint64_t signatureAddress = readWord(record.data() + 8);
@@ -436,7 +537,7 @@ struct AndroidJniRuntime::Impl {
 
     static void jniDeleteRef(void* env, void*) {
         auto runtime = runtimeFrom(env);
-        (void)runtime;
+        if (runtime) (void)runtime->impl_->validEnvironmentAddress(pointerValue(env));
     }
 
     static uint8_t jniIsSameObject(void* env, void* lhs, void* rhs) {
@@ -524,18 +625,18 @@ AndroidJniRuntime::AndroidJniRuntime(std::unique_ptr<Impl> impl)
 AndroidJniRuntime::~AndroidJniRuntime() {
     if (!impl_) return;
     unregisterRuntimeHandle(impl_->vmAddress());
-    std::vector<uint64_t> environmentAddresses;
+
+    decltype(impl_->environments) environments;
+    decltype(impl_->environmentsByAddress) environmentsByAddress;
     {
         std::lock_guard lock(impl_->stateMutex);
-        environmentAddresses.reserve(impl_->environmentsByAddress.size());
-        for (const auto& [address, environment] : impl_->environmentsByAddress) {
-            (void)environment;
-            environmentAddresses.push_back(address);
-        }
-        impl_->environmentsByAddress.clear();
-        impl_->environments.clear();
+        environments.swap(impl_->environments);
+        environmentsByAddress.swap(impl_->environmentsByAddress);
     }
-    for (const uint64_t address : environmentAddresses) unregisterRuntimeHandle(address);
+    for (const auto& [address, environment] : environmentsByAddress) {
+        (void)environment;
+        unregisterRuntimeHandle(address);
+    }
 }
 
 core::Status AndroidJniRuntime::create(
@@ -563,7 +664,12 @@ core::Status AndroidJniRuntime::create(
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "Android JNI runtime allocation failed");
     }
-    registerRuntimeHandle(out->javaVmAddress(), out);
+
+    status = registerRuntimeHandle(out->javaVmAddress(), out);
+    if (!status) {
+        out.reset();
+        return status;
+    }
     return core::Status::ok();
 }
 
