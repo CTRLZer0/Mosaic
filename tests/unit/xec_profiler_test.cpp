@@ -36,8 +36,7 @@ int main() {
     assert(profiler.registerBlock(generation2, hotBlock));
     assert(profiler.blockCount() == 2);
 
-    assert(profiler.recordExecution(
-        generation1, XECExecutionTier::CPU, 41, 4, false));
+    assert(profiler.recordExecution(generation1, false, 41, 4, false));
     auto snapshot = profiler.snapshot(generation1);
     assert(snapshot.has_value());
     assert(snapshot->executionCount == 1);
@@ -48,35 +47,29 @@ int main() {
     assert(!snapshot->metalProgramResident);
 
     // A new code generation at the same guest address starts with independent
-    // telemetry and therefore cannot inherit a stale hot/resident decision.
+    // telemetry and therefore cannot inherit stale execution history.
     auto generation2Snapshot = profiler.snapshot(generation2);
     assert(generation2Snapshot.has_value());
     assert(generation2Snapshot->executionCount == 0);
 
-    XECExecutionPolicy policy;
-    auto decision = profiler.decide(generation1, policy, false, 1);
-    assert(decision.has_value());
-    assert(decision->tier == XECExecutionTier::CPU);
-    assert(decision->reason == XECDecisionReason::MetalUnavailable);
+    assert(profiler.recordExecution(generation1, true, 41, 32, true));
+    snapshot = profiler.snapshot(generation1);
+    assert(snapshot.has_value());
+    assert(snapshot->executionCount == 2);
+    assert(snapshot->cpuExecutions == 1);
+    assert(snapshot->metalExecutions == 1);
+    assert(snapshot->maximumReadyContexts == 32);
+    assert(snapshot->metalProgramResident);
 
-    // Promote generation 1 into the resident-hot regime without affecting
-    // generation 2. The policy observes history but remains backend-neutral.
-    for (size_t i = 0; i < 127; ++i) {
-        assert(profiler.recordExecution(
-            generation1, XECExecutionTier::CPU, 41, 1, true));
-    }
-    decision = profiler.decide(generation1, policy, true, 1);
-    assert(decision.has_value());
-    assert(decision->tier == XECExecutionTier::Metal);
-    assert(decision->reason == XECDecisionReason::ResidentHotBlock);
-
-    const auto coldDecision = profiler.decide(generation2, policy, true, 1);
-    assert(coldDecision.has_value());
-    assert(coldDecision->tier == XECExecutionTier::CPU);
+    generation2Snapshot = profiler.snapshot(generation2);
+    assert(generation2Snapshot.has_value());
+    assert(generation2Snapshot->executionCount == 0);
+    assert(generation2Snapshot->cpuExecutions == 0);
+    assert(generation2Snapshot->metalExecutions == 0);
 
     assert(!profiler.recordExecution(
         {.guestAddress = 0x2000, .generation = 1},
-        XECExecutionTier::CPU,
+        false,
         1,
         1,
         false));
