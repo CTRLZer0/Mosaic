@@ -8,6 +8,7 @@
  * shapes. Primitive MSL is compiled once per process; individual dynamic blocks
  * compile only a function-stitching graph while operands remain descriptor data.
  * Changelog:
+ * - 2026-09-01: reuse the shared Metal XIR ABI/memory source across all tiers.
  * - 2026-09-01: remove the redundant per-compiler XECStitchShapeCache layer;
  *   the GPU registry is now the sole structural identity/residency owner.
  * - 2026-09-01: reuse Mosaic's process-wide Metal device and support explicit
@@ -23,6 +24,8 @@
 #include <mosaic/exec/XECStitchPlan.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 
+#include "MetalXIRSharedSource.h"
+
 #include <array>
 #include <limits>
 #include <memory>
@@ -33,48 +36,10 @@
 namespace mosaic::gpuexec {
 namespace {
 
-static constexpr const char* kStitchRuntimeSource = R"METAL(
-#include <metal_stdlib>
-using namespace metal;
-
-struct XIRInstruction {
-    uint opcode;
-    uint destination;
-    uint source0;
-    uint source1;
-    ulong immediate;
-};
-
-struct XECMachineState {
-    ulong registers[32];
-    ulong programCounter;
-    ulong steps;
-    uint predicate;
-    uint status;
-};
-
-struct XECBatchDescriptor {
-    uint submittedContextCount;
-    uint stateCapacity;
-    ulong memorySize;
-};
-
-inline bool xec_valid_u64_range(ulong address, ulong memorySize) {
-    return address <= memorySize && memorySize - address >= 8ul;
-}
-
-inline ulong xec_load_u64(device const uchar* memory, ulong address) {
-    ulong value = 0ul;
-    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)
-        value |= ((ulong)memory[address + byteIndex]) << (byteIndex * 8u);
-    return value;
-}
-
-inline void xec_store_u64(device uchar* memory, ulong address, ulong value) {
-    for (uint byteIndex = 0u; byteIndex < 8u; ++byteIndex)
-        memory[address + byteIndex] = (uchar)((value >> (byteIndex * 8u)) & 0xfful);
-}
-
+static constexpr const char* kStitchRuntimeSource =
+MOSAIC_METAL_XIR_SHARED_TYPES
+MOSAIC_METAL_XIR_MEMORY_HELPERS
+R"METAL(
 inline bool xec_stitch_begin(device XECMachineState* state) {
     if (state->status != 0u) return false;
     state->programCounter += 1ul;
