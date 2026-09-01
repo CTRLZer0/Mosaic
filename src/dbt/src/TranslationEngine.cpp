@@ -195,6 +195,23 @@ core::Status loadMemoryOperand(const X86Instruction& instruction,
         word, words);
 }
 
+core::Status pushGuestValue(uint8_t source,
+                            const RegisterAssignment& assignment,
+                            std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = appendWord(
+        AArch64Encoder::subImmediate64(assignment.guestStackRegister,
+                                       assignment.guestStackRegister, 8U, word),
+        word, words);
+    if (!status) return status;
+    status = materializeHostAddress(assignment.guestStackRegister, words);
+    if (!status) return status;
+    return appendWord(
+        AArch64Encoder::store64(source,
+                                exec::kAArch64AddressScratchRegister, 0U, word),
+        word, words);
+}
+
 core::Status emitCallReturnPush(const X86Instruction& instruction,
                                 const RegisterAssignment& assignment,
                                 std::vector<uint32_t>& words) {
@@ -205,18 +222,7 @@ core::Status emitCallReturnPush(const X86Instruction& instruction,
     auto status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
                                       returnPC, words);
     if (!status) return status;
-    uint32_t word = 0;
-    status = appendWord(
-        AArch64Encoder::subImmediate64(assignment.guestStackRegister,
-                                       assignment.guestStackRegister, 8U, word),
-        word, words);
-    if (!status) return status;
-    status = materializeHostAddress(assignment.guestStackRegister, words);
-    if (!status) return status;
-    return appendWord(
-        AArch64Encoder::store64(exec::kAArch64DynamicTargetRegister,
-                                exec::kAArch64AddressScratchRegister, 0U, word),
-        word, words);
+    return pushGuestValue(exec::kAArch64DynamicTargetRegister, assignment, words);
 }
 
 core::Status emitIndirectTarget(const X86Instruction& instruction,
@@ -244,9 +250,6 @@ core::Status emitIndirectTarget(const X86Instruction& instruction,
         if (memory.displacement > std::numeric_limits<int64_t>::max() - 8) {
             return invalid("x86 indirect CALL stack-relative address overflows");
         }
-        // x86 evaluates a CALL memory operand using the pre-push RSP. The
-        // translated sequence pushes first so the return PC can use X16, then
-        // compensates the base by +8 while resolving the target.
         memory.displacement += 8;
     }
     auto status = materializeMemoryHostAddress(memory, instruction, assignment, words);
@@ -255,6 +258,28 @@ core::Status emitIndirectTarget(const X86Instruction& instruction,
     return appendWord(
         AArch64Encoder::load64(target, exec::kAArch64AddressScratchRegister,
                                0U, word),
+        word, words);
+}
+
+core::Status advanceGuestStack(uint64_t amount,
+                               const RegisterAssignment& assignment,
+                               std::vector<uint32_t>& words) {
+    if (amount == 0) return core::Status::ok();
+    uint32_t word = 0;
+    if (amount <= 0x0fffU) {
+        return appendWord(
+            AArch64Encoder::addImmediate64(assignment.guestStackRegister,
+                                           assignment.guestStackRegister,
+                                           static_cast<uint16_t>(amount), word),
+            word, words);
+    }
+    auto status = emitMoveImmediate64(exec::kAArch64ValueScratchRegister,
+                                      amount, words);
+    if (!status) return status;
+    return appendWord(
+        AArch64Encoder::addRegister64(assignment.guestStackRegister,
+                                      assignment.guestStackRegister,
+                                      exec::kAArch64ValueScratchRegister, word),
         word, words);
 }
 
@@ -288,44 +313,39 @@ core::Status conditionSelection(X86Condition condition,
     ConditionSelection resolved;
     if (producer == LocalFlagsProducer::Compare ||
         producer == LocalFlagsProducer::Subtract) {
-        // AArch64 SUBS uses C=no-borrow, while x86 SUB/CMP uses CF=borrow.
         switch (condition) {
-            case X86Condition::Overflow: resolved.armCondition = 0x6; break;      // VS
-            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;   // VC
-            case X86Condition::Below: resolved.armCondition = 0x3; break;         // LO/CC
-            case X86Condition::AboveOrEqual: resolved.armCondition = 0x2; break;  // HS/CS
-            case X86Condition::Equal: resolved.armCondition = 0x0; break;         // EQ
-            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;      // NE
-            case X86Condition::BelowOrEqual: resolved.armCondition = 0x9; break;  // LS
-            case X86Condition::Above: resolved.armCondition = 0x8; break;         // HI
-            case X86Condition::Sign: resolved.armCondition = 0x4; break;          // MI
-            case X86Condition::NotSign: resolved.armCondition = 0x5; break;       // PL
-            case X86Condition::Less: resolved.armCondition = 0xb; break;          // LT
-            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break;// GE
-            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;   // LE
-            case X86Condition::Greater: resolved.armCondition = 0xc; break;       // GT
+            case X86Condition::Overflow: resolved.armCondition = 0x6; break;
+            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;
+            case X86Condition::Below: resolved.armCondition = 0x3; break;
+            case X86Condition::AboveOrEqual: resolved.armCondition = 0x2; break;
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;
+            case X86Condition::BelowOrEqual: resolved.armCondition = 0x9; break;
+            case X86Condition::Above: resolved.armCondition = 0x8; break;
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;
+            case X86Condition::Less: resolved.armCondition = 0xb; break;
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break;
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;
             case X86Condition::Parity:
             case X86Condition::NotParity:
                 return unsupported("x86 parity-flag conditional branches are not implemented");
         }
     } else if (producer == LocalFlagsProducer::Add) {
-        // AArch64 ADDS and x86 ADD agree on N/Z/C/V, including carry polarity.
-        // JA/JBE combine C and Z with the opposite C polarity from AArch64
-        // HI/LS, so they require a multi-instruction boolean lowering that is
-        // intentionally deferred rather than approximated.
         switch (condition) {
-            case X86Condition::Overflow: resolved.armCondition = 0x6; break;       // VS
-            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;    // VC
-            case X86Condition::Below: resolved.armCondition = 0x2; break;          // CS
-            case X86Condition::AboveOrEqual: resolved.armCondition = 0x3; break;   // CC
-            case X86Condition::Equal: resolved.armCondition = 0x0; break;          // EQ
-            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;       // NE
-            case X86Condition::Sign: resolved.armCondition = 0x4; break;           // MI
-            case X86Condition::NotSign: resolved.armCondition = 0x5; break;        // PL
-            case X86Condition::Less: resolved.armCondition = 0xb; break;           // LT
-            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break; // GE
-            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;    // LE
-            case X86Condition::Greater: resolved.armCondition = 0xc; break;        // GT
+            case X86Condition::Overflow: resolved.armCondition = 0x6; break;
+            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;
+            case X86Condition::Below: resolved.armCondition = 0x2; break;
+            case X86Condition::AboveOrEqual: resolved.armCondition = 0x3; break;
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;
+            case X86Condition::Less: resolved.armCondition = 0xb; break;
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break;
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;
             case X86Condition::BelowOrEqual:
             case X86Condition::Above:
                 return unsupported(
@@ -335,9 +355,6 @@ core::Status conditionSelection(X86Condition condition,
                 return unsupported("x86 parity-flag conditional branches are not implemented");
         }
     } else {
-        // TEST and logical ALU operations map their N/Z result to ANDS and
-        // clear C/V exactly as x86 clears CF/OF. Conditions involving C/V can
-        // therefore collapse to constants or N/Z-only conditions.
         switch (condition) {
             case X86Condition::Overflow:
             case X86Condition::Below:
@@ -349,16 +366,16 @@ core::Status conditionSelection(X86Condition condition,
                 resolved.constant = true;
                 resolved.value = true;
                 break;
-            case X86Condition::Equal: resolved.armCondition = 0x0; break;         // EQ
-            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;      // NE
-            case X86Condition::BelowOrEqual: resolved.armCondition = 0x0; break;  // EQ
-            case X86Condition::Above: resolved.armCondition = 0x1; break;         // NE
-            case X86Condition::Sign: resolved.armCondition = 0x4; break;          // MI
-            case X86Condition::NotSign: resolved.armCondition = 0x5; break;       // PL
-            case X86Condition::Less: resolved.armCondition = 0x4; break;          // MI (V=0)
-            case X86Condition::GreaterOrEqual: resolved.armCondition = 0x5; break;// PL (V=0)
-            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;   // LE (V=0)
-            case X86Condition::Greater: resolved.armCondition = 0xc; break;       // GT (V=0)
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;
+            case X86Condition::BelowOrEqual: resolved.armCondition = 0x0; break;
+            case X86Condition::Above: resolved.armCondition = 0x1; break;
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;
+            case X86Condition::Less: resolved.armCondition = 0x4; break;
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0x5; break;
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;
             case X86Condition::Parity:
             case X86Condition::NotParity:
                 return unsupported("x86 parity-flag conditional branches are not implemented");
@@ -597,6 +614,21 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 break;
 
             case X86Opcode::MoveImmediate64:
+                if (instruction.hasMemoryOperand) {
+                    status = materializeMemoryHostAddress(instruction.memory, instruction,
+                                                          assignment, block.hostWords);
+                    if (!status) return status;
+                    status = emitMoveImmediate64(exec::kAArch64ValueScratchRegister,
+                                                 instruction.immediate, block.hostWords);
+                    if (!status) return status;
+                    status = appendWord(
+                        AArch64Encoder::store64(exec::kAArch64ValueScratchRegister,
+                                                exec::kAArch64AddressScratchRegister,
+                                                0U, word),
+                        word, block.hostWords);
+                    if (!status) return status;
+                    break;
+                }
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
                 status = emitMoveImmediate64(destination, instruction.immediate,
@@ -693,20 +725,16 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                     if (!status) return status;
                     source = exec::kAArch64DynamicTargetRegister;
                 }
-                status = appendWord(
-                    AArch64Encoder::subImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister,
-                                                   8U, word),
-                    word, block.hostWords);
+                status = pushGuestValue(source, assignment, block.hostWords);
                 if (!status) return status;
-                status = materializeHostAddress(assignment.guestStackRegister,
-                                                block.hostWords);
+                break;
+
+            case X86Opcode::PushImmediate64:
+                status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                             instruction.immediate, block.hostWords);
                 if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::store64(source,
-                                            exec::kAArch64AddressScratchRegister,
-                                            0U, word),
-                    word, block.hostWords);
+                status = pushGuestValue(exec::kAArch64DynamicTargetRegister,
+                                        assignment, block.hostWords);
                 if (!status) return status;
                 break;
 
@@ -723,11 +751,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                                                0U, word),
                         word, block.hostWords);
                     if (!status) return status;
-                    status = appendWord(
-                        AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                       assignment.guestStackRegister,
-                                                       8U, word),
-                        word, block.hostWords);
+                    status = advanceGuestStack(8U, assignment, block.hostWords);
                     if (!status) return status;
                     status = copyRegister(assignment.guestStackRegister,
                                           exec::kAArch64DynamicTargetRegister,
@@ -741,13 +765,30 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                                            0U, word),
                     word, block.hostWords);
                 if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister,
-                                                   8U, word),
-                    word, block.hostWords);
+                status = advanceGuestStack(8U, assignment, block.hostWords);
                 if (!status) return status;
                 break;
+
+            case X86Opcode::Leave: {
+                uint8_t base = 0;
+                status = hostRegisterFor(assignment, X86Register::RBP, base);
+                if (!status) return status;
+                status = copyRegister(assignment.guestStackRegister, base,
+                                      block.hostWords);
+                if (!status) return status;
+                status = materializeHostAddress(assignment.guestStackRegister,
+                                                block.hostWords);
+                if (!status) return status;
+                status = appendWord(
+                    AArch64Encoder::load64(base,
+                                           exec::kAArch64AddressScratchRegister,
+                                           0U, word),
+                    word, block.hostWords);
+                if (!status) return status;
+                status = advanceGuestStack(8U, assignment, block.hostWords);
+                if (!status) return status;
+                break;
+            }
 
             case X86Opcode::CallRelative:
                 status = emitCallReturnPush(instruction, assignment, block.hostWords);
@@ -777,7 +818,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
                 break;
 
-            case X86Opcode::Return:
+            case X86Opcode::Return: {
                 status = materializeHostAddress(assignment.guestStackRegister,
                                                 block.hostWords);
                 if (!status) return status;
@@ -787,14 +828,13 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                                            0U, word),
                     word, block.hostWords);
                 if (!status) return status;
-                status = appendWord(
-                    AArch64Encoder::addImmediate64(assignment.guestStackRegister,
-                                                   assignment.guestStackRegister,
-                                                   8U, word),
-                    word, block.hostWords);
+                const uint64_t adjustment = 8U +
+                    (instruction.hasImmediateOperand ? instruction.immediate : 0U);
+                status = advanceGuestStack(adjustment, assignment, block.hostWords);
                 if (!status) return status;
                 block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
                 break;
+            }
 
             case X86Opcode::JumpRelative:
             case X86Opcode::Syscall:
