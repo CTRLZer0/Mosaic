@@ -17,10 +17,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/dbt/TranslationBlock.h>
 #include <mosaic/dbt/TranslationProfile.h>
-
-namespace mosaic::loader {
-class MappedImage;
-}
+#include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::dbt {
 
