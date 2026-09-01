@@ -13,6 +13,7 @@
  * second parser or transport solely for AppKit/Hosted WebKit.
  *
  * Changelog:
+ * - 2026-09-01: keep the bridge independent from the concrete NSView facade declaration.
  * - 2026-09-01: notify native child providers after NSWindow content attachment.
  * - 2026-09-01: initial metadata-only NSWindow publication for native child views.
  */
@@ -27,19 +28,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-@interface NSView : NSObject
-@property(nonatomic, copy) NSArray* subviews;
-@end
-
 @interface NSWindow : NSObject
 @property(nonatomic, assign) CGRect frame;
 @property(nonatomic, assign, getter=isVisible) BOOL visible;
-@property(nonatomic, strong) NSView* contentView;
+@property(nonatomic, strong) id contentView;
 - (instancetype)initWithContentRect:(CGRect)contentRect
                           styleMask:(NSUInteger)styleMask
                             backing:(NSUInteger)backingStoreType
                               defer:(BOOL)deferred;
-- (void)setContentView:(NSView*)contentView;
+- (void)setContentView:(id)contentView;
 - (void)setFrame:(CGRect)frame display:(BOOL)display;
 - (void)makeKeyAndOrderFront:(id)sender;
 - (void)orderOut:(id)sender;
@@ -146,7 +143,7 @@ static void MosaicAppKitNotifyNativeChildOwnership(id view) {
                                      styleMask:(NSUInteger)styleMask
                                        backing:(NSUInteger)backingStoreType
                                          defer:(BOOL)deferred;
-- (void)mosaic_ws_setContentView:(NSView*)contentView;
+- (void)mosaic_ws_setContentView:(id)contentView;
 - (void)mosaic_ws_setFrame:(CGRect)frame display:(BOOL)display;
 - (void)mosaic_ws_makeKeyAndOrderFront:(id)sender;
 - (void)mosaic_ws_orderOut:(id)sender;
@@ -174,12 +171,9 @@ static void MosaicAppKitNotifyNativeChildOwnership(id view) {
     return window;
 }
 
-- (void)mosaic_ws_setContentView:(NSView*)contentView {
+- (void)mosaic_ws_setContentView:(id)contentView {
     [self mosaic_ws_setContentView:contentView];
     MosaicAppKitWindowServerPublish(self);
-    // Wry and normal AppKit frequently create child views before attaching the
-    // parent as NSWindow.contentView. Resolve native-child ownership only after
-    // the responder chain is complete instead of guessing during WKWebView init.
     MosaicAppKitNotifyNativeChildOwnership(contentView);
 }
 
