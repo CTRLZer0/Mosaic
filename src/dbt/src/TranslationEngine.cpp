@@ -262,6 +262,9 @@ enum class LocalFlagsProducer : uint8_t {
     None,
     Compare,
     Test,
+    Add,
+    Subtract,
+    Logical,
 };
 
 struct ConditionSelection {
@@ -283,7 +286,9 @@ core::Status conditionSelection(X86Condition condition,
     }
 
     ConditionSelection resolved;
-    if (producer == LocalFlagsProducer::Compare) {
+    if (producer == LocalFlagsProducer::Compare ||
+        producer == LocalFlagsProducer::Subtract) {
+        // AArch64 SUBS uses C=no-borrow, while x86 SUB/CMP uses CF=borrow.
         switch (condition) {
             case X86Condition::Overflow: resolved.armCondition = 0x6; break;      // VS
             case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;   // VC
@@ -303,10 +308,36 @@ core::Status conditionSelection(X86Condition condition,
             case X86Condition::NotParity:
                 return unsupported("x86 parity-flag conditional branches are not implemented");
         }
+    } else if (producer == LocalFlagsProducer::Add) {
+        // AArch64 ADDS and x86 ADD agree on N/Z/C/V, including carry polarity.
+        // JA/JBE combine C and Z with the opposite C polarity from AArch64
+        // HI/LS, so they require a multi-instruction boolean lowering that is
+        // intentionally deferred rather than approximated.
+        switch (condition) {
+            case X86Condition::Overflow: resolved.armCondition = 0x6; break;       // VS
+            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;    // VC
+            case X86Condition::Below: resolved.armCondition = 0x2; break;          // CS
+            case X86Condition::AboveOrEqual: resolved.armCondition = 0x3; break;   // CC
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;          // EQ
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;       // NE
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;           // MI
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;        // PL
+            case X86Condition::Less: resolved.armCondition = 0xb; break;           // LT
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break; // GE
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;    // LE
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;        // GT
+            case X86Condition::BelowOrEqual:
+            case X86Condition::Above:
+                return unsupported(
+                    "x86 JA/JBE after ADD requires composite carry/zero lowering");
+            case X86Condition::Parity:
+            case X86Condition::NotParity:
+                return unsupported("x86 parity-flag conditional branches are not implemented");
+        }
     } else {
-        // TEST maps to ANDS. AArch64 sets N/Z from the result and clears C/V;
-        // x86 TEST likewise clears CF/OF. Conditions involving those bits can
-        // therefore collapse to constants or N/Z-only conditions exactly.
+        // TEST and logical ALU operations map their N/Z result to ANDS and
+        // clear C/V exactly as x86 clears CF/OF. Conditions involving C/V can
+        // therefore collapse to constants or N/Z-only conditions.
         switch (condition) {
             case X86Condition::Overflow:
             case X86Condition::Below:
@@ -336,6 +367,106 @@ core::Status conditionSelection(X86Condition condition,
 
     selection = resolved;
     return core::Status::ok();
+}
+
+core::Status emitALURegisterOperation(X86Opcode opcode,
+                                      uint8_t destination,
+                                      uint8_t left,
+                                      uint8_t right,
+                                      std::vector<uint32_t>& words,
+                                      LocalFlagsProducer& producer) {
+    uint32_t word = 0;
+    core::Status status;
+    switch (opcode) {
+        case X86Opcode::Add64:
+            status = appendWord(
+                AArch64Encoder::addsRegister64(destination, left, right, word),
+                word, words);
+            producer = LocalFlagsProducer::Add;
+            return status;
+        case X86Opcode::Subtract64:
+            status = appendWord(
+                AArch64Encoder::subsRegister64(destination, left, right, word),
+                word, words);
+            producer = LocalFlagsProducer::Subtract;
+            return status;
+        case X86Opcode::And64:
+            status = appendWord(
+                AArch64Encoder::andsRegister64(destination, left, right, word),
+                word, words);
+            producer = LocalFlagsProducer::Logical;
+            return status;
+        case X86Opcode::Or64:
+            status = appendWord(AArch64Encoder::orr64(destination, left, right, word),
+                                word, words);
+            if (!status) return status;
+            status = appendWord(
+                AArch64Encoder::andsRegister64(31U, destination, destination, word),
+                word, words);
+            producer = LocalFlagsProducer::Logical;
+            return status;
+        case X86Opcode::Xor64:
+            status = appendWord(AArch64Encoder::eor64(destination, left, right, word),
+                                word, words);
+            if (!status) return status;
+            status = appendWord(
+                AArch64Encoder::andsRegister64(31U, destination, destination, word),
+                word, words);
+            producer = LocalFlagsProducer::Logical;
+            return status;
+        default:
+            return invalid("x86 ALU lowering received a non-ALU opcode");
+    }
+}
+
+core::Status emitALUInstruction(const X86Instruction& instruction,
+                                const RegisterAssignment& assignment,
+                                std::vector<uint32_t>& words,
+                                LocalFlagsProducer& producer) {
+    const bool memoryDestination = instruction.hasMemoryOperand &&
+                                   instruction.memoryIsDestination;
+    uint8_t destination = 0;
+    uint8_t left = 0;
+    uint8_t right = 0;
+    auto status = core::Status::ok();
+
+    if (memoryDestination) {
+        status = loadMemoryOperand(instruction, assignment,
+                                   exec::kAArch64ValueScratchRegister, words);
+        if (!status) return status;
+        destination = exec::kAArch64ValueScratchRegister;
+        left = destination;
+    } else {
+        status = hostRegisterFor(assignment, instruction.destination, destination);
+        if (!status) return status;
+        left = destination;
+    }
+
+    if (instruction.hasImmediateOperand) {
+        status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                     instruction.immediate, words);
+        if (!status) return status;
+        right = exec::kAArch64DynamicTargetRegister;
+    } else if (instruction.hasMemoryOperand && !memoryDestination) {
+        status = loadMemoryOperand(instruction, assignment,
+                                   exec::kAArch64ValueScratchRegister, words);
+        if (!status) return status;
+        right = exec::kAArch64ValueScratchRegister;
+    } else {
+        status = hostRegisterFor(assignment, instruction.source, right);
+        if (!status) return status;
+    }
+
+    status = emitALURegisterOperation(instruction.opcode, destination, left, right,
+                                      words, producer);
+    if (!status) return status;
+
+    if (!memoryDestination) return core::Status::ok();
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::store64(destination,
+                                exec::kAArch64AddressScratchRegister, 0U, word),
+        word, words);
 }
 
 core::Status emitCompareOperands(const X86Instruction& instruction,
@@ -453,7 +584,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
     block.guestSize = decoded.guestSize;
     block.exitKind = decoded.exitKind;
     block.exitTarget = decoded.exitTarget;
-    block.hostWords.reserve(decoded.instructions.size() * 9U + 1U);
+    block.hostWords.reserve(decoded.instructions.size() * 10U + 1U);
 
     LocalFlagsProducer localFlags = LocalFlagsProducer::None;
     uint32_t word = 0;
@@ -519,6 +650,16 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 status = copyRegister(destination,
                                       exec::kAArch64AddressScratchRegister,
                                       block.hostWords);
+                if (!status) return status;
+                break;
+
+            case X86Opcode::Add64:
+            case X86Opcode::Subtract64:
+            case X86Opcode::And64:
+            case X86Opcode::Or64:
+            case X86Opcode::Xor64:
+                status = emitALUInstruction(instruction, assignment,
+                                            block.hostWords, localFlags);
                 if (!status) return status;
                 break;
 
