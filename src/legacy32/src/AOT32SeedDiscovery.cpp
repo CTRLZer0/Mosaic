@@ -71,8 +71,7 @@ core::Status textBaseAddress(const loader::ImageInfo& image, uint64_t& base) {
     return invalid("ARM32 exported-symbol image has no __TEXT segment");
 }
 
-core::Status exportOffsetToEncodedAddress(const loader::ImageInfo& image,
-                                          uint64_t textBase,
+core::Status exportOffsetToEncodedAddress(uint64_t textBase,
                                           uint64_t imageOffset,
                                           uint32_t& encodedAddress) {
     if (imageOffset > std::numeric_limits<uint32_t>::max() ||
@@ -144,8 +143,7 @@ core::Status AOT32SeedDiscovery::appendExports(
         }
 
         uint32_t encodedAddress = 0;
-        status = exportOffsetToEncodedAddress(image, textBase,
-                                              symbol.imageOffset, encodedAddress);
+        status = exportOffsetToEncodedAddress(textBase, symbol.imageOffset, encodedAddress);
         if (!status) return status;
 
         // Regular export tries contain both functions and data. Only executable
@@ -163,8 +161,7 @@ core::Status AOT32SeedDiscovery::appendExports(
         if ((symbol.flags & kExportFlagStubAndResolver) != 0 &&
             symbol.resolverOffset != 0) {
             uint32_t resolverAddress = 0;
-            status = exportOffsetToEncodedAddress(image, textBase,
-                                                  symbol.resolverOffset,
+            status = exportOffsetToEncodedAddress(textBase, symbol.resolverOffset,
                                                   resolverAddress);
             if (!status) return status;
             status = appendEncodedFunctionPointer(
@@ -225,8 +222,8 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
                 }
 
                 std::array<uint8_t, sizeof(uint32_t)> bytes{};
-                status = memory.read(static_cast<uint32_t>(pointerAddress64),
-                                     std::span<uint8_t>(bytes));
+                auto status = memory.read(static_cast<uint32_t>(pointerAddress64),
+                                          std::span<uint8_t>(bytes));
                 if (!status) return status;
 
                 status = appendEncodedFunctionPointer(
