@@ -1,14 +1,12 @@
 /*
- * Mosaic — fullscreen/workspace gesture coordinator.
+ * Mosaic — fullscreen presentation-page gesture coordinator.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: desktop-level fullscreen-app switching (edge swipe and three-finger
- *         pan) plus vertical overview gestures.
+ * Module: desktop-level presentation paging and fullscreen-app gestures.
  * Changelog:
- * - 2026-08-31: switch fullscreen apps with a one-finger left/right edge swipe.
- * - 2026-08-31: prohibit horizontal gestures from changing desktops.
- * - 2026-08-29: expose horizontal workspace paging for dedicated fullscreen spaces.
+ * - 2026-09-01: restore Desktop <-> fullscreen page navigation without changing Spaces.
+ * - 2026-08-31: add one-finger left/right edge switching between fullscreen apps.
  * - 2026-08-28: add vertical Mission Control/show-desktop routing.
  * - 2026-08-28: initial interactive horizontal app switching gesture.
  */
@@ -17,10 +15,10 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Installs a three-finger pan plus one-finger left/right edge pans. Horizontal
-/// gestures switch among fullscreen applications without changing desktops.
-/// Vertical three-finger gestures are delegated to Mission Control/show-desktop
-/// policy. Guest input receives cancellation only after the desktop recognizer
-/// has won.
+/// three-finger motion pages between the live Desktop and fullscreen guest
+/// presentations while remaining on the same Mosaic Space. Edge motion keeps
+/// the direct fullscreen-app fast path. Vertical three-finger gestures are
+/// delegated to Mission Control/show-desktop policy.
 @interface MosaicFullscreenGestureCoordinator : NSObject
 
 - (instancetype)initWithHostController:(UIViewController*)hostController;
