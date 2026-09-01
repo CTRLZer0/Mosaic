@@ -5,6 +5,7 @@
  *
  * Module: movable/resizable desktop window shared by Library and guest applications.
  * Changelog:
+ * - 2026-09-01: route the green control through dedicated fullscreen semantics.
  * - 2026-08-28: expose move completion and Space membership to workspace policy.
  * - 2026-08-28: leave initial geometry to the desktop workspace.
  * - 2026-08-28: initial implementation.
@@ -243,7 +244,14 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
 }
 
 - (void)zoomTapped {
-    [self.delegate desktopWindowDidRequestToggleZoom:self];
+    id<MosaicDesktopWindowViewDelegate> delegate = self.delegate;
+    if ([delegate respondsToSelector:@selector(desktopWindowDidRequestToggleFullscreen:)]) {
+        [delegate desktopWindowDidRequestToggleFullscreen:self];
+        return;
+    }
+    // Keep a compatibility fallback for lightweight presenters that only
+    // implement desktop zoom. The main Scene presenter implements fullscreen.
+    [delegate desktopWindowDidRequestToggleZoom:self];
 }
 
 - (void)closeTapped {
