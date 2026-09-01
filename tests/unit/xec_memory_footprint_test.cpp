@@ -116,8 +116,8 @@ int main() {
     assert(branchFootprint.reads.empty());
     assert(branchFootprint.writes.empty());
 
-    // Range metadata itself is bounded. Exceeding the budget degrades to
-    // unknown rather than allocating without limit or dropping accesses.
+    // Range metadata itself is bounded. Distinct ranges exceeding the budget
+    // degrade to unknown rather than allocating without limit or dropping access.
     const std::array twoWrites = {
         op(XIROpcode::MoveImmediate, 0, 0, 0, 0x6000),
         op(XIROpcode::MoveImmediate, 1, 0, 0, 1),
@@ -128,6 +128,22 @@ int main() {
         twoWrites, {.maxInstructions = 16, .maxRangesPerAccessKind = 1});
     assert(bounded.unknownWrites);
     assert(bounded.writes.empty());
+
+    // Repeated/adjacent accesses that collapse into one interval must not spend
+    // extra metadata budget. The budget measures footprint complexity, not op count.
+    const std::array mergedWrites = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 0x7000),
+        op(XIROpcode::MoveImmediate, 1, 0, 0, 1),
+        op(XIROpcode::Store64, 0, 0, 1, 0),
+        op(XIROpcode::Store64, 0, 0, 1, 8),
+        op(XIROpcode::Store64, 0, 0, 1, 0),
+    };
+    const auto merged = analyzeXIRMemoryFootprint(
+        mergedWrites, {.maxInstructions = 16, .maxRangesPerAccessKind = 1});
+    assert(!merged.unknownWrites);
+    assert(merged.writes.size() == 1);
+    assert(merged.writes[0].begin == 0x7000);
+    assert(merged.writes[0].end == 0x7010);
 
     // Halt is deterministic: instructions after it are unreachable and must not
     // create false memory dependencies.
