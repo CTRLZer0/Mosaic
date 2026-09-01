@@ -7,6 +7,7 @@
  * Module: Locates and invokes a library-local JNI_OnLoad through Mosaic's
  *         native call gate without assuming guest ELF pages are directly callable.
  * Changelog:
+ * - 2026-09-01: add 64-bit integer/reference return call gate for JNI dispatch.
  * - 2026-09-01: extend the native call gate for ELF constructors.
  * - 2026-09-01: initial JNI_OnLoad bootstrap contract.
  */
@@ -36,6 +37,16 @@ public:
     virtual core::Status callInt32(uint64_t functionAddress,
                                    std::span<const uint64_t> arguments,
                                    int32_t& result) = 0;
+
+    /// Used by jlong and opaque JNI reference returns. Existing call gates remain
+    /// source-compatible and fail closed until their execution backend supports
+    /// the complete AArch64 x0 return value.
+    virtual core::Status callUInt64(uint64_t,
+                                    std::span<const uint64_t>,
+                                    uint64_t&) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "Android native call gate does not support 64-bit guest returns");
+    }
 
     /// ELF DT_INIT/DT_INIT_ARRAY entries are void(void). Existing JNI-only gates
     /// remain source-compatible and fail closed until they opt into constructor
