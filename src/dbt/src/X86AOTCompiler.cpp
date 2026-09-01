@@ -73,7 +73,10 @@ core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
     status = compileMachOUnpublished(executablePath,
                                      publisher.temporaryPath().string(),
                                      generated);
-    if (!status) return status;
+    if (!status) {
+        report = generated;
+        return status;
+    }
     status = publisher.commit();
     if (!status) return status;
 
@@ -85,6 +88,7 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     const std::string& executablePath,
     const std::string& unpublishedPath,
     X86AOTCompileReport& report) const {
+    report = {};
     loader::MachOLoader loader;
     loader::MappedImage image;
     auto status = loader.materializeImage(executablePath, 0, image);
@@ -145,7 +149,10 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
         const auto bytes = image.bytes().subspan(slice.offset, slice.size);
         TranslatedBlock block;
         status = engine.translateBlock(bytes, pc, block);
-        if (!status) return status;
+        if (!status) {
+            report = result;
+            return status;
+        }
         if (block.guestSize == 0 || block.hostWords.empty()) {
             return invalid("x86 translator produced an empty block");
         }
@@ -178,9 +185,18 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
         blocks.push_back(std::move(block));
     }
 
+    result.translatedBlocks = blocks.size();
+    report = result;
     if (blocks.empty()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "x86 AOT compiler found no translatable code");
+    }
+    if (result.unresolvedDirectTargets != 0) {
+        return core::Status::error(
+            core::StatusCode::Unsupported,
+            "x86 AOT direct control-flow closure is incomplete (" +
+                std::to_string(result.unresolvedDirectTargets) +
+                " unresolved target(s)); runtime translation is disabled");
     }
 
     TranslatedAOTImage artifact;
@@ -190,8 +206,6 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     status = artifact.describe(unpublishedPath, validation);
     if (!status) return status;
 
-    result.translatedBlocks = blocks.size();
-    report = result;
     return core::Status::ok();
 }
 
