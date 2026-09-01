@@ -1,4 +1,6 @@
 name: MosaicAOT
+include:
+  - translated-runtime.yml
 options:
   bundleIdPrefix: dev.mosaic
   deploymentTarget:
