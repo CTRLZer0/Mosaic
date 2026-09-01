@@ -1,13 +1,13 @@
 /*
  * Mosaic — minimal Android JNI 1.6 runtime bridge.
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
- * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: Provides ABI-shaped JavaVM/JNIEnv callback tables for JNI_OnLoad and
- *         native registration without embedding ART or exposing host JNI state.
+ * Module: Provides ABI-shaped JavaVM/JNIEnv callback tables, native method
+ *         registration and one authoritative JNI reference-capability store.
  * AOSP reference: platform/libnativehelper/include_jni/jni.h.
  * Changelog:
+ * - 2026-09-01: centralize local/global class/object reference capabilities.
  * - 2026-09-01: initial GetEnv/FindClass/RegisterNatives bridge.
  */
 #pragma once
@@ -18,6 +18,7 @@
 
 #include <mosaic/android/AndroidExecution.h>
 #include <mosaic/android/AndroidJniBootstrap.h>
+#include <mosaic/android/AndroidJniReferences.h>
 #include <mosaic/android/AndroidJniRegistry.h>
 #include <mosaic/android/AndroidNativeMemoryAccess.h>
 #include <mosaic/core/Status.h>
@@ -55,9 +56,14 @@ public:
                               AndroidJniOnLoadResult& out);
 
     [[nodiscard]] std::shared_ptr<AndroidJniRegistry> registry() const noexcept;
+    [[nodiscard]] std::shared_ptr<AndroidJniReferenceTable> references() const noexcept;
 
-    /// Test/bridge helpers used by the ABI callbacks after guest-pointer decoding.
+    /// Test/bridge helpers used by ABI callbacks and AndroidJniMethodInvoker.
     core::Status findClass(std::string_view jniName, uint64_t& classHandle);
+    core::Status makeLocalObjectReference(AndroidObjectHandle object,
+                                          uint64_t& reference);
+    core::Status resolveObjectReference(uint64_t reference,
+                                        AndroidObjectHandle& object) const;
     core::Status registerNativesFromGuest(uint64_t classHandle,
                                           uint64_t methodsAddress,
                                           int32_t methodCount);
