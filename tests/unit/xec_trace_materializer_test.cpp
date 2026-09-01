@@ -29,24 +29,6 @@ XIRInstruction op(XIROpcode opcode,
     };
 }
 
-struct FallthroughProof {
-    XECBlockKey key{};
-    uint64_t nextGuestAddress = 0;
-};
-
-struct FallthroughTable {
-    std::array<FallthroughProof, 3> entries{};
-};
-
-uint64_t resolveFallthrough(void* context, XECBlockKey block) noexcept {
-    if (context == nullptr) return 0;
-    const auto& table = *static_cast<const FallthroughTable*>(context);
-    for (const auto& entry : table.entries) {
-        if (entry.key == block) return entry.nextGuestAddress;
-    }
-    return 0;
-}
-
 }  // namespace
 
 int main() {
@@ -70,8 +52,10 @@ int main() {
 
     XECTranslationCache cache({.maxBlocks = 8, .maxInstructions = 64});
     std::string diagnostic;
-    assert(cache.insert(a, programA, diagnostic));
-    assert(cache.insert(b, programB, diagnostic));
+    assert(cache.insert(
+        a, programA, diagnostic, {.fallthroughGuestAddress = b.guestAddress}));
+    assert(cache.insert(
+        b, programB, diagnostic, {.fallthroughGuestAddress = c.guestAddress}));
     assert(cache.insert(c, programC, diagnostic));
 
     XECTraceProfiler profiler({
@@ -83,15 +67,8 @@ int main() {
     assert(profiler.recordTransition(a, b, 12));
     assert(profiler.recordTransition(b, c, 10));
 
-    FallthroughTable proofs{{
-        {.key = a, .nextGuestAddress = b.guestAddress},
-        {.key = b, .nextGuestAddress = c.guestAddress},
-        {.key = c, .nextGuestAddress = 0},
-    }};
-
     const auto materialized = selectAndMaterializeXECTrace(
-        profiler, a, cache, resolveFallthrough, &proofs,
-        {.maxBlocks = 3, .maxInstructions = 64});
+        profiler, a, cache, {.maxBlocks = 3, .maxInstructions = 64});
     assert(materialized.succeeded());
     assert(materialized.plannerError == XECTracePlanError::None);
     assert(materialized.plan.boundaries.size() == 3);
@@ -103,24 +80,31 @@ int main() {
     assert(materialized.plan.fingerprint != 0);
 
     const std::array candidate = {a, b, c};
-    const auto withoutResolver = materializeXECTrace(
-        candidate, cache, nullptr, nullptr,
-        {.maxBlocks = 3, .maxInstructions = 64});
-    assert(!withoutResolver.succeeded());
-    assert(withoutResolver.error == XECTraceMaterializeError::MissingFallthroughProof);
 
-    auto wrongProofs = proofs;
-    wrongProofs.entries[0].nextGuestAddress = 0xDEAD;
+    XECTranslationCache missingProofCache({.maxBlocks = 8, .maxInstructions = 64});
+    assert(missingProofCache.insert(a, programA, diagnostic));
+    assert(missingProofCache.insert(
+        b, programB, diagnostic, {.fallthroughGuestAddress = c.guestAddress}));
+    assert(missingProofCache.insert(c, programC, diagnostic));
+    const auto missingProof = materializeXECTrace(
+        candidate, missingProofCache, {.maxBlocks = 3, .maxInstructions = 64});
+    assert(!missingProof.succeeded());
+    assert(missingProof.error == XECTraceMaterializeError::MissingFallthroughProof);
+
+    XECTranslationCache wrongEdgeCache({.maxBlocks = 8, .maxInstructions = 64});
+    assert(wrongEdgeCache.insert(
+        a, programA, diagnostic, {.fallthroughGuestAddress = 0xDEAD}));
+    assert(wrongEdgeCache.insert(
+        b, programB, diagnostic, {.fallthroughGuestAddress = c.guestAddress}));
+    assert(wrongEdgeCache.insert(c, programC, diagnostic));
     const auto wrongEdge = materializeXECTrace(
-        candidate, cache, resolveFallthrough, &wrongProofs,
-        {.maxBlocks = 3, .maxInstructions = 64});
+        candidate, wrongEdgeCache, {.maxBlocks = 3, .maxInstructions = 64});
     assert(!wrongEdge.succeeded());
     assert(wrongEdge.error == XECTraceMaterializeError::PlannerRejected);
     assert(wrongEdge.plannerError == XECTracePlanError::UnprovenFallthrough);
 
     const auto tooManyBlocks = materializeXECTrace(
-        candidate, cache, resolveFallthrough, &proofs,
-        {.maxBlocks = 2, .maxInstructions = 64});
+        candidate, cache, {.maxBlocks = 2, .maxInstructions = 64});
     assert(!tooManyBlocks.succeeded());
     assert(tooManyBlocks.error == XECTraceMaterializeError::PlannerRejected);
     assert(tooManyBlocks.plannerError == XECTracePlanError::TooManyBlocks);
@@ -129,16 +113,15 @@ int main() {
     // the same guest address cannot silently satisfy an old profiled edge.
     assert(cache.erase(b));
     const XECBlockKey newerB{.guestAddress = b.guestAddress, .generation = b.generation + 1};
-    assert(cache.insert(newerB, programB, diagnostic));
+    assert(cache.insert(
+        newerB, programB, diagnostic, {.fallthroughGuestAddress = c.guestAddress}));
     const auto staleGeneration = materializeXECTrace(
-        candidate, cache, resolveFallthrough, &proofs,
-        {.maxBlocks = 3, .maxInstructions = 64});
+        candidate, cache, {.maxBlocks = 3, .maxInstructions = 64});
     assert(!staleGeneration.succeeded());
     assert(staleGeneration.error == XECTraceMaterializeError::MissingTranslation);
 
     const std::array<XECBlockKey, 0> emptyCandidate{};
-    const auto empty = materializeXECTrace(
-        emptyCandidate, cache, resolveFallthrough, &proofs);
+    const auto empty = materializeXECTrace(emptyCandidate, cache);
     assert(!empty.succeeded());
     assert(empty.error == XECTraceMaterializeError::EmptyCandidate);
 
