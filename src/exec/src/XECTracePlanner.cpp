@@ -8,8 +8,11 @@
 
 #include <exception>
 #include <limits>
+#include <memory>
 #include <unordered_set>
+#include <vector>
 
+#include <mosaic/exec/XECTranslationCache.h>
 #include <mosaic/exec/XIRAnalysis.h>
 
 namespace mosaic::exec {
@@ -171,6 +174,56 @@ XECTracePlanResult buildXECTracePlan(
         result.plan = {};
         result.error = XECTracePlanError::AllocationFailure;
         result.diagnostic = "XEC trace planner could not allocate bounded trace metadata";
+        return result;
+    }
+}
+
+XECTracePlanResult buildXECTracePlanFromCache(
+    std::span<const XECBlockKey> blocks,
+    const XECTranslationCache& cache,
+    XECTracePlanLimits limits) {
+    if (blocks.empty()) {
+        XECTracePlanResult result;
+        result.error = XECTracePlanError::EmptyInput;
+        result.diagnostic = "XEC cached trace planner requires at least one block key";
+        return result;
+    }
+    if (limits.maxBlocks == 0 || blocks.size() > limits.maxBlocks) {
+        XECTracePlanResult result;
+        result.error = XECTracePlanError::TooManyBlocks;
+        result.diagnostic = "XEC cached trace exceeds the configured block limit";
+        return result;
+    }
+
+    try {
+        std::vector<std::shared_ptr<const XIRTranslation>> translations;
+        std::vector<XECTraceSourceBlock> sources;
+        translations.reserve(blocks.size());
+        sources.reserve(blocks.size());
+
+        for (const auto key : blocks) {
+            auto translation = cache.find(key);
+            if (!translation) {
+                XECTracePlanResult result;
+                result.error = XECTracePlanError::MissingTranslation;
+                result.diagnostic =
+                    "XEC trace candidate references a translation generation not present in cache";
+                return result;
+            }
+
+            sources.push_back({
+                .key = key,
+                .program = translation->instructions,
+                .fallthroughGuestAddress = translation->metadata.fallthroughGuestAddress,
+            });
+            translations.push_back(std::move(translation));
+        }
+
+        return buildXECTracePlan(sources, limits);
+    } catch (const std::exception&) {
+        XECTracePlanResult result;
+        result.error = XECTracePlanError::AllocationFailure;
+        result.diagnostic = "XEC cached trace planner could not allocate bounded metadata";
         return result;
     }
 }
