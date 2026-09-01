@@ -21,6 +21,10 @@ core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
 }
 
+core::Status unsupported(const char* message) {
+    return core::Status::error(core::StatusCode::Unsupported, message);
+}
+
 core::Status hostRegisterFor(const RegisterAssignment& assignment,
                              X86Register guest, uint8_t& host) {
     const uint8_t index = static_cast<uint8_t>(guest);
@@ -177,6 +181,20 @@ core::Status materializeMemoryHostAddress(const X86MemoryAddress& memory,
         word, words);
 }
 
+core::Status loadMemoryOperand(const X86Instruction& instruction,
+                               const RegisterAssignment& assignment,
+                               uint8_t target,
+                               std::vector<uint32_t>& words) {
+    auto status = materializeMemoryHostAddress(instruction.memory, instruction,
+                                               assignment, words);
+    if (!status) return status;
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::load64(target, exec::kAArch64AddressScratchRegister,
+                               0U, word),
+        word, words);
+}
+
 core::Status emitCallReturnPush(const X86Instruction& instruction,
                                 const RegisterAssignment& assignment,
                                 std::vector<uint32_t>& words) {
@@ -240,6 +258,182 @@ core::Status emitIndirectTarget(const X86Instruction& instruction,
         word, words);
 }
 
+enum class LocalFlagsProducer : uint8_t {
+    None,
+    Compare,
+    Test,
+};
+
+struct ConditionSelection {
+    bool constant = false;
+    bool value = false;
+    uint8_t armCondition = 0;
+};
+
+core::Status conditionSelection(X86Condition condition,
+                                LocalFlagsProducer producer,
+                                ConditionSelection& selection) {
+    if (producer == LocalFlagsProducer::None) {
+        return unsupported(
+            "x86 Jcc requires flags produced inside the same translated block");
+    }
+    if (condition == X86Condition::Parity ||
+        condition == X86Condition::NotParity) {
+        return unsupported("x86 parity-flag conditional branches are not implemented");
+    }
+
+    ConditionSelection resolved;
+    if (producer == LocalFlagsProducer::Compare) {
+        switch (condition) {
+            case X86Condition::Overflow: resolved.armCondition = 0x6; break;      // VS
+            case X86Condition::NotOverflow: resolved.armCondition = 0x7; break;   // VC
+            case X86Condition::Below: resolved.armCondition = 0x3; break;         // LO/CC
+            case X86Condition::AboveOrEqual: resolved.armCondition = 0x2; break;  // HS/CS
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;         // EQ
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;      // NE
+            case X86Condition::BelowOrEqual: resolved.armCondition = 0x9; break;  // LS
+            case X86Condition::Above: resolved.armCondition = 0x8; break;         // HI
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;          // MI
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;       // PL
+            case X86Condition::Less: resolved.armCondition = 0xb; break;          // LT
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0xa; break;// GE
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;   // LE
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;       // GT
+            case X86Condition::Parity:
+            case X86Condition::NotParity:
+                return unsupported("x86 parity-flag conditional branches are not implemented");
+        }
+    } else {
+        // TEST maps to ANDS. AArch64 sets N/Z from the result and clears C/V;
+        // x86 TEST likewise clears CF/OF. Conditions involving those bits can
+        // therefore collapse to constants or N/Z-only conditions exactly.
+        switch (condition) {
+            case X86Condition::Overflow:
+            case X86Condition::Below:
+                resolved.constant = true;
+                resolved.value = false;
+                break;
+            case X86Condition::NotOverflow:
+            case X86Condition::AboveOrEqual:
+                resolved.constant = true;
+                resolved.value = true;
+                break;
+            case X86Condition::Equal: resolved.armCondition = 0x0; break;         // EQ
+            case X86Condition::NotEqual: resolved.armCondition = 0x1; break;      // NE
+            case X86Condition::BelowOrEqual: resolved.armCondition = 0x0; break;  // EQ
+            case X86Condition::Above: resolved.armCondition = 0x1; break;         // NE
+            case X86Condition::Sign: resolved.armCondition = 0x4; break;          // MI
+            case X86Condition::NotSign: resolved.armCondition = 0x5; break;       // PL
+            case X86Condition::Less: resolved.armCondition = 0x4; break;          // MI (V=0)
+            case X86Condition::GreaterOrEqual: resolved.armCondition = 0x5; break;// PL (V=0)
+            case X86Condition::LessOrEqual: resolved.armCondition = 0xd; break;   // LE (V=0)
+            case X86Condition::Greater: resolved.armCondition = 0xc; break;       // GT (V=0)
+            case X86Condition::Parity:
+            case X86Condition::NotParity:
+                return unsupported("x86 parity-flag conditional branches are not implemented");
+        }
+    }
+
+    selection = resolved;
+    return core::Status::ok();
+}
+
+core::Status emitCompareOperands(const X86Instruction& instruction,
+                                 const RegisterAssignment& assignment,
+                                 bool logicalTest,
+                                 std::vector<uint32_t>& words) {
+    uint8_t left = 0;
+    uint8_t right = 0;
+    auto status = core::Status::ok();
+
+    if (!instruction.hasMemoryOperand) {
+        status = hostRegisterFor(assignment, instruction.destination, left);
+        if (!status) return status;
+        status = hostRegisterFor(assignment, instruction.source, right);
+        if (!status) return status;
+    } else if (instruction.memoryIsDestination) {
+        status = loadMemoryOperand(instruction, assignment,
+                                   exec::kAArch64DynamicTargetRegister, words);
+        if (!status) return status;
+        left = exec::kAArch64DynamicTargetRegister;
+        status = hostRegisterFor(assignment, instruction.source, right);
+        if (!status) return status;
+    } else {
+        status = hostRegisterFor(assignment, instruction.destination, left);
+        if (!status) return status;
+        status = loadMemoryOperand(instruction, assignment,
+                                   exec::kAArch64DynamicTargetRegister, words);
+        if (!status) return status;
+        right = exec::kAArch64DynamicTargetRegister;
+    }
+
+    uint32_t word = 0;
+    return appendWord(
+        logicalTest ? AArch64Encoder::andsRegister64(31U, left, right, word)
+                    : AArch64Encoder::subsRegister64(31U, left, right, word),
+        word, words);
+}
+
+core::Status emitCompareImmediate(const X86Instruction& instruction,
+                                  const RegisterAssignment& assignment,
+                                  std::vector<uint32_t>& words) {
+    uint8_t left = 0;
+    auto status = core::Status::ok();
+    if (instruction.hasMemoryOperand) {
+        status = loadMemoryOperand(instruction, assignment,
+                                   exec::kAArch64AddressScratchRegister, words);
+        if (!status) return status;
+        left = exec::kAArch64AddressScratchRegister;
+    } else {
+        status = hostRegisterFor(assignment, instruction.destination, left);
+        if (!status) return status;
+    }
+
+    status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                 instruction.immediate, words);
+    if (!status) return status;
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::subsRegister64(31U, left,
+                                       exec::kAArch64DynamicTargetRegister, word),
+        word, words);
+}
+
+core::Status emitConditionalTarget(const X86Instruction& instruction,
+                                   LocalFlagsProducer producer,
+                                   std::vector<uint32_t>& words) {
+    if (instruction.pc > std::numeric_limits<uint64_t>::max() - instruction.length) {
+        return invalid("x86 conditional fallthrough address overflows");
+    }
+    ConditionSelection selection;
+    auto status = conditionSelection(instruction.condition, producer, selection);
+    if (!status) return status;
+
+    const uint64_t fallthrough = instruction.pc + instruction.length;
+    status = emitMoveImmediate64(exec::kAArch64DynamicTargetRegister,
+                                 instruction.target, words);
+    if (!status) return status;
+    status = emitMoveImmediate64(exec::kAArch64AddressScratchRegister,
+                                 fallthrough, words);
+    if (!status) return status;
+
+    if (selection.constant) {
+        if (!selection.value) {
+            return copyRegister(exec::kAArch64DynamicTargetRegister,
+                                exec::kAArch64AddressScratchRegister, words);
+        }
+        return core::Status::ok();
+    }
+
+    uint32_t word = 0;
+    return appendWord(
+        AArch64Encoder::csel64(exec::kAArch64DynamicTargetRegister,
+                               exec::kAArch64DynamicTargetRegister,
+                               exec::kAArch64AddressScratchRegister,
+                               selection.armCondition, word),
+        word, words);
+}
+
 }  // namespace
 
 core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestBytes,
@@ -259,8 +453,9 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
     block.guestSize = decoded.guestSize;
     block.exitKind = decoded.exitKind;
     block.exitTarget = decoded.exitTarget;
-    block.hostWords.reserve(decoded.instructions.size() * 7U + 1U);
+    block.hostWords.reserve(decoded.instructions.size() * 9U + 1U);
 
+    LocalFlagsProducer localFlags = LocalFlagsProducer::None;
     uint32_t word = 0;
     for (const auto& instruction : decoded.instructions) {
         uint8_t destination = 0;
@@ -327,11 +522,30 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 if (!status) return status;
                 break;
 
+            case X86Opcode::Compare64:
+                status = emitCompareOperands(instruction, assignment, false,
+                                             block.hostWords);
+                if (!status) return status;
+                localFlags = LocalFlagsProducer::Compare;
+                break;
+
+            case X86Opcode::CompareImmediate64:
+                status = emitCompareImmediate(instruction, assignment,
+                                              block.hostWords);
+                if (!status) return status;
+                localFlags = LocalFlagsProducer::Compare;
+                break;
+
+            case X86Opcode::Test64:
+                status = emitCompareOperands(instruction, assignment, true,
+                                             block.hostWords);
+                if (!status) return status;
+                localFlags = LocalFlagsProducer::Test;
+                break;
+
             case X86Opcode::PushRegister64:
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
-                // PUSH RSP stores the pre-decrement guest value. X16 is a
-                // translated-execution scratch register, never guest state.
                 if (instruction.source == X86Register::RSP) {
                     status = copyRegister(exec::kAArch64DynamicTargetRegister,
                                           source, block.hostWords);
@@ -415,6 +629,13 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
                 break;
 
+            case X86Opcode::JumpConditional:
+                status = emitConditionalTarget(instruction, localFlags,
+                                               block.hostWords);
+                if (!status) return status;
+                block.dynamicTargetHostRegister = exec::kAArch64DynamicTargetRegister;
+                break;
+
             case X86Opcode::Return:
                 status = materializeHostAddress(assignment.guestStackRegister,
                                                 block.hostWords);
@@ -436,15 +657,10 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
 
             case X86Opcode::JumpRelative:
             case X86Opcode::Syscall:
-                // The runtime dispatcher owns guest control-flow and ABI
-                // transitions. Keeping exits explicit avoids host branches
-                // accidentally escaping the immutable translated block map.
                 break;
         }
     }
 
-    // Every fragment is entered by the shared AArch64 invoker with BLR. Guest
-    // RET remains explicit metadata; this host RET only returns to Mosaic.
     block.hostWords.push_back(AArch64Encoder::ret());
     out = std::move(block);
     return core::Status::ok();
