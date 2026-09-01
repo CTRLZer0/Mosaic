@@ -37,11 +37,17 @@ core::Status TranslatedDispatcher::complete(
             return core::Status::ok();
 
         case BlockExitKind::Return:
+        case BlockExitKind::IndirectJump:
+        case BlockExitKind::IndirectCall:
             if (block.dynamicTargetHostRegister == 0xffU) {
                 decision = {DispatchAction::AOTCoverageFailure, dynamicTarget};
-                return core::Status::error(core::StatusCode::InvalidFormat,
-                                           "translated return does not expose a dynamic target register");
+                return core::Status::error(
+                    core::StatusCode::InvalidFormat,
+                    "translated dynamic exit does not expose a target register");
             }
+            // The runtime still performs the sorted AOT PC-map lookup on the
+            // next step. A dynamic target outside the precompiled map therefore
+            // becomes AOTCoverageFailure rather than a translation request.
             decision = {DispatchAction::ExecuteTranslatedBlock, dynamicTarget};
             return core::Status::ok();
 
