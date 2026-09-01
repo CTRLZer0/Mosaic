@@ -1,0 +1,29 @@
+name: Mosaic
+options:
+  bundleIdPrefix: dev.mosaic
+  deploymentTarget:
+    iOS: "17.4"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: LR6H5GZD2U
+targets:
+  Mosaic:
+    type: application
+    platform: iOS
+    sources:
+      - path: Mosaic
+      - path: ../apple/MosaicShared
+    info:
+      path: Mosaic/Info.plist
+      properties:
+        CFBundleDisplayName: Mosaic
+        CFBundleName: Mosaic
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight

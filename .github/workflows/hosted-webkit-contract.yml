@@ -1,0 +1,111 @@
+name: Hosted System WebKit Contract
+
+on:
+  pull_request:
+    paths:
+      - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicAppKitModernColor.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
+      - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
+      - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController.mm'
+      - 'apps/mobile-host/cmake/sources/UI.cmake'
+      - 'src/compatibility/src/ShimRegistry.cpp'
+      - 'tests/hosted_webkit_contract.py'
+      - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
+      - 'tests/hosted_webkit_presentation_contract.py'
+      - 'tests/hosted_webkit_lease_contract.py'
+      - 'tests/hosted_webkit_provider_bootstrap_contract.py'
+      - '.github/workflows/hosted-webkit-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/compatibility/shims/ios/appkit/MosaicHostedWebKit*.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicAppKitModernColor.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicLegacyWebKitAdapter.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicRustBlockingRunLoop.inc'
+      - 'src/compatibility/shims/ios/appkit/MosaicAppKitInput.m'
+      - 'apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView*'
+      - 'apps/mobile-host/include/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.h'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+LiveConsole.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm'
+      - 'apps/mobile-host/src/ui/guest/console/MosaicGuestConsoleController.mm'
+      - 'apps/mobile-host/cmake/sources/UI.cmake'
+      - 'src/compatibility/src/ShimRegistry.cpp'
+      - 'tests/hosted_webkit_contract.py'
+      - 'tests/hosted_webkit_desktop_bootstrap_contract.py'
+      - 'tests/hosted_webkit_presentation_contract.py'
+      - 'tests/hosted_webkit_lease_contract.py'
+      - 'tests/hosted_webkit_provider_bootstrap_contract.py'
+      - '.github/workflows/hosted-webkit-contract.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Hosted system WebKit architecture contract
+        run: |
+          python3 tests/hosted_webkit_contract.py
+          python3 tests/hosted_webkit_desktop_bootstrap_contract.py
+          python3 tests/hosted_webkit_presentation_contract.py
+          python3 tests/hosted_webkit_lease_contract.py
+          python3 tests/hosted_webkit_provider_bootstrap_contract.py
+
+  iphoneos-facade-syntax:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Compile system WebKit guest facade against iPhoneOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            -Isrc/compatibility/shims/ios/appkit \
+            src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
+      - name: Compile native system WebKit provider against iPhoneOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          INCLUDE_FLAGS=()
+          while IFS= read -r dir; do INCLUDE_FLAGS+=("-I${dir}"); done < <(find apps/mobile-host/include -type d | sort)
+          xcrun clang++ -x objective-c++ -std=c++20 -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            "${INCLUDE_FLAGS[@]}" \
+            -Isrc \
+            -Iinclude \
+            apps/mobile-host/src/ui/guest/webkit/MosaicGuestConsoleController+HostedWebView.mm

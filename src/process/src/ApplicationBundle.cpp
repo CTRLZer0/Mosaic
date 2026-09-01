@@ -1,0 +1,158 @@
+#include <mosaic/process/ApplicationBundle.h>
+
+#include <CoreFoundation/CoreFoundation.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <type_traits>
+#include <vector>
+
+namespace mosaic::process {
+
+namespace {
+
+template <typename T>
+struct CFReleaser {
+    void operator()(T value) const {
+        if (value != nullptr) {
+            CFRelease(value);
+        }
+    }
+};
+
+template <typename T>
+using CFPointer = std::unique_ptr<std::remove_pointer_t<T>, CFReleaser<T>>;
+
+std::string stringValue(CFDictionaryRef dictionary, CFStringRef key) {
+    const auto value = static_cast<CFStringRef>(CFDictionaryGetValue(dictionary, key));
+    if (value == nullptr || CFGetTypeID(value) != CFStringGetTypeID()) {
+        return {};
+    }
+    const CFIndex length = CFStringGetLength(value);
+    const CFIndex capacity = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1;
+    if (capacity <= 0) {
+        return {};
+    }
+    std::vector<char> buffer(static_cast<size_t>(capacity));
+    if (!CFStringGetCString(value, buffer.data(), capacity, kCFStringEncodingUTF8)) {
+        return {};
+    }
+    return buffer.data();
+}
+
+core::Status readFile(const std::filesystem::path& path, std::vector<uint8_t>& bytes) {
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (!stream) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "unable to open bundle property list: " + path.string());
+    }
+    const auto end = stream.tellg();
+    if (end < 0 || static_cast<uint64_t>(end) > std::numeric_limits<size_t>::max()) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "unable to determine property list size");
+    }
+    bytes.resize(static_cast<size_t>(end));
+    stream.seekg(0);
+    if (!bytes.empty() && !stream.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "unable to read complete property list");
+    }
+    return core::Status::ok();
+}
+
+core::Status invalid(std::string_view message) {
+    return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+bool isWithin(const std::filesystem::path& parent, const std::filesystem::path& child) {
+    const auto [parentEnd, childEnd] =
+        std::mismatch(parent.begin(), parent.end(), child.begin(), child.end());
+    (void)childEnd;
+    return parentEnd == parent.end();
+}
+
+}  // namespace
+
+core::Status ApplicationBundle::inspect(const std::string& bundlePath, ApplicationInfo& out) const {
+    const std::filesystem::path bundle(bundlePath);
+    std::error_code error;
+    if (!std::filesystem::is_directory(bundle, error)) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "application bundle directory not found: " + bundlePath);
+    }
+
+    auto infoPlist = bundle / "Contents" / "Info.plist";
+    auto executableDirectory = bundle / "Contents" / "MacOS";
+    if (!std::filesystem::is_regular_file(infoPlist, error)) {
+        infoPlist = bundle / "Info.plist";
+        executableDirectory = bundle;
+    }
+    if (!std::filesystem::is_regular_file(infoPlist, error)) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "bundle has no Info.plist: " + bundlePath);
+    }
+
+    std::vector<uint8_t> bytes;
+    auto status = readFile(infoPlist, bytes);
+    if (!status) {
+        return status;
+    }
+    CFPointer<CFDataRef> data(CFDataCreate(kCFAllocatorDefault, bytes.data(), bytes.size()));
+    if (!data) {
+        return invalid("unable to allocate property list data");
+    }
+    CFErrorRef propertyListError = nullptr;
+    CFPointer<CFPropertyListRef> propertyList(CFPropertyListCreateWithData(
+        kCFAllocatorDefault, data.get(), kCFPropertyListImmutable, nullptr, &propertyListError));
+    CFPointer<CFErrorRef> retainedError(propertyListError);
+    if (!propertyList || CFGetTypeID(propertyList.get()) != CFDictionaryGetTypeID()) {
+        return invalid("Info.plist is not a valid property list dictionary");
+    }
+    const auto dictionary = static_cast<CFDictionaryRef>(propertyList.get());
+
+    ApplicationInfo parsed;
+    parsed.bundlePath = std::filesystem::absolute(bundle).lexically_normal().string();
+    parsed.infoPlistPath = std::filesystem::absolute(infoPlist).lexically_normal().string();
+    parsed.bundleIdentifier = stringValue(dictionary, CFSTR("CFBundleIdentifier"));
+    parsed.executableName = stringValue(dictionary, CFSTR("CFBundleExecutable"));
+    parsed.displayName = stringValue(dictionary, CFSTR("CFBundleDisplayName"));
+    if (parsed.displayName.empty()) {
+        parsed.displayName = stringValue(dictionary, CFSTR("CFBundleName"));
+    }
+    if (parsed.displayName.empty()) {
+        parsed.displayName = bundle.stem().string();
+    }
+    parsed.version = stringValue(dictionary, CFSTR("CFBundleShortVersionString"));
+
+    if (parsed.bundleIdentifier.empty()) {
+        return invalid("Info.plist is missing CFBundleIdentifier");
+    }
+    if (parsed.executableName.empty()) {
+        return invalid("Info.plist is missing CFBundleExecutable");
+    }
+    const std::filesystem::path executableName(parsed.executableName);
+    if (executableName.is_absolute() || executableName.filename() != executableName) {
+        return invalid("CFBundleExecutable must be a file name without path components");
+    }
+    const auto executable = executableDirectory / executableName;
+    if (!std::filesystem::is_regular_file(executable, error)) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "bundle executable not found: " + executable.string());
+    }
+    const auto canonicalBundle = std::filesystem::weakly_canonical(bundle, error);
+    if (error) {
+        return invalid("unable to canonicalize application bundle path");
+    }
+    const auto canonicalExecutable = std::filesystem::weakly_canonical(executable, error);
+    if (error || !isWithin(canonicalBundle, canonicalExecutable)) {
+        return invalid("bundle executable resolves outside the application bundle");
+    }
+    parsed.executablePath = canonicalExecutable.string();
+    out = std::move(parsed);
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::process

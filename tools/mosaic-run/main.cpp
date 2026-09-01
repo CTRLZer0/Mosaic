@@ -1,0 +1,202 @@
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <mosaic/aot/AOTExecutionProvider.h>
+#include <mosaic/exec/NativeJITProvider.h>
+#include <mosaic/runtime/ApplicationRuntime.h>
+
+namespace {
+
+std::string_view architectureName(mosaic::loader::Architecture architecture) {
+    switch (architecture) {
+        case mosaic::loader::Architecture::Arm64:
+            return "arm64";
+        case mosaic::loader::Architecture::Arm64e:
+            return "arm64e";
+        case mosaic::loader::Architecture::X86_64:
+            return "x86_64";
+    }
+    return "unknown";
+}
+
+std::string_view dispositionName(mosaic::runtime::DependencyDisposition disposition) {
+    switch (disposition) {
+        case mosaic::runtime::DependencyDisposition::HostForward:
+            return "forward";
+        case mosaic::runtime::DependencyDisposition::CompatibilityLayer:
+            return "compat";
+        case mosaic::runtime::DependencyDisposition::GuestImage:
+            return "guest";
+        case mosaic::runtime::DependencyDisposition::WeakMissing:
+            return "weak-missing";
+        case mosaic::runtime::DependencyDisposition::Unresolved:
+            return "unresolved";
+    }
+    return "unresolved";
+}
+
+std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
+    switch (encoding) {
+        case mosaic::loader::FixupEncoding::None:
+            return "none";
+        case mosaic::loader::FixupEncoding::Chained:
+            return "chained";
+        case mosaic::loader::FixupEncoding::LegacyDyldInfo:
+            return "legacy-dyld-info";
+    }
+    return "unknown";
+}
+
+void printUsage(std::ostream& stream) {
+    stream << "Usage: mosaic-run [--host-appkit] [--prepare|--execute] [--aot FILE] "
+              "<application.app> [arguments...]\n"
+              "\n"
+              "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
+              "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
+              "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
+              "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
+              "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    bool prepare = false;
+    bool execute = false;
+    bool hostAppKit = false;
+    std::string aotImagePath;
+    int bundleIndex = 1;
+    for (; bundleIndex < argc; ++bundleIndex) {
+        const std::string_view option(argv[bundleIndex]);
+        if (option == "--help") {
+            printUsage(std::cout);
+            return 0;
+        }
+        if (option == "--prepare" && !prepare && !execute) {
+            prepare = true;
+            continue;
+        }
+        if (option == "--execute" && !prepare && !execute) {
+            execute = true;
+            continue;
+        }
+        if (option == "--host-appkit" && !hostAppKit) {
+            hostAppKit = true;
+            continue;
+        }
+        if (option == "--aot" && aotImagePath.empty() && bundleIndex + 1 < argc) {
+            aotImagePath = argv[++bundleIndex];
+            continue;
+        }
+        break;
+    }
+    if (bundleIndex >= argc || (!execute && bundleIndex + 1 != argc)) {
+        printUsage(std::cerr);
+        return 64;
+    }
+
+    std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;
+    if (!aotImagePath.empty()) {
+        if (!execute) {
+            std::cerr << "mosaic-run: --aot requires --execute\n";
+            return 64;
+        }
+        aotProvider = std::make_shared<mosaic::aot::AOTExecutionProvider>();
+        const auto aotStatus = aotProvider->loadImage(aotImagePath);
+        if (!aotStatus) {
+            std::cerr << "mosaic-run: " << aotStatus.message << '\n';
+            return 1;
+        }
+    }
+    mosaic::runtime::ApplicationRuntime runtime(
+        aotProvider ? std::static_pointer_cast<mosaic::exec::ExecutionProvider>(aotProvider)
+                    : std::make_shared<mosaic::exec::NativeJITProvider>());
+    if (hostAppKit) {
+        constexpr auto kAppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
+        runtime.addRoute(kAppKit, {kAppKit, true});
+    }
+    mosaic::runtime::PreparedApplication prepared;
+    mosaic::runtime::ExecutionResult execution;
+    mosaic::runtime::LaunchPlan preflightPlan;
+    const std::string_view bundlePath = argv[bundleIndex];
+    mosaic::core::Status status;
+    if (execute) {
+        std::vector<std::string> arguments;
+        for (int index = bundleIndex + 1; index < argc; ++index) {
+            arguments.emplace_back(argv[index]);
+        }
+        status = aotImagePath.empty()
+            ? runtime.executeMain(std::string(bundlePath), arguments, execution)
+            : runtime.executeAOTImage(std::string(bundlePath), aotImagePath,
+                                      arguments, execution);
+    } else if (prepare) {
+        status = runtime.prepare(std::string(bundlePath), 0, prepared);
+    } else {
+        status = runtime.preflight(std::string(bundlePath), preflightPlan);
+    }
+    if (!status) {
+        std::cerr << "mosaic-run: " << status.message << '\n';
+        return 1;
+    }
+    const auto& plan = execute ? execution.plan : (prepare ? prepared.plan : preflightPlan);
+
+    std::cout << "Application: " << plan.application.displayName << '\n'
+              << "Bundle ID:   " << plan.application.bundleIdentifier << '\n'
+              << "Executable:  " << plan.application.executablePath << '\n'
+              << "Architecture:" << ' ' << architectureName(plan.mainImage.architecture) << '\n'
+              << "Segments:    " << plan.mainImage.segments.size() << '\n'
+              << "Guest images:" << ' ' << plan.guestImages.size() << '\n'
+              << "Mapped size: " << plan.mappedImageSize << " bytes\n"
+              << "Signature:   " << (plan.codeSignatureValid ? "valid" : "invalid")
+              << (plan.adHocSignature ? " (ad-hoc)" : "") << '\n'
+              << "CDHash:      " << plan.cdHash << '\n'
+              << "Dependencies:\n";
+    if (plan.dependencies.empty()) {
+        std::cout << "  (none)\n";
+    }
+    for (const auto& dependency : plan.dependencies) {
+        std::cout << "  [" << dispositionName(dependency.disposition) << "] "
+                  << dependency.installName;
+        if (!dependency.targetInstallName.empty() &&
+            dependency.targetInstallName != dependency.installName) {
+            std::cout << " -> " << dependency.targetInstallName;
+        }
+        std::cout << '\n';
+    }
+    std::cout << "Preflight:   " << (plan.isReady() ? "READY" : "BLOCKED") << '\n';
+    if (prepare) {
+        std::cout << "Fixup format:" << ' '
+                  << fixupEncodingName(prepared.fixups.encoding) << '\n'
+                  << "Fixups:     " << prepared.fixups.fixups.size() << " ("
+                  << prepared.fixups.rebaseCount() << " rebases, "
+                  << prepared.fixups.bindCount() << " binds)\n"
+                  << "Preparation:" << ' '
+                  << (prepared.isReadyForExecution() ? "READY" : "BLOCKED") << '\n';
+    }
+    if (execute) {
+        std::cout << "Fixups:     " << execution.fixupCount << '\n'
+                  << "Guest images:" << ' ' << execution.guestImageCount << '\n'
+                  << "Initializers:" << ' ' << execution.initializerCount << '\n'
+                  << "Terminators: " << ' ' << execution.terminatorCount << '\n'
+                  << "TLV images:  " << ' ' << execution.threadLocalImageCount << '\n'
+                  << "Unwind images:" << ' ' << execution.unwindImageCount << '\n'
+                  << "Selectors:   " << execution.selectorCount << '\n'
+                  << "ObjC classes:" << ' ' << execution.objectiveCClassCount << '\n'
+                  << "ObjC categories:" << ' ' << execution.objectiveCCategoryCount << '\n'
+                  << "ObjC protocols:" << ' ' << execution.objectiveCProtocolCount << " ("
+                  << execution.objectiveCProtocolMethodCount << " methods)\n"
+                  << "ObjC methods:" << ' ' << execution.objectiveCMethodCount << '\n'
+                  << "ObjC ivars:  " << execution.objectiveCIvarCount << '\n'
+                  << "ObjC +load:  " << execution.objectiveCLoadMethodCount << '\n'
+                  << "Image life:  "
+                  << (execution.imageRetainedForProcessLifetime ? "process" : "temporary")
+                  << '\n'
+                  << "Execution:  EXITED (" << execution.exitCode << ")\n";
+    }
+    if (!plan.isReady() || (prepare && !prepared.isReadyForExecution())) {
+        return 2;
+    }
+    return execute ? execution.exitCode : 0;
+}

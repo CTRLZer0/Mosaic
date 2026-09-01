@@ -1,0 +1,19 @@
+2026-08-30 23:08:34,710 - aqt.main - INFO - installer 8716446784 aqtinstall(aqt) v3.3.0 on Python 3.14.2 [CPython Clang 16.0.0 (clang-1600.0.26.6)]
+2026-08-30 23:08:34,723 - aqt.helper - DEBUG - helper 8716446784 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/Updates.xml.sha256
+2026-08-30 23:08:35,513 - aqt.helper - DEBUG - helper 8716446784 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtwebengine/683/clang_64/Updates.xml.sha256
+2026-08-30 23:08:36,322 - aqt.archives - INFO - archives 8716446784 Found extension qtwebengine
+2026-08-30 23:08:36,322 - aqt.helper - DEBUG - helper 8716446784 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/extensions/qtpdf/683/clang_64/Updates.xml.sha256
+2026-08-30 23:08:37,093 - aqt.archives - INFO - archives 8716446784 Found extension qtpdf
+2026-08-30 23:08:38,436 - aqt.helper - DEBUG - helper 8716446784 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64/6.8.3-0-202503201723qtbase-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z.sha256
+2026-08-30 23:08:38,787 - aqt.helper - INFO - helper 8716446784 Downloading qtbase...
+2026-08-30 23:08:38,787 - aqt.installer - DEBUG - installer 8716446784 Download URL: https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64/6.8.3-0-202503201723qtbase-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z
+2026-08-30 23:08:39,122 - aqt.helper - DEBUG - helper 8716446784 Asked to redirect(302) to: https://ftp.fau.de/qtproject/online/qtsdkrepository/mac_x64/desktop/qt6_683/qt6_683/qt.qt6.683.clang_64/6.8.3-0-202503201723qtbase-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z
+2026-08-30 23:08:39,123 - aqt.helper - INFO - helper 8716446784 Redirected: ftp.fau.de
+2026-08-30 23:09:45,342 - aqt.installer - INFO - installer 8716446784 Finished installation of qtbase-MacOS-MacOS_14-Clang-MacOS-MacOS_14-X86_64-ARM64.7z in 66.91171542
+2026-08-30 23:09:45,707 - aqt.updater - INFO - updater 8716446784 Patching /Users/marcofranchi/Qt/6.8.3/macos/bin/qmake
+2026-08-30 23:09:45,750 - aqt.updater - INFO - updater 8716446784 Patching /Users/marcofranchi/Qt/6.8.3/macos/lib/libQt6FbSupport.prl
+2026-08-30 23:09:45,757 - aqt.updater - INFO - updater 8716446784 Patching /Users/marcofranchi/Qt/6.8.3/macos/lib/libQt6ExampleIcons.prl
+2026-08-30 23:09:45,758 - aqt.updater - INFO - updater 8716446784 Patching /Users/marcofranchi/Qt/6.8.3/macos/lib/libQt6DeviceDiscoverySupport.prl
+2026-08-30 23:09:45,759 - aqt.updater - INFO - updater 8716446784 Patching /Users/marcofranchi/Qt/6.8.3/macos/lib/libQt6ExamplesAssetDownloader.prl
+2026-08-30 23:09:45,760 - aqt.main - INFO - installer 8716446784 Finished installation
+2026-08-30 23:09:45,767 - aqt.main - INFO - installer 8716446784 Time elapsed: 71.05627471 second

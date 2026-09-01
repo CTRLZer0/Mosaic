@@ -1,0 +1,480 @@
+name: MosaicAOT
+options:
+  bundleIdPrefix: dev.mosaic
+  deploymentTarget:
+    iOS: "17.4"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: LR6H5GZD2U
+    CODE_SIGN_STYLE: Automatic
+
+targetTemplates:
+  MosaicAOTRunner:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - target: MosaicSys
+        embed: true
+      - target: MosaicIOKitShim
+        embed: true
+      - target: MosaicAudioShim
+        embed: true
+      - target: MosaicCoreMediaIOShim
+        embed: true
+      - target: MosaicCoreFoundationShim
+        embed: true
+      - target: MosaicCoreGraphicsShim
+        embed: true
+      - target: MosaicUmbrellaShim
+        embed: true
+      - target: MosaicHIToolboxShim
+        embed: true
+      - target: MosaicGraphicsRuntime
+        embed: true
+      - target: MosaicAppKitCompat
+        embed: true
+      - target: MosaicVulkanCompat
+        embed: true
+      - target: MosaicWebGPUCompat
+        embed: true
+      - target: MosaicMacOSCompat
+        embed: true
+      - target: MosaicCarbonCompat
+        embed: true
+      - target: MosaicCFNetworkCompat
+        embed: true
+      - target: MosaicCoreVideoCompat
+        embed: true
+      - target: MosaicMetalCompat
+        embed: true
+    settings:
+      base:
+        ENABLE_DEBUG_DYLIB: NO
+        SWIFT_STRICT_CONCURRENCY: minimal
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: MosaicAOT Runner
+        NSLocalNetworkUsageDescription: Mosaic uses the local network only when the active guest requests LAN services.
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).MosaicAOTRunnerHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+
+targets:
+  MosaicSys:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/system/MosaicSystemCompat.c
+      - path: ../../src/compatibility/shims/ios/system/MosaicDlopenCompat.c
+      - path: ../../src/compatibility/shims/ios/system/MosaicExecCompat.c
+      - path: ../../src/compatibility/shims/ios/system/virtual_memory/MosaicVirtualMemoryCompat.c
+      - path: ../../src/process/src/CommandRuntime.cpp
+      - path: ../../src/process/src/CommandRuntimeSupport.cpp
+      - path: ../../src/process/src/CommandRuntimeFilesystem.cpp
+      - path: ../../src/process/src/CommandRuntimeLexer.cpp
+      - path: ../../src/process/src/CommandRuntimeParser.cpp
+      - path: ../../src/process/src/CommandBuiltins.cpp
+      - path: ../../src/process/src/CommandBuiltinsShell.cpp
+      - path: ../../src/process/src/CommandBuiltinsSystem.cpp
+      - path: ../../src/process/src/CommandBuiltinsRead.cpp
+      - path: ../../src/process/src/CommandBuiltinsText.cpp
+      - path: ../../src/process/src/CommandBuiltinsWrite.cpp
+      - path: ../../src/process/src/CommandPath.cpp
+      - path: ../../src/process/src/ToolRegistry.cpp
+      - path: ../../src/process/src/CommandRuntimeBridge.cpp
+    settings:
+      base:
+        PRODUCT_NAME: MSys
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicSys
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/process/include
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport-lSystem
+  MosaicIOKitShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/hardware/MosaicIOKitShim.m
+      - path: .build/generated-shims/MI.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MI
+        LD_DYLIB_INSTALL_NAME: "@rpath/MI.framework/MI"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicIOKitShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,IOKit -framework IOKit -framework CoreFoundation
+  MosaicAudioShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/audio/MosaicAudioShim.m
+      - path: .build/generated-shims/MH.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MH
+        LD_DYLIB_INSTALL_NAME: "@rpath/MH.framework/MH"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAudioShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,AudioToolbox -framework AudioToolbox -framework Foundation
+  MosaicCoreMediaIOShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/media/MosaicCoreMediaIOShim.m
+      - path: .build/generated-shims/MQ.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MQ
+        LD_DYLIB_INSTALL_NAME: "@rpath/MQ.framework/MQ"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreMediaIOShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+  MosaicCoreFoundationShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/foundation/MosaicCoreFoundationShim.m
+      - path: .build/generated-shims/MS.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MS
+        LD_DYLIB_INSTALL_NAME: "@rpath/MS.framework/MS"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreFoundationShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreFoundation -framework CoreFoundation
+  MosaicCoreGraphicsShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsShim.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreGraphicsLegacyCompat.m
+      - path: .build/generated-shims/MT.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MT
+        LD_DYLIB_INSTALL_NAME: "@rpath/MT.framework/MT"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreGraphicsShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreGraphics -framework CoreGraphics
+  MosaicCoreVideoCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreVideoCompat.m
+      - path: .build/generated-shims/MV.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MV
+        LD_DYLIB_INSTALL_NAME: "@rpath/MV.framework/MV"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreVideoCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CoreVideo -framework CoreVideo -Wl,-reexport_framework,CoreFoundation -framework CoreFoundation
+  MosaicMetalCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalCompat.m
+      - path: .build/generated-shims/MW.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MW
+        LD_DYLIB_INSTALL_NAME: "@rpath/MW.framework/MW"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicMetalCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Metal -framework Metal -Wl,-reexport_framework,Foundation -framework Foundation
+  MosaicGraphicsRuntime:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/graphics/src/BackendPolicy.cpp
+      - path: ../../src/graphics/src/GraphicsBridge.cpp
+      - path: ../../src/graphics/src/GraphicsBackendC.cpp
+      - path: ../../src/graphics/src/GraphicsDiagnostics.cpp
+      - path: ../../src/graphics/src/PresentationBridge.cpp
+      - path: ../../src/graphics/src/SoftwareSurface.cpp
+      - path: ../../src/graphics/src/MetalBridge.mm
+    settings:
+      base:
+        PRODUCT_NAME: MGR
+        LD_DYLIB_INSTALL_NAME: "@rpath/MGR.framework/MGR"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicGraphicsRuntime
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+        OTHER_LDFLAGS: $(inherited) -framework Foundation -framework Metal
+  MosaicHIToolboxShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/input/MosaicHIToolboxShim.m
+      - path: .build/generated-shims/MHIT.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MHIT
+        LD_DYLIB_INSTALL_NAME: "@rpath/MHIT.framework/MHIT"
+        PRODUCT_BUNDLE_IDENTIFIER: com.apple.HIToolbox
+        GENERATE_INFOPLIST_FILE: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+  MosaicUmbrellaShim:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicUmbrellaShim.m
+      - path: ../../src/compatibility/shims/ios/location/MosaicCoreLocationCompat.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicCoreTextCompat.m
+      - path: ../../src/compatibility/shims/ios/security/MosaicSecurityCompat.m
+      - path: .build/generated-shims/MZ.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: MZ
+        LD_DYLIB_INSTALL_NAME: "@rpath/MZ.framework/MZ"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicUmbrellaShim
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited)
+          -Wl,-reexport_framework,Foundation
+          -Wl,-reexport_framework,Security
+          -Wl,-reexport_framework,Metal
+          -Wl,-reexport_framework,CoreVideo
+          -Wl,-reexport_framework,CoreText
+          -Wl,-reexport_framework,AuthenticationServices
+          -Wl,-reexport_framework,SafariServices
+          -Wl,-reexport_framework,LocalAuthenticationEmbeddedUI
+          -Wl,-reexport_framework,Accessibility
+          -Wl,-reexport_framework,CoreLocation
+  MosaicAppKitCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitInput.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGL.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOpenGLSurface.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitLayer.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitData.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitGeneratedSymbols.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitOptionalSurfaces.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitControls.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitMenus.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitPasteboard.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitWorkspace.m
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
+      - path: .build/generated-shims/MosaicAppKitCompat.generated.m
+        optional: true
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAppKitCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+        OTHER_LDFLAGS: $(inherited)
+          -Wl,-reexport_framework,Foundation
+          -Wl,-reexport_framework,UIKit
+          -framework OpenGLES
+          -framework ImageIO
+          -framework Metal
+          -framework IOSurface
+          -framework QuartzCore
+  MosaicVulkanCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicVulkanCompat.c
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_NAME: MVK
+        LD_DYLIB_INSTALL_NAME: "@rpath/MVK.framework/MVK"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicVulkanCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+  MosaicWebGPUCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicWebGPUCompat.c
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTargets.c
+        optional: true
+      - path: .build/generated-graphics/MosaicWebGPUGeneratedTrampolines.S
+        optional: true
+    dependencies:
+      - target: MosaicGraphicsRuntime
+    settings:
+      base:
+        PRODUCT_NAME: MWG
+        LD_DYLIB_INSTALL_NAME: "@rpath/MWG.framework/MWG"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicWebGPUCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+  MosaicMacOSCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m
+      - path: .build/generated-shims/MC.generated.m
+        optional: true
+    dependencies:
+      - target: MosaicAppKitCompat
+    settings:
+      base:
+        PRODUCT_NAME: MC
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicMacOSCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
+  MosaicCarbonCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/carbon/MosaicCarbonCompat.m
+    dependencies:
+      - target: MosaicMacOSCompat
+    settings:
+      base:
+        PRODUCT_NAME: M2
+        LD_DYLIB_INSTALL_NAME: "@rpath/M2.framework/M2"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCarbonCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,MC -framework MC -framework CoreFoundation
+  MosaicCFNetworkCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/network/MosaicCFNetworkCompat.m
+      - path: .build/generated-shims/CFN.generated.m
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: CFN
+        LD_DYLIB_INSTALL_NAME: "@rpath/CFN.framework/CFN"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCFNetworkCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,CFNetwork -framework CFNetwork
+
+  MosaicAOTSlot0:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot0
+    entitlements:
+      path: MosaicAOTSlot0.entitlements
+      properties:
+        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicAOT.Slot0
+        com.apple.developer.team-identifier: LR6H5GZD2U
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot0
+          - group.dev.mosaic.vfs
+  MosaicAOTSlot1:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot1
+    entitlements:
+      path: MosaicAOTSlot1.entitlements
+      properties:
+        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicAOT.Slot1
+        com.apple.developer.team-identifier: LR6H5GZD2U
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot1
+          - group.dev.mosaic.vfs
+  MosaicAOTSlot2:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot2
+    entitlements:
+      path: MosaicAOTSlot2.entitlements
+      properties:
+        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicAOT.Slot2
+        com.apple.developer.team-identifier: LR6H5GZD2U
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot2
+          - group.dev.mosaic.vfs
+  MosaicAOTSlot3:
+    templates: [MosaicAOTRunner]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicAOT.Slot3
+    entitlements:
+      path: MosaicAOTSlot3.entitlements
+      properties:
+        application-identifier: LR6H5GZD2U.dev.mosaic.Mobile.MosaicAOT.Slot3
+        com.apple.developer.team-identifier: LR6H5GZD2U
+        get-task-allow: true
+        com.apple.security.application-groups:
+          - group.dev.mosaic.runner.slot3
+          - group.dev.mosaic.vfs

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "policy": "exact-minor-private-abi",
+  "families": [
+    {"family": "6.5", "minimum": "6.5.0", "maximum_exclusive": "6.6.0"},
+    {"family": "6.6", "minimum": "6.6.0", "maximum_exclusive": "6.7.0"},
+    {"family": "6.7", "minimum": "6.7.0", "maximum_exclusive": "6.8.0"},
+    {"family": "6.8", "minimum": "6.8.0", "maximum_exclusive": "6.9.0"},
+    {"family": "6.9", "minimum": "6.9.0", "maximum_exclusive": "6.10.0"},
+    {"family": "6.10", "minimum": "6.10.0", "maximum_exclusive": "6.11.0"},
+    {"family": "6.11", "minimum": "6.11.0", "maximum_exclusive": "6.12.0"}
+  ]
+}

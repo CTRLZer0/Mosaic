@@ -1,0 +1,10 @@
+[package]
+name = "mosaic-hosted-webkit-wry-smoke"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+tao = { version = "0.37.0", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.56.1", default-features = false }

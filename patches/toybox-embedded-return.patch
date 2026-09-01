@@ -1,0 +1,19 @@
+--- a/main.c
++++ b/main.c
+@@ -345,4 +345,16 @@ int main(int argc, char *argv[])
+ {
++  // Mosaic calls the converted Mach-O image as a function from its host
++  // process. Turn Toybox's normal process exit into a return to the provider;
++  // xexit() already supports this through toys.rebound.
++  sigjmp_buf embedded_rebound;
++  toys.rebound = 0;
++  int embedded_exit = sigsetjmp(embedded_rebound, 1);
++  if (embedded_exit) {
++    toys.rebound = 0;
++    return toys.exitval;
++  }
++  toys.rebound = &embedded_rebound;
++
+   // don't segfault if our environment is crazy
+   // TODO mooted by kernel commit dcd46d897adb7 5.17 kernel Jan 2022
+   if (!*argv) return 127;

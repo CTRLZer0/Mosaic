@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace mosaic::appkit::detail {
+
+struct WindowRect {
+    double x = 0;
+    double y = 0;
+    double width = 0;
+    double height = 0;
+};
+
+enum class PlatformWindowBackend {
+    Headless,
+    UIKit,
+};
+
+class PlatformWindowPresenter {
+public:
+    virtual ~PlatformWindowPresenter() = default;
+
+    virtual void* createWindow(const WindowRect& contentRect) = 0;
+    virtual void* windowContentView(void* window) = 0;
+    virtual void* createView(const WindowRect& frame) = 0;
+    virtual void* createLabel(void* text) = 0;
+    virtual void* createButton(void* title, void* guestButton) = 0;
+    virtual void setViewFrame(void* view, const WindowRect& frame) = 0;
+    virtual void addSubview(void* parent, void* child) = 0;
+    virtual void setLabelText(void* label, void* text) = 0;
+    virtual void setLabelAlignment(void* label, uint64_t alignment) = 0;
+    virtual void setTitle(void* window, void* title) = 0;
+    virtual void present(void* window) = 0;
+    virtual void setHostScene(void* scene) = 0;
+    virtual PlatformWindowBackend backend() const = 0;
+    virtual size_t presentedWindowCount() const = 0;
+    virtual size_t attachedViewCount() const = 0;
+};
+
+PlatformWindowPresenter& platformWindowPresenter();
+
+}  // namespace mosaic::appkit::detail

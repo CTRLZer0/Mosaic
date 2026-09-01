@@ -1,0 +1,218 @@
+add_executable(mosaic_smoke_test smoke_test.cpp)
+
+target_link_libraries(mosaic_smoke_test PRIVATE
+    mosaic::core
+    mosaic::loader
+    mosaic::routing
+    mosaic::objc
+    mosaic::foundation
+    mosaic::appkit
+    mosaic::nib
+    mosaic::vfs
+    mosaic::process
+    mosaic::xpc
+    mosaic::launchservices
+    mosaic::input
+    mosaic::graphics
+    mosaic::media
+    mosaic::exec)
+
+if(MOSAIC_BUILD_DBT)
+    target_link_libraries(mosaic_smoke_test PRIVATE mosaic::dbt)
+    target_compile_definitions(mosaic_smoke_test PRIVATE MOSAIC_WITH_DBT=1)
+endif()
+
+add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
+
+add_executable(mosaic_framework_router_test framework_router_test.cpp)
+target_link_libraries(mosaic_framework_router_test PRIVATE mosaic::routing)
+add_test(NAME framework_router_contracts COMMAND mosaic_framework_router_test)
+
+add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
+target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
+add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
+
+add_executable(mosaic_installer_compatibility_test installer_compatibility_test.cpp)
+target_link_libraries(mosaic_installer_compatibility_test PRIVATE mosaic::process)
+add_test(NAME installer_compatibility_contracts COMMAND mosaic_installer_compatibility_test)
+
+add_executable(mosaic_shell_provider_delegation_test shell_provider_delegation_test.cpp)
+target_link_libraries(mosaic_shell_provider_delegation_test PRIVATE mosaic::process)
+add_test(NAME shell_provider_delegation_contracts COMMAND mosaic_shell_provider_delegation_test)
+
+add_executable(mosaic_installed_command_test installed_command_test.cpp)
+target_link_libraries(mosaic_installed_command_test PRIVATE mosaic::process)
+add_test(NAME installed_command_contracts COMMAND mosaic_installed_command_test)
+
+add_executable(mosaic_archive_builtin_test archive_builtin_test.cpp)
+target_link_libraries(mosaic_archive_builtin_test PRIVATE mosaic::process ZLIB::ZLIB)
+add_test(NAME archive_builtin_contracts COMMAND mosaic_archive_builtin_test)
+
+add_executable(mosaic_runtime_adapter_test runtime_adapter_test.cpp)
+target_link_libraries(mosaic_runtime_adapter_test PRIVATE mosaic::process)
+add_test(NAME runtime_adapter_contracts COMMAND mosaic_runtime_adapter_test)
+
+add_executable(mosaic_process_transport_test process_transport_test.cpp)
+target_link_libraries(mosaic_process_transport_test PRIVATE mosaic::process)
+add_test(NAME process_transport_contracts COMMAND mosaic_process_transport_test)
+
+add_executable(mosaic_userland_runtime_test userland_runtime_test.cpp)
+target_link_libraries(mosaic_userland_runtime_test PRIVATE mosaic::runtime)
+add_test(NAME userland_runtime_contracts COMMAND mosaic_userland_runtime_test)
+
+add_executable(mosaic_userland_environment_test userland_environment_test.cpp)
+target_link_libraries(mosaic_userland_environment_test PRIVATE mosaic::runtime)
+add_test(NAME userland_environment_contracts COMMAND mosaic_userland_environment_test)
+
+add_executable(mosaic_runtime_process_test runtime_process_test.cpp)
+target_link_libraries(mosaic_runtime_process_test PRIVATE mosaic::runtime)
+add_test(NAME runtime_process_contracts COMMAND mosaic_runtime_process_test)
+
+add_executable(mosaic_runtime_package_test runtime_package_test.cpp)
+target_link_libraries(mosaic_runtime_package_test PRIVATE mosaic::runtime)
+add_test(NAME runtime_package_contracts COMMAND mosaic_runtime_package_test)
+
+add_executable(mosaic_runtime_io_ring_test runtime_io_ring_test.cpp)
+target_link_libraries(mosaic_runtime_io_ring_test PRIVATE mosaic::core)
+add_test(NAME runtime_io_ring_contracts COMMAND mosaic_runtime_io_ring_test)
+
+add_executable(mosaic_sandbox_policy_test sandbox_policy_test.cpp)
+target_link_libraries(mosaic_sandbox_policy_test PRIVATE mosaic::process)
+add_test(NAME sandbox_policy_contracts COMMAND mosaic_sandbox_policy_test)
+
+add_executable(mosaic_network_policy_test network_policy_test.cpp)
+target_link_libraries(mosaic_network_policy_test PRIVATE mosaic::process)
+add_test(NAME network_policy_contracts COMMAND mosaic_network_policy_test)
+
+add_executable(mosaic_input_geometry_test input_geometry_test.cpp)
+target_link_libraries(mosaic_input_geometry_test PRIVATE mosaic::runtime)
+add_test(NAME input_geometry_contracts COMMAND mosaic_input_geometry_test)
+
+add_executable(mosaic_touch_input_engine_test touch_input_engine_test.cpp)
+target_link_libraries(mosaic_touch_input_engine_test PRIVATE mosaic::runtime)
+add_test(NAME touch_input_engine_contracts COMMAND mosaic_touch_input_engine_test)
+
+add_executable(mosaic_touch_input_edge_cases_test touch_input_edge_cases_test.cpp)
+target_link_libraries(mosaic_touch_input_edge_cases_test PRIVATE mosaic::runtime)
+add_test(NAME touch_input_edge_case_contracts COMMAND mosaic_touch_input_edge_cases_test)
+
+add_executable(mosaic_trackpad_input_engine_test trackpad_input_engine_test.cpp)
+target_link_libraries(mosaic_trackpad_input_engine_test PRIVATE mosaic::runtime)
+add_test(NAME trackpad_input_engine_contracts COMMAND mosaic_trackpad_input_engine_test)
+
+add_executable(mosaic_input_ring_test input_ring_test.cpp)
+target_link_libraries(mosaic_input_ring_test PRIVATE mosaic::core)
+add_test(NAME input_ring_contracts COMMAND mosaic_input_ring_test)
+
+add_executable(mosaic_runner_slot_pool_test runner_slot_pool_test.cpp)
+target_link_libraries(mosaic_runner_slot_pool_test PRIVATE mosaic::process)
+add_test(NAME runner_slot_pool_contracts COMMAND mosaic_runner_slot_pool_test)
+
+add_executable(mosaic_runner_environment_test runner_environment_test.cpp)
+target_link_libraries(mosaic_runner_environment_test PRIVATE mosaic::process)
+add_test(NAME runner_environment_contracts COMMAND mosaic_runner_environment_test)
+
+add_executable(mosaic_application_container_test application_container_test.cpp)
+target_link_libraries(mosaic_application_container_test PRIVATE mosaic::process)
+add_test(NAME application_container_contracts COMMAND mosaic_application_container_test)
+
+add_executable(mosaic_architecture_test architecture_test.cpp)
+target_link_libraries(mosaic_architecture_test PRIVATE
+    mosaic::compatibility mosaic::exec mosaic::runtime)
+add_test(NAME architecture_contracts COMMAND mosaic_architecture_test)
+
+add_executable(mosaic_support_pack_test support_pack_test.cpp)
+target_link_libraries(mosaic_support_pack_test PRIVATE mosaic::compatibility)
+add_test(NAME support_pack_contracts COMMAND mosaic_support_pack_test)
+
+add_executable(mosaic_support_project_test support_project_test.cpp)
+target_link_libraries(mosaic_support_project_test PRIVATE mosaic::compatibility)
+add_test(NAME support_project_contracts COMMAND mosaic_support_project_test)
+
+add_executable(mosaic_compatibility_learning_test compatibility_learning_test.cpp)
+target_link_libraries(mosaic_compatibility_learning_test PRIVATE mosaic::compatibility)
+add_test(NAME compatibility_learning_contracts COMMAND mosaic_compatibility_learning_test)
+
+add_executable(mosaic_qt_platform_backend_test qt_platform_backend_test.cpp)
+target_link_libraries(mosaic_qt_platform_backend_test PRIVATE mosaic::compatibility)
+add_test(NAME qt_platform_backend_contracts COMMAND mosaic_qt_platform_backend_test)
+
+add_executable(mosaic_semantic_compatibility_test semantic_compatibility_test.cpp)
+target_link_libraries(mosaic_semantic_compatibility_test PRIVATE mosaic::compatibility)
+add_test(NAME semantic_compatibility_contracts COMMAND mosaic_semantic_compatibility_test)
+
+add_executable(mosaic_semantic_differential_test semantic_differential_test.cpp)
+target_link_libraries(mosaic_semantic_differential_test PRIVATE mosaic::compatibility)
+add_test(NAME semantic_differential_contracts COMMAND mosaic_semantic_differential_test)
+
+add_executable(mosaic_diagnostics_window_test diagnostics_window_test.cpp)
+target_link_libraries(mosaic_diagnostics_window_test PRIVATE
+    mosaic::diagnostics mosaic::input mosaic::windowserver)
+add_test(NAME diagnostics_window_contracts COMMAND mosaic_diagnostics_window_test)
+
+add_executable(mosaic_workspace_manager_test workspace_manager_test.cpp)
+target_link_libraries(mosaic_workspace_manager_test PRIVATE mosaic::windowserver)
+add_test(NAME workspace_manager_contracts COMMAND mosaic_workspace_manager_test)
+
+add_executable(mosaic_application_session_manager_test application_session_manager_test.cpp)
+target_link_libraries(mosaic_application_session_manager_test PRIVATE
+    mosaic::runtime mosaic::windowserver)
+add_test(NAME application_session_manager_contracts COMMAND mosaic_application_session_manager_test)
+
+add_executable(mosaic_launch_timeline_test launch_timeline_test.cpp)
+target_link_libraries(mosaic_launch_timeline_test PRIVATE mosaic::diagnostics)
+add_test(NAME launch_timeline_contracts COMMAND mosaic_launch_timeline_test)
+
+if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
+    add_executable(mosaic_jit_test jit_test.cpp)
+    target_link_libraries(mosaic_jit_test PRIVATE mosaic::mosaicjit)
+    add_test(NAME jit_state_machine COMMAND mosaic_jit_test)
+endif()
+
+add_executable(mosaic_loader_test loader_test.cpp)
+target_link_libraries(mosaic_loader_test PRIVATE mosaic::loader)
+if(TARGET mosaic_guest_math AND TARGET mosaic_guest_facade AND
+   TARGET mosaic_hello_app)
+    add_test(NAME unit_loader COMMAND mosaic_loader_test
+        "$<TARGET_FILE:mosaic_guest_math>"
+        "$<TARGET_FILE:mosaic_guest_facade>"
+        "$<TARGET_FILE:mosaic_hello_app>")
+else()
+    add_test(NAME unit_loader COMMAND mosaic_loader_test)
+endif()
+
+add_executable(mosaic_mapped_image_translation_test mapped_image_translation_test.cpp)
+target_link_libraries(mosaic_mapped_image_translation_test PRIVATE mosaic::loader)
+add_test(NAME mapped_image_translation_contracts COMMAND mosaic_mapped_image_translation_test)
+
+if(TARGET mosaic_hello_app AND TARGET mosaic_window_app AND
+   TARGET mosaic_legacy_fixups_app)
+    add_executable(mosaic_fixups_test fixups_test.cpp)
+    target_link_libraries(mosaic_fixups_test PRIVATE mosaic::loader)
+    add_test(NAME unit_fixups COMMAND mosaic_fixups_test
+        "$<TARGET_FILE:mosaic_hello_app>"
+        "$<TARGET_FILE:mosaic_window_app>"
+        "$<TARGET_FILE:mosaic_legacy_fixups_app>"
+        "$<TARGET_FILE:mosaic_legacy_guest>")
+endif()
+
+if(TARGET mosaic_hello_app)
+    add_executable(mosaic_compatibility_engine_test compatibility_engine_test.cpp)
+    target_link_libraries(mosaic_compatibility_engine_test PRIVATE mosaic::compatibility)
+    add_test(NAME compatibility_engine_contracts COMMAND mosaic_compatibility_engine_test
+        "$<TARGET_BUNDLE_DIR:mosaic_hello_app>")
+
+    add_executable(mosaic_aot_test aot_test.cpp)
+    target_link_libraries(mosaic_aot_test PRIVATE mosaic::aot mosaic::runtime)
+    add_test(NAME aot_hello_execute COMMAND mosaic_aot_test
+        "$<TARGET_BUNDLE_DIR:mosaic_hello_app>"
+        "$<TARGET_FILE:mosaic_hello_app>")
+endif()
+
+add_executable(mosaic_apple_disk_unpacker_test apple_disk_unpacker_test.cpp)
+target_link_libraries(mosaic_apple_disk_unpacker_test PRIVATE mosaic::vfs)
+add_test(NAME apple_disk_unpacker_safety COMMAND mosaic_apple_disk_unpacker_test)
+
+add_executable(mosaic_store_test store_test.cpp)
+target_link_libraries(mosaic_store_test PRIVATE mosaic::store)
+add_test(NAME store_capability_contracts COMMAND mosaic_store_test)

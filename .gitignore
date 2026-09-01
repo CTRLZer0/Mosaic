@@ -1,0 +1,48 @@
+# Build directories
+build/
+build-*/
+out/
+cmake-build-*/
+
+# SwiftPM
+.build/
+.swiftpm/
+Package.resolved
+
+# Xcode
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+
+# Compiled artifacts
+*.o
+*.a
+*.dylib
+*.framework/
+
+# Generated code (shimgen output is committed only after review)
+generated/
+
+# Staged third-party build artifacts
+third_party/staged/
+
+# Generated Xcode projects and builds (regenerate with xcodegen)
+ios/Mosaic.xcodeproj/
+ios/.build/
+ios/DerivedData/
+
+# Python tooling
+__pycache__/
+*.pyc
+.venv/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Compatibility database local state
+db/*.sqlite3
+ios/MosaicAOT/MosaicAOT.xcodeproj/MosaicAOT.xcodeproj/

@@ -1,0 +1,148 @@
+#pragma once
+
+#include <optional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include <mosaic/appkit/AppKitCompat.h>
+#include <mosaic/compatibility/CompatibilityAnalyzer.h>
+#include <mosaic/core/Status.h>
+#include <mosaic/exec/ExecutableMemory.h>
+#include <mosaic/exec/ExecutionProvider.h>
+#include <mosaic/exec/ProviderRegistry.h>
+#include <mosaic/loader/ChainedFixups.h>
+#include <mosaic/loader/CodeSignature.h>
+#include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/LegacyDyldFixups.h>
+#include <mosaic/loader/MappedImage.h>
+#include <mosaic/objc/RuntimeBridge.h>
+#include <mosaic/process/ApplicationBundle.h>
+#include <mosaic/routing/FrameworkRouter.h>
+#include <mosaic/runtime/ExecutionPlanner.h>
+
+namespace mosaic::runtime {
+
+enum class DependencyDisposition {
+    HostForward,
+    CompatibilityLayer,
+    GuestImage,
+    WeakMissing,
+    Unresolved,
+};
+
+struct DependencyPlan {
+    std::string installName;
+    std::string targetInstallName;
+    DependencyDisposition disposition = DependencyDisposition::Unresolved;
+};
+
+struct GuestImagePlan {
+    std::string path;
+    loader::ImageInfo image;
+    std::vector<DependencyPlan> dependencies;
+    uint64_t mappedImageSize = 0;
+    bool codeSignatureValid = false;
+};
+
+struct LaunchPlan {
+    process::ApplicationInfo application;
+    loader::ImageInfo mainImage;
+    std::vector<DependencyPlan> dependencies;
+    std::vector<GuestImagePlan> guestImages;
+    std::string cdHash;
+    uint64_t mappedImageSize = 0;
+    std::optional<uint64_t> entryPointAddress;
+    bool codeSignatureValid = false;
+    bool adHocSignature = false;
+
+    bool isReady() const;
+};
+
+struct PreparedGuestImage {
+    GuestImagePlan plan;
+    loader::MappedImage image;
+    loader::ChainedFixupsInfo fixups;
+    objc::ObjectiveCImageInfo objectiveC;
+};
+
+struct PreparedApplication {
+    LaunchPlan plan;
+    loader::MappedImage image;
+    loader::ChainedFixupsInfo fixups;
+    objc::ObjectiveCImageInfo objectiveC;
+    std::vector<PreparedGuestImage> guestImages;
+    std::vector<std::shared_ptr<void>> retainedRuntimeObjects;
+    size_t threadLocalImageCount = 0;
+
+    bool isReadyForExecution() const;
+};
+
+struct ExecutionResult {
+    LaunchPlan plan;
+    size_t fixupCount = 0;
+    size_t initializerCount = 0;
+    size_t terminatorCount = 0;
+    size_t threadLocalImageCount = 0;
+    size_t unwindImageCount = 0;
+    size_t selectorCount = 0;
+    size_t objectiveCClassCount = 0;
+    size_t objectiveCCategoryCount = 0;
+    size_t objectiveCProtocolCount = 0;
+    size_t objectiveCProtocolMethodCount = 0;
+    size_t objectiveCMethodCount = 0;
+    size_t objectiveCIvarCount = 0;
+    size_t objectiveCLoadMethodCount = 0;
+    size_t guestImageCount = 0;
+    bool imageRetainedForProcessLifetime = false;
+    int exitCode = 0;
+};
+
+class ApplicationRuntime {
+public:
+    ApplicationRuntime();
+    explicit ApplicationRuntime(std::shared_ptr<exec::ExecutionProvider> executionProvider);
+
+    core::Status preflight(const std::string& bundlePath, LaunchPlan& out) const;
+    core::Status prepare(const std::string& bundlePath, uint64_t loadAddress,
+                         PreparedApplication& out) const;
+    core::Status executeMain(const std::string& bundlePath,
+                             const std::vector<std::string>& arguments,
+                             ExecutionResult& out) const;
+    core::Status executeAOTImage(const std::string& bundlePath,
+                                 const std::string& aotImagePath,
+                                 const std::vector<std::string>& arguments,
+                                 ExecutionResult& out) const;
+
+    /// Resolve the execution policy for an inspected application. Keeping
+    /// this bridge in the runtime ensures frontends consume the same planner
+    /// policy as the native launch path.
+    ExecutionPlan planExecution(const compatibility::CompatibilityReport& report,
+                                const exec::ProviderRegistry& providers) const;
+    void addRoute(const std::string& installName, routing::Route route);
+    void registerCompatibilitySymbol(std::string_view symbolName, uint64_t address);
+
+private:
+    core::Status prepareAtAddresses(
+        const std::string& bundlePath, uint64_t loadAddress,
+        const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
+        PreparedApplication& out) const;
+    core::Status executeMainImpl(const std::string& bundlePath,
+                                 const std::vector<std::string>& arguments,
+                                 const std::string* aotImagePath,
+                                 ExecutionResult& out) const;
+
+    process::ApplicationBundle bundleInspector_;
+    loader::MachOLoader loader_;
+    loader::CodeSignatureVerifier signatureVerifier_;
+    loader::ChainedFixups chainedFixups_;
+    loader::LegacyDyldFixups legacyDyldFixups_;
+    routing::FrameworkRouter router_;
+    appkit::AppKitCompat appKit_;
+    std::shared_ptr<exec::ExecutionProvider> executionProvider_;
+    std::unordered_map<std::string, uint64_t> compatibilitySymbols_;
+};
+
+}  // namespace mosaic::runtime

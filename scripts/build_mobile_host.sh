@@ -1,0 +1,526 @@
+#!/bin/bash
+# Mosaic — mobile host, AOT runners and File Provider packaging
+# Copyright (C) 2026 Mosaic contributors.
+# License: GNU Affero General Public License v3.0
+# SPDX-License-Identifier: AGPL-3.0-only
+# Module: builds, packages, signs, and installs the mobile host and extensions.
+# Changelog:
+# - 2026-09-01 — refresh Qt QPA facades even when the mobile host product is reused.
+# - 2026-08-30 — stage the exact-minor Qt QPA package into the app that is actually signed.
+# - 2026-08-30 — embed catalog-verified bootstrap runtime providers in the signed host bundle.
+# - 2026-08-30 — gate WebGPU host routing on verified facade/provider exports in every runner.
+# - 2026-08-30 — prepare locked MWG ABI inputs and stage validated optional GPU providers.
+# - 2026-08-29 — require, sign and embed the VFS File Provider extension.
+# - 2026-08-29 — require, sign and embed four one-app-group AOT runner slots.
+# - 2026-08-28 — allow packaging tests to reuse existing Xcode products.
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEAM="${MOSAIC_DEVELOPMENT_TEAM:-LR6H5GZD2U}"
+IDENTITY="${MOSAIC_SIGN_IDENTITY:-94627FB7EC772159B0DF099C552E1A9D4A46CB12}"
+DEVICE="${1:-}"
+PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+RUNNER_SLOTS=(0 1 2 3)
+VFS_GROUP="group.dev.mosaic.vfs"
+FILE_PROVIDER_BUNDLE_ID="dev.mosaic.Mobile.FileProvider"
+GRAPHICS_DEPS_ROOT="$ROOT/.build/graphics-deps"
+GRAPHICS_PROVIDER_ARGS=()
+RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt}"
+RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
+QT_QPA_PACKAGE_ROOT="$ROOT/build-ios/qt-qpa-package/MosaicQtQPA"
+
+if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
+fi
+if [ -n "${MOSAIC_MOLTENVK_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "moltenvk=$MOSAIC_MOLTENVK_PROVIDER")
+fi
+if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "dawn=$MOSAIC_DAWN_PROVIDER")
+fi
+
+cd "$ROOT"
+
+if [ "${MOSAIC_BOOTSTRAP_GRAPHICS_DEPS:-0}" = "1" ]; then
+    python3 "$ROOT/tools/bootstrap_graphics_dependencies.py" \
+        --root "$GRAPHICS_DEPS_ROOT" \
+        --only webgpu_headers \
+        --only vulkan_headers \
+        --only volk
+fi
+
+# Generated ABI files must exist before XcodeGen resolves optional source paths.
+# Preparation itself is strictly offline and re-verifies the bootstrapped Git SHA.
+if [ -f "$GRAPHICS_DEPS_ROOT/state.json" ] &&
+   [ -f "$GRAPHICS_DEPS_ROOT/webgpu_headers/webgpu.h" ]; then
+    python3 "$ROOT/tools/prepare_graphics_facades.py" \
+        --root "$ROOT" \
+        --dependency-state "$GRAPHICS_DEPS_ROOT/state.json" \
+        --webgpu
+fi
+
+if [ ! -d build-ios ]; then
+    cmake -B build-ios -G Xcode \
+        -DCMAKE_SYSTEM_NAME=iOS \
+        -DCMAKE_OSX_SYSROOT=iphoneos \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
+        -DMOSAIC_BUILD_TESTS=OFF \
+        -DMOSAIC_BUILD_EXAMPLES=OFF \
+        -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+        -DMOSAIC_DEVELOPMENT_TEAM="$TEAM"
+else
+    cmake -B build-ios > /dev/null
+fi
+
+# The signed app always stages Qt facades from build-ios/qt-qpa-package. Keep
+# that package tied to its source graph even when MOSAIC_SKIP_HOST_BUILD=1:
+# otherwise an iterative device build can ship an old libqmosaic.dylib while
+# the repository contains a newer input pump. The custom target is incremental,
+# so an up-to-date package is a no-op and does not rebuild the mobile host.
+cmake --build build-ios \
+    --target mosaic_qt_qpa_facades \
+    --config Debug
+
+GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
+if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
+    if [ ! -e "$MOSAIC_GUEST_APP" ]; then
+        echo "MOSAIC_GUEST_APP non esiste: $MOSAIC_GUEST_APP" >&2
+        exit 1
+    fi
+    python3 "$ROOT/scripts/audit_guest_compatibility.py" \
+        "$MOSAIC_GUEST_APP" \
+        --shim-root "$ROOT/ios/MosaicAOT/.build/sym/Debug-iphoneos" \
+        --output "$GENERATED_SHIMS_DIR/guest-compatibility.json"
+    python3 "$ROOT/tools/shimgen/shimgen.py" \
+        --diff "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
+        --out-dir "$GENERATED_SHIMS_DIR" \
+        --existing-source "$ROOT/src/compatibility/shims/ios"
+else
+    python3 "$ROOT/tools/shimgen/shimgen.py" \
+        --empty \
+        --out-dir "$GENERATED_SHIMS_DIR" \
+        --existing-source "$ROOT/src/compatibility/shims/ios"
+fi
+
+if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_HOST_BUILD=1: riuso mosaic_mobile_host già compilato (Qt QPA verificato/aggiornato)."
+else
+    xcodebuild -project build-ios/Mosaic.xcodeproj \
+        -target mosaic_mobile_host \
+        -configuration Debug \
+        -sdk iphoneos \
+        CODE_SIGNING_ALLOWED=NO \
+        -allowProvisioningUpdates \
+        -allowProvisioningDeviceRegistration build
+fi
+
+# Four independently signed extension identities are mandatory for safe
+# concurrency. They share source/framework targets, but each product receives
+# exactly one slot app-group entitlement.
+(cd ios/MosaicAOT && xcodegen generate --spec project.yml > /dev/null)
+if [ "${MOSAIC_SKIP_AOT_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_AOT_BUILD=1: riuso i quattro MosaicAOTSlotN.appex già compilati."
+else
+    for slot in "${RUNNER_SLOTS[@]}"; do
+        xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target "MosaicAOTSlot${slot}" \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
+            OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
+    done
+fi
+
+# Mosaic Drive is a separate, cold, nonreplicated File Provider. It receives
+# only group.dev.mosaic.vfs and cannot see any runner group or the host's
+# private Documents container.
+(cd ios/MosaicFileProvider && xcodegen generate --spec project.yml > /dev/null)
+if [ "${MOSAIC_SKIP_FILE_PROVIDER_BUILD:-0}" = "1" ]; then
+    echo "MOSAIC_SKIP_FILE_PROVIDER_BUILD=1: riuso MosaicFileProvider.appex già compilata."
+else
+    xcodebuild -project ios/MosaicFileProvider/MosaicFileProvider.xcodeproj \
+        -target MosaicFileProvider \
+        -configuration Debug \
+        -sdk iphoneos \
+        CODE_SIGNING_ALLOWED=NO \
+        SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
+        OBJROOT="$(pwd)/ios/MosaicFileProvider/.build/obj" build
+fi
+
+latest_profile() {
+    for f in "$PROFILES_DIR"/*.mobileprovision; do
+        [ -f "$f" ] || continue
+        security cms -D -i "$f" 2>/dev/null > /tmp/mosaic-profile-check.plist || continue
+        local app_id
+        app_id=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' /tmp/mosaic-profile-check.plist 2>/dev/null || true)
+        if [ "$app_id" = "${TEAM}.$1" ]; then
+            echo "$f"
+            return 0
+        fi
+    done
+    echo "Nessun profilo per $1: genera il provisioning profile con Xcode/-allowProvisioningUpdates." >&2
+    return 1
+}
+
+require_profile_group() {
+    local profile="$1" group="$2" label="$3"
+    security cms -D -i "$profile" 2>/dev/null > /tmp/mosaic-profile-groups.plist || {
+        echo "$label: provisioning profile non decodificabile." >&2
+        exit 1
+    }
+    if ! /usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.security.application-groups' \
+        /tmp/mosaic-profile-groups.plist 2>/dev/null | grep -Fq "$group"; then
+        echo "$label: il provisioning profile non contiene l'app-group $group." >&2
+        exit 1
+    fi
+}
+
+require_profile_get_task_allow() {
+    local profile="$1" label="$2"
+    security cms -D -i "$profile" 2>/dev/null > /tmp/mosaic-profile-entitlements.plist || {
+        echo "$label: provisioning profile non decodificabile." >&2
+        exit 1
+    }
+    local allowed
+    allowed=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' \
+        /tmp/mosaic-profile-entitlements.plist 2>/dev/null || true)
+    if [ "$allowed" != "true" ]; then
+        echo "$label: il provisioning profile non abilita get-task-allow, necessario al caricamento AOT." >&2
+        exit 1
+    fi
+}
+
+OUT_APP="/tmp/MosaicMobile.app"
+RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
+FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
+FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
+HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-build-ios/apps/mobile-host/Debug-iphoneos/MosaicMobile.app}"
+rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
+mkdir -p "$RUNNER_TMP_ROOT"
+if [ ! -d "$HOST_APP_SOURCE" ]; then
+    echo "Prodotto host assente: $HOST_APP_SOURCE" >&2
+    exit 1
+fi
+cp -R "$HOST_APP_SOURCE" "$OUT_APP"
+
+# Stage into the exact bundle this script signs. The stager prefers Xcode's
+# TARGET_BUILD_DIR/WRAPPER_NAME when invoked as a POST_BUILD command and uses
+# this explicit app path for the standalone packaging workflow.
+python3 "$ROOT/scripts/stage_qt_qpa_bundle.py" \
+    --package "$QT_QPA_PACKAGE_ROOT" \
+    --app "$OUT_APP"
+if [ ! -f "$OUT_APP/MosaicQtQPA/manifest.json" ]; then
+    echo "Qt QPA non incorporato nella root iOS del bundle: $OUT_APP/MosaicQtQPA" >&2
+    exit 1
+fi
+python3 "$ROOT/scripts/stage_runtime_providers.py" \
+    --host-app "$OUT_APP" \
+    --catalog-url "$RUNTIME_CATALOG_URL" \
+    --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"
+RUNTIME_PROVIDER_ROOT="$OUT_APP/Mosaic/RuntimeProviders"
+
+for slot in "${RUNNER_SLOTS[@]}"; do
+    source_appex="ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOTSlot${slot}.appex"
+    if [ ! -d "$source_appex" ]; then
+        echo "Prodotto runner Slot${slot} assente: $source_appex" >&2
+        exit 1
+    fi
+    cp -R "$source_appex" "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
+done
+if [ ! -d "$FILE_PROVIDER_SOURCE" ]; then
+    echo "Prodotto File Provider assente: $FILE_PROVIDER_SOURCE" >&2
+    exit 1
+fi
+cp -R "$FILE_PROVIDER_SOURCE" "$FILE_PROVIDER_TMP"
+
+GRAPHICS_RUNNER_ARGS=()
+for slot in "${RUNNER_SLOTS[@]}"; do
+    GRAPHICS_RUNNER_ARGS+=(--runner "$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex")
+done
+if [ "${#GRAPHICS_PROVIDER_ARGS[@]}" -gt 0 ]; then
+    python3 "$ROOT/tools/stage_graphics_providers.py" \
+        "${GRAPHICS_PROVIDER_ARGS[@]}" \
+        "${GRAPHICS_RUNNER_ARGS[@]}"
+fi
+
+# Route gates are derived from what will actually ship, not from requested
+# providers or generated-source presence. The resulting Info.plist fact is
+# covered by the final host code signature and consumed before Mach-O patching.
+python3 "$ROOT/tools/configure_packaged_graphics.py" \
+    --host-app "$OUT_APP" \
+    "${GRAPHICS_RUNNER_ARGS[@]}"
+
+xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
+
+SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    /tmp/mosaic_alias_dummy.c -o /tmp/mosaic_alias_dummy.o
+xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/graphics/MosaicColorSyncCompat.m" \
+    -o /tmp/mosaic_colorsync_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicCoreServicesIconCompat.c" \
+    -o /tmp/mosaic_core_services_icon_compat.o
+
+make_reexport_alias() {
+    local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
+    local install_name="${4:-@rpath/$alias.framework/$alias}"
+    local extra_object="${5:-}"
+    local extra_framework="${6:-}"
+    local dir="$APPEX_OUT/Frameworks/$alias.framework"
+    local alias_objects=(/tmp/mosaic_alias_dummy.o)
+    if [ -n "$extra_object" ]; then
+        alias_objects+=("$extra_object")
+    fi
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    local linker_command=(
+        xcrun ld -dylib -arch arm64 -platform_version ios 17.4 "$SDK_VERSION"
+        -not_for_dyld_shared_cache
+        -syslibroot "$SDK_PATH"
+        -F "$APPEX_OUT/Frameworks"
+        -install_name "$install_name"
+        -reexport_framework "$provider"
+    )
+    if [ -n "$extra_framework" ]; then
+        linker_command+=(-framework "$extra_framework")
+    fi
+    linker_command+=(-o "$dir/$alias" "${alias_objects[@]}")
+    "${linker_command[@]}"
+    plutil -create xml1 "$dir/Info.plist"
+    plutil -insert CFBundleExecutable -string "$alias" "$dir/Info.plist"
+    plutil -insert CFBundleIdentifier -string "$bundle_identifier" "$dir/Info.plist"
+    plutil -insert CFBundlePackageType -string FMWK "$dir/Info.plist"
+    plutil -insert CFBundleShortVersionString -string 1.0 "$dir/Info.plist"
+    plutil -insert CFBundleVersion -string 1 "$dir/Info.plist"
+}
+
+prepare_runner_aliases() {
+    # WebKit and AppKit both resolve into the hosted provider, but guests may
+    # link both frameworks. Keep a distinct WebKit install name so dyld does
+    # not report the same MosaicAppKitCompat path as a duplicate dependency.
+    make_reexport_alias MosaicWebKitCompat MosaicAppKitCompat \
+        dev.mosaic.Mobile.MosaicWebKitCompat \
+        "@rpath/MosaicWebKitCompat.framework/MosaicWebKitCompat"
+
+    for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
+        if [ "$alias" = M2 ]; then
+            continue
+        fi
+        if [ "$alias" = M8 ]; then
+            make_reexport_alias "$alias" MC com.apple.opengl
+        elif [ "$alias" = M1 ]; then
+            make_reexport_alias "$alias" M2
+        elif [ "$alias" = MJ ]; then
+            make_reexport_alias "$alias" MC "dev.mosaic.Mobile.Alias.$alias" \
+                "@rpath/$alias.framework/$alias" \
+                /tmp/mosaic_core_services_icon_compat.o
+        else
+            make_reexport_alias "$alias" MC
+        fi
+    done
+
+    make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
+        /System/Library/Frameworks/ColorSync.framework/ColorSync \
+        /tmp/mosaic_colorsync_compat.o \
+        CoreFoundation
+
+    if [ -d "$APPEX_OUT/Frameworks/M2.framework" ] &&
+       [ ! -f "$APPEX_OUT/Frameworks/M2.framework/Info.plist" ]; then
+        plutil -create xml1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleExecutable -string M2 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCarbonCompat "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundlePackageType -string FMWK "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 1.0 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+        plutil -insert CFBundleVersion -string 1 "$APPEX_OUT/Frameworks/M2.framework/Info.plist"
+    fi
+
+    if [ -d "$APPEX_OUT/Frameworks/CFN.framework" ] &&
+       [ ! -f "$APPEX_OUT/Frameworks/CFN.framework/Info.plist" ]; then
+        plutil -create xml1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleExecutable -string CFN "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleIdentifier -string dev.mosaic.Mobile.MosaicCFNetworkCompat "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundlePackageType -string FMWK "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleShortVersionString -string 1.0 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+        plutil -insert CFBundleVersion -string 1 "$APPEX_OUT/Frameworks/CFN.framework/Info.plist"
+    fi
+
+    for framework in MV MW; do
+        framework_dir="$APPEX_OUT/Frameworks/$framework.framework"
+        if [ -d "$framework_dir" ] && [ ! -f "$framework_dir/Info.plist" ]; then
+            plutil -create xml1 "$framework_dir/Info.plist"
+            plutil -insert CFBundleExecutable -string "$framework" "$framework_dir/Info.plist"
+            plutil -insert CFBundleIdentifier -string "dev.mosaic.Mobile.$framework" "$framework_dir/Info.plist"
+            plutil -insert CFBundlePackageType -string FMWK "$framework_dir/Info.plist"
+            plutil -insert CFBundleShortVersionString -string 1.0 "$framework_dir/Info.plist"
+            plutil -insert CFBundleVersion -string 1 "$framework_dir/Info.plist"
+        fi
+    done
+
+    for alias in MU MV MW MX MY NU NV NW NX; do
+        if [ "$alias" = MV ] || [ "$alias" = MW ]; then
+            continue
+        fi
+        make_reexport_alias "$alias" MZ
+    done
+}
+
+P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
+mkdir -p "$OUT_APP/Mosaic"
+TMP_KC="$(mktemp -u /tmp/mosaic-signing.XXXXXX.keychain-db)"
+ALL_P12="/tmp/mosaic-all-identities.p12"
+rm -f "$ALL_P12"
+security export -k ~/Library/Keychains/login.keychain-db \
+    -t identities -f pkcs12 -P "$P12_PASSWORD" -o "$ALL_P12"
+security create-keychain -p "$P12_PASSWORD" "$TMP_KC" > /dev/null 2>&1
+security import "$ALL_P12" -k "$TMP_KC" -P "$P12_PASSWORD" -A > /dev/null 2>&1
+for sha in $(security find-certificate -a -Z "$TMP_KC" 2>/dev/null | grep "SHA-1" | awk '{print $3}'); do
+    if [ "$sha" != "$IDENTITY" ]; then
+        security delete-certificate -Z "$sha" "$TMP_KC" > /dev/null 2>&1 || true
+    fi
+done
+security export -k "$TMP_KC" -t identities -f pkcs12 -P "$P12_PASSWORD" \
+    -o "$OUT_APP/Mosaic/signing.p12" > /dev/null 2>&1
+rm -f "$TMP_KC" "$ALL_P12"
+/usr/libexec/PlistBuddy -c "Add :password string '$P12_PASSWORD'" \
+    "$OUT_APP/Mosaic/signing.plist" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Set :password '$P12_PASSWORD'" \
+        "$OUT_APP/Mosaic/signing.plist"
+echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
+
+mkdir -p "$OUT_APP/PlugIns"
+for slot in "${RUNNER_SLOTS[@]}"; do
+    APPEX_OUT="$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
+    prepare_runner_aliases
+    xattr -cr "$APPEX_OUT"
+
+    bundle_id="dev.mosaic.Mobile.MosaicAOT.Slot${slot}"
+    runner_profile=$(latest_profile "$bundle_id")
+    require_profile_group "$runner_profile" "group.dev.mosaic.runner.slot${slot}" "Runner Slot${slot}"
+    require_profile_group "$runner_profile" "$VFS_GROUP" "Runner Slot${slot}"
+    require_profile_get_task_allow "$runner_profile" "Runner Slot${slot}"
+    cp "$runner_profile" "$APPEX_OUT/embedded.mobileprovision"
+
+    if [ -d "$APPEX_OUT/Frameworks" ]; then
+        while IFS= read -r framework; do
+            codesign --force --sign "$IDENTITY" --timestamp=none "$framework"
+        done < <(find "$APPEX_OUT/Frameworks" -maxdepth 1 -type d -name '*.framework' -print | sort)
+    fi
+
+    codesign --force --sign "$IDENTITY" \
+        --entitlements "ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements" \
+        --timestamp=none --generate-entitlement-der "$APPEX_OUT"
+
+    actual_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APPEX_OUT/Info.plist")
+    if [ "$actual_identifier" != "$bundle_id" ]; then
+        echo "Runner Slot${slot}: CFBundleIdentifier inatteso ($actual_identifier)." >&2
+        exit 1
+    fi
+    codesign --verify --strict --verbose=2 "$APPEX_OUT"
+    cp -R "$APPEX_OUT" "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex"
+done
+
+FILE_PROVIDER_PROFILE=$(latest_profile "$FILE_PROVIDER_BUNDLE_ID")
+require_profile_group "$FILE_PROVIDER_PROFILE" "$VFS_GROUP" "Mosaic File Provider"
+cp "$FILE_PROVIDER_PROFILE" "$FILE_PROVIDER_TMP/embedded.mobileprovision"
+xattr -cr "$FILE_PROVIDER_TMP"
+codesign --force --sign "$IDENTITY" \
+    --entitlements ios/MosaicFileProvider/MosaicFileProvider.entitlements \
+    --timestamp=none --generate-entitlement-der "$FILE_PROVIDER_TMP"
+actual_provider_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$FILE_PROVIDER_TMP/Info.plist")
+if [ "$actual_provider_identifier" != "$FILE_PROVIDER_BUNDLE_ID" ]; then
+    echo "File Provider: CFBundleIdentifier inatteso ($actual_provider_identifier)." >&2
+    exit 1
+fi
+codesign --verify --strict --verbose=2 "$FILE_PROVIDER_TMP"
+cp -R "$FILE_PROVIDER_TMP" "$OUT_APP/PlugIns/MosaicFileProvider.appex"
+
+# Packaging is all-or-nothing: never ship a build that advertises safe
+# concurrency or Mosaic Drive but silently lacks an extension identity.
+for slot in "${RUNNER_SLOTS[@]}"; do
+    if [ ! -d "$OUT_APP/PlugIns/MosaicAOTSlot${slot}.appex" ]; then
+        echo "Runner Slot${slot} non incorporato: packaging isolato incompleto." >&2
+        exit 1
+    fi
+done
+if [ ! -d "$OUT_APP/PlugIns/MosaicFileProvider.appex" ]; then
+    echo "MosaicFileProvider.appex non incorporata: Mosaic Drive incompleto." >&2
+    exit 1
+fi
+
+# iOS can only dlopen native providers shipped inside the signed application.
+# Sign every embedded provider/tool before sealing the outer app bundle, then
+# verify each image independently so a partial runtime package cannot ship.
+runtime_image_count=0
+while IFS= read -r runtime_image; do
+    if ! /usr/bin/file -b "$runtime_image" | grep -Fq 'Mach-O'; then
+        continue
+    fi
+    codesign --force --sign "$IDENTITY" --timestamp=none "$runtime_image"
+    codesign --verify --strict --verbose=2 "$runtime_image"
+    runtime_image_count=$((runtime_image_count + 1))
+done < <(find "$RUNTIME_PROVIDER_ROOT" -type f -print | sort)
+if [ "$runtime_image_count" -eq 0 ]; then
+    echo "Nessuna immagine Mach-O nei provider runtime incorporati." >&2
+    exit 1
+fi
+for provider_entry in \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.curl/lib/CurlProvider.dylib" \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-tools/lib/GenericDarwinCLIProvider.dylib" \
+    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib"; do
+    if [ ! -f "$provider_entry" ]; then
+        echo "Provider runtime bootstrap non incorporato: $provider_entry" >&2
+        exit 1
+    fi
+done
+
+HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
+for slot in "${RUNNER_SLOTS[@]}"; do
+    require_profile_group "$HOST_PROFILE" "group.dev.mosaic.runner.slot${slot}" "Mosaic host"
+done
+require_profile_group "$HOST_PROFILE" "$VFS_GROUP" "Mosaic host"
+cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
+xattr -cr "$OUT_APP"
+codesign --force --sign "$IDENTITY" \
+    --entitlements apps/mobile-host/MosaicMobile.entitlements \
+    --timestamp=none --generate-entitlement-der "$OUT_APP"
+codesign --verify --deep --strict --verbose=2 "$OUT_APP"
+
+echo "Bundle firmato: $OUT_APP (provider runtime bootstrap + 4 runner AOT isolati + Mosaic Drive File Provider)"
+
+if [ -n "$DEVICE" ]; then
+    xcrun devicectl device install app --device "$DEVICE" "$OUT_APP"
+    if [ "${MOSAIC_SKIP_DEVICE_LAUNCH:-0}" != "1" ]; then
+        echo "App installata. Avvio (guest AOT nei runner-slot isolati)..."
+        launch_options=(--device "$DEVICE" --terminate-existing)
+        if [ -n "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ]; then
+            autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
+                "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" <<'PY'
+import json
+import sys
+
+values = {}
+if sys.argv[1]:
+    values["MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER"] = sys.argv[1]
+if sys.argv[2]:
+    values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
+if sys.argv[3]:
+    values["MOSAIC_AUTOTEST_RUN_ID"] = sys.argv[3]
+print(json.dumps(values, separators=(",", ":")))
+PY
+            )
+            launch_options+=(--environment-variables "$autotest_environment")
+        fi
+        xcrun devicectl device process launch "${launch_options[@]}" dev.mosaic.Mobile
+    fi
+fi

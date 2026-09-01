@@ -1,0 +1,1 @@
+mosaic_add_module(mosaic_launchservices DEPS core)

@@ -1,0 +1,290 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Keep CI independent from organization marketplace-action policy. The runner
+# checks out the exact event SHA through Git smart HTTP using the ephemeral
+# GITHUB_TOKEN, then relies only on tools shipped with GitHub-hosted images.
+
+env:
+  CMAKE_GENERATOR: Ninja
+
+jobs:
+  cmake:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Toolchain
+        run: |
+          cmake --version
+          ninja --version
+          clang --version
+          swift --version
+      - name: Configure
+        run: >-
+          cmake -B build -G Ninja
+          -DMOSAIC_BUILD_TESTS=ON
+          -DMOSAIC_BUILD_DBT=ON
+          -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+          -DMOSAIC_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  swiftpm:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Toolchain
+        run: swift --version
+      - name: Build
+        run: swift build
+        working-directory: swift/MosaicKit
+      - name: Test
+        run: swift test
+        working-directory: swift/MosaicKit
+
+  mobile-extension-syntax:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Validate extension plists
+        run: |
+          plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
+          plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
+          plutil -lint ios/MosaicFileProvider/Sources/Info.plist
+      - name: Device Lab wire and crypto contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 6 \
+            apple/MosaicShared/DeviceLabModels.swift \
+            apple/MosaicShared/DeviceLabProtocol.swift \
+            tests/device_lab_protocol_contract.swift \
+            -o /tmp/mosaic-device-lab-protocol-contract
+          /tmp/mosaic-device-lab-protocol-contract
+      - name: File Provider iPhoneOS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            ios/MosaicFileProvider/Sources/MosaicFileProviderExtension.m \
+            ios/MosaicFileProvider/Sources/MosaicFileProviderSafeExtension.m \
+            src/platform/ios/MosaicSharedVFSStorage.m
+      - name: AppKit Qt window contract iPhoneOS syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun clang -fobjc-arc -fblocks -fmodules -fsyntax-only \
+            -isysroot "$SDK_PATH" \
+            -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            -Isrc/compatibility/shims/ios/appkit \
+            src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
+      - name: AOT runner iPhoneOS build
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target MosaicAOTSlot0 \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  mobile-host-build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Configure iPhoneOS host
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-ios-ci -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 \
+            -DMOSAIC_BUILD_TESTS=OFF \
+            -DMOSAIC_BUILD_EXAMPLES=OFF \
+            -DMOSAIC_BUILD_HOST_TOOLS=OFF \
+            -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
+      - name: Build mobile host without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-ios-ci/Mosaic.xcodeproj \
+            -target mosaic_mobile_host \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  qt-qpa-xcode:
+    runs-on: macos-15
+    env:
+      MOSAIC_QT_SMOKE_VERSION: 6.8.3
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Install exact Qt SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --user --disable-pip-version-check aqtinstall
+          AQT="$(python3 -m site --user-base)/bin/aqt"
+          "$AQT" install-qt mac desktop "$MOSAIC_QT_SMOKE_VERSION" clang_64 \
+            --outputdir "$RUNNER_TEMP/Qt"
+          QT_CONFIG="$(find "$RUNNER_TEMP/Qt" -path '*/lib/cmake/Qt6/Qt6Config.cmake' -print -quit)"
+          test -n "$QT_CONFIG"
+          QT_PREFIX="${QT_CONFIG%/lib/cmake/Qt6/Qt6Config.cmake}"
+          test -d "$QT_PREFIX"
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          "$QT_PREFIX/bin/qmake" -query QT_VERSION
+      - name: Configure QPA with Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S tools/mosaic-qt-qpa -B build-qt-qpa-xcode -G Xcode \
+            -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DMOSAIC_QT_QPA_EXPECTED_FAMILY=6.8
+      - name: Build QPA with xcodebuild
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build-qt-qpa-xcode/MosaicQtQPA.xcodeproj \
+            -target qmosaic \
+            -configuration Release \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Verify native QPA artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          QPA="build-qt-qpa-xcode/MosaicQtQPA/6.8/platforms/libqmosaic.dylib"
+          test -f "$QPA"
+          file "$QPA"
+          lipo -archs "$QPA" | grep -qw arm64
+          otool -L "$QPA"
+
+  tooling:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, plugins, runtime-providers, runtime-compat]
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $auth" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Python
+        run: python3 --version
+      - name: Smoke-check CLI help (${{ matrix.tool }})
+        run: |
+          set -euo pipefail
+          case "${{ matrix.tool }}" in
+            api-diff)
+              python3 tools/api-diff/api_diff.py --help
+              ;;
+            audit)
+              python3 scripts/audit_guest_compatibility.py --help
+              python3 -m unittest scripts/test_audit_guest_compatibility.py
+              ;;
+            shimgen)
+              python3 tools/shimgen/shimgen.py --help
+              python3 -m unittest tools/shimgen/test_shimgen.py
+              ;;
+            difftest)
+              python3 tools/difftest/difftest.py --help
+              ;;
+            runner-slots)
+              python3 scripts/verify_runner_slot_contract.py
+              ;;
+            file-provider)
+              python3 scripts/verify_file_provider_contract.py
+              ;;
+            plugins)
+              python3 tests/plugin_reference_contract.py
+              ;;
+            runtime-providers)
+              python3 tests/runtime_provider_staging_contract.py
+              ;;
+            runtime-compat)
+              python3 tests/runtime_cross_app_compat_contract.py
+              ;;
+          esac

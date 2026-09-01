@@ -1,0 +1,18 @@
+[submodule "third_party/ANGLE"]
+	path = third_party/ANGLE
+	url = https://github.com/google/angle.git
+	shallow = true
+[submodule "third_party/MoltenVK"]
+	path = third_party/MoltenVK
+	url = https://github.com/KhronosGroup/MoltenVK.git
+	shallow = true
+[submodule "third_party/StikJIT"]
+	path = third_party/StikJIT
+	url = https://github.com/StikDebug/StikJIT.git
+[submodule "third_party/MosaicX86-64"]
+	path = third_party/MosaicX86-64
+	url = https://github.com/CTRLZer0/MosaicX86-64.git
+[submodule "third_party/MosaicAndroid"]
+	path = third_party/MosaicAndroid
+	url = https://github.com/CTRLZer0/MosaicAndroid.git
+	shallow = true

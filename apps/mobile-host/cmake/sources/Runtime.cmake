@@ -1,0 +1,24 @@
+# Explicit runtime sources. MosaicEmbeddedExit.c remains outside this list so
+# Objective-C ARC options are not applied to the C translation unit.
+list(APPEND MOSAIC_MOBILE_HOST_SOURCES
+    src/runtime/core/MosaicRuntime.mm
+    src/runtime/core/MosaicRuntimeUpdateService.mm
+
+    src/runtime/launch/MosaicLaunch.mm
+    src/runtime/launch/MosaicLaunchValidation.mm
+    src/runtime/launch/MosaicGuestPreparation.mm
+    src/runtime/launch/MosaicLocalGuestExecution.mm
+
+    src/runtime/runner/MosaicRunnerExecution.mm
+    src/runtime/runner/MosaicRunnerTransport.mm
+    src/runtime/runner/MosaicRunnerControl.mm
+    src/runtime/runner/MosaicRunnerResourceManager.mm
+    src/runtime/runner/MosaicRunnerSlotCoordinator.mm
+
+    src/runtime/graphics/MosaicQtQPAStaging.mm
+    src/runtime/graphics/MosaicMetalSurfaceView.mm
+
+    src/runtime/input/MosaicGuestInputView.mm
+    src/runtime/input/MosaicInputTransport.mm
+    src/runtime/input/MosaicRemoteInputRouter.mm
+)

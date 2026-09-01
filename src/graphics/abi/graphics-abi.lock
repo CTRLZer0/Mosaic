@@ -1,0 +1,19 @@
+# Mosaic graphics ABI generation lock
+# Copyright (C) 2026 Mosaic contributors.
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# These Git blob identities pin the exact upstream inputs used to generate
+# guest-facing ABI trampolines. Build/release tooling must fetch or vendor these
+# inputs before codegen; runtime builds never fetch network resources.
+
+[webgpu]
+repository = "webgpu-native/webgpu-headers"
+path = "webgpu.h"
+git_blob = "b5e822b29e8c97d2ecb451084b22db02dca6ee0b"
+provider = "dawn-metal"
+
+[vulkan]
+repository = "KhronosGroup/Vulkan-Headers"
+path = "registry/vk.xml"
+git_blob = "caddc54434096430537344ce98f8595a1056198a"
+provider = "moltenvk-metal"
