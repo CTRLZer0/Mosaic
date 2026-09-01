@@ -7,6 +7,7 @@
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
  * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
  * Changelog:
+ * - 2026-09-01: expose bounded per-session hot-block/code-cache residency.
  * - 2026-09-01: expose decomposed asynchronous submission timing metrics.
  * - 2026-09-01: expose explicit register-dataflow preparation.
  * - 2026-09-01: expose register-dataflow hot-block metadata.
@@ -54,6 +55,12 @@ struct SessionDescriptor {
     size_t guestMemoryBytes = 0;
     size_t contextCount = 1;
     size_t maxInFlightBatches = 3;
+
+    // Dynamic code caches must remain explicitly bounded. These limits cover
+    // specialized execution artifacts retained by one session and are separate
+    // from the guest's virtual JIT/code-cache byte budget.
+    size_t maxHotBlocks = 1024;
+    size_t maxResidentHotBlockInstructions = 1U << 20U;
 };
 
 struct SessionSnapshot {
