@@ -17,27 +17,30 @@ private let mosaicTranslatedRuntimeExit: Int32 = 1
 private let mosaicTranslatedAOTCoverageFailure: Int32 = 2
 private let mosaicTranslatedStepLimit: Int32 = 3
 private let mosaicTranslatedRuntimeError: Int32 = 4
-
-private let mosaicTranslatedResultSize = 288
-private let mosaicTranslatedResultAlignment = 8
-private let mosaicTranslatedMessageOffset = 32
+private let mosaicTranslatedMessageCapacity = 512
 
 private typealias MosaicTranslatedCarrierProbe = @convention(c) (
     UnsafeRawPointer?
 ) -> Int32
 
-private typealias MosaicTranslatedCarrierRun = @convention(c) (
+private typealias MosaicTranslatedCarrierRunFlat = @convention(c) (
     UnsafeRawPointer?,
     Int32,
     UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
     UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
-    UnsafeMutableRawPointer?
+    UnsafeMutablePointer<Int32>?,
+    UnsafeMutablePointer<Int32>?,
+    UnsafeMutablePointer<UInt64>?,
+    UnsafeMutablePointer<UInt64>?,
+    UnsafeMutablePointer<UInt64>?,
+    UnsafeMutablePointer<CChar>?,
+    Int
 ) -> Int32
 
 private struct MosaicTranslatedRuntimeFunctions {
     let handle: UnsafeMutableRawPointer
     let probe: MosaicTranslatedCarrierProbe
-    let run: MosaicTranslatedCarrierRun
+    let runFlat: MosaicTranslatedCarrierRunFlat
 }
 
 private func mosaicCanonicalPath(_ path: String) -> String {
@@ -86,7 +89,7 @@ private func mosaicTranslatedRuntimeFunctions() throws -> MosaicTranslatedRuntim
         )
     }
     guard let probeSymbol = dlsym(handle, "mosaic_translated_carrier_probe"),
-          let runSymbol = dlsym(handle, "mosaic_translated_carrier_run")
+          let runSymbol = dlsym(handle, "mosaic_translated_carrier_run_flat")
     else {
         let reason = dlerror().map { String(cString: $0) }
             ?? "simboli runtime mancanti"
@@ -101,21 +104,8 @@ private func mosaicTranslatedRuntimeFunctions() throws -> MosaicTranslatedRuntim
     return MosaicTranslatedRuntimeFunctions(
         handle: handle,
         probe: unsafeBitCast(probeSymbol, to: MosaicTranslatedCarrierProbe.self),
-        run: unsafeBitCast(runSymbol, to: MosaicTranslatedCarrierRun.self)
+        runFlat: unsafeBitCast(runSymbol, to: MosaicTranslatedCarrierRunFlat.self)
     )
-}
-
-private func mosaicReadInt32(_ buffer: UnsafeMutableRawPointer, offset: Int) -> Int32 {
-    buffer.advanced(by: offset).load(as: Int32.self)
-}
-
-private func mosaicReadUInt64(_ buffer: UnsafeMutableRawPointer, offset: Int) -> UInt64 {
-    buffer.advanced(by: offset).load(as: UInt64.self)
-}
-
-private func mosaicTranslatedMessage(_ buffer: UnsafeMutableRawPointer) -> String {
-    String(cString: buffer.advanced(by: mosaicTranslatedMessageOffset)
-        .assumingMemoryBound(to: CChar.self))
 }
 
 enum MosaicTranslatedRuntimeBridge {
@@ -158,29 +148,34 @@ enum MosaicTranslatedRuntimeBridge {
         }
         arguments.append(nil)
 
-        let result = UnsafeMutableRawPointer.allocate(
-            byteCount: mosaicTranslatedResultSize,
-            alignment: mosaicTranslatedResultAlignment
-        )
-        result.initializeMemory(as: UInt8.self, repeating: 0,
-                                count: mosaicTranslatedResultSize)
-        defer { result.deallocate() }
+        var stopReason: Int32 = mosaicTranslatedRuntimeError
+        var exitCode: Int32 = 0
+        var guestPC: UInt64 = 0
+        var runtimeValue: UInt64 = 0
+        var executedBlocks: UInt64 = 0
+        var messageBytes = [CChar](repeating: 0, count: mosaicTranslatedMessageCapacity)
 
-        let runtimeStatus = arguments.withUnsafeMutableBufferPointer { buffer in
-            functions.run(
-                imageHeader,
-                Int32(argumentStrings.count),
-                buffer.baseAddress,
-                environment,
-                result
-            )
+        let runtimeStatus = arguments.withUnsafeMutableBufferPointer { argumentBuffer in
+            messageBytes.withUnsafeMutableBufferPointer { messageBuffer in
+                functions.runFlat(
+                    imageHeader,
+                    Int32(argumentStrings.count),
+                    argumentBuffer.baseAddress,
+                    environment,
+                    &stopReason,
+                    &exitCode,
+                    &guestPC,
+                    &runtimeValue,
+                    &executedBlocks,
+                    messageBuffer.baseAddress,
+                    messageBuffer.count
+                )
+            }
         }
-        let stopReason = mosaicReadInt32(result, offset: 0)
-        let exitCode = mosaicReadInt32(result, offset: 4)
-        let guestPC = mosaicReadUInt64(result, offset: 8)
-        let runtimeValue = mosaicReadUInt64(result, offset: 16)
-        let executedBlocks = mosaicReadUInt64(result, offset: 24)
-        let message = mosaicTranslatedMessage(result)
+        let message = messageBytes.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return "" }
+            return String(cString: base)
+        }
 
         if runtimeStatus != 0 || stopReason == mosaicTranslatedRuntimeError {
             throw NSError(
