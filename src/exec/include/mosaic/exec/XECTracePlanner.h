@@ -9,7 +9,8 @@
  * control-flow instructions and cycles are rejected in this first tier so trace
  * formation cannot silently change guest semantics.
  * Changelog:
- * - 2026-09-01: materialize profiler-selected traces directly from cached XIR metadata.
+ * - 2026-09-01: keep cache/profiler resolution in XECTraceMaterializer; planner
+ *   remains the single semantic validator over explicit source blocks.
  * - 2026-09-01: make allocation failure an explicit fail-closed result.
  * - 2026-09-01: initial bounded generational trace planner.
  */
@@ -25,8 +26,6 @@
 #include <mosaic/exec/XIR.h>
 
 namespace mosaic::exec {
-
-class XECTranslationCache;
 
 struct XECTraceSourceBlock {
     XECBlockKey key{};
@@ -59,7 +58,6 @@ enum class XECTracePlanError : uint8_t {
     EmptyInput,
     TooManyBlocks,
     TooManyInstructions,
-    MissingTranslation,
     InvalidBlock,
     UnsupportedControlFlow,
     UnprovenFallthrough,
@@ -88,15 +86,6 @@ struct XECTracePlanLimits {
 /// callers can invalidate the trace if any source block is replaced by SMC/JIT.
 [[nodiscard]] XECTracePlanResult buildXECTracePlan(
     std::span<const XECTraceSourceBlock> blocks,
-    XECTracePlanLimits limits = {});
-
-/// Resolves a profiler-selected generational block sequence through the shared
-/// translation cache and reuses each entry's frontend-proven fallthrough
-/// metadata. This is the bridge from edge telemetry to trace compilation; it
-/// deliberately fails closed when any exact translation or edge proof is absent.
-[[nodiscard]] XECTracePlanResult buildXECTracePlanFromCache(
-    std::span<const XECBlockKey> blocks,
-    const XECTranslationCache& cache,
     XECTracePlanLimits limits = {});
 
 }  // namespace mosaic::exec
