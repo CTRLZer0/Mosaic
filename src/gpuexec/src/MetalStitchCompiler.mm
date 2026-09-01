@@ -8,6 +8,8 @@
  * shapes. Primitive MSL is compiled once per process; individual dynamic blocks
  * compile only a function-stitching graph while operands remain descriptor data.
  * Changelog:
+ * - 2026-09-01: remove the redundant per-compiler XECStitchShapeCache layer;
+ *   the GPU registry is now the sole structural identity/residency owner.
  * - 2026-09-01: reuse Mosaic's process-wide Metal device and support explicit
  *   release so the session LRU and stitched pipeline cache share one lifetime.
  * - 2026-09-01: initial asynchronous Metal function-stitching compiler.
@@ -23,6 +25,7 @@
 
 #include <array>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -370,12 +373,22 @@ void failRecord(const std::shared_ptr<StitchedRegistry>& registry,
     found->second.pipeline = nil;
 }
 
+[[nodiscard]] std::shared_ptr<const exec::XECStitchShape> makeShape(
+    const exec::XECStitchPlan& plan) {
+    auto shape = std::make_shared<exec::XECStitchShape>();
+    shape->shapeHash = plan.shapeHash;
+    shape->descriptorBytes = plan.descriptorBytes;
+    shape->steps = plan.steps;
+    shape->readsMemory = plan.readsMemory;
+    shape->writesMemory = plan.writesMemory;
+    shape->writesPredicate = plan.writesPredicate;
+    return shape;
+}
+
 class AppleMetalStitchCompiler final : public MetalStitchCompiler {
 public:
     AppleMetalStitchCompiler(MetalStitchRuntime& runtime, size_t maximumShapes)
-        : runtime_(runtime),
-          shapeCache_(maximumShapes),
-          registry_(std::make_shared<StitchedRegistry>(maximumShapes)) {}
+        : runtime_(runtime), registry_(std::make_shared<StitchedRegistry>(maximumShapes)) {}
 
     bool prepare(std::span<const exec::XIRInstruction> program,
                  MetalStitchedHandle& handle,
@@ -390,17 +403,11 @@ public:
             return false;
         }
 
-        bool shapeHit = false;
-        auto shape = shapeCache_.acquire(planned.plan, shapeHit);
-        (void)shapeHit;
-        if (!shape) {
-            diagnostic = "failed to retain validated XEC stitch shape";
-            return false;
-        }
-
+        std::shared_ptr<const exec::XECStitchShape> shape;
         {
             std::lock_guard lock(registry_->mutex);
             for (const auto& [existingHandle, record] : registry_->records) {
+                if (record.snapshot.shapeHash != planned.plan.shapeHash) continue;
                 if (record.shape && exec::xecStitchShapeEquivalent(*record.shape, planned.plan)) {
                     handle = existingHandle;
                     diagnostic = record.snapshot.diagnostic;
@@ -416,6 +423,18 @@ public:
                 diagnostic = "Metal XEC stitched handle space exhausted";
                 return false;
             }
+
+            try {
+                shape = makeShape(planned.plan);
+            } catch (...) {
+                diagnostic = "failed to retain validated XEC stitch shape";
+                return false;
+            }
+            if (!shape) {
+                diagnostic = "failed to retain validated XEC stitch shape";
+                return false;
+            }
+
             handle = registry_->nextHandle++;
             StitchedRecord record;
             record.shape = shape;
@@ -429,7 +448,13 @@ public:
                 .writesPredicate = shape->writesPredicate,
                 .diagnostic = {},
             };
-            registry_->records.emplace(handle, std::move(record));
+            try {
+                registry_->records.emplace(handle, std::move(record));
+            } catch (...) {
+                diagnostic = "failed to allocate Metal XEC stitched registry entry";
+                handle = 0;
+                return false;
+            }
         }
 
         if (!startCompilation(handle, *shape, diagnostic)) {
@@ -581,7 +606,6 @@ private:
     }
 
     MetalStitchRuntime& runtime_;
-    exec::XECStitchShapeCache shapeCache_;
     std::shared_ptr<StitchedRegistry> registry_;
 };
 
