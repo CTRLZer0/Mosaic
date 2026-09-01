@@ -7,6 +7,7 @@
  * Module: opt-in host benchmark comparing CPU XEC and persistent specialized
  * Metal XEC over identical XIR blocks and context batch sizes.
  * Changelog:
+ * - 2026-09-01: benchmark Metal Hot, Dataflow and Stitched with cold/warm preparation cost.
  * - 2026-09-01: report Metal end-to-end, submit, queue and GPU timing separately.
  */
 #include <mosaic/exec/XECExecutor.h>
@@ -23,6 +24,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -41,6 +43,11 @@ struct MetalDistributions {
     Distribution submission;
     Distribution queue;
     Distribution gpu;
+};
+
+struct PreparationTiming {
+    uint64_t coldNanoseconds = 0;
+    uint64_t warmShapeNanoseconds = 0;
 };
 
 XIRInstruction op(XIROpcode opcode,
@@ -107,6 +114,20 @@ void printResult(const char* tier,
               << std::setw(15) << perContext << '\n';
 }
 
+void printPreparation(const char* tier, const PreparationTiming& timing) {
+    std::cout << std::left << std::setw(18) << tier
+              << " cold=" << std::right << std::setw(12) << timing.coldNanoseconds << " ns";
+    if (timing.warmShapeNanoseconds != 0) {
+        std::cout << "  warm-shape=" << std::setw(12) << timing.warmShapeNanoseconds << " ns";
+        if (timing.coldNanoseconds != 0) {
+            const double ratio = static_cast<double>(timing.coldNanoseconds) /
+                                 static_cast<double>(timing.warmShapeNanoseconds);
+            std::cout << "  reuse=" << std::fixed << std::setprecision(2) << ratio << "x";
+        }
+    }
+    std::cout << '\n';
+}
+
 Distribution benchmarkCPU(const XECCompiledProgram& compiled,
                           size_t contexts,
                           size_t warmups,
@@ -165,6 +186,21 @@ bool waitSubmission(GPUExecutionSession& session,
     return false;
 }
 
+template <typename Prepare>
+bool prepareTimed(GPUExecutionSession& session,
+                  Prepare&& prepare,
+                  HotBlockHandle& handle,
+                  uint64_t& elapsed,
+                  std::string& diagnostic) {
+    handle = 0;
+    elapsed = 0;
+    const auto start = Clock::now();
+    if (!std::forward<Prepare>(prepare)(handle, diagnostic)) return false;
+    if (!waitHotBlock(session, handle, diagnostic)) return false;
+    elapsed = elapsedNanoseconds(start, Clock::now());
+    return true;
+}
+
 MetalDistributions benchmarkMetal(GPUExecutionSession& session,
                                   HotBlockHandle handle,
                                   size_t contexts,
@@ -220,6 +256,19 @@ MetalDistributions benchmarkMetal(GPUExecutionSession& session,
     };
 }
 
+void benchmarkMetalTier(const char* label,
+                        GPUExecutionSession& session,
+                        HotBlockHandle handle,
+                        const std::array<size_t, 7>& batches,
+                        size_t warmups,
+                        size_t samples) {
+    for (size_t batch : batches) {
+        const auto metal = benchmarkMetal(session, handle, batch, warmups, samples);
+        printResult(label, batch, metal.endToEnd,
+                    metal.submission, metal.queue, metal.gpu);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -269,6 +318,11 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    std::cout << "Metal device: " << capabilities.deviceName
+              << " | dataflow=" << (capabilities.registerDataflow ? "yes" : "no")
+              << " | stitching=" << (capabilities.dynamicFunctions ? "yes" : "no")
+              << " | ICB=" << (capabilities.indirectCompute ? "yes" : "no") << '\n';
+
     auto session = engine->createSession(
         {.maxProgramInstructions = program.size(),
          .guestMemoryBytes = 0,
@@ -280,18 +334,79 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    HotBlockHandle handle = 0;
-    if (!session->prepareHotBlock(program, handle, diagnostic) ||
-        !waitHotBlock(*session, handle, diagnostic)) {
+    std::cout << "\nPreparation cost\n";
+    HotBlockHandle hotHandle = 0;
+    PreparationTiming hotPreparation;
+    if (!prepareTimed(
+            *session,
+            [&](HotBlockHandle& handle, std::string& error) {
+                return session->prepareHotBlock(program, handle, error);
+            },
+            hotHandle, hotPreparation.coldNanoseconds, diagnostic)) {
         std::cerr << "Metal hot-block preparation failed: " << diagnostic << '\n';
         return 3;
     }
+    printPreparation("Metal-hot", hotPreparation);
 
-    for (size_t batch : kBatches) {
-        const auto metal = benchmarkMetal(*session, handle, batch, warmups, samples);
-        printResult("Metal-hot", batch, metal.endToEnd,
-                    metal.submission, metal.queue, metal.gpu);
+    HotBlockHandle dataflowHandle = 0;
+    PreparationTiming dataflowPreparation;
+    bool dataflowReady = false;
+    if (capabilities.registerDataflow) {
+        dataflowReady = prepareTimed(
+            *session,
+            [&](HotBlockHandle& handle, std::string& error) {
+                return session->prepareRegisterDataflowBlock(program, handle, error);
+            },
+            dataflowHandle, dataflowPreparation.coldNanoseconds, diagnostic);
+        if (dataflowReady)
+            printPreparation("Metal-dataflow", dataflowPreparation);
+        else
+            std::cout << "Metal-dataflow     unavailable for benchmark block: " << diagnostic << '\n';
     }
+
+    HotBlockHandle stitchedHandle = 0;
+    HotBlockHandle warmStitchedHandle = 0;
+    PreparationTiming stitchedPreparation;
+    bool stitchedReady = false;
+    if (capabilities.dynamicFunctions) {
+        stitchedReady = prepareTimed(
+            *session,
+            [&](HotBlockHandle& handle, std::string& error) {
+                return session->prepareStitchedBlock(program, handle, error);
+            },
+            stitchedHandle, stitchedPreparation.coldNanoseconds, diagnostic);
+        if (!stitchedReady) {
+            std::cerr << "Metal stitched preparation failed despite advertised capability: "
+                      << diagnostic << '\n';
+            return 4;
+        }
+
+        auto sameShapeProgram = program;
+        sameShapeProgram[0].immediate = 0x9876543210ULL;
+        sameShapeProgram[1].immediate = 0x2222ULL;
+        stitchedReady = prepareTimed(
+            *session,
+            [&](HotBlockHandle& handle, std::string& error) {
+                return session->prepareStitchedBlock(sameShapeProgram, handle, error);
+            },
+            warmStitchedHandle, stitchedPreparation.warmShapeNanoseconds, diagnostic);
+        if (!stitchedReady) {
+            std::cerr << "Metal stitched same-shape reuse failed: " << diagnostic << '\n';
+            return 5;
+        }
+        if (warmStitchedHandle == stitchedHandle) {
+            std::cerr << "Metal stitched content handles unexpectedly alias across operand variants\n";
+            return 6;
+        }
+        printPreparation("Metal-stitched", stitchedPreparation);
+    }
+
+    std::cout << "\nExecution latency\n";
+    benchmarkMetalTier("Metal-hot", *session, hotHandle, kBatches, warmups, samples);
+    if (dataflowReady)
+        benchmarkMetalTier("Metal-dataflow", *session, dataflowHandle, kBatches, warmups, samples);
+    if (stitchedReady)
+        benchmarkMetalTier("Metal-stitched", *session, warmStitchedHandle, kBatches, warmups, samples);
 
     return 0;
 }
