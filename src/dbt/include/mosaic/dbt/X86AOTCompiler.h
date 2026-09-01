@@ -14,6 +14,7 @@
 #include <string>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationProfile.h>
 
 namespace mosaic::dbt {
@@ -33,18 +34,24 @@ struct X86AOTCompileReport {
 
 class X86AOTCompiler {
 public:
-    /// Standalone convenience entry point. Publishes the final artifact
-    /// atomically and is primarily used by host tools.
+    /// Standalone executable convenience entry point. Publishes the final
+    /// artifact atomically and is primarily used by host tools.
     core::Status compileMachO(const std::string& executablePath,
                               const std::string& outputPath,
                               X86AOTCompileReport& report) const;
 
     /// Producer entry point for Mosaic's shared AOT preparation lifecycle.
-    /// Writes and validates a complete artifact at `unpublishedPath`, but does
-    /// not rename/publish it. The caller owns the publication transaction.
     core::Status compileMachOUnpublished(const std::string& executablePath,
                                          const std::string& unpublishedPath,
                                          X86AOTCompileReport& report) const;
+
+    /// Generic per-image entry point used by dependency-graph preparation.
+    /// Library images intentionally have no launch entry point; their exported
+    /// and statically discovered code is still compiled before guest launch.
+    core::Status compileMachOImageUnpublished(const std::string& imagePath,
+                                              const std::string& unpublishedPath,
+                                              TranslatedAOTImageRole role,
+                                              X86AOTCompileReport& report) const;
 };
 
 }  // namespace mosaic::dbt
