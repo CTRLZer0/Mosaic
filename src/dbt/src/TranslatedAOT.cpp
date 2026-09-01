@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 namespace mosaic::dbt {
 namespace {
@@ -51,15 +52,6 @@ bool writeZeros(std::ofstream& stream, uint64_t count) {
     return true;
 }
 
-bool validProfileBytes(const TranslatedAOTHeader& header) {
-    const bool format = header.binaryFormat == static_cast<uint8_t>(GuestBinaryFormat::MachO64) ||
-                        header.binaryFormat == static_cast<uint8_t>(GuestBinaryFormat::ELF64);
-    const bool abi = header.guestABI == static_cast<uint8_t>(GuestABI::DarwinX86_64) ||
-                     header.guestABI == static_cast<uint8_t>(GuestABI::LinuxX86_64);
-    return header.guestISA == static_cast<uint8_t>(GuestISA::X86_64) &&
-           header.hostISA == static_cast<uint8_t>(HostISA::AArch64) && format && abi;
-}
-
 }  // namespace
 
 core::Status TranslatedAOTImage::write(const std::string& outputPath,
@@ -84,7 +76,8 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
         }
     }
 
-    TranslatedAOTHeader header;
+    TranslatedAOTDescription description;
+    auto& header = description.header;
     header.guestISA = static_cast<uint8_t>(profile.guestISA);
     header.hostISA = static_cast<uint8_t>(profile.hostISA);
     header.binaryFormat = static_cast<uint8_t>(profile.binaryFormat);
@@ -95,34 +88,21 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
     header.blockTableOffset = sizeof(TranslatedAOTHeader);
     header.blockCount = ordered.size();
 
-    if (!validProfileBytes(header) ||
-        addOverflows(header.guestBase, header.guestImageSize) ||
-        header.guestEntryPC < header.guestBase ||
-        header.guestEntryPC - header.guestBase >= header.guestImageSize) {
-        return invalid("translated AOT profile or guest address range is invalid");
-    }
     if (multiplyOverflows(header.blockCount, sizeof(TranslatedAOTBlockDescriptor))) {
         return invalid("translated AOT block table size overflows");
     }
-    const uint64_t tableBytes =
-        header.blockCount * sizeof(TranslatedAOTBlockDescriptor);
+    const uint64_t tableBytes = header.blockCount * sizeof(TranslatedAOTBlockDescriptor);
     if (addOverflows(header.blockTableOffset, tableBytes) ||
         !roundUp(header.blockTableOffset + tableBytes, kTranslatedAOTAlignment,
                  header.codeOffset)) {
         return invalid("translated AOT code offset overflows");
     }
 
-    std::vector<TranslatedAOTBlockDescriptor> descriptors;
-    descriptors.reserve(ordered.size());
+    description.blocks.reserve(ordered.size());
     uint64_t codeSize = 0;
     for (const auto* block : ordered) {
         if (block->guestSize == 0 || block->hostWords.empty()) {
             return invalid("translated AOT block is empty");
-        }
-        if (block->guestPC < header.guestBase ||
-            block->guestPC - header.guestBase >= header.guestImageSize ||
-            block->guestSize > header.guestImageSize - (block->guestPC - header.guestBase)) {
-            return invalid("translated AOT block lies outside the guest image");
         }
         if (block->hostWords.size() >
             std::numeric_limits<uint32_t>::max() / sizeof(uint32_t)) {
@@ -141,9 +121,10 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
         descriptor.hostCodeOffset = codeSize;
         descriptor.hostCodeSize = hostBytes;
         descriptor.dynamicTargetHostRegister = block->dynamicTargetHostRegister;
-        descriptors.push_back(descriptor);
+        description.blocks.push_back(descriptor);
         codeSize += hostBytes;
     }
+
     header.codeSize = codeSize;
     if (!roundUp(header.codeSize, kTranslatedAOTAlignment, header.codeMappingSize) ||
         addOverflows(header.codeOffset, header.codeMappingSize)) {
@@ -154,6 +135,9 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
     if (addOverflows(header.guestPayloadOffset, header.guestPayloadSize)) {
         return invalid("translated AOT guest payload range overflows");
     }
+    const uint64_t finalFileSize = header.guestPayloadOffset + header.guestPayloadSize;
+    auto status = validateTranslatedAOTFileLayout(description, finalFileSize);
+    if (!status) return status;
 
     std::ofstream stream(outputPath, std::ios::binary | std::ios::trunc);
     if (!stream) {
@@ -161,7 +145,7 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
                                    "unable to create translated AOT output");
     }
     stream.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    stream.write(reinterpret_cast<const char*>(descriptors.data()),
+    stream.write(reinterpret_cast<const char*>(description.blocks.data()),
                  static_cast<std::streamsize>(tableBytes));
     const uint64_t tableEnd = header.blockTableOffset + tableBytes;
     if (!writeZeros(stream, header.codeOffset - tableEnd)) {
@@ -192,6 +176,16 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
 
 core::Status TranslatedAOTImage::describe(const std::string& path,
                                           TranslatedAOTDescription& out) const {
+    std::error_code fileError;
+    const uint64_t fileSize = std::filesystem::file_size(path, fileError);
+    if (fileError) {
+        return core::Status::error(core::StatusCode::NotFound,
+                                   "translated AOT image not found: " + path);
+    }
+    if (fileSize < sizeof(TranslatedAOTHeader)) {
+        return invalid("translated AOT header is truncated");
+    }
+
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
         return core::Status::error(core::StatusCode::NotFound,
@@ -202,38 +196,22 @@ core::Status TranslatedAOTImage::describe(const std::string& path,
     stream.read(reinterpret_cast<char*>(&description.header), sizeof(description.header));
     if (!stream) return invalid("translated AOT header is truncated");
     const auto& header = description.header;
-    if (header.magic != kTranslatedAOTMagic ||
-        header.version != kTranslatedAOTVersion || !validProfileBytes(header)) {
+    if (header.magic != kTranslatedAOTMagic || header.version != kTranslatedAOTVersion ||
+        header.blockTableOffset != sizeof(TranslatedAOTHeader) || header.blockCount == 0 ||
+        multiplyOverflows(header.blockCount, sizeof(TranslatedAOTBlockDescriptor))) {
         return invalid("translated AOT header is unsupported");
     }
-    if (header.blockTableOffset != sizeof(TranslatedAOTHeader) || header.blockCount == 0 ||
-        multiplyOverflows(header.blockCount, sizeof(TranslatedAOTBlockDescriptor))) {
-        return invalid("translated AOT block table is invalid");
-    }
+
     const uint64_t tableBytes = header.blockCount * sizeof(TranslatedAOTBlockDescriptor);
     if (addOverflows(header.blockTableOffset, tableBytes) ||
-        header.codeOffset < header.blockTableOffset + tableBytes ||
-        header.codeOffset % kTranslatedAOTAlignment != 0 ||
-        header.codeSize == 0 || header.codeMappingSize < header.codeSize ||
-        header.codeMappingSize % kTranslatedAOTAlignment != 0 ||
-        addOverflows(header.codeOffset, header.codeMappingSize) ||
-        header.guestPayloadOffset != header.codeOffset + header.codeMappingSize ||
-        header.guestPayloadOffset % kTranslatedAOTAlignment != 0 ||
-        header.guestPayloadSize == 0 ||
-        addOverflows(header.guestPayloadOffset, header.guestPayloadSize)) {
-        return invalid("translated AOT payload layout is invalid");
+        header.blockTableOffset + tableBytes > fileSize ||
+        tableBytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()) ||
+        header.blockTableOffset >
+            static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max())) {
+        return invalid("translated AOT block table is invalid");
     }
-    if (header.guestImageSize != header.guestPayloadSize ||
-        addOverflows(header.guestBase, header.guestImageSize) ||
-        header.guestEntryPC < header.guestBase ||
-        header.guestEntryPC - header.guestBase >= header.guestImageSize) {
-        return invalid("translated AOT guest address range is invalid");
-    }
-
-    std::error_code error;
-    const uint64_t fileSize = std::filesystem::file_size(path, error);
-    if (error || fileSize < header.guestPayloadOffset + header.guestPayloadSize) {
-        return invalid("translated AOT file is truncated");
+    if (header.blockCount > std::numeric_limits<size_t>::max()) {
+        return invalid("translated AOT block count exceeds host size limits");
     }
 
     description.blocks.resize(static_cast<size_t>(header.blockCount));
@@ -242,28 +220,8 @@ core::Status TranslatedAOTImage::describe(const std::string& path,
                 static_cast<std::streamsize>(tableBytes));
     if (!stream) return invalid("translated AOT block table is truncated");
 
-    uint64_t previousPC = 0;
-    bool first = true;
-    for (const auto& block : description.blocks) {
-        if (block.guestSize == 0 || block.guestPC < header.guestBase ||
-            block.guestPC - header.guestBase >= header.guestImageSize ||
-            block.guestSize > header.guestImageSize - (block.guestPC - header.guestBase) ||
-            block.hostCodeSize == 0 || (block.hostCodeSize & 3U) != 0U ||
-            (block.hostCodeOffset & 3U) != 0U ||
-            block.hostCodeOffset > header.codeSize ||
-            block.hostCodeSize > header.codeSize - block.hostCodeOffset ||
-            block.exitKind > static_cast<uint32_t>(BlockExitKind::Syscall) ||
-            (block.dynamicTargetHostRegister != 0xff &&
-             block.dynamicTargetHostRegister > 31U)) {
-            return invalid("translated AOT block descriptor is invalid");
-        }
-        if (!first && block.guestPC <= previousPC) {
-            return invalid("translated AOT block table is not strictly sorted");
-        }
-        first = false;
-        previousPC = block.guestPC;
-    }
-
+    auto status = validateTranslatedAOTFileLayout(description, fileSize);
+    if (!status) return status;
     out = std::move(description);
     return core::Status::ok();
 }

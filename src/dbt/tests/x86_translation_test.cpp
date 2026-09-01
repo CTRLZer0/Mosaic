@@ -5,14 +5,20 @@
  */
 #include <array>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
+#include <unistd.h>
+
 #include <mosaic/codegen/AArch64Encoder.h>
 #include <mosaic/dbt/TranslatedDispatcher.h>
+#include <mosaic/dbt/TranslatedMachOCarrier.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/dbt/TranslationProfile.h>
 #include <mosaic/dbt/X86_64Decoder.h>
+#include <mosaic/loader/MachOLoader.h>
 
 namespace {
 
@@ -141,6 +147,72 @@ int main() {
                     decision.guestPC == 0x7300,
                 "generic dispatcher exposes ABI transitions without handling them itself");
     }
+
+#if defined(__APPLE__)
+    {
+        TranslatedAOTDescription artifact;
+        artifact.header.guestISA = static_cast<uint8_t>(GuestISA::X86_64);
+        artifact.header.hostISA = static_cast<uint8_t>(HostISA::AArch64);
+        artifact.header.binaryFormat = static_cast<uint8_t>(GuestBinaryFormat::MachO64);
+        artifact.header.guestABI = static_cast<uint8_t>(GuestABI::DarwinX86_64);
+        artifact.header.guestBase = 0x1000;
+        artifact.header.guestImageSize = 16;
+        artifact.header.guestEntryPC = 0x1000;
+        artifact.header.blockTableOffset = sizeof(TranslatedAOTHeader);
+        artifact.header.blockCount = 1;
+        artifact.header.codeOffset = kTranslatedAOTAlignment;
+        artifact.header.codeSize = sizeof(uint32_t);
+        artifact.header.codeMappingSize = kTranslatedAOTAlignment;
+        artifact.header.guestPayloadOffset = 2 * kTranslatedAOTAlignment;
+        artifact.header.guestPayloadSize = 16;
+
+        TranslatedAOTBlockDescriptor descriptor;
+        descriptor.guestPC = 0x1000;
+        descriptor.guestSize = 1;
+        descriptor.exitKind = static_cast<uint32_t>(BlockExitKind::Return);
+        descriptor.hostCodeOffset = 0;
+        descriptor.hostCodeSize = sizeof(uint32_t);
+        descriptor.dynamicTargetHostRegister = kDispatcherTargetRegister;
+        artifact.blocks.push_back(descriptor);
+
+        const uint32_t nativeWord = AArch64Encoder::ret();
+        const auto* nativeBytes = reinterpret_cast<const uint8_t*>(&nativeWord);
+        const std::span<const uint8_t> code(nativeBytes, sizeof(nativeWord));
+        const std::array<uint8_t, 16> guest{};
+
+        TranslatedMachOCarrierResult carrier;
+        require(static_cast<bool>(TranslatedMachOCarrierBuilder().build(
+                    artifact, code, guest, {}, carrier)),
+                "translated artifact packages into a reusable native Mach-O carrier");
+        require(carrier.image.sections.size() == 3 &&
+                    carrier.image.linkEditFileOffset % kTranslatedAOTAlignment == 0,
+                "carrier keeps translated code, metadata and guest state in distinct segments");
+
+        const auto carrierPath = std::filesystem::temp_directory_path() /
+            ("mosaic-translated-carrier-" + std::to_string(getpid()) + ".dylib");
+        struct Cleanup {
+            std::filesystem::path path;
+            ~Cleanup() {
+                std::error_code ignored;
+                std::filesystem::remove(path, ignored);
+            }
+        } cleanup{carrierPath};
+        {
+            std::ofstream stream(carrierPath, std::ios::binary | std::ios::trunc);
+            stream.write(reinterpret_cast<const char*>(carrier.image.bytes.data()),
+                         static_cast<std::streamsize>(carrier.image.bytes.size()));
+            require(static_cast<bool>(stream), "carrier writes to a temporary file");
+        }
+
+        mosaic::loader::ImageInfo image;
+        require(static_cast<bool>(mosaic::loader::MachOLoader().inspectImage(
+                    carrierPath.string(), image)),
+                "existing MachOLoader accepts the generated carrier");
+        require(image.architecture == mosaic::loader::Architecture::Arm64 &&
+                    image.type == mosaic::loader::ImageType::DynamicLibrary,
+                "generated carrier is a native ARM64 dylib");
+    }
+#endif
 
     std::cout << "x86 translation contracts passed\n";
     return 0;

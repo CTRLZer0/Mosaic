@@ -61,6 +61,10 @@ struct TranslatedAOTDescription {
     std::vector<TranslatedAOTBlockDescriptor> blocks;
 };
 
+core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& description);
+core::Status validateTranslatedAOTFileLayout(const TranslatedAOTDescription& description,
+                                             uint64_t fileSize);
+
 class TranslatedAOTImage {
 public:
     core::Status write(const std::string& outputPath,
