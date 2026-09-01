@@ -31,16 +31,21 @@ struct ExecutableSlice {
     size_t size = 0;
 };
 
-bool executableSliceFor(const loader::MappedImage& image, uint64_t pc,
+bool executableSliceFor(const loader::MappedImage& image, uint64_t runtimePC,
                         ExecutableSlice& out) {
+    const uint64_t slide = image.slide();
     for (const auto& segment : image.info().segments) {
         if (segment.virtualSize == 0 || segment.name == "__PAGEZERO" ||
-            (segment.initialProtection & 0x4) == 0 || pc < segment.virtualAddress ||
-            pc - segment.virtualAddress >= segment.virtualSize) {
+            (segment.initialProtection & 0x4) == 0 ||
+            segment.virtualAddress > std::numeric_limits<uint64_t>::max() - slide) {
             continue;
         }
-        const uint64_t remaining = segment.virtualSize - (pc - segment.virtualAddress);
-        const auto offset = image.offsetForVMAddress(pc, 1);
+        const uint64_t runtimeBase = segment.virtualAddress + slide;
+        if (runtimePC < runtimeBase || runtimePC - runtimeBase >= segment.virtualSize) {
+            continue;
+        }
+        const uint64_t remaining = segment.virtualSize - (runtimePC - runtimeBase);
+        const auto offset = image.offsetForRuntimeAddress(runtimePC, 1);
         if (!offset.has_value() || *offset >= image.bytes().size()) return false;
         const uint64_t available = image.bytes().size() - *offset;
         const uint64_t bounded = std::min(remaining, available);
@@ -109,7 +114,7 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     X86AOTCompileReport& report) const {
     return compileMachOImageUnpublished(executablePath, unpublishedPath,
                                         TranslatedAOTImageRole::Executable,
-                                        report);
+                                        0, report);
 }
 
 core::Status X86AOTCompiler::compileMachOImageUnpublished(
@@ -117,10 +122,19 @@ core::Status X86AOTCompiler::compileMachOImageUnpublished(
     const std::string& unpublishedPath,
     TranslatedAOTImageRole role,
     X86AOTCompileReport& report) const {
+    return compileMachOImageUnpublished(imagePath, unpublishedPath, role, 0, report);
+}
+
+core::Status X86AOTCompiler::compileMachOImageUnpublished(
+    const std::string& imagePath,
+    const std::string& unpublishedPath,
+    TranslatedAOTImageRole role,
+    uint64_t guestLoadAddress,
+    X86AOTCompileReport& report) const {
     report = {};
     loader::MachOLoader loader;
     loader::MappedImage image;
-    auto status = loader.materializeImage(imagePath, 0, image);
+    auto status = loader.materializeImage(imagePath, guestLoadAddress, image);
     if (!status) return status;
     if (image.info().architecture != loader::Architecture::X86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -150,7 +164,8 @@ core::Status X86AOTCompiler::compileMachOImageUnpublished(
     std::set<uint64_t> pending;
     std::set<uint64_t> translatedPCs;
     for (const auto& seed : staticSeeds) {
-        if (!addBlockTarget(image, seed.address, pending)) {
+        const auto runtimeSeed = image.runtimeAddressForVMAddress(seed.address);
+        if (!runtimeSeed.has_value() || !addBlockTarget(image, *runtimeSeed, pending)) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "Mach-O AOT discovery returned a non-executable seed");
         }
