@@ -15,10 +15,17 @@ namespace {
 
 [[nodiscard]] bool isPreciseObservationBarrier(
     const XIRInstruction& instruction) noexcept {
+    // validateXIR() has already ruled out structural opcode/register failures.
+    // XIRAnalysis intentionally keeps MayTrap conservative for standalone
+    // instructions, so using that bit here would make every ALU/move operation
+    // an observation barrier and defeat dead-write elimination. Runtime memory
+    // faults plus control/terminal exits are the points where intermediate
+    // architectural state can actually become observable in validated XIR.
     const XIREffect effects = effectsForInstruction(instruction);
-    return hasEffect(effects, XIREffect::MayTrap) ||
-           hasEffect(effects, XIREffect::Terminal) ||
-           hasEffect(effects, XIREffect::ControlFlow);
+    return hasEffect(effects, XIREffect::ReadsMemory) ||
+           hasEffect(effects, XIREffect::WritesMemory) ||
+           hasEffect(effects, XIREffect::ControlFlow) ||
+           hasEffect(effects, XIREffect::Terminal);
 }
 
 }  // namespace
