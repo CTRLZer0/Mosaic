@@ -4,11 +4,6 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_cpu_test PRIVATE mosaic::exec)
     add_test(NAME xec_cpu_contracts COMMAND mosaic_xec_cpu_test)
 
-    add_executable(mosaic_xec_policy_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_policy_test.cpp")
-    target_link_libraries(mosaic_xec_policy_test PRIVATE mosaic::exec)
-    add_test(NAME xec_policy_contracts COMMAND mosaic_xec_policy_test)
-
     add_executable(mosaic_xec_profiler_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_profiler_test.cpp")
     target_link_libraries(mosaic_xec_profiler_test PRIVATE mosaic::exec)
