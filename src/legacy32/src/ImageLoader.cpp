@@ -5,6 +5,7 @@
  */
 #include <mosaic/legacy32/ImageLoader.h>
 
+#include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
 
 #include <algorithm>
@@ -77,6 +78,13 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
         return core::Status::error(core::StatusCode::Unsupported,
                                    "ARM32 executable has no LC_MAIN/LC_UNIXTHREAD entry point");
     }
+
+    // Resolve static indirect-call targets while the original Mach-O is still
+    // available. These entries become immutable AOT graph seeds later; runtime
+    // BX/BLX dispatch is never allowed to translate a missing target on demand.
+    status = loader::MachO32FunctionStarts::decode(path, image);
+    if (!status) return status;
+
     return materialize(path, image, out);
 }
 
