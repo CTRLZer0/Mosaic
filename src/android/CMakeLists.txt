@@ -149,4 +149,13 @@ if(MOSAIC_BUILD_TESTS)
     mosaic_enable_warnings(mosaic_android_native_loader_test)
     add_test(NAME android_native_loader_contracts
         COMMAND mosaic_android_native_loader_test)
+
+    add_executable(mosaic_android_native_initializers_test
+        "${PROJECT_SOURCE_DIR}/tests/unit/android_native_initializers_test.cpp")
+    target_include_directories(mosaic_android_native_initializers_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/tests/unit")
+    target_link_libraries(mosaic_android_native_initializers_test PRIVATE mosaic::android)
+    mosaic_enable_warnings(mosaic_android_native_initializers_test)
+    add_test(NAME android_native_initializers_contracts
+        COMMAND mosaic_android_native_initializers_test)
 endif()
