@@ -8,6 +8,7 @@
  *         the executable ranges of the loaded Android ELF namespace.
  * AOSP reference: libnativehelper include_jni/jni.h (JNI 1.6 ABI contract).
  * Changelog:
+ * - 2026-09-01: retain native namespace ownership for registered method lifetime.
  * - 2026-09-01: initial bounded native registration registry.
  */
 #pragma once
@@ -46,9 +47,10 @@ public:
     AndroidJniRegistry(const AndroidJniRegistry&) = delete;
     AndroidJniRegistry& operator=(const AndroidJniRegistry&) = delete;
 
-    static core::Status create(std::shared_ptr<AndroidExecutionContext> execution,
-                               AndroidNativeLoadedNamespace* nativeNamespace,
-                               std::shared_ptr<AndroidJniRegistry>& out);
+    static core::Status create(
+        std::shared_ptr<AndroidExecutionContext> execution,
+        std::shared_ptr<AndroidNativeLoadedNamespace> nativeNamespace,
+        std::shared_ptr<AndroidJniRegistry>& out);
 
     core::Status registerNatives(
         std::string_view classDescriptor,
@@ -62,18 +64,21 @@ public:
                         AndroidJniRegisteredMethod& out) const;
 
     [[nodiscard]] size_t registeredMethodCount() const noexcept;
+    [[nodiscard]] std::shared_ptr<AndroidNativeLoadedNamespace> nativeNamespace() const noexcept {
+        return nativeNamespace_;
+    }
 
 private:
     AndroidJniRegistry(std::weak_ptr<AndroidExecutionContext> execution,
-                       AndroidNativeLoadedNamespace* nativeNamespace)
-        : execution_(std::move(execution)), nativeNamespace_(nativeNamespace) {}
+                       std::shared_ptr<AndroidNativeLoadedNamespace> nativeNamespace)
+        : execution_(std::move(execution)), nativeNamespace_(std::move(nativeNamespace)) {}
 
     static std::string key(std::string_view classDescriptor,
                            std::string_view name,
                            std::string_view signature);
 
     std::weak_ptr<AndroidExecutionContext> execution_;
-    AndroidNativeLoadedNamespace* nativeNamespace_ = nullptr;
+    std::shared_ptr<AndroidNativeLoadedNamespace> nativeNamespace_;
     mutable std::mutex mutex_;
     std::unordered_map<std::string, AndroidJniRegisteredMethod> methods_;
 };
