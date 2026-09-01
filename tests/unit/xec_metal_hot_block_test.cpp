@@ -105,6 +105,33 @@ int main() {
     assert(second.block.functionName == first.block.functionName);
     assert(second.block.source == first.block.source);
 
+    // Long trace lowering may drop overwritten pure writes, but it must retain
+    // architectural instruction accounting. The first r0 assignment is dead on
+    // normal completion and the two guest instructions are accounted together.
+    const std::array deadOverwrite = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 2),
+        op(XIROpcode::Move, 1, 0),
+    };
+    const auto optimized = buildMetalHotBlockSource(deadOverwrite);
+    assert(optimized.succeeded());
+    assert(optimized.block.source.find("r0 = 1ul;") == std::string::npos);
+    assert(optimized.block.source.find("r0 = 2ul;") != std::string::npos);
+    assert(optimized.block.source.find("localPC += 2ul;") != std::string::npos);
+    assert(optimized.block.source.find("localSteps += 2ul;") != std::string::npos);
+
+    // A load can trap before the later overwrite. r0=1 is therefore part of the
+    // precise observable state at the trap point and must not be eliminated.
+    const std::array preciseTrap = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
+        op(XIROpcode::Load64, 2, 3),
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 2),
+    };
+    const auto trapSafe = buildMetalHotBlockSource(preciseTrap);
+    assert(trapSafe.succeeded());
+    assert(trapSafe.block.source.find("r0 = 1ul;") != std::string::npos);
+    assert(trapSafe.block.source.find("r0 = 2ul;") != std::string::npos);
+
     const std::array wideRegisterBlock = {
         op(XIROpcode::MoveImmediate, 0, 0, 0, 1),
         op(XIROpcode::MoveImmediate, 1, 0, 0, 2),
