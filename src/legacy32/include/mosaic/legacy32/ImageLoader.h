@@ -8,9 +8,11 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/legacy32/Arm32State.h>
 #include <mosaic/legacy32/GuestAddressSpace.h>
 #include <mosaic/loader/MachOLoader.h>
 
@@ -20,6 +22,10 @@ struct LoadedImage {
     loader::ImageInfo image;
     uint32_t entryAddress = 0;
     uint32_t preferredBaseAddress = 0;
+
+    // Present for LC_UNIXTHREAD images. PC is canonical and CPSR carries the
+    // actual ARM/Thumb state; AOT preparation must not guess this from offsets.
+    std::optional<Arm32State> initialThreadState;
 };
 
 struct InitialStack {
