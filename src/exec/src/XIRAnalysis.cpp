@@ -12,12 +12,22 @@
 namespace mosaic::exec {
 namespace {
 
+constexpr uint64_t kFNVOffsetBasis = 1469598103934665603ULL;
+constexpr uint64_t kFNVPrime = 1099511628211ULL;
+
 [[nodiscard]] constexpr bool validRegister(uint32_t index) noexcept {
     return index < 32;
 }
 
 [[nodiscard]] constexpr uint32_t registerBit(uint32_t index) noexcept {
     return validRegister(index) ? (uint32_t{1} << index) : 0;
+}
+
+void hashWord(uint64_t& hash, uint64_t value) noexcept {
+    for (unsigned shift = 0; shift < 64; shift += 8) {
+        hash ^= static_cast<uint8_t>((value >> shift) & 0xffU);
+        hash *= kFNVPrime;
+    }
 }
 
 [[nodiscard]] XIRValidationResult invalid(
@@ -97,6 +107,19 @@ XIRInstructionAccess xirInstructionAccess(
             break;
     }
     return access;
+}
+
+uint64_t hashXIRContent(std::span<const XIRInstruction> program) noexcept {
+    uint64_t hash = kFNVOffsetBasis;
+    hashWord(hash, program.size());
+    for (const auto& instruction : program) {
+        hashWord(hash, instruction.opcode);
+        hashWord(hash, instruction.destination);
+        hashWord(hash, instruction.source0);
+        hashWord(hash, instruction.source1);
+        hashWord(hash, instruction.immediate);
+    }
+    return hash == 0 ? 1 : hash;
 }
 
 XIRValidationResult validateXIR(std::span<const XIRInstruction> program) noexcept {
