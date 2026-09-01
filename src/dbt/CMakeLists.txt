@@ -30,6 +30,7 @@ set(MOSAIC_DBT_COMPILER_SOURCES
     src/TranslatedAOTPreparation.cpp
     src/TranslatedMachOCarrier.cpp
     src/TranslationEngine.cpp
+    src/X86Addressing.cpp
     src/X86AOTCompiler.cpp
     src/X86_64Decoder.cpp)
 
