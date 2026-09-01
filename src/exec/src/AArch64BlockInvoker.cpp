@@ -45,10 +45,11 @@ core::Status AArch64BlockInvoker::invoke(const void* executableCode, size_t code
     frame.gpr = state.gpr;
     frame.guestAddressBias = state.guestAddressBias;
 
-    // X26/X27 are private to the invocation thunk and X28 carries the shared
-    // guest->host address bias. X18 remains untouched because Apple reserves it.
-    // The translated block is free to modify X0-X17 according to the shared
-    // execution ABI and returns through the host LR established by BLR.
+    // X25 is translated value scratch. X26/X27 are private to the invocation
+    // thunk and X28 carries the shared guest->host address bias. X18 remains
+    // untouched because Apple reserves it. Declaring callee-saved X25-X28 as
+    // clobbered makes the host compiler preserve its own values around this
+    // non-standard translated-fragment call boundary.
     __asm__ volatile(
         "mov x26, %[frame]\n"
         "mov x27, %[code]\n"
@@ -76,7 +77,8 @@ core::Status AArch64BlockInvoker::invoke(const void* executableCode, size_t code
         : [frame] "r"(&frame), [code] "r"(executableCode)
         : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
           "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
-          "x16", "x17", "x26", "x27", "x28", "x30", "cc", "memory");
+          "x16", "x17", "x25", "x26", "x27", "x28", "x30",
+          "cc", "memory");
 
     state.gpr = frame.gpr;
     state.dynamicTarget = frame.dynamicTarget;
