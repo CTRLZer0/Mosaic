@@ -6,6 +6,7 @@
  * Module: Mission Control, Spaces, snapping, command palette, guest menus and
  *         presentation-session restore above the desktop runtime presenter.
  * Changelog:
+ * - 2026-09-01: reconnect horizontal three-finger paging to Mosaic Spaces.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicDesktopExperienceController.h"
@@ -73,6 +74,11 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 
     self.fullscreenGestureCoordinator = [[MosaicFullscreenGestureCoordinator alloc]
         initWithHostController:self];
+    self.fullscreenGestureCoordinator.horizontalGestureHandler = ^(NSInteger direction) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || direction == 0) return;
+        [self.workspaceCoordinator cycleSpaceByOffset:direction];
+    };
     self.fullscreenGestureCoordinator.verticalGestureHandler = ^(NSInteger direction) {
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
