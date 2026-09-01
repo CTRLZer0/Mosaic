@@ -48,9 +48,21 @@ struct MachOCodeDiscoveryReport {
     size_t rejectedCandidates = 0;
 };
 
+struct MachOCodeDiscoveryOptions {
+    /// Chained/legacy fixup streams are consumable only before relocation.
+    /// Disable this when inspecting an image whose fixups were already applied;
+    /// exports, function starts and initializer sections remain discoverable.
+    bool includeFixupRebases = true;
+};
+
 class MachOCodeDiscovery {
 public:
     core::Status discover(const MappedImage& image,
+                          std::vector<MachOCodeSeed>& seeds,
+                          MachOCodeDiscoveryReport* report = nullptr) const;
+
+    core::Status discover(const MappedImage& image,
+                          const MachOCodeDiscoveryOptions& options,
                           std::vector<MachOCodeSeed>& seeds,
                           MachOCodeDiscoveryReport* report = nullptr) const;
 };
