@@ -42,11 +42,18 @@ enum class MachODependencyEdgeKind : uint8_t {
     Reexport,
 };
 
+enum class MachODependencyTargetKind : uint8_t {
+    PrivateImage,
+    ExternalSystem,
+    Unresolved,
+};
+
 struct MachODependencyEdge {
     size_t importerIndex = 0;
     std::optional<size_t> targetIndex;
     size_t dependencyIndex = 0;
     MachODependencyEdgeKind kind = MachODependencyEdgeKind::Regular;
+    MachODependencyTargetKind targetKind = MachODependencyTargetKind::Unresolved;
     std::string installName;
     std::string resolvedPath;
 };
@@ -59,9 +66,10 @@ struct MachODependencyNode {
 struct MachODependencyGraphReport {
     size_t nodeCount = 0;
     size_t edgeCount = 0;
+    size_t externalSystemEdges = 0;
     size_t unresolvedRequiredEdges = 0;
     size_t unresolvedWeakEdges = 0;
-    size_t cyclesCollapsed = 0;
+    size_t reusedNodes = 0;
 };
 
 struct MachODependencyGraphResult {
@@ -76,5 +84,7 @@ public:
                        const MachODependencyResolver& resolver,
                        MachODependencyGraphResult& out) const;
 };
+
+bool isMachOSystemInstallName(const std::string& installName);
 
 }  // namespace mosaic::loader
