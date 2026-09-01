@@ -5,8 +5,11 @@ on:
     paths:
       - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'src/process/**'
+      - 'src/loader/**'
       - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
+      - 'tests/unit/dynamic_execution_intent_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-exec.yml'
@@ -15,8 +18,11 @@ on:
     paths:
       - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'src/process/**'
+      - 'src/loader/**'
       - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
+      - 'tests/unit/dynamic_execution_intent_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
       - 'CMakeLists.txt'
       - '.github/workflows/gpu-exec.yml'
@@ -61,5 +67,5 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-xec \
-            -R '^xec_.*$' \
+            -R '^(xec_.*|dynamic_execution_intent_contracts)$' \
             --output-on-failure
