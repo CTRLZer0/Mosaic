@@ -9,6 +9,7 @@
 #include <iostream>
 #include <vector>
 
+#include <mosaic/dbt/TranslatedBridgeTable.h>
 #include <mosaic/dbt/TranslatedExecutionSession.h>
 
 namespace {
@@ -82,6 +83,61 @@ int main() {
 
     status = session.setExternalTargets(std::array<uint64_t, 2>{bridgePC, bridgePC});
     require(!status, "duplicate external targets fail closed");
+
+    TranslatedBridgeTableData bridgeTable;
+    TranslatedBridgeRecord cBridge;
+    cBridge.guestPC = bridgePC;
+    cBridge.importerIndex = 3;
+    cBridge.installName = "/usr/lib/libSystem.B.dylib";
+    cBridge.symbolName = "_memcpy";
+    cBridge.abi.callingConvention =
+        TranslatedBridgeCallingConvention::DarwinX86_64C;
+    cBridge.abi.result = TranslatedBridgeValueClass::GPR;
+    cBridge.abi.argumentCount = 3;
+    cBridge.abi.arguments[0] = TranslatedBridgeValueClass::GPR;
+    cBridge.abi.arguments[1] = TranslatedBridgeValueClass::GPR;
+    cBridge.abi.arguments[2] = TranslatedBridgeValueClass::GPR;
+    bridgeTable.records.push_back(cBridge);
+
+    TranslatedBridgeRecord objcBridge;
+    objcBridge.guestPC = bridgePC + 0x10;
+    objcBridge.installName = "/usr/lib/libobjc.A.dylib";
+    objcBridge.symbolName = "_objc_msgSend";
+    objcBridge.abi.callingConvention =
+        TranslatedBridgeCallingConvention::DarwinX86_64ObjectiveCMessage;
+    objcBridge.abi.result = TranslatedBridgeValueClass::Dynamic;
+    objcBridge.abi.argumentCount = 2;
+    objcBridge.abi.arguments[0] = TranslatedBridgeValueClass::GPR;
+    objcBridge.abi.arguments[1] = TranslatedBridgeValueClass::GPR;
+    objcBridge.abi.runtimeSignature = true;
+    bridgeTable.records.push_back(objcBridge);
+
+    std::vector<uint8_t> bridgeBytes;
+    status = TranslatedBridgeTable().serialize(bridgeTable, bridgeBytes);
+    require(static_cast<bool>(status) && !bridgeBytes.empty(),
+            "typed bridge table serializes");
+
+    TranslatedBridgeTableData parsedBridges;
+    status = TranslatedBridgeTable().parse(bridgeBytes, parsedBridges);
+    require(static_cast<bool>(status) && parsedBridges.records.size() == 2,
+            "typed bridge table parses");
+    require(parsedBridges.records[0].guestPC == cBridge.guestPC &&
+                parsedBridges.records[0].symbolName == cBridge.symbolName &&
+                parsedBridges.records[0].abi == cBridge.abi,
+            "C bridge ABI survives immutable table round-trip");
+    require(parsedBridges.records[1].abi == objcBridge.abi,
+            "dynamic Objective-C bridge ABI survives table round-trip");
+
+    auto invalidABI = cBridge.abi;
+    invalidABI.runtimeSignature = true;
+    status = validateTranslatedBridgeABI(invalidABI);
+    require(!status, "C bridge cannot silently opt into runtime signatures");
+
+    invalidABI = {};
+    invalidABI.argumentCount = 1;
+    invalidABI.arguments[0] = TranslatedBridgeValueClass::GPR;
+    status = validateTranslatedBridgeABI(invalidABI);
+    require(!status, "unspecified ABI cannot carry hidden argument metadata");
 
     std::cout << "Translated external-target contracts passed\n";
     return 0;
