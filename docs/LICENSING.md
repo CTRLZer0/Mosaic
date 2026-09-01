@@ -20,12 +20,41 @@ Matrix (keep this up to date; the `Status` column uses `verified` / `to-verify`)
 
 \* The framework's MPL-2.0 license has been verified. Bundled components (jkcoxson's idevice FFI, `universal.js`, and `legacy.js`) retain their original licenses and must be documented individually before the first binary distribution.
 
-Mosaic-owned source is licensed under **AGPL-3.0-only**; see the repository
-root `LICENSE`. Third-party code keeps its original license and provenance.
+## Mosaic-owned code
+
+Mosaic-owned Community source is licensed under **AGPL-3.0-only**; see the repository root `LICENSE`.
+
+Where an authorized Licensor owns or controls the necessary rights, the same Mosaic-owned material may also be offered under a separate commercial, enterprise, evaluation, or Private Preview license. The proprietary grant applies only to the code covered by that Licensor's rights and never overrides the independent license of third-party material.
+
+See `docs/DUAL_LICENSING.md`, `LICENSE-COMMERCIAL.md`, and `LICENSE-PRIVATE-PREVIEW.md` for the project model.
+
+## Third-party software
+
+Third-party code keeps its original license and provenance regardless of Mosaic distribution channel. Commercial and Private Preview builds must preserve the same upstream notices required for the components actually shipped.
+
+`THIRD_PARTY_NOTICES.md` is the distribution-facing index. Component-specific license text belongs under `third_party/licenses/` when required.
 
 ## Rules
 
-1. No code copied from Apple SDKs or obtained through reverse engineering may be added to `src/`.
+1. No code copied from Apple SDK implementation source or obtained from confidential/proprietary source material may be added to `src/`.
 2. Vendored source trees must live under `third_party/`, be pinned to a specific revision, and include their complete license text under `third_party/licenses/`. A small adapted excerpt may live beside the subsystem that integrates it only when the original copyright/license header is retained in that file, the exact upstream revision/path is recorded in this matrix, and the complete upstream license is stored under `third_party/licenses/`.
-3. The top-level Mosaic license is AGPL-3.0-only; third-party components and adapted excerpts are never relicensed by inclusion.
-4. New dependencies require an ADR when they introduce licensing constraints such as copyleft terms, patent grants, or non-assertion clauses.
+3. Mosaic-owned Community source is AGPL-3.0-only. Separate commercial/private licenses may be granted only by a rights holder with authority to do so. Third-party components and adapted excerpts are never made proprietary merely by inclusion.
+4. A file containing adapted third-party source must retain every notice required by the upstream license and must carry a prominent modification notice when the upstream license requires one.
+5. New dependencies require an ADR when they introduce licensing constraints such as copyleft terms, patent grants, non-assertion clauses, unusual redistribution obligations, or source-availability requirements.
+6. External contributions require sufficient relicensing rights for the project's dual-licensing model. See `CONTRIBUTING.md` and `docs/legal/CONTRIBUTOR_LICENSE_AGREEMENT.md`.
+7. Before any external binary distribution, audit the exact build dependency set against this matrix and package all required license/NOTICE material.
+
+## Adding adapted permissive code
+
+When a subsystem directly incorporates or heavily adapts third-party permissively licensed source, record:
+
+- upstream repository;
+- exact commit or release;
+- original file path(s);
+- SPDX license identifier;
+- whether source is vendored, adapted, or used only as an architecture/reference source;
+- files in Mosaic containing the adaptation;
+- required attribution/NOTICE material; and
+- a short description of Mosaic's modifications.
+
+Do not add a third-party project to this matrix as "incorporated" until code from it is actually present. Reference-only research should be identified as such.
