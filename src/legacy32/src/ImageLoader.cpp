@@ -8,6 +8,7 @@
 #include <mosaic/legacy32/ImageMaterializer.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
+#include <mosaic/loader/MachO32LegacyProfile.h>
 #include <mosaic/loader/MachO32ThreadState.h>
 
 #include <algorithm>
@@ -66,6 +67,8 @@ core::Status ImageLoader::loadExecutable(const std::string& path, LoadedImage& o
                                    "ARM32 executable has no LC_MAIN/LC_UNIXTHREAD entry point");
     }
 
+    status = loader::MachO32LegacyProfile::validate(path, image);
+    if (!status) return status;
     status = loader::MachO32FunctionStarts::decode(path, image);
     if (!status) return status;
 
