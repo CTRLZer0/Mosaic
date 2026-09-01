@@ -38,6 +38,44 @@ public:
     bool resetState(size_t) override { return false; }
     RunResult run(size_t, uint64_t) override { return {}; }
 
+    bool prepareHotBlock(std::span<const MicroOp>,
+                         HotBlockHandle& handle,
+                         std::string& diagnostic) override {
+        lastPrepared = XECBackendVariant::MetalHot;
+        handle = 21;
+        diagnostic.clear();
+        return true;
+    }
+
+    bool prepareRegisterDataflowBlock(std::span<const MicroOp>,
+                                      HotBlockHandle& handle,
+                                      std::string& diagnostic) override {
+        lastPrepared = XECBackendVariant::MetalDataflow;
+        handle = 31;
+        diagnostic.clear();
+        return true;
+    }
+
+    bool prepareStitchedBlock(std::span<const MicroOp>,
+                              HotBlockHandle& handle,
+                              std::string& diagnostic) override {
+        lastPrepared = XECBackendVariant::MetalStitched;
+        handle = 41;
+        diagnostic.clear();
+        return true;
+    }
+
+    bool submitHotBlock(HotBlockHandle handle,
+                        std::span<const uint32_t> contexts,
+                        SubmissionTicket& ticket,
+                        std::string& diagnostic) override {
+        lastSubmittedHandle = handle;
+        lastSubmittedContexts = contexts.size();
+        ticket = {.value = 7, .contextCount = contexts.size()};
+        diagnostic.clear();
+        return true;
+    }
+
     bool submissionComplete(SubmissionTicket ticket) const override {
         return ticket.value == 7;
     }
@@ -57,6 +95,10 @@ public:
     }
 
     SessionSnapshot snapshot() const override { return {}; }
+
+    XECBackendVariant lastPrepared = XECBackendVariant::CPU;
+    HotBlockHandle lastSubmittedHandle = 0;
+    size_t lastSubmittedContexts = 0;
 };
 
 }  // namespace
@@ -143,7 +185,15 @@ int main() {
     assert(route->state == XECMetalRouteState::PrepareMetal);
     assert(route->handle == 0);
 
-    routeState.stitched = {.handle = 41, .state = HotBlockState::Compiling};
+    CompletedSession session;
+    HotBlockHandle preparedHandle = 0;
+    std::string diagnostic;
+    assert(xecPrepareMetalRoute(
+        session, *route, program, preparedHandle, diagnostic));
+    assert(preparedHandle == 41);
+    assert(session.lastPrepared == XECBackendVariant::MetalStitched);
+
+    routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Compiling};
     route = xecSelectMetalRoute(
         routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
@@ -151,13 +201,30 @@ int main() {
     assert(route->state == XECMetalRouteState::AwaitMetal);
     assert(route->handle == 0);
 
-    routeState.stitched = {.handle = 41, .state = HotBlockState::Ready};
+    routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Ready};
     route = xecSelectMetalRoute(
         routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->state == XECMetalRouteState::MetalReady);
     assert(route->handle == 41);
+
+    const std::array<uint32_t, 2> submitContexts = {0, 3};
+    SubmissionTicket submittedTicket;
+    assert(xecSubmitMetalRoute(
+        session, *route, submitContexts, submittedTicket, diagnostic));
+    assert(submittedTicket.value == 7);
+    assert(submittedTicket.contextCount == submitContexts.size());
+    assert(session.lastSubmittedHandle == 41);
+    assert(session.lastSubmittedContexts == submitContexts.size());
+
+    XECMetalRoute invalidCPU;
+    invalidCPU.state = XECMetalRouteState::CPUReady;
+    invalidCPU.decision.variant = XECBackendVariant::CPU;
+    assert(!xecPrepareMetalRoute(
+        session, invalidCPU, program, preparedHandle, diagnostic));
+    assert(!xecSubmitMetalRoute(
+        session, invalidCPU, submitContexts, submittedTicket, diagnostic));
 
     XECAdaptiveScheduler scheduler;
     assert(scheduler.registerBlock(block, program));
@@ -204,7 +271,6 @@ int main() {
         32,
         true));
 
-    CompletedSession session;
     assert(!xecRecordCompletedMetalSubmission(
         scheduler,
         block,
