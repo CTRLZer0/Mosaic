@@ -52,7 +52,8 @@ if(MOSAIC_BUILD_TESTS)
         native_loader
         native_initializers
         native_method_invoker
-        jni_references)
+        jni_references
+        jni_runtime)
         mosaic_add_android_contract(${contract})
     endforeach()
 endif()
