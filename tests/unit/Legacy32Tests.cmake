@@ -22,6 +22,10 @@ add_executable(mosaic_legacy32_dyld_rebase_test legacy32_dyld_rebase_test.cpp)
 target_link_libraries(mosaic_legacy32_dyld_rebase_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_dyld_rebase_contracts COMMAND mosaic_legacy32_dyld_rebase_test)
 
+add_executable(mosaic_legacy32_dyld_bind_test legacy32_dyld_bind_test.cpp)
+target_link_libraries(mosaic_legacy32_dyld_bind_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_dyld_bind_contracts COMMAND mosaic_legacy32_dyld_bind_test)
+
 add_executable(mosaic_macho32_inspector_test macho32_inspector_test.cpp)
 target_link_libraries(mosaic_macho32_inspector_test PRIVATE mosaic::loader)
 add_test(NAME macho32_inspector_contracts COMMAND mosaic_macho32_inspector_test)
