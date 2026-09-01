@@ -5,7 +5,6 @@
  */
 #pragma once
 
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -30,7 +29,10 @@ typedef struct mosaic_translated_run_result {
     char message[256];
 } mosaic_translated_run_result;
 
-bool mosaic_translated_carrier_probe(const void* image_header);
+/// Returns 1 for a valid precompiled Mosaic translated carrier and 0 otherwise.
+/// The integer ABI is deliberate: dlsym consumers in Swift/C/C++ must not rely
+/// on language-specific bool/_Bool representation at a runtime boundary.
+int32_t mosaic_translated_carrier_probe(const void* image_header);
 
 int32_t mosaic_translated_carrier_run(const void* image_header,
                                       int32_t argc,
