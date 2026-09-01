@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -70,6 +71,11 @@ struct TranslatedAOTDescription {
 core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& description);
 core::Status validateTranslatedAOTFileLayout(const TranslatedAOTDescription& description,
                                              uint64_t fileSize);
+/// Parses the compact header+block-table representation embedded in native
+/// translated carriers. The same validation path is shared by packagers and
+/// executor-only runtimes.
+core::Status parseTranslatedAOTMetadata(std::span<const uint8_t> metadata,
+                                        TranslatedAOTDescription& description);
 
 class TranslatedAOTImage {
 public:
