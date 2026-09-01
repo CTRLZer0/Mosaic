@@ -26,6 +26,7 @@ def forbid(text: str, token: str, label: str) -> None:
 
 composition = read(HOST / "MosaicGuestConsoleController+HostedWebView.inc")
 presentation = read(HOST / "MosaicGuestConsoleController+HostedWebViewPresentation.inc")
+configuration = read(HOST / "MosaicGuestConsoleController+HostedWebViewConfiguration.inc")
 qt_windows = read(CONSOLE / "MosaicGuestConsoleController+QtWindows.mm")
 controller = read(CONSOLE / "MosaicGuestConsoleController.mm")
 
@@ -51,6 +52,19 @@ require(controller, "[self.guestSurfaceView addSubview:self.guestCanvasView]",
         "authoritative guest canvas")
 forbid(presentation, "manager.owner.view insertSubview", "parallel root presentation")
 forbid(presentation, "owner.view insertSubview", "parallel root presentation")
+
+# Construction and mounting have separate owners. The materializer creates the
+# native WKWebView and registers state, but only Presentation may attach it to a
+# UIKit hierarchy or change presentation chrome.
+require(configuration, "manager.states[webViewID] = state;", "materialized state registration")
+require(configuration, "state.fillsHostView ? CGRectZero", "detached fullscreen construction")
+for token in (
+    "manager.owner.view insertSubview",
+    "owner.view insertSubview",
+    "consoleView.hidden",
+    "guestSurfaceView.hidden",
+):
+    forbid(configuration, token, "materializer presentation side effect")
 
 # Geometry must reuse the mapper that exists in current main. WebKit may retain
 # its own child-local rectangle, but it must not implement a second scale/aspect
