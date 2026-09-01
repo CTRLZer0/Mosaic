@@ -5,6 +5,7 @@
  *
  * Module: authoritative guest-window identity, ordering, focus and input routing.
  * Changelog:
+ * - 2026-09-01: accept producer-supplied stacking as part of atomic window mutations.
  * - 2026-08-28: add atomic multi-property mutations for presenter-consistent revisions.
  * - 2026-08-28: add thread-safe snapshots, focus invariants and presenter revision state.
  * - 2026-08-27: initial frontend-independent window model.
@@ -44,11 +45,12 @@ struct WindowDescriptor {
 
 /// Optional fields applied as one WindowServer transaction. This is the
 /// preferred bridge for AppKit/presenter state changes: consumers never observe
-/// an intermediate frame/visibility/focus combination from one logical guest
-/// operation, and one effective transaction increments the revision once.
+/// an intermediate frame/visibility/focus/stacking combination from one logical
+/// guest operation, and one effective transaction increments the revision once.
 struct WindowMutation {
     std::optional<std::string> title;
     std::optional<WindowFrame> frame;
+    std::optional<uint64_t> zOrder;
     std::optional<bool> visible;
     std::optional<bool> focused;
     std::optional<bool> fullscreen;
@@ -75,7 +77,10 @@ public:
     core::Status destroyWindow(WindowID id);
 
     /// Applies every supplied field under one lock and publishes at most one
-    /// revision. Invalid input leaves the window unchanged.
+    /// revision. Invalid input leaves the window unchanged. A producer may
+    /// supply its own z-order when it already owns a stable stacking model
+    /// (for example Qt QPA); WindowServer then becomes the single published
+    /// stacking source instead of requiring a presenter-side shadow value.
     core::Status mutateWindow(WindowID id, WindowMutation mutation);
 
     core::Status setTitle(WindowID id, std::string title);
