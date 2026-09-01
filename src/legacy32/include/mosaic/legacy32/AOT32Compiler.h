@@ -26,6 +26,7 @@ struct AOT32CompileConfig {
     AOT32RegisterMap registers = AOT32RegisterMap::mosaicDefault();
 
     bool discoverFunctionStarts = true;
+    bool discoverExports = true;
     bool discoverModuleInitializers = true;
 };
 
@@ -34,6 +35,7 @@ struct AOT32CompileReport {
     AOT32BlockMode entryMode = AOT32BlockMode::Arm;
     size_t callerSeedCount = 0;
     size_t functionStartSeedCount = 0;
+    size_t exportSeedCount = 0;
     size_t moduleInitializerSeedCount = 0;
     size_t totalStaticSeedCount = 0;
     size_t compiledBlockCount = 0;
