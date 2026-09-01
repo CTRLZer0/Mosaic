@@ -54,7 +54,8 @@ core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& descript
         const auto exitKind = static_cast<BlockExitKind>(block.exitKind);
         const bool dynamicExit = exitKind == BlockExitKind::Return ||
                                  exitKind == BlockExitKind::IndirectJump ||
-                                 exitKind == BlockExitKind::IndirectCall;
+                                 exitKind == BlockExitKind::IndirectCall ||
+                                 exitKind == BlockExitKind::ConditionalJump;
         if (block.guestSize == 0 || block.guestPC < header.guestBase ||
             block.guestPC - header.guestBase >= header.guestImageSize ||
             block.guestSize > header.guestImageSize - (block.guestPC - header.guestBase) ||
@@ -62,7 +63,7 @@ core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& descript
             (block.hostCodeOffset & 3U) != 0U ||
             block.hostCodeOffset > header.codeSize ||
             block.hostCodeSize > header.codeSize - block.hostCodeOffset ||
-            block.exitKind > static_cast<uint32_t>(BlockExitKind::IndirectCall) ||
+            block.exitKind > static_cast<uint32_t>(BlockExitKind::ConditionalJump) ||
             (block.dynamicTargetHostRegister != 0xffU &&
              block.dynamicTargetHostRegister > 31U) ||
             (dynamicExit && block.dynamicTargetHostRegister == 0xffU)) {
