@@ -5,10 +5,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: backend-neutral bridge from generational edge profiling and immutable
- * translation-cache entries to the canonical XEC trace planner. Frontend code
- * remains responsible only for proving natural guest fallthrough; scheduling,
- * backend admission and compilation remain separate concerns.
+ * translation-cache entries to the canonical XEC trace planner. Frontend-proven
+ * fallthrough is reused directly from translation metadata; scheduling, backend
+ * admission and compilation remain separate concerns.
  * Changelog:
+ * - 2026-09-01: reuse translation-cache fallthrough metadata; remove redundant resolver callback.
  * - 2026-09-01: initial profiler/cache/planner materialization bridge.
  */
 #pragma once
@@ -22,12 +23,6 @@
 #include <mosaic/exec/XECTranslationCache.h>
 
 namespace mosaic::exec {
-
-/// Returns the exact guest address reached by natural fallthrough for `block`,
-/// or zero when the frontend cannot prove one. The callback must not guess from
-/// address adjacency: XECTracePlanner treats zero as an unproven edge.
-using XECTraceFallthroughResolver = uint64_t (*)(void* context,
-                                                 XECBlockKey block) noexcept;
 
 enum class XECTraceMaterializeError : uint8_t {
     None = 0,
@@ -50,8 +45,9 @@ struct XECTraceMaterializeResult {
 };
 
 /// Resolves one profiler-selected candidate against exact generation-keyed XIR
-/// translations, obtains frontend-proven natural fallthrough edges, then reuses
-/// XECTracePlanner for all semantic validation and final trace identity.
+/// translations and reuses the frontend-proven natural fallthrough metadata
+/// already retained by XECTranslationCache. XECTracePlanner remains the single
+/// semantic validator and owner of final trace identity.
 ///
 /// Translation shared_ptrs are retained for the full planner call, so spans into
 /// immutable cache entries remain valid even if another thread invalidates the
@@ -59,19 +55,15 @@ struct XECTraceMaterializeResult {
 [[nodiscard]] XECTraceMaterializeResult materializeXECTrace(
     std::span<const XECBlockKey> candidate,
     const XECTranslationCache& translations,
-    XECTraceFallthroughResolver fallthroughResolver,
-    void* resolverContext = nullptr,
     XECTracePlanLimits limits = {});
 
 /// Convenience bridge for the common runtime path. This deliberately performs
 /// no scheduling/backend choice: it only asks the edge profiler for a candidate
-/// and materializes the candidate through the same cache/planner path above.
+/// and materializes it through the same cache/planner path above.
 [[nodiscard]] XECTraceMaterializeResult selectAndMaterializeXECTrace(
     const XECTraceProfiler& profiler,
     XECBlockKey start,
     const XECTranslationCache& translations,
-    XECTraceFallthroughResolver fallthroughResolver,
-    void* resolverContext = nullptr,
     XECTracePlanLimits limits = {});
 
 }  // namespace mosaic::exec
