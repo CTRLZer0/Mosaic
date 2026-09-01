@@ -7,12 +7,9 @@
 #include <mosaic/exec/XECTracePlanner.h>
 
 #include <exception>
-#include <limits>
-#include <memory>
 #include <unordered_set>
-#include <vector>
 
-#include <mosaic/exec/XECTranslationCache.h>
+#include <mosaic/core/CheckedArithmetic.h>
 #include <mosaic/exec/XIRAnalysis.h>
 
 namespace mosaic::exec {
@@ -28,22 +25,11 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
     }
 }
 
-[[nodiscard]] bool checkedAdd(size_t lhs, size_t rhs, size_t& result) noexcept {
-    if (rhs > std::numeric_limits<size_t>::max() - lhs) return false;
-    result = lhs + rhs;
-    return true;
-}
-
 [[nodiscard]] bool hasUnsupportedControlFlow(
     std::span<const XIRInstruction> program) noexcept {
     for (const auto& instruction : program) {
-        switch (static_cast<XIROpcode>(instruction.opcode)) {
-            case XIROpcode::BranchIf:
-            case XIROpcode::Halt:
-                return true;
-            default:
-                break;
-        }
+        if (hasEffect(effectsForInstruction(instruction), XIREffect::ControlFlow))
+            return true;
     }
     return false;
 }
@@ -51,17 +37,9 @@ void hashWord(uint64_t& hash, uint64_t value) noexcept {
 void updateEffects(XECTracePlan& plan,
                    std::span<const XIRInstruction> program) noexcept {
     for (const auto& instruction : program) {
-        switch (static_cast<XIROpcode>(instruction.opcode)) {
-            case XIROpcode::Load64:
-                plan.readsMemory = true;
-                break;
-            case XIROpcode::Store64:
-                plan.readsMemory = true;
-                plan.writesMemory = true;
-                break;
-            default:
-                break;
-        }
+        const XIREffect effects = effectsForInstruction(instruction);
+        if (hasEffect(effects, XIREffect::ReadsMemory)) plan.readsMemory = true;
+        if (hasEffect(effects, XIREffect::WritesMemory)) plan.writesMemory = true;
     }
 }
 
@@ -104,7 +82,7 @@ XECTracePlanResult buildXECTracePlan(
     size_t totalInstructions = 0;
     for (const auto& block : blocks) {
         size_t next = 0;
-        if (!checkedAdd(totalInstructions, block.program.size(), next) ||
+        if (!core::checkedAdd(totalInstructions, block.program.size(), next) ||
             next > limits.maxInstructions) {
             result.error = XECTracePlanError::TooManyInstructions;
             result.diagnostic = "XEC trace exceeds the configured instruction limit";
@@ -174,56 +152,6 @@ XECTracePlanResult buildXECTracePlan(
         result.plan = {};
         result.error = XECTracePlanError::AllocationFailure;
         result.diagnostic = "XEC trace planner could not allocate bounded trace metadata";
-        return result;
-    }
-}
-
-XECTracePlanResult buildXECTracePlanFromCache(
-    std::span<const XECBlockKey> blocks,
-    const XECTranslationCache& cache,
-    XECTracePlanLimits limits) {
-    if (blocks.empty()) {
-        XECTracePlanResult result;
-        result.error = XECTracePlanError::EmptyInput;
-        result.diagnostic = "XEC cached trace planner requires at least one block key";
-        return result;
-    }
-    if (limits.maxBlocks == 0 || blocks.size() > limits.maxBlocks) {
-        XECTracePlanResult result;
-        result.error = XECTracePlanError::TooManyBlocks;
-        result.diagnostic = "XEC cached trace exceeds the configured block limit";
-        return result;
-    }
-
-    try {
-        std::vector<std::shared_ptr<const XIRTranslation>> translations;
-        std::vector<XECTraceSourceBlock> sources;
-        translations.reserve(blocks.size());
-        sources.reserve(blocks.size());
-
-        for (const auto key : blocks) {
-            auto translation = cache.find(key);
-            if (!translation) {
-                XECTracePlanResult result;
-                result.error = XECTracePlanError::MissingTranslation;
-                result.diagnostic =
-                    "XEC trace candidate references a translation generation not present in cache";
-                return result;
-            }
-
-            sources.push_back({
-                .key = key,
-                .program = translation->instructions,
-                .fallthroughGuestAddress = translation->metadata.fallthroughGuestAddress,
-            });
-            translations.push_back(std::move(translation));
-        }
-
-        return buildXECTracePlan(sources, limits);
-    } catch (const std::exception&) {
-        XECTracePlanResult result;
-        result.error = XECTracePlanError::AllocationFailure;
-        result.diagnostic = "XEC cached trace planner could not allocate bounded metadata";
         return result;
     }
 }
