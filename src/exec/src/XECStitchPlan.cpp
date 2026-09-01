@@ -91,9 +91,7 @@ XECStitchPlanResult buildXECStitchPlan(std::span<const XIRInstruction> program,
 
     result.plan.steps.reserve(program.size());
     uint64_t shapeHash = kFNVOffsetBasis;
-    uint64_t contentHash = kFNVOffsetBasis;
     hashWord(shapeHash, program.size());
-    hashWord(contentHash, program.size());
 
     for (size_t index = 0; index < program.size(); ++index) {
         const auto& instruction = program[index];
@@ -116,17 +114,11 @@ XECStitchPlanResult buildXECStitchPlan(std::span<const XIRInstruction> program,
         // stitched function graph/pipeline to execute many validated blocks
         // that share opcode topology but have different registers/immediates.
         hashWord(shapeHash, static_cast<uint64_t>(primitive));
-
-        hashWord(contentHash, instruction.opcode);
-        hashWord(contentHash, instruction.destination);
-        hashWord(contentHash, instruction.source0);
-        hashWord(contentHash, instruction.source1);
-        hashWord(contentHash, instruction.immediate);
     }
 
     const auto profile = analyzeXIR(program);
     result.plan.shapeHash = nonzeroHash(shapeHash);
-    result.plan.contentHash = nonzeroHash(contentHash);
+    result.plan.contentHash = hashXIRContent(program);
     result.plan.descriptorBytes = program.size_bytes();
     result.plan.readsMemory = profile.readsMemory();
     result.plan.writesMemory = profile.writesMemory();
