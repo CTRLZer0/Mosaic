@@ -5,15 +5,17 @@
  *
  * Module: bounded line-based AOT metadata codec and source stamping.
  * Changelog:
+ * - 2026-09-01: publish through the shared core atomic-file transaction.
  * - 2026-09-01: share atomic metadata publication with translated AOT caches.
  * - 2026-08-30: initial shared metadata contract.
  */
 #include <mosaic/aot/AOTMetadata.h>
 
 #include <charconv>
-#include <chrono>
 #include <fstream>
 #include <limits>
+
+#include <mosaic/core/AtomicFile.h>
 
 namespace mosaic::aot {
 namespace {
@@ -131,26 +133,17 @@ core::Status writeAOTMetadataAtomically(const std::filesystem::path& path,
     if (contents.size() > kMetadataMaxBytes) {
         return failure(core::StatusCode::InvalidFormat, "AOT metadata exceeds size limit");
     }
-    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::filesystem::path temporary =
-        path.string() + "." + std::to_string(static_cast<long long>(nonce)) + ".tmp";
+
+    core::AtomicFilePublisher publisher;
+    auto status = core::AtomicFilePublisher::prepare(path, publisher);
+    if (!status) return status;
     {
-        std::ofstream stream(temporary, std::ios::out | std::ios::trunc);
+        std::ofstream stream(publisher.temporaryPath(), std::ios::out | std::ios::trunc);
         if (!stream || !(stream << contents) || !stream.flush()) {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            return failure(core::StatusCode::InternalError,
-                           "unable to write AOT metadata");
+            return failure(core::StatusCode::InternalError, "unable to write AOT metadata");
         }
     }
-    std::error_code error;
-    std::filesystem::rename(temporary, path, error);
-    if (error) {
-        std::filesystem::remove(temporary, error);
-        return failure(core::StatusCode::InternalError,
-                       "unable to publish AOT metadata");
-    }
-    return core::Status::ok();
+    return publisher.commit();
 }
 
 }  // namespace mosaic::aot

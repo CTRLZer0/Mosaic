@@ -5,12 +5,13 @@
  */
 #include <mosaic/dbt/X86AOTCompiler.h>
 
-#include <chrono>
-#include <filesystem>
+#include <algorithm>
 #include <limits>
 #include <set>
+#include <utility>
 #include <vector>
 
+#include <mosaic/core/AtomicFile.h>
 #include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/loader/MachOLoader.h>
@@ -81,8 +82,6 @@ core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
     std::set<uint64_t> translatedPCs;
     pending.insert(*image.entryPointAddress());
 
-    // Exported code provides safe extra seeds for callbacks/function pointers
-    // that are not reachable through a direct edge from LC_MAIN.
     for (const auto& symbol : image.info().exports) {
         if (symbol.isReexport() || symbol.isAbsolute() ||
             symbol.imageOffset > std::numeric_limits<uint64_t>::max() -
@@ -151,37 +150,18 @@ core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
                                    "x86 AOT compiler found no translatable code");
     }
 
-    const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::filesystem::path finalPath(outputPath);
-    const std::filesystem::path temporaryPath =
-        outputPath + "." + std::to_string(static_cast<long long>(nonce)) + ".tmp";
-    std::error_code error;
-    if (!finalPath.parent_path().empty()) {
-        std::filesystem::create_directories(finalPath.parent_path(), error);
-        if (error) {
-            return core::Status::error(core::StatusCode::InternalError,
-                                       "unable to create translated AOT directory");
-        }
-    }
+    core::AtomicFilePublisher publisher;
+    status = core::AtomicFilePublisher::prepare(outputPath, publisher);
+    if (!status) return status;
 
     TranslatedAOTImage artifact;
-    status = artifact.write(temporaryPath.string(), profile, image, blocks);
-    if (!status) {
-        std::filesystem::remove(temporaryPath, error);
-        return status;
-    }
+    status = artifact.write(publisher.temporaryPath().string(), profile, image, blocks);
+    if (!status) return status;
     TranslatedAOTDescription validation;
-    status = artifact.describe(temporaryPath.string(), validation);
-    if (!status) {
-        std::filesystem::remove(temporaryPath, error);
-        return status;
-    }
-    std::filesystem::rename(temporaryPath, finalPath, error);
-    if (error) {
-        std::filesystem::remove(temporaryPath, error);
-        return core::Status::error(core::StatusCode::InternalError,
-                                   "unable to publish translated AOT image atomically");
-    }
+    status = artifact.describe(publisher.temporaryPath().string(), validation);
+    if (!status) return status;
+    status = publisher.commit();
+    if (!status) return status;
 
     result.translatedBlocks = blocks.size();
     report = result;
