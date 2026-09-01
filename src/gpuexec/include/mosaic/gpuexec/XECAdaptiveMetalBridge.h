@@ -8,6 +8,7 @@
  * submission metrics into the backend-neutral XEC adaptive scheduler contract.
  * It deliberately owns no session state and performs no implicit waits.
  * Changelog:
+ * - 2026-09-01: add unified route-driven preparation and submission helpers.
  * - 2026-09-01: expose CPU/prepare/await/ready adaptive route states.
  * - 2026-09-01: initial Metal Hot/Dataflow/Stitched scheduling bridge.
  */
@@ -16,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <string>
 
 #include <mosaic/exec/XECAdaptiveScheduler.h>
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
@@ -68,6 +71,26 @@ struct XECMetalRoute {
     uint64_t expectedRemainingExecutions,
     const Capabilities& capabilities,
     const XECMetalVariantState& state);
+
+/// Starts the preparation requested by a PrepareMetal route through the proper
+/// V3 API. The runner does not need a Hot/Dataflow/Stitched switch of its own.
+/// This call starts work only; asynchronous pipeline compilation is never waited.
+[[nodiscard]] bool xecPrepareMetalRoute(
+    GPUExecutionSession& session,
+    const XECMetalRoute& route,
+    std::span<const MicroOp> program,
+    HotBlockHandle& handle,
+    std::string& diagnostic);
+
+/// Submits a resident MetalReady route through the common V3 submission ring.
+/// CPU/Prepare/Await routes are rejected explicitly instead of being silently
+/// converted into another execution model.
+[[nodiscard]] bool xecSubmitMetalRoute(
+    GPUExecutionSession& session,
+    const XECMetalRoute& route,
+    std::span<const uint32_t> contextIndices,
+    SubmissionTicket& ticket,
+    std::string& diagnostic);
 
 /// Records one already-completed Metal submission in the adaptive scheduler.
 /// The caller supplies the variant identity because all optimized Metal tiers
