@@ -26,6 +26,7 @@ enum class DarwinX86StopReason : uint8_t {
 
 struct DarwinX86RunResult {
     DarwinX86StopReason reason = DarwinX86StopReason::AOTCoverageFailure;
+    RuntimeExitKind runtimeExitKind = RuntimeExitKind::None;
     int32_t exitCode = 0;
     uint64_t guestPC = 0;
     uint64_t runtimeValue = 0;
