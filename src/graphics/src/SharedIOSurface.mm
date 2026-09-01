@@ -9,7 +9,7 @@
  * Changelog:
  * - 2026-09-01: automatically release the current transport binding before destroy.
  */
-#import <IOSurface/IOSurface.h>
+#import <IOSurface/IOSurfaceObjC.h>
 
 #include <mosaic/graphics/SharedSurfaceTransport.h>
 

@@ -18,6 +18,11 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/device-lab/bridge/MosaicDeviceLabBootstrap.mm
 )
 
+if(MOSAIC_ENABLE_XEC)
+    list(APPEND MOSAIC_MOBILE_HOST_SOURCES
+        src/diagnostics/performance/MosaicXECDeviceBenchmark.mm)
+endif()
+
 list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
     ../../apple/MosaicShared/DeviceLabModels.swift
     ../../apple/MosaicShared/DeviceLabProtocol.swift

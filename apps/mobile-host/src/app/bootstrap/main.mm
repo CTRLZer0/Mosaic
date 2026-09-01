@@ -47,6 +47,9 @@
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
+#if defined(MOSAIC_ENABLE_XEC) && MOSAIC_ENABLE_XEC
+#import "MosaicXECDeviceBenchmark.h"
+#endif
 
 static void MosaicConfigureCompatibilityPackEnvironment(void) {
     NSURL* rootURL = MOSAICCompatibilityPackActivationRootURL();
@@ -303,6 +306,11 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
     [self scheduleTerminalAutomation];
+#if defined(MOSAIC_ENABLE_XEC) && MOSAIC_ENABLE_XEC
+    if (getenv("MOSAIC_AUTOTEST_XEC_BENCHMARK") != NULL) {
+        MOSAICRunXECDeviceBenchmark();
+    }
+#endif
 }
 
 - (void)sceneDidBecomeActive:(UIScene*)scene {
