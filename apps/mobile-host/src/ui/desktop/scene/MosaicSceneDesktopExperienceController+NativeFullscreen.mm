@@ -3,10 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: turns the green traffic-light action into an in-place fullscreen
- *         presentation for guest and Mosaic system windows, hiding desktop
- *         chrome without creating or switching desktops.
+ * Module: presents an explicitly requested native fullscreen window without
+ *         conflating ordinary desktop zoom/maximize with fullscreen state.
  * Changelog:
+ * - 2026-09-01: track fullscreen ownership independently from desktop zoom.
  * - 2026-08-31: animate the window transform without synchronously snapshotting
  *               live Metal/Qt surfaces during AOT preparation.
  * - 2026-08-31: keep fullscreen windows on the current desktop.
@@ -22,17 +22,32 @@
 #import "MosaicFullscreenGestureCoordinator.h"
 #import "MosaicWorkspaceCoordinator.h"
 
+#import <objc/runtime.h>
+
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kMosaicWorkspaceDidChangeSpaceNotification =
     @"dev.mosaic.workspace.did-change-space";
 static NSString* const kMosaicReduceMotionKey = @"MOSAICReduceMotion";
+static const void* kMosaicNativeFullscreenWindowKey = &kMosaicNativeFullscreenWindowKey;
+
 static id _Nullable MOSAICSceneSafeValueForKey(id object, NSString* key) {
     @try {
         return [object valueForKey:key];
     } @catch (__unused NSException* exception) {
         return nil;
     }
+}
+
+static BOOL MOSAICWindowOwnsNativeFullscreen(MosaicDesktopWindowView* window) {
+    return window != nil &&
+        [objc_getAssociatedObject(window, kMosaicNativeFullscreenWindowKey) boolValue];
+}
+
+static void MOSAICSetWindowOwnsNativeFullscreen(MosaicDesktopWindowView* window, BOOL owns) {
+    if (window == nil) return;
+    objc_setAssociatedObject(window, kMosaicNativeFullscreenWindowKey, @(owns),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static CGRect MOSAICFullscreenFrameForView(UIView* view) {
@@ -86,7 +101,7 @@ static CGAffineTransform MOSAICTransformFromFrameToFrame(CGRect fromFrame, CGRec
         if (![candidate isKindOfClass:MosaicDesktopWindowView.class]) continue;
         MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)candidate;
         if (![window.spaceIdentifier isEqualToString:currentID] ||
-            !window.isZoomed || window.isMinimized) {
+            !MOSAICWindowOwnsNativeFullscreen(window) || window.isMinimized) {
             continue;
         }
         [window mosaic_setFullscreenPresentation:YES];
@@ -103,7 +118,8 @@ static CGAffineTransform MOSAICTransformFromFrameToFrame(CGRect fromFrame, CGRec
     for (UIView* candidate in self.view.subviews) {
         if (![candidate isKindOfClass:MosaicDesktopWindowView.class]) continue;
         MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)candidate;
-        if ([window.spaceIdentifier isEqualToString:currentID] && window.isZoomed &&
+        if ([window.spaceIdentifier isEqualToString:currentID] &&
+            MOSAICWindowOwnsNativeFullscreen(window) &&
             !window.isMinimized && !window.hidden) return YES;
     }
     return NO;
@@ -124,7 +140,7 @@ static CGAffineTransform MOSAICTransformFromFrameToFrame(CGRect fromFrame, CGRec
         if (![candidate isKindOfClass:MosaicDesktopWindowView.class]) continue;
         MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)candidate;
         if ([window.spaceIdentifier isEqualToString:currentID] &&
-            window.isZoomed && !window.isMinimized) {
+            MOSAICWindowOwnsNativeFullscreen(window) && !window.isMinimized) {
             dedicatedFullscreen = YES;
             break;
         }
@@ -161,7 +177,7 @@ static CGAffineTransform MOSAICTransformFromFrameToFrame(CGRect fromFrame, CGRec
         if (![candidate isKindOfClass:MosaicDesktopWindowView.class]) continue;
         MosaicDesktopWindowView* window = (MosaicDesktopWindowView*)candidate;
         if (![window.spaceIdentifier isEqualToString:currentID] ||
-            !window.isZoomed || window.isMinimized) {
+            !MOSAICWindowOwnsNativeFullscreen(window) || window.isMinimized) {
             continue;
         }
         [window mosaic_revealFullscreenChromeForTouch];
@@ -177,6 +193,7 @@ static CGAffineTransform MOSAICTransformFromFrameToFrame(CGRect fromFrame, CGRec
     MosaicWorkspaceCoordinator* workspace = [self mosaic_workspaceCoordinator];
     if (workspace == nil) return;
 
+    MOSAICSetWindowOwnsNativeFullscreen(window, entering);
     if (entering) {
         [window mosaic_setFullscreenPresentation:YES];
         window.frame = MOSAICFullscreenFrameForView(self.view);
