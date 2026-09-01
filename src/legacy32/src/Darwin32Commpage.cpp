@@ -25,6 +25,8 @@ constexpr size_t kKernelPageShiftOffset = 0x037U;
 constexpr size_t kMemorySizeOffset = 0x038U;
 constexpr size_t kCpuFamilyOffset = 0x080U;
 constexpr size_t kDeveloperFirmwareOffset = 0x084U;
+constexpr uint32_t kCapabilityUniprocessor = 0x00008000U;
+constexpr uint32_t kCapabilityCpuCountMask = 0x00FF0000U;
 
 void put16(std::array<uint8_t, Darwin32Commpage::kSize>& page,
            size_t offset, uint16_t value) {
@@ -86,11 +88,12 @@ core::Status Darwin32Commpage::install(GuestAddressSpace& memory,
     put16(page, kVersionOffset, kLayoutVersion);
 
     // _COMM_PAGE_CPU_CAPABILITIES and _COMM_PAGE_NCPUS intentionally overlap in
-    // XNU's historical layout: the configured CPU count occupies bits 16..23.
-    // Normalize that byte from the explicit personality value instead of
-    // trusting a caller-provided mismatch in cpuCapabilities.
-    uint32_t capabilities = config.cpuCapabilities & ~0x00FF0000U;
+    // XNU's historical layout. Normalize both the count byte and kUP so the
+    // personality cannot expose internally contradictory CPU topology.
+    uint32_t capabilities = config.cpuCapabilities &
+                            ~(kCapabilityCpuCountMask | kCapabilityUniprocessor);
     capabilities |= static_cast<uint32_t>(config.configuredCPUs) << 16U;
+    if (config.configuredCPUs == 1U) capabilities |= kCapabilityUniprocessor;
     put32(page, kCpuCapabilitiesOffset, capabilities);
     page[kConfiguredCpuOffset] = config.configuredCPUs;
 
