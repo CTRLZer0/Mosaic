@@ -50,7 +50,8 @@ if(MOSAIC_BUILD_TESTS)
         native_relocator
         jni_bootstrap
         native_loader
-        native_initializers)
+        native_initializers
+        native_method_invoker)
         mosaic_add_android_contract(${contract})
     endforeach()
 endif()
