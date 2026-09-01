@@ -40,7 +40,11 @@ int main() {
     const XECBlockKey generation1{.guestAddress = 0x4000, .generation = 1};
     const XECBlockKey generation2{.guestAddress = 0x4000, .generation = 2};
 
-    assert(cache.insert(generation1, program, diagnostic));
+    assert(cache.insert(
+        generation1,
+        program,
+        diagnostic,
+        {.fallthroughGuestAddress = 0x4010}));
     assert(diagnostic.empty());
     assert(!cache.insert(generation1, changed, diagnostic));
 
@@ -50,12 +54,15 @@ int main() {
     assert(first->contentHash == hash);
     assert(first->profile.writesMemory());
     assert(first->instructions[0].immediate == 9);
+    assert(first->metadata.fallthroughGuestAddress == 0x4010);
 
     // A new generation can coexist at the same address until the frontend
-    // explicitly invalidates older generations.
+    // explicitly invalidates older generations. Metadata is immutable with the
+    // exact generation and therefore cannot leak from the older translation.
     assert(cache.insert(generation2, changed, diagnostic));
     assert(cache.find(generation1) != nullptr);
     assert(cache.find(generation2) != nullptr);
+    assert(cache.find(generation2)->metadata.fallthroughGuestAddress == 0);
 
     const auto beforeCapacityFailure = cache.snapshot();
     assert(beforeCapacityFailure.blockCount == 2);
