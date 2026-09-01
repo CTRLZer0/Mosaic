@@ -44,7 +44,7 @@ void XECProfiler::clear() {
 }
 
 bool XECProfiler::recordExecution(XECBlockKey key,
-                                  XECExecutionTier tier,
+                                  bool metalExecution,
                                   uint64_t executedInstructions,
                                   size_t readyContexts,
                                   bool metalProgramResident) {
@@ -59,11 +59,10 @@ bool XECProfiler::recordExecution(XECBlockKey key,
     telemetry.maximumReadyContexts = std::max(telemetry.maximumReadyContexts, readyContexts);
     telemetry.metalProgramResident = metalProgramResident;
 
-    if (tier == XECExecutionTier::CPU) {
-        telemetry.cpuExecutions = saturatingAdd<uint64_t>(telemetry.cpuExecutions, 1);
-    } else {
+    if (metalExecution)
         telemetry.metalExecutions = saturatingAdd<uint64_t>(telemetry.metalExecutions, 1);
-    }
+    else
+        telemetry.cpuExecutions = saturatingAdd<uint64_t>(telemetry.cpuExecutions, 1);
     return true;
 }
 
@@ -72,25 +71,6 @@ std::optional<XECBlockTelemetry> XECProfiler::snapshot(XECBlockKey key) const {
     const auto found = blocks_.find(key);
     if (found == blocks_.end()) return std::nullopt;
     return found->second;
-}
-
-std::optional<XECExecutionDecision> XECProfiler::decide(
-    XECBlockKey key,
-    const XECExecutionPolicy& policy,
-    bool metalAvailable,
-    size_t readyContexts) const {
-    std::shared_lock lock(mutex_);
-    const auto found = blocks_.find(key);
-    if (found == blocks_.end()) return std::nullopt;
-
-    const auto& telemetry = found->second;
-    return policy.decide({
-        .profile = telemetry.profile,
-        .readyContexts = readyContexts,
-        .executionCount = telemetry.executionCount,
-        .metalAvailable = metalAvailable,
-        .metalProgramResident = telemetry.metalProgramResident,
-    });
 }
 
 size_t XECProfiler::blockCount() const {
