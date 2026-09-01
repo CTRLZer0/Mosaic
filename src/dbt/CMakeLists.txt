@@ -1,4 +1,47 @@
-mosaic_add_module(mosaic_dbt DEPS core loader aot codegen exec)
+# The translated runtime is intentionally a separate product from the AOT
+# compiler. iOS runners link only this target: no decoder, code generator or
+# compiler translation unit is reachable after guest launch.
+set(MOSAIC_TRANSLATED_RUNTIME_SOURCES
+    src/DarwinX86Runtime.cpp
+    src/TranslatedAOTValidation.cpp
+    src/TranslatedDispatcher.cpp
+    src/TranslatedExecutionSession.cpp
+    src/TranslatedRuntimeC.cpp
+    src/TranslationProfile.cpp)
+
+add_library(mosaic_translated_runtime STATIC ${MOSAIC_TRANSLATED_RUNTIME_SOURCES})
+add_library(mosaic::translated_runtime ALIAS mosaic_translated_runtime)
+target_include_directories(mosaic_translated_runtime PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(mosaic_translated_runtime PUBLIC
+    mosaic::core
+    mosaic::loader
+    mosaic::exec)
+target_compile_definitions(mosaic_translated_runtime PUBLIC
+    MOSAIC_TRANSLATED_RUNTIME_AOT_ONLY=1)
+mosaic_enable_warnings(mosaic_translated_runtime)
+
+# Pre-launch compiler/packager. This target owns every source capable of
+# decoding x86 or emitting AArch64 and is never linked into the runner slots.
+set(MOSAIC_DBT_COMPILER_SOURCES
+    src/TranslatedAOT.cpp
+    src/TranslatedAOTLayout.cpp
+    src/TranslatedAOTMapping.cpp
+    src/TranslatedAOTPreparation.cpp
+    src/TranslatedMachOCarrier.cpp
+    src/TranslationEngine.cpp
+    src/X86AOTCompiler.cpp
+    src/X86_64Decoder.cpp)
+
+add_library(mosaic_dbt STATIC ${MOSAIC_DBT_COMPILER_SOURCES})
+add_library(mosaic::dbt ALIAS mosaic_dbt)
+target_include_directories(mosaic_dbt PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_link_libraries(mosaic_dbt PUBLIC
+    mosaic::translated_runtime
+    mosaic::aot
+    mosaic::codegen)
+mosaic_enable_warnings(mosaic_dbt)
 
 if(MOSAIC_BUILD_HOST_TOOLS AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_executable(mosaic-x86-aot tools/mosaic-x86-aot.cpp)
