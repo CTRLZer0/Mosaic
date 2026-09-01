@@ -339,7 +339,7 @@ extern "C" int32_t MosaicLegacy32RunPreparedGuest(
     if (guestRootEnd != std::string::npos) {
         vfs.mount(std::string(mainGuestPath, guestRootEnd), bundlePath);
     }
-    Darwin32SyscallDispatcher syscalls(memory, vfs);
+    Darwin32SyscallDispatcher syscalls(arena, vfs);
     CarrierBlockInvoker invoker(carrierCode, arena.base());
     AOT32ExecuteConfig executeConfig;
     AOT32ExecuteResult result;
