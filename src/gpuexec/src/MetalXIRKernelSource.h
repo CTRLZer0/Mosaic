@@ -1,28 +1,14 @@
 /* Internal Metal XIR kernel source. SPDX-License-Identifier: AGPL-3.0-only */
 #pragma once
 
+#include "MetalXIRSharedSource.h"
+
 namespace mosaic::gpuexec::detail {
 
-inline constexpr const char* kPersistentXIRKernelSource = R"METAL(
-#include <metal_stdlib>
-using namespace metal;
-
-struct XIRInstruction {
-    uint opcode;
-    uint destination;
-    uint source0;
-    uint source1;
-    ulong immediate;
-};
-
-struct XECMachineState {
-    ulong registers[32];
-    ulong programCounter;
-    ulong steps;
-    uint predicate;
-    uint status;
-};
-
+inline constexpr const char* kPersistentXIRKernelSource =
+MOSAIC_METAL_XIR_SHARED_TYPES
+MOSAIC_METAL_XIR_MEMORY_HELPERS
+R"METAL(
 enum Status : uint {
     Running = 0,
     Halted = 1,
@@ -34,23 +20,6 @@ enum Status : uint {
 };
 
 inline bool valid_register(uint index) { return index < 32; }
-
-inline bool valid_memory_range(ulong address, ulong memorySize) {
-    if (address > memorySize) return false;
-    return memorySize - address >= 8;
-}
-
-inline ulong load_u64(device const uchar* memory, ulong address) {
-    ulong value = 0;
-    for (uint i = 0; i < 8; ++i)
-        value |= ((ulong)memory[address + i]) << (i * 8);
-    return value;
-}
-
-inline void store_u64(device uchar* memory, ulong address, ulong value) {
-    for (uint i = 0; i < 8; ++i)
-        memory[address + i] = (uchar)((value >> (i * 8)) & 0xff);
-}
 
 kernel void mosaic_xec_persistent(device const XIRInstruction* program [[buffer(0)]],
                                   device XECMachineState* state [[buffer(1)]],
@@ -113,10 +82,10 @@ kernel void mosaic_xec_persistent(device const XIRInstruction* program [[buffer(
                 }
                 const ulong base = state->registers[op.source0];
                 const ulong address = base + op.immediate;
-                if (address < base || !valid_memory_range(address, memorySize)) {
+                if (address < base || !xec_valid_u64_range(address, memorySize)) {
                     state->status = InvalidMemoryAccess; return;
                 }
-                state->registers[op.destination] = load_u64(memory, address);
+                state->registers[op.destination] = xec_load_u64(memory, address);
                 break;
             }
             case 11: {
@@ -125,10 +94,10 @@ kernel void mosaic_xec_persistent(device const XIRInstruction* program [[buffer(
                 }
                 const ulong base = state->registers[op.source0];
                 const ulong address = base + op.immediate;
-                if (address < base || !valid_memory_range(address, memorySize)) {
+                if (address < base || !xec_valid_u64_range(address, memorySize)) {
                     state->status = InvalidMemoryAccess; return;
                 }
-                store_u64(memory, address, state->registers[op.source1]);
+                xec_store_u64(memory, address, state->registers[op.source1]);
                 break;
             }
             case 12:
