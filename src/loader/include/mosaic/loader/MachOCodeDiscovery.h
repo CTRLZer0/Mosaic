@@ -26,6 +26,7 @@ enum class MachOCodeSeedSource : uint32_t {
     FunctionStart = 1U << 3U,
     InitializerPointer = 1U << 4U,
     InitializerOffset = 1U << 5U,
+    FixupRebase = 1U << 6U,
 };
 
 struct MachOCodeSeed {
@@ -43,6 +44,7 @@ struct MachOCodeDiscoveryReport {
     size_t functionStartSeeds = 0;
     size_t initializerPointerSeeds = 0;
     size_t initializerOffsetSeeds = 0;
+    size_t fixupRebaseSeeds = 0;
     size_t rejectedCandidates = 0;
 };
 
