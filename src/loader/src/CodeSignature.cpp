@@ -1,3 +1,9 @@
+/*
+ * Mosaic — Mach-O code-signature inspection.
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
 #include <mosaic/loader/CodeSignature.h>
 
 #include <CommonCrypto/CommonDigest.h>
@@ -28,6 +34,9 @@ constexpr uint8_t kSHA256Truncated = 3;
 constexpr size_t kCodeDirectoryMinimumSize = 44;
 constexpr size_t kCodeDirectoryTeamOffsetFieldEnd = 52;
 constexpr size_t kCodeDirectoryCodeLimit64End = 64;
+constexpr size_t kSuperBlobHeaderSize = 12;
+constexpr size_t kBlobIndexSize = 8;
+constexpr size_t kGenericBlobHeaderSize = 8;
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
@@ -68,9 +77,7 @@ core::Status readFile(const std::string& path, std::vector<uint8_t>& bytes) {
 }
 
 std::string nullTerminatedString(std::span<const uint8_t> blob, uint32_t offset) {
-    if (offset >= blob.size()) {
-        return {};
-    }
+    if (offset >= blob.size()) return {};
     const auto* begin = reinterpret_cast<const char*>(blob.data() + offset);
     const auto* end = static_cast<const char*>(std::memchr(begin, '\0', blob.size() - offset));
     return end == nullptr ? std::string() : std::string(begin, end);
@@ -85,9 +92,7 @@ std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> sha256(std::span<const uint8_t> byt
 std::string hexadecimal(std::span<const uint8_t> bytes) {
     std::ostringstream stream;
     stream << std::hex << std::setfill('0');
-    for (const auto byte : bytes) {
-        stream << std::setw(2) << static_cast<unsigned int>(byte);
-    }
+    for (const auto byte : bytes) stream << std::setw(2) << static_cast<unsigned int>(byte);
     return stream.str();
 }
 
@@ -97,14 +102,14 @@ bool isCodeDirectorySlot(uint32_t slot) {
 }
 
 core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
-                                std::span<const uint8_t> blob, CodeDirectoryInfo& out) {
-    if (blob.size() < kCodeDirectoryMinimumSize || readBig32(blob, 0) != kCodeDirectoryMagic) {
+                                std::span<const uint8_t> blob,
+                                CodeDirectoryInfo& out) {
+    if (blob.size() < kCodeDirectoryMinimumSize || readBig32(blob, 0) != kCodeDirectoryMagic)
         return invalid("embedded CodeDirectory is truncated or has invalid magic");
-    }
+
     const uint32_t length = readBig32(blob, 4);
-    if (length < kCodeDirectoryMinimumSize || length > blob.size()) {
+    if (length < kCodeDirectoryMinimumSize || length > blob.size())
         return invalid("CodeDirectory length exceeds embedded signature bounds");
-    }
     blob = blob.first(length);
 
     CodeDirectoryInfo directory;
@@ -120,45 +125,38 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
     const uint8_t pageSizeExponent = blob[39];
     directory.adHoc = (directory.flags & kAdHocFlag) != 0;
 
-    if (directory.version >= kSupportsCodeLimit64 &&
-        blob.size() >= kCodeDirectoryCodeLimit64End) {
+    if (directory.version >= kSupportsCodeLimit64 && blob.size() >= kCodeDirectoryCodeLimit64End) {
         const uint64_t codeLimit64 = readBig64(blob, 56);
-        if (codeLimit64 != 0) {
-            directory.codeLimit = codeLimit64;
-        }
+        if (codeLimit64 != 0) directory.codeLimit = codeLimit64;
     }
-    if (pageSizeExponent > 30) {
-        return invalid("CodeDirectory page-size exponent is unsupported");
-    }
+    if (pageSizeExponent > 30) return invalid("CodeDirectory page-size exponent is unsupported");
     directory.pageSize = pageSizeExponent == 0 ? 0 : (1U << pageSizeExponent);
     directory.identifier = nullTerminatedString(blob, identifierOffset);
-    if (identifierOffset == 0 || directory.identifier.empty()) {
+    if (identifierOffset == 0 || directory.identifier.empty())
         return invalid("CodeDirectory identifier is missing or invalid");
-    }
+
     if (directory.version >= kSupportsTeamIdentifier &&
         blob.size() >= kCodeDirectoryTeamOffsetFieldEnd) {
         const uint32_t teamOffset = readBig32(blob, 48);
         if (teamOffset != 0) {
             directory.teamIdentifier = nullTerminatedString(blob, teamOffset);
-            if (directory.teamIdentifier.empty()) {
+            if (directory.teamIdentifier.empty())
                 return invalid("CodeDirectory team identifier is invalid");
-            }
         }
     }
+
     if (directory.hashType != kSHA256 && directory.hashType != kSHA256Truncated) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "CodeDirectory uses an unsupported hash algorithm");
     }
     const uint8_t expectedHashSize =
         directory.hashType == kSHA256 ? CC_SHA256_DIGEST_LENGTH : 20;
-    if (directory.hashSize != expectedHashSize) {
+    if (directory.hashSize != expectedHashSize)
         return invalid("CodeDirectory hash size does not match SHA-256 hash type");
-    }
-    if (directory.codeLimit > fileSlice.size()) {
+    if (directory.codeLimit > fileSlice.size())
         return invalid("CodeDirectory code limit exceeds Mach-O slice bounds");
-    }
-    if (!rangeFits(hashOffset, static_cast<uint64_t>(directory.codeSlotCount) *
-                                   directory.hashSize,
+    if (!rangeFits(hashOffset,
+                   static_cast<uint64_t>(directory.codeSlotCount) * directory.hashSize,
                    blob.size()) ||
         static_cast<uint64_t>(directory.specialSlotCount) * directory.hashSize > hashOffset) {
         return invalid("CodeDirectory hash slots exceed blob bounds");
@@ -171,17 +169,17 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
                                        ? 0
                                        : (directory.codeLimit + effectivePageSize - 1) /
                                              effectivePageSize;
-    if (expectedSlots != directory.codeSlotCount) {
+    if (expectedSlots != directory.codeSlotCount)
         return invalid("CodeDirectory code-slot count does not match its code limit");
-    }
+
     for (uint32_t slot = 0; slot < directory.codeSlotCount; ++slot) {
         const uint64_t pageOffset = static_cast<uint64_t>(slot) * effectivePageSize;
         const uint64_t pageLength =
             std::min<uint64_t>(effectivePageSize, directory.codeLimit - pageOffset);
         const auto digest = sha256(fileSlice.subspan(pageOffset, pageLength));
-        const auto expected = blob.subspan(hashOffset + static_cast<uint64_t>(slot) *
-                                                            directory.hashSize,
-                                           directory.hashSize);
+        const auto expected = blob.subspan(
+            hashOffset + static_cast<uint64_t>(slot) * directory.hashSize,
+            directory.hashSize);
         if (!std::equal(expected.begin(), expected.end(), digest.begin())) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "CodeDirectory page hash mismatch at slot " +
@@ -198,65 +196,93 @@ core::Status parseCodeDirectory(std::span<const uint8_t> fileSlice,
 
 }  // namespace
 
-core::Status CodeSignatureVerifier::verify(const std::string& path, const ImageInfo& image,
+core::Status parseEmbeddedSignatureBlobs(
+    std::span<const uint8_t> signature,
+    std::vector<EmbeddedSignatureBlobView>& out) {
+    out.clear();
+    if (signature.size() < kSuperBlobHeaderSize)
+        return invalid("embedded signature SuperBlob is truncated");
+    if (readBig32(signature, 0) != kEmbeddedSignatureMagic)
+        return invalid("embedded signature has invalid SuperBlob magic");
+
+    const uint32_t length = readBig32(signature, 4);
+    const uint32_t count = readBig32(signature, 8);
+    if (length < kSuperBlobHeaderSize || length > signature.size() ||
+        !rangeFits(kSuperBlobHeaderSize,
+                   static_cast<uint64_t>(count) * kBlobIndexSize,
+                   length)) {
+        return invalid("embedded signature SuperBlob table is truncated");
+    }
+    signature = signature.first(length);
+
+    try {
+        out.reserve(count);
+        for (uint32_t index = 0; index < count; ++index) {
+            const uint64_t entryOffset =
+                kSuperBlobHeaderSize + static_cast<uint64_t>(index) * kBlobIndexSize;
+            const uint32_t slot = readBig32(signature, entryOffset);
+            const uint32_t blobOffset = readBig32(signature, entryOffset + 4);
+            if (!rangeFits(blobOffset, kGenericBlobHeaderSize, signature.size()))
+                return invalid("embedded signature blob index exceeds SuperBlob bounds");
+
+            const uint32_t magic = readBig32(signature, blobOffset);
+            const uint32_t blobLength = readBig32(signature, blobOffset + 4);
+            if (blobLength < kGenericBlobHeaderSize ||
+                !rangeFits(blobOffset, blobLength, signature.size())) {
+                return invalid("embedded signature blob exceeds SuperBlob bounds");
+            }
+            out.push_back({
+                .slot = slot,
+                .magic = magic,
+                .bytes = signature.subspan(blobOffset, blobLength),
+            });
+        }
+    } catch (...) {
+        out.clear();
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "unable to allocate embedded-signature blob views");
+    }
+    return core::Status::ok();
+}
+
+core::Status CodeSignatureVerifier::verify(const std::string& path,
+                                           const ImageInfo& image,
                                            CodeSignatureInfo& out) const {
     if (!image.codeSignature.has_value()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "Mach-O image has no embedded code signature");
     }
+
     std::vector<uint8_t> fileBytes;
     auto status = readFile(path, fileBytes);
-    if (!status) {
-        return status;
-    }
-    if (!rangeFits(image.sliceOffset, image.sliceSize, fileBytes.size())) {
+    if (!status) return status;
+    if (!rangeFits(image.sliceOffset, image.sliceSize, fileBytes.size()))
         return invalid("Mach-O slice exceeds signed file bounds");
-    }
-    const auto fileSlice = std::span<const uint8_t>(fileBytes).subspan(image.sliceOffset,
-                                                                       image.sliceSize);
+
+    const auto fileSlice = std::span<const uint8_t>(fileBytes).subspan(
+        image.sliceOffset, image.sliceSize);
     const auto signatureRange = *image.codeSignature;
-    if (!rangeFits(signatureRange.fileOffset, signatureRange.size, fileSlice.size()) ||
-        signatureRange.size < 12) {
+    if (!rangeFits(signatureRange.fileOffset, signatureRange.size, fileSlice.size()))
         return invalid("embedded signature range is invalid");
-    }
-    auto signature = fileSlice.subspan(signatureRange.fileOffset, signatureRange.size);
-    if (readBig32(signature, 0) != kEmbeddedSignatureMagic) {
-        return invalid("embedded signature has invalid SuperBlob magic");
-    }
-    const uint32_t length = readBig32(signature, 4);
-    const uint32_t count = readBig32(signature, 8);
-    if (length < 12 || length > signature.size() ||
-        !rangeFits(12, static_cast<uint64_t>(count) * 8, length)) {
-        return invalid("embedded signature SuperBlob table is truncated");
-    }
-    signature = signature.first(length);
+
+    std::vector<EmbeddedSignatureBlobView> blobs;
+    status = parseEmbeddedSignatureBlobs(
+        fileSlice.subspan(signatureRange.fileOffset, signatureRange.size), blobs);
+    if (!status) return status;
 
     CodeSignatureInfo parsed;
     parsed.present = true;
-    for (uint32_t index = 0; index < count; ++index) {
-        const uint64_t entryOffset = 12 + static_cast<uint64_t>(index) * 8;
-        const uint32_t slot = readBig32(signature, entryOffset);
-        const uint32_t blobOffset = readBig32(signature, entryOffset + 4);
-        if (!rangeFits(blobOffset, 8, signature.size())) {
-            return invalid("embedded signature blob index exceeds SuperBlob bounds");
-        }
-        const uint32_t blobLength = readBig32(signature, blobOffset + 4);
-        if (blobLength < 8 || !rangeFits(blobOffset, blobLength, signature.size())) {
-            return invalid("embedded signature blob exceeds SuperBlob bounds");
-        }
-        if (!isCodeDirectorySlot(slot)) {
-            continue;
-        }
+    for (const auto& blob : blobs) {
+        if (!isCodeDirectorySlot(blob.slot)) continue;
         CodeDirectoryInfo directory;
-        status = parseCodeDirectory(fileSlice, signature.subspan(blobOffset, blobLength), directory);
+        status = parseCodeDirectory(fileSlice, blob.bytes, directory);
         if (!status) {
-            if (status.code == core::StatusCode::Unsupported) {
-                continue;
-            }
+            if (status.code == core::StatusCode::Unsupported) continue;
             return status;
         }
         parsed.codeDirectories.push_back(std::move(directory));
     }
+
     if (parsed.codeDirectories.empty()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "embedded signature has no supported SHA-256 CodeDirectory");
