@@ -37,8 +37,6 @@ option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC
     "Build the public-Metal dynamic execution prototype" OFF)
-option(MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC
-    "When the active Apple SDK declares Metal 4, build it alongside the classic Metal XEC backend" ON)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
