@@ -51,7 +51,13 @@ core::Status AOTArtifactPreparationService::ensureForBundle(
     AOTSourceStamp stamp;
     status = aotSourceStamp(application.executablePath, stamp);
     if (!status) return status;
-    const AOTMetadata expectedMetadata{spec.formatVersion, stamp};
+
+    std::string producerToken;
+    if (spec.freshnessProvider) {
+        status = spec.freshnessProvider(application.executablePath, producerToken);
+        if (!status) return status;
+    }
+    const AOTMetadata expectedMetadata{spec.formatVersion, stamp, producerToken};
 
     const std::filesystem::path bundleRoot(application.bundlePath);
     const std::filesystem::path imagePath = bundleRoot / spec.relativeImagePath;
@@ -61,7 +67,8 @@ core::Status AOTArtifactPreparationService::ensureForBundle(
     AOTMetadata storedMetadata;
     if (spec.validateArtifact(imagePath) &&
         loadAOTMetadata(metadataPath, storedMetadata) &&
-        aotMetadataMatches(storedMetadata, stamp, spec.formatVersion)) {
+        aotMetadataMatches(storedMetadata, stamp, spec.formatVersion,
+                           producerToken)) {
         return core::Status::ok();
     }
 
