@@ -7,6 +7,7 @@
  * Module: Materializes validated Android ELF PT_LOAD images, establishes stable
  *         link addresses and applies dependency-scoped AArch64 relocations.
  * Changelog:
+ * - 2026-09-01: make constructor failure terminal to prevent duplicate side effects.
  * - 2026-09-01: make loaded images move-only so host-derived loadBias stays valid.
  * - 2026-09-01: retain one-shot constructor initialization state.
  * - 2026-09-01: initial materialize/link namespace contract.
@@ -53,6 +54,10 @@ struct AndroidNativeLoadedLibrary {
     AndroidNativeRelocationReport relocationReport;
     bool relocated = false;
     bool initialized = false;
+
+    /// Once guest constructor execution begins, a call-gate failure is terminal.
+    /// Retrying could invoke already-run DT_INIT/DT_INIT_ARRAY functions twice.
+    bool initializationFailed = false;
 };
 
 struct AndroidNativeLoadedNamespace {
