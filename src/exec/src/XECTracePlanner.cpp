@@ -6,6 +6,7 @@
  */
 #include <mosaic/exec/XECTracePlanner.h>
 
+#include <exception>
 #include <limits>
 #include <unordered_set>
 
