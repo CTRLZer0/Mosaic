@@ -5,6 +5,7 @@ on:
     branches: [experiment/android-apk-runtime]
     paths:
       - 'src/android/**'
+      - 'src/core/include/mosaic/core/Status.h'
       - 'src/graphics/**'
       - 'apps/mobile-host/include/runtime/graphics/**'
       - 'apps/mobile-host/src/runtime/graphics/**'
@@ -14,11 +15,20 @@ on:
       - 'tests/unit/android_native_window_test.cpp'
       - 'tests/unit/android_asset_manager_test.cpp'
       - 'tests/unit/android_libandroid_abi_test.cpp'
+      - 'tests/unit/android_native_linker_test.cpp'
+      - 'tests/unit/android_native_image_test.cpp'
+      - 'tests/unit/android_elf_dynamic_test.cpp'
+      - 'tests/unit/android_relocations_test.cpp'
+      - 'tests/unit/android_native_symbols_test.cpp'
+      - 'tests/unit/android_native_relocator_test.cpp'
+      - 'tests/unit/android_jni_bootstrap_test.cpp'
+      - 'tests/unit/android_native_loader_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
   pull_request:
     paths:
       - 'src/android/**'
+      - 'src/core/include/mosaic/core/Status.h'
       - 'src/graphics/**'
       - 'apps/mobile-host/include/runtime/graphics/**'
       - 'apps/mobile-host/src/runtime/graphics/**'
@@ -28,6 +38,14 @@ on:
       - 'tests/unit/android_native_window_test.cpp'
       - 'tests/unit/android_asset_manager_test.cpp'
       - 'tests/unit/android_libandroid_abi_test.cpp'
+      - 'tests/unit/android_native_linker_test.cpp'
+      - 'tests/unit/android_native_image_test.cpp'
+      - 'tests/unit/android_elf_dynamic_test.cpp'
+      - 'tests/unit/android_relocations_test.cpp'
+      - 'tests/unit/android_native_symbols_test.cpp'
+      - 'tests/unit/android_native_relocator_test.cpp'
+      - 'tests/unit/android_jni_bootstrap_test.cpp'
+      - 'tests/unit/android_native_loader_test.cpp'
       - 'tests/unit/shared_surface_transport_test.cpp'
       - '.github/workflows/android-graphics-experiment.yml'
 
@@ -75,14 +93,22 @@ jobs:
             mosaic_android_native_graphics_abi_test \
             mosaic_android_native_window_test \
             mosaic_android_asset_manager_test \
-            mosaic_android_libandroid_abi_test
+            mosaic_android_libandroid_abi_test \
+            mosaic_android_native_linker_test \
+            mosaic_android_native_image_test \
+            mosaic_android_elf_dynamic_test \
+            mosaic_android_relocations_test \
+            mosaic_android_native_symbols_test \
+            mosaic_android_native_relocator_test \
+            mosaic_android_jni_bootstrap_test \
+            mosaic_android_native_loader_test
 
       - name: Run Android graphics and native contracts
         shell: bash
         run: |
           set -euo pipefail
           ctest --test-dir build-android-graphics \
-            -R '^(shared_surface_transport|android_(native_graphics_abi|native_window|asset_manager|libandroid_abi))_contracts$' \
+            -R '^(shared_surface_transport|android_(native_graphics_abi|native_window|asset_manager|libandroid_abi|native_linker|native_image|elf_dynamic|relocations|native_symbols|native_relocator|jni_bootstrap|native_loader))_contracts$' \
             --output-on-failure
 
       - name: Type-check AOT GPU XPC client
