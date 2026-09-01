@@ -42,6 +42,7 @@ if(MOSAIC_BUILD_TESTS)
 endif()
 
 add_subdirectory(src/core)
+add_subdirectory(src/codegen)
 add_subdirectory(src/loader)
 add_subdirectory(src/routing)
 add_subdirectory(src/objc)

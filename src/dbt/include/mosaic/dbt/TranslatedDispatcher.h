@@ -1,0 +1,39 @@
+/*
+ * Mosaic — architecture-neutral translated block dispatcher contracts.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: derives the next guest action from translated block metadata. It is
+ * independent of x86 decoding, Mach-O, ELF and executable-memory policy.
+ */
+#pragma once
+
+#include <cstdint>
+
+#include <mosaic/core/Status.h>
+#include <mosaic/dbt/TranslatedAOT.h>
+
+namespace mosaic::dbt {
+
+enum class DispatchAction : uint8_t {
+    ExecuteTranslatedBlock,
+    RuntimeExit,
+    MissingTarget,
+};
+
+struct DispatchDecision {
+    DispatchAction action = DispatchAction::MissingTarget;
+    uint64_t guestPC = 0;
+};
+
+class TranslatedDispatcher {
+public:
+    static DispatchDecision entry(const TranslatedAOTDescription& artifact);
+
+    static core::Status complete(
+        const TranslatedAOTBlockDescriptor& block,
+        uint64_t dynamicTarget,
+        DispatchDecision& decision);
+};
+
+}  // namespace mosaic::dbt

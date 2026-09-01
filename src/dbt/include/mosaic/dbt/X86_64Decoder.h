@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <mosaic/core/Status.h>
+#include <mosaic/dbt/TranslationBlock.h>
 #include <mosaic/dbt/TranslationProfile.h>
 
 namespace mosaic::dbt {
@@ -30,14 +31,6 @@ enum class X86Opcode : uint8_t {
     PopRegister64,
     JumpRelative,
     CallRelative,
-    Return,
-    Syscall,
-};
-
-enum class BlockExitKind : uint8_t {
-    Fallthrough,
-    DirectJump,
-    DirectCall,
     Return,
     Syscall,
 };

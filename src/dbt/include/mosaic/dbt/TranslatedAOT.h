@@ -3,7 +3,7 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: immutable file-backed x86/host-code address map. This is deliberately
+ * Module: immutable file-backed guest/host-code address map. This is deliberately
  * separate from native AOT v2 because translated code does not share guest
  * virtual addresses with the original executable.
  */
@@ -15,7 +15,8 @@
 #include <vector>
 
 #include <mosaic/core/Status.h>
-#include <mosaic/dbt/TranslationEngine.h>
+#include <mosaic/dbt/TranslationBlock.h>
+#include <mosaic/dbt/TranslationProfile.h>
 #include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::dbt {
@@ -49,7 +50,7 @@ struct TranslatedAOTBlockDescriptor {
     uint32_t guestSize = 0;
     uint32_t exitKind = 0;
     uint64_t exitTarget = 0;
-    uint64_t hostCodeOffset = 0;  // relative to header.codeOffset
+    uint64_t hostCodeOffset = 0;
     uint32_t hostCodeSize = 0;
     uint8_t dynamicTargetHostRegister = 0xff;
     std::array<uint8_t, 3> reserved{};
