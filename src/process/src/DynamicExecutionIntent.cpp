@@ -3,8 +3,14 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Module: derives dynamic-execution/JIT intent from an original guest Mach-O.
+ * Structural embedded-signature parsing is owned by mosaic::loader; this module
+ * only locates LC_CODE_SIGNATURE and interprets entitlement semantics.
  */
 #include <mosaic/process/DynamicExecutionIntent.h>
+
+#include <mosaic/loader/CodeSignature.h>
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach-o/loader.h>
@@ -14,18 +20,15 @@
 #include <limits>
 #include <memory>
 #include <type_traits>
+#include <vector>
 
 namespace mosaic::process {
 namespace {
 
-constexpr uint32_t kEmbeddedSignatureMagic = 0xfade0cc0U;
 constexpr uint32_t kXMLCodeSignatureEntitlementsMagic = 0xfade7171U;
 constexpr uint32_t kDERCodeSignatureEntitlementsMagic = 0xfade7172U;
 constexpr uint32_t kXMLCodeSignatureEntitlementsSlot = 5U;
 constexpr uint32_t kDERCodeSignatureEntitlementsSlot = 7U;
-constexpr size_t kGenericBlobHeaderSize = 8;
-constexpr size_t kSuperBlobHeaderSize = 12;
-constexpr size_t kBlobIndexSize = 8;
 
 template <typename T>
 struct CFReleaser {
@@ -36,13 +39,6 @@ struct CFReleaser {
 
 template <typename T>
 using CFPointer = std::unique_ptr<std::remove_pointer_t<T>, CFReleaser<T>>;
-
-[[nodiscard]] uint32_t readBE32(const uint8_t* bytes) noexcept {
-    return (static_cast<uint32_t>(bytes[0]) << 24U) |
-           (static_cast<uint32_t>(bytes[1]) << 16U) |
-           (static_cast<uint32_t>(bytes[2]) << 8U) |
-           static_cast<uint32_t>(bytes[3]);
-}
 
 [[nodiscard]] bool rangeFits(size_t offset, size_t length, size_t total) noexcept {
     return offset <= total && length <= total - offset;
@@ -119,7 +115,8 @@ core::Status inspectDynamicExecutionIntent(std::span<const uint8_t> machO,
 
     mach_header_64 header{};
     std::memcpy(&header, machO.data(), sizeof(header));
-    if (header.magic != MH_MAGIC_64) return invalid("dynamic execution intent requires a thin MH_MAGIC_64 image");
+    if (header.magic != MH_MAGIC_64)
+        return invalid("dynamic execution intent requires a thin MH_MAGIC_64 image");
     if (header.sizeofcmds > machO.size() - sizeof(header))
         return invalid("Mach-O load-command table is truncated");
 
@@ -133,8 +130,10 @@ core::Status inspectDynamicExecutionIntent(std::span<const uint8_t> machO,
             return invalid("Mach-O load command is truncated");
         load_command command{};
         std::memcpy(&command, machO.data() + cursor, sizeof(command));
-        if (command.cmdsize < sizeof(load_command) || !rangeFits(cursor, command.cmdsize, commandsEnd))
+        if (command.cmdsize < sizeof(load_command) ||
+            !rangeFits(cursor, command.cmdsize, commandsEnd)) {
             return invalid("Mach-O load command has an invalid size");
+        }
 
         if (command.cmd == LC_CODE_SIGNATURE) {
             if (command.cmdsize < sizeof(linkedit_data_command))
@@ -151,47 +150,25 @@ core::Status inspectDynamicExecutionIntent(std::span<const uint8_t> machO,
     if (!rangeFits(signatureOffset, signatureSize, machO.size()))
         return invalid("LC_CODE_SIGNATURE points outside the Mach-O image");
 
-    const auto signature = machO.subspan(signatureOffset, signatureSize);
-    if (signature.size() < kSuperBlobHeaderSize) return invalid("code-signature superblob is truncated");
-    if (readBE32(signature.data()) != kEmbeddedSignatureMagic)
-        return invalid("code-signature root is not an embedded signature superblob");
+    std::vector<loader::EmbeddedSignatureBlobView> blobs;
+    auto status = loader::parseEmbeddedSignatureBlobs(
+        machO.subspan(signatureOffset, signatureSize), blobs);
+    if (!status) return status;
 
-    const uint32_t declaredLength = readBE32(signature.data() + 4);
-    const uint32_t count = readBE32(signature.data() + 8);
-    if (declaredLength < kSuperBlobHeaderSize || declaredLength > signature.size())
-        return invalid("code-signature superblob has an invalid length");
-    if (count > (declaredLength - kSuperBlobHeaderSize) / kBlobIndexSize)
-        return invalid("code-signature superblob index table is truncated");
-
-    const auto superBlob = signature.first(declaredLength);
-    for (uint32_t index = 0; index < count; ++index) {
-        const size_t indexOffset = kSuperBlobHeaderSize + static_cast<size_t>(index) * kBlobIndexSize;
-        const uint32_t slotType = readBE32(superBlob.data() + indexOffset);
-        const uint32_t blobOffset = readBE32(superBlob.data() + indexOffset + 4);
-        if (!rangeFits(blobOffset, kGenericBlobHeaderSize, superBlob.size()))
-            return invalid("code-signature subblob offset is invalid");
-
-        const uint32_t magic = readBE32(superBlob.data() + blobOffset);
-        const uint32_t blobLength = readBE32(superBlob.data() + blobOffset + 4);
-        if (blobLength < kGenericBlobHeaderSize ||
-            !rangeFits(blobOffset, blobLength, superBlob.size()))
-            return invalid("code-signature subblob length is invalid");
-
-        if (slotType == kDERCodeSignatureEntitlementsSlot ||
-            magic == kDERCodeSignatureEntitlementsMagic) {
+    for (const auto& blob : blobs) {
+        if (blob.slot == kDERCodeSignatureEntitlementsSlot ||
+            blob.magic == kDERCodeSignatureEntitlementsMagic) {
             out.hasDERCodeSignatureEntitlements = true;
         }
-        if (slotType != kXMLCodeSignatureEntitlementsSlot &&
-            magic != kXMLCodeSignatureEntitlementsMagic) {
+
+        if (blob.slot != kXMLCodeSignatureEntitlementsSlot &&
+            blob.magic != kXMLCodeSignatureEntitlementsMagic) {
             continue;
         }
-        if (magic != kXMLCodeSignatureEntitlementsMagic)
+        if (blob.magic != kXMLCodeSignatureEntitlementsMagic)
             return invalid("XML entitlement slot has an unexpected blob magic");
 
-        const size_t payloadOffset = blobOffset + kGenericBlobHeaderSize;
-        const size_t payloadLength = blobLength - kGenericBlobHeaderSize;
-        auto status = parseXMLEntitlements(
-            superBlob.subspan(payloadOffset, payloadLength), out);
+        status = parseXMLEntitlements(blob.payload(), out);
         if (!status) return status;
     }
 
