@@ -35,7 +35,7 @@ option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer"
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
-    "Build the experimental Android/APK runtime foundation" OFF)
+    "Build the experimental Android/APK runtime" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
 
@@ -104,78 +104,6 @@ endif()
 
 if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
-
-    add_executable(mosaic_guest_window_protocol_test
-        tests/unit/guest_window_protocol_test.cpp)
-    target_link_libraries(mosaic_guest_window_protocol_test PRIVATE mosaic::core)
-    add_test(NAME guest_window_protocol_contracts
-        COMMAND mosaic_guest_window_protocol_test)
-
-    add_executable(mosaic_surface_slot_file_test
-        tests/unit/surface_slot_file_test.cpp)
-    target_link_libraries(mosaic_surface_slot_file_test PRIVATE mosaic::core)
-    add_test(NAME surface_slot_file_contracts
-        COMMAND mosaic_surface_slot_file_test)
-
-    if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
-        add_executable(mosaic_android_apk_package_test tests/unit/android_apk_package_test.cpp)
-        target_link_libraries(mosaic_android_apk_package_test PRIVATE mosaic::android)
-        add_test(NAME android_apk_package_contracts COMMAND mosaic_android_apk_package_test)
-
-        add_executable(mosaic_android_manifest_test tests/unit/android_manifest_test.cpp)
-        target_link_libraries(mosaic_android_manifest_test PRIVATE mosaic::android ZLIB::ZLIB)
-        add_test(NAME android_manifest_contracts COMMAND mosaic_android_manifest_test)
-
-        add_executable(mosaic_android_dex_test tests/unit/android_dex_test.cpp)
-        target_link_libraries(mosaic_android_dex_test PRIVATE mosaic::android ZLIB::ZLIB)
-        add_test(NAME android_dex_contracts COMMAND mosaic_android_dex_test)
-
-        add_executable(mosaic_android_dex_metadata_test
-            tests/unit/android_dex_metadata_test.cpp)
-        target_link_libraries(mosaic_android_dex_metadata_test PRIVATE mosaic::android ZLIB::ZLIB)
-        add_test(NAME android_dex_metadata_contracts
-            COMMAND mosaic_android_dex_metadata_test)
-
-        add_executable(mosaic_android_dex_invoke_test
-            tests/unit/android_dex_invoke_test.cpp)
-        target_link_libraries(mosaic_android_dex_invoke_test PRIVATE mosaic::android)
-        add_test(NAME android_dex_invoke_contracts
-            COMMAND mosaic_android_dex_invoke_test)
-
-        add_executable(mosaic_android_execution_test
-            tests/unit/android_execution_test.cpp)
-        target_link_libraries(mosaic_android_execution_test PRIVATE mosaic::android ZLIB::ZLIB)
-        add_test(NAME android_execution_contracts
-            COMMAND mosaic_android_execution_test)
-
-        add_executable(mosaic_android_execution_ui_test
-            tests/unit/android_execution_ui_test.cpp)
-        target_link_libraries(mosaic_android_execution_ui_test PRIVATE mosaic::android ZLIB::ZLIB)
-        add_test(NAME android_execution_ui_contracts
-            COMMAND mosaic_android_execution_ui_test)
-
-        add_executable(mosaic_android_elf_test tests/unit/android_elf_test.cpp)
-        target_link_libraries(mosaic_android_elf_test PRIVATE mosaic::android)
-        add_test(NAME android_elf_contracts COMMAND mosaic_android_elf_test)
-
-        add_executable(mosaic_android_platform_backend_test
-            tests/unit/android_platform_backend_test.cpp)
-        target_link_libraries(mosaic_android_platform_backend_test PRIVATE mosaic::android)
-        add_test(NAME android_platform_backend_contracts
-            COMMAND mosaic_android_platform_backend_test)
-
-        add_executable(mosaic_android_activity_window_test
-            tests/unit/android_activity_window_test.cpp)
-        target_link_libraries(mosaic_android_activity_window_test PRIVATE mosaic::android)
-        add_test(NAME android_activity_window_contracts
-            COMMAND mosaic_android_activity_window_test)
-
-        add_executable(mosaic_android_runtime_session_test
-            tests/unit/android_runtime_session_test.cpp)
-        target_link_libraries(mosaic_android_runtime_session_test PRIVATE mosaic::android)
-        add_test(NAME android_runtime_session_contracts
-            COMMAND mosaic_android_runtime_session_test)
-    endif()
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
     find_package(Python3 COMPONENTS Interpreter QUIET)
