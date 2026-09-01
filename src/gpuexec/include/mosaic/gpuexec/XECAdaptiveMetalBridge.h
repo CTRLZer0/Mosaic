@@ -7,6 +7,8 @@
  * Module: maps code-strategy residency plus simultaneous classic-Metal/Metal-4
  * submission capabilities into the backend-neutral adaptive scheduler.
  * Changelog:
+ * - 2026-09-01: consume one XEC capability snapshot instead of duplicating
+ *   low-level Metal runtime capability state at every routing call.
  * - 2026-09-01: route Classic Metal and Metal 4 as independent submission transports.
  * - 2026-09-01: add unified route-driven preparation and submission helpers.
  * - 2026-09-01: expose CPU/prepare/await/ready adaptive route states.
@@ -21,7 +23,6 @@
 
 #include <mosaic/exec/XECAdaptiveScheduler.h>
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
-#include <mosaic/gpuexec/MetalRuntimeCapabilities.h>
 
 namespace mosaic::gpuexec {
 
@@ -49,23 +50,7 @@ struct XECMetalRoute {
 
 [[nodiscard]] exec::XECVariantAvailability xecMetalVariantAvailability(
     const Capabilities& capabilities,
-    const MetalRuntimeCapabilities& runtimeCapabilities,
     const XECMetalVariantState& state) noexcept;
-
-/// Compatibility overload. Runtime capabilities are queried with documented
-/// APIs only; callers with a cached snapshot should prefer the explicit form.
-[[nodiscard]] exec::XECVariantAvailability xecMetalVariantAvailability(
-    const Capabilities& capabilities,
-    const XECMetalVariantState& state) noexcept;
-
-[[nodiscard]] std::optional<XECMetalRoute> xecSelectMetalRoute(
-    const exec::XECAdaptiveScheduler& scheduler,
-    exec::XECBlockKey block,
-    size_t contextCount,
-    uint64_t expectedRemainingExecutions,
-    const Capabilities& capabilities,
-    const MetalRuntimeCapabilities& runtimeCapabilities,
-    const XECMetalVariantState& state);
 
 [[nodiscard]] std::optional<XECMetalRoute> xecSelectMetalRoute(
     const exec::XECAdaptiveScheduler& scheduler,
