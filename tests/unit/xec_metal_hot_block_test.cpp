@@ -6,6 +6,8 @@
  */
 #include <mosaic/gpuexec/MetalHotBlock.h>
 
+#include <mosaic/exec/XIRAnalysis.h>
+
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -19,6 +21,8 @@ using mosaic::gpuexec::buildMetalHotBlockSource;
 using mosaic::gpuexec::buildMetalRegisterDataflowSource;
 
 namespace {
+
+constexpr uint64_t kMetalDataflowArtifactDomain = 0x5845432d464c4f57ULL;
 
 XIRInstruction op(XIROpcode opcode,
                   uint32_t destination = 0,
@@ -157,6 +161,8 @@ int main() {
     assert(flow.block.source.find("state.registers[6] = localRegisters[6]") != std::string::npos);
     assert(flow.block.source.find("switch") == std::string::npos);
     assert(flow.block.source.find("while") == std::string::npos);
+    assert(flow.block.contentHash == mosaic::exec::deriveXIRArtifactHash(
+        mosaic::exec::hashXIRContent(wideRegisterBlock), kMetalDataflowArtifactDomain));
     assert(flow.block.contentHash != first.block.contentHash);
     requireSingleSharedABI(flow.block.source, false);
 
@@ -173,6 +179,8 @@ int main() {
     const auto compactFlow = buildMetalRegisterDataflowSource(compactedFlow);
     assert(compactFlow.succeeded());
     assert(compactFlow.block.instructionCount == compactedFlow.size());
+    assert(compactFlow.block.contentHash == mosaic::exec::deriveXIRArtifactHash(
+        mosaic::exec::hashXIRContent(compactedFlow), kMetalDataflowArtifactDomain));
     assert(compactFlow.block.source.find("localRegisters[0] = 1ul;") == std::string::npos);
     assert(compactFlow.block.source.find("localRegisters[0] = 2ul;") != std::string::npos);
     assert(compactFlow.block.source.find("state.programCounter += 6ul;") != std::string::npos);
