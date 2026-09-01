@@ -94,6 +94,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_adaptive_cost_model_test PRIVATE mosaic::exec)
     add_test(NAME xec_adaptive_cost_model_contracts COMMAND mosaic_xec_adaptive_cost_model_test)
 
+    add_executable(mosaic_xec_multi_metal_cost_model_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_multi_metal_cost_model_test.cpp")
+    target_link_libraries(mosaic_xec_multi_metal_cost_model_test PRIVATE mosaic::exec)
+    add_test(NAME xec_multi_metal_cost_model_contracts COMMAND mosaic_xec_multi_metal_cost_model_test)
+
     add_executable(mosaic_xec_adaptive_scheduler_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_adaptive_scheduler_test.cpp")
     target_link_libraries(mosaic_xec_adaptive_scheduler_test PRIVATE mosaic::exec)
