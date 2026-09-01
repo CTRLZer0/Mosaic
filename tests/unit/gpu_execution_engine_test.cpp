@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 using mosaic::gpuexec::ExecutionStatus;
 using mosaic::gpuexec::GPUExecutionEngine;
@@ -83,6 +84,28 @@ int main() {
     uint64_t stored = 0;
     std::memcpy(&stored, memory.data(), sizeof(stored));
     assert(stored == 12);
+
+    // The one-shot kernel is an oracle for optimized tiers. Address addition
+    // must trap on unsigned overflow instead of wrapping into low guest memory.
+    const std::array overflowProgram = {
+        op(Opcode::MoveImmediate, 0, 0, 0,
+           std::numeric_limits<uint64_t>::max() - 3),
+        op(Opcode::Load64, 1, 0, 0, 8),
+        op(Opcode::Halt),
+    };
+    MachineState overflowState{};
+    std::array<std::byte, 8> overflowMemory{};
+    RunRequest overflowRequest{
+        .program = overflowProgram,
+        .memory = overflowMemory,
+        .state = &overflowState,
+        .instructionBudget = 8,
+    };
+    const auto overflow = engine->run(overflowRequest);
+    assert(overflow.status == ExecutionStatus::InvalidMemoryAccess);
+    assert(overflowState.status ==
+           static_cast<uint32_t>(ExecutionStatus::InvalidMemoryAccess));
+    assert(overflowState.steps == 2);
 
     std::cout << "GPU IR contract passed on " << capabilities.deviceName
               << " (threadExecutionWidth=" << capabilities.threadExecutionWidth << ")\n";
