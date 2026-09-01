@@ -10,6 +10,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 using mosaic::exec::XIRInstruction;
 using mosaic::exec::XIROpcode;
@@ -31,6 +32,33 @@ XIRInstruction op(XIROpcode opcode,
         .source1 = source1,
         .immediate = immediate,
     };
+}
+
+size_t countOccurrences(std::string_view text, std::string_view needle) {
+    if (needle.empty()) return 0;
+    size_t count = 0;
+    size_t offset = 0;
+    while ((offset = text.find(needle, offset)) != std::string_view::npos) {
+        ++count;
+        offset += needle.size();
+    }
+    return count;
+}
+
+void requireSingleSharedABI(std::string_view source, bool expectsMemoryHelpers) {
+    assert(countOccurrences(source, "struct XECMachineState") == 1);
+    assert(countOccurrences(source, "struct XECBatchDescriptor") == 1);
+    assert(countOccurrences(source, "uint submittedContextCount") == 1);
+    assert(countOccurrences(source, "ulong memorySize") == 1);
+    if (expectsMemoryHelpers) {
+        assert(countOccurrences(source, "inline bool xec_valid_u64_range") == 1);
+        assert(countOccurrences(source, "inline ulong xec_load_u64") == 1);
+        assert(countOccurrences(source, "inline void xec_store_u64") == 1);
+    } else {
+        assert(source.find("inline bool xec_valid_u64_range") == std::string_view::npos);
+        assert(source.find("inline ulong xec_load_u64") == std::string_view::npos);
+        assert(source.find("inline void xec_store_u64") == std::string_view::npos);
+    }
 }
 
 }  // namespace
@@ -57,6 +85,7 @@ int main() {
     assert(first.block.functionName.find("mosaic_xec_hot_") == 0);
     assert(first.block.source.find("switch") == std::string::npos);
     assert(first.block.source.find("while") == std::string::npos);
+    requireSingleSharedABI(first.block.source, true);
 
     // Register values stay in private shader variables through the block. r0/r1
     // are locally defined and therefore do not need device-state loads; r3 is a
@@ -102,6 +131,7 @@ int main() {
     assert(flow.block.source.find("switch") == std::string::npos);
     assert(flow.block.source.find("while") == std::string::npos);
     assert(flow.block.contentHash != first.block.contentHash);
+    requireSingleSharedABI(flow.block.source, false);
 
     const auto memoryFlow = buildMetalRegisterDataflowSource(straightLine);
     assert(!memoryFlow.succeeded());
