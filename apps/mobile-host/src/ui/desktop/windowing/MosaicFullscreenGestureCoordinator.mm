@@ -1,21 +1,18 @@
 /*
- * Mosaic — fullscreen/workspace gesture coordinator.
+ * Mosaic — fullscreen presentation-page gesture coordinator.
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: interactive switching across fullscreen guest applications plus
- *         Mission Control/show-desktop routing.
+ * Module: interactive three-finger paging between the current Desktop page and
+ *         fullscreen guest pages, plus edge-driven fullscreen-app switching and
+ *         vertical Mission Control/show-desktop routing. Presentation paging is
+ *         deliberately independent from Mosaic Spaces/workspace navigation.
  * Changelog:
- * - 2026-08-31: recognize one-finger left/right edge swipes so iPadOS cannot
- *               swallow the three-finger system gesture, and include zoomed
- *               guests that the workspace currently hides on another Space.
- * - 2026-08-31: remove all horizontal desktop/Space routing.
- * - 2026-08-31: restore same-desktop fullscreen app switching before workspace paging.
- * - 2026-08-29: route horizontal paging to dedicated fullscreen Spaces when available.
- * - 2026-08-28: add vertical workspace gesture routing.
- * - 2026-08-28: register the three-finger conflict with Accessibility Zoom.
- * - 2026-08-28: harden direction locking, cancellation and velocity completion.
- * - 2026-08-28: initial implementation.
+ * - 2026-09-01: restore Desktop <-> fullscreen page navigation without changing Spaces.
+ * - 2026-08-31: recognize one-finger left/right edge swipes for direct fullscreen-app switching.
+ * - 2026-08-31: remove horizontal desktop/Space routing.
+ * - 2026-08-28: add vertical workspace gesture routing and accessibility conflict handling.
+ * - 2026-08-28: initial interactive horizontal app switching gesture.
  */
 #import "MosaicFullscreenGestureCoordinator.h"
 
@@ -42,11 +39,13 @@ static const CGFloat kEdgeActivationInset = 44.0;
 @property(nonatomic, strong) NSArray<MosaicDesktopWindowView*>* gestureWindows;
 @property(nonatomic, weak, nullable) MosaicDesktopWindowView* currentWindow;
 @property(nonatomic, weak, nullable) MosaicDesktopWindowView* targetWindow;
+@property(nonatomic, assign) BOOL includesDesktopPage;
+@property(nonatomic, assign) BOOL currentIsDesktop;
+@property(nonatomic, assign) BOOL targetIsDesktop;
 @property(nonatomic, assign) NSInteger targetStep;
 @property(nonatomic, assign) BOOL targetPrepared;
 @property(nonatomic, assign) BOOL targetOriginallyHidden;
-@property(nonatomic, assign) BOOL targetOriginallyWorkspaceHidden;
-@property(nonatomic, copy, nullable) NSString* targetOriginalSpace;
+@property(nonatomic, assign) CGFloat targetOriginalAlpha;
 @property(nonatomic, assign) CGRect targetOriginalFrame;
 @end
 
@@ -78,9 +77,9 @@ static const CGFloat kEdgeActivationInset = 44.0;
     ];
     [hostController.view addGestureRecognizer:_panGesture];
 
-    // iPadOS claims the three-finger trackpad/touch swipe. Fullscreen already
-    // defers the system edge gestures, so a one-finger (or pointer) drag from
-    // the left/right edge is the reliable way to page between fullscreen apps.
+    // Keep the newer edge path as a direct app-to-app fast path. It does not
+    // include the Desktop virtual page and therefore cannot change presentation
+    // semantics of the restored three-finger gesture.
     _edgePanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                              action:@selector(handleFullscreenPan:)];
     _edgePanGesture.minimumNumberOfTouches = 1;
@@ -105,9 +104,12 @@ static const CGFloat kEdgeActivationInset = 44.0;
     if (window.representedEntryID.length == 0 || !window.isZoomed || window.isMinimized) {
         return NO;
     }
-    if (!includeHidden && (window.hidden || window.isWorkspaceHidden || window.alpha <= 0.01)) {
-        return NO;
-    }
+
+    // workspaceHidden means another Mosaic Space owns the window. Presentation
+    // paging must never pull such a window into this desktop or rewrite its
+    // spaceIdentifier. A page hidden only by this coordinator remains eligible.
+    if (window.isWorkspaceHidden) return NO;
+    if (!includeHidden && (window.hidden || window.alpha <= 0.01)) return NO;
     return YES;
 }
 
@@ -159,12 +161,16 @@ static const CGFloat kEdgeActivationInset = 44.0;
 
 #pragma mark - Gesture state
 
-- (void)beginGesture {
+- (void)beginGestureForRecognizer:(UIPanGestureRecognizer*)gesture {
+    [self restoreTargetPresentation];
     self.gestureWindows = [self fullscreenGuestWindows];
     self.currentWindow = [self topmostFullscreenGuestWindow];
-    [self restoreTargetPresentation];
+    self.includesDesktopPage = gesture == self.panGesture;
+    self.currentIsDesktop = self.includesDesktopPage && self.currentWindow == nil;
     self.targetWindow = nil;
+    self.targetIsDesktop = NO;
     self.targetStep = 0;
+
     for (MosaicDesktopWindowView* window in self.gestureWindows) {
         if (window == self.currentWindow || !window.hidden) {
             window.transform = CGAffineTransformIdentity;
@@ -180,13 +186,8 @@ static const CGFloat kEdgeActivationInset = 44.0;
     }
     target.transform = CGAffineTransformIdentity;
     target.hidden = self.targetOriginallyHidden;
-    target.workspaceHidden = self.targetOriginallyWorkspaceHidden;
-    if (self.targetOriginalSpace.length > 0) {
-        target.spaceIdentifier = self.targetOriginalSpace;
-    }
-    if (!CGRectIsEmpty(self.targetOriginalFrame)) {
-        target.frame = self.targetOriginalFrame;
-    }
+    target.alpha = self.targetOriginalAlpha;
+    target.frame = self.targetOriginalFrame;
     self.targetPrepared = NO;
 }
 
@@ -196,23 +197,14 @@ static const CGFloat kEdgeActivationInset = 44.0;
 
     [self restoreTargetPresentation];
     self.targetOriginallyHidden = target.hidden;
-    self.targetOriginallyWorkspaceHidden = target.isWorkspaceHidden;
-    self.targetOriginalSpace = [target.spaceIdentifier copy];
+    self.targetOriginalAlpha = target.alpha;
     self.targetOriginalFrame = target.frame;
     self.targetPrepared = YES;
 
-    MosaicDesktopWindowView* current = self.currentWindow;
-    UIView* desktop = self.hostController.view;
     target.hidden = NO;
-    target.workspaceHidden = NO;
     target.alpha = 1.0;
-    if (current.spaceIdentifier.length > 0) {
-        target.spaceIdentifier = current.spaceIdentifier;
-    }
-    if (desktop != nil && !CGRectIsEmpty(desktop.bounds)) {
-        target.frame = desktop.bounds;
-    } else if (current != nil) {
-        target.frame = current.frame;
+    if (self.currentWindow != nil && !CGRectIsEmpty(self.currentWindow.frame)) {
+        target.frame = self.currentWindow.frame;
     }
 }
 
@@ -220,121 +212,170 @@ static const CGFloat kEdgeActivationInset = 44.0;
     self.gestureWindows = @[];
     self.currentWindow = nil;
     self.targetWindow = nil;
+    self.includesDesktopPage = NO;
+    self.currentIsDesktop = NO;
+    self.targetIsDesktop = NO;
     self.targetStep = 0;
     self.targetPrepared = NO;
-    self.targetOriginalSpace = nil;
+    self.targetOriginalAlpha = 1.0;
     self.targetOriginalFrame = CGRectZero;
 }
 
-- (nullable MosaicDesktopWindowView*)targetWindowForStep:(NSInteger)step {
-    MosaicDesktopWindowView* current = self.currentWindow;
-    NSArray<MosaicDesktopWindowView*>* windows = self.gestureWindows;
-    if (current == nil || windows.count < 2 || step == 0) return nil;
+- (NSUInteger)presentationPageCount {
+    return self.gestureWindows.count + (self.includesDesktopPage ? 1u : 0u);
+}
 
-    NSUInteger currentIndex = [windows indexOfObjectIdenticalTo:current];
-    if (currentIndex == NSNotFound) return nil;
-    NSInteger count = (NSInteger)windows.count;
-    NSInteger targetIndex = ((NSInteger)currentIndex + step) % count;
-    if (targetIndex < 0) targetIndex += count;
-    return windows[(NSUInteger)targetIndex];
+- (NSInteger)currentPresentationPageIndex {
+    NSArray<MosaicDesktopWindowView*>* windows = self.gestureWindows;
+    if (self.includesDesktopPage && self.currentIsDesktop) return 0;
+    MosaicDesktopWindowView* current = self.currentWindow;
+    if (current == nil) return NSNotFound;
+    NSUInteger index = [windows indexOfObjectIdenticalTo:current];
+    if (index == NSNotFound) return NSNotFound;
+    return (NSInteger)index + (self.includesDesktopPage ? 1 : 0);
+}
+
+- (BOOL)hasTargetPresentationPage {
+    return self.targetStep != 0 && (self.targetIsDesktop || self.targetWindow != nil);
 }
 
 - (void)selectTargetForHorizontalTranslation:(CGFloat)translationX {
     if (std::fabs(translationX) < kDirectionLockDistance) return;
-    NSInteger step = translationX < 0.0 ? 1 : -1;
-    if (self.targetStep == step && self.targetWindow != nil) return;
+    const NSInteger step = translationX < 0.0 ? 1 : -1;
+    if (self.targetStep == step && [self hasTargetPresentationPage]) return;
 
     [self restoreTargetPresentation];
+    self.targetWindow = nil;
+    self.targetIsDesktop = NO;
+    self.targetStep = 0;
+
+    const NSUInteger pageCount = [self presentationPageCount];
+    const NSInteger currentIndex = [self currentPresentationPageIndex];
+    if (pageCount < 2 || currentIndex == NSNotFound) return;
+
+    NSInteger targetIndex = (currentIndex + step) % (NSInteger)pageCount;
+    if (targetIndex < 0) targetIndex += (NSInteger)pageCount;
     self.targetStep = step;
-    self.targetWindow = [self targetWindowForStep:step];
-    MosaicDesktopWindowView* current = self.currentWindow;
-    MosaicDesktopWindowView* target = self.targetWindow;
+
+    if (self.includesDesktopPage && targetIndex == 0) {
+        self.targetIsDesktop = YES;
+        return;
+    }
+
+    const NSInteger windowIndex = targetIndex - (self.includesDesktopPage ? 1 : 0);
+    if (windowIndex < 0 || windowIndex >= (NSInteger)self.gestureWindows.count) {
+        self.targetStep = 0;
+        return;
+    }
+
+    MosaicDesktopWindowView* target = self.gestureWindows[(NSUInteger)windowIndex];
+    self.targetWindow = target;
     [self prepareTargetPresentation:target];
-    if (current != nil && target != nil && current.superview == target.superview) {
+
+    MosaicDesktopWindowView* current = self.currentWindow;
+    if (current != nil && current.superview == target.superview) {
         [current.superview insertSubview:target belowSubview:current];
+    } else if (target.superview != nil) {
+        // Desktop -> fullscreen: the incoming page must cover the ordinary
+        // desktop while it slides in. No workspace mutation is involved.
+        [target.superview bringSubviewToFront:target];
     }
 }
 
 - (void)updateInteractiveTransitionWithTranslation:(CGPoint)translation {
-    // A horizontal gesture is intentionally scoped to fullscreen applications
-    // on this desktop. It must never fall through to workspace/Space policy.
-    MosaicDesktopWindowView* current = self.currentWindow;
-    if (current == nil || self.gestureWindows.count < 2) return;
+    if ([self presentationPageCount] < 2) return;
     if (std::fabs(translation.x) <= std::fabs(translation.y) * kHorizontalDominance) return;
 
     [self selectTargetForHorizontalTranslation:translation.x];
-    MosaicDesktopWindowView* target = self.targetWindow;
-    if (target == nil) return;
+    if (![self hasTargetPresentationPage]) return;
 
-    CGFloat width = MAX(1.0, CGRectGetWidth(current.bounds));
-    CGFloat x = MIN(MAX(translation.x, -width), width);
-    CGFloat incomingOffset = self.targetStep > 0 ? width : -width;
-    current.transform = CGAffineTransformMakeTranslation(x, 0.0);
-    target.transform = CGAffineTransformMakeTranslation(x + incomingOffset, 0.0);
+    UIView* desktop = self.hostController.view;
+    const CGFloat width = MAX(1.0, CGRectGetWidth(desktop.bounds));
+    const CGFloat x = MIN(MAX(translation.x, -width), width);
+    const CGFloat incomingOffset = self.targetStep > 0 ? width : -width;
+
+    if (self.currentWindow != nil) {
+        self.currentWindow.transform = CGAffineTransformMakeTranslation(x, 0.0);
+    }
+    if (self.targetWindow != nil) {
+        self.targetWindow.transform = CGAffineTransformMakeTranslation(x + incomingOffset, 0.0);
+    }
+    // targetIsDesktop needs no synthetic view: translating the current
+    // fullscreen window naturally reveals the real, still-live Desktop below.
 }
 
 - (void)finishInteractiveTransition:(BOOL)complete {
     MosaicDesktopWindowView* current = self.currentWindow;
     MosaicDesktopWindowView* target = self.targetWindow;
-    if (current == nil) {
-        [self restoreTargetPresentation];
-        [self clearGestureState];
-        return;
-    }
-    if (target == nil) {
+    const BOOL hasTarget = [self hasTargetPresentationPage];
+
+    if (!complete || !hasTarget) {
         current.transform = CGAffineTransformIdentity;
         [self restoreTargetPresentation];
         [self clearGestureState];
         return;
     }
 
-    BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:kMosaicReduceMotionKey];
-    CGFloat width = MAX(1.0, CGRectGetWidth(current.bounds));
-    CGFloat exitX = self.targetStep > 0 ? -width : width;
+    UIView* desktop = self.hostController.view;
+    const CGFloat width = MAX(1.0, CGRectGetWidth(desktop.bounds));
+    const CGFloat exitX = self.targetStep > 0 ? -width : width;
+    const BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:kMosaicReduceMotionKey];
 
-    void (^finishFocus)(void) = ^{
-        current.transform = CGAffineTransformIdentity;
-        target.transform = CGAffineTransformIdentity;
-        if (complete) {
+    void (^commitPage)(void) = ^{
+        if (current != nil) {
+            current.transform = CGAffineTransformIdentity;
+            // Hiding is presentation state only. Keep isZoomed, minimized,
+            // workspaceHidden and spaceIdentifier untouched so the page can be
+            // restored without changing desktop/workspace ownership.
+            current.hidden = YES;
+        }
+
+        if (target != nil) {
+            target.transform = CGAffineTransformIdentity;
+            target.hidden = NO;
+            target.alpha = 1.0;
             self.targetPrepared = NO;
             id<MosaicDesktopWindowViewDelegate> delegate = target.delegate;
             [delegate desktopWindowDidRequestFocus:target];
-            UISelectionFeedbackGenerator* feedback = [[UISelectionFeedbackGenerator alloc] init];
-            [feedback selectionChanged];
-        } else {
-            [self restoreTargetPresentation];
         }
+
+        UISelectionFeedbackGenerator* feedback = [[UISelectionFeedbackGenerator alloc] init];
+        [feedback selectionChanged];
         [self clearGestureState];
     };
 
     if (reduceMotion) {
-        finishFocus();
+        commitPage();
         return;
     }
 
-    [UIView animateWithDuration:complete ? 0.20 : 0.16
+    [UIView animateWithDuration:0.20
                           delay:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState |
                                 UIViewAnimationOptionCurveEaseOut
                      animations:^{
-        current.transform = complete ? CGAffineTransformMakeTranslation(exitX, 0.0)
-                                     : CGAffineTransformIdentity;
-        target.transform = CGAffineTransformIdentity;
+        if (current != nil) {
+            current.transform = CGAffineTransformMakeTranslation(exitX, 0.0);
+        }
+        if (target != nil) target.transform = CGAffineTransformIdentity;
     } completion:^(BOOL finished) {
         (void)finished;
-        finishFocus();
+        commitPage();
     }];
 }
 
 - (BOOL)performVerticalGestureIfNeededWithTranslation:(CGPoint)translation
                                               velocity:(CGPoint)velocity {
-    BOOL translationVertical = std::fabs(translation.y) > std::fabs(translation.x) * kHorizontalDominance;
-    BOOL velocityVertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
-    BOOL distanceReached = translationVertical && std::fabs(translation.y) >= kVerticalDistance;
-    BOOL velocityReached = velocityVertical && std::fabs(velocity.y) >= kVerticalVelocity;
+    const BOOL translationVertical =
+        std::fabs(translation.y) > std::fabs(translation.x) * kHorizontalDominance;
+    const BOOL velocityVertical =
+        std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
+    const BOOL distanceReached = translationVertical && std::fabs(translation.y) >= kVerticalDistance;
+    const BOOL velocityReached = velocityVertical && std::fabs(velocity.y) >= kVerticalVelocity;
     if (self.verticalGestureHandler == nil || (!distanceReached && !velocityReached)) return NO;
-    CGFloat directionValue = velocityReached ? velocity.y : translation.y;
-    NSInteger direction = directionValue < 0.0 ? 1 : -1;
+
+    const CGFloat directionValue = velocityReached ? velocity.y : translation.y;
+    const NSInteger direction = directionValue < 0.0 ? 1 : -1;
     [self finishInteractiveTransition:NO];
     self.verticalGestureHandler(direction);
     return YES;
@@ -348,40 +389,36 @@ static const CGFloat kEdgeActivationInset = 44.0;
 
     switch (gesture.state) {
         case UIGestureRecognizerStateBegan:
-            [self beginGesture];
+            [self beginGestureForRecognizer:gesture];
             break;
         case UIGestureRecognizerStateChanged:
             [self updateInteractiveTransitionWithTranslation:[gesture translationInView:desktop]];
             break;
         case UIGestureRecognizerStateEnded: {
-            CGPoint translation = [gesture translationInView:desktop];
-            CGPoint velocity = [gesture velocityInView:desktop];
+            const CGPoint translation = [gesture translationInView:desktop];
+            const CGPoint velocity = [gesture velocityInView:desktop];
             if (gesture == self.panGesture &&
                 [self performVerticalGestureIfNeededWithTranslation:translation velocity:velocity]) {
                 break;
             }
 
-            BOOL translationHorizontal =
+            const BOOL translationHorizontal =
                 std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
-            BOOL velocityHorizontal =
+            const BOOL velocityHorizontal =
                 std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
-            MosaicDesktopWindowView* current = self.currentWindow;
-            if (current != nil && self.gestureWindows.count >= 2) {
-                if (self.targetWindow == nil && (translationHorizontal || velocityHorizontal)) {
-                    CGFloat directionValue = velocityHorizontal ? velocity.x : translation.x;
-                    [self selectTargetForHorizontalTranslation:directionValue];
-                }
-                CGFloat width = MAX(1.0, CGRectGetWidth(current.bounds));
-                BOOL distanceReached = translationHorizontal &&
-                    std::fabs(translation.x) >= width * kCompletionDistanceFraction;
-                BOOL velocityReached = velocityHorizontal &&
-                    std::fabs(velocity.x) >= kCompletionVelocity;
-                BOOL complete = self.targetWindow != nil && (distanceReached || velocityReached);
-                [self finishInteractiveTransition:complete];
-                break;
+            if ((translationHorizontal || velocityHorizontal) && ![self hasTargetPresentationPage]) {
+                const CGFloat directionValue = velocityHorizontal ? velocity.x : translation.x;
+                [self selectTargetForHorizontalTranslation:directionValue];
             }
 
-            [self finishInteractiveTransition:NO];
+            const CGFloat width = MAX(1.0, CGRectGetWidth(desktop.bounds));
+            const BOOL distanceReached = translationHorizontal &&
+                std::fabs(translation.x) >= width * kCompletionDistanceFraction;
+            const BOOL velocityReached = velocityHorizontal &&
+                std::fabs(velocity.x) >= kCompletionVelocity;
+            const BOOL complete = [self hasTargetPresentationPage] &&
+                (distanceReached || velocityReached);
+            [self finishInteractiveTransition:complete];
             break;
         }
         case UIGestureRecognizerStateCancelled:
@@ -401,34 +438,30 @@ static const CGFloat kEdgeActivationInset = 44.0;
     }
     if (UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning()) return NO;
 
-    NSUInteger fullscreenCount = [self fullscreenGuestWindows].count;
+    const NSUInteger fullscreenCount = [self fullscreenGuestWindows].count;
     if (gestureRecognizer == self.edgePanGesture) {
+        // Edge switching remains app-only and therefore needs two app pages and
+        // a visible current fullscreen page.
         if (fullscreenCount < 2 || [self topmostFullscreenGuestWindow] == nil) return NO;
         UIView* desktop = self.hostController.view;
-        CGPoint location = [self.edgePanGesture locationInView:desktop];
-        CGFloat width = CGRectGetWidth(desktop.bounds);
-        CGFloat left = MAX(kEdgeActivationInset, desktop.safeAreaInsets.left);
-        CGFloat right = MAX(kEdgeActivationInset, desktop.safeAreaInsets.right);
+        const CGPoint location = [self.edgePanGesture locationInView:desktop];
+        const CGFloat width = CGRectGetWidth(desktop.bounds);
+        const CGFloat left = MAX(kEdgeActivationInset, desktop.safeAreaInsets.left);
+        const CGFloat right = MAX(kEdgeActivationInset, desktop.safeAreaInsets.right);
         return location.x <= left || location.x >= width - right;
     }
 
-    CGPoint velocity = [self.panGesture velocityInView:self.hostController.view];
-    CGFloat magnitude = std::hypot(velocity.x, velocity.y);
+    const CGPoint velocity = [self.panGesture velocityInView:self.hostController.view];
+    const CGFloat magnitude = std::hypot(velocity.x, velocity.y);
     if (magnitude <= 80.0) {
-        // Begin early and direction-lock once the user's intent is measurable.
-        return self.verticalGestureHandler != nil || fullscreenCount >= 2;
+        // One fullscreen app already forms two pages with the virtual Desktop.
+        return self.verticalGestureHandler != nil || fullscreenCount >= 1;
     }
 
-    BOOL horizontal = std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
-    BOOL vertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
+    const BOOL horizontal = std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
+    const BOOL vertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
     if (vertical) return self.verticalGestureHandler != nil;
-    if (horizontal) {
-        // Consume the desktop-level gesture even when there is no second
-        // fullscreen application. Returning NO would hand it back to another
-        // workspace recognizer and could make a horizontal swipe change
-        // desktops; the ended state below intentionally becomes a no-op.
-        return YES;
-    }
+    if (horizontal) return fullscreenCount >= 1;
     return NO;
 }
 
@@ -442,7 +475,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer*)otherGe
 - (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer
 shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer*)otherGestureRecognizer {
     // Dock screen-edge pans must wait: in fullscreen they would otherwise eat
-    // the left/right swipe and only try to reveal a hidden Dock.
+    // the direct left/right app-switch gesture.
     return gestureRecognizer == self.edgePanGesture &&
            [otherGestureRecognizer isKindOfClass:UIScreenEdgePanGestureRecognizer.class];
 }

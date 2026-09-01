@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Module: builds, packages, signs, and installs the mobile host and extensions.
 # Changelog:
+# - 2026-09-01 — refresh Qt QPA facades even when the mobile host product is reused.
 # - 2026-08-30 — stage the exact-minor Qt QPA package into the app that is actually signed.
 # - 2026-08-30 — embed catalog-verified bootstrap runtime providers in the signed host bundle.
 # - 2026-08-30 — gate WebGPU host routing on verified facade/provider exports in every runner.
@@ -73,6 +74,15 @@ else
     cmake -B build-ios > /dev/null
 fi
 
+# The signed app always stages Qt facades from build-ios/qt-qpa-package. Keep
+# that package tied to its source graph even when MOSAIC_SKIP_HOST_BUILD=1:
+# otherwise an iterative device build can ship an old libqmosaic.dylib while
+# the repository contains a newer input pump. The custom target is incremental,
+# so an up-to-date package is a no-op and does not rebuild the mobile host.
+cmake --build build-ios \
+    --target mosaic_qt_qpa_facades \
+    --config Debug
+
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
 if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
     if [ ! -e "$MOSAIC_GUEST_APP" ]; then
@@ -95,7 +105,7 @@ else
 fi
 
 if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]; then
-    echo "MOSAIC_SKIP_HOST_BUILD=1: riuso mosaic_mobile_host già compilato."
+    echo "MOSAIC_SKIP_HOST_BUILD=1: riuso mosaic_mobile_host già compilato (Qt QPA verificato/aggiornato)."
 else
     xcodebuild -project build-ios/Mosaic.xcodeproj \
         -target mosaic_mobile_host \
