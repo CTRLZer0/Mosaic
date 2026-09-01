@@ -3,6 +3,9 @@
  * Copyright (C) 2026 Mosaic contributors.
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
+ * Changelog:
+ * - 2026-09-01: remove redundant profiler lookup/lock from execution sampling
+ *   and cost-estimate reads.
  */
 #include <mosaic/exec/XECAdaptiveScheduler.h>
 
@@ -35,7 +38,6 @@ bool XECAdaptiveScheduler::recordExecution(
     const XECAdaptiveExecutionSample& sample) {
     if (sample.contextCount == 0 || sample.timing.endToEndNanoseconds == 0)
         return false;
-    if (!profiler_.snapshot(key).has_value()) return false;
 
     const size_t readyContexts = std::max(sample.readyContexts, sample.contextCount);
     const bool isMetal = sample.variant != XECBackendVariant::CPU;
@@ -47,6 +49,9 @@ bool XECAdaptiveScheduler::recordExecution(
         submissionBackend = XECSubmissionBackend::ClassicMetal;
     if (!isMetal && submissionBackend != XECSubmissionBackend::CPU) return false;
 
+    // recordExecution() already performs the keyed existence lookup under the
+    // profiler lock. A preceding snapshot() doubled the hash lookup and lock
+    // traffic on every runtime sample without strengthening the invariant.
     if (!profiler_.recordExecution(
             key,
             isMetal,
@@ -68,6 +73,8 @@ bool XECAdaptiveScheduler::recordCompilation(
     XECBlockKey key,
     XECBackendVariant variant,
     uint64_t elapsedNanoseconds) {
+    // Compilation can happen before an execution sample exists, so retain the
+    // profiler membership guard here to prevent orphaned cost-model entries.
     if (!profiler_.snapshot(key).has_value()) return false;
     return costModel_.recordCompilation(key, variant, elapsedNanoseconds);
 }
@@ -99,7 +106,9 @@ std::optional<XECCostEstimate> XECAdaptiveScheduler::estimate(
     XECBackendVariant variant,
     XECSubmissionBackend submissionBackend,
     size_t contextCount) const {
-    if (!profiler_.snapshot(key).has_value()) return std::nullopt;
+    // Cost entries can only be created through registered-block paths and are
+    // erased together with profiler state. The cost model lookup therefore
+    // doubles as the absence check and avoids another profiler shared lock.
     return costModel_.estimate(key, variant, submissionBackend, contextCount);
 }
 
