@@ -14,6 +14,8 @@
  * with an SDK that declares the official Metal 4 interfaces.
  *
  * Changelog:
+ * - 2026-09-01: add range-aware memory hazards, backend-safe LRU eviction and
+ *   lazy per-slot ICB materialization to bound long-running dynamic workloads.
  * - 2026-09-01: route operand-independent function-stitched pipelines through
  *   the existing V3 admission, ICB, submission-ring and ownership machinery.
  * - 2026-09-01: allow CPU access to disjoint contexts and compatible guest
@@ -35,8 +37,10 @@
 #include <mosaic/exec/XECBatchGeometry.h>
 #include <mosaic/exec/XECHotBlockAdmission.h>
 #include <mosaic/exec/XECInFlightOwnership.h>
+#include <mosaic/exec/XECMemoryHazardTracker.h>
 #include <mosaic/exec/XECStitchPlan.h>
 #include <mosaic/exec/XIRAnalysis.h>
+#include <mosaic/exec/XIRMemoryFootprint.h>
 
 #include "MetalXIRKernelSource.h"
 
@@ -79,6 +83,12 @@ static_assert(alignof(XECMetalBatchDescriptor) == 8);
 
 [[nodiscard]] bool rangeFits(size_t offset, size_t length, size_t total) noexcept {
     return offset <= total && length <= total - offset;
+}
+
+[[nodiscard]] bool memoryRangesOverlap(uint64_t lhsBegin,
+                                       uint64_t lhsEnd,
+                                       exec::XIRMemoryRange rhs) noexcept {
+    return lhsBegin < rhs.end && rhs.begin < lhsEnd;
 }
 
 void advanceGeneration(uint64_t& generation) noexcept {
@@ -139,6 +149,7 @@ struct HotBlockRecord {
     id<MTLComputePipelineState> pipeline = nil;
     MetalStitchedHandle stitchedPipelineHandle = 0;
     id<MTLBuffer> stitchedProgramBuffer = nil;
+    std::shared_ptr<const exec::XIRMemoryFootprint> memoryFootprint;
     std::unordered_map<size_t, ICBSet> indirectCommandsByCapacity;
 };
 
@@ -201,7 +212,9 @@ struct InFlightSlot {
     id<MTLBuffer> contextIndices = nil;
     id<MTLBuffer> batchDescriptor = nil;
     uint64_t ticket = 0;
+    HotBlockHandle hotBlockHandle = 0;
     exec::XECInFlightAccess access{};
+    std::shared_ptr<const exec::XIRMemoryFootprint> memoryFootprint;
     std::shared_ptr<BatchCompletion> completion;
 };
 
@@ -275,6 +288,7 @@ public:
           pipeline_(runtime.pipeline()),
           descriptor_(descriptor),
           ownership_(descriptor.contextCount),
+          memoryHazards_(descriptor.maxInFlightBatches),
           hotBlocks_(std::make_shared<HotBlockRegistry>(descriptor)) {
         size_t programBytes = 0;
         size_t stateBytes = 0;
@@ -379,9 +393,9 @@ public:
                                    std::span<const std::byte> source) override {
         std::lock_guard lock(mutex_);
         retireCompletedSubmissionsLocked();
-        if (!ready_ || ownership_.memoryWriterTicket() != 0 ||
-            ownership_.memoryReaderCount() != 0 ||
-            !rangeFits(offset, source.size(), descriptor_.guestMemoryBytes)) return false;
+        if (!ready_ ||
+            !rangeFits(offset, source.size(), descriptor_.guestMemoryBytes) ||
+            memoryRangeConflictsOutstandingLocked(offset, source.size(), true)) return false;
         if (!source.empty()) {
             auto* destination = static_cast<std::byte*>(memoryBuffer_.contents) + offset;
             std::memcpy(destination, source.data(), source.size());
@@ -393,8 +407,9 @@ public:
     [[nodiscard]] bool readMemory(size_t offset,
                                   std::span<std::byte> destination) const override {
         std::lock_guard lock(mutex_);
-        if (!ready_ || hasOutstandingMemoryWriterLocked() ||
-            !rangeFits(offset, destination.size(), descriptor_.guestMemoryBytes)) return false;
+        if (!ready_ ||
+            !rangeFits(offset, destination.size(), descriptor_.guestMemoryBytes) ||
+            memoryRangeConflictsOutstandingLocked(offset, destination.size(), false)) return false;
         if (!destination.empty()) {
             const auto* source = static_cast<const std::byte*>(memoryBuffer_.contents) + offset;
             std::memcpy(destination.data(), source, destination.size());
@@ -544,6 +559,15 @@ public:
             return false;
         }
 
+        std::shared_ptr<const exec::XIRMemoryFootprint> footprint;
+        try {
+            footprint = std::make_shared<const exec::XIRMemoryFootprint>(
+                exec::analyzeXIRMemoryFootprint(program));
+        } catch (const std::exception&) {
+            diagnostic = "failed to allocate stitched XEC memory-footprint metadata";
+            return false;
+        }
+
         id<MTLBuffer> descriptorBuffer = [device_ newBufferWithBytes:program.data()
                                                              length:program.size_bytes()
                                                             options:MTLResourceStorageModeShared];
@@ -553,24 +577,13 @@ public:
         }
 
         {
+            std::lock_guard sessionLock(mutex_);
+            retireCompletedSubmissionsLocked();
             std::lock_guard registryLock(hotBlocks_->mutex);
-            const auto admission = hotBlocks_->admission.acquire(
-                planned.plan.contentHash, exec::XECHotBlockModel::MetalStitched, program);
-            if (!admission.succeeded()) {
-                switch (admission.status) {
-                    case exec::XECHotBlockAdmissionStatus::EntryCapacityExceeded:
-                        diagnostic = "Metal XEC hot-block cache reached its entry limit";
-                        break;
-                    case exec::XECHotBlockAdmissionStatus::InstructionBudgetExceeded:
-                        diagnostic = "Metal XEC hot-block cache reached its instruction budget";
-                        break;
-                    case exec::XECHotBlockAdmissionStatus::HandleSpaceExhausted:
-                        diagnostic = "Metal XEC hot-block handle space exhausted";
-                        break;
-                    default:
-                        diagnostic = "Metal XEC stitched-block admission failed";
-                        break;
-                }
+            exec::XECHotBlockAdmissionResult admission;
+            if (!admitHotBlockLocked(planned.plan.contentHash,
+                                     exec::XECHotBlockModel::MetalStitched,
+                                     program, admission, diagnostic)) {
                 return false;
             }
             handle = admission.handle;
@@ -605,6 +618,7 @@ public:
                     .diagnostic = {},
                 };
                 record.stitchedProgramBuffer = descriptorBuffer;
+                record.memoryFootprint = footprint;
                 hotBlocks_->records.emplace(handle, std::move(record));
             } catch (const std::exception&) {
                 (void)hotBlocks_->admission.erase(handle);
@@ -671,9 +685,6 @@ public:
             return false;
         }
 
-        // Completion is distinct from retirement: completed tickets remain
-        // queryable until slot reuse. Retire all completed slots before trying
-        // to reserve new contexts so stale ownership can never block a new batch.
         retireCompletedSubmissionsLocked();
 
         InFlightSlot* slot = nullptr;
@@ -690,6 +701,7 @@ public:
         }
 
         exec::XECInFlightAccess access{};
+        std::shared_ptr<const exec::XIRMemoryFootprint> memoryFootprint;
         id<MTLIndirectCommandBuffer> indirectCommandBuffer = nil;
         id<MTLBuffer> stitchedProgramBuffer = nil;
         {
@@ -707,8 +719,13 @@ public:
                     : "Metal XEC hot block is still compiling";
                 return false;
             }
+            if (!record.memoryFootprint) {
+                diagnostic = "Metal XEC hot block is missing memory-footprint metadata";
+                return false;
+            }
             access.readsMemory = record.snapshot.readsMemory;
             access.writesMemory = record.snapshot.writesMemory;
+            memoryFootprint = record.memoryFootprint;
             stitchedProgramBuffer = record.stitchedProgramBuffer;
             if (!indirectCommandLocked(record, dispatchCapacity, slotIndex,
                                        indirectCommandBuffer, diagnostic)) return false;
@@ -720,8 +737,13 @@ public:
             return false;
         }
 
-        if (!ownership_.reserve(ticketValue, contextIndices, access, diagnostic))
+        const exec::XECInFlightAccess contextOnlyAccess{};
+        if (!ownership_.reserve(ticketValue, contextIndices, contextOnlyAccess, diagnostic))
             return false;
+        if (!memoryHazards_.reserve(ticketValue, memoryFootprint, diagnostic)) {
+            ownership_.release(ticketValue, contextIndices, contextOnlyAccess);
+            return false;
+        }
         ++nextTicket_;
 
         auto* destination = static_cast<uint32_t*>(slot->contextIndices.contents);
@@ -747,22 +769,22 @@ public:
             };
         }
         slot->ticket = ticketValue;
+        slot->hotBlockHandle = handle;
         slot->access = access;
+        slot->memoryFootprint = memoryFootprint;
 
         const uint64_t hostStartTicks = mach_absolute_time();
         id<MTLCommandBuffer> commandBuffer = [queue_ commandBuffer];
         if (commandBuffer == nil) {
             releaseSlotOwnershipLocked(*slot);
-            slot->ticket = 0;
-            slot->access = {};
+            resetSlotMetadataLocked(*slot);
             diagnostic = "failed to allocate Metal XEC batch command buffer";
             return false;
         }
         id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
         if (encoder == nil) {
             releaseSlotOwnershipLocked(*slot);
-            slot->ticket = 0;
-            slot->access = {};
+            resetSlotMetadataLocked(*slot);
             diagnostic = "failed to allocate Metal XEC batch compute encoder";
             return false;
         }
@@ -789,9 +811,6 @@ public:
             completion->metrics.endToEndNanoseconds = hostTicksToNanoseconds(
                 hostEndTicks - hostStartTicks);
 
-            // Apple documents gpuStartTime/gpuEndTime as zero until completion.
-            // Read them only here. Queue latency remains intentionally unset in
-            // Metal 3; Metal 4 will use its documented counter/feedback model.
             const double gpuStart = completedCommandBuffer.gpuStartTime;
             const double gpuEnd = completedCommandBuffer.gpuEndTime;
             if (gpuStart > 0.0 && gpuEnd >= gpuStart)
@@ -814,6 +833,10 @@ public:
             std::lock_guard completionLock(slot->completion->mutex);
             slot->completion->metrics.submissionNanoseconds = hostTicksToNanoseconds(
                 hostCommitTicks - hostStartTicks);
+        }
+        {
+            std::lock_guard registryLock(hotBlocks_->mutex);
+            (void)hotBlocks_->admission.touch(handle);
         }
 
         ticket = {.value = ticketValue, .contextCount = contextIndices.size()};
@@ -904,6 +927,39 @@ public:
     }
 
 private:
+    [[nodiscard]] bool memoryRangeConflictsOutstandingLocked(
+        size_t offset,
+        size_t length,
+        bool write) const noexcept {
+        if (length == 0) return false;
+        const uint64_t begin = static_cast<uint64_t>(offset);
+        const uint64_t end = begin + static_cast<uint64_t>(length);
+
+        for (const auto& slot : inFlightSlots_) {
+            if (slot.ticket == 0 || slotCompletedLocked(slot)) continue;
+            const auto& footprint = slot.memoryFootprint;
+            if (!footprint) {
+                // Missing metadata is never treated as a proof of independence.
+                if (write ? (slot.access.readsMemory || slot.access.writesMemory)
+                          : slot.access.writesMemory) return true;
+                continue;
+            }
+
+            if (write) {
+                if (footprint->unknownReads || footprint->unknownWrites) return true;
+                for (const auto range : footprint->reads)
+                    if (memoryRangesOverlap(begin, end, range)) return true;
+                for (const auto range : footprint->writes)
+                    if (memoryRangesOverlap(begin, end, range)) return true;
+            } else {
+                if (footprint->unknownWrites) return true;
+                for (const auto range : footprint->writes)
+                    if (memoryRangesOverlap(begin, end, range)) return true;
+            }
+        }
+        return false;
+    }
+
     void refreshStitchedRecordLocked(HotBlockRecord& record) const {
         if (record.stitchedPipelineHandle == 0 ||
             record.snapshot.state != HotBlockState::Compiling || !stitchCompiler_) return;
@@ -951,6 +1007,69 @@ private:
         record.snapshot.diagnostic.clear();
     }
 
+    [[nodiscard]] bool evictOneHotBlockLocked() {
+        std::vector<uint64_t> excluded;
+        try {
+            excluded.reserve(hotBlocks_->records.size() + inFlightSlots_.size());
+            for (auto& [handle, record] : hotBlocks_->records) {
+                refreshStitchedRecordLocked(record);
+                if (record.snapshot.state == HotBlockState::Compiling)
+                    excluded.push_back(handle);
+            }
+            for (const auto& slot : inFlightSlots_) {
+                if (slot.ticket != 0 && !slotCompletedLocked(slot) && slot.hotBlockHandle != 0)
+                    excluded.push_back(slot.hotBlockHandle);
+            }
+        } catch (const std::exception&) {
+            return false;
+        }
+
+        for (;;) {
+            const uint64_t candidate = hotBlocks_->admission.leastRecentlyUsed(excluded);
+            if (candidate == 0) return false;
+            const auto found = hotBlocks_->records.find(candidate);
+            if (found == hotBlocks_->records.end()) {
+                (void)hotBlocks_->admission.erase(candidate);
+                continue;
+            }
+            hotBlocks_->records.erase(found);
+            return hotBlocks_->admission.erase(candidate);
+        }
+    }
+
+    [[nodiscard]] bool admitHotBlockLocked(
+        uint64_t contentHash,
+        exec::XECHotBlockModel model,
+        std::span<const MicroOp> program,
+        exec::XECHotBlockAdmissionResult& admission,
+        std::string& diagnostic) {
+        for (size_t attempt = 0; attempt <= descriptor_.maxHotBlocks; ++attempt) {
+            admission = hotBlocks_->admission.acquire(contentHash, model, program);
+            if (admission.succeeded()) return true;
+            if (admission.status != exec::XECHotBlockAdmissionStatus::EntryCapacityExceeded &&
+                admission.status != exec::XECHotBlockAdmissionStatus::InstructionBudgetExceeded) {
+                break;
+            }
+            if (!evictOneHotBlockLocked()) break;
+        }
+
+        switch (admission.status) {
+            case exec::XECHotBlockAdmissionStatus::EntryCapacityExceeded:
+                diagnostic = "Metal XEC hot-block cache has no evictable entry capacity";
+                break;
+            case exec::XECHotBlockAdmissionStatus::InstructionBudgetExceeded:
+                diagnostic = "Metal XEC hot-block cache has no evictable instruction budget";
+                break;
+            case exec::XECHotBlockAdmissionStatus::HandleSpaceExhausted:
+                diagnostic = "Metal XEC hot-block handle space exhausted";
+                break;
+            default:
+                diagnostic = "Metal XEC hot-block admission failed";
+                break;
+        }
+        return false;
+    }
+
     [[nodiscard]] bool prepareHotBlockImpl(std::span<const MicroOp> program,
                                            bool dataflowParallel,
                                            HotBlockHandle& handle,
@@ -970,28 +1089,25 @@ private:
             return false;
         }
 
+        std::shared_ptr<const exec::XIRMemoryFootprint> footprint;
+        try {
+            footprint = std::make_shared<const exec::XIRMemoryFootprint>(
+                exec::analyzeXIRMemoryFootprint(program));
+        } catch (const std::exception&) {
+            diagnostic = "failed to allocate Metal hot-block memory-footprint metadata";
+            return false;
+        }
+
         const auto model = dataflowParallel
             ? exec::XECHotBlockModel::MetalDataflow
             : exec::XECHotBlockModel::MetalHot;
         {
+            std::lock_guard sessionLock(mutex_);
+            retireCompletedSubmissionsLocked();
             std::lock_guard registryLock(hotBlocks_->mutex);
-            const auto admission = hotBlocks_->admission.acquire(
-                build.block.contentHash, model, program);
-            if (!admission.succeeded()) {
-                switch (admission.status) {
-                    case exec::XECHotBlockAdmissionStatus::EntryCapacityExceeded:
-                        diagnostic = "Metal XEC hot-block cache reached its entry limit";
-                        break;
-                    case exec::XECHotBlockAdmissionStatus::InstructionBudgetExceeded:
-                        diagnostic = "Metal XEC hot-block cache reached its instruction budget";
-                        break;
-                    case exec::XECHotBlockAdmissionStatus::HandleSpaceExhausted:
-                        diagnostic = "Metal XEC hot-block handle space exhausted";
-                        break;
-                    default:
-                        diagnostic = "Metal XEC hot-block admission failed";
-                        break;
-                }
+            exec::XECHotBlockAdmissionResult admission;
+            if (!admitHotBlockLocked(build.block.contentHash, model, program,
+                                     admission, diagnostic)) {
                 return false;
             }
             handle = admission.handle;
@@ -1024,6 +1140,7 @@ private:
                     .threadgroupWidth = build.block.threadgroupWidth,
                     .diagnostic = {},
                 };
+                record.memoryFootprint = footprint;
                 hotBlocks_->records.emplace(handle, std::move(record));
             } catch (const std::exception&) {
                 (void)hotBlocks_->admission.erase(handle);
@@ -1100,17 +1217,6 @@ private:
             diagnostic = "invalid Metal XEC indirect dispatch request";
             return false;
         }
-
-        const auto cached = record.indirectCommandsByCapacity.find(dispatchCapacity);
-        if (cached != record.indirectCommandsByCapacity.end()) {
-            if (slotIndex >= cached->second.bySlot.size()) {
-                diagnostic = "Metal XEC cached ICB slot count is inconsistent";
-                return false;
-            }
-            output = cached->second.bySlot[slotIndex];
-            return output != nil;
-        }
-
         if (record.pipeline == nil || !record.pipeline.supportIndirectCommandBuffers) {
             diagnostic = "Metal XEC hot-block pipeline cannot be encoded indirectly";
             return false;
@@ -1122,6 +1228,30 @@ private:
             return false;
         }
 
+        auto cached = record.indirectCommandsByCapacity.find(dispatchCapacity);
+        if (cached == record.indirectCommandsByCapacity.end()) {
+            ICBSet candidate;
+            candidate.dispatchCapacity = dispatchCapacity;
+            try {
+                candidate.bySlot.resize(inFlightSlots_.size());
+                const auto [inserted, didInsert] = record.indirectCommandsByCapacity.emplace(
+                    dispatchCapacity, std::move(candidate));
+                (void)didInsert;
+                cached = inserted;
+            } catch (const std::exception&) {
+                diagnostic = "failed to allocate Metal XEC bucketed ICB registry";
+                return false;
+            }
+        }
+        if (slotIndex >= cached->second.bySlot.size()) {
+            diagnostic = "Metal XEC cached ICB slot count is inconsistent";
+            return false;
+        }
+        if (cached->second.bySlot[slotIndex] != nil) {
+            output = cached->second.bySlot[slotIndex];
+            return true;
+        }
+
         MTLIndirectCommandBufferDescriptor* descriptor =
             [[MTLIndirectCommandBufferDescriptor alloc] init];
         descriptor.commandTypes = record.snapshot.dataflowParallel
@@ -1131,15 +1261,6 @@ private:
         descriptor.inheritPipelineState = NO;
         descriptor.maxKernelBufferBindCount = kHotBlockKernelBufferCount;
 
-        ICBSet candidate;
-        candidate.dispatchCapacity = dispatchCapacity;
-        try {
-            candidate.bySlot.reserve(inFlightSlots_.size());
-        } catch (const std::exception&) {
-            diagnostic = "failed to allocate Metal XEC bucketed ICB registry";
-            return false;
-        }
-
         NSUInteger executionWidth = record.pipeline.threadExecutionWidth;
         if (executionWidth == 0) executionWidth = 1;
         executionWidth = std::min(executionWidth,
@@ -1148,54 +1269,41 @@ private:
             1, std::min<NSUInteger>(executionWidth,
                                     static_cast<NSUInteger>(dispatchCapacity)));
 
-        for (const auto& slot : inFlightSlots_) {
-            id<MTLIndirectCommandBuffer> icb =
-                [device_ newIndirectCommandBufferWithDescriptor:descriptor
-                                                maxCommandCount:1
-                                                        options:0];
-            if (icb == nil) {
-                diagnostic = "failed to allocate Metal XEC bucketed indirect command buffer";
-                return false;
-            }
-            id<MTLIndirectComputeCommand> command = [icb indirectComputeCommandAtIndex:0];
-            if (command == nil) {
-                diagnostic = "failed to acquire Metal XEC indirect compute command";
-                return false;
-            }
-            [command setComputePipelineState:record.pipeline];
-            [command setKernelBuffer:stateBuffer_ offset:0 atIndex:0];
-            [command setKernelBuffer:memoryBuffer_ offset:0 atIndex:1];
-            [command setKernelBuffer:slot.contextIndices offset:0 atIndex:2];
-            [command setKernelBuffer:slot.batchDescriptor offset:0 atIndex:3];
-            if (record.stitchedProgramBuffer != nil)
-                [command setKernelBuffer:record.stitchedProgramBuffer offset:0 atIndex:4];
-
-            if (record.snapshot.dataflowParallel) {
-                [command concurrentDispatchThreadgroups:MTLSizeMake(dispatchCapacity, 1, 1)
-                                     threadsPerThreadgroup:MTLSizeMake(
-                                         record.snapshot.threadgroupWidth, 1, 1)];
-            } else {
-                [command concurrentDispatchThreads:MTLSizeMake(dispatchCapacity, 1, 1)
-                                  threadsPerThreadgroup:MTLSizeMake(
-                                      serialThreadsPerGroup, 1, 1)];
-            }
-            candidate.bySlot.push_back(icb);
-        }
-
-        try {
-            const auto [inserted, didInsert] = record.indirectCommandsByCapacity.emplace(
-                dispatchCapacity, std::move(candidate));
-            (void)didInsert;
-            if (slotIndex >= inserted->second.bySlot.size()) {
-                diagnostic = "Metal XEC bucketed ICB slot count is inconsistent";
-                return false;
-            }
-            output = inserted->second.bySlot[slotIndex];
-        } catch (const std::exception&) {
-            diagnostic = "failed to retain Metal XEC bucketed ICB set";
+        const auto& slot = inFlightSlots_[slotIndex];
+        id<MTLIndirectCommandBuffer> icb =
+            [device_ newIndirectCommandBufferWithDescriptor:descriptor
+                                            maxCommandCount:1
+                                                    options:0];
+        if (icb == nil) {
+            diagnostic = "failed to allocate Metal XEC bucketed indirect command buffer";
             return false;
         }
-        return output != nil;
+        id<MTLIndirectComputeCommand> command = [icb indirectComputeCommandAtIndex:0];
+        if (command == nil) {
+            diagnostic = "failed to acquire Metal XEC indirect compute command";
+            return false;
+        }
+        [command setComputePipelineState:record.pipeline];
+        [command setKernelBuffer:stateBuffer_ offset:0 atIndex:0];
+        [command setKernelBuffer:memoryBuffer_ offset:0 atIndex:1];
+        [command setKernelBuffer:slot.contextIndices offset:0 atIndex:2];
+        [command setKernelBuffer:slot.batchDescriptor offset:0 atIndex:3];
+        if (record.stitchedProgramBuffer != nil)
+            [command setKernelBuffer:record.stitchedProgramBuffer offset:0 atIndex:4];
+
+        if (record.snapshot.dataflowParallel) {
+            [command concurrentDispatchThreadgroups:MTLSizeMake(dispatchCapacity, 1, 1)
+                                 threadsPerThreadgroup:MTLSizeMake(
+                                     record.snapshot.threadgroupWidth, 1, 1)];
+        } else {
+            [command concurrentDispatchThreads:MTLSizeMake(dispatchCapacity, 1, 1)
+                              threadsPerThreadgroup:MTLSizeMake(
+                                  serialThreadsPerGroup, 1, 1)];
+        }
+
+        cached->second.bySlot[slotIndex] = icb;
+        output = icb;
+        return true;
     }
 
     [[nodiscard]] void* statePointer(size_t contextIndex) const noexcept {
@@ -1221,14 +1329,6 @@ private:
         if (ticket == 0) return false;
         const InFlightSlot* slot = findSlotLocked(ticket);
         return slot != nullptr && !slotCompletedLocked(*slot);
-    }
-
-    [[nodiscard]] bool hasOutstandingMemoryWriterLocked() const {
-        for (const auto& slot : inFlightSlots_) {
-            if (slot.ticket != 0 && slot.access.writesMemory && !slotCompletedLocked(slot))
-                return true;
-        }
-        return false;
     }
 
     [[nodiscard]] size_t inFlightCountLocked() const {
@@ -1270,7 +1370,15 @@ private:
 
     void releaseSlotOwnershipLocked(const InFlightSlot& slot) noexcept {
         if (slot.ticket == 0) return;
-        ownership_.release(slot.ticket, slotContextsLocked(slot), slot.access);
+        ownership_.release(slot.ticket, slotContextsLocked(slot), {});
+        memoryHazards_.release(slot.ticket);
+    }
+
+    void resetSlotMetadataLocked(InFlightSlot& slot) noexcept {
+        slot.ticket = 0;
+        slot.hotBlockHandle = 0;
+        slot.access = {};
+        slot.memoryFootprint.reset();
     }
 
     void retireSubmissionLocked(InFlightSlot& slot) {
@@ -1300,8 +1408,7 @@ private:
             // Completed telemetry is best-effort only. Ownership was already
             // released, and a history-allocation failure must never stall XEC.
         }
-        slot.ticket = 0;
-        slot.access = {};
+        resetSlotMetadataLocked(slot);
     }
 
     void retireCompletedSubmissionsLocked() {
@@ -1321,6 +1428,7 @@ private:
     id<MTLSharedEvent> completionEvent_ = nil;
     std::vector<InFlightSlot> inFlightSlots_;
     exec::XECInFlightOwnership ownership_;
+    exec::XECMemoryHazardTracker memoryHazards_;
     std::shared_ptr<HotBlockRegistry> hotBlocks_;
     std::unique_ptr<MetalStitchCompiler> stitchCompiler_;
     std::string stitchDiagnostic_;
