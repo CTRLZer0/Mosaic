@@ -5,6 +5,7 @@
  *
  * Module: bounded line-based AOT metadata codec and source stamping.
  * Changelog:
+ * - 2026-09-01: persist optional multi-source producer freshness tokens.
  * - 2026-09-01: publish through the shared core atomic-file transaction.
  * - 2026-09-01: share atomic metadata publication with translated AOT caches.
  * - 2026-08-30: initial shared metadata contract.
@@ -21,6 +22,7 @@ namespace mosaic::aot {
 namespace {
 
 constexpr size_t kMetadataMaxBytes = 4096;
+constexpr size_t kProducerTokenMaxBytes = 1024;
 
 core::Status failure(core::StatusCode code, std::string_view message) {
     return core::Status::error(code, message);
@@ -35,6 +37,21 @@ bool parseInteger(std::string_view value, T& out) noexcept {
     const auto result = std::from_chars(begin, end, parsed);
     if (result.ec != std::errc{} || result.ptr != end) return false;
     out = parsed;
+    return true;
+}
+
+bool validProducerToken(std::string_view token) noexcept {
+    if (token.size() > kProducerTokenMaxBytes) return false;
+    for (const unsigned char character : token) {
+        const bool alphaNumeric =
+            (character >= 'a' && character <= 'z') ||
+            (character >= 'A' && character <= 'Z') ||
+            (character >= '0' && character <= '9');
+        if (!alphaNumeric && character != '.' && character != '_' &&
+            character != '-' && character != ':') {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -61,9 +78,13 @@ core::Status aotSourceStamp(const std::filesystem::path& path, AOTSourceStamp& s
 }
 
 std::string encodeAOTMetadata(const AOTMetadata& metadata) {
-    return "format=" + std::to_string(metadata.formatVersion) + "\n" +
-           "source_size=" + std::to_string(metadata.source.size) + "\n" +
-           "source_modified=" + std::to_string(metadata.source.modifiedTicks) + "\n";
+    std::string text = "format=" + std::to_string(metadata.formatVersion) + "\n" +
+                       "source_size=" + std::to_string(metadata.source.size) + "\n" +
+                       "source_modified=" + std::to_string(metadata.source.modifiedTicks) + "\n";
+    if (!metadata.producerToken.empty()) {
+        text += "producer_token=" + metadata.producerToken + "\n";
+    }
+    return text;
 }
 
 bool decodeAOTMetadata(std::string_view text, AOTMetadata& metadata) noexcept {
@@ -73,6 +94,7 @@ bool decodeAOTMetadata(std::string_view text, AOTMetadata& metadata) noexcept {
     bool haveFormat = false;
     bool haveSize = false;
     bool haveModified = false;
+    bool haveProducerToken = false;
     size_t offset = 0;
     while (offset < text.size()) {
         const size_t end = text.find('\n', offset);
@@ -94,6 +116,10 @@ bool decodeAOTMetadata(std::string_view text, AOTMetadata& metadata) noexcept {
             } else if (key == "source_modified") {
                 if (haveModified || !parseInteger(value, parsed.source.modifiedTicks)) return false;
                 haveModified = true;
+            } else if (key == "producer_token") {
+                if (haveProducerToken || !validProducerToken(value)) return false;
+                parsed.producerToken.assign(value);
+                haveProducerToken = true;
             } else {
                 return false;
             }
@@ -103,7 +129,7 @@ bool decodeAOTMetadata(std::string_view text, AOTMetadata& metadata) noexcept {
     }
 
     if (!haveFormat || !haveSize || !haveModified || parsed.formatVersion == 0) return false;
-    metadata = parsed;
+    metadata = std::move(parsed);
     return true;
 }
 
@@ -121,14 +147,20 @@ bool loadAOTMetadata(const std::filesystem::path& path, AOTMetadata& metadata) n
 }
 
 bool aotMetadataMatches(const AOTMetadata& metadata, const AOTSourceStamp& source,
-                        uint32_t requiredFormatVersion) noexcept {
+                        uint32_t requiredFormatVersion,
+                        std::string_view requiredProducerToken) noexcept {
     return metadata.formatVersion == requiredFormatVersion &&
            metadata.source.size == source.size &&
-           metadata.source.modifiedTicks == source.modifiedTicks;
+           metadata.source.modifiedTicks == source.modifiedTicks &&
+           metadata.producerToken == requiredProducerToken;
 }
 
 core::Status writeAOTMetadataAtomically(const std::filesystem::path& path,
                                         const AOTMetadata& metadata) {
+    if (!validProducerToken(metadata.producerToken)) {
+        return failure(core::StatusCode::InvalidFormat,
+                       "AOT producer freshness token is invalid");
+    }
     const std::string contents = encodeAOTMetadata(metadata);
     if (contents.size() > kMetadataMaxBytes) {
         return failure(core::StatusCode::InvalidFormat, "AOT metadata exceeds size limit");
