@@ -6,20 +6,12 @@
  */
 #include <mosaic/exec/XECProfiler.h>
 
+#include <mosaic/core/CheckedArithmetic.h>
+
 #include <algorithm>
-#include <limits>
 #include <mutex>
 
 namespace mosaic::exec {
-namespace {
-
-template <typename T>
-[[nodiscard]] T saturatingAdd(T lhs, T rhs) noexcept {
-    const T maximum = std::numeric_limits<T>::max();
-    return rhs > maximum - lhs ? maximum : static_cast<T>(lhs + rhs);
-}
-
-}  // namespace
 
 bool XECProfiler::registerBlock(XECBlockKey key,
                                 std::span<const XIRInstruction> program) {
@@ -53,16 +45,16 @@ bool XECProfiler::recordExecution(XECBlockKey key,
     if (found == blocks_.end()) return false;
 
     auto& telemetry = found->second;
-    telemetry.executionCount = saturatingAdd<uint64_t>(telemetry.executionCount, 1);
-    telemetry.executedInstructions = saturatingAdd<uint64_t>(
+    telemetry.executionCount = core::saturatingAdd<uint64_t>(telemetry.executionCount, 1);
+    telemetry.executedInstructions = core::saturatingAdd<uint64_t>(
         telemetry.executedInstructions, executedInstructions);
     telemetry.maximumReadyContexts = std::max(telemetry.maximumReadyContexts, readyContexts);
     telemetry.metalProgramResident = metalProgramResident;
 
     if (metalExecution)
-        telemetry.metalExecutions = saturatingAdd<uint64_t>(telemetry.metalExecutions, 1);
+        telemetry.metalExecutions = core::saturatingAdd<uint64_t>(telemetry.metalExecutions, 1);
     else
-        telemetry.cpuExecutions = saturatingAdd<uint64_t>(telemetry.cpuExecutions, 1);
+        telemetry.cpuExecutions = core::saturatingAdd<uint64_t>(telemetry.cpuExecutions, 1);
     return true;
 }
 
