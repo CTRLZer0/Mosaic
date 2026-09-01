@@ -12,10 +12,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 #include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationProfile.h>
+#include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MappedImage.h>
 
 namespace mosaic::dbt {
@@ -54,13 +56,21 @@ public:
                                               uint64_t guestLoadAddress,
                                               X86AOTCompileReport& report) const;
 
-    /// Core producer entry point for dependency-graph preparation. The caller
-    /// may materialize and relocate/fix up the guest image exactly once before
-    /// translation; this method never reopens the Mach-O source path.
     core::Status compileMappedImageUnpublished(const loader::MappedImage& image,
                                                const std::string& unpublishedPath,
                                                TranslatedAOTImageRole role,
                                                X86AOTCompileReport& report) const;
+
+    /// Graph preparation may discover code before applying destructive chained
+    /// fixups, then pass those immutable seed addresses to the relocated image.
+    /// This avoids reparsing already-consumed dyld pointer chains.
+    core::Status compileMappedImageUnpublished(
+        const loader::MappedImage& image,
+        const std::vector<loader::MachOCodeSeed>& staticSeeds,
+        const loader::MachOCodeDiscoveryReport& discoveryReport,
+        const std::string& unpublishedPath,
+        TranslatedAOTImageRole role,
+        X86AOTCompileReport& report) const;
 };
 
 }  // namespace mosaic::dbt
