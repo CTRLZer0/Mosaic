@@ -14,6 +14,8 @@
  * with an SDK that declares the official Metal 4 interfaces.
  *
  * Changelog:
+ * - 2026-09-01: reuse core checked arithmetic and Mosaic's process-wide Metal
+ *   device; release stitched compiler artifacts with the final session owner.
  * - 2026-09-01: add range-aware memory hazards, backend-safe LRU eviction and
  *   lazy per-slot ICB materialization to bound long-running dynamic workloads.
  * - 2026-09-01: route operand-independent function-stitched pipelines through
@@ -34,6 +36,7 @@
 #include <mosaic/gpuexec/MetalHotBlock.h>
 #include <mosaic/gpuexec/MetalStitchCompiler.h>
 
+#include <mosaic/core/CheckedArithmetic.h>
 #include <mosaic/exec/XECBatchGeometry.h>
 #include <mosaic/exec/XECHotBlockAdmission.h>
 #include <mosaic/exec/XECInFlightOwnership.h>
@@ -41,6 +44,7 @@
 #include <mosaic/exec/XECStitchPlan.h>
 #include <mosaic/exec/XIRAnalysis.h>
 #include <mosaic/exec/XIRMemoryFootprint.h>
+#include <mosaic/graphics/GraphicsBridge.h>
 
 #include "MetalXIRKernelSource.h"
 
@@ -74,16 +78,6 @@ struct alignas(8) XECMetalBatchDescriptor {
 
 static_assert(sizeof(XECMetalBatchDescriptor) == 16);
 static_assert(alignof(XECMetalBatchDescriptor) == 8);
-
-[[nodiscard]] bool checkedMultiply(size_t lhs, size_t rhs, size_t& result) noexcept {
-    if (lhs != 0 && rhs > std::numeric_limits<size_t>::max() / lhs) return false;
-    result = lhs * rhs;
-    return true;
-}
-
-[[nodiscard]] bool rangeFits(size_t offset, size_t length, size_t total) noexcept {
-    return offset <= total && length <= total - offset;
-}
 
 [[nodiscard]] bool memoryRangesOverlap(uint64_t lhsBegin,
                                        uint64_t lhsEnd,
@@ -226,9 +220,10 @@ struct RetiredSubmission {
 class MetalSessionRuntime {
 public:
     MetalSessionRuntime() {
-        device_ = MTLCreateSystemDefaultDevice();
+        device_ = (__bridge id<MTLDevice>)
+            graphics::GraphicsBridge::nativeMetalDevice();
         if (device_ == nil) {
-            diagnostic_ = "MTLCreateSystemDefaultDevice returned nil";
+            diagnostic_ = "Mosaic shared Metal device is unavailable";
             return;
         }
         queue_ = [device_ newCommandQueue];
@@ -293,9 +288,9 @@ public:
         size_t programBytes = 0;
         size_t stateBytes = 0;
         size_t contextIndexBytes = 0;
-        if (!checkedMultiply(descriptor_.maxProgramInstructions, sizeof(MicroOp), programBytes) ||
-            !checkedMultiply(descriptor_.contextCount, sizeof(MachineState), stateBytes) ||
-            !checkedMultiply(descriptor_.contextCount, sizeof(uint32_t), contextIndexBytes)) {
+        if (!core::checkedMultiply(descriptor_.maxProgramInstructions, sizeof(MicroOp), programBytes) ||
+            !core::checkedMultiply(descriptor_.contextCount, sizeof(MachineState), stateBytes) ||
+            !core::checkedMultiply(descriptor_.contextCount, sizeof(uint32_t), contextIndexBytes)) {
             diagnostic_ = "persistent XEC session size overflow";
             return;
         }
@@ -379,7 +374,7 @@ public:
         programWritesMemory_ = exec::analyzeXIR(program).writesMemory();
 
         size_t stateBytes = 0;
-        if (!checkedMultiply(descriptor_.contextCount, sizeof(MachineState), stateBytes)) {
+        if (!core::checkedMultiply(descriptor_.contextCount, sizeof(MachineState), stateBytes)) {
             diagnostic = "XEC state buffer size overflow";
             return false;
         }
@@ -394,7 +389,7 @@ public:
         std::lock_guard lock(mutex_);
         retireCompletedSubmissionsLocked();
         if (!ready_ ||
-            !rangeFits(offset, source.size(), descriptor_.guestMemoryBytes) ||
+            !core::rangeFits(offset, source.size(), descriptor_.guestMemoryBytes) ||
             memoryRangeConflictsOutstandingLocked(offset, source.size(), true)) return false;
         if (!source.empty()) {
             auto* destination = static_cast<std::byte*>(memoryBuffer_.contents) + offset;
@@ -408,7 +403,7 @@ public:
                                   std::span<std::byte> destination) const override {
         std::lock_guard lock(mutex_);
         if (!ready_ ||
-            !rangeFits(offset, destination.size(), descriptor_.guestMemoryBytes) ||
+            !core::rangeFits(offset, destination.size(), descriptor_.guestMemoryBytes) ||
             memoryRangeConflictsOutstandingLocked(offset, destination.size(), false)) return false;
         if (!destination.empty()) {
             const auto* source = static_cast<const std::byte*>(memoryBuffer_.contents) + offset;
@@ -1032,6 +1027,27 @@ private:
                 (void)hotBlocks_->admission.erase(candidate);
                 continue;
             }
+
+            const MetalStitchedHandle stitchedHandle = found->second.stitchedPipelineHandle;
+            if (stitchedHandle != 0 && stitchCompiler_) {
+                bool sharedByAnotherRecord = false;
+                for (const auto& [otherHandle, other] : hotBlocks_->records) {
+                    if (otherHandle != candidate &&
+                        other.stitchedPipelineHandle == stitchedHandle) {
+                        sharedByAnotherRecord = true;
+                        break;
+                    }
+                }
+                if (!sharedByAnotherRecord) {
+                    const auto stitched = stitchCompiler_->snapshot(stitchedHandle);
+                    if (stitched.state != MetalStitchedState::Missing &&
+                        !stitchCompiler_->release(stitchedHandle)) {
+                        excluded.push_back(candidate);
+                        continue;
+                    }
+                }
+            }
+
             hotBlocks_->records.erase(found);
             return hotBlocks_->admission.erase(candidate);
         }
@@ -1479,9 +1495,9 @@ std::unique_ptr<GPUExecutionSession> createGPUExecutionSessionV3(
     size_t programBytes = 0;
     size_t stateBytes = 0;
     size_t contextIndexBytes = 0;
-    if (!checkedMultiply(descriptor.maxProgramInstructions, sizeof(MicroOp), programBytes) ||
-        !checkedMultiply(descriptor.contextCount, sizeof(MachineState), stateBytes) ||
-        !checkedMultiply(descriptor.contextCount, sizeof(uint32_t), contextIndexBytes)) {
+    if (!core::checkedMultiply(descriptor.maxProgramInstructions, sizeof(MicroOp), programBytes) ||
+        !core::checkedMultiply(descriptor.contextCount, sizeof(MachineState), stateBytes) ||
+        !core::checkedMultiply(descriptor.contextCount, sizeof(uint32_t), contextIndexBytes)) {
         diagnostic = "persistent XEC session descriptor overflows size limits";
         return nullptr;
     }
