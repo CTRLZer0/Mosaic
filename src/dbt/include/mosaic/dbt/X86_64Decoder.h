@@ -49,6 +49,11 @@ enum class X86Opcode : uint8_t {
     MoveLoad64,
     MoveStore64,
     Lea64,
+    Add64,
+    Subtract64,
+    And64,
+    Or64,
+    Xor64,
     Compare64,
     CompareImmediate64,
     Test64,
@@ -73,6 +78,7 @@ struct X86Instruction {
     uint64_t target = 0;
     bool hasMemoryOperand = false;
     bool memoryIsDestination = false;
+    bool hasImmediateOperand = false;
     X86MemoryAddress memory;
     X86Condition condition = X86Condition::Equal;
 };
