@@ -15,7 +15,9 @@
 
 namespace mosaic::dbt {
 
-constexpr uint32_t kTranslatedAOTCacheVersion = 1;
+// Bump whenever the translator semantics or executable carrier contract change
+// without requiring an on-disk TranslatedAOT layout version bump.
+constexpr uint32_t kTranslatedAOTCacheVersion = 2;
 
 struct TranslatedAOTPreparationResult {
     std::string imagePath;
