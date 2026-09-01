@@ -111,7 +111,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
                 [
                     compiler,
                     "-std=c11",
-                    "-D_DARWIN_C_SOURCE",
+                    "-D_XOPEN_SOURCE=700",
                     "-I",
                     str(ROOT / "src/compatibility/shims/ios/system"),
                     str(harness),
