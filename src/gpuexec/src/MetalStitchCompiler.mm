@@ -8,6 +8,8 @@
  * shapes. Primitive MSL is compiled once per process; individual dynamic blocks
  * compile only a function-stitching graph while operands remain descriptor data.
  * Changelog:
+ * - 2026-09-01: reuse Mosaic's process-wide Metal device and support explicit
+ *   release so the session LRU and stitched pipeline cache share one lifetime.
  * - 2026-09-01: initial asynchronous Metal function-stitching compiler.
  */
 #import <Foundation/Foundation.h>
@@ -17,6 +19,7 @@
 
 #include <mosaic/exec/XECStitchCache.h>
 #include <mosaic/exec/XECStitchPlan.h>
+#include <mosaic/graphics/GraphicsBridge.h>
 
 #include <array>
 #include <limits>
@@ -276,9 +279,10 @@ class MetalStitchRuntime {
 public:
     MetalStitchRuntime() {
         if (@available(macOS 12.0, iOS 15.0, tvOS 15.0, *)) {
-            device_ = MTLCreateSystemDefaultDevice();
+            device_ = (__bridge id<MTLDevice>)
+                graphics::GraphicsBridge::nativeMetalDevice();
             if (device_ == nil) {
-                diagnostic_ = "MTLCreateSystemDefaultDevice returned nil";
+                diagnostic_ = "Mosaic shared Metal device is unavailable";
                 return;
             }
 
@@ -451,6 +455,15 @@ public:
             return nullptr;
         }
         return (__bridge void*)found->second.pipeline;
+    }
+
+    bool release(MetalStitchedHandle handle) noexcept override {
+        std::lock_guard lock(registry_->mutex);
+        const auto found = registry_->records.find(handle);
+        if (found == registry_->records.end()) return false;
+        if (found->second.snapshot.state == MetalStitchedState::Compiling) return false;
+        registry_->records.erase(found);
+        return true;
     }
 
 private:
