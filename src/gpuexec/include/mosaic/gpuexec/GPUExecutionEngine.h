@@ -8,6 +8,8 @@
  * live in mosaic::exec so CPU, DBT, AOT and multiple Metal submission models
  * share one ABI.
  * Changelog:
+ * - 2026-09-01: retire the duplicate one-shot engine; persistent sessions are
+ *   the sole Metal execution state owner and capability source.
  * - 2026-09-01: expose simultaneous classic-Metal/Metal-4 capabilities and backend-aware submit.
  * - 2026-09-01: expose operand-independent Metal function-stitching preparation.
  * - 2026-09-01: expose bounded per-session hot-block/code-cache residency.
@@ -34,7 +36,6 @@ using Opcode = exec::XIROpcode;
 using MicroOp = exec::XIRInstruction;
 using ExecutionStatus = exec::XECStatus;
 using MachineState = exec::XECMachineState;
-using RunRequest = exec::XECExecutionRequest;
 using RunResult = exec::XECExecutionResult;
 using HotBlockHandle = uint64_t;
 
@@ -218,24 +219,12 @@ public:
     [[nodiscard]] virtual SessionSnapshot snapshot() const = 0;
 };
 
+/// Returns the capabilities of the actual persistent Metal runtime. This is the
+/// only XEC Metal capability source; no throwaway one-shot pipeline is created.
+[[nodiscard]] Capabilities queryGPUExecutionCapabilities();
+
 [[nodiscard]] std::unique_ptr<GPUExecutionSession> createGPUExecutionSession(
     const SessionDescriptor& descriptor,
     std::string& diagnostic);
-
-class GPUExecutionEngine {
-public:
-    virtual ~GPUExecutionEngine() = default;
-
-    [[nodiscard]] virtual Capabilities capabilities() const = 0;
-    [[nodiscard]] virtual RunResult run(const RunRequest& request) = 0;
-
-    [[nodiscard]] std::unique_ptr<GPUExecutionSession> createSession(
-        const SessionDescriptor& descriptor,
-        std::string& diagnostic) const {
-        return createGPUExecutionSession(descriptor, diagnostic);
-    }
-
-    [[nodiscard]] static std::unique_ptr<GPUExecutionEngine> create();
-};
 
 }  // namespace mosaic::gpuexec
