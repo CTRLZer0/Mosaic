@@ -77,6 +77,11 @@ core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
     return dataProcessingRegister(0xaa000000U, rd, rn, rm, word);
 }
 
+core::Status AArch64Encoder::eor64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                   uint32_t& word) {
+    return dataProcessingRegister(0xca000000U, rd, rn, rm, word);
+}
+
 core::Status AArch64Encoder::addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                            uint32_t& word) {
     return addRegisterShifted64(rd, rn, rm, 0U, word);
@@ -95,6 +100,11 @@ core::Status AArch64Encoder::addRegisterShifted64(uint8_t rd, uint8_t rn,
            (static_cast<uint32_t>(leftShift) << 10U) |
            (static_cast<uint32_t>(rn) << 5U) | rd;
     return core::Status::ok();
+}
+
+core::Status AArch64Encoder::addsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0xab000000U, rd, rn, rm, word);
 }
 
 core::Status AArch64Encoder::subsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
