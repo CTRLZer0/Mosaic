@@ -163,6 +163,7 @@ core::Status DarwinX86Runtime::run(TranslatedExecutionSession& session,
         result.guestPC = state.guestPC;
         if (decision.action == DispatchAction::RuntimeExit) {
             result.reason = DarwinX86StopReason::RuntimeExit;
+            result.runtimeExitKind = decision.runtimeExitKind;
             result.runtimeValue = state.host.gpr[rax];
             return core::Status::ok();
         }
