@@ -8,6 +8,7 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/gpuexec/MetalRuntimeCapabilities.h>
+#include <mosaic/graphics/GraphicsBridge.h>
 
 #ifndef MOSAIC_HAS_METAL4_XEC
 #define MOSAIC_HAS_METAL4_XEC 0
@@ -17,7 +18,8 @@ namespace mosaic::gpuexec {
 
 MetalRuntimeCapabilities queryMetalRuntimeCapabilities() {
     MetalRuntimeCapabilities result;
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLDevice> device = (__bridge id<MTLDevice>)
+        graphics::GraphicsBridge::nativeMetalDevice();
     if (device == nil) return result;
 
     result.classicMetalAPI = true;
@@ -42,8 +44,8 @@ MetalRuntimeCapabilities queryMetalRuntimeCapabilities() {
     }
 #endif
 
-    // Keep false until the Metal 4 runtime carries real XEC compute rather than
-    // only validating allocator/command-buffer lifetime and grouped commits.
+    // Keep false until the Metal 4 runtime carries real XEC compute through the
+    // same V3 ownership/ticket domain. API availability alone is not execution readiness.
     result.metal4XECSubmission = false;
     return result;
 }
