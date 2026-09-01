@@ -7,6 +7,8 @@
  * Module: Materializes validated Android ELF PT_LOAD images, establishes stable
  *         link addresses and applies dependency-scoped AArch64 relocations.
  * Changelog:
+ * - 2026-09-01: make loaded images move-only so host-derived loadBias stays valid.
+ * - 2026-09-01: retain one-shot constructor initialization state.
  * - 2026-09-01: initial materialize/link namespace contract.
  */
 #pragma once
@@ -29,6 +31,12 @@ struct AndroidNativeLibrarySourceView {
 };
 
 struct AndroidNativeLoadedLibrary {
+    AndroidNativeLoadedLibrary() = default;
+    AndroidNativeLoadedLibrary(const AndroidNativeLoadedLibrary&) = delete;
+    AndroidNativeLoadedLibrary& operator=(const AndroidNativeLoadedLibrary&) = delete;
+    AndroidNativeLoadedLibrary(AndroidNativeLoadedLibrary&&) noexcept = default;
+    AndroidNativeLoadedLibrary& operator=(AndroidNativeLoadedLibrary&&) noexcept = default;
+
     size_t planLibraryIndex = 0;
     AndroidNativeImageLayout layout;
 
@@ -44,9 +52,16 @@ struct AndroidNativeLoadedLibrary {
     AndroidNativeRelocationSet relocations;
     AndroidNativeRelocationReport relocationReport;
     bool relocated = false;
+    bool initialized = false;
 };
 
 struct AndroidNativeLoadedNamespace {
+    AndroidNativeLoadedNamespace() = default;
+    AndroidNativeLoadedNamespace(const AndroidNativeLoadedNamespace&) = delete;
+    AndroidNativeLoadedNamespace& operator=(const AndroidNativeLoadedNamespace&) = delete;
+    AndroidNativeLoadedNamespace(AndroidNativeLoadedNamespace&&) noexcept = default;
+    AndroidNativeLoadedNamespace& operator=(AndroidNativeLoadedNamespace&&) noexcept = default;
+
     AndroidNativeLinkPlan plan;
 
     /// Indexed exactly like plan.libraries.
