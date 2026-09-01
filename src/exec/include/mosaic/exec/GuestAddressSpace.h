@@ -22,6 +22,7 @@ enum class GuestMemoryRegionKind : uint8_t {
     Stack,
     Heap,
     TLS,
+    ImportBridge,
     Anonymous,
 };
 
@@ -35,11 +36,7 @@ struct GuestAddressRange {
 };
 
 struct GuestAddressPolicy {
-    /// Number of implemented virtual-address bits. A value of 64 accepts the
-    /// complete uint64_t domain (subject to range-overflow checks).
     uint8_t virtualAddressBits = 64;
-    /// Restrict allocations to the positive/low canonical half. This is the
-    /// normal userspace policy for x86-64 Darwin and Linux.
     bool lowCanonicalHalfOnly = false;
 
     static GuestAddressPolicy x86_64User48() noexcept {
@@ -54,8 +51,6 @@ struct GuestMemoryRegion {
     GuestMemoryRegionKind kind = GuestMemoryRegionKind::Anonymous;
 };
 
-/// Pre-launch deterministic guest-VA allocator. It owns no host memory and is
-/// therefore usable by AOT compilers before a runner exists.
 class GuestAddressLayoutPlanner {
 public:
     static core::Status create(GuestAddressPolicy policy,
