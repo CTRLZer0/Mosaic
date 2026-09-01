@@ -42,7 +42,7 @@ int main() {
     config.logicalCPUs = 2;
     config.cacheLineSize = 64;
     config.memorySize = uint64_t{768} * 1024U * 1024U;
-    config.cpuCapabilities = 0x00008000U; // kUP bit will be retained, CPU count normalized.
+    config.cpuCapabilities = 0x00008000U; // Deliberately inconsistent kUP input.
 
     assert(Darwin32Commpage::install(memory, config));
     assert(memory.validate(Darwin32Commpage::kAddress,
@@ -54,7 +54,9 @@ int main() {
     assert(memory.read(Darwin32Commpage::kAddress, std::span<uint8_t>(page)));
     assert(get16(page, 0x01EU) == Darwin32Commpage::kLayoutVersion);
     assert(page[0x022U] == 2U);
-    assert(((get32(page, 0x020U) >> 16U) & 0xFFU) == 2U);
+    const uint32_t capabilities = get32(page, 0x020U);
+    assert(((capabilities >> 16U) & 0xFFU) == 2U);
+    assert((capabilities & 0x00008000U) == 0U); // kUP cleared for multi-CPU personality.
     assert(page[0x024U] == 12U);
     assert(get16(page, 0x026U) == 64U);
     assert(page[0x034U] == 2U);
@@ -63,10 +65,17 @@ int main() {
     assert(page[0x037U] == 12U);
     assert(get64(page, 0x038U) == config.memorySize);
 
-    // The guest-visible page becomes immutable after installation.
     const std::array<uint8_t, 1> mutation = {0xFFU};
     assert(!memory.write(Darwin32Commpage::kAddress,
                          std::span<const uint8_t>(mutation)));
+
+    GuestAddressSpace singleCpuMemory;
+    Darwin32CommpageConfig single;
+    assert(Darwin32Commpage::install(singleCpuMemory, single));
+    std::array<uint8_t, Darwin32Commpage::kSize> singlePage{};
+    assert(singleCpuMemory.read(Darwin32Commpage::kAddress,
+                                std::span<uint8_t>(singlePage)));
+    assert((get32(singlePage, 0x020U) & 0x00008000U) != 0U);
 
     GuestAddressSpace badMemory;
     Darwin32CommpageConfig invalid = config;
