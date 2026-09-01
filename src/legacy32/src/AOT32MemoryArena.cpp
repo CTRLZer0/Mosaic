@@ -43,6 +43,13 @@ uint64_t alignUp(uint64_t value, uint64_t alignment) {
     return (value + alignment - 1U) & ~(alignment - 1U);
 }
 
+bool rangeFits32(uint32_t address, size_t size) {
+    if (size == 0U) return false;
+    if (size > std::numeric_limits<uint32_t>::max()) return false;
+    return static_cast<uint64_t>(address) + static_cast<uint64_t>(size) <=
+           GuestAddressSpace::kAddressSpaceSize;
+}
+
 core::Status protectRange(uint8_t* base,
                           uint64_t byteOffset,
                           uint64_t byteSize,
@@ -109,9 +116,14 @@ void AOT32MemoryArena::release() {
         base_ = nullptr;
     }
     hostPageSize_ = 0;
+    regions_.clear();
 }
 
 core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
+    // populate() defines a complete generation snapshot. Re-reserving avoids
+    // retaining stale bytes or host-page permissions if a caller reuses the
+    // object for another guest generation.
+    if (base_ != nullptr) release();
     auto status = reserve();
     if (!status) return status;
 
@@ -206,6 +218,73 @@ core::Status AOT32MemoryArena::populate(const GuestAddressSpace& source) {
         if (!status) return status;
     }
 
+    // Preserve the guest-granular permissions separately from the host-page
+    // union. Runtime services validate against this table so a writable neighbor
+    // sharing a 16-KiB host page never grants writes to a guest read-only region.
+    regions_ = regions;
+    return core::Status::ok();
+}
+
+const MemoryRegionInfo* AOT32MemoryArena::findRegion(uint32_t address,
+                                                      size_t size) const {
+    if (base_ == nullptr || !rangeFits32(address, size)) return nullptr;
+    const uint64_t end = static_cast<uint64_t>(address) + size;
+    for (const auto& region : regions_) {
+        const uint64_t regionEnd = static_cast<uint64_t>(region.address) + region.size;
+        if (address >= region.address && end <= regionEnd) return &region;
+    }
+    return nullptr;
+}
+
+core::Status AOT32MemoryArena::validate(uint32_t address, size_t size,
+                                        MemoryAccess access) const {
+    if (size == 0U) return core::Status::ok();
+    const MemoryRegionInfo* region = findRegion(address, size);
+    if (region == nullptr || !hasAccess(region->access, access)) {
+        return invalid("AOT32 arena range does not satisfy requested guest access");
+    }
+    return core::Status::ok();
+}
+
+core::Status AOT32MemoryArena::read(uint32_t address,
+                                    std::span<uint8_t> out) const {
+    if (out.empty()) return core::Status::ok();
+    auto status = validate(address, out.size(), MemoryAccess::Read);
+    if (!status) return status;
+    std::memcpy(out.data(), base_ + address, out.size());
+    return core::Status::ok();
+}
+
+core::Status AOT32MemoryArena::write(uint32_t address,
+                                     std::span<const uint8_t> data) {
+    if (data.empty()) return core::Status::ok();
+    auto status = validate(address, data.size(), MemoryAccess::Write);
+    if (!status) return status;
+    std::memcpy(base_ + address, data.data(), data.size());
+    return core::Status::ok();
+}
+
+core::Status AOT32MemoryArena::readCString(uint32_t address,
+                                           size_t maximumBytes,
+                                           std::string& out) const {
+    out.clear();
+    if (maximumBytes == 0U || !rangeFits32(address, maximumBytes)) {
+        return invalid("AOT32 arena C string range is invalid");
+    }
+    const MemoryRegionInfo* region = findRegion(address, 1U);
+    if (region == nullptr || !hasAccess(region->access, MemoryAccess::Read)) {
+        return invalid("AOT32 arena C string starts in unreadable guest memory");
+    }
+
+    const uint64_t regionEnd = static_cast<uint64_t>(region->address) + region->size;
+    const size_t available = static_cast<size_t>(regionEnd - address);
+    const size_t limit = std::min(maximumBytes, available);
+    const char* begin = reinterpret_cast<const char*>(base_ + address);
+    const char* terminator = static_cast<const char*>(std::memchr(begin, '\0', limit));
+    if (terminator == nullptr) {
+        return invalid("AOT32 arena C string is not terminated in the validated region");
+    }
+    out.assign(begin, terminator);
     return core::Status::ok();
 }
 
