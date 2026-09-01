@@ -17,6 +17,10 @@ constexpr uint8_t kAArch64DynamicTargetRegister = 16;
 constexpr uint8_t kAArch64AddressScratchRegister = 17;
 
 // x18 is intentionally untouched on Apple platforms: it is platform-reserved.
+// x25 is callee-saved under AAPCS64; the invocation thunk declares it clobbered
+// so the host compiler preserves its own value while translated fragments may
+// use it as a transient RMW/data scratch register.
+constexpr uint8_t kAArch64ValueScratchRegister = 25;
 constexpr uint8_t kAArch64InvokerFrameRegister = 26;
 constexpr uint8_t kAArch64InvokerCodeRegister = 27;
 constexpr uint8_t kAArch64GuestAddressBiasRegister = 28;
