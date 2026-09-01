@@ -49,6 +49,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_hot_block_admission_test PRIVATE mosaic::exec)
     add_test(NAME xec_hot_block_admission_contracts COMMAND mosaic_xec_hot_block_admission_test)
 
+    add_executable(mosaic_xec_trace_planner_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_trace_planner_test.cpp")
+    target_link_libraries(mosaic_xec_trace_planner_test PRIVATE mosaic::exec)
+    add_test(NAME xec_trace_planner_contracts COMMAND mosaic_xec_trace_planner_test)
+
     add_executable(mosaic_xec_stitch_plan_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_stitch_plan_test.cpp")
     target_link_libraries(mosaic_xec_stitch_plan_test PRIVATE mosaic::exec)
