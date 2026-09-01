@@ -140,7 +140,7 @@ int main() {
     elf.dynamic.stringTableVirtualAddress = kBase + stringOffset;
     elf.dynamic.stringTableSize = 32;
     bytes[stringOffset] = 0;
-    const std::string symbolName = "Java_com_example_Main_nativeRun";
+    const std::string symbolName = "Java_Main_nativeRun";
     for (size_t index = 0; index < symbolName.size(); ++index) {
         bytes[stringOffset + 1 + index] = static_cast<uint8_t>(symbolName[index]);
     }
