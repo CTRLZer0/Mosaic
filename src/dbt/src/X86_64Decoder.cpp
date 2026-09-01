@@ -7,6 +7,7 @@
 
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace mosaic::dbt {
 namespace {
@@ -101,6 +102,9 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
     const bool rexB = (rex & 0x01U) != 0;
 
     if (opcode == 0x90) {
+        // REX.B + 90 is an XCHG encoding, not a NOP. Keep the first frontend
+        // deliberately strict instead of silently dropping register effects.
+        if (rex != 0) return unsupported("REX-prefixed opcode 90 is not implemented");
         instruction.opcode = X86Opcode::Nop;
     } else if (opcode >= 0xb8 && opcode <= 0xbf) {
         if (!rexW) return unsupported("x86 MOV immediate form is not 64-bit");

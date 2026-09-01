@@ -6,6 +6,7 @@
 #include <mosaic/dbt/TranslationEngine.h>
 
 #include <limits>
+#include <utility>
 
 #include <mosaic/dbt/AArch64Encoder.h>
 
@@ -31,6 +32,13 @@ core::Status appendWord(core::Status status, uint32_t word,
     if (!status) return status;
     words.push_back(word);
     return core::Status::ok();
+}
+
+core::Status copyRegister(uint8_t destination, uint8_t source,
+                          std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    return appendWord(AArch64Encoder::orr64(destination, 31U, source, word),
+                      word, words);
 }
 
 }  // namespace
@@ -76,8 +84,7 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
                 if (!status) return status;
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
-                status = appendWord(AArch64Encoder::orr64(destination, 31U, source, word),
-                                    word, block.hostWords);
+                status = copyRegister(destination, source, block.hostWords);
                 if (!status) return status;
                 break;
 
@@ -92,6 +99,14 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
             case X86Opcode::PushRegister64:
                 status = hostRegisterFor(assignment, instruction.source, source);
                 if (!status) return status;
+                // PUSH RSP reads the pre-decrement value. Preserve it in the
+                // dispatcher scratch register before updating guest RSP.
+                if (instruction.source == X86Register::RSP) {
+                    status = copyRegister(kDispatcherTargetRegister, source,
+                                          block.hostWords);
+                    if (!status) return status;
+                    source = kDispatcherTargetRegister;
+                }
                 status = appendWord(
                     AArch64Encoder::subImmediate64(assignment.guestStackRegister,
                                                    assignment.guestStackRegister, 8U, word),
@@ -106,6 +121,26 @@ core::Status TranslationEngine::translateBlock(std::span<const uint8_t> guestByt
             case X86Opcode::PopRegister64:
                 status = hostRegisterFor(assignment, instruction.destination, destination);
                 if (!status) return status;
+                if (instruction.destination == X86Register::RSP) {
+                    // POP RSP reads from the old top, increments RSP, then
+                    // writes the popped value to RSP. Use X16 so the load base
+                    // cannot be destroyed before the architectural update.
+                    status = appendWord(
+                        AArch64Encoder::load64(kDispatcherTargetRegister,
+                                               assignment.guestStackRegister, 0U, word),
+                        word, block.hostWords);
+                    if (!status) return status;
+                    status = appendWord(
+                        AArch64Encoder::addImmediate64(assignment.guestStackRegister,
+                                                       assignment.guestStackRegister, 8U, word),
+                        word, block.hostWords);
+                    if (!status) return status;
+                    status = copyRegister(assignment.guestStackRegister,
+                                          kDispatcherTargetRegister,
+                                          block.hostWords);
+                    if (!status) return status;
+                    break;
+                }
                 status = appendWord(
                     AArch64Encoder::load64(destination, assignment.guestStackRegister, 0U, word),
                     word, block.hostWords);
