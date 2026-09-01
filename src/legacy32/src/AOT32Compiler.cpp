@@ -10,6 +10,7 @@
 #include <mosaic/legacy32/AOT32Linker.h>
 #include <mosaic/legacy32/AOT32SeedDiscovery.h>
 #include <mosaic/legacy32/ImageLoader.h>
+#include <mosaic/loader/MachO32Exports.h>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -35,6 +36,14 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
     LoadedImage loaded;
     status = imageLoader.loadExecutable(sourcePath, loaded);
     if (!status) return status;
+
+    // Keep export-trie parsing in the preparation pipeline rather than runtime.
+    // ImageInfo already contains the bounded LC_DYLD_EXPORTS_TRIE range selected
+    // by MachO32Inspector; this stage resolves it into normalized symbols.
+    if (config.discoverExports) {
+        status = loader::MachO32Exports::decode(sourcePath, loaded.image);
+        if (!status) return status;
+    }
 
     // AOT execution cannot guess instruction mode. LC_UNIXTHREAD carries CPSR;
     // LC_MAIN is accepted only when another trusted static source identifies
@@ -62,6 +71,15 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
             loaded.image, graphConfig.staticSeeds);
         if (!status) return status;
         functionStartSeedCount = graphConfig.staticSeeds.size() - before;
+    }
+
+    size_t exportSeedCount = 0;
+    if (config.discoverExports) {
+        const size_t before = graphConfig.staticSeeds.size();
+        status = AOT32SeedDiscovery::appendExports(loaded.image,
+                                                   graphConfig.staticSeeds);
+        if (!status) return status;
+        exportSeedCount = graphConfig.staticSeeds.size() - before;
     }
 
     size_t moduleInitializerSeedCount = 0;
@@ -95,6 +113,7 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
         report->entryMode = entry.mode;
         report->callerSeedCount = callerSeedCount;
         report->functionStartSeedCount = functionStartSeedCount;
+        report->exportSeedCount = exportSeedCount;
         report->moduleInitializerSeedCount = moduleInitializerSeedCount;
         report->totalStaticSeedCount = graphConfig.staticSeeds.size();
         report->compiledBlockCount = graph.blocks.size();
