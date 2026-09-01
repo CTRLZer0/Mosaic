@@ -17,9 +17,13 @@ namespace mosaic::dbt {
 namespace {
 
 constexpr uint32_t kBridgeMagic = 0x52424f4dU;  // "MOBR" little-endian
-constexpr uint32_t kBridgeVersion = 1U;
+constexpr uint32_t kBridgeVersion = 2U;
 constexpr size_t kMaximumBridgeCount = 1'000'000U;
 constexpr size_t kMaximumBridgeTableBytes = 64U * 1024U * 1024U;
+constexpr uint8_t kBridgeFlagVariadic = 1U << 0U;
+constexpr uint8_t kBridgeFlagRuntimeSignature = 1U << 1U;
+constexpr uint8_t kKnownBridgeFlags =
+    kBridgeFlagVariadic | kBridgeFlagRuntimeSignature;
 
 struct DiskHeader {
     uint32_t magic = kBridgeMagic;
@@ -38,13 +42,18 @@ struct DiskRecord {
     uint32_t symbolNameSize = 0;
     uint32_t importerIndex = 0;
     uint8_t kind = 0;
-    std::array<uint8_t, 3> reserved{};
+    uint8_t callingConvention = 0;
+    uint8_t resultClass = 0;
+    uint8_t argumentCount = 0;
+    uint8_t flags = 0;
+    std::array<uint8_t, kTranslatedBridgeMaximumArguments> argumentClasses{};
+    std::array<uint8_t, 7> reserved{};
 };
 
 static_assert(std::endian::native == std::endian::little,
               "Mosaic translated bridge tables require a little-endian host");
 static_assert(std::is_standard_layout_v<DiskHeader> && sizeof(DiskHeader) == 40);
-static_assert(std::is_standard_layout_v<DiskRecord> && sizeof(DiskRecord) == 40);
+static_assert(std::is_standard_layout_v<DiskRecord> && sizeof(DiskRecord) == 56);
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -60,6 +69,28 @@ bool multiplyOverflows(uint64_t left, uint64_t right) {
 
 bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
     return offset <= limit && size <= limit - offset;
+}
+
+bool validValueClass(TranslatedBridgeValueClass value) {
+    switch (value) {
+        case TranslatedBridgeValueClass::Unknown:
+        case TranslatedBridgeValueClass::Void:
+        case TranslatedBridgeValueClass::GPR:
+        case TranslatedBridgeValueClass::FPR32:
+        case TranslatedBridgeValueClass::FPR64:
+        case TranslatedBridgeValueClass::Vector128:
+        case TranslatedBridgeValueClass::Aggregate:
+        case TranslatedBridgeValueClass::Dynamic:
+            return true;
+    }
+    return false;
+}
+
+bool unusedArgumentClassesAreUnknown(const TranslatedBridgeABI& abi) {
+    for (size_t index = abi.argumentCount; index < abi.arguments.size(); ++index) {
+        if (abi.arguments[index] != TranslatedBridgeValueClass::Unknown) return false;
+    }
+    return true;
 }
 
 core::Status appendString(const std::string& value,
@@ -91,6 +122,47 @@ core::Status readString(std::span<const uint8_t> strings,
 
 }  // namespace
 
+core::Status validateTranslatedBridgeABI(const TranslatedBridgeABI& abi) {
+    if (abi.argumentCount > abi.arguments.size() || !validValueClass(abi.result) ||
+        !unusedArgumentClassesAreUnknown(abi)) {
+        return invalid("translated bridge ABI shape is invalid");
+    }
+    for (size_t index = 0; index < abi.argumentCount; ++index) {
+        if (!validValueClass(abi.arguments[index]) ||
+            abi.arguments[index] == TranslatedBridgeValueClass::Unknown ||
+            abi.arguments[index] == TranslatedBridgeValueClass::Void ||
+            abi.arguments[index] == TranslatedBridgeValueClass::Dynamic) {
+            return invalid("translated bridge ABI argument class is invalid");
+        }
+    }
+
+    switch (abi.callingConvention) {
+        case TranslatedBridgeCallingConvention::Unspecified:
+            if (abi.result != TranslatedBridgeValueClass::Unknown ||
+                abi.argumentCount != 0 || abi.variadic || abi.runtimeSignature) {
+                return invalid("unspecified translated bridge ABI carries call metadata");
+            }
+            return core::Status::ok();
+        case TranslatedBridgeCallingConvention::DarwinX86_64C:
+            if (abi.result == TranslatedBridgeValueClass::Unknown ||
+                abi.result == TranslatedBridgeValueClass::Dynamic ||
+                abi.runtimeSignature) {
+                return invalid("Darwin C bridge ABI is incomplete or dynamic");
+            }
+            return core::Status::ok();
+        case TranslatedBridgeCallingConvention::DarwinX86_64ObjectiveCMessage:
+            if (!abi.runtimeSignature || abi.variadic ||
+                abi.result != TranslatedBridgeValueClass::Dynamic ||
+                abi.argumentCount != 2 ||
+                abi.arguments[0] != TranslatedBridgeValueClass::GPR ||
+                abi.arguments[1] != TranslatedBridgeValueClass::GPR) {
+                return invalid("Objective-C bridge ABI does not use dynamic method signature policy");
+            }
+            return core::Status::ok();
+    }
+    return invalid("translated bridge calling convention is unsupported");
+}
+
 core::Status validateTranslatedBridgeTable(
     const TranslatedBridgeTableData& table) {
     if (table.records.size() > kMaximumBridgeCount) {
@@ -104,6 +176,8 @@ core::Status validateTranslatedBridgeTable(
             record.symbolName.empty() || !guestPCs.insert(record.guestPC).second) {
             return invalid("translated bridge record is invalid");
         }
+        const auto abiStatus = validateTranslatedBridgeABI(record.abi);
+        if (!abiStatus) return abiStatus;
     }
     return core::Status::ok();
 }
@@ -132,6 +206,15 @@ core::Status TranslatedBridgeTable::serialize(
         disk.guestPC = source.guestPC;
         disk.importerIndex = source.importerIndex;
         disk.kind = static_cast<uint8_t>(source.kind);
+        disk.callingConvention = static_cast<uint8_t>(source.abi.callingConvention);
+        disk.resultClass = static_cast<uint8_t>(source.abi.result);
+        disk.argumentCount = source.abi.argumentCount;
+        if (source.abi.variadic) disk.flags |= kBridgeFlagVariadic;
+        if (source.abi.runtimeSignature) disk.flags |= kBridgeFlagRuntimeSignature;
+        for (size_t argument = 0; argument < source.abi.arguments.size(); ++argument) {
+            disk.argumentClasses[argument] =
+                static_cast<uint8_t>(source.abi.arguments[argument]);
+        }
         status = appendString(source.installName, strings,
                               disk.installNameOffset, disk.installNameSize);
         if (!status) return status;
@@ -194,13 +277,28 @@ core::Status TranslatedBridgeTable::parse(
         const size_t offset = static_cast<size_t>(
             header.recordsOffset + index * sizeof(DiskRecord));
         std::memcpy(&disk, bytes.data() + offset, sizeof(disk));
-        if (disk.kind != static_cast<uint8_t>(TranslatedBridgeKind::FunctionImport)) {
-            return invalid("translated bridge kind is unsupported");
+        if (disk.kind != static_cast<uint8_t>(TranslatedBridgeKind::FunctionImport) ||
+            (disk.flags & ~kKnownBridgeFlags) != 0 ||
+            std::any_of(disk.reserved.begin(), disk.reserved.end(),
+                        [](uint8_t value) { return value != 0; })) {
+            return invalid("translated bridge record encoding is unsupported");
         }
         TranslatedBridgeRecord record;
         record.kind = static_cast<TranslatedBridgeKind>(disk.kind);
         record.importerIndex = disk.importerIndex;
         record.guestPC = disk.guestPC;
+        record.abi.callingConvention =
+            static_cast<TranslatedBridgeCallingConvention>(disk.callingConvention);
+        record.abi.result =
+            static_cast<TranslatedBridgeValueClass>(disk.resultClass);
+        record.abi.argumentCount = disk.argumentCount;
+        record.abi.variadic = (disk.flags & kBridgeFlagVariadic) != 0;
+        record.abi.runtimeSignature =
+            (disk.flags & kBridgeFlagRuntimeSignature) != 0;
+        for (size_t argument = 0; argument < record.abi.arguments.size(); ++argument) {
+            record.abi.arguments[argument] =
+                static_cast<TranslatedBridgeValueClass>(disk.argumentClasses[argument]);
+        }
         auto status = readString(strings, disk.installNameOffset,
                                  disk.installNameSize, record.installName);
         if (!status) return status;
