@@ -72,6 +72,16 @@ core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
     return core::Status::ok();
 }
 
+core::Status AArch64Encoder::addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                           uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
+        return invalid("AArch64 ADD register is out of range");
+    }
+    word = 0x8b000000U | (static_cast<uint32_t>(rm) << 16U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
 core::Status AArch64Encoder::addImmediate64(uint8_t rd, uint8_t rn,
                                             uint16_t immediate, uint32_t& word) {
     return addSubImmediate(0x91000000U, rd, rn, immediate, word);

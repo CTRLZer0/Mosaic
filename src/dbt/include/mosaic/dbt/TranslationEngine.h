@@ -19,8 +19,6 @@
 
 namespace mosaic::dbt {
 
-constexpr uint8_t kDispatcherTargetRegister = 16;
-
 class TranslationEngine {
 public:
     explicit TranslationEngine(

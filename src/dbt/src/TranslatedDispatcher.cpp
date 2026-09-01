@@ -5,10 +5,23 @@
  */
 #include <mosaic/dbt/TranslatedDispatcher.h>
 
+#include <algorithm>
+
 namespace mosaic::dbt {
 
 DispatchDecision TranslatedDispatcher::entry(const TranslatedAOTDescription& artifact) {
     return {DispatchAction::ExecuteTranslatedBlock, artifact.header.guestEntryPC};
+}
+
+const TranslatedAOTBlockDescriptor* TranslatedDispatcher::findBlock(
+    const TranslatedAOTDescription& artifact, uint64_t guestPC) {
+    const auto& blocks = artifact.blocks;
+    const auto position = std::lower_bound(
+        blocks.begin(), blocks.end(), guestPC,
+        [](const TranslatedAOTBlockDescriptor& block, uint64_t pc) {
+            return block.guestPC < pc;
+        });
+    return position != blocks.end() && position->guestPC == guestPC ? &*position : nullptr;
 }
 
 core::Status TranslatedDispatcher::complete(

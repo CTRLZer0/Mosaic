@@ -5,7 +5,6 @@
  */
 #include <mosaic/dbt/TranslatedAOTMapping.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -14,6 +13,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
+
+#include <mosaic/dbt/TranslatedDispatcher.h>
 
 namespace mosaic::dbt {
 namespace {
@@ -82,8 +83,8 @@ core::Status TranslatedAOTMapping::open(const std::string& path) {
     if (mapped == MAP_FAILED) return systemError("unable to map translated AOT read-only");
 
     // describe() and mmap() deliberately use independent file opens. Compare
-    // the immutable metadata against the mapped bytes so an artifact replaced
-    // between the two operations cannot pair stale descriptors with new code.
+    // immutable metadata so an artifact replaced between the two operations
+    // cannot pair stale descriptors with new code.
     const auto* bytes = static_cast<const uint8_t*>(mapped);
     const uint64_t tableBytes =
         description.header.blockCount * sizeof(TranslatedAOTBlockDescriptor);
@@ -144,13 +145,7 @@ std::span<const uint8_t> TranslatedAOTMapping::codeForBlock(
 }
 
 const TranslatedAOTBlockDescriptor* TranslatedAOTMapping::findBlock(uint64_t guestPC) const {
-    const auto& blocks = description_.blocks;
-    const auto position = std::lower_bound(
-        blocks.begin(), blocks.end(), guestPC,
-        [](const TranslatedAOTBlockDescriptor& block, uint64_t pc) {
-            return block.guestPC < pc;
-        });
-    return position != blocks.end() && position->guestPC == guestPC ? &*position : nullptr;
+    return TranslatedDispatcher::findBlock(description_, guestPC);
 }
 
 }  // namespace mosaic::dbt
