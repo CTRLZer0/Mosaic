@@ -16,7 +16,7 @@
 
 namespace mosaic::dbt {
 
-constexpr uint32_t kTranslatedAOTGraphCacheVersion = 1U;
+constexpr uint32_t kTranslatedAOTGraphCacheVersion = 2U;
 
 struct TranslatedAOTGraphPreparationResult {
     std::string carrierPath;
