@@ -127,19 +127,17 @@ int main() {
     capabilities.batchedDispatch = true;
     capabilities.registerDataflow = true;
     capabilities.dynamicFunctions = true;
-
-    MetalRuntimeCapabilities runtimeCapabilities;
-    runtimeCapabilities.classicMetalAPI = true;
-    runtimeCapabilities.classicXECSubmission = true;
-    runtimeCapabilities.metal4API = true;
-    runtimeCapabilities.metal4Family = true;
-    runtimeCapabilities.metal4GroupedCommit = true;
-    runtimeCapabilities.metal4ReusableCommandBuffers = true;
-    runtimeCapabilities.metal4ReusableCommandAllocators = true;
+    capabilities.submission.classicMetal = true;
+    capabilities.submission.classicXECSubmission = true;
+    capabilities.submission.metal4API = true;
+    capabilities.submission.metal4Family = true;
+    capabilities.submission.groupedCommit = true;
+    capabilities.submission.reusableCommandBuffers = true;
+    capabilities.submission.reusableCommandAllocators = true;
 
     // API/family presence is deliberately not enough to make Metal 4 routable.
     // Real XEC compute transport must be wired first.
-    runtimeCapabilities.metal4XECSubmission = false;
+    capabilities.submission.metal4XECSubmission = false;
 
     XECMetalVariantState state;
     state.hot = {.handle = 1, .state = HotBlockState::Missing};
@@ -150,8 +148,7 @@ int main() {
     };
     state.stitched = {.handle = 3, .state = HotBlockState::Ready};
 
-    auto availability = xecMetalVariantAvailability(
-        capabilities, runtimeCapabilities, state);
+    auto availability = xecMetalVariantAvailability(capabilities, state);
     assert(availability.cpu);
     assert(availability.classicMetal.submission);
     assert(availability.classicMetal.metalHot);
@@ -165,8 +162,7 @@ int main() {
     assert(!availability.metal4.metalStitched);
 
     state.stitchedEligible = false;
-    availability = xecMetalVariantAvailability(
-        capabilities, runtimeCapabilities, state);
+    availability = xecMetalVariantAvailability(capabilities, state);
     assert(!availability.classicMetal.metalStitched);
     assert(!availability.classicMetal.metalStitchedResident);
 
@@ -195,8 +191,7 @@ int main() {
     routeState.stitched = {.state = HotBlockState::Missing};
 
     auto route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000,
-        capabilities, runtimeCapabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
     assert(route->state == XECMetalRouteState::CPUReady);
     assert(route->decision.variant == XECBackendVariant::CPU);
@@ -215,8 +210,7 @@ int main() {
         }));
 
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000,
-        capabilities, runtimeCapabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->decision.submissionBackend == XECSubmissionBackend::ClassicMetal);
@@ -234,16 +228,14 @@ int main() {
 
     routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Compiling};
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000,
-        capabilities, runtimeCapabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->state == XECMetalRouteState::AwaitMetal);
 
     routeState.stitched = {.handle = preparedHandle, .state = HotBlockState::Ready};
     route = xecSelectMetalRoute(
-        routeScheduler, routeBlock, 32, 1000,
-        capabilities, runtimeCapabilities, routeState);
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
     assert(route.has_value());
     assert(route->decision.variant == XECBackendVariant::MetalStitched);
     assert(route->state == XECMetalRouteState::MetalReady);
