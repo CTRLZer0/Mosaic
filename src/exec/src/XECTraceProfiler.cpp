@@ -7,6 +7,7 @@
 #include <mosaic/exec/XECTraceProfiler.h>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <unordered_set>
@@ -167,10 +168,9 @@ std::vector<XECBlockKey> XECTraceProfiler::selectTrace(XECBlockKey start) const 
             trace.push_back(next);
         }
     } catch (...) {
-        // Trace formation is an optimization. Allocation pressure must degrade
-        // to the already-safe basic-block path rather than perturb execution.
-        trace.clear();
-        trace.push_back(start);
+        // Trace formation is an optimization. Empty means the caller keeps its
+        // already-safe basic-block path without attempting another allocation.
+        return {};
     }
     return trace;
 }
