@@ -5,6 +5,7 @@
  *
  * Module: low-overhead C path checks used by libSystem interposers.
  * Changelog:
+ * - 2026-09-01: allow canonical in-boundary absolute paths containing `..` while still rejecting escapes.
  * - 2026-08-29: canonicalize executable/load boundaries to close symlink escapes.
  * - 2026-08-29: deny unconstrained @rpath dlopen by default; keep an explicit compatibility opt-in.
  * - 2026-08-28: initial strict-by-default dynamic-load and exec policy.
@@ -61,14 +62,14 @@ static inline int mosaicSandboxFastPathWithin(const char* path, const char* root
 
 static inline int mosaicSandboxFastPathCanonicalWithin(const char* path, const char* root) {
     if (path == NULL || root == NULL || path[0] != '/' || root[0] != '/') return 0;
-    if (mosaicSandboxFastPathHasTraversal(path) ||
-        !mosaicSandboxFastPathWithin(path, root)) {
+    if (!mosaicSandboxFastPathWithin(path, root)) {
         return 0;
     }
 
     // `dlopen` and `execve` are cold operations compared with normal guest I/O,
-    // so paying for realpath here is preferable to accepting a symlink planted
-    // inside an otherwise trusted bundle that resolves into another container.
+    // so paying for realpath here is preferable to accepting a symlink or a
+    // normalized `..` escape. Absolute paths such as Contents/MacOS/../Frameworks
+    // are valid when their canonical target remains inside the same boundary.
     char canonicalPath[PATH_MAX];
     char canonicalRoot[PATH_MAX];
     if (realpath(path, canonicalPath) == NULL ||
@@ -101,7 +102,7 @@ static inline int mosaicSandboxFastPathSystemReadable(const char* path) {
 }
 
 static inline int mosaicSandboxFastPathGuestExecutable(const char* path) {
-    if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
+    if (path == NULL || path[0] != '/') return 0;
     const char* bundleRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
     if (mosaicSandboxFastPathCanonicalWithin(path, bundleRoot)) return 1;
 
@@ -113,22 +114,30 @@ static inline int mosaicSandboxFastPathGuestExecutable(const char* path) {
 }
 
 static inline int mosaicSandboxFastPathRunnerFramework(const char* path) {
-    if (path == NULL || path[0] != '/' || mosaicSandboxFastPathHasTraversal(path)) return 0;
+    if (path == NULL || path[0] != '/') return 0;
     const char* frameworksRoot = getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH");
     return mosaicSandboxFastPathCanonicalWithin(path, frameworksRoot);
 }
 
 static inline int mosaicSandboxFastPathAllowsDynamicLoad(const char* path) {
     if (mosaicSandboxFastPathDisabled() || path == NULL) return 1;
+
+    // Absolute paths can safely contain normalization components: the
+    // canonical boundary checks below prove the final object is still inside a
+    // permitted root and also reject symlink escapes. Loader-relative strings
+    // cannot be canonicalized here because their anchor belongs to dyld, so
+    // keep the strict traversal rejection for those forms.
+    if (path[0] == '/') {
+        return mosaicSandboxFastPathGuestExecutable(path) ||
+               mosaicSandboxFastPathRunnerFramework(path) ||
+               mosaicSandboxFastPathSystemReadable(path);
+    }
     if (mosaicSandboxFastPathHasTraversal(path)) return 0;
     if (mosaicSandboxFastPathIsLoaderRelative(path)) return 1;
     if (mosaicSandboxFastPathIsRPathRelative(path)) {
         return mosaicSandboxFastPathAllowsRPathCompatibility();
     }
-    if (path[0] != '/') return 0;
-    return mosaicSandboxFastPathGuestExecutable(path) ||
-           mosaicSandboxFastPathRunnerFramework(path) ||
-           mosaicSandboxFastPathSystemReadable(path);
+    return 0;
 }
 
 static inline int mosaicSandboxFastPathAllowsExec(const char* path) {

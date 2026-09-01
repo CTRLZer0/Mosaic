@@ -225,6 +225,96 @@ static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement)
     return YES;
 }
 
+static BOOL RewriteLoadCommandString(struct load_command* command,
+                                     uint32_t offset,
+                                     NSString* replacement) {
+    if (command == nullptr || offset >= command->cmdsize || replacement.length == 0) {
+        return NO;
+    }
+    const char* utf8 = replacement.UTF8String;
+    const size_t length = utf8 != nullptr ? strlen(utf8) + 1 : 0;
+    const size_t capacity = command->cmdsize - offset;
+    if (length == 0 || length > capacity) {
+        return NO;
+    }
+    char* destination = (char*)command + offset;
+    memset(destination, 0, capacity);
+    memcpy(destination, utf8, length);
+    return YES;
+}
+
+static NSString* LoaderRelativeExecutableAnchor(NSString* path) {
+    static NSString* const executableAnchor = @"@executable_path";
+    if ([path isEqualToString:executableAnchor]) {
+        return @"@loader_path";
+    }
+    static NSString* const executablePrefix = @"@executable_path/";
+    if (![path hasPrefix:executablePrefix]) {
+        return nil;
+    }
+    return [@"@loader_path/" stringByAppendingString:
+        [path substringFromIndex:executablePrefix.length]];
+}
+
+static BOOL RewriteConvertedExecutableAnchors(struct mach_header_64* header,
+                                              NSError** error) {
+    // Once MH_EXECUTE becomes MH_DYLIB, dyld's @executable_path refers to the
+    // Mosaic runner executable rather than the original guest main image.
+    // @loader_path preserves the exact original anchor for both LC_RPATH and
+    // direct load commands because this converted image is loaded from the
+    // guest's original Contents/MacOS location.
+    uint8_t* cursor = (uint8_t*)header + sizeof(*header);
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        struct load_command* command = (struct load_command*)cursor;
+        uint32_t stringOffset = 0;
+
+        if (command->cmd == LC_RPATH) {
+            if (command->cmdsize < sizeof(struct rpath_command)) {
+                if (error != nullptr) *error = MachOError(@"LC_RPATH troncato.");
+                return NO;
+            }
+            stringOffset = ((struct rpath_command*)command)->path.offset;
+        } else if (command->cmd == LC_LOAD_DYLIB ||
+                   command->cmd == LC_LOAD_WEAK_DYLIB ||
+                   command->cmd == LC_REEXPORT_DYLIB ||
+                   command->cmd == LC_LOAD_UPWARD_DYLIB ||
+                   command->cmd == LC_LAZY_LOAD_DYLIB) {
+            if (command->cmdsize < sizeof(struct dylib_command)) {
+                if (error != nullptr) *error = MachOError(@"Load command dylib troncato.");
+                return NO;
+            }
+            stringOffset = ((struct dylib_command*)command)->dylib.name.offset;
+        } else {
+            cursor += command->cmdsize;
+            continue;
+        }
+
+        if (stringOffset >= command->cmdsize) {
+            if (error != nullptr) *error = MachOError(@"Stringa load command non valida.");
+            return NO;
+        }
+        const char* value = (const char*)command + stringOffset;
+        const size_t capacity = command->cmdsize - stringOffset;
+        if (memchr(value, '\0', capacity) == nullptr) {
+            if (error != nullptr) *error = MachOError(@"Stringa load command non terminata.");
+            return NO;
+        }
+
+        NSString* path = [NSString stringWithUTF8String:value];
+        NSString* replacement = LoaderRelativeExecutableAnchor(path);
+        if (replacement != nil &&
+            !RewriteLoadCommandString(command, stringOffset, replacement)) {
+            if (error != nullptr) {
+                *error = MachOError([NSString stringWithFormat:
+                    @"Spazio insufficiente per preservare l'anchor di %@.", path]);
+            }
+            return NO;
+        }
+        cursor += command->cmdsize;
+    }
+    return YES;
+}
+
 static NSString* CompatibilityReplacement(NSString* path) {
     if (path.length == 0) {
         return nil;
@@ -558,6 +648,14 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
 
     if (!convertExecutable) {
         return patched;
+    }
+
+    // The image is about to stop being the process executable. Preserve all
+    // original executable-relative dependency/run-path semantics before adding
+    // the dylib identity, otherwise dyld resolves embedded frameworks relative
+    // to MosaicAOTSlotN instead of Guest.app/Contents/MacOS.
+    if (!RewriteConvertedExecutableAnchors(header, error)) {
+        return nil;
     }
 
     // 4. Insert LC_ID_DYLIB (needed for dlopen). Prefer load-command slack;
