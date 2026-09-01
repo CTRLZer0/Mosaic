@@ -7,6 +7,7 @@
  * Module: Executes relocated DT_INIT and DT_INIT_ARRAY constructors through
  *         Mosaic's native call gate in dependency-first namespace order.
  * Changelog:
+ * - 2026-09-01: make post-entry constructor failure terminal to prevent re-execution.
  * - 2026-09-01: initial one-shot constructor lifecycle implementation.
  */
 #include <mosaic/android/AndroidNativeInitializers.h>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 
 namespace mosaic::android {
 namespace {
@@ -123,7 +125,12 @@ core::Status initializeLibrary(AndroidNativeLoadedNamespace& loaded,
         ++out.alreadyInitialized;
         return core::Status::ok();
     }
+    if (library.initializationFailed) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "Android library constructor execution previously failed");
+    }
 
+    bool enteredGuestCode = false;
     if (plan.elf.dynamic.hasInit) {
         if (!executableVirtualAddress(plan, plan.elf.dynamic.initVirtualAddress)) {
             return core::Status::error(core::StatusCode::InvalidFormat,
@@ -134,14 +141,19 @@ core::Status initializeLibrary(AndroidNativeLoadedNamespace& loaded,
                                                plan.elf.dynamic.initVirtualAddress,
                                                address);
         if (!status) return status;
+        enteredGuestCode = true;
         status = callInitializer(loaded, address, callGate);
-        if (!status) return status;
+        if (!status) {
+            library.initializationFailed = true;
+            return status;
+        }
         ++out.initFunctionsCalled;
     }
 
     if (plan.elf.dynamic.hasInitArray) {
         const uint64_t size = plan.elf.dynamic.initArraySize;
         if (size == 0 || (size % sizeof(uint64_t)) != 0) {
+            if (enteredGuestCode) library.initializationFailed = true;
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "Android DT_INIT_ARRAY size is not a non-empty pointer array");
         }
@@ -150,7 +162,10 @@ core::Status initializeLibrary(AndroidNativeLoadedNamespace& loaded,
                                              plan.elf.dynamic.initArrayVirtualAddress,
                                              size,
                                              table);
-        if (!status) return status;
+        if (!status) {
+            if (enteredGuestCode) library.initializationFailed = true;
+            return status;
+        }
 
         const uint64_t count = size / sizeof(uint64_t);
         for (uint64_t index = 0; index < count; ++index) {
@@ -159,15 +174,16 @@ core::Status initializeLibrary(AndroidNativeLoadedNamespace& loaded,
                 ++out.initArrayEntriesSkipped;
                 continue;
             }
+            enteredGuestCode = true;
             status = callInitializer(loaded, address, callGate);
-            if (!status) return status;
+            if (!status) {
+                library.initializationFailed = true;
+                return status;
+            }
             ++out.initArrayFunctionsCalled;
         }
     }
 
-    // Mark one-shot state only after every constructor succeeds. If a call gate
-    // fails halfway through an array, callers may retry after repairing the
-    // execution backend instead of treating a partially initialized image as done.
     library.initialized = true;
     ++out.librariesInitialized;
     return core::Status::ok();
