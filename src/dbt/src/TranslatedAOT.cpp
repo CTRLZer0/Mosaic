@@ -87,7 +87,7 @@ core::Status TranslatedAOTImage::write(const std::string& outputPath,
     if (role == TranslatedAOTImageRole::Library) {
         header.flags |= kTranslatedAOTFlagLibraryImage;
     }
-    header.guestBase = guestImage.preferredBaseAddress();
+    header.guestBase = guestImage.loadAddress();
     header.guestImageSize = guestImage.bytes().size();
     header.guestEntryPC = guestImage.entryPointAddress().value_or(0);
     header.blockTableOffset = sizeof(TranslatedAOTHeader);
