@@ -32,6 +32,7 @@ set(MOSAIC_DBT_COMPILER_SOURCES
     src/TranslationEngine.cpp
     src/X86Addressing.cpp
     src/X86AOTCompiler.cpp
+    src/X86AOTDependencyCompiler.cpp
     src/X86_64Decoder.cpp)
 
 add_library(mosaic_dbt STATIC ${MOSAIC_DBT_COMPILER_SOURCES})
