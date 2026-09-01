@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+#include <mosaic/core/CheckedArithmetic.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -24,6 +25,21 @@ void require(bool condition, const char* message) {
 int main(int argc, char** argv) {
     using namespace mosaic::loader;
     require(argc > 0 && argv[0] != nullptr, "test executable path is available");
+
+    constexpr uint64_t kMaximum = std::numeric_limits<uint64_t>::max();
+    static_assert(mosaic::core::rangeFits(uint64_t{0}, uint64_t{0}, uint64_t{0}));
+    static_assert(mosaic::core::rangeFits(uint32_t{8}, uint64_t{8}, size_t{16}));
+    static_assert(!mosaic::core::rangeFits(kMaximum, uint64_t{1}, kMaximum));
+
+    uint64_t checked = 0;
+    require(mosaic::core::checkedAdd(uint64_t{40}, uint64_t{2}, checked) && checked == 42,
+            "checked addition preserves ordinary arithmetic");
+    require(!mosaic::core::checkedAdd(kMaximum, uint64_t{1}, checked),
+            "checked addition rejects overflow");
+    require(mosaic::core::checkedMultiply(uint64_t{6}, uint64_t{7}, checked) && checked == 42,
+            "checked multiplication preserves ordinary arithmetic");
+    require(!mosaic::core::checkedMultiply(kMaximum, uint64_t{2}, checked),
+            "checked multiplication rejects overflow");
 
     MachOLoader loader;
     MappedImage image;
@@ -63,7 +79,6 @@ int main(int argc, char** argv) {
                 "cached VM lookup remains stable");
     }
 
-    constexpr uint64_t kMaximum = std::numeric_limits<uint64_t>::max();
     require(!image.offsetForFileOffset(kMaximum, 1).has_value(),
             "out-of-range file offsets fail closed");
     require(!image.offsetForVMAddress(kMaximum, 1).has_value(),
