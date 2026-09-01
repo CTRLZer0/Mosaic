@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include <mosaic/core/Status.h>
 #include <mosaic/dbt/TranslatedAOT.h>
@@ -31,6 +32,11 @@ public:
                             std::span<const uint8_t> executableCode,
                             std::span<uint8_t> guestPayload);
 
+    /// Registers guest PCs that were reserved by the pre-launch AOT graph as
+    /// immutable external exits (for example import bridges). This table never
+    /// creates code and may only classify a missing translated PC.
+    core::Status setExternalTargets(std::span<const uint64_t> guestPCs);
+
     bool isInitialized() const noexcept { return initialized_; }
     const TranslatedAOTDescription& description() const { return description_; }
     const exec::GuestAddressBias& addressBias() const { return addressBias_; }
@@ -43,10 +49,12 @@ private:
     core::Status dynamicTargetFor(const TranslatedAOTBlockDescriptor& block,
                                   const exec::AArch64ExecutionState& state,
                                   uint64_t& target) const;
+    bool isExternalTarget(uint64_t guestPC) const noexcept;
 
     TranslatedAOTDescription description_;
     std::span<const uint8_t> executableCode_;
     std::span<uint8_t> guestPayload_;
+    std::vector<uint64_t> externalTargets_;
     exec::GuestAddressBias addressBias_;
     exec::AArch64BlockInvoker invoker_;
     bool initialized_ = false;
