@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared Apple guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-09-01 — execute staged Legacy32 .mo32 artifacts through the full-AOT runner bridge.
  * - 2026-08-31 — resolve non-exported guest entry points through LC_MAIN after dlopen.
  * - 2026-08-31 — align Foundation and CoreFoundation main-bundle context for native guests.
  * - 2026-08-31 — activate/shutdown the shared per-window backend inside the generation-bound launch scope.
@@ -35,6 +36,18 @@ private func MosaicRunnerActivateNativeRuntimeBridge()
 @_silgen_name("MosaicRunnerShutdownNativeRuntimeBridge")
 private func MosaicRunnerShutdownNativeRuntimeBridge()
 
+@_silgen_name("MosaicLegacy32RunPreparedGuest")
+private func MosaicLegacy32RunPreparedGuest(
+    _ bundlePath: UnsafePointer<CChar>,
+    _ artifactPath: UnsafePointer<CChar>,
+    _ carrierPath: UnsafePointer<CChar>,
+    _ mainGuestPath: UnsafePointer<CChar>,
+    _ argc: Int32,
+    _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
+    _ errorBuffer: UnsafeMutablePointer<CChar>?,
+    _ errorCapacity: Int
+) -> Int32
+
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
@@ -43,6 +56,7 @@ private let mosaicMaxGuestArgumentLength = 16 * 1024
 private let mosaicMaxGuestArgumentBytes = 128 * 1024
 private let mosaicCrashFrameCapacity: Int32 = 64
 private let mosaicVFSAppGroupIdentifier = "group.dev.mosaic.vfs"
+private let mosaicLegacy32CarrierRelativePath = ".MosaicRuntime/guest-aot32.dylib"
 nonisolated(unsafe) private let mosaicCrashFrameStorage: UnsafeMutablePointer<UnsafeMutableRawPointer?> = {
     let storage = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: 64)
     storage.initialize(repeating: nil, count: 64)
@@ -160,20 +174,25 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
             .appendingPathComponent("MosaicRunner/output", isDirectory: true)
             .appendingPathComponent("\(requestID).log")
         let startedAt = Date()
-        let nativeMobileGuest = !executableRelativePath.hasPrefix("Contents/MacOS/")
+        let legacy32Guest = executableRelativePath == mosaicLegacy32CarrierRelativePath
+        let nativeMobileGuest = !legacy32Guest && !executableRelativePath.hasPrefix("Contents/MacOS/")
+        let appleMobileGuest = nativeMobileGuest || legacy32Guest
+        let guestKind = legacy32Guest ? "legacy32" : (nativeMobileGuest ? "uikit" : "macos")
 
         do {
             let guestArguments = try validatedGuestArguments(request: request)
             try resetPrivateGenerationState(
                 generation: generation,
-                nativeMobileGuest: nativeMobileGuest
+                nativeMobileGuest: appleMobileGuest
             )
             try prepareOutput(at: outputURL)
             try writeProgress(
                 phase: "staging",
-                message: nativeMobileGuest
-                    ? "Preparazione dell'app iOS/iPadOS nel runner isolato…"
-                    : "Preparazione del guest nel runner isolato…",
+                message: legacy32Guest
+                    ? "Preparazione dell'app ARM32 full-AOT nel runner isolato…"
+                    : (nativeMobileGuest
+                        ? "Preparazione dell'app iOS/iPadOS nel runner isolato…"
+                        : "Preparazione del guest nel runner isolato…"),
                 startedAt: startedAt,
                 to: responseURL
             )
@@ -182,17 +201,24 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 groupURL: groupURL,
                 cacheKey: bundleCacheKey,
                 executableRelativePath: executableRelativePath,
-                nativeMobileGuest: nativeMobileGuest
+                nativeMobileGuest: appleMobileGuest
             )
-            let guestBundleURL = nativeMobileGuest
-                ? executableURL.deletingLastPathComponent()
-                : executableURL
+            let guestBundleURL: URL
+            if legacy32Guest {
+                guestBundleURL = executableURL
+                    .deletingLastPathComponent() // .MosaicRuntime
+                    .deletingLastPathComponent() // Guest.app
+            } else if nativeMobileGuest {
+                guestBundleURL = executableURL.deletingLastPathComponent()
+            } else {
+                guestBundleURL = executableURL
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
+            }
             let runnerBundleURL = Bundle.main.bundleURL
 
-            if nativeMobileGuest {
+            if appleMobileGuest {
                 try configureNativeMobileDataContainer(for: guestBundleURL)
                 let installedFoundation = guestBundleURL.path.withCString {
                     MosaicRunnerInstallGuestMainBundle($0)
@@ -210,15 +236,17 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
             try writeProgress(
                 phase: "dlopen",
-                message: nativeMobileGuest
-                    ? "Firma accettata; caricamento dell'app nativa con dyld…"
-                    : "Firma accettata; caricamento Mach-O con dyld…",
+                message: legacy32Guest
+                    ? "Firma accettata; preparazione del carrier AArch64 immutabile…"
+                    : (nativeMobileGuest
+                        ? "Firma accettata; caricamento dell'app nativa con dyld…"
+                        : "Firma accettata; caricamento Mach-O con dyld…"),
                 startedAt: startedAt,
                 to: responseURL
             )
             let runGuest: () throws -> Int32 = {
                 if let guestEnvironment = request["guestEnvironment"] as? [String: String],
-                   !nativeMobileGuest {
+                   !appleMobileGuest {
                     for (key, value) in guestEnvironment { setenv(key, value, 1) }
                 }
 
@@ -227,10 +255,10 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
                 setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
                 setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
-                setenv("MOSAIC_GUEST_KIND", nativeMobileGuest ? "uikit" : "macos", 1)
+                setenv("MOSAIC_GUEST_KIND", guestKind, 1)
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
 
-                if !nativeMobileGuest {
+                if !appleMobileGuest {
                     if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
                         setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
                     }
@@ -246,7 +274,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 }
 
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
-                let guestWorkingDirectory = nativeMobileGuest
+                let guestWorkingDirectory = appleMobileGuest
                     ? guestBundleURL.path
                     : executableURL.deletingLastPathComponent().path
                 guard FileManager.default.changeCurrentDirectoryPath(guestWorkingDirectory) else {
@@ -257,30 +285,107 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 defer { _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory) }
 
                 return try self.captureOutput(to: outputURL) {
-                    if nativeMobileGuest {
+                    if appleMobileGuest {
                         MosaicRunnerActivateNativeRuntimeBridge()
                     }
                     defer {
-                        if nativeMobileGuest {
+                        if appleMobileGuest {
                             MosaicRunnerShutdownNativeRuntimeBridge()
                         }
                     }
 
                     try? self.writeProgress(
                         phase: "running",
-                        message: nativeMobileGuest
-                            ? "Runner isolato; bootstrap UIKit dell'app sul window backend Mosaic…"
-                            : "Runner isolato; caricamento del guest…",
+                        message: legacy32Guest
+                            ? "Runner isolato; esecuzione ARM32 full-AOT sul window backend Mosaic…"
+                            : (nativeMobileGuest
+                                ? "Runner isolato; bootstrap UIKit dell'app sul window backend Mosaic…"
+                                : "Runner isolato; caricamento del guest…"),
                         startedAt: startedAt,
                         to: responseURL
                     )
 
-                    let loadedShims = nativeMobileGuest
-                        ? ["UIKit[native]", "WindowBackend[shared]"]
-                        : self.installCompatibilityShims()
-                    let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) mode=\(nativeMobileGuest ? "uikit" : "macos") cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
+                    let loadedShims: [String]
+                    if legacy32Guest {
+                        loadedShims = ["Legacy32[AOT]", "UIKit[bridge]", "WindowBackend[shared]"]
+                    } else if nativeMobileGuest {
+                        loadedShims = ["UIKit[native]", "WindowBackend[shared]"]
+                    } else {
+                        loadedShims = self.installCompatibilityShims()
+                    }
+                    let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) mode=\(guestKind) cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                    }
+
+                    if legacy32Guest {
+                        let runtimeDirectory = guestBundleURL
+                            .appendingPathComponent(".MosaicRuntime", isDirectory: true)
+                        let artifactURL = runtimeDirectory.appendingPathComponent("guest.mo32")
+                        let metadataURL = runtimeDirectory.appendingPathComponent("legacy32.plist")
+                        guard let metadata = NSDictionary(contentsOf: metadataURL) as? [String: Any],
+                              let mainGuestPath = metadata["mainGuestPath"] as? String,
+                              !mainGuestPath.isEmpty
+                        else {
+                            throw self.runnerError("Manifest Legacy32 mancante o non valido.")
+                        }
+                        guard FileManager.default.fileExists(atPath: artifactURL.path) else {
+                            throw self.runnerError("Artifact .mo32 non presente nella runner generation.")
+                        }
+
+                        let argumentStrings = [mainGuestPath] + guestArguments
+                        var arguments: [UnsafeMutablePointer<CChar>?] = []
+                        arguments.reserveCapacity(argumentStrings.count + 1)
+                        for value in argumentStrings {
+                            guard let duplicated = strdup(value) else {
+                                for argument in arguments { free(argument) }
+                                throw self.runnerError("Memoria insufficiente durante la preparazione di argv Legacy32.")
+                            }
+                            arguments.append(duplicated)
+                        }
+                        defer { for argument in arguments { free(argument) } }
+                        arguments.append(nil)
+
+                        try self.writeProgress(
+                            phase: "running",
+                            message: "Artifact AOT32 validato; entry ARMv7/Thumb avviata nel runner (main thread).",
+                            startedAt: startedAt,
+                            to: responseURL
+                        )
+
+                        var errorBytes = [CChar](repeating: 0, count: 4096)
+                        let exitCode: Int32 = arguments.withUnsafeMutableBufferPointer { argumentBuffer in
+                            errorBytes.withUnsafeMutableBufferPointer { errorBuffer in
+                                guestBundleURL.path.withCString { bundlePath in
+                                    artifactURL.path.withCString { artifactPath in
+                                        executableURL.path.withCString { carrierPath in
+                                            mainGuestPath.withCString { guestPath in
+                                                MosaicLegacy32RunPreparedGuest(
+                                                    bundlePath,
+                                                    artifactPath,
+                                                    carrierPath,
+                                                    guestPath,
+                                                    Int32(argumentStrings.count),
+                                                    argumentBuffer.baseAddress,
+                                                    errorBuffer.baseAddress,
+                                                    errorBuffer.count
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if exitCode == Int32.min {
+                            let message = errorBytes.withUnsafeBufferPointer { buffer -> String in
+                                guard let base = buffer.baseAddress, base.pointee != 0 else {
+                                    return "Il runtime Legacy32 ha terminato senza diagnostica."
+                                }
+                                return String(cString: base)
+                            }
+                            throw self.runnerError("Legacy32: \(message)")
+                        }
+                        return exitCode
                     }
 
                     guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
