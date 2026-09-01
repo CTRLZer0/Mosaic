@@ -17,6 +17,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/dbt/TranslationBlock.h>
 #include <mosaic/dbt/TranslationProfile.h>
+#include <mosaic/dbt/X86Addressing.h>
 
 namespace mosaic::dbt {
 
@@ -26,11 +27,15 @@ enum class X86Opcode : uint8_t {
     Nop,
     MoveImmediate64,
     MoveRegister64,
-    LeaRipRelative,
+    MoveLoad64,
+    MoveStore64,
+    Lea64,
     PushRegister64,
     PopRegister64,
     JumpRelative,
     CallRelative,
+    JumpIndirect64,
+    CallIndirect64,
     Return,
     Syscall,
 };
@@ -43,6 +48,8 @@ struct X86Instruction {
     X86Register source = X86Register::None;
     uint64_t immediate = 0;
     uint64_t target = 0;
+    bool hasMemoryOperand = false;
+    X86MemoryAddress memory;
 };
 
 struct X86DecodedBlock {
