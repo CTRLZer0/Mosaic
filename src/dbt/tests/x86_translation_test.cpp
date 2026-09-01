@@ -222,11 +222,11 @@ int main() {
                         runtimeArtifact.header.guestBase) == runtimeGuest.data(),
                 "execution reset installs entry PC and the shared guest address transform");
         state.guestPC = 0x9999;
-        DispatchDecision missing;
-        require(static_cast<bool>(session.executeOne(state, missing)) &&
-                    missing.action == DispatchAction::MissingTarget &&
-                    missing.guestPC == 0x9999,
-                "missing translated PCs remain a first-class runtime fallback path");
+        DispatchDecision coverage;
+        require(static_cast<bool>(session.executeOne(state, coverage)) &&
+                    coverage.action == DispatchAction::AOTCoverageFailure &&
+                    coverage.guestPC == 0x9999,
+                "uncovered translated PCs fail closed as AOT coverage errors");
     }
 
 #if defined(__APPLE__)
