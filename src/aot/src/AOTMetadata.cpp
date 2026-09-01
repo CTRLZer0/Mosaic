@@ -15,6 +15,7 @@
 #include <charconv>
 #include <fstream>
 #include <limits>
+#include <utility>
 
 #include <mosaic/core/AtomicFile.h>
 
