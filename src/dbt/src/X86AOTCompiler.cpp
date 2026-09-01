@@ -164,6 +164,14 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
                 ++result.unresolvedDirectTargets;
             }
         };
+        const auto queueCallFallthrough = [&] {
+            if (block.guestPC <= std::numeric_limits<uint64_t>::max() -
+                                     block.guestSize) {
+                queueTarget(block.guestPC + block.guestSize);
+                return core::Status::ok();
+            }
+            return invalid("x86 call fallthrough address overflows");
+        };
         switch (block.exitKind) {
             case BlockExitKind::Fallthrough:
             case BlockExitKind::DirectJump:
@@ -172,14 +180,19 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
                 break;
             case BlockExitKind::DirectCall:
                 queueTarget(block.exitTarget);
-                if (block.guestPC <= std::numeric_limits<uint64_t>::max() -
-                                         block.guestSize) {
-                    queueTarget(block.guestPC + block.guestSize);
-                } else {
-                    return invalid("x86 call fallthrough address overflows");
-                }
+                status = queueCallFallthrough();
+                if (!status) return status;
                 break;
+            case BlockExitKind::IndirectCall:
+                // The target must already be covered by static AOT discovery;
+                // the return PC, however, is known and must be part of closure.
+                status = queueCallFallthrough();
+                if (!status) return status;
+                break;
+            case BlockExitKind::IndirectJump:
             case BlockExitKind::Return:
+                // Dynamic targets are allowed only when the destination PC was
+                // already seeded/precompiled. The runtime never compiles them.
                 break;
         }
         blocks.push_back(std::move(block));
