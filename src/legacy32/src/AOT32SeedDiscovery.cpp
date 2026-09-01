@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <vector>
 
 namespace mosaic::legacy32 {
 namespace {
@@ -234,6 +235,35 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
                 if (!status) return status;
             }
         }
+    }
+    return core::Status::ok();
+}
+
+core::Status AOT32SeedDiscovery::appendObjectiveCIMPs(
+    const GuestAddressSpace& memory,
+    const loader::ImageInfo& image,
+    std::vector<AOT32BlockKey>& seeds,
+    ObjC32MetadataReport* report) {
+    if (!loader::is32BitArchitecture(image.architecture)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 Objective-C IMP seeds require an ARM32 image");
+    }
+
+    std::vector<uint32_t> encodedIMPs;
+    auto status = ObjC32MetadataScanner::collectIMPs(memory, image, encodedIMPs, report);
+    if (!status) return status;
+    if (encodedIMPs.size() > std::numeric_limits<size_t>::max() - seeds.size()) {
+        return invalid("AOT32 Objective-C IMP seed count overflows host size_t");
+    }
+    seeds.reserve(seeds.size() + encodedIMPs.size());
+
+    for (const uint32_t encodedIMP : encodedIMPs) {
+        status = appendEncodedFunctionPointer(
+            image, encodedIMP, seeds,
+            "AOT32 Objective-C metadata contains a null IMP",
+            "AOT32 Objective-C IMP is misaligned for its instruction mode",
+            "AOT32 Objective-C IMP is outside executable guest segments");
+        if (!status) return status;
     }
     return core::Status::ok();
 }
