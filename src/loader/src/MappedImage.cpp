@@ -5,10 +5,13 @@
  *
  * Module: allocation-free VM/runtime/file address translation for mapped images.
  * Changelog:
+ * - 2026-09-01: reuse core checked arithmetic and close address-addition overflow gaps.
  * - 2026-08-28: expose mapped offsets for file-backed __LINKEDIT payloads.
  * - 2026-08-28: cache the last VM/file segment per thread for fixup hot paths.
  */
 #include <mosaic/loader/MappedImage.h>
+
+#include <mosaic/core/CheckedArithmetic.h>
 
 #include <algorithm>
 #include <limits>
@@ -17,21 +20,17 @@ namespace mosaic::loader {
 
 namespace {
 
-bool rangeFits(uint64_t offset, uint64_t size, uint64_t limit) {
-    return offset <= limit && size <= limit - offset;
-}
-
 bool vmRangeFits(const SegmentInfo& segment, uint64_t address, uint64_t size) {
     if (segment.name == "__PAGEZERO" || segment.virtualSize == 0 ||
         address < segment.virtualAddress) {
         return false;
     }
-    return rangeFits(address - segment.virtualAddress, size, segment.virtualSize);
+    return core::rangeFits(address - segment.virtualAddress, size, segment.virtualSize);
 }
 
 bool fileRangeFits(const SegmentInfo& segment, uint64_t fileOffset, uint64_t size) {
     return segment.fileSize > 0 && fileOffset >= segment.fileOffset &&
-           rangeFits(fileOffset - segment.fileOffset, size, segment.fileSize);
+           core::rangeFits(fileOffset - segment.fileOffset, size, segment.fileSize);
 }
 
 struct SegmentLookupCache {
@@ -79,7 +78,7 @@ std::optional<size_t> MappedImage::offsetForVMAddress(uint64_t preferredAddress,
 
     (void)segment;
     const uint64_t offset = preferredAddress - preferredBaseAddress_;
-    if (!rangeFits(offset, size, bytes_.size())) {
+    if (!core::rangeFits(offset, size, bytes_.size())) {
         return std::nullopt;
     }
     return static_cast<size_t>(offset);
@@ -90,7 +89,12 @@ std::optional<uint64_t> MappedImage::runtimeAddressForVMAddress(
     if (!offsetForVMAddress(preferredAddress).has_value()) {
         return std::nullopt;
     }
-    return loadAddress_ + (preferredAddress - preferredBaseAddress_);
+    uint64_t runtimeAddress = 0;
+    if (!core::checkedAdd(loadAddress_, preferredAddress - preferredBaseAddress_,
+                          runtimeAddress)) {
+        return std::nullopt;
+    }
+    return runtimeAddress;
 }
 
 std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddress,
@@ -99,10 +103,11 @@ std::optional<size_t> MappedImage::offsetForRuntimeAddress(uint64_t runtimeAddre
         return std::nullopt;
     }
     const uint64_t runtimeOffset = runtimeAddress - loadAddress_;
-    if (runtimeOffset > std::numeric_limits<uint64_t>::max() - preferredBaseAddress_) {
+    uint64_t preferredAddress = 0;
+    if (!core::checkedAdd(preferredBaseAddress_, runtimeOffset, preferredAddress)) {
         return std::nullopt;
     }
-    return offsetForVMAddress(preferredBaseAddress_ + runtimeOffset, size);
+    return offsetForVMAddress(preferredAddress, size);
 }
 
 std::optional<size_t> MappedImage::offsetForFileOffset(uint64_t fileOffset,
@@ -131,8 +136,12 @@ std::optional<size_t> MappedImage::offsetForFileOffset(uint64_t fileOffset,
         segment = &*found;
     }
 
-    const uint64_t preferredAddress =
-        segment->virtualAddress + (fileOffset - segment->fileOffset);
+    uint64_t preferredAddress = 0;
+    if (!core::checkedAdd(segment->virtualAddress,
+                          fileOffset - segment->fileOffset,
+                          preferredAddress)) {
+        return std::nullopt;
+    }
     return offsetForVMAddress(preferredAddress, size);
 }
 
@@ -141,10 +150,11 @@ std::optional<uint64_t> MappedImage::runtimeAddressForFileOffset(uint64_t fileOf
     if (!offset.has_value()) {
         return std::nullopt;
     }
-    if (*offset > std::numeric_limits<uint64_t>::max() - loadAddress_) {
+    uint64_t runtimeAddress = 0;
+    if (!core::checkedAdd(loadAddress_, static_cast<uint64_t>(*offset), runtimeAddress)) {
         return std::nullopt;
     }
-    return loadAddress_ + static_cast<uint64_t>(*offset);
+    return runtimeAddress;
 }
 
 }  // namespace mosaic::loader
