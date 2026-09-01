@@ -36,15 +36,22 @@ bool validProfileBytes(const TranslatedAOTHeader& header) {
 core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& description) {
     const auto& header = description.header;
     if (header.magic != kTranslatedAOTMagic || header.version != kTranslatedAOTVersion ||
-        !validProfileBytes(header)) {
+        !validProfileBytes(header) ||
+        (header.flags & ~kTranslatedAOTFlagLibraryImage) != 0U) {
         return invalid("translated AOT model has an unsupported profile");
     }
+
+    const bool libraryImage =
+        (header.flags & kTranslatedAOTFlagLibraryImage) != 0U;
+    const bool entryValid = libraryImage
+        ? header.guestEntryPC == 0U
+        : header.guestEntryPC >= header.guestBase &&
+          header.guestEntryPC - header.guestBase < header.guestImageSize;
+
     if (header.blockCount == 0 || header.blockCount != description.blocks.size() ||
         header.guestImageSize == 0 || header.guestPayloadSize != header.guestImageSize ||
         header.codeSize == 0 || header.codeMappingSize < header.codeSize ||
-        addOverflows(header.guestBase, header.guestImageSize) ||
-        header.guestEntryPC < header.guestBase ||
-        header.guestEntryPC - header.guestBase >= header.guestImageSize) {
+        addOverflows(header.guestBase, header.guestImageSize) || !entryValid) {
         return invalid("translated AOT model ranges are invalid");
     }
 
