@@ -27,6 +27,7 @@ struct X86AOTCompileReport {
     size_t staticSeedCount = 0;
     size_t functionStartSeedCount = 0;
     size_t initializerSeedCount = 0;
+    size_t fixupRebaseSeedCount = 0;
     size_t rejectedStaticSeeds = 0;
 };
 
