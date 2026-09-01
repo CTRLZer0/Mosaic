@@ -24,11 +24,12 @@ namespace {
 
 static NSString* const kAOTRelativePath = @"Contents/Resources/Mosaic/main.aot";
 static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dylib";
-static NSString* const kDylibCacheVersion = @"21";
-// Bump whenever dependency staging/patch semantics change. Version 41
-// copies only the signed code region when resigning guest Mach-O images, so
-// already-signed FreeCAD dylibs cannot overflow the prepared signature buffer.
-static NSString* const kGuestBundleCacheVersion = @"41";
+// Version 22 preserves guest @executable_path semantics after MH_EXECUTE ->
+// MH_DYLIB conversion by rewriting converted-image anchors to @loader_path.
+static NSString* const kDylibCacheVersion = @"22";
+// Bump whenever dependency staging/patch semantics change. Version 42 forces
+// existing runner bundles through the converted-image anchor rewrite.
+static NSString* const kGuestBundleCacheVersion = @"42";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
