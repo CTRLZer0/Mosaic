@@ -12,7 +12,6 @@
 #include <vector>
 
 #include <mosaic/core/AtomicFile.h>
-#include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationEngine.h>
 #include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MachOLoader.h>
@@ -60,6 +59,26 @@ bool addBlockTarget(const loader::MappedImage& image, uint64_t target,
     return true;
 }
 
+core::Status validateRole(const loader::MappedImage& image,
+                          TranslatedAOTImageRole role) {
+    if (role == TranslatedAOTImageRole::Executable) {
+        if (image.info().type != loader::ImageType::Executable) {
+            return core::Status::error(core::StatusCode::InvalidFormat,
+                                       "x86 AOT executable role requires MH_EXECUTE");
+        }
+        if (!image.entryPointAddress().has_value()) {
+            return invalid("x86_64 executable Mach-O image has no entry point");
+        }
+        return core::Status::ok();
+    }
+    if (image.info().type != loader::ImageType::DynamicLibrary &&
+        image.info().type != loader::ImageType::Bundle) {
+        return core::Status::error(core::StatusCode::InvalidFormat,
+                                   "x86 AOT library role requires MH_DYLIB or MH_BUNDLE");
+    }
+    return core::Status::ok();
+}
+
 }  // namespace
 
 core::Status X86AOTCompiler::compileMachO(const std::string& executablePath,
@@ -88,18 +107,27 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     const std::string& executablePath,
     const std::string& unpublishedPath,
     X86AOTCompileReport& report) const {
+    return compileMachOImageUnpublished(executablePath, unpublishedPath,
+                                        TranslatedAOTImageRole::Executable,
+                                        report);
+}
+
+core::Status X86AOTCompiler::compileMachOImageUnpublished(
+    const std::string& imagePath,
+    const std::string& unpublishedPath,
+    TranslatedAOTImageRole role,
+    X86AOTCompileReport& report) const {
     report = {};
     loader::MachOLoader loader;
     loader::MappedImage image;
-    auto status = loader.materializeImage(executablePath, 0, image);
+    auto status = loader.materializeImage(imagePath, 0, image);
     if (!status) return status;
     if (image.info().architecture != loader::Architecture::X86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "x86 AOT compiler requires an x86_64 Mach-O image");
     }
-    if (!image.entryPointAddress().has_value()) {
-        return invalid("x86_64 Mach-O image has no executable entry point");
-    }
+    status = validateRole(image, role);
+    if (!status) return status;
 
     X86AOTCompileReport result;
     std::vector<loader::MachOCodeSeed> staticSeeds;
@@ -122,9 +150,6 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     std::set<uint64_t> pending;
     std::set<uint64_t> translatedPCs;
     for (const auto& seed : staticSeeds) {
-        // Discovery already filters to executable ranges. Keep this second
-        // check at the compiler boundary so an independently supplied future
-        // discovery provider still cannot enqueue data as code.
         if (!addBlockTarget(image, seed.address, pending)) {
             return core::Status::error(core::StatusCode::IntegrityFailure,
                                        "Mach-O AOT discovery returned a non-executable seed");
@@ -185,22 +210,16 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
                 if (!status) return status;
                 break;
             case BlockExitKind::IndirectCall:
-                // The target must already be covered by static AOT discovery;
-                // the return PC, however, is known and must be part of closure.
                 status = queueKnownFallthrough();
                 if (!status) return status;
                 break;
             case BlockExitKind::ConditionalJump:
-                // Both outcomes are statically known even though the fragment
-                // chooses one at runtime from local NZCV state.
                 queueTarget(block.exitTarget);
                 status = queueKnownFallthrough();
                 if (!status) return status;
                 break;
             case BlockExitKind::IndirectJump:
             case BlockExitKind::Return:
-                // Dynamic targets are allowed only when the destination PC was
-                // already seeded/precompiled. The runtime never compiles them.
                 break;
         }
         blocks.push_back(std::move(block));
@@ -221,7 +240,7 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
     }
 
     TranslatedAOTImage artifact;
-    status = artifact.write(unpublishedPath, profile, image, blocks);
+    status = artifact.write(unpublishedPath, profile, image, blocks, role);
     if (!status) return status;
     TranslatedAOTDescription validation;
     status = artifact.describe(unpublishedPath, validation);
