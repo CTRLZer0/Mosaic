@@ -22,12 +22,6 @@ namespace {
     return available && snapshot.state == HotBlockState::Ready;
 }
 
-[[nodiscard]] bool isMetalVariant(exec::XECBackendVariant variant) noexcept {
-    return variant == exec::XECBackendVariant::MetalHot ||
-           variant == exec::XECBackendVariant::MetalDataflow ||
-           variant == exec::XECBackendVariant::MetalStitched;
-}
-
 [[nodiscard]] const HotBlockSnapshot* snapshotForVariant(
     exec::XECBackendVariant variant,
     const XECMetalVariantState& state) noexcept {
@@ -40,13 +34,13 @@ namespace {
     return nullptr;
 }
 
-}  // namespace
-
-exec::XECVariantAvailability xecMetalVariantAvailability(
+[[nodiscard]] exec::XECMetalBackendAvailability makeBackendAvailability(
+    bool submissionReady,
     const Capabilities& capabilities,
     const XECMetalVariantState& state) noexcept {
-    exec::XECVariantAvailability availability;
-    availability.cpu = true;
+    exec::XECMetalBackendAvailability availability;
+    availability.submission = submissionReady;
+    if (!submissionReady) return availability;
 
     availability.metalHot = variantAvailable(
         capabilities.available && capabilities.hotBlockCompilation &&
@@ -73,18 +67,45 @@ exec::XECVariantAvailability xecMetalVariantAvailability(
     return availability;
 }
 
+}  // namespace
+
+exec::XECVariantAvailability xecMetalVariantAvailability(
+    const Capabilities& capabilities,
+    const MetalRuntimeCapabilities& runtimeCapabilities,
+    const XECMetalVariantState& state) noexcept {
+    exec::XECVariantAvailability availability;
+    availability.cpu = true;
+    availability.classicMetal = makeBackendAvailability(
+        runtimeCapabilities.classicXECSubmission,
+        capabilities,
+        state);
+    availability.metal4 = makeBackendAvailability(
+        runtimeCapabilities.metal4XECSubmission,
+        capabilities,
+        state);
+    return availability;
+}
+
+exec::XECVariantAvailability xecMetalVariantAvailability(
+    const Capabilities& capabilities,
+    const XECMetalVariantState& state) noexcept {
+    return xecMetalVariantAvailability(
+        capabilities, queryMetalRuntimeCapabilities(), state);
+}
+
 std::optional<XECMetalRoute> xecSelectMetalRoute(
     const exec::XECAdaptiveScheduler& scheduler,
     exec::XECBlockKey block,
     size_t contextCount,
     uint64_t expectedRemainingExecutions,
     const Capabilities& capabilities,
+    const MetalRuntimeCapabilities& runtimeCapabilities,
     const XECMetalVariantState& state) {
     const auto decision = scheduler.decide(
         block,
         contextCount,
         expectedRemainingExecutions,
-        xecMetalVariantAvailability(capabilities, state));
+        xecMetalVariantAvailability(capabilities, runtimeCapabilities, state));
     if (!decision.has_value()) return std::nullopt;
 
     XECMetalRoute route;
@@ -97,6 +118,7 @@ std::optional<XECMetalRoute> xecSelectMetalRoute(
     const HotBlockSnapshot* snapshot = snapshotForVariant(decision->variant, state);
     if (snapshot == nullptr) {
         route.decision.variant = exec::XECBackendVariant::CPU;
+        route.decision.submissionBackend = exec::XECSubmissionBackend::CPU;
         route.decision.reason = exec::XECAdaptiveDecisionReason::CPUOnly;
         route.decision.probe = false;
         route.state = XECMetalRouteState::CPUReady;
@@ -119,16 +141,31 @@ std::optional<XECMetalRoute> xecSelectMetalRoute(
             }
             break;
         case HotBlockState::Failed:
-            // Failed artifacts are removed from availability before decision.
-            // Keep a defensive CPU fallback if inconsistent caller state slips
-            // through rather than retrying a known-bad Metal specialization.
             route.decision.variant = exec::XECBackendVariant::CPU;
+            route.decision.submissionBackend = exec::XECSubmissionBackend::CPU;
             route.decision.reason = exec::XECAdaptiveDecisionReason::CPUOnly;
             route.decision.probe = false;
             route.state = XECMetalRouteState::CPUReady;
             break;
     }
     return route;
+}
+
+std::optional<XECMetalRoute> xecSelectMetalRoute(
+    const exec::XECAdaptiveScheduler& scheduler,
+    exec::XECBlockKey block,
+    size_t contextCount,
+    uint64_t expectedRemainingExecutions,
+    const Capabilities& capabilities,
+    const XECMetalVariantState& state) {
+    return xecSelectMetalRoute(
+        scheduler,
+        block,
+        contextCount,
+        expectedRemainingExecutions,
+        capabilities,
+        queryMetalRuntimeCapabilities(),
+        state);
 }
 
 bool xecPrepareMetalRoute(
@@ -173,27 +210,38 @@ bool xecSubmitMetalRoute(
     ticket = {};
     diagnostic.clear();
     if (route.state != XECMetalRouteState::MetalReady ||
-        !isMetalVariant(route.decision.variant) || route.handle == 0) {
+        !exec::xecIsMetalVariant(route.decision.variant) || route.handle == 0) {
         diagnostic = "adaptive XEC route is not a resident Metal submission";
+        return false;
+    }
+    if (!exec::xecIsMetalSubmissionBackend(route.decision.submissionBackend)) {
+        diagnostic = "adaptive XEC route does not carry a Metal submission backend";
         return false;
     }
     if (contextIndices.empty()) {
         diagnostic = "adaptive XEC Metal submission requires at least one context";
         return false;
     }
-    return session.submitHotBlock(route.handle, contextIndices, ticket, diagnostic);
+    return session.submitHotBlockWithBackend(
+        route.handle,
+        contextIndices,
+        route.decision.submissionBackend,
+        ticket,
+        diagnostic);
 }
 
 bool xecRecordMetalSubmission(
     exec::XECAdaptiveScheduler& scheduler,
     exec::XECBlockKey block,
     exec::XECBackendVariant variant,
+    exec::XECSubmissionBackend submissionBackend,
     const SubmissionMetrics& metrics,
     uint64_t executedInstructions,
     size_t readyContexts,
     bool resident) {
-    if (!isMetalVariant(variant) || metrics.submittedContexts == 0 ||
-        metrics.endToEndNanoseconds == 0) {
+    if (!exec::xecIsMetalVariant(variant) ||
+        !exec::xecIsMetalSubmissionBackend(submissionBackend) ||
+        metrics.submittedContexts == 0 || metrics.endToEndNanoseconds == 0) {
         return false;
     }
 
@@ -201,6 +249,7 @@ bool xecRecordMetalSubmission(
         block,
         {
             .variant = variant,
+            .submissionBackend = submissionBackend,
             .contextCount = metrics.submittedContexts,
             .executedInstructions = executedInstructions,
             .readyContexts = std::max(readyContexts, metrics.submittedContexts),
@@ -218,6 +267,7 @@ bool xecRecordCompletedMetalSubmission(
     exec::XECAdaptiveScheduler& scheduler,
     exec::XECBlockKey block,
     exec::XECBackendVariant variant,
+    exec::XECSubmissionBackend submissionBackend,
     const GPUExecutionSession& session,
     SubmissionTicket ticket,
     uint64_t executedInstructions,
@@ -231,6 +281,7 @@ bool xecRecordCompletedMetalSubmission(
         scheduler,
         block,
         variant,
+        submissionBackend,
         metrics,
         executedInstructions,
         readyContexts,
