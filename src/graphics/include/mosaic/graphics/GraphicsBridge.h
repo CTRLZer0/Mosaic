@@ -7,6 +7,7 @@
  * Module: guest-API to host-backend capability discovery, deterministic
  * selection and native/translation backend symbol access.
  * Changelog:
+ * - 2026-09-01: expose one process-wide native Metal device for runtime reuse.
  * - 2026-08-30: make Dawn guest-facade readiness dynamically discoverable.
  * - 2026-08-30: distinguish host discovery from guest-ABI readiness.
  * - 2026-08-30: expose ranked fallback chains and backend exclusion masks.
@@ -99,7 +100,15 @@ struct BackendRequirements {
 
 class GraphicsBridge {
 public:
-    void* forwardMetalDevice();
+    /// Process-wide native Metal device owned by the graphics runtime. The
+    /// opaque pointer is stable for the lifetime of the process on Apple hosts
+    /// and keeps Metal headers out of the portable public ABI. Compute/runtime
+    /// modules should reuse it instead of independently calling
+    /// MTLCreateSystemDefaultDevice().
+    static void* nativeMetalDevice();
+
+    /// Compatibility entry point retained for existing bridge users.
+    void* forwardMetalDevice() { return nativeMetalDevice(); }
 
     // Preference is advisory. Selection still validates runtime availability
     // and requirements before returning a backend.
