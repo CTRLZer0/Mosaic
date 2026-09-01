@@ -151,11 +151,21 @@ core::Status applyAllBindStreams(const Dyld32DependencyGraph& graph,
                                  size_t nodeIndex,
                                  GuestAddressSpace& memory,
                                  const MaterializedImage& image,
-                                 Dyld32ImageBindSummary& summary) {
+                                 Dyld32ImageBindSummary& summary,
+                                 Dyld32PlatformImportRegistry* platformImports) {
+    Dyld32ExternalSymbolResolver externalResolver;
+    if (platformImports != nullptr) {
+        externalResolver = [platformImports](std::string_view installName,
+                                             const Dyld32BindRequest& request,
+                                             uint32_t& address) {
+            return platformImports->resolve(installName, request, address);
+        };
+    }
+
     const Dyld32SymbolResolver resolver = [&](const Dyld32BindRequest& request,
                                                uint32_t& address) {
         return Dyld32GraphSymbolResolver::resolve(
-            graph, layouts, nodeIndex, request, address);
+            graph, layouts, nodeIndex, request, address, externalResolver);
     };
 
     auto status = Dyld32Binder::apply(image.sourcePath, image.image, memory,
@@ -189,6 +199,9 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
         (config.dylibRegionStart & (GuestAddressSpace::kPageSize - 1U)) != 0U ||
         (config.dylibRegionEndExclusive & (GuestAddressSpace::kPageSize - 1U)) != 0U) {
         return invalid("ARM32 dylib placement range is invalid");
+    }
+    if (config.enablePlatformImports && !config.graph.allowPlatformDependencies) {
+        return invalid("ARM32 platform imports require platform dependency edges to be enabled");
     }
 
     Dyld32LoadedImageSet prepared;
@@ -286,14 +299,17 @@ core::Status Dyld32ImageSetLoader::load(const std::string& mainSourcePath,
         }
     }
 
-    // Every image is mapped/rebased and still writable here. Resolve all
-    // regular/weak/lazy binds against the complete graph before final segment
+    // Every real ARM32 image is mapped/rebased and still writable here. Resolve
+    // all regular/weak/lazy binds against the complete graph before final segment
     // protections are installed. Lazy binds are deliberately materialized
-    // eagerly because Legacy32 has no runtime dyld/JIT fallback.
+    // eagerly because Legacy32 has no runtime dyld/JIT fallback. Platform imports
+    // become non-mapped deterministic tokens when explicitly enabled.
+    Dyld32PlatformImportRegistry* platformImports =
+        config.enablePlatformImports ? &prepared.platformImports : nullptr;
     for (size_t nodeIndex = 0U; nodeIndex < prepared.images.size(); ++nodeIndex) {
         status = applyAllBindStreams(prepared.graph, prepared.layouts, nodeIndex,
                                      memory, prepared.images[nodeIndex],
-                                     prepared.binds[nodeIndex]);
+                                     prepared.binds[nodeIndex], platformImports);
         if (!status) {
             rollbackAll(memory, prepared.images);
             return status;
