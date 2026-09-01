@@ -9,6 +9,7 @@
  * mutating the same machine state concurrently and serializes guest-memory
  * writers against readers/writers until range-aware alias analysis exists.
  * Changelog:
+ * - 2026-09-01: add ticket-only context retirement for unified multi-backend submission.
  * - 2026-09-01: keep diagnostic-producing reservation outside noexcept.
  * - 2026-09-01: initial bounded context and memory ownership model.
  */
@@ -47,6 +48,13 @@ public:
     void release(uint64_t ticket,
                  std::span<const uint32_t> contexts,
                  XECInFlightAccess access) noexcept;
+
+    /// Releases every execution context still owned by `ticket` without
+    /// touching legacy memory-reader/writer accounting. This is intended for
+    /// runtimes that arbitrate guest memory through XECMemoryHazardTracker and
+    /// therefore reserve this class with an empty XECInFlightAccess. The scan is
+    /// O(contextCount) and belongs on completion/retirement, never submission.
+    [[nodiscard]] size_t releaseContextsOwnedByTicket(uint64_t ticket) noexcept;
 
     void reset() noexcept;
 
