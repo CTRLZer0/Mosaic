@@ -1,8 +1,23 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# V3 is the single classic-Metal XEC session. Metal 4 is additive: if the active
-# Apple SDK declares its official interfaces, both submission models are
-# compiled into the same module and runtime policy decides per workload.
+# When MosaicXEC is external, this module is intentionally only the Mosaic host
+# adapter. All GPU execution, capability discovery, Metal code generation,
+# submission and stitching implementations come from mosaicxec::metal. External
+# headers are ordered first so Mosaic's historical fallback declarations cannot
+# shadow newer standalone APIs (for example XECWorkloadKey routing).
+if(MOSAIC_USE_EXTERNAL_XEC)
+    get_target_property(_mosaic_gpuexec_sources mosaic_gpuexec SOURCES)
+    list(FILTER _mosaic_gpuexec_sources EXCLUDE REGEX
+        ".*/(GPUExecutionEngine|Metal.*|XECAdaptiveMetalBridge)\\.(cpp|mm)$")
+    set_property(TARGET mosaic_gpuexec PROPERTY SOURCES "${_mosaic_gpuexec_sources}")
+    target_include_directories(mosaic_gpuexec BEFORE PUBLIC
+        "$<TARGET_PROPERTY:mosaicxec::metal,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_link_libraries(mosaic_gpuexec PUBLIC mosaicxec::metal)
+    return()
+endif()
+
+# Local fallback retained only for historical/research builds of PR #35. The
+# standalone MosaicXEC repository is the active implementation source of truth.
 if(APPLE)
     set_source_files_properties(
         src/MetalStitchCompilerUnavailable.cpp

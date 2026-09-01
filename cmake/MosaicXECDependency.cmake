@@ -7,6 +7,10 @@
 
 function(mosaic_resolve_xec_dependency)
     if(TARGET mosaicxec::core)
+        if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC AND NOT TARGET mosaicxec::metal)
+            message(FATAL_ERROR
+                "Mosaic GPU XEC requires MosaicXEC with the mosaicxec::metal target")
+        endif()
         return()
     endif()
 
@@ -18,10 +22,15 @@ function(mosaic_resolve_xec_dependency)
                 "MOSAIC_XEC_SOURCE_DIR does not contain MosaicXEC: ${_mosaic_xec_source}")
         endif()
 
-        # Keep MosaicXEC's standalone tests/optional tiers under Mosaic policy.
+        # Mosaic owns the superproject policy; MosaicXEC contributes only the
+        # requested execution targets and never runs its own tests/benchmarks as
+        # a nested project.
         set(MOSAICXEC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(MOSAICXEC_BUILD_METAL OFF CACHE BOOL "" FORCE)
-        set(MOSAICXEC_WARNINGS_AS_ERRORS ${MOSAIC_WARNINGS_AS_ERRORS} CACHE BOOL "" FORCE)
+        set(MOSAICXEC_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
+        set(MOSAICXEC_BUILD_METAL ${MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC}
+            CACHE BOOL "" FORCE)
+        set(MOSAICXEC_WARNINGS_AS_ERRORS ${MOSAIC_WARNINGS_AS_ERRORS}
+            CACHE BOOL "" FORCE)
         add_subdirectory(
             "${_mosaic_xec_source}"
             "${CMAKE_BINARY_DIR}/_deps/mosaicxec"
@@ -32,6 +41,10 @@ function(mosaic_resolve_xec_dependency)
 
     if(NOT TARGET mosaicxec::core)
         message(FATAL_ERROR
-            "MosaicXEC was resolved but did not export the required mosaicxec::core target")
+            "MosaicXEC was resolved but did not export mosaicxec::core")
+    endif()
+    if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC AND NOT TARGET mosaicxec::metal)
+        message(FATAL_ERROR
+            "Mosaic GPU XEC requires MosaicXEC built with MOSAICXEC_BUILD_METAL=ON")
     endif()
 endfunction()
