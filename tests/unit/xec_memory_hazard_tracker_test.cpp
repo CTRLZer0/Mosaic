@@ -49,6 +49,11 @@ int main() {
         op(XIROpcode::MoveImmediate, 1, 0, 0, 2),
         op(XIROpcode::Store64, 0, 0, 1, 0),
     };
+    const std::array writerC = {
+        op(XIROpcode::MoveImmediate, 0, 0, 0, 0x3000),
+        op(XIROpcode::MoveImmediate, 1, 0, 0, 3),
+        op(XIROpcode::Store64, 0, 0, 1, 0),
+    };
     const std::array overlappingReader = {
         op(XIROpcode::MoveImmediate, 0, 0, 0, 0x1000),
         op(XIROpcode::Load64, 1, 0, 0, 0),
@@ -64,6 +69,7 @@ int main() {
 
     auto a = footprint(writerA);
     auto b = footprint(writerB);
+    auto c = footprint(writerC);
     auto reader = footprint(overlappingReader);
     auto unknown = footprint(unknownReader);
     auto pure = footprint(noMemory);
@@ -81,10 +87,10 @@ int main() {
     assert(tracker.reserve(2, b, diagnostic));
     assert(tracker.inFlightCount() == 2);
 
-    // A third memory-accessing reservation is rejected by the bounded tracker
-    // even if it would otherwise be conflict-free.
-    assert(!tracker.reserve(3, b, diagnostic));
-    assert(!diagnostic.empty());
+    // A third independently disjoint writer is rejected only because the bounded
+    // tracker is full, not because of an alias conflict.
+    assert(!tracker.reserve(3, c, diagnostic));
+    assert(diagnostic == "XEC memory-hazard tracker reached its in-flight capacity");
 
     tracker.release(2);
     assert(!tracker.tracked(2));
@@ -92,6 +98,7 @@ int main() {
 
     // Read/write overlap is rejected precisely.
     assert(!tracker.reserve(3, reader, diagnostic));
+    assert(diagnostic == "XEC guest-memory footprint conflicts with in-flight work");
     assert(tracker.inFlightCount() == 1);
 
     // Unknown read addresses conflict with a writer, but two unknown readers
