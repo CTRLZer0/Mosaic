@@ -6,8 +6,6 @@
 #include <mosaic/dbt/TranslatedExecutionSession.h>
 
 #include <algorithm>
-#include <cstring>
-#include <limits>
 #include <utility>
 
 #include <mosaic/exec/AArch64ExecutionABI.h>
@@ -31,30 +29,8 @@ core::Status TranslatedExecutionSession::initialize(
     guestPayload_ = {};
     externalTargets_.clear();
 
-    if (metadata.size() < sizeof(TranslatedAOTHeader)) {
-        return invalid("translated runtime metadata is truncated");
-    }
-
     TranslatedAOTDescription description;
-    std::memcpy(&description.header, metadata.data(), sizeof(description.header));
-    if (description.header.blockCount >
-        std::numeric_limits<size_t>::max() / sizeof(TranslatedAOTBlockDescriptor)) {
-        return invalid("translated runtime block table is too large");
-    }
-    const size_t tableBytes = static_cast<size_t>(description.header.blockCount) *
-                              sizeof(TranslatedAOTBlockDescriptor);
-    if (tableBytes > metadata.size() - sizeof(TranslatedAOTHeader) ||
-        metadata.size() != sizeof(TranslatedAOTHeader) + tableBytes) {
-        return invalid("translated runtime metadata size is inconsistent");
-    }
-
-    description.blocks.resize(static_cast<size_t>(description.header.blockCount));
-    if (tableBytes != 0) {
-        std::memcpy(description.blocks.data(),
-                    metadata.data() + sizeof(TranslatedAOTHeader), tableBytes);
-    }
-
-    auto status = validateTranslatedAOTModel(description);
+    auto status = parseTranslatedAOTMetadata(metadata, description);
     if (!status) return status;
     if (description.header.hostISA != static_cast<uint8_t>(HostISA::AArch64)) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -149,9 +125,6 @@ core::Status TranslatedExecutionSession::executeOne(
                         RuntimeExitKind::ExternalTarget};
             return core::Status::ok();
         }
-        // Strict AOT-only invariant: the runtime never translates or allocates
-        // executable code to recover an uncovered PC. Coverage must be fixed by
-        // the pre-launch compiler/discovery phase and the guest fails closed.
         decision = {DispatchAction::AOTCoverageFailure, state.guestPC};
         return core::Status::ok();
     }
