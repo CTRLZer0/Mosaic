@@ -164,13 +164,13 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
                 ++result.unresolvedDirectTargets;
             }
         };
-        const auto queueCallFallthrough = [&] {
+        const auto queueKnownFallthrough = [&] {
             if (block.guestPC <= std::numeric_limits<uint64_t>::max() -
                                      block.guestSize) {
                 queueTarget(block.guestPC + block.guestSize);
                 return core::Status::ok();
             }
-            return invalid("x86 call fallthrough address overflows");
+            return invalid("x86 block fallthrough address overflows");
         };
         switch (block.exitKind) {
             case BlockExitKind::Fallthrough:
@@ -180,13 +180,20 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
                 break;
             case BlockExitKind::DirectCall:
                 queueTarget(block.exitTarget);
-                status = queueCallFallthrough();
+                status = queueKnownFallthrough();
                 if (!status) return status;
                 break;
             case BlockExitKind::IndirectCall:
                 // The target must already be covered by static AOT discovery;
                 // the return PC, however, is known and must be part of closure.
-                status = queueCallFallthrough();
+                status = queueKnownFallthrough();
+                if (!status) return status;
+                break;
+            case BlockExitKind::ConditionalJump:
+                // Both outcomes are statically known even though the fragment
+                // chooses one at runtime from local NZCV state.
+                queueTarget(block.exitTarget);
+                status = queueKnownFallthrough();
                 if (!status) return status;
                 break;
             case BlockExitKind::IndirectJump:
