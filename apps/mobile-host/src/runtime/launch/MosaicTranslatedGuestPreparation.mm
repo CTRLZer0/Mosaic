@@ -3,9 +3,9 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: composes the generic translated-AOT compiler, native Mach-O carrier,
- * existing signing identity and signed-image cache into one mobile preparation
- * step. Execution remains owned by the runner-side translated runtime.
+ * Module: composes dependency-graph AOT preparation, the existing signing
+ * identity and signed-image cache into one mobile preparation step. Execution
+ * remains owned by the runner-side translated runtime.
  */
 #import "MosaicLaunchInternal.h"
 
@@ -15,13 +15,11 @@
 
 #include <string>
 
-#include <mosaic/dbt/TranslatedAOTMapping.h>
-#include <mosaic/dbt/TranslatedAOTPreparation.h>
-#include <mosaic/dbt/TranslatedMachOCarrier.h>
+#include <mosaic/dbt/TranslatedAOTGraphPreparation.h>
 
 namespace {
 
-static NSString* const kTranslatedCarrierCacheVersion = @"1";
+static NSString* const kTranslatedCarrierCacheVersion = @"2";
 
 NSError* TranslatedPreparationError(NSInteger code, const mosaic::core::Status& status) {
     NSString* message = status.message.empty()
@@ -64,51 +62,47 @@ NSString* MOSAICPrepareSignedTranslatedGuestDylib(
         return nil;
     }
 
-    mosaic::dbt::TranslatedAOTPreparationResult preparation;
-    auto status = mosaic::dbt::TranslatedAOTPreparationService().ensureForBundle(
+    mosaic::dbt::TranslatedAOTGraphPreparationResult preparation;
+    auto status = mosaic::dbt::TranslatedAOTGraphPreparationService().ensureForBundle(
         std::string(bundlePath.fileSystemRepresentation), preparation);
     if (!status) {
         if (error != nullptr) *error = TranslatedPreparationError(2, status);
         return nil;
     }
 
-    NSString* artifactPath = [NSString stringWithUTF8String:preparation.imagePath.c_str()];
+    NSString* artifactPath = [NSString stringWithUTF8String:preparation.carrierPath.c_str()];
     NSString* carrierPath = TranslatedCarrierPath(bundlePath, cacheTag);
     NSString* versionPath = [carrierPath stringByAppendingString:@".version"];
-    NSString* expectedVersion = [NSString stringWithFormat:@"translated-carrier-%@|%@",
+    NSString* expectedVersion = [NSString stringWithFormat:@"translated-graph-carrier-%@|%@",
                                   kTranslatedCarrierCacheVersion, signingIdentifier];
     if (MOSAICSignedImageCacheIsCurrent(
             carrierPath, versionPath, expectedVersion, @[artifactPath])) {
         return carrierPath;
     }
 
-    mosaic::dbt::TranslatedAOTMapping artifact;
-    status = artifact.open(preparation.imagePath);
-    if (!status) {
-        if (error != nullptr) *error = TranslatedPreparationError(3, status);
-        return nil;
-    }
-
-    mosaic::dbt::TranslatedMachOCarrierResult carrier;
-    status = mosaic::dbt::TranslatedMachOCarrierBuilder().build(
-        artifact.description(), artifact.code(), artifact.guestPayload(), {}, carrier);
-    if (!status) {
-        if (error != nullptr) *error = TranslatedPreparationError(4, status);
-        return nil;
-    }
-
-    NSData* unsignedCarrier = [NSData dataWithBytes:carrier.image.bytes.data()
-                                             length:carrier.image.bytes.size()];
     NSError* innerError = nil;
+    NSData* unsignedCarrier = [NSData dataWithContentsOfFile:artifactPath
+                                                    options:NSDataReadingMappedIfSafe
+                                                      error:&innerError];
+    if (unsignedCarrier.length == 0) {
+        if (error != nullptr) {
+            *error = innerError ?: [NSError errorWithDomain:@"dev.mosaic.translated-preparation"
+                                                       code:3 userInfo:@{
+                NSLocalizedDescriptionKey : @"Carrier AOT graph non leggibile."
+            }];
+        }
+        return nil;
+    }
+
     MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&innerError);
     if (identity == nil) {
         if (error != nullptr) *error = innerError;
         return nil;
     }
 
-    // The translated carrier is a native runtime dylib, not a guest executable.
-    // Reuse the native signer so AMFI sees normal dylib entitlements and dyld
-    // can map __TEXT executable without any RWX/JIT transition.
+    // The merged graph carrier is one native runtime dylib. All translated
+    // code was produced before this point; signing only makes its immutable
+    // __TEXT acceptable to AMFI/dyld and never introduces RWX/JIT memory.
     NSData* signedCarrier = MOSAICSignNativeMachO(
         unsignedCarrier, identity, signingIdentifier, &innerError);
     if (signedCarrier == nil) {
