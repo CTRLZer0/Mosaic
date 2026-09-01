@@ -28,6 +28,18 @@ namespace {
            variant == exec::XECBackendVariant::MetalStitched;
 }
 
+[[nodiscard]] const HotBlockSnapshot* snapshotForVariant(
+    exec::XECBackendVariant variant,
+    const XECMetalVariantState& state) noexcept {
+    switch (variant) {
+        case exec::XECBackendVariant::MetalHot: return &state.hot;
+        case exec::XECBackendVariant::MetalDataflow: return &state.dataflow;
+        case exec::XECBackendVariant::MetalStitched: return &state.stitched;
+        case exec::XECBackendVariant::CPU: return nullptr;
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 exec::XECVariantAvailability xecMetalVariantAvailability(
@@ -59,6 +71,64 @@ exec::XECVariantAvailability xecMetalVariantAvailability(
     availability.metalStitchedResident = variantResident(
         availability.metalStitched, state.stitched);
     return availability;
+}
+
+std::optional<XECMetalRoute> xecSelectMetalRoute(
+    const exec::XECAdaptiveScheduler& scheduler,
+    exec::XECBlockKey block,
+    size_t contextCount,
+    uint64_t expectedRemainingExecutions,
+    const Capabilities& capabilities,
+    const XECMetalVariantState& state) {
+    const auto decision = scheduler.decide(
+        block,
+        contextCount,
+        expectedRemainingExecutions,
+        xecMetalVariantAvailability(capabilities, state));
+    if (!decision.has_value()) return std::nullopt;
+
+    XECMetalRoute route;
+    route.decision = *decision;
+    if (decision->variant == exec::XECBackendVariant::CPU) {
+        route.state = XECMetalRouteState::CPUReady;
+        return route;
+    }
+
+    const HotBlockSnapshot* snapshot = snapshotForVariant(decision->variant, state);
+    if (snapshot == nullptr) {
+        route.decision.variant = exec::XECBackendVariant::CPU;
+        route.decision.reason = exec::XECAdaptiveDecisionReason::CPUOnly;
+        route.decision.probe = false;
+        route.state = XECMetalRouteState::CPUReady;
+        return route;
+    }
+
+    switch (snapshot->state) {
+        case HotBlockState::Missing:
+            route.state = XECMetalRouteState::PrepareMetal;
+            break;
+        case HotBlockState::Compiling:
+            route.state = XECMetalRouteState::AwaitMetal;
+            break;
+        case HotBlockState::Ready:
+            if (snapshot->handle == 0) {
+                route.state = XECMetalRouteState::PrepareMetal;
+            } else {
+                route.state = XECMetalRouteState::MetalReady;
+                route.handle = snapshot->handle;
+            }
+            break;
+        case HotBlockState::Failed:
+            // Failed artifacts are removed from availability before decision.
+            // Keep a defensive CPU fallback if inconsistent caller state slips
+            // through rather than retrying a known-bad Metal specialization.
+            route.decision.variant = exec::XECBackendVariant::CPU;
+            route.decision.reason = exec::XECAdaptiveDecisionReason::CPUOnly;
+            route.decision.probe = false;
+            route.state = XECMetalRouteState::CPUReady;
+            break;
+    }
+    return route;
 }
 
 bool xecRecordMetalSubmission(
