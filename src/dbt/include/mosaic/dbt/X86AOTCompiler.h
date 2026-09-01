@@ -23,6 +23,11 @@ struct X86AOTCompileReport {
     uint64_t translatedGuestBytes = 0;
     uint64_t emittedHostBytes = 0;
     size_t unresolvedDirectTargets = 0;
+
+    size_t staticSeedCount = 0;
+    size_t functionStartSeedCount = 0;
+    size_t initializerSeedCount = 0;
+    size_t rejectedStaticSeeds = 0;
 };
 
 class X86AOTCompiler {
