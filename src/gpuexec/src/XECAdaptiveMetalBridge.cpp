@@ -71,26 +71,18 @@ namespace {
 
 exec::XECVariantAvailability xecMetalVariantAvailability(
     const Capabilities& capabilities,
-    const MetalRuntimeCapabilities& runtimeCapabilities,
     const XECMetalVariantState& state) noexcept {
     exec::XECVariantAvailability availability;
     availability.cpu = true;
     availability.classicMetal = makeBackendAvailability(
-        runtimeCapabilities.classicXECSubmission,
+        capabilities.submission.classicXECSubmission,
         capabilities,
         state);
     availability.metal4 = makeBackendAvailability(
-        runtimeCapabilities.metal4XECSubmission,
+        capabilities.submission.metal4XECSubmission,
         capabilities,
         state);
     return availability;
-}
-
-exec::XECVariantAvailability xecMetalVariantAvailability(
-    const Capabilities& capabilities,
-    const XECMetalVariantState& state) noexcept {
-    return xecMetalVariantAvailability(
-        capabilities, queryMetalRuntimeCapabilities(), state);
 }
 
 std::optional<XECMetalRoute> xecSelectMetalRoute(
@@ -99,13 +91,12 @@ std::optional<XECMetalRoute> xecSelectMetalRoute(
     size_t contextCount,
     uint64_t expectedRemainingExecutions,
     const Capabilities& capabilities,
-    const MetalRuntimeCapabilities& runtimeCapabilities,
     const XECMetalVariantState& state) {
     const auto decision = scheduler.decide(
         block,
         contextCount,
         expectedRemainingExecutions,
-        xecMetalVariantAvailability(capabilities, runtimeCapabilities, state));
+        xecMetalVariantAvailability(capabilities, state));
     if (!decision.has_value()) return std::nullopt;
 
     XECMetalRoute route;
@@ -149,23 +140,6 @@ std::optional<XECMetalRoute> xecSelectMetalRoute(
             break;
     }
     return route;
-}
-
-std::optional<XECMetalRoute> xecSelectMetalRoute(
-    const exec::XECAdaptiveScheduler& scheduler,
-    exec::XECBlockKey block,
-    size_t contextCount,
-    uint64_t expectedRemainingExecutions,
-    const Capabilities& capabilities,
-    const XECMetalVariantState& state) {
-    return xecSelectMetalRoute(
-        scheduler,
-        block,
-        contextCount,
-        expectedRemainingExecutions,
-        capabilities,
-        queryMetalRuntimeCapabilities(),
-        state);
 }
 
 bool xecPrepareMetalRoute(
