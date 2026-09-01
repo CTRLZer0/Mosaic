@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -77,6 +78,20 @@ const loader::ExportedSymbol* findExport(const loader::ImageInfo& image,
     return found == image.exports.end() ? nullptr : &*found;
 }
 
+core::Status validateOrdinalEdge(const Dyld32DependencyNode& node,
+                                 size_t dependencyIndex,
+                                 const Dyld32DependencyEdge*& edge) {
+    if (dependencyIndex >= node.dependencies.size()) {
+        return invalid("ARM32 dyld ordinal exceeds source dependency table");
+    }
+    const auto& candidate = node.dependencies[dependencyIndex];
+    if (candidate.ordinalIndex != dependencyIndex) {
+        return invalid("ARM32 dyld dependency table lost original ordinal ordering");
+    }
+    edge = &candidate;
+    return core::Status::ok();
+}
+
 core::Status resolveNode(const Dyld32DependencyGraph& graph,
                          std::span<const Dyld32ImageRuntimeLayout> layouts,
                          size_t nodeIndex,
@@ -100,20 +115,26 @@ core::Status resolveNode(const Dyld32DependencyGraph& graph,
 
     if ((symbol->flags & kExportFlagReexport) != 0U) {
         if (symbol->reexportOrdinal == 0U ||
-            symbol->reexportOrdinal > node.dependencies.size()) {
+            symbol->reexportOrdinal > std::numeric_limits<size_t>::max()) {
             pop();
-            return invalid("ARM32 dyld re-export ordinal exceeds dependency table");
+            return invalid("ARM32 dyld re-export ordinal exceeds host index range");
         }
-        const auto& edge = node.dependencies[static_cast<size_t>(symbol->reexportOrdinal - 1U)];
-        if (edge.missingWeak || edge.targetNode == std::numeric_limits<size_t>::max()) {
+        const size_t dependencyIndex = static_cast<size_t>(symbol->reexportOrdinal - 1U);
+        const Dyld32DependencyEdge* edge = nullptr;
+        auto status = validateOrdinalEdge(node, dependencyIndex, edge);
+        if (!status) {
+            pop();
+            return status;
+        }
+        if (edge->missingWeak || edge->targetNode == std::numeric_limits<size_t>::max()) {
             pop();
             return notFound(symbolName);
         }
         const std::string_view importName = symbol->importName.empty()
             ? std::string_view(symbol->name)
             : std::string_view(symbol->importName);
-        const auto status = resolveNode(graph, layouts, edge.targetNode,
-                                        importName, recursionStack, runtimeAddress);
+        status = resolveNode(graph, layouts, edge->targetNode,
+                             importName, recursionStack, runtimeAddress);
         pop();
         return status;
     }
@@ -230,14 +251,13 @@ core::Status Dyld32GraphSymbolResolver::resolve(
     if (request.libraryOrdinal > 0) {
         const size_t dependencyIndex = static_cast<size_t>(request.libraryOrdinal - 1);
         const auto& node = graph.nodes[fromNode];
-        if (dependencyIndex >= node.dependencies.size()) {
-            return invalid("ARM32 dyld positive ordinal exceeds source dependency table");
-        }
-        const auto& edge = node.dependencies[dependencyIndex];
-        if (edge.missingWeak || edge.targetNode == std::numeric_limits<size_t>::max()) {
+        const Dyld32DependencyEdge* edge = nullptr;
+        status = validateOrdinalEdge(node, dependencyIndex, edge);
+        if (!status) return status;
+        if (edge->missingWeak || edge->targetNode == std::numeric_limits<size_t>::max()) {
             status = notFound(request.symbolName);
         } else {
-            status = resolveFromSingleNode(graph, layouts, edge.targetNode,
+            status = resolveFromSingleNode(graph, layouts, edge->targetNode,
                                            request.symbolName, runtimeAddress);
         }
     } else {
