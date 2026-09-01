@@ -118,7 +118,10 @@ core::Status TranslatedExecutionSession::executeOne(
 
     const auto* block = TranslatedDispatcher::findBlock(description_, state.guestPC);
     if (block == nullptr) {
-        decision = {DispatchAction::MissingTarget, state.guestPC};
+        // Strict AOT-only invariant: the runtime never translates or allocates
+        // executable code to recover an uncovered PC. Coverage must be fixed by
+        // the pre-launch compiler/discovery phase and the guest fails closed.
+        decision = {DispatchAction::AOTCoverageFailure, state.guestPC};
         return core::Status::ok();
     }
     if (block->hostCodeOffset > executableCode_.size() ||
