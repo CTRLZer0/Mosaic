@@ -7,9 +7,12 @@
  * Module: derives dynamic-execution/JIT intent from an original guest Mach-O.
  * Structural embedded-signature parsing is owned by mosaic::loader; this module
  * only locates LC_CODE_SIGNATURE and interprets entitlement semantics.
+ * Changelog:
+ * - 2026-09-01: reuse the core overflow-safe range contract used by the loader.
  */
 #include <mosaic/process/DynamicExecutionIntent.h>
 
+#include <mosaic/core/CheckedArithmetic.h>
 #include <mosaic/loader/CodeSignature.h>
 
 #include <CoreFoundation/CoreFoundation.h>
@@ -39,10 +42,6 @@ struct CFReleaser {
 
 template <typename T>
 using CFPointer = std::unique_ptr<std::remove_pointer_t<T>, CFReleaser<T>>;
-
-[[nodiscard]] bool rangeFits(size_t offset, size_t length, size_t total) noexcept {
-    return offset <= total && length <= total - offset;
-}
 
 [[nodiscard]] bool entitlementBoolean(CFDictionaryRef dictionary, CFStringRef key) noexcept {
     if (dictionary == nullptr || key == nullptr) return false;
@@ -126,12 +125,12 @@ core::Status inspectDynamicExecutionIntent(std::span<const uint8_t> machO,
     uint32_t signatureSize = 0;
 
     for (uint32_t index = 0; index < header.ncmds; ++index) {
-        if (!rangeFits(cursor, sizeof(load_command), commandsEnd))
+        if (!core::rangeFits(cursor, sizeof(load_command), commandsEnd))
             return invalid("Mach-O load command is truncated");
         load_command command{};
         std::memcpy(&command, machO.data() + cursor, sizeof(command));
         if (command.cmdsize < sizeof(load_command) ||
-            !rangeFits(cursor, command.cmdsize, commandsEnd)) {
+            !core::rangeFits(cursor, command.cmdsize, commandsEnd)) {
             return invalid("Mach-O load command has an invalid size");
         }
 
@@ -147,7 +146,7 @@ core::Status inspectDynamicExecutionIntent(std::span<const uint8_t> machO,
     }
 
     if (signatureSize == 0) return core::Status::ok();
-    if (!rangeFits(signatureOffset, signatureSize, machO.size()))
+    if (!core::rangeFits(signatureOffset, signatureSize, machO.size()))
         return invalid("LC_CODE_SIGNATURE points outside the Mach-O image");
 
     std::vector<loader::EmbeddedSignatureBlobView> blobs;
