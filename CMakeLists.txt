@@ -37,8 +37,17 @@ option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC
     "Build the public-Metal dynamic execution prototype" OFF)
+option(MOSAIC_USE_EXTERNAL_XEC
+    "Consume the extracted MosaicXEC core instead of compiling duplicated local XIR infrastructure" OFF)
+set(MOSAIC_XEC_SOURCE_DIR "" CACHE PATH
+    "Optional MosaicXEC source checkout; when empty, external mode uses find_package(MosaicXEC CONFIG)")
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
+
+if(MOSAIC_USE_EXTERNAL_XEC)
+    include(MosaicXECDependency)
+    mosaic_resolve_xec_dependency()
+endif()
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
