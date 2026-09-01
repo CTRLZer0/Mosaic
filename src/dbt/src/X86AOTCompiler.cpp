@@ -14,6 +14,7 @@
 #include <mosaic/core/AtomicFile.h>
 #include <mosaic/dbt/TranslatedAOT.h>
 #include <mosaic/dbt/TranslationEngine.h>
+#include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MachOLoader.h>
 #include <mosaic/loader/MappedImage.h>
 
@@ -96,25 +97,37 @@ core::Status X86AOTCompiler::compileMachOUnpublished(
         return invalid("x86_64 Mach-O image has no executable entry point");
     }
 
+    X86AOTCompileReport result;
+    std::vector<loader::MachOCodeSeed> staticSeeds;
+    loader::MachOCodeDiscoveryReport discoveryReport;
+    status = loader::MachOCodeDiscovery().discover(image, staticSeeds,
+                                                   &discoveryReport);
+    if (!status) return status;
+    if (staticSeeds.empty()) {
+        return invalid("Mach-O static code discovery produced no executable AOT seeds");
+    }
+    result.staticSeedCount = staticSeeds.size();
+    result.functionStartSeedCount = discoveryReport.functionStartSeeds;
+    result.initializerSeedCount = discoveryReport.initializerPointerSeeds +
+                                  discoveryReport.initializerOffsetSeeds;
+    result.rejectedStaticSeeds = discoveryReport.rejectedCandidates;
+
     const TranslationProfile profile = TranslationProfile::darwinX86_64ToAArch64();
     TranslationEngine engine(profile);
     std::set<uint64_t> pending;
     std::set<uint64_t> translatedPCs;
-    pending.insert(*image.entryPointAddress());
-
-    for (const auto& symbol : image.info().exports) {
-        if (symbol.isReexport() || symbol.isAbsolute() ||
-            symbol.imageOffset > std::numeric_limits<uint64_t>::max() -
-                                     image.preferredBaseAddress()) {
-            continue;
+    for (const auto& seed : staticSeeds) {
+        // Discovery already filters to executable ranges. Keep this second
+        // check at the compiler boundary so an independently supplied future
+        // discovery provider still cannot enqueue data as code.
+        if (!addBlockTarget(image, seed.address, pending)) {
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "Mach-O AOT discovery returned a non-executable seed");
         }
-        const uint64_t address = image.preferredBaseAddress() + symbol.imageOffset;
-        addBlockTarget(image, address, pending);
     }
 
     std::vector<TranslatedBlock> blocks;
-    blocks.reserve(256);
-    X86AOTCompileReport result;
+    blocks.reserve(std::min<size_t>(staticSeeds.size() * 2U, 4096U));
     while (!pending.empty()) {
         if (blocks.size() >= kMaximumTranslatedBlocks) {
             return core::Status::error(core::StatusCode::Unsupported,
