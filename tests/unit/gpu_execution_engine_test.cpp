@@ -49,6 +49,21 @@ int main() {
         return 0;
     }
 
+    // Capability bits are scheduler inputs, not marketing flags. Enforce the
+    // dependencies expected by the selected V3 backend so adaptive routing can
+    // safely trust them without probing private Metal behavior.
+    assert(capabilities.runtimeMetalCompilation);
+    assert(capabilities.asynchronousCompilation);
+    assert(capabilities.sharedStorage);
+    assert(capabilities.threadExecutionWidth != 0);
+    assert(!capabilities.batchedDispatch || capabilities.sharedEvents);
+    assert(capabilities.registerDataflow ==
+           (capabilities.hotBlockCompilation && capabilities.batchedDispatch));
+    assert(capabilities.indirectCompute ==
+           (capabilities.hotBlockCompilation && capabilities.batchedDispatch));
+    if (capabilities.dynamicFunctions)
+        assert(capabilities.runtimeMetalCompilation);
+
     const std::array program = {
         op(Opcode::MoveImmediate, 0, 0, 0, 5),
         op(Opcode::MoveImmediate, 1, 0, 0, 7),
