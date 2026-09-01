@@ -77,9 +77,11 @@ struct TouchPolicy {
     /// bypasses the finger chord window by default.
     bool stylusImmediate = true;
 
-    /// Large new finger contacts are treated as palms. Existing contacts are
-    /// never discarded solely because their radius changes during a gesture.
-    double palmMajorRadius = 30.0;
+    /// Additional large finger contacts are treated as palms. A lone first
+    /// contact is never rejected: iPad taps routinely report majorRadius above
+    /// 30pt. Existing contacts are never discarded solely because their radius
+    /// changes during a gesture.
+    double palmMajorRadius = 56.0;
     bool ignoreFingerWhileStylusActive = true;
     bool preferStylusOnContact = true;
 
@@ -389,7 +391,7 @@ private:
         policy.maxContacts = std::clamp<std::size_t>(policy.maxContacts, 1, kStorageContacts);
         sanitizeNonNegative(policy.directCommitDelay, 0.045);
         sanitizeNonNegative(policy.directCommitDistance, 1.25);
-        sanitizeNonNegative(policy.palmMajorRadius, 30.0);
+        sanitizeNonNegative(policy.palmMajorRadius, 56.0);
         sanitizeNonNegative(policy.scrollActivationDistance, 2.0);
         if (!std::isfinite(policy.scrollGainX)) policy.scrollGainX = 1.0;
         if (!std::isfinite(policy.scrollGainY)) policy.scrollGainY = 1.0;
@@ -413,7 +415,8 @@ private:
                                 bool frameBeginsStylus) const noexcept {
         if (sample.tool != TouchTool::Finger) return false;
         if (policy_.palmMajorRadius > 0.0 &&
-            sample.majorRadius >= policy_.palmMajorRadius) return true;
+            sample.majorRadius >= policy_.palmMajorRadius &&
+            activeCount() > 0) return true;
         if (policy_.ignoreFingerWhileStylusActive &&
             (hasActiveStylus() || frameBeginsStylus)) return true;
         return false;

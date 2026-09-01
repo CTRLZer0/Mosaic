@@ -5,6 +5,7 @@
  *
  * Module: cached, category-local settings navigation.
  * Changelog:
+ * - 2026-08-31: restore the Credits category in the settings sidebar.
  * - 2026-08-30: expose configurable per-app performance HUD settings.
  * - 2026-08-30: add dedicated Device Lab routing.
  * - 2026-08-29: preserve diagnostics and add updateable runtime/toolchain routing.
@@ -28,6 +29,7 @@
 #import "MosaicPhoneHomeEditorController.h"
 #import "MosaicResponsiveSettingsController.h"
 #import "MosaicRuntimeSettingsController.h"
+#import "MosaicSettingsController.h"
 #import "MosaicStorageSettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -46,6 +48,7 @@ static NSString* const kRouteDiagnostics = @"diagnostics";
 static NSString* const kRoutePerformance = @"performance";
 static NSString* const kRouteDeviceLab = @"device-lab";
 static NSString* const kRouteDeveloper = @"developer";
+static NSString* const kRouteCredits = @"credits";
 
 @interface MosaicSettingsSidebarController ()
 @property(nonatomic, strong) NSArray<NSDictionary*>* categories;
@@ -95,6 +98,7 @@ static NSString* const kRouteDeveloper = @"developer";
         @{ @"title" : @"Prestazioni", @"icon" : @"gauge.with.dots.needle.50percent", @"route" : kRoutePerformance },
         @{ @"title" : @"Device Lab", @"icon" : @"ipad.and.iphone", @"route" : kRouteDeviceLab },
         @{ @"title" : @"Sviluppatore", @"icon" : @"hammer", @"route" : kRouteDeveloper },
+        @{ @"title" : @"Crediti", @"icon" : @"heart", @"route" : kRouteCredits },
     ]];
     self.categories = categories;
 }
@@ -177,6 +181,9 @@ static NSString* const kRouteDeveloper = @"developer";
     }
     if ([route isEqualToString:kRouteDeveloper]) {
         return [[MosaicResponsiveSettingsController alloc] initWithMode:MOSAICResponsiveSettingsModeDeveloper];
+    }
+    if ([route isEqualToString:kRouteCredits]) {
+        return [[MosaicSettingsController alloc] initWithCategory:MOSAICSettingsCategoryCredits];
     }
     if ([route isEqualToString:kRouteLogs]) return [[MosaicLogOverviewController alloc] init];
     if ([route isEqualToString:kRouteDiagnostics]) return [[MosaicDiagnosticsController alloc] init];
