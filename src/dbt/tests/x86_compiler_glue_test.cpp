@@ -131,6 +131,48 @@ int main() {
                     memcpyABI.arguments[2] == TranslatedBridgeValueClass::GPR,
                 "pre-launch bridge catalog describes common Darwin C ABI exactly");
 
+        const auto storeStrongABI = darwinX86BridgeABIForSymbol("_objc_storeStrong");
+        require(storeStrongABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    storeStrongABI.result == TranslatedBridgeValueClass::Void &&
+                    storeStrongABI.argumentCount == 2,
+                "ARC store helpers are typed before the translated carrier is published");
+
+        const auto dispatchOnceABI = darwinX86BridgeABIForSymbol("_dispatch_once_f");
+        require(dispatchOnceABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    dispatchOnceABI.result == TranslatedBridgeValueClass::Void &&
+                    dispatchOnceABI.argumentCount == 3,
+                "libdispatch function-pointer entry points have deterministic GPR shapes");
+
+        const auto dlopenABI = darwinX86BridgeABIForSymbol("_dlopen");
+        require(dlopenABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    dlopenABI.result == TranslatedBridgeValueClass::GPR &&
+                    dlopenABI.argumentCount == 2,
+                "dyld bridge functions are classified without runtime inference");
+
+        const auto pthreadCreateABI = darwinX86BridgeABIForSymbol("_pthread_create");
+        require(pthreadCreateABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    pthreadCreateABI.result == TranslatedBridgeValueClass::GPR &&
+                    pthreadCreateABI.argumentCount == 4,
+                "pthread startup bridges preserve their complete fixed GPR call shape");
+
+        const auto sysctlABI = darwinX86BridgeABIForSymbol("_sysctlbyname");
+        require(sysctlABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    sysctlABI.result == TranslatedBridgeValueClass::GPR &&
+                    sysctlABI.argumentCount == 5,
+                "Darwin CPU-feature and system probes can be typed during AOT preparation");
+
+        const auto blockCopyABI = darwinX86BridgeABIForSymbol("__Block_copy");
+        require(blockCopyABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64C &&
+                    blockCopyABI.result == TranslatedBridgeValueClass::GPR &&
+                    blockCopyABI.argumentCount == 1,
+                "Mach-O canonicalization preserves C identifiers that begin with underscore");
+
         const auto messageABI = darwinX86BridgeABIForSymbol("_objc_msgSend");
         require(messageABI.callingConvention ==
                     TranslatedBridgeCallingConvention::DarwinX86_64ObjectiveCMessage &&
@@ -138,6 +180,12 @@ int main() {
                     messageABI.result == TranslatedBridgeValueClass::Dynamic &&
                     messageABI.argumentCount == 2,
                 "objc_msgSend uses selector-specific runtime ABI instead of a guessed prototype");
+
+        const auto superMessageABI = darwinX86BridgeABIForSymbol("_objc_msgSendSuper2");
+        require(superMessageABI.callingConvention ==
+                    TranslatedBridgeCallingConvention::DarwinX86_64ObjectiveCMessage &&
+                    superMessageABI.runtimeSignature,
+                "Objective-C super sends retain the same dynamic selector contract");
 
         const auto unknownABI =
             darwinX86BridgeABIForSymbol("_mosaic_unknown_external_symbol");
