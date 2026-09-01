@@ -37,18 +37,17 @@ public:
     }
 
     template <typename T>
-        requires(std::is_integral_v<T> || std::is_enum_v<T>)
+        requires std::is_integral_v<T>
     void appendInteger(T value) noexcept {
-        using Raw = std::conditional_t<std::is_enum_v<T>,
-                                       std::underlying_type_t<T>, T>;
-        using Unsigned = std::make_unsigned_t<Raw>;
-        Unsigned encoded = static_cast<Unsigned>(value);
-        std::array<uint8_t, sizeof(Unsigned)> bytes{};
-        for (size_t index = 0; index < bytes.size(); ++index) {
-            bytes[index] = static_cast<uint8_t>(encoded & 0xffU);
-            encoded >>= 8U;
-        }
-        append(bytes);
+        appendUnsigned(static_cast<std::make_unsigned_t<T>>(value));
+    }
+
+    template <typename T>
+        requires std::is_enum_v<T>
+    void appendInteger(T value) noexcept {
+        using Raw = std::underlying_type_t<T>;
+        appendUnsigned(static_cast<std::make_unsigned_t<Raw>>(
+            static_cast<Raw>(value)));
     }
 
     std::string hex() const {
@@ -65,6 +64,17 @@ public:
     }
 
 private:
+    template <typename T>
+        requires std::is_unsigned_v<T>
+    void appendUnsigned(T encoded) noexcept {
+        std::array<uint8_t, sizeof(T)> bytes{};
+        for (size_t index = 0; index < bytes.size(); ++index) {
+            bytes[index] = static_cast<uint8_t>(encoded & 0xffU);
+            encoded >>= 8U;
+        }
+        append(bytes);
+    }
+
     void appendSeparator() noexcept {
         left_ ^= 0xffU;
         left_ *= kPrime;
