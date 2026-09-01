@@ -17,4 +17,10 @@ namespace mosaic::gpuexec {
 /// during the incremental extraction.
 void installMosaicXECHostServices() noexcept;
 
+/// Returns the process-wide Metal device XEC must use. During extraction this
+/// gives local and external tiers one identity-preserving access point: local
+/// mode forwards directly to GraphicsBridge, while external mode resolves the
+/// same device through MosaicXEC host services.
+[[nodiscard]] void* mosaicXECMetalDevice() noexcept;
+
 }  // namespace mosaic::gpuexec
