@@ -89,6 +89,8 @@ jobs:
             mosaic_android_execution_test \
             mosaic_android_execution_ui_test \
             mosaic_android_elf_test \
+            mosaic_android_elf_dynamic_test \
+            mosaic_android_relocations_test \
             mosaic_android_platform_backend_test \
             mosaic_android_activity_window_test \
             mosaic_android_runtime_session_test \
@@ -106,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           ctest --test-dir build-android \
-            -R '^(guest_window_protocol|surface_slot_file|android_(apk_package|manifest|dex|dex_metadata|dex_invoke|execution|execution_ui|elf|platform_backend|activity_window|runtime_session|graphics_surface|runtime_graphics|native_graphics_abi|native_window|asset_manager|libandroid_abi|surfaceview_session|native_linker|native_image))_contracts$' \
+            -R '^(guest_window_protocol|surface_slot_file|android_(apk_package|manifest|dex|dex_metadata|dex_invoke|execution|execution_ui|elf|elf_dynamic|relocations|platform_backend|activity_window|runtime_session|graphics_surface|runtime_graphics|native_graphics_abi|native_window|asset_manager|libandroid_abi|surfaceview_session|native_linker|native_image))_contracts$' \
             --output-on-failure
 
   swiftpm:
