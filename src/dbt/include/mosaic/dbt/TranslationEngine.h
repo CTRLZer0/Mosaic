@@ -7,6 +7,7 @@
  * Module: DBT frontend contracts and XIR handoff. Guest ISA decoders lower
  * machine-code bytes into the same XIR consumed by Mosaic XEC.
  * Changelog:
+ * - 2026-09-01: propagate frontend-proven natural fallthrough into XIR cache metadata.
  * - 2026-08-31: add decoder-to-XIR generational translation path.
  */
 #pragma once
@@ -31,6 +32,10 @@ struct XIRTranslationRequest {
     uint64_t guestPC = 0;
     uint64_t generation = 0;
     std::span<const std::byte> guestCode;
+
+    // Exact guest address reached when the decoded block naturally falls
+    // through. Zero means the frontend cannot prove a fallthrough edge.
+    uint64_t fallthroughGuestAddress = 0;
 };
 
 struct XIRTranslatedBlock {
