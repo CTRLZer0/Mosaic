@@ -23,7 +23,8 @@ uint64_t XECTranslationCache::hashXIR(
 
 bool XECTranslationCache::insert(XECBlockKey key,
                                  std::span<const XIRInstruction> instructions,
-                                 std::string& diagnostic) {
+                                 std::string& diagnostic,
+                                 XIRTranslationMetadata metadata) {
     diagnostic.clear();
     if (instructions.empty()) {
         diagnostic = "cannot cache an empty XIR translation";
@@ -41,6 +42,7 @@ bool XECTranslationCache::insert(XECBlockKey key,
         candidate->instructions.assign(instructions.begin(), instructions.end());
         candidate->profile = analyzeXIR(candidate->instructions);
         candidate->contentHash = hashXIR(candidate->instructions);
+        candidate->metadata = metadata;
     } catch (const std::exception&) {
         diagnostic = "failed to allocate XIR translation cache entry";
         return false;
