@@ -1,14 +1,8 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# V3 is the selected classic-Metal Apple session. Older implementations stay in
-# tree only as review references. Metal 4 is additive: if the active Apple SDK
-# declares its official interfaces, both submission models are compiled into the
-# same module and runtime policy decides which one to use per workload.
-set_source_files_properties(
-    src/MetalExecutionSession.mm
-    src/MetalExecutionSessionV2.mm
-    PROPERTIES HEADER_FILE_ONLY TRUE)
-
+# V3 is the single classic-Metal XEC session. Metal 4 is additive: if the active
+# Apple SDK declares its official interfaces, both submission models are
+# compiled into the same module and runtime policy decides per workload.
 if(APPLE)
     set_source_files_properties(
         src/MetalStitchCompilerUnavailable.cpp
@@ -69,8 +63,6 @@ int main(void) {
 else()
     set_source_files_properties(
         src/MetalExecutionEngine.mm
-        src/MetalExecutionSession.mm
-        src/MetalExecutionSessionV2.mm
         src/MetalExecutionSessionV3.mm
         src/MetalExecutionSessionV3Factory.cpp
         src/MetalStitchCompiler.mm
