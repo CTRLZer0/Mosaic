@@ -5,8 +5,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: Metal backend contract for Mosaic XEC. Portable XIR and machine state
- * live in mosaic::exec so CPU, DBT, AOT and Metal tiers share one ABI.
+ * live in mosaic::exec so CPU, DBT, AOT and multiple Metal submission models
+ * share one ABI.
  * Changelog:
+ * - 2026-09-01: expose simultaneous classic-Metal/Metal-4 capabilities and backend-aware submit.
  * - 2026-09-01: expose operand-independent Metal function-stitching preparation.
  * - 2026-09-01: expose bounded per-session hot-block/code-cache residency.
  * - 2026-09-01: expose decomposed asynchronous submission timing metrics.
@@ -23,6 +25,7 @@
 #include <span>
 #include <string>
 
+#include <mosaic/exec/XECBackend.h>
 #include <mosaic/exec/XIR.h>
 
 namespace mosaic::gpuexec {
@@ -34,6 +37,22 @@ using MachineState = exec::XECMachineState;
 using RunRequest = exec::XECExecutionRequest;
 using RunResult = exec::XECExecutionResult;
 using HotBlockHandle = uint64_t;
+
+struct MetalSubmissionCapabilities {
+    bool classicMetal = false;
+    bool metal3Family = false;
+    bool metal4API = false;
+    bool metal4Family = false;
+
+    // True only after the corresponding transport can submit real XEC compute,
+    // not merely because the API family exists on the device.
+    bool classicXECSubmission = false;
+    bool metal4XECSubmission = false;
+
+    bool groupedCommit = false;
+    bool reusableCommandBuffers = false;
+    bool reusableCommandAllocators = false;
+};
 
 struct Capabilities {
     bool available = false;
@@ -49,6 +68,7 @@ struct Capabilities {
     bool residencySets = false;
     uint32_t threadExecutionWidth = 0;
     std::string deviceName;
+    MetalSubmissionCapabilities submission{};
 };
 
 struct SessionDescriptor {
@@ -57,9 +77,6 @@ struct SessionDescriptor {
     size_t contextCount = 1;
     size_t maxInFlightBatches = 3;
 
-    // Dynamic code caches must remain explicitly bounded. These limits cover
-    // specialized execution artifacts retained by one session and are separate
-    // from the guest's virtual JIT/code-cache byte budget.
     size_t maxHotBlocks = 1024;
     size_t maxResidentHotBlockInstructions = 1U << 20U;
 };
@@ -102,10 +119,6 @@ struct SubmissionTicket {
     [[nodiscard]] explicit operator bool() const noexcept { return value != 0; }
 };
 
-/// Timing decomposition for a completed asynchronous submission. Metal's GPU
-/// timestamps are filled from MTLCommandBuffer completion data; host submission
-/// and end-to-end values use the same mach-time domain. Values remain zero when
-/// a platform cannot provide the corresponding measurement.
 struct SubmissionMetrics {
     uint64_t endToEndNanoseconds = 0;
     uint64_t submissionNanoseconds = 0;
@@ -131,13 +144,9 @@ public:
                                          MachineState& state) const = 0;
     [[nodiscard]] virtual bool resetState(size_t contextIndex) = 0;
 
-    /// Legacy correctness path. This may block and remains available while the
-    /// asynchronous XEC path is validated.
     [[nodiscard]] virtual RunResult run(size_t contextIndex,
                                         uint64_t instructionBudget) = 0;
 
-    /// Compiles a straight-line block into a direct one-context-per-thread
-    /// Metal kernel. This is the general high-throughput batch path.
     [[nodiscard]] virtual bool prepareHotBlock(std::span<const MicroOp>,
                                                HotBlockHandle&,
                                                std::string& diagnostic) {
@@ -145,10 +154,6 @@ public:
         return false;
     }
 
-    /// Compiles a register-only XIR superblock into dependency waves. One guest
-    /// context maps to one GPU threadgroup; independent instructions inside a
-    /// wave execute on separate lanes. This remains explicit so policy can
-    /// benchmark it independently from the normal batch path.
     [[nodiscard]] virtual bool prepareRegisterDataflowBlock(std::span<const MicroOp>,
                                                             HotBlockHandle&,
                                                             std::string& diagnostic) {
@@ -156,10 +161,6 @@ public:
         return false;
     }
 
-    /// Compiles only the operand-independent opcode topology through Metal
-    /// function stitching. Registers and immediates remain in a per-block XIR
-    /// descriptor buffer, allowing one stitched pipeline shape to serve many
-    /// dynamic blocks without recompiling full MSL source.
     [[nodiscard]] virtual bool prepareStitchedBlock(std::span<const MicroOp>,
                                                     HotBlockHandle&,
                                                     std::string& diagnostic) {
@@ -171,15 +172,30 @@ public:
         return {.handle = handle};
     }
 
-    /// Submits one compiled hot block for one or more independent contexts. The
-    /// session selects the pre-encoded ICB geometry associated with the block.
-    /// The call never waits for GPU completion.
+    /// Historical submission entry point maps explicitly to classic Metal.
     [[nodiscard]] virtual bool submitHotBlock(HotBlockHandle,
                                               std::span<const uint32_t>,
                                               SubmissionTicket& ticket,
                                               std::string& diagnostic) {
         ticket = {};
         diagnostic = "Metal hot-block batch submission is unavailable";
+        return false;
+    }
+
+    /// Multi-Metal entry point. Implementations may keep both queue models alive
+    /// and route the same resident compiled artifact through either transport.
+    [[nodiscard]] virtual bool submitHotBlockWithBackend(
+        HotBlockHandle handle,
+        std::span<const uint32_t> contexts,
+        exec::XECSubmissionBackend backend,
+        SubmissionTicket& ticket,
+        std::string& diagnostic) {
+        if (backend == exec::XECSubmissionBackend::ClassicMetal)
+            return submitHotBlock(handle, contexts, ticket, diagnostic);
+        ticket = {};
+        diagnostic = backend == exec::XECSubmissionBackend::Metal4
+            ? "Metal 4 XEC submission is unavailable"
+            : "CPU is not a Metal submission backend";
         return false;
     }
 
