@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <mosaic/dbt/DarwinX86BridgeABI.h>
 #include <mosaic/dbt/TranslatedAOTMapping.h>
 #include <mosaic/dbt/TranslatedBridgeTable.h>
 
@@ -193,6 +194,7 @@ core::Status TranslatedAOTGraphCarrierBuilder::build(
         record.guestPC = source.guestPC;
         record.installName = source.installName;
         record.symbolName = source.symbolName;
+        record.abi = darwinX86BridgeABIForSymbol(source.symbolName);
         bridgeData.records.push_back(std::move(record));
     }
     std::vector<uint8_t> bridgeBytes;
