@@ -91,6 +91,16 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
         moduleInitializerSeedCount = graphConfig.staticSeeds.size() - before;
     }
 
+    ObjC32MetadataReport objcMetadata;
+    size_t objectiveCIMPSeedCount = 0;
+    if (config.discoverObjectiveCIMPs) {
+        const size_t before = graphConfig.staticSeeds.size();
+        status = AOT32SeedDiscovery::appendObjectiveCIMPs(
+            memory, loaded.image, graphConfig.staticSeeds, &objcMetadata);
+        if (!status) return status;
+        objectiveCIMPSeedCount = graphConfig.staticSeeds.size() - before;
+    }
+
     AOT32CompiledGraph graph;
     status = AOT32GraphBuilder::build(memory, entry, graphConfig,
                                       config.registers, graph);
@@ -115,8 +125,10 @@ core::Status AOT32Compiler::compileExecutable(const std::string& sourcePath,
         report->functionStartSeedCount = functionStartSeedCount;
         report->exportSeedCount = exportSeedCount;
         report->moduleInitializerSeedCount = moduleInitializerSeedCount;
+        report->objectiveCIMPSeedCount = objectiveCIMPSeedCount;
         report->totalStaticSeedCount = graphConfig.staticSeeds.size();
         report->compiledBlockCount = graph.blocks.size();
+        report->objectiveCMetadata = objcMetadata;
     }
     return core::Status::ok();
 }
