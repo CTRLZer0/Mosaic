@@ -23,22 +23,10 @@
 #include <shared_mutex>
 #include <unordered_map>
 
+#include <mosaic/exec/XECBackend.h>
 #include <mosaic/exec/XECBlock.h>
 
 namespace mosaic::exec {
-
-enum class XECBackendVariant : uint8_t {
-    CPU = 0,
-    MetalHot,
-    MetalDataflow,
-    MetalStitched,
-};
-
-enum class XECSubmissionBackend : uint8_t {
-    CPU = 0,
-    ClassicMetal,
-    Metal4,
-};
 
 enum class XECAdaptiveDecisionReason : uint8_t {
     CPUWarmup = 0,
