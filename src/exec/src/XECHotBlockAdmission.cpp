@@ -40,6 +40,36 @@ bool XECHotBlockAdmissionTable::instructionBudgetAllows(
     return residentInstructions_ <= config_.maxResidentInstructions - instructionCount;
 }
 
+uint64_t XECHotBlockAdmissionTable::nextUseStamp() noexcept {
+    if (useClock_ == std::numeric_limits<uint64_t>::max()) {
+        // Recency is a performance hint, not identity. On an effectively
+        // unreachable wrap, preserve relative ordering by compacting stamps.
+        std::vector<Entry*> order;
+        try {
+            order.reserve(entries_.size());
+            for (auto& entry : entries_) order.push_back(&entry);
+            std::sort(order.begin(), order.end(), [](const Entry* lhs, const Entry* rhs) {
+                return lhs->lastUse < rhs->lastUse;
+            });
+            uint64_t stamp = 0;
+            for (Entry* entry : order) entry->lastUse = ++stamp;
+            useClock_ = stamp;
+        } catch (...) {
+            // Allocation failure must never break correctness. Losing historical
+            // recency only affects which safe candidate a backend may evict.
+            for (auto& entry : entries_) entry.lastUse = 0;
+            useClock_ = 0;
+        }
+    }
+    return ++useClock_;
+}
+
+bool XECHotBlockAdmissionTable::containsHandle(
+    std::span<const uint64_t> handles,
+    uint64_t handle) noexcept {
+    return std::find(handles.begin(), handles.end(), handle) != handles.end();
+}
+
 XECHotBlockAdmissionResult XECHotBlockAdmissionTable::acquire(
     uint64_t contentHash,
     XECHotBlockModel model,
@@ -47,9 +77,10 @@ XECHotBlockAdmissionResult XECHotBlockAdmissionTable::acquire(
     if (program.empty()) return {};
 
     bool sawHashCollision = false;
-    for (const auto& entry : entries_) {
+    for (auto& entry : entries_) {
         if (entry.contentHash != contentHash) continue;
         if (entry.model == model && sameProgram(entry.program, program)) {
+            entry.lastUse = nextUseStamp();
             ++stats_.reuses;
             return {
                 .status = XECHotBlockAdmissionStatus::Reused,
@@ -75,6 +106,7 @@ XECHotBlockAdmissionResult XECHotBlockAdmissionTable::acquire(
     Entry entry;
     entry.handle = nextHandle_++;
     entry.contentHash = contentHash;
+    entry.lastUse = nextUseStamp();
     entry.model = model;
     try {
         entry.program.assign(program.begin(), program.end());
@@ -92,6 +124,29 @@ XECHotBlockAdmissionResult XECHotBlockAdmissionTable::acquire(
         .status = XECHotBlockAdmissionStatus::Inserted,
         .handle = entries_.back().handle,
     };
+}
+
+bool XECHotBlockAdmissionTable::touch(uint64_t handle) noexcept {
+    if (handle == 0) return false;
+    const auto found = std::find_if(entries_.begin(), entries_.end(),
+        [handle](const Entry& entry) { return entry.handle == handle; });
+    if (found == entries_.end()) return false;
+    found->lastUse = nextUseStamp();
+    if (stats_.touches != std::numeric_limits<uint64_t>::max()) ++stats_.touches;
+    return true;
+}
+
+uint64_t XECHotBlockAdmissionTable::leastRecentlyUsed(
+    std::span<const uint64_t> excluded) const noexcept {
+    const Entry* candidate = nullptr;
+    for (const auto& entry : entries_) {
+        if (containsHandle(excluded, entry.handle)) continue;
+        if (candidate == nullptr || entry.lastUse < candidate->lastUse ||
+            (entry.lastUse == candidate->lastUse && entry.handle < candidate->handle)) {
+            candidate = &entry;
+        }
+    }
+    return candidate == nullptr ? 0 : candidate->handle;
 }
 
 bool XECHotBlockAdmissionTable::erase(uint64_t handle) noexcept {
@@ -117,6 +172,7 @@ XECHotBlockAdmissionStats XECHotBlockAdmissionTable::stats() const noexcept {
 void XECHotBlockAdmissionTable::clear() noexcept {
     entries_.clear();
     residentInstructions_ = 0;
+    useClock_ = 0;
     stats_.residentEntries = 0;
     stats_.residentInstructions = 0;
 }
