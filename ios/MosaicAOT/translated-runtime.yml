@@ -38,7 +38,12 @@ targets:
           $(SRCROOT)/../../src/exec/include
           $(SRCROOT)/../../src/dbt/include
           $(SRCROOT)/../../src/loader/include
-        OTHER_LDFLAGS: $(inherited) -lc++
+        OTHER_LDFLAGS: >-
+          $(inherited)
+          -lc++
+          -Wl,-exported_symbol,_mosaic_translated_carrier_probe
+          -Wl,-exported_symbol,_mosaic_translated_carrier_run
+          -Wl,-exported_symbol,_mosaic_translated_carrier_run_flat
     info:
       path: .build/TranslatedRuntime-Info.plist
       properties:
