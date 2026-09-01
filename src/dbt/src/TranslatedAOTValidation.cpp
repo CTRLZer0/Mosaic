@@ -51,6 +51,10 @@ core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& descript
     uint64_t previousPC = 0;
     bool first = true;
     for (const auto& block : description.blocks) {
+        const auto exitKind = static_cast<BlockExitKind>(block.exitKind);
+        const bool dynamicExit = exitKind == BlockExitKind::Return ||
+                                 exitKind == BlockExitKind::IndirectJump ||
+                                 exitKind == BlockExitKind::IndirectCall;
         if (block.guestSize == 0 || block.guestPC < header.guestBase ||
             block.guestPC - header.guestBase >= header.guestImageSize ||
             block.guestSize > header.guestImageSize - (block.guestPC - header.guestBase) ||
@@ -58,9 +62,10 @@ core::Status validateTranslatedAOTModel(const TranslatedAOTDescription& descript
             (block.hostCodeOffset & 3U) != 0U ||
             block.hostCodeOffset > header.codeSize ||
             block.hostCodeSize > header.codeSize - block.hostCodeOffset ||
-            block.exitKind > static_cast<uint32_t>(BlockExitKind::Syscall) ||
+            block.exitKind > static_cast<uint32_t>(BlockExitKind::IndirectCall) ||
             (block.dynamicTargetHostRegister != 0xffU &&
-             block.dynamicTargetHostRegister > 31U)) {
+             block.dynamicTargetHostRegister > 31U) ||
+            (dynamicExit && block.dynamicTargetHostRegister == 0xffU)) {
             return invalid("translated AOT block descriptor is invalid");
         }
         if (!first && block.guestPC <= previousPC) {
