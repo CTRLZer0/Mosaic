@@ -20,12 +20,12 @@ namespace mosaic::dbt {
 enum class DarwinX86StopReason : uint8_t {
     Returned,
     RuntimeExit,
-    MissingTarget,
+    AOTCoverageFailure,
     StepLimit,
 };
 
 struct DarwinX86RunResult {
-    DarwinX86StopReason reason = DarwinX86StopReason::MissingTarget;
+    DarwinX86StopReason reason = DarwinX86StopReason::AOTCoverageFailure;
     int32_t exitCode = 0;
     uint64_t guestPC = 0;
     uint64_t runtimeValue = 0;
