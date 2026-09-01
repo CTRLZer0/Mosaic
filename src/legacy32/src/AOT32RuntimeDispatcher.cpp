@@ -81,6 +81,34 @@ core::Status contextualizeMissingTarget(
             exit.boundaryPC, exit.targetAddress, provenance));
 }
 
+core::Status dispatchExternal(const AOT32Artifact& artifact,
+                              Arm32State& state,
+                              const AOT32RuntimeExit& exit,
+                              bool tailCall,
+                              AOT32ExternalRuntime& externalRuntime,
+                              AOT32DispatchDecision& decision) {
+    if (!externalRuntime.ownsTarget(exit.targetAddress)) {
+        return unsupported("AOT32 external runtime does not own the requested target");
+    }
+
+    // The source T bit is authoritative for a normal call's fallthrough. The
+    // external service may update arithmetic flags/results, but it cannot choose
+    // a new arbitrary PC. Tail calls return through the already-materialized LR.
+    const AOT32BlockMode sourceMode = state.thumb()
+        ? AOT32BlockMode::Thumb
+        : AOT32BlockMode::Arm;
+    auto status = externalRuntime.invoke(exit.targetAddress, state);
+    if (!status) return status;
+
+    if (tailCall) {
+        return resolveIndirect(artifact, state, state.lr, decision);
+    }
+    if (exit.resumePC == 0U) {
+        return invalid("AOT32 external call has no immutable guest resume PC");
+    }
+    return resolveBlock(artifact, state, exit.resumePC, sourceMode, decision);
+}
+
 }  // namespace
 
 core::Status AOT32RuntimeDispatcher::dispatch(
@@ -89,12 +117,20 @@ core::Status AOT32RuntimeDispatcher::dispatch(
     const AOT32RuntimeExit& exit,
     Darwin32SyscallDispatcher& syscalls,
     AOT32DispatchDecision& decision,
-    std::span<const AOT32SeedProvenanceRecord> provenance) {
+    std::span<const AOT32SeedProvenanceRecord> provenance,
+    AOT32ExternalRuntime* externalRuntime) {
     decision = {};
 
     switch (exit.reason) {
         case AOT32RuntimeExitReason::IndirectBranch:
         case AOT32RuntimeExitReason::IndirectCall: {
+            if (externalRuntime != nullptr &&
+                externalRuntime->ownsTarget(exit.targetAddress)) {
+                return dispatchExternal(
+                    artifact, state, exit,
+                    exit.reason == AOT32RuntimeExitReason::IndirectBranch,
+                    *externalRuntime, decision);
+            }
             auto status = resolveIndirect(artifact, state, exit.targetAddress, decision);
             return contextualizeMissingTarget(status, exit, provenance);
         }
@@ -117,7 +153,11 @@ core::Status AOT32RuntimeDispatcher::dispatch(
 
         case AOT32RuntimeExitReason::ObjectiveC:
         case AOT32RuntimeExitReason::Framework:
-            return unsupported("AOT32 Objective-C/framework runtime exit is not wired yet");
+            if (externalRuntime == nullptr) {
+                return unsupported("AOT32 Objective-C/framework runtime exit has no registered service");
+            }
+            return dispatchExternal(artifact, state, exit, false,
+                                    *externalRuntime, decision);
 
         case AOT32RuntimeExitReason::Fault:
             return core::Status::error(core::StatusCode::InternalError,
