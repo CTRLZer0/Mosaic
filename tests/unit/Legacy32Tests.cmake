@@ -66,6 +66,10 @@ add_executable(mosaic_legacy32_artifact_cache_test legacy32_artifact_cache_test.
 target_link_libraries(mosaic_legacy32_artifact_cache_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_artifact_cache_contracts COMMAND mosaic_legacy32_artifact_cache_test)
 
+add_executable(mosaic_legacy32_diagnostics_test legacy32_diagnostics_test.cpp)
+target_link_libraries(mosaic_legacy32_diagnostics_test PRIVATE mosaic::legacy32)
+add_test(NAME legacy32_diagnostics_contracts COMMAND mosaic_legacy32_diagnostics_test)
+
 add_executable(mosaic_legacy32_decoder_test legacy32_decoder_test.cpp)
 target_link_libraries(mosaic_legacy32_decoder_test PRIVATE mosaic::legacy32)
 add_test(NAME legacy32_decoder_contracts COMMAND mosaic_legacy32_decoder_test)
