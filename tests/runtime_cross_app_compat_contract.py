@@ -59,7 +59,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         self.assertIn('kDylibCacheVersion = @"22"', preparation)
         self.assertIn('kGuestBundleCacheVersion = @"42"', preparation)
 
-    def test_nsevent_local_monitors_run_before_view_dispatch(self) -> None:
+    def test_nsevent_local_monitors_cover_fallback_and_fast_input(self) -> None:
         appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitInput.m")
         self.assertIn("addLocalMonitorForEventsMatchingMask:(NSUInteger)mask", appkit)
         self.assertIn("+ (void)removeMonitor:(id)eventMonitor", appkit)
@@ -67,6 +67,12 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         dispatch_index = appkit.index("((EventMessage)objc_msgSend)(MosaicEventView, selector, event);")
         self.assertLess(apply_index, dispatch_index)
         self.assertIn("if (event == nil) return nil;", appkit)
+
+        fast_input = source("src/compatibility/shims/ios/appkit/MosaicAppKitFastInput.inc")
+        fast_apply = fast_input.index("event = MosaicApplyLocalEventMonitors(event);")
+        fast_dispatch = fast_input.index("((EventMessage)objc_msgSend)(eventView, selector, event);")
+        self.assertLess(fast_apply, fast_dispatch)
+        self.assertIn("selector = MosaicSelectorForEvent(event)", fast_input)
 
     def test_absolute_guest_traversal_is_canonicalized_but_escape_is_denied(self) -> None:
         compiler = shutil.which("cc") or shutil.which("clang")
