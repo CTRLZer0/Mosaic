@@ -9,8 +9,7 @@
  * reports documented API/family availability without allocating command/event
  * resources or compiling probe pipelines.
  * Changelog:
- * - 2026-09-01: route external MosaicXEC through Mosaic's existing process-wide
- *   GraphicsBridge device provider.
+ * - 2026-09-01: route local/external XEC through one Mosaic device adapter.
  * - 2026-09-01: make capability discovery side-effect free; readiness belongs
  *   to sessions/artifacts rather than capability probes.
  * - 2026-09-01: collapse the duplicate MetalRuntimeCapabilities model into the
@@ -21,11 +20,6 @@
 
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
 #include <mosaic/gpuexec/XECHostAdapter.h>
-#include <mosaic/graphics/GraphicsBridge.h>
-
-#if MOSAIC_USE_EXTERNAL_XEC
-#include <mosaic/exec/XECHostServices.h>
-#endif
 
 #ifndef MOSAIC_HAS_METAL4_XEC
 #define MOSAIC_HAS_METAL4_XEC 0
@@ -40,20 +34,11 @@ namespace {
     return name == nullptr ? std::string{} : std::string(name);
 }
 
-[[nodiscard]] id<MTLDevice> xecMetalDevice() {
-#if MOSAIC_USE_EXTERNAL_XEC
-    installMosaicXECHostServices();
-    return (__bridge id<MTLDevice>)exec::xecHostMetalDevice();
-#else
-    return (__bridge id<MTLDevice>)graphics::GraphicsBridge::nativeMetalDevice();
-#endif
-}
-
 }  // namespace
 
 Capabilities queryGPUExecutionCapabilities() {
     Capabilities result;
-    id<MTLDevice> device = xecMetalDevice();
+    id<MTLDevice> device = (__bridge id<MTLDevice>)mosaicXECMetalDevice();
     if (device == nil) return result;
 
     result.available = true;
