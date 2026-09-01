@@ -44,7 +44,7 @@ int main() {
     assert(a.status == XECHotBlockAdmissionStatus::Inserted);
     assert(a.handle != 0);
 
-    // Identical block/model reuses the same identity.
+    // Identical block/model reuses the same identity and refreshes its recency.
     auto a2 = table.acquire(0x1234, XECHotBlockModel::MetalHot, blockA);
     assert(a2.status == XECHotBlockAdmissionStatus::Reused);
     assert(a2.handle == a.handle);
@@ -69,6 +69,21 @@ int main() {
     assert(stats.reuses == 1);
     assert(stats.hashCollisions >= 1);
 
+    // A is older than flow/collision despite its earlier reuse. Refreshing flow
+    // makes A remain the LRU; then touching A moves flow to the front of eviction.
+    assert(table.leastRecentlyUsed() == a.handle);
+    assert(table.touch(a.handle));
+    assert(table.leastRecentlyUsed() == flow.handle);
+
+    // Backends can exclude compiling/in-flight handles without giving the
+    // admission table knowledge of GPU lifetime semantics.
+    const std::array<uint64_t, 1> protectedFlow = {flow.handle};
+    assert(table.leastRecentlyUsed(protectedFlow) == collision.handle);
+    const std::array<uint64_t, 3> protectAll = {a.handle, flow.handle, collision.handle};
+    assert(table.leastRecentlyUsed(protectAll) == 0);
+    assert(!table.touch(0));
+    assert(!table.touch(0xFFFF));
+
     // Capacity and instruction budgets fail closed.
     const std::array blockC = {op(XIROpcode::Nop)};
     auto full = table.acquire(0x9999, XECHotBlockModel::MetalHot, blockC);
@@ -86,5 +101,6 @@ int main() {
     stats = table.stats();
     assert(stats.residentEntries == 0);
     assert(stats.residentInstructions == 0);
+    assert(table.leastRecentlyUsed() == 0);
     return 0;
 }
