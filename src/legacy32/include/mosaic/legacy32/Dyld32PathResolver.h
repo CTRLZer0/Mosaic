@@ -23,13 +23,20 @@ struct Dyld32PathContext {
     std::string executablePath;
     std::string loaderPath;
 
-    // LC_RPATH entries in load-command order. @rpath resolution preserves this
-    // order and emits deterministic deduplicated candidates.
+    // LC_RPATH entries in load-command order. Entries may already be expanded
+    // absolute paths inherited from an upstream loader. @rpath resolution
+    // preserves order and emits deterministic deduplicated candidates.
     std::vector<std::string> runPaths;
 };
 
 class Dyld32PathResolver {
 public:
+    // Expands one image's run-path stack into guest absolute paths. This is
+    // useful when carrying LC_RPATH state into recursively loaded dependencies:
+    // @loader_path is resolved relative to the image that declared it, once.
+    static core::Status expandedRunPaths(const Dyld32PathContext& context,
+                                         std::vector<std::string>& out);
+
     // Expands a Mach-O dependency install name into guest absolute-path
     // candidates. The caller decides which candidate exists in the staged/VFS
     // image graph; this function never consults host filesystem state.
