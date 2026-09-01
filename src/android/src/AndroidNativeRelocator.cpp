@@ -7,6 +7,7 @@
  * Module: Applies bounded AArch64 dynamic relocations after dependency-scoped
  *         symbol resolution. No TLS, COPY or IFUNC execution occurs here.
  * Changelog:
+ * - 2026-09-01: keep unsigned ELF symbol values out of signed-addend arithmetic.
  * - 2026-09-01: initial RELATIVE/ABS64/GLOB_DAT/JUMP_SLOT application tier.
  */
 #include <mosaic/android/AndroidNativeRelocator.h>
@@ -28,12 +29,15 @@ void write64(uint8_t* p, uint64_t value) {
     std::memcpy(p, &value, sizeof(value));
 }
 
+bool addUnsigned(uint64_t lhs, uint64_t rhs, uint64_t& out) {
+    if (rhs > std::numeric_limits<uint64_t>::max() - lhs) return false;
+    out = lhs + rhs;
+    return true;
+}
+
 bool addSigned(uint64_t base, int64_t addend, uint64_t& out) {
     if (addend >= 0) {
-        const uint64_t positive = static_cast<uint64_t>(addend);
-        if (positive > std::numeric_limits<uint64_t>::max() - base) return false;
-        out = base + positive;
-        return true;
+        return addUnsigned(base, static_cast<uint64_t>(addend), out);
     }
     const uint64_t magnitude = static_cast<uint64_t>(-(addend + 1)) + 1u;
     if (magnitude > base) return false;
@@ -103,7 +107,7 @@ core::Status resolveReference(
     const bool bindsLocally = !reference.undefined() &&
         (reference.binding == 0 || visibility == 1 || visibility == 2 || visibility == 3);
     if (bindsLocally) {
-        if (!addSigned(target.loadBias, static_cast<int64_t>(reference.value), outAddress)) {
+        if (!addUnsigned(target.loadBias, reference.value, outAddress)) {
             return core::Status::error(core::StatusCode::InvalidFormat,
                                        "Android local symbol address overflows load bias");
         }
