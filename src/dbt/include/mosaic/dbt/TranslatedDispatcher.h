@@ -21,9 +21,16 @@ enum class DispatchAction : uint8_t {
     AOTCoverageFailure,
 };
 
+enum class RuntimeExitKind : uint8_t {
+    None,
+    Syscall,
+    ExternalTarget,
+};
+
 struct DispatchDecision {
     DispatchAction action = DispatchAction::AOTCoverageFailure;
     uint64_t guestPC = 0;
+    RuntimeExitKind runtimeExitKind = RuntimeExitKind::None;
 };
 
 class TranslatedDispatcher {
