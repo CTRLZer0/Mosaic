@@ -5,7 +5,6 @@
  */
 #include <mosaic/dbt/TranslatedMachOCarrier.h>
 
-#include <array>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -33,6 +32,16 @@ core::Status TranslatedMachOCarrierBuilder::build(
     std::span<const uint8_t> guestPayload,
     const TranslatedMachOCarrierOptions& options,
     TranslatedMachOCarrierResult& out) const {
+    return build(description, code, guestPayload, {}, options, out);
+}
+
+core::Status TranslatedMachOCarrierBuilder::build(
+    const TranslatedAOTDescription& description,
+    std::span<const uint8_t> code,
+    std::span<const uint8_t> guestPayload,
+    std::span<const uint8_t> bridgeTable,
+    const TranslatedMachOCarrierOptions& options,
+    TranslatedMachOCarrierResult& out) const {
     auto status = validateTranslatedAOTModel(description);
     if (!status) return status;
     if (description.header.hostISA != static_cast<uint8_t>(HostISA::AArch64)) {
@@ -56,15 +65,20 @@ core::Status TranslatedMachOCarrierBuilder::build(
     std::memcpy(metadata.data() + sizeof(description.header), description.blocks.data(),
                 description.blocks.size() * sizeof(TranslatedAOTBlockDescriptor));
 
-    const std::array<loader::MachODylibSegmentInput, 3> segments{{
-        {"__TEXT", "__text", code,
-         kRead | kExecute, kRead | kExecute,
-         kSectionPureInstructions | kSectionSomeInstructions, 2U},
-        {"__DATA_CONST", "__mosaic_meta", std::span<const uint8_t>(metadata),
-         kRead, kRead, 0U, 3U},
-        {"__DATA", "__mosaic_guest", guestPayload,
-         kRead | kWrite, kRead | kWrite, 0U, 4U},
-    }};
+    std::vector<loader::MachODylibSegmentInput> segments;
+    segments.reserve(bridgeTable.empty() ? 3U : 4U);
+    segments.push_back({"__TEXT", "__text", code,
+                        kRead | kExecute, kRead | kExecute,
+                        kSectionPureInstructions | kSectionSomeInstructions, 2U});
+    segments.push_back({"__DATA_CONST", "__mosaic_meta",
+                        std::span<const uint8_t>(metadata),
+                        kRead, kRead, 0U, 3U});
+    if (!bridgeTable.empty()) {
+        segments.push_back({"__DATA_CONST", "__mosaic_bridges", bridgeTable,
+                            kRead, kRead, 0U, 3U});
+    }
+    segments.push_back({"__DATA", "__mosaic_guest", guestPayload,
+                        kRead | kWrite, kRead | kWrite, 0U, 4U});
 
     loader::MachODylibBuildOptions imageOptions;
     imageOptions.installName = options.installName;
