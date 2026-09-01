@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <mosaic/legacy32/Dyld32PathResolver.h>
+#include <mosaic/loader/MachO32Exports.h>
 #include <mosaic/loader/MachO32Inspector.h>
 
 namespace mosaic::legacy32 {
@@ -59,7 +60,14 @@ core::Status inspectNode(const std::string& sourcePath,
     } else if (image.type != loader::ImageType::DynamicLibrary) {
         return invalid("Legacy32 LC_LOAD_* dependency is not MH_DYLIB");
     }
-    return validateDependencyIndexLists(image);
+
+    status = validateDependencyIndexLists(image);
+    if (!status) return status;
+
+    // Decode export metadata once when the graph node is created. Symbol bind
+    // resolution can then operate entirely over the immutable graph metadata
+    // instead of reparsing guest files on demand.
+    return loader::MachO32Exports::decode(sourcePath, image);
 }
 
 core::Status unresolvedDependency(const std::string& installName,
