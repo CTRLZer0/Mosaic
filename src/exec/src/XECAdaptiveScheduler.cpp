@@ -47,13 +47,9 @@ bool XECAdaptiveScheduler::recordExecution(
         submissionBackend = XECSubmissionBackend::ClassicMetal;
     if (!isMetal && submissionBackend != XECSubmissionBackend::CPU) return false;
 
-    const XECExecutionTier tier = isMetal
-        ? XECExecutionTier::Metal
-        : XECExecutionTier::CPU;
-
     if (!profiler_.recordExecution(
             key,
-            tier,
+            isMetal,
             sample.executedInstructions,
             readyContexts,
             isMetal && sample.resident)) {
