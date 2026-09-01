@@ -25,6 +25,7 @@ mosaic_enable_warnings(mosaic_translated_runtime)
 # Pre-launch compiler/packager. This target owns every source capable of
 # decoding x86 or emitting AArch64 and is never linked into the runner slots.
 set(MOSAIC_DBT_COMPILER_SOURCES
+    src/DarwinX86BridgeABI.cpp
     src/TranslatedAOT.cpp
     src/TranslatedAOTGraphCarrier.cpp
     src/TranslatedAOTGraphPreparation.cpp
