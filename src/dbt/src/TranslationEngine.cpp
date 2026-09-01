@@ -79,7 +79,11 @@ core::Status TranslationEngine::translateToXIR(
     }
 
     std::string diagnostic;
-    if (!cache.insert(key, decoded, diagnostic)) {
+    if (!cache.insert(
+            key,
+            decoded,
+            diagnostic,
+            {.fallthroughGuestAddress = request.fallthroughGuestAddress})) {
         // Another translation worker may have inserted the exact generation
         // between the initial lookup and this insertion attempt. Reuse it
         // instead of turning a benign race into a launch failure.
