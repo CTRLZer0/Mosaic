@@ -15,9 +15,68 @@
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 
+#if MOSAIC_BUILD_DBT_ENABLED
+#include <mosaic/dbt/TranslatedAOTPreparation.h>
+#endif
+
 namespace {
 static NSString* const kLegacyRunnerExtensionIdentifier = @"dev.mosaic.Mobile.MosaicAOT";
+
+bool IsExperimentalTranslatedArchitecture(NSString* architecture) {
+#if MOSAIC_BUILD_DBT_ENABLED
+    return [architecture isEqualToString:@"x86-64"];
+#else
+    (void)architecture;
+    return false;
+#endif
 }
+
+BOOL PrepareAOTBeforeLaunch(NSString* bundlePath,
+                            NSString* architecture,
+                            void (^outputHandler)(NSString* line),
+                            NSError** error) {
+    if (MOSAICArchitectureIsSupported(architecture)) {
+        if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
+        return MOSAICBuildAOTImage(bundlePath, error);
+    }
+
+#if MOSAIC_BUILD_DBT_ENABLED
+    if ([architecture isEqualToString:@"x86-64"]) {
+        if (outputHandler != nil) {
+            outputHandler(@"Preparazione AOT x86-64 automatica…");
+        }
+        mosaic::dbt::TranslatedAOTPreparationResult preparation;
+        const auto status = mosaic::dbt::TranslatedAOTPreparationService().ensureForBundle(
+            std::string(bundlePath.fileSystemRepresentation), preparation);
+        if (status) return YES;
+        if (error != nullptr) {
+            *error = [NSError errorWithDomain:@"dev.mosaic.aot" code:2 userInfo:@{
+                NSLocalizedDescriptionKey :
+                    [NSString stringWithUTF8String:status.message.c_str()]
+            }];
+        }
+        return NO;
+    }
+#endif
+
+    return YES;
+}
+
+NSString* PrepareSignedMainImage(NSString* bundlePath,
+                                 NSString* architecture,
+                                 NSString* signingIdentifier,
+                                 NSString* cacheTag,
+                                 NSError** error) {
+#if MOSAIC_BUILD_DBT_ENABLED
+    if ([architecture isEqualToString:@"x86-64"]) {
+        return MOSAICPrepareSignedTranslatedGuestDylib(
+            bundlePath, signingIdentifier, cacheTag, error);
+    }
+#endif
+    return MOSAICPrepareSignedGuestDylib(
+        bundlePath, signingIdentifier, cacheTag, error);
+}
+}  // namespace
 
 @implementation MOSAICGuestLaunchResult
 @end
@@ -40,13 +99,15 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     }
 
     NSString* architecture = MOSAICDetectArchitecture(bundlePath);
-    if (MOSAICArchitectureIsSupported(architecture)) {
-        if (outputHandler != nil) outputHandler(@"Preparazione AOT automatica…");
+    const bool translatedArchitecture = IsExperimentalTranslatedArchitecture(architecture);
+    if (MOSAICArchitectureIsSupported(architecture) || translatedArchitecture) {
         NSError* aotError = nil;
-        if (!MOSAICBuildAOTImage(bundlePath, &aotError) && outputHandler != nil) {
-            outputHandler([NSString stringWithFormat:
-                @"AOT non disponibile, continuo con il percorso firmato: %@",
-                aotError.localizedDescription ?: @"errore sconosciuto"]);
+        if (!PrepareAOTBeforeLaunch(bundlePath, architecture, outputHandler, &aotError)) {
+            result.ran = NO;
+            result.title = @"Preparazione AOT fallita";
+            result.message = aotError.localizedDescription ?: @"Errore sconosciuto";
+            result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
+            return result;
         }
     }
 
@@ -71,8 +132,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     }
 
     NSString* cacheTag = [NSString stringWithFormat:@"slot%lu", (unsigned long)lease.slotIndex];
-    NSString* dylibPath = MOSAICPrepareSignedGuestDylib(
-        bundlePath, lease.extensionIdentifier, cacheTag, &error);
+    NSString* dylibPath = PrepareSignedMainImage(
+        bundlePath, architecture, lease.extensionIdentifier, cacheTag, &error);
     if (dylibPath.length == 0) {
         result.ran = NO;
         result.title = @"Preparazione guest fallita";
@@ -106,8 +167,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         outputHandler,
         terminationHandler);
 #else
-    NSString* dylibPath = MOSAICPrepareSignedGuestDylib(
-        bundlePath, kLegacyRunnerExtensionIdentifier, nil, &error);
+    NSString* dylibPath = PrepareSignedMainImage(
+        bundlePath, architecture, kLegacyRunnerExtensionIdentifier, nil, &error);
     if (dylibPath.length == 0) {
         result.ran = NO;
         result.title = @"Preparazione guest fallita";
