@@ -8,12 +8,14 @@
  * submission metrics into the backend-neutral XEC adaptive scheduler contract.
  * It deliberately owns no session state and performs no implicit waits.
  * Changelog:
+ * - 2026-09-01: expose CPU/prepare/await/ready adaptive route states.
  * - 2026-09-01: initial Metal Hot/Dataflow/Stitched scheduling bridge.
  */
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #include <mosaic/exec/XECAdaptiveScheduler.h>
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
@@ -32,12 +34,40 @@ struct XECMetalVariantState {
     HotBlockSnapshot stitched{};
 };
 
+enum class XECMetalRouteState : uint8_t {
+    CPUReady = 0,
+    PrepareMetal,
+    AwaitMetal,
+    MetalReady,
+};
+
+/// One nonblocking routing result. PrepareMetal means the caller should start
+/// compilation for `decision.variant`; AwaitMetal means compilation has already
+/// started and CPU work may continue instead of waiting; MetalReady carries the
+/// resident V3 hot-block handle that can be submitted immediately.
+struct XECMetalRoute {
+    exec::XECAdaptiveDecision decision{};
+    XECMetalRouteState state = XECMetalRouteState::CPUReady;
+    HotBlockHandle handle = 0;
+};
+
 /// Maps live Metal capability and block state into the portable scheduler's
 /// availability contract. Missing/Compiling artifacts remain available but are
 /// nonresident so compilation cost is correctly amortized by the cost model.
 [[nodiscard]] exec::XECVariantAvailability xecMetalVariantAvailability(
     const Capabilities& capabilities,
     const XECMetalVariantState& state) noexcept;
+
+/// Combines the adaptive scheduler decision with live artifact state. This is
+/// intentionally a pure routing operation: it does not compile, submit, wait or
+/// mutate the session, making it safe to call from a runner scheduling loop.
+[[nodiscard]] std::optional<XECMetalRoute> xecSelectMetalRoute(
+    const exec::XECAdaptiveScheduler& scheduler,
+    exec::XECBlockKey block,
+    size_t contextCount,
+    uint64_t expectedRemainingExecutions,
+    const Capabilities& capabilities,
+    const XECMetalVariantState& state);
 
 /// Records one already-completed Metal submission in the adaptive scheduler.
 /// The caller supplies the variant identity because all optimized Metal tiers
