@@ -4,12 +4,14 @@
  */
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
+#include <mosaic/loader/MachO32ThreadState.h>
 
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -33,7 +35,8 @@ void putBE32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
 std::vector<uint8_t> makeThin(uint32_t subtype,
                               uint32_t pc = 0x1080,
                               bool withFunctionStarts = false,
-                              bool terminateFunctionStarts = true) {
+                              bool terminateFunctionStarts = true,
+                              uint32_t cpsr = 0) {
     constexpr size_t kFileSize = 0x1000;
     constexpr uint32_t kSegmentCommandSize = 56;
     constexpr uint32_t kThreadCommandSize = 16 + 17 * 4;
@@ -69,7 +72,10 @@ std::vector<uint8_t> makeThin(uint32_t subtype,
     putLE32(bytes, thread + 4, kThreadCommandSize);
     putLE32(bytes, thread + 8, 1);
     putLE32(bytes, thread + 12, 17);
+    putLE32(bytes, thread + 16 + 13 * 4, 0x2FFFE000U); // SP
+    putLE32(bytes, thread + 16 + 14 * 4, 0x12345678U); // LR
     putLE32(bytes, thread + 16 + 15 * 4, pc);
+    putLE32(bytes, thread + 16 + 16 * 4, cpsr);
 
     if (withFunctionStarts) {
         const size_t starts = thread + kThreadCommandSize;
@@ -113,6 +119,27 @@ int main() {
     assert(info.segments.size() == 1);
     assert(mosaic::loader::MachO32FunctionStarts::decode(thinPath.string(), info));
     assert(info.functionStarts.empty());
+
+    std::optional<mosaic::loader::Arm32InitialThreadState> initialState;
+    assert(mosaic::loader::MachO32ThreadState::decode(thinPath.string(), info, initialState));
+    assert(initialState.has_value());
+    assert(initialState->pc == 0x1080U);
+    assert(!initialState->thumb());
+    assert(initialState->sp == 0x2FFFE000U);
+    assert(initialState->lr == 0x12345678U);
+
+    // Accept the historical low-bit Thumb marker and normalize it into CPSR.T.
+    const auto thumbThreadPath = root / "thin-armv7-thumb-thread";
+    writeFile(thumbThreadPath, makeThin(9, 0x1081U, false, true, 0));
+    info = {};
+    assert(inspector.inspectImage(thumbThreadPath.string(), info));
+    initialState.reset();
+    assert(mosaic::loader::MachO32ThreadState::decode(
+        thumbThreadPath.string(), info, initialState));
+    assert(initialState.has_value());
+    assert(initialState->pc == 0x1080U);
+    assert(initialState->thumb());
+    assert((initialState->cpsr & (1U << 5U)) != 0);
 
     const auto startsPath = root / "thin-armv7-function-starts";
     writeFile(startsPath, makeThin(9, 0x1080, true));
@@ -158,6 +185,9 @@ int main() {
     assert(mosaic::loader::MachO32FunctionStarts::decode(fatPath.string(), info));
     assert(info.functionStarts.size() == 2U);
     assert(info.functionStarts[1].address == 0x1020U && info.functionStarts[1].thumb);
+    initialState.reset();
+    assert(mosaic::loader::MachO32ThreadState::decode(fatPath.string(), info, initialState));
+    assert(initialState.has_value() && initialState->pc == 0x1080U);
 
     const auto malformedPath = root / "bad-entry";
     writeFile(malformedPath, makeThin(9, 0x50000000));
