@@ -16,7 +16,7 @@ extern "C" {
 typedef enum mosaic_translated_stop_reason {
     MOSAIC_TRANSLATED_RETURNED = 0,
     MOSAIC_TRANSLATED_RUNTIME_EXIT = 1,
-    MOSAIC_TRANSLATED_MISSING_TARGET = 2,
+    MOSAIC_TRANSLATED_AOT_COVERAGE_FAILURE = 2,
     MOSAIC_TRANSLATED_STEP_LIMIT = 3,
     MOSAIC_TRANSLATED_RUNTIME_ERROR = 4,
 } mosaic_translated_stop_reason;
