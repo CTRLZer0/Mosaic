@@ -99,6 +99,66 @@ int main() {
         op(XIROpcode::Add, 2, 0, 1),
     };
 
+    // Route-state coverage uses a low exploration threshold so the contract is
+    // deterministic without pretending synthetic timings are benchmark data.
+    XECAdaptiveScheduler routeScheduler({
+        .costModel = {
+            .explorationAfterExecutions = 1,
+            .minimumSamplesForWinner = 1,
+            .ewmaWeight = 0.5,
+            .minimumSpeedupRatio = 1.05,
+        },
+    });
+    const XECBlockKey routeBlock{.guestAddress = 0x8000, .generation = 1};
+    assert(routeScheduler.registerBlock(routeBlock, program));
+
+    XECMetalVariantState routeState;
+    routeState.hotEligible = false;
+    routeState.dataflowEligible = false;
+    routeState.stitchedEligible = true;
+    routeState.stitched = {.state = HotBlockState::Missing};
+
+    auto route = xecSelectMetalRoute(
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+    assert(route.has_value());
+    assert(route->state == XECMetalRouteState::CPUReady);
+    assert(route->decision.variant == XECBackendVariant::CPU);
+
+    assert(routeScheduler.recordExecution(
+        routeBlock,
+        {
+            .variant = XECBackendVariant::CPU,
+            .contextCount = 32,
+            .executedInstructions = 96,
+            .readyContexts = 32,
+            .resident = true,
+            .timing = {.endToEndNanoseconds = 3000},
+        }));
+
+    route = xecSelectMetalRoute(
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+    assert(route.has_value());
+    assert(route->decision.variant == XECBackendVariant::MetalStitched);
+    assert(route->decision.probe);
+    assert(route->state == XECMetalRouteState::PrepareMetal);
+    assert(route->handle == 0);
+
+    routeState.stitched = {.handle = 41, .state = HotBlockState::Compiling};
+    route = xecSelectMetalRoute(
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+    assert(route.has_value());
+    assert(route->decision.variant == XECBackendVariant::MetalStitched);
+    assert(route->state == XECMetalRouteState::AwaitMetal);
+    assert(route->handle == 0);
+
+    routeState.stitched = {.handle = 41, .state = HotBlockState::Ready};
+    route = xecSelectMetalRoute(
+        routeScheduler, routeBlock, 32, 1000, capabilities, routeState);
+    assert(route.has_value());
+    assert(route->decision.variant == XECBackendVariant::MetalStitched);
+    assert(route->state == XECMetalRouteState::MetalReady);
+    assert(route->handle == 41);
+
     XECAdaptiveScheduler scheduler;
     assert(scheduler.registerBlock(block, program));
 
