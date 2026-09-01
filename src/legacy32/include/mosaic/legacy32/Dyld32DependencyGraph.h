@@ -34,6 +34,12 @@ struct Dyld32DependencyEdge {
     bool weak = false;
     bool reexport = false;
     bool missingWeak = false;
+
+    // Historical iOS system images cannot be loaded as ARM32 binaries on the
+    // modern ARM64 host. When explicitly enabled, such an edge remains in the
+    // ordinal table but is rebound to a deterministic virtual platform import
+    // instead of becoming a recursive graph node.
+    bool platform = false;
 };
 
 struct Dyld32DependencyNode {
@@ -57,6 +63,11 @@ struct Dyld32DependencyGraphConfig {
     size_t maximumImages = 512U;
     size_t maximumDependenciesPerImage = 1024U;
     size_t maximumLoadDepth = 64U;
+
+    // Off by default so generic loader tests and non-platform callers preserve
+    // strict "every dependency must have an ARM32 file" behavior. Production
+    // Legacy32 preparation enables it explicitly.
+    bool allowPlatformDependencies = false;
 };
 
 class Dyld32DependencyGraphBuilder {
