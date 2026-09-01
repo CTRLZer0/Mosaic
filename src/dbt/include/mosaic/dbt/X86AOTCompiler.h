@@ -34,23 +34,26 @@ struct X86AOTCompileReport {
 
 class X86AOTCompiler {
 public:
-    /// Standalone executable convenience entry point. Publishes the final
-    /// artifact atomically and is primarily used by host tools.
     core::Status compileMachO(const std::string& executablePath,
                               const std::string& outputPath,
                               X86AOTCompileReport& report) const;
 
-    /// Producer entry point for Mosaic's shared AOT preparation lifecycle.
     core::Status compileMachOUnpublished(const std::string& executablePath,
                                          const std::string& unpublishedPath,
                                          X86AOTCompileReport& report) const;
 
-    /// Generic per-image entry point used by dependency-graph preparation.
-    /// Library images intentionally have no launch entry point; their exported
-    /// and statically discovered code is still compiled before guest launch.
     core::Status compileMachOImageUnpublished(const std::string& imagePath,
                                               const std::string& unpublishedPath,
                                               TranslatedAOTImageRole role,
+                                              X86AOTCompileReport& report) const;
+
+    /// Compiles one graph node at its final pre-planned guest load address.
+    /// A zero load address keeps the Mach-O preferred base for compatibility
+    /// with standalone tools and single-image preparation.
+    core::Status compileMachOImageUnpublished(const std::string& imagePath,
+                                              const std::string& unpublishedPath,
+                                              TranslatedAOTImageRole role,
+                                              uint64_t guestLoadAddress,
                                               X86AOTCompileReport& report) const;
 };
 
