@@ -5,7 +5,6 @@
  *
  * Module: authoritative window state, hit testing and normalized input routing.
  * Changelog:
- * - 2026-09-01: consume producer stacking inside the same atomic revision as geometry/focus.
  * - 2026-08-28: apply multi-property mutations atomically and reject non-finite geometry.
  * - 2026-08-28: make state thread-safe, preserve focus invariants and localize pointer input.
  * - 2026-08-27: initial frontend-independent window model.
@@ -136,11 +135,6 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "window frame must contain finite, non-negative dimensions");
     }
-    if (mutation.zOrder.has_value() &&
-        *mutation.zOrder == std::numeric_limits<uint64_t>::max()) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "window z-order is outside the supported range");
-    }
     if (mutation.focused.value_or(false) && mutation.visible.has_value() &&
         !*mutation.visible) {
         return core::Status::error(core::StatusCode::InvalidFormat,
@@ -151,10 +145,11 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
     const auto found = findWindow(windows_, id);
     if (found == windows_.end()) return missing(id);
 
-    // A producer-supplied z-order is already the desired stacking state. Only
-    // synthesize a raise when focus changes without an explicit stacking value.
+    // Work out whether focus requires a z-order mutation before changing any
+    // field. This preserves all-or-nothing behavior even if counters are
+    // exhausted after an extremely long-running session.
     bool focusRequiresRaise = false;
-    if (mutation.focused.value_or(false) && !mutation.zOrder.has_value()) {
+    if (mutation.focused.value_or(false)) {
         focusRequiresRaise = !found->visible || !found->focused;
         if (!focusRequiresRaise) {
             for (const auto& window : windows_) {
@@ -181,11 +176,6 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
         found->frame = *mutation.frame;
         changed = true;
     }
-    if (mutation.zOrder.has_value() && found->zOrder != *mutation.zOrder) {
-        found->zOrder = *mutation.zOrder;
-        changed = true;
-        if (*mutation.zOrder >= nextZOrder_) nextZOrder_ = *mutation.zOrder + 1;
-    }
     if (mutation.fullscreen.has_value() && found->fullscreen != *mutation.fullscreen) {
         found->fullscreen = *mutation.fullscreen;
         changed = true;
@@ -203,28 +193,14 @@ core::Status WindowServer::mutateWindow(WindowID id, WindowMutation mutation) {
 
     if (mutation.focused.has_value()) {
         if (*mutation.focused) {
-            bool focusChanged = !found->focused;
-            for (auto& window : windows_) {
-                if (window.id == id) continue;
-                if (window.focused) {
-                    window.focused = false;
-                    focusChanged = true;
-                }
-            }
-            if (!found->visible) {
-                found->visible = true;
-                focusChanged = true;
-            }
-            if (!found->focused) {
-                found->focused = true;
-                focusChanged = true;
-            }
             if (focusRequiresRaise) {
+                for (auto& window : windows_) window.focused = false;
+                found->visible = true;
+                found->focused = true;
                 found->zOrder = nextZOrder_++;
-                focusChanged = true;
+                changed = true;
+                shouldPromote = false;
             }
-            if (focusChanged) changed = true;
-            shouldPromote = false;
         } else if (found->focused) {
             found->focused = false;
             changed = true;
