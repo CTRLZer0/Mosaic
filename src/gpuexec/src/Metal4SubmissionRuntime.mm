@@ -8,6 +8,8 @@
  * the same pre-encoded MTLIndirectCommandBuffer artifacts used by classic Metal
  * so XEC can compare submission models without changing compiled GPU work.
  * Changelog:
+ * - 2026-09-01: reuse Mosaic's process-wide Metal device and fail closed on
+ *   operating systems that do not expose the Metal 4 runtime.
  * - 2026-09-01: execute ICB groups with per-slot residency/lifetime ownership.
  * - 2026-09-01: initial reusable allocator/command-buffer ring and grouped commit.
  */
@@ -15,6 +17,7 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/gpuexec/Metal4SubmissionRuntime.h>
+#include <mosaic/graphics/GraphicsBridge.h>
 
 #include <limits>
 #include <memory>
@@ -59,62 +62,66 @@ public:
             return;
         }
 
-        device_ = MTLCreateSystemDefaultDevice();
-        if (device_ == nil) {
-            diagnostic_ = "MTLCreateSystemDefaultDevice returned nil";
-            return;
-        }
-        if (![device_ supportsFamily:MTLGPUFamilyMetal4]) {
-            diagnostic_ = "current Metal device does not report MTLGPUFamilyMetal4";
-            return;
-        }
-
-        queue_ = [device_ newMTL4CommandQueue];
-        completionEvent_ = [device_ newSharedEvent];
-        if (queue_ == nil || completionEvent_ == nil) {
-            diagnostic_ = "failed to create Metal 4 queue or shared completion event";
-            return;
-        }
-
-        slots_ = [NSMutableArray arrayWithCapacity:slotCapacity];
-        for (size_t index = 0; index < slotCapacity; ++index) {
-            id<MTL4CommandAllocator> allocator = [device_ newCommandAllocator];
-            id<MTL4CommandBuffer> commandBuffer = [device_ newCommandBuffer];
-
-            MTLResidencySetDescriptor* residencyDescriptor =
-                [[MTLResidencySetDescriptor alloc] init];
-            residencyDescriptor.initialCapacity =
-                kMetal4MaximumRetainedAllocationsPerDispatch + 1;
-            NSError* residencyError = nil;
-            id<MTLResidencySet> residencySet =
-                [device_ newResidencySetWithDescriptor:residencyDescriptor
-                                                  error:&residencyError];
-
-            if (allocator == nil || commandBuffer == nil || residencySet == nil) {
-                [slots_ removeAllObjects];
-                if (residencySet == nil && residencyError.localizedDescription != nil) {
-                    const char* text = residencyError.localizedDescription.UTF8String;
-                    diagnostic_ = text == nullptr
-                        ? "failed to create Metal 4 XEC residency set"
-                        : std::string(text);
-                } else {
-                    diagnostic_ = "failed to allocate Metal 4 command/ring resources";
-                }
+        if (@available(macOS 26.0, iOS 26.0, *)) {
+            device_ = (__bridge id<MTLDevice>)graphics::GraphicsBridge::nativeMetalDevice();
+            if (device_ == nil) {
+                diagnostic_ = "Mosaic graphics runtime has no Metal device";
+                return;
+            }
+            if (![device_ supportsFamily:MTLGPUFamilyMetal4]) {
+                diagnostic_ = "current Metal device does not report MTLGPUFamilyMetal4";
                 return;
             }
 
-            [queue_ addResidencySet:residencySet];
+            queue_ = [device_ newMTL4CommandQueue];
+            completionEvent_ = [device_ newSharedEvent];
+            if (queue_ == nil || completionEvent_ == nil) {
+                diagnostic_ = "failed to create Metal 4 queue or shared completion event";
+                return;
+            }
 
-            MosaicXECMetal4Slot* slot = [[MosaicXECMetal4Slot alloc] init];
-            slot.allocator = allocator;
-            slot.commandBuffer = commandBuffer;
-            slot.residencySet = residencySet;
-            slot.ticket = 0;
-            [slots_ addObject:slot];
+            slots_ = [NSMutableArray arrayWithCapacity:slotCapacity];
+            for (size_t index = 0; index < slotCapacity; ++index) {
+                id<MTL4CommandAllocator> allocator = [device_ newCommandAllocator];
+                id<MTL4CommandBuffer> commandBuffer = [device_ newCommandBuffer];
+
+                MTLResidencySetDescriptor* residencyDescriptor =
+                    [[MTLResidencySetDescriptor alloc] init];
+                residencyDescriptor.initialCapacity =
+                    kMetal4MaximumRetainedAllocationsPerDispatch + 1;
+                NSError* residencyError = nil;
+                id<MTLResidencySet> residencySet =
+                    [device_ newResidencySetWithDescriptor:residencyDescriptor
+                                                      error:&residencyError];
+
+                if (allocator == nil || commandBuffer == nil || residencySet == nil) {
+                    [slots_ removeAllObjects];
+                    if (residencySet == nil && residencyError.localizedDescription != nil) {
+                        const char* text = residencyError.localizedDescription.UTF8String;
+                        diagnostic_ = text == nullptr
+                            ? "failed to create Metal 4 XEC residency set"
+                            : std::string(text);
+                    } else {
+                        diagnostic_ = "failed to allocate Metal 4 command/ring resources";
+                    }
+                    return;
+                }
+
+                [queue_ addResidencySet:residencySet];
+
+                MosaicXECMetal4Slot* slot = [[MosaicXECMetal4Slot alloc] init];
+                slot.allocator = allocator;
+                slot.commandBuffer = commandBuffer;
+                slot.residencySet = residencySet;
+                slot.ticket = 0;
+                [slots_ addObject:slot];
+            }
+
+            ready_ = slots_.count == slotCapacity;
+            if (!ready_) diagnostic_ = "Metal 4 XEC submission ring is incomplete";
+        } else {
+            diagnostic_ = "Metal 4 XEC submission requires macOS/iOS 26 or newer";
         }
-
-        ready_ = slots_.count == slotCapacity;
-        if (!ready_) diagnostic_ = "Metal 4 XEC submission ring is incomplete";
     }
 
     [[nodiscard]] bool ready() const noexcept { return ready_; }
