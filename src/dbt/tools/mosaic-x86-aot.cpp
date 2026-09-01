@@ -18,16 +18,24 @@ int main(int argc, char** argv) {
     const auto status = mosaic::dbt::X86AOTCompiler().compileMachO(argv[1], argv[2], report);
     if (!status) {
         std::cerr << "translation failed: " << status.message << '\n';
+        if (report.staticSeedCount != 0 || report.translatedBlocks != 0 ||
+            report.unresolvedDirectTargets != 0) {
+            std::cerr << "AOT coverage: seeds=" << report.staticSeedCount
+                      << " function-starts=" << report.functionStartSeedCount
+                      << " initializers=" << report.initializerSeedCount
+                      << " translated-blocks=" << report.translatedBlocks
+                      << " unresolved-direct=" << report.unresolvedDirectTargets
+                      << " rejected-static=" << report.rejectedStaticSeeds << '\n';
+        }
         return 1;
     }
 
     std::cout << "translated " << report.translatedBlocks << " blocks / "
               << report.translatedGuestBytes << " guest bytes -> "
-              << report.emittedHostBytes << " AArch64 bytes";
-    if (report.unresolvedDirectTargets != 0) {
-        std::cout << " (" << report.unresolvedDirectTargets
-                  << " runtime-resolved direct targets)";
-    }
-    std::cout << '\n';
+              << report.emittedHostBytes << " AArch64 bytes\n"
+              << "AOT seeds: " << report.staticSeedCount
+              << " (function-starts=" << report.functionStartSeedCount
+              << ", initializers=" << report.initializerSeedCount
+              << ", rejected-static=" << report.rejectedStaticSeeds << ")\n";
     return 0;
 }
