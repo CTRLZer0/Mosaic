@@ -58,7 +58,7 @@ std::string_view xecStitchPrimitiveName(XECStitchPrimitive primitive) noexcept {
     switch (primitive) {
         case XECStitchPrimitive::Nop: return "mosaic_xec_stitch_nop";
         case XECStitchPrimitive::MoveImmediate: return "mosaic_xec_stitch_movi";
-        case XECStitchPrimitive::Move: return "mosaic_xec_stitch_mov";
+        case XECStitchPrimitive::Move: return "mosaic_xec_stitch_move";
         case XECStitchPrimitive::Add: return "mosaic_xec_stitch_add";
         case XECStitchPrimitive::Subtract: return "mosaic_xec_stitch_sub";
         case XECStitchPrimitive::BitAnd: return "mosaic_xec_stitch_and";
