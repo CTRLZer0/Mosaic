@@ -92,6 +92,18 @@ core::Status validateOrdinalEdge(const Dyld32DependencyNode& node,
     return core::Status::ok();
 }
 
+core::Status resolvePlatformEdge(const Dyld32DependencyEdge& edge,
+                                 const Dyld32BindRequest& request,
+                                 const Dyld32ExternalSymbolResolver& externalResolver,
+                                 uint32_t& runtimeAddress) {
+    if (!edge.platform) return invalid("non-platform edge reached platform resolver");
+    if (!externalResolver) return notFound(request.symbolName);
+    const std::string_view path = edge.resolvedGuestPath.empty()
+        ? std::string_view(edge.installName)
+        : std::string_view(edge.resolvedGuestPath);
+    return externalResolver(path, request, runtimeAddress);
+}
+
 struct ReexportVisit {
     size_t nodeIndex = 0U;
     std::string symbolName;
@@ -110,6 +122,7 @@ core::Status resolveNode(const Dyld32DependencyGraph& graph,
                          size_t nodeIndex,
                          std::string_view symbolName,
                          std::vector<ReexportVisit>& recursionStack,
+                         const Dyld32ExternalSymbolResolver& externalResolver,
                          uint32_t& runtimeAddress) {
     if (nodeIndex >= graph.nodes.size() || nodeIndex >= layouts.size()) {
         return invalid("ARM32 dyld symbol resolution node index is invalid");
@@ -139,15 +152,25 @@ core::Status resolveNode(const Dyld32DependencyGraph& graph,
             pop();
             return status;
         }
+        const std::string_view importName = symbol->importName.empty()
+            ? std::string_view(symbol->name)
+            : std::string_view(symbol->importName);
+        if (edge->platform) {
+            Dyld32BindRequest externalRequest;
+            externalRequest.symbolName = importName;
+            externalRequest.libraryOrdinal = static_cast<int32_t>(symbol->reexportOrdinal);
+            status = resolvePlatformEdge(*edge, externalRequest,
+                                         externalResolver, runtimeAddress);
+            pop();
+            return status;
+        }
         if (edge->missingWeak || edge->targetNode == std::numeric_limits<size_t>::max()) {
             pop();
             return notFound(symbolName);
         }
-        const std::string_view importName = symbol->importName.empty()
-            ? std::string_view(symbol->name)
-            : std::string_view(symbol->importName);
         status = resolveNode(graph, layouts, edge->targetNode,
-                             importName, recursionStack, runtimeAddress);
+                             importName, recursionStack, externalResolver,
+                             runtimeAddress);
         pop();
         return status;
     }
@@ -203,17 +226,19 @@ core::Status resolveFromSingleNode(const Dyld32DependencyGraph& graph,
                                    std::span<const Dyld32ImageRuntimeLayout> layouts,
                                    size_t nodeIndex,
                                    std::string_view symbolName,
+                                   const Dyld32ExternalSymbolResolver& externalResolver,
                                    uint32_t& runtimeAddress) {
     std::vector<ReexportVisit> recursionStack;
     recursionStack.reserve(8U);
     return resolveNode(graph, layouts, nodeIndex, symbolName,
-                       recursionStack, runtimeAddress);
+                       recursionStack, externalResolver, runtimeAddress);
 }
 
 core::Status resolveLoadOrder(const Dyld32DependencyGraph& graph,
                               std::span<const Dyld32ImageRuntimeLayout> layouts,
                               std::string_view symbolName,
                               bool weakLookup,
+                              const Dyld32ExternalSymbolResolver& externalResolver,
                               uint32_t& runtimeAddress) {
     // Graph nodes are appended in dyld's map-dependents order: direct
     // dependencies first, then recursive dependencies. For weak coalescing,
@@ -230,11 +255,15 @@ core::Status resolveLoadOrder(const Dyld32DependencyGraph& graph,
             }
 
             auto status = resolveFromSingleNode(graph, layouts, nodeIndex,
-                                                symbolName, runtimeAddress);
+                                                symbolName, externalResolver,
+                                                runtimeAddress);
             if (status) return status;
             if (status.code != core::StatusCode::NotFound) return status;
         }
     }
+    // Flat/weak lookup has no authoritative install-name ordinal. Do not guess
+    // a platform framework: callers must provide an explicit positive ordinal
+    // for virtual platform imports or the bind remains fail-closed.
     return notFound(symbolName);
 }
 
@@ -245,7 +274,8 @@ core::Status Dyld32GraphSymbolResolver::resolve(
     std::span<const Dyld32ImageRuntimeLayout> layouts,
     size_t fromNode,
     const Dyld32BindRequest& request,
-    uint32_t& runtimeAddress) {
+    uint32_t& runtimeAddress,
+    const Dyld32ExternalSymbolResolver& externalResolver) {
     runtimeAddress = 0U;
     if (graph.nodes.empty() || graph.mainNode >= graph.nodes.size()) {
         return invalid("ARM32 dyld symbol resolver received an invalid dependency graph");
@@ -267,29 +297,36 @@ core::Status Dyld32GraphSymbolResolver::resolve(
         const Dyld32DependencyEdge* edge = nullptr;
         status = validateOrdinalEdge(node, dependencyIndex, edge);
         if (!status) return status;
-        if (edge->missingWeak || edge->targetNode == std::numeric_limits<size_t>::max()) {
+        if (edge->platform) {
+            status = resolvePlatformEdge(*edge, request, externalResolver,
+                                         runtimeAddress);
+        } else if (edge->missingWeak ||
+                   edge->targetNode == std::numeric_limits<size_t>::max()) {
             status = notFound(request.symbolName);
         } else {
             status = resolveFromSingleNode(graph, layouts, edge->targetNode,
-                                           request.symbolName, runtimeAddress);
+                                           request.symbolName, externalResolver,
+                                           runtimeAddress);
         }
     } else {
         switch (request.libraryOrdinal) {
             case kSelfOrdinal:
                 status = resolveFromSingleNode(graph, layouts, fromNode,
-                                               request.symbolName, runtimeAddress);
+                                               request.symbolName, externalResolver,
+                                               runtimeAddress);
                 break;
             case kMainExecutableOrdinal:
                 status = resolveFromSingleNode(graph, layouts, graph.mainNode,
-                                               request.symbolName, runtimeAddress);
+                                               request.symbolName, externalResolver,
+                                               runtimeAddress);
                 break;
             case kFlatLookupOrdinal:
                 status = resolveLoadOrder(graph, layouts, request.symbolName,
-                                          false, runtimeAddress);
+                                          false, externalResolver, runtimeAddress);
                 break;
             case kWeakLookupOrdinal:
                 status = resolveLoadOrder(graph, layouts, request.symbolName,
-                                          true, runtimeAddress);
+                                          true, externalResolver, runtimeAddress);
                 break;
             default:
                 return invalid("ARM32 dyld bind uses an unknown special library ordinal");
