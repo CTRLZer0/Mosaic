@@ -4,10 +4,13 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: authoritative capability discovery for the persistent XEC Metal
- * runtime. It reuses the process-wide graphics device and never compiles a
- * second interpreter pipeline merely to discover features.
+ * Module: authoritative, side-effect-free capability discovery for the
+ * persistent XEC Metal runtime. It reuses the process-wide graphics device and
+ * reports documented API/family availability without allocating command/event
+ * resources or compiling probe pipelines.
  * Changelog:
+ * - 2026-09-01: make capability discovery side-effect free; readiness belongs
+ *   to sessions/artifacts rather than capability probes.
  * - 2026-09-01: collapse the duplicate MetalRuntimeCapabilities model into the
  *   public XEC capability snapshot consumed by scheduling.
  */
@@ -15,7 +18,6 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/gpuexec/GPUExecutionEngine.h>
-#include <mosaic/gpuexec/MetalStitchCompiler.h>
 #include <mosaic/graphics/GraphicsBridge.h>
 
 #ifndef MOSAIC_HAS_METAL4_XEC
@@ -24,14 +26,6 @@
 
 namespace mosaic::gpuexec {
 namespace {
-
-[[nodiscard]] bool functionStitchingAvailable() {
-    static const bool available = [] {
-        std::string diagnostic;
-        return createMetalStitchCompiler(1, diagnostic) != nullptr;
-    }();
-    return available;
-}
 
 [[nodiscard]] std::string metalDeviceName(id<MTLDevice> device) {
     if (device == nil || device.name == nil) return {};
@@ -51,14 +45,22 @@ Capabilities queryGPUExecutionCapabilities() {
     result.runtimeMetalCompilation = true;
     result.asynchronousCompilation = true;
     result.sharedStorage = true;
-    result.sharedEvents = [device newSharedEvent] != nil;
     result.hotBlockCompilation = true;
-    result.batchedDispatch = result.sharedEvents;
-    result.registerDataflow = result.batchedDispatch;
-    result.indirectCompute = result.batchedDispatch;
-    result.dynamicFunctions = functionStitchingAvailable();
-    result.residencySets = false;
     result.deviceName = metalDeviceName(device);
+
+    // These bits describe documented API availability, not successful resource
+    // creation. Session/artifact construction remains the authoritative
+    // readiness check and fails closed if a device cannot instantiate a path.
+    if (@available(macOS 10.14, iOS 12.0, tvOS 12.0, *)) {
+        result.sharedEvents = true;
+        result.batchedDispatch = true;
+        result.registerDataflow = true;
+        result.indirectCompute = true;
+    }
+    if (@available(macOS 12.0, iOS 15.0, tvOS 15.0, *))
+        result.dynamicFunctions = true;
+
+    result.residencySets = false;
 
     result.submission.classicMetal = true;
     result.submission.classicXECSubmission = true;
