@@ -48,13 +48,16 @@ core::Status addSubImmediate(uint32_t opcode, uint8_t rd, uint8_t rn,
     return core::Status::ok();
 }
 
-core::Status loadStore64(uint32_t opcode, uint8_t rt, uint8_t rn,
-                         uint16_t byteOffset, uint32_t& word) {
+core::Status loadStore(uint32_t opcode, uint8_t scaleBytes,
+                       uint8_t rt, uint8_t rn, uint16_t byteOffset,
+                       uint32_t& word) {
     if (!validRegister(rt) || !validRegister(rn)) {
         return invalid("AArch64 load/store register is out of range");
     }
-    if ((byteOffset & 7U) != 0U) return invalid("AArch64 64-bit load/store is misaligned");
-    const uint32_t scaled = byteOffset / 8U;
+    if (scaleBytes == 0U || byteOffset % scaleBytes != 0U) {
+        return invalid("AArch64 load/store offset is misaligned");
+    }
+    const uint32_t scaled = byteOffset / scaleBytes;
     if (scaled > 0x0fffU) return invalid("AArch64 load/store offset exceeds imm12");
     word = opcode | (scaled << 10U) | (static_cast<uint32_t>(rn) << 5U) | rt;
     return core::Status::ok();
@@ -72,9 +75,19 @@ core::Status AArch64Encoder::movk64(uint8_t rd, uint16_t immediate,
     return moveWide(0xf2800000U, rd, immediate, shift, word);
 }
 
+core::Status AArch64Encoder::orr32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                   uint32_t& word) {
+    return dataProcessingRegister(0x2a000000U, rd, rn, rm, word);
+}
+
 core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
                                    uint32_t& word) {
     return dataProcessingRegister(0xaa000000U, rd, rn, rm, word);
+}
+
+core::Status AArch64Encoder::eor32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                   uint32_t& word) {
+    return dataProcessingRegister(0x4a000000U, rd, rn, rm, word);
 }
 
 core::Status AArch64Encoder::eor64(uint8_t rd, uint8_t rn, uint8_t rm,
@@ -102,14 +115,29 @@ core::Status AArch64Encoder::addRegisterShifted64(uint8_t rd, uint8_t rn,
     return core::Status::ok();
 }
 
+core::Status AArch64Encoder::addsRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0x2b000000U, rd, rn, rm, word);
+}
+
 core::Status AArch64Encoder::addsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                             uint32_t& word) {
     return dataProcessingRegister(0xab000000U, rd, rn, rm, word);
 }
 
+core::Status AArch64Encoder::subsRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0x6b000000U, rd, rn, rm, word);
+}
+
 core::Status AArch64Encoder::subsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
                                             uint32_t& word) {
     return dataProcessingRegister(0xeb000000U, rd, rn, rm, word);
+}
+
+core::Status AArch64Encoder::andsRegister32(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0x6a000000U, rd, rn, rm, word);
 }
 
 core::Status AArch64Encoder::andsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
@@ -139,14 +167,24 @@ core::Status AArch64Encoder::subImmediate64(uint8_t rd, uint8_t rn,
     return addSubImmediate(0xd1000000U, rd, rn, immediate, word);
 }
 
+core::Status AArch64Encoder::load32(uint8_t rt, uint8_t rn,
+                                    uint16_t byteOffset, uint32_t& word) {
+    return loadStore(0xb9400000U, 4U, rt, rn, byteOffset, word);
+}
+
+core::Status AArch64Encoder::store32(uint8_t rt, uint8_t rn,
+                                     uint16_t byteOffset, uint32_t& word) {
+    return loadStore(0xb9000000U, 4U, rt, rn, byteOffset, word);
+}
+
 core::Status AArch64Encoder::load64(uint8_t rt, uint8_t rn,
                                     uint16_t byteOffset, uint32_t& word) {
-    return loadStore64(0xf9400000U, rt, rn, byteOffset, word);
+    return loadStore(0xf9400000U, 8U, rt, rn, byteOffset, word);
 }
 
 core::Status AArch64Encoder::store64(uint8_t rt, uint8_t rn,
                                      uint16_t byteOffset, uint32_t& word) {
-    return loadStore64(0xf9000000U, rt, rn, byteOffset, word);
+    return loadStore(0xf9000000U, 8U, rt, rn, byteOffset, word);
 }
 
 core::Status emitMoveImmediate64(uint8_t rd, uint64_t value,
