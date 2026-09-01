@@ -13,7 +13,6 @@
 
 #include <mosaic/core/AtomicFile.h>
 #include <mosaic/dbt/TranslationEngine.h>
-#include <mosaic/loader/MachOCodeDiscovery.h>
 #include <mosaic/loader/MachOLoader.h>
 
 namespace mosaic::dbt {
@@ -141,6 +140,22 @@ core::Status X86AOTCompiler::compileMappedImageUnpublished(
     const std::string& unpublishedPath,
     TranslatedAOTImageRole role,
     X86AOTCompileReport& report) const {
+    std::vector<loader::MachOCodeSeed> staticSeeds;
+    loader::MachOCodeDiscoveryReport discoveryReport;
+    auto status = loader::MachOCodeDiscovery().discover(image, staticSeeds,
+                                                        &discoveryReport);
+    if (!status) return status;
+    return compileMappedImageUnpublished(image, staticSeeds, discoveryReport,
+                                         unpublishedPath, role, report);
+}
+
+core::Status X86AOTCompiler::compileMappedImageUnpublished(
+    const loader::MappedImage& image,
+    const std::vector<loader::MachOCodeSeed>& staticSeeds,
+    const loader::MachOCodeDiscoveryReport& discoveryReport,
+    const std::string& unpublishedPath,
+    TranslatedAOTImageRole role,
+    X86AOTCompileReport& report) const {
     report = {};
     if (image.info().architecture != loader::Architecture::X86_64) {
         return core::Status::error(core::StatusCode::Unsupported,
@@ -148,16 +163,11 @@ core::Status X86AOTCompiler::compileMappedImageUnpublished(
     }
     auto status = validateRole(image, role);
     if (!status) return status;
-
-    X86AOTCompileReport result;
-    std::vector<loader::MachOCodeSeed> staticSeeds;
-    loader::MachOCodeDiscoveryReport discoveryReport;
-    status = loader::MachOCodeDiscovery().discover(image, staticSeeds,
-                                                   &discoveryReport);
-    if (!status) return status;
     if (staticSeeds.empty()) {
         return invalid("Mach-O static code discovery produced no executable AOT seeds");
     }
+
+    X86AOTCompileReport result;
     result.staticSeedCount = staticSeeds.size();
     result.functionStartSeedCount = discoveryReport.functionStartSeeds;
     result.initializerSeedCount = discoveryReport.initializerPointerSeeds +
