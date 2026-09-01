@@ -1,0 +1,111 @@
+/*
+ * Mosaic — dependency-free AArch64 encoder for translated guest code.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/dbt/AArch64Encoder.h>
+
+namespace mosaic::dbt {
+namespace {
+
+core::Status invalid(const char* message) {
+    return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+bool validRegister(uint8_t reg) {
+    return reg <= 31U;
+}
+
+core::Status moveWide(uint32_t opcode, uint8_t rd, uint16_t immediate,
+                      uint8_t shift, uint32_t& word) {
+    if (!validRegister(rd)) return invalid("AArch64 move-wide register is out of range");
+    if (shift != 0U && shift != 16U && shift != 32U && shift != 48U) {
+        return invalid("AArch64 move-wide shift is invalid");
+    }
+    word = opcode | (static_cast<uint32_t>(shift / 16U) << 21U) |
+           (static_cast<uint32_t>(immediate) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status addSubImmediate(uint32_t opcode, uint8_t rd, uint8_t rn,
+                             uint16_t immediate, uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn)) {
+        return invalid("AArch64 add/sub register is out of range");
+    }
+    if (immediate > 0x0fffU) return invalid("AArch64 add/sub immediate exceeds imm12");
+    word = opcode | (static_cast<uint32_t>(immediate) << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status loadStore64(uint32_t opcode, uint8_t rt, uint8_t rn,
+                         uint16_t byteOffset, uint32_t& word) {
+    if (!validRegister(rt) || !validRegister(rn)) {
+        return invalid("AArch64 load/store register is out of range");
+    }
+    if ((byteOffset & 7U) != 0U) return invalid("AArch64 64-bit load/store is misaligned");
+    const uint32_t scaled = byteOffset / 8U;
+    if (scaled > 0x0fffU) return invalid("AArch64 load/store offset exceeds imm12");
+    word = opcode | (scaled << 10U) | (static_cast<uint32_t>(rn) << 5U) | rt;
+    return core::Status::ok();
+}
+
+}  // namespace
+
+core::Status AArch64Encoder::movz64(uint8_t rd, uint16_t immediate,
+                                    uint8_t shift, uint32_t& word) {
+    return moveWide(0xd2800000U, rd, immediate, shift, word);
+}
+
+core::Status AArch64Encoder::movk64(uint8_t rd, uint16_t immediate,
+                                    uint8_t shift, uint32_t& word) {
+    return moveWide(0xf2800000U, rd, immediate, shift, word);
+}
+
+core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                   uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
+        return invalid("AArch64 ORR register is out of range");
+    }
+    word = 0xaa000000U | (static_cast<uint32_t>(rm) << 16U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::addImmediate64(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, uint32_t& word) {
+    return addSubImmediate(0x91000000U, rd, rn, immediate, word);
+}
+
+core::Status AArch64Encoder::subImmediate64(uint8_t rd, uint8_t rn,
+                                            uint16_t immediate, uint32_t& word) {
+    return addSubImmediate(0xd1000000U, rd, rn, immediate, word);
+}
+
+core::Status AArch64Encoder::load64(uint8_t rt, uint8_t rn,
+                                    uint16_t byteOffset, uint32_t& word) {
+    return loadStore64(0xf9400000U, rt, rn, byteOffset, word);
+}
+
+core::Status AArch64Encoder::store64(uint8_t rt, uint8_t rn,
+                                     uint16_t byteOffset, uint32_t& word) {
+    return loadStore64(0xf9000000U, rt, rn, byteOffset, word);
+}
+
+core::Status emitMoveImmediate64(uint8_t rd, uint64_t value,
+                                 std::vector<uint32_t>& words) {
+    uint32_t word = 0;
+    auto status = AArch64Encoder::movz64(rd, static_cast<uint16_t>(value), 0, word);
+    if (!status) return status;
+    words.push_back(word);
+    for (uint8_t shift : {uint8_t{16}, uint8_t{32}, uint8_t{48}}) {
+        const uint16_t part = static_cast<uint16_t>(value >> shift);
+        if (part == 0) continue;
+        status = AArch64Encoder::movk64(rd, part, shift, word);
+        if (!status) return status;
+        words.push_back(word);
+    }
+    return core::Status::ok();
+}
+
+}  // namespace mosaic::dbt
