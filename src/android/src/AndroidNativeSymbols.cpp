@@ -7,6 +7,7 @@
  * Module: Implements bounded GNU/SysV ELF hash lookup and Android dependency
  *         scopes without falling through to the host process symbol namespace.
  * Changelog:
+ * - 2026-09-01: isolate libnativewindow.so exports from libandroid asset symbols.
  * - 2026-09-01: initial packaged/platform native symbol resolver.
  */
 #include <mosaic/android/AndroidNativeSymbols.h>
@@ -18,6 +19,7 @@
 #include <limits>
 #include <optional>
 #include <queue>
+#include <utility>
 
 namespace mosaic::android {
 namespace {
@@ -122,7 +124,7 @@ core::Status findDynamicHashTables(std::span<const uint8_t> bytes,
     const uint64_t phoff = read64(bytes.data() + 32);
     const uint16_t phentsize = read16(bytes.data() + 54);
     const uint16_t phnum = read16(bytes.data() + 56);
-    if (phentsize != kElf64ProgramHeaderSize || phnum == 0 ||
+    if (phentsize != kElf64ProgramHeaderSize || phnum == 0 || phnum > 4096 ||
         multiplyWouldOverflow(phnum, kElf64ProgramHeaderSize)) {
         return core::Status::error(core::StatusCode::InvalidFormat,
                                    "Android ELF program headers are invalid during hash discovery");
@@ -380,7 +382,10 @@ void appendUnique(std::vector<std::string>& values, const std::string& value) {
 
 void* MosaicAndroidPlatformSymbolResolver::resolve(std::string_view soname,
                                                    std::string_view symbol) const noexcept {
-    if (soname == "libandroid.so" || soname == "libnativewindow.so") {
+    if (soname == "libandroid.so") {
+        if (void* address = resolveAndroidLibAndroidSymbol(symbol)) return address;
+    }
+    if (soname == "libnativewindow.so" && symbol.starts_with("ANativeWindow_")) {
         if (void* address = resolveAndroidLibAndroidSymbol(symbol)) return address;
     }
 
