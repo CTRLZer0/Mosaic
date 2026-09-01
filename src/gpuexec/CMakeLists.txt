@@ -1,7 +1,7 @@
 mosaic_add_module(mosaic_gpuexec DEPS core graphics exec)
 
-# V3 is the selected Apple session. Keep both older implementations in-tree as
-# short-lived review references, but never compile more than one public factory.
+# V3 is the selected Metal 3 Apple session. Keep older implementations in-tree
+# as review references but never compile more than one public session factory.
 set_source_files_properties(
     src/MetalExecutionSession.mm
     src/MetalExecutionSessionV2.mm
@@ -16,6 +16,51 @@ if(APPLE)
         src/MetalExecutionSessionV3.mm
         src/MetalStitchCompiler.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+
+    if(MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC)
+        include(CheckOBJCXXSourceCompiles)
+
+        set(_mosaic_saved_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_objcxx_source_compiles([=[
+#import <Metal/Metal.h>
+int main(void) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTL4CommandQueue> queue = [device newMTL4CommandQueue];
+    id<MTL4CommandAllocator> allocator = [device newCommandAllocator];
+    id<MTL4CommandBuffer> buffer = [device newCommandBuffer];
+    [buffer beginCommandBufferWithAllocator:allocator];
+    [buffer endCommandBuffer];
+    id<MTL4CommandBuffer> buffers[] = { buffer };
+    [queue commit:buffers count:1];
+    return queue == nil;
+}
+]=] MOSAIC_METAL4_SDK_INTERFACES_AVAILABLE)
+        if(_mosaic_saved_try_compile_target_type)
+            set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_mosaic_saved_try_compile_target_type}")
+        else()
+            unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+        endif()
+
+        if(NOT MOSAIC_METAL4_SDK_INTERFACES_AVAILABLE)
+            message(FATAL_ERROR
+                "MOSAIC_ENABLE_EXPERIMENTAL_METAL4_XEC requires an Apple SDK that declares the official Metal 4 command queue/buffer/allocator interfaces")
+        endif()
+
+        set_source_files_properties(
+            src/Metal4SubmissionRuntimeUnavailable.cpp
+            PROPERTIES HEADER_FILE_ONLY TRUE)
+        set_source_files_properties(
+            src/Metal4SubmissionRuntime.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        target_compile_definitions(mosaic_gpuexec PUBLIC MOSAIC_HAS_METAL4_XEC=1)
+    else()
+        set_source_files_properties(
+            src/Metal4SubmissionRuntime.mm
+            PROPERTIES HEADER_FILE_ONLY TRUE)
+        target_compile_definitions(mosaic_gpuexec PUBLIC MOSAIC_HAS_METAL4_XEC=0)
+    endif()
+
     find_library(MOSAIC_GPUEXEC_FOUNDATION_FRAMEWORK Foundation REQUIRED)
     find_library(MOSAIC_GPUEXEC_METAL_FRAMEWORK Metal REQUIRED)
     target_link_libraries(mosaic_gpuexec PUBLIC
@@ -23,8 +68,8 @@ if(APPLE)
         "${MOSAIC_GPUEXEC_METAL_FRAMEWORK}")
 else()
     # The module still exposes deterministic unavailable backends on non-Apple
-    # hosts, but Objective-C++ Metal implementations and the Apple-only factory
-    # bridge must not be compiled.
+    # hosts, but Objective-C++ Metal implementations and Apple-only factories
+    # must never enter those builds.
     set_source_files_properties(
         src/MetalExecutionEngine.mm
         src/MetalExecutionSession.mm
@@ -32,5 +77,7 @@ else()
         src/MetalExecutionSessionV3.mm
         src/MetalExecutionSessionV3Factory.cpp
         src/MetalStitchCompiler.mm
+        src/Metal4SubmissionRuntime.mm
         PROPERTIES HEADER_FILE_ONLY TRUE)
+    target_compile_definitions(mosaic_gpuexec PUBLIC MOSAIC_HAS_METAL4_XEC=0)
 endif()
