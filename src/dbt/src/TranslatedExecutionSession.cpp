@@ -5,6 +5,7 @@
  */
 #include <mosaic/dbt/TranslatedExecutionSession.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -28,6 +29,7 @@ core::Status TranslatedExecutionSession::initialize(
     description_ = {};
     executableCode_ = {};
     guestPayload_ = {};
+    externalTargets_.clear();
 
     if (metadata.size() < sizeof(TranslatedAOTHeader)) {
         return invalid("translated runtime metadata is truncated");
@@ -76,6 +78,30 @@ core::Status TranslatedExecutionSession::initialize(
     return core::Status::ok();
 }
 
+core::Status TranslatedExecutionSession::setExternalTargets(
+    std::span<const uint64_t> guestPCs) {
+    if (!initialized_) {
+        return core::Status::error(core::StatusCode::InternalError,
+                                   "translated execution session is not initialized");
+    }
+    std::vector<uint64_t> targets(guestPCs.begin(), guestPCs.end());
+    std::sort(targets.begin(), targets.end());
+    if (std::adjacent_find(targets.begin(), targets.end()) != targets.end()) {
+        return invalid("translated external target table contains duplicates");
+    }
+    for (const uint64_t target : targets) {
+        if (TranslatedDispatcher::findBlock(description_, target) != nullptr) {
+            return invalid("translated external target overlaps an AOT block");
+        }
+    }
+    externalTargets_ = std::move(targets);
+    return core::Status::ok();
+}
+
+bool TranslatedExecutionSession::isExternalTarget(uint64_t guestPC) const noexcept {
+    return std::binary_search(externalTargets_.begin(), externalTargets_.end(), guestPC);
+}
+
 core::Status TranslatedExecutionSession::reset(TranslatedExecutionState& state) const {
     if (!initialized_) {
         return core::Status::error(core::StatusCode::InternalError,
@@ -118,6 +144,11 @@ core::Status TranslatedExecutionSession::executeOne(
 
     const auto* block = TranslatedDispatcher::findBlock(description_, state.guestPC);
     if (block == nullptr) {
+        if (isExternalTarget(state.guestPC)) {
+            decision = {DispatchAction::RuntimeExit, state.guestPC,
+                        RuntimeExitKind::ExternalTarget};
+            return core::Status::ok();
+        }
         // Strict AOT-only invariant: the runtime never translates or allocates
         // executable code to recover an uncovered PC. Coverage must be fixed by
         // the pre-launch compiler/discovery phase and the guest fails closed.
