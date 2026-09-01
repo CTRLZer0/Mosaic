@@ -195,6 +195,12 @@ core::Status TranslatedAOTGraphCarrierBuilder::build(
         record.installName = source.installName;
         record.symbolName = source.symbolName;
         record.abi = darwinX86BridgeABIForSymbol(source.symbolName);
+        if (record.abi.callingConvention ==
+            TranslatedBridgeCallingConvention::Unspecified) {
+            const std::string message =
+                "translated graph bridge ABI is unclassified: " + source.symbolName;
+            return core::Status::error(core::StatusCode::Unsupported, message);
+        }
         bridgeData.records.push_back(std::move(record));
     }
     std::vector<uint8_t> bridgeBytes;
