@@ -6,6 +6,7 @@
  *
  * Module: Atomic RegisterNatives validation and lookup over loaded DEX + ELF state.
  * Changelog:
+ * - 2026-09-01: commit RegisterNatives with copy-then-swap atomicity.
  * - 2026-09-01: initial native registration implementation.
  */
 #include <mosaic/android/AndroidJniRegistry.h>
@@ -132,11 +133,8 @@ core::Status AndroidJniRegistry::registerNatives(
             }
             validatedKeys.push_back(methodKey);
             validated.push_back(AndroidJniRegisteredMethod{
-                std::string(classDescriptor),
-                registration.name,
-                registration.signature,
-                registration.functionAddress,
-                (method.accessFlags & kAccStatic) != 0,
+                std::string(classDescriptor), registration.name, registration.signature,
+                registration.functionAddress, (method.accessFlags & kAccStatic) != 0,
             });
         }
     } catch (const std::bad_alloc&) {
@@ -145,23 +143,27 @@ core::Status AndroidJniRegistry::registerNatives(
     }
 
     std::lock_guard lock(mutex_);
+    if (methods_.size() > kMaximumRegisteredMethods) {
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "JNI native registry already exceeds configured limit");
+    }
     size_t additions = 0;
     for (const auto& methodKey : validatedKeys) {
         if (methods_.find(methodKey) == methods_.end()) ++additions;
     }
-    if (additions > kMaximumRegisteredMethods - std::min(methods_.size(), kMaximumRegisteredMethods)) {
+    if (additions > kMaximumRegisteredMethods - methods_.size()) {
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "JNI native registry exceeds method limit");
     }
 
     try {
+        auto next = methods_;
+        next.reserve(methods_.size() + additions);
         for (size_t index = 0; index < validated.size(); ++index) {
-            methods_.insert_or_assign(validatedKeys[index], std::move(validated[index]));
+            next.insert_or_assign(validatedKeys[index], validated[index]);
         }
+        methods_.swap(next);
     } catch (const std::bad_alloc&) {
-        // insert_or_assign may have committed an earlier element. Avoid exposing
-        // partial registration by erasing every identity from this transaction.
-        for (const auto& methodKey : validatedKeys) methods_.erase(methodKey);
         return core::Status::error(core::StatusCode::ResourceExhausted,
                                    "JNI native registry commit allocation failed");
     }
