@@ -26,7 +26,7 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MosaicModules)
 
-option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
+option(MOSAIC_BUILD_DBT   "Build the x86_64 translated AOT backend" OFF)
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -36,6 +36,14 @@ option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
+
+# iOS/iPadOS execution is deliberately AOT-only. The translated x86 path must
+# never gain an accidental dependency on Mosaic's archived research JIT path:
+# executable pages are produced before launch, signed, then mapped by dyld.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND MOSAIC_ENABLE_EXPERIMENTAL_JIT)
+    message(FATAL_ERROR
+        "Mosaic iOS execution is AOT-only; MOSAIC_ENABLE_EXPERIMENTAL_JIT must remain OFF")
+endif()
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
@@ -63,8 +71,9 @@ add_subdirectory(src/media)
 add_subdirectory(src/exec)
 add_subdirectory(src/aot)
 if(MOSAIC_BUILD_DBT)
-    # DBT is a reusable core module, not a mobile-host child. Register it before
-    # consumers so iOS host targets can link the same implementation as tools/tests.
+    # The translated AOT core is a reusable module, not a mobile-host child.
+    # Register it before consumers so iOS host targets, tools and tests all link
+    # the exact same compiler/artifact/runtime contracts.
     add_subdirectory(src/dbt)
 endif()
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
