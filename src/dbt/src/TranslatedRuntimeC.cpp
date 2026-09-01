@@ -242,3 +242,33 @@ extern "C" int32_t mosaic_translated_carrier_run(
     return -1;
 #endif
 }
+
+extern "C" int32_t mosaic_translated_carrier_run_flat(
+    const void* image_header,
+    int32_t argc,
+    char* const* argv,
+    char* const* envp,
+    int32_t* stop_reason,
+    int32_t* exit_code,
+    uint64_t* guest_pc,
+    uint64_t* runtime_value,
+    uint64_t* executed_blocks,
+    char* message,
+    size_t message_capacity) {
+    if (stop_reason == nullptr || exit_code == nullptr || guest_pc == nullptr ||
+        runtime_value == nullptr || executed_blocks == nullptr || message == nullptr ||
+        message_capacity == 0) {
+        return -1;
+    }
+
+    mosaic_translated_run_result result{};
+    const int32_t status = mosaic_translated_carrier_run(
+        image_header, argc, argv, envp, &result);
+    *stop_reason = result.stop_reason;
+    *exit_code = result.exit_code;
+    *guest_pc = result.guest_pc;
+    *runtime_value = result.runtime_value;
+    *executed_blocks = result.executed_blocks;
+    std::snprintf(message, message_capacity, "%s", result.message);
+    return status;
+}
