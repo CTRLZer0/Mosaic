@@ -126,6 +126,11 @@ core::Status AOT32GraphBuilder::build(const GuestAddressSpace& memory,
     };
 
     if (!(status = schedule(entry))) return status;
+    for (const auto& seed : config.staticSeeds) {
+        if (!(status = schedule(seed))) {
+            return contextualize(status, seed.guestPC, "AOT32 static-seed scheduling failed");
+        }
+    }
 
     while (!pending.empty()) {
         const AOT32BlockKey key = pending.front();
