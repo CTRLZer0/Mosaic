@@ -9,7 +9,7 @@ if(APPLE)
         src/MetalRuntimeCapabilitiesUnavailable.cpp
         PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties(
-        src/MetalExecutionEngine.mm
+        src/MetalExecutionCapabilities.mm
         src/MetalExecutionSessionV3.mm
         src/MetalStitchCompiler.mm
         src/MetalRuntimeCapabilities.mm
@@ -62,7 +62,7 @@ int main(void) {
         "${MOSAIC_GPUEXEC_METAL_FRAMEWORK}")
 else()
     set_source_files_properties(
-        src/MetalExecutionEngine.mm
+        src/MetalExecutionCapabilities.mm
         src/MetalExecutionSessionV3.mm
         src/MetalExecutionSessionV3Factory.cpp
         src/MetalStitchCompiler.mm
