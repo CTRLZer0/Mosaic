@@ -5,6 +5,7 @@
  *
  * Module: movable/resizable desktop window shared by Library and guest applications.
  * Changelog:
+ * - 2026-09-01: separate native fullscreen requests from desktop zoom/maximize.
  * - 2026-08-28: separate workspace-hidden state from minimize/explicit visibility.
  * - 2026-08-28: expose Space membership and move completion for workspace management.
  * - 2026-08-28: initial implementation.
@@ -21,6 +22,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
 - (void)desktopWindowDidRequestClose:(MosaicDesktopWindowView*)window;
 @optional
+/// The green window control maps to macOS native fullscreen semantics. Zoom is
+/// intentionally a separate operation so edge snapping can maximize a window
+/// without creating or switching Spaces.
+- (void)desktopWindowDidRequestToggleFullscreen:(MosaicDesktopWindowView*)window;
 - (void)desktopWindow:(MosaicDesktopWindowView*)window didFinishMovingWithFrame:(CGRect)frame;
 @end
 
