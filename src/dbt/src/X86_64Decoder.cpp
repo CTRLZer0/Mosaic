@@ -102,10 +102,11 @@ core::Status consumeModRM(Cursor& cursor, bool rexR, bool rexX, bool rexB,
     return core::Status::ok();
 }
 
-void assignBinaryRMOperand(uint8_t opcode, const X86ModRMOperand& operand,
+void assignBinaryRMOperand(bool registerDestination,
+                           const X86ModRMOperand& operand,
                            X86Instruction& instruction) {
     if (operand.registerDirect) {
-        if (opcode == 0x3bU) {
+        if (registerDestination) {
             instruction.destination = operand.reg;
             instruction.source = operand.rmRegister;
         } else {
@@ -117,13 +118,62 @@ void assignBinaryRMOperand(uint8_t opcode, const X86ModRMOperand& operand,
 
     instruction.hasMemoryOperand = true;
     instruction.memory = operand.memory;
-    if (opcode == 0x3bU) {
+    if (registerDestination) {
         instruction.destination = operand.reg;
         instruction.memoryIsDestination = false;
     } else {
         instruction.source = operand.reg;
         instruction.memoryIsDestination = true;
     }
+}
+
+bool binaryALUOpcode(uint8_t opcode, X86Opcode& operation,
+                     bool& registerDestination) {
+    registerDestination = (opcode & 0x02U) != 0U;
+    switch (opcode & ~0x02U) {
+        case 0x01: operation = X86Opcode::Add64; return true;
+        case 0x09: operation = X86Opcode::Or64; return true;
+        case 0x21: operation = X86Opcode::And64; return true;
+        case 0x29: operation = X86Opcode::Subtract64; return true;
+        case 0x31: operation = X86Opcode::Xor64; return true;
+        default: return false;
+    }
+}
+
+bool immediateGroupALUOpcode(uint8_t extension, X86Opcode& operation) {
+    switch (extension) {
+        case 0U: operation = X86Opcode::Add64; return true;
+        case 1U: operation = X86Opcode::Or64; return true;
+        case 4U: operation = X86Opcode::And64; return true;
+        case 5U: operation = X86Opcode::Subtract64; return true;
+        case 6U: operation = X86Opcode::Xor64; return true;
+        default: return false;
+    }
+}
+
+bool accumulatorALUOpcode(uint8_t opcode, X86Opcode& operation) {
+    switch (opcode) {
+        case 0x05: operation = X86Opcode::Add64; return true;
+        case 0x0d: operation = X86Opcode::Or64; return true;
+        case 0x25: operation = X86Opcode::And64; return true;
+        case 0x2d: operation = X86Opcode::Subtract64; return true;
+        case 0x35: operation = X86Opcode::Xor64; return true;
+        default: return false;
+    }
+}
+
+core::Status readSignExtendedImmediate(Cursor& cursor, bool shortImmediate,
+                                       uint64_t& immediate) {
+    if (shortImmediate) {
+        int8_t value = 0;
+        if (!cursor.readLittle(value)) return invalid("x86 imm8 is truncated");
+        immediate = static_cast<uint64_t>(static_cast<int64_t>(value));
+        return core::Status::ok();
+    }
+    int32_t value = 0;
+    if (!cursor.readLittle(value)) return invalid("x86 imm32 is truncated");
+    immediate = static_cast<uint64_t>(static_cast<int64_t>(value));
+    return core::Status::ok();
 }
 
 }  // namespace
@@ -149,6 +199,8 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
     const bool rexX = (rex & 0x02U) != 0;
     const bool rexB = (rex & 0x01U) != 0;
 
+    X86Opcode aluOperation = X86Opcode::Nop;
+    bool registerDestination = false;
     if (opcode == 0x90) {
         if (rex != 0) return unsupported("REX-prefixed opcode 90 is not implemented");
         instruction.opcode = X86Opcode::Nop;
@@ -197,6 +249,13 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         instruction.destination = operand.reg;
         instruction.hasMemoryOperand = true;
         instruction.memory = operand.memory;
+    } else if (binaryALUOpcode(opcode, aluOperation, registerDestination)) {
+        if (!rexW) return unsupported("x86 ALU r/m form is not 64-bit");
+        X86ModRMOperand operand;
+        auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
+        if (!status) return status;
+        instruction.opcode = aluOperation;
+        assignBinaryRMOperand(registerDestination, operand, instruction);
     } else if (opcode == 0x39 || opcode == 0x3b || opcode == 0x85) {
         if (!rexW) return unsupported("x86 CMP/TEST r/m form is not 64-bit");
         X86ModRMOperand operand;
@@ -204,16 +263,22 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
         if (!status) return status;
         instruction.opcode = opcode == 0x85 ? X86Opcode::Test64
                                             : X86Opcode::Compare64;
-        assignBinaryRMOperand(opcode, operand, instruction);
+        assignBinaryRMOperand(opcode == 0x3b, operand, instruction);
     } else if (opcode == 0x81 || opcode == 0x83) {
         if (!rexW) return unsupported("x86 immediate group form is not 64-bit");
         X86ModRMOperand operand;
         auto status = consumeModRM(cursor, rexR, rexX, rexB, operand);
         if (!status) return status;
-        if (operand.extension != 7U) {
-            return unsupported("x86 immediate group opcode is not CMP /7");
+
+        if (operand.extension == 7U) {
+            instruction.opcode = X86Opcode::CompareImmediate64;
+        } else if (immediateGroupALUOpcode(operand.extension, aluOperation)) {
+            instruction.opcode = aluOperation;
+            instruction.hasImmediateOperand = true;
+        } else {
+            return unsupported("x86 immediate group opcode is not implemented");
         }
-        instruction.opcode = X86Opcode::CompareImmediate64;
+
         if (operand.registerDirect) {
             instruction.destination = operand.rmRegister;
         } else {
@@ -221,15 +286,17 @@ core::Status X86_64Decoder::decodeOne(std::span<const uint8_t> bytes, uint64_t p
             instruction.memoryIsDestination = true;
             instruction.memory = operand.memory;
         }
-        if (opcode == 0x83) {
-            int8_t immediate = 0;
-            if (!cursor.readLittle(immediate)) return invalid("x86 CMP imm8 is truncated");
-            instruction.immediate = static_cast<uint64_t>(static_cast<int64_t>(immediate));
-        } else {
-            int32_t immediate = 0;
-            if (!cursor.readLittle(immediate)) return invalid("x86 CMP imm32 is truncated");
-            instruction.immediate = static_cast<uint64_t>(static_cast<int64_t>(immediate));
-        }
+        status = readSignExtendedImmediate(cursor, opcode == 0x83,
+                                           instruction.immediate);
+        if (!status) return status;
+    } else if (accumulatorALUOpcode(opcode, aluOperation) || opcode == 0x3d) {
+        if (!rexW) return unsupported("x86 accumulator immediate form is not 64-bit");
+        instruction.opcode = opcode == 0x3d ? X86Opcode::CompareImmediate64
+                                            : aluOperation;
+        instruction.destination = X86Register::RAX;
+        instruction.hasImmediateOperand = opcode != 0x3d;
+        auto status = readSignExtendedImmediate(cursor, false, instruction.immediate);
+        if (!status) return status;
     } else if (opcode >= 0x50 && opcode <= 0x57) {
         instruction.opcode = X86Opcode::PushRegister64;
         instruction.source = registerFromIndex(
