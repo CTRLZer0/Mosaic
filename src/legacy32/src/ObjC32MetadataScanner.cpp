@@ -51,6 +51,21 @@ core::Status unsupported(const char* message) {
     return core::Status::error(core::StatusCode::Unsupported, message);
 }
 
+bool addSlide32(uint32_t value, int64_t slide, uint32_t& out) {
+    if (slide >= 0) {
+        const uint64_t positive = static_cast<uint64_t>(slide);
+        if (positive > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max() - value)) {
+            return false;
+        }
+        out = value + static_cast<uint32_t>(positive);
+        return true;
+    }
+    const uint64_t magnitude = static_cast<uint64_t>(-(slide + 1)) + 1U;
+    if (magnitude > value) return false;
+    out = value - static_cast<uint32_t>(magnitude);
+    return true;
+}
+
 uint32_t decodeLE32(const std::array<uint8_t, sizeof(uint32_t)>& bytes) {
     return static_cast<uint32_t>(bytes[0]) |
            (static_cast<uint32_t>(bytes[1]) << 8U) |
@@ -87,9 +102,10 @@ class Scanner {
 public:
     Scanner(const GuestAddressSpace& memory,
             const loader::ImageInfo& image,
+            int64_t slide,
             std::vector<uint32_t>& imps,
             ObjC32MetadataReport& report)
-        : memory_(memory), image_(image), imps_(imps), report_(report) {}
+        : memory_(memory), image_(image), slide_(slide), imps_(imps), report_(report) {}
 
     core::Status run() {
         if (!loader::is32BitArchitecture(image_.architecture)) {
@@ -111,6 +127,17 @@ public:
     }
 
 private:
+    core::Status runtimeSectionBase(const loader::SectionInfo& section,
+                                    uint32_t& runtimeBase) const {
+        if (section.virtualAddress > std::numeric_limits<uint32_t>::max()) {
+            return invalid("Objective-C ARM32 section address exceeds guest range");
+        }
+        if (!addSlide32(static_cast<uint32_t>(section.virtualAddress), slide_, runtimeBase)) {
+            return invalid("Objective-C ARM32 slid section address exceeds guest range");
+        }
+        return core::Status::ok();
+    }
+
     core::Status validatePointerListSection(const loader::SectionInfo& section,
                                             size_t& count) const {
         if ((section.size % kPointerSize) != 0U) {
@@ -120,9 +147,16 @@ private:
         if (count64 > kMaximumListEntries || count64 > std::numeric_limits<size_t>::max()) {
             return invalid("Objective-C ARM32 pointer-list section exceeds safety limit");
         }
-        if (section.virtualAddress > std::numeric_limits<uint32_t>::max()) {
-            return invalid("Objective-C ARM32 pointer-list address exceeds guest range");
+
+        uint32_t runtimeBase = 0U;
+        auto status = runtimeSectionBase(section, runtimeBase);
+        if (!status) return status;
+        if (section.size > std::numeric_limits<size_t>::max()) {
+            return invalid("Objective-C ARM32 pointer-list byte size exceeds host size_t");
         }
+        status = memory_.validate(runtimeBase, static_cast<size_t>(section.size),
+                                  MemoryAccess::Read);
+        if (!status) return status;
         count = static_cast<size_t>(count64);
         return core::Status::ok();
     }
@@ -130,10 +164,13 @@ private:
     core::Status readListPointer(const loader::SectionInfo& section,
                                  size_t index,
                                  uint32_t& pointer) const {
-        uint32_t address = 0;
-        auto status = checkedAddress(static_cast<uint32_t>(section.virtualAddress),
-                                     static_cast<uint64_t>(index) * kPointerSize,
-                                     address);
+        uint32_t runtimeBase = 0U;
+        auto status = runtimeSectionBase(section, runtimeBase);
+        if (!status) return status;
+        uint32_t address = 0U;
+        status = checkedAddress(runtimeBase,
+                                static_cast<uint64_t>(index) * kPointerSize,
+                                address);
         if (!status) return status;
         return read32(memory_, address, pointer);
     }
@@ -189,7 +226,6 @@ private:
         }
         ++report_.classObjectsVisited;
 
-        // Validate the complete class_t range before reading individual words.
         auto status = memory_.validate(classPointer, kClassObjectSize, MemoryAccess::Read);
         if (!status) return status;
 
@@ -309,6 +345,7 @@ private:
 
     const GuestAddressSpace& memory_;
     const loader::ImageInfo& image_;
+    int64_t slide_ = 0;
     std::vector<uint32_t>& imps_;
     ObjC32MetadataReport& report_;
     std::unordered_set<uint32_t> visitedClasses_;
@@ -320,11 +357,12 @@ private:
 core::Status ObjC32MetadataScanner::collectIMPs(
     const GuestAddressSpace& memory,
     const loader::ImageInfo& image,
+    int64_t slide,
     std::vector<uint32_t>& encodedIMPs,
     ObjC32MetadataReport* report) {
     encodedIMPs.clear();
     ObjC32MetadataReport localReport;
-    Scanner scanner(memory, image, encodedIMPs, localReport);
+    Scanner scanner(memory, image, slide, encodedIMPs, localReport);
     auto status = scanner.run();
     if (!status) {
         encodedIMPs.clear();
