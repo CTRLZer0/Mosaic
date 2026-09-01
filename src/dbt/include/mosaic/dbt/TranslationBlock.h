@@ -22,6 +22,7 @@ enum class BlockExitKind : uint8_t {
     // Appended to preserve the serialized v1 numeric values above.
     IndirectJump,
     IndirectCall,
+    ConditionalJump,
 };
 
 struct TranslatedBlock {
