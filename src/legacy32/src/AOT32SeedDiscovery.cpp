@@ -20,6 +20,8 @@ constexpr uint64_t kExportKindMask = 0x03U;
 constexpr uint64_t kExportKindRegular = 0x00U;
 constexpr uint64_t kExportFlagReexport = 0x08U;
 constexpr uint64_t kExportFlagStubAndResolver = 0x10U;
+constexpr uint32_t kSectionTypeMask = 0x000000ffU;
+constexpr uint32_t kModInitFuncPointers = 0x09U;
 
 core::Status invalid(const char* message) {
     return core::Status::error(core::StatusCode::InvalidFormat, message);
@@ -58,6 +60,14 @@ bool runtimeExecutableAddress(const loader::ImageInfo& image,
         if (delta < segment.virtualSize) return true;
     }
     return false;
+}
+
+bool initializerSection(const loader::SectionInfo& section) {
+    // Historical toolchains normally use __mod_init_func, but the semantic
+    // contract is the section type S_MOD_INIT_FUNC_POINTERS. Accept either so
+    // stripped/renamed sections remain discoverable without app-specific hacks.
+    return section.name == "__mod_init_func" ||
+           (section.flags & kSectionTypeMask) == kModInitFuncPointers;
 }
 
 core::Status preferredEncodedToRuntime(uint32_t encodedPreferred,
@@ -236,13 +246,13 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
     uint64_t initializerCount = 0U;
     for (const auto& segment : image.segments) {
         for (const auto& section : segment.sections) {
-            if (section.name != "__mod_init_func") continue;
+            if (!initializerSection(section)) continue;
             if ((section.size % sizeof(uint32_t)) != 0U) {
-                return invalid("ARM32 __mod_init_func size is not pointer aligned");
+                return invalid("ARM32 initializer section size is not pointer aligned");
             }
             const uint64_t count = section.size / sizeof(uint32_t);
             if (count > kMaximumModuleInitializers - initializerCount) {
-                return invalid("ARM32 __mod_init_func exceeds AOT initializer safety limit");
+                return invalid("ARM32 initializer sections exceed AOT safety limit");
             }
             initializerCount += count;
         }
@@ -256,16 +266,16 @@ core::Status AOT32SeedDiscovery::appendModuleInitializers(
     core::Status status;
     for (const auto& segment : image.segments) {
         for (const auto& section : segment.sections) {
-            if (section.name != "__mod_init_func" || section.size == 0U) continue;
+            if (!initializerSection(section) || section.size == 0U) continue;
             if (section.virtualAddress > std::numeric_limits<uint32_t>::max() ||
                 section.size > std::numeric_limits<uint32_t>::max()) {
-                return invalid("ARM32 __mod_init_func exceeds the 32-bit guest address model");
+                return invalid("ARM32 initializer section exceeds the 32-bit guest address model");
             }
 
             uint32_t runtimeBase = 0U;
             if (!addSlide32(static_cast<uint32_t>(section.virtualAddress), slide,
                             runtimeBase)) {
-                return invalid("ARM32 slid __mod_init_func address exceeds guest range");
+                return invalid("ARM32 slid initializer section address exceeds guest range");
             }
             const uint32_t count = static_cast<uint32_t>(section.size / sizeof(uint32_t));
             for (uint32_t index = 0U; index < count; ++index) {
