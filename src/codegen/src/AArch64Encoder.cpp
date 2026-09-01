@@ -27,6 +27,16 @@ core::Status moveWide(uint32_t opcode, uint8_t rd, uint16_t immediate,
     return core::Status::ok();
 }
 
+core::Status dataProcessingRegister(uint32_t opcode, uint8_t rd, uint8_t rn,
+                                    uint8_t rm, uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
+        return invalid("AArch64 data-processing register is out of range");
+    }
+    word = opcode | (static_cast<uint32_t>(rm) << 16U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
 core::Status addSubImmediate(uint32_t opcode, uint8_t rd, uint8_t rn,
                              uint16_t immediate, uint32_t& word) {
     if (!validRegister(rd) || !validRegister(rn)) {
@@ -64,12 +74,7 @@ core::Status AArch64Encoder::movk64(uint8_t rd, uint16_t immediate,
 
 core::Status AArch64Encoder::orr64(uint8_t rd, uint8_t rn, uint8_t rm,
                                    uint32_t& word) {
-    if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
-        return invalid("AArch64 ORR register is out of range");
-    }
-    word = 0xaa000000U | (static_cast<uint32_t>(rm) << 16U) |
-           (static_cast<uint32_t>(rn) << 5U) | rd;
-    return core::Status::ok();
+    return dataProcessingRegister(0xaa000000U, rd, rn, rm, word);
 }
 
 core::Status AArch64Encoder::addRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
@@ -88,6 +93,28 @@ core::Status AArch64Encoder::addRegisterShifted64(uint8_t rd, uint8_t rn,
     }
     word = 0x8b000000U | (static_cast<uint32_t>(rm) << 16U) |
            (static_cast<uint32_t>(leftShift) << 10U) |
+           (static_cast<uint32_t>(rn) << 5U) | rd;
+    return core::Status::ok();
+}
+
+core::Status AArch64Encoder::subsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0xeb000000U, rd, rn, rm, word);
+}
+
+core::Status AArch64Encoder::andsRegister64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                            uint32_t& word) {
+    return dataProcessingRegister(0xea000000U, rd, rn, rm, word);
+}
+
+core::Status AArch64Encoder::csel64(uint8_t rd, uint8_t rn, uint8_t rm,
+                                    uint8_t condition, uint32_t& word) {
+    if (!validRegister(rd) || !validRegister(rn) || !validRegister(rm)) {
+        return invalid("AArch64 CSEL register is out of range");
+    }
+    if (condition > 0x0fU) return invalid("AArch64 CSEL condition is out of range");
+    word = 0x9a800000U | (static_cast<uint32_t>(rm) << 16U) |
+           (static_cast<uint32_t>(condition) << 12U) |
            (static_cast<uint32_t>(rn) << 5U) | rd;
     return core::Status::ok();
 }
