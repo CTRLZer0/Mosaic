@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: interactive switching across fullscreen guest applications plus
- *         Mission Control/show-desktop routing.
+ * Module: three-finger workspace paging, edge-driven fullscreen-app switching,
+ *         and Mission Control/show-desktop routing.
  * Changelog:
+ * - 2026-09-01: restore horizontal three-finger workspace paging while retaining edge app switching.
  * - 2026-08-31: recognize one-finger left/right edge swipes so iPadOS cannot
  *               swallow the three-finger system gesture, and include zoomed
  *               guests that the workspace currently hides on another Space.
@@ -78,9 +79,9 @@ static const CGFloat kEdgeActivationInset = 44.0;
     ];
     [hostController.view addGestureRecognizer:_panGesture];
 
-    // iPadOS claims the three-finger trackpad/touch swipe. Fullscreen already
+    // iPadOS may claim the three-finger trackpad/touch swipe. Fullscreen already
     // defers the system edge gestures, so a one-finger (or pointer) drag from
-    // the left/right edge is the reliable way to page between fullscreen apps.
+    // the left/right edge remains the reliable direct fullscreen-app switcher.
     _edgePanGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                              action:@selector(handleFullscreenPan:)];
     _edgePanGesture.minimumNumberOfTouches = 1;
@@ -256,8 +257,9 @@ static const CGFloat kEdgeActivationInset = 44.0;
 }
 
 - (void)updateInteractiveTransitionWithTranslation:(CGPoint)translation {
-    // A horizontal gesture is intentionally scoped to fullscreen applications
-    // on this desktop. It must never fall through to workspace/Space policy.
+    // Direct fullscreen-app switching remains available to the edge gesture.
+    // Three-finger horizontal motion is routed to Workspace when its handler is
+    // installed, so it never temporarily moves a window out of its Space.
     MosaicDesktopWindowView* current = self.currentWindow;
     if (current == nil || self.gestureWindows.count < 2) return;
     if (std::fabs(translation.x) <= std::fabs(translation.y) * kHorizontalDominance) return;
@@ -340,6 +342,30 @@ static const CGFloat kEdgeActivationInset = 44.0;
     return YES;
 }
 
+- (BOOL)performHorizontalWorkspaceGestureIfNeededWithTranslation:(CGPoint)translation
+                                                         velocity:(CGPoint)velocity {
+    if (self.horizontalGestureHandler == nil) return NO;
+
+    BOOL translationHorizontal =
+        std::fabs(translation.x) > std::fabs(translation.y) * kHorizontalDominance;
+    BOOL velocityHorizontal =
+        std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
+    CGFloat width = MAX(1.0, CGRectGetWidth(self.hostController.view.bounds));
+    BOOL distanceReached = translationHorizontal &&
+        std::fabs(translation.x) >= width * kCompletionDistanceFraction;
+    BOOL velocityReached = velocityHorizontal &&
+        std::fabs(velocity.x) >= kCompletionVelocity;
+    if (!distanceReached && !velocityReached) return NO;
+
+    CGFloat directionValue = velocityReached ? velocity.x : translation.x;
+    NSInteger direction = directionValue < 0.0 ? 1 : -1;
+    [self finishInteractiveTransition:NO];
+    self.horizontalGestureHandler(direction);
+    UISelectionFeedbackGenerator* feedback = [[UISelectionFeedbackGenerator alloc] init];
+    [feedback selectionChanged];
+    return YES;
+}
+
 #pragma mark - Gesture handling
 
 - (void)handleFullscreenPan:(UIPanGestureRecognizer*)gesture {
@@ -351,13 +377,21 @@ static const CGFloat kEdgeActivationInset = 44.0;
             [self beginGesture];
             break;
         case UIGestureRecognizerStateChanged:
-            [self updateInteractiveTransitionWithTranslation:[gesture translationInView:desktop]];
+            // Workspace paging owns three-finger horizontal movement. Keep the
+            // newer interactive fullscreen-app animation for the edge path.
+            if (gesture == self.edgePanGesture || self.horizontalGestureHandler == nil) {
+                [self updateInteractiveTransitionWithTranslation:[gesture translationInView:desktop]];
+            }
             break;
         case UIGestureRecognizerStateEnded: {
             CGPoint translation = [gesture translationInView:desktop];
             CGPoint velocity = [gesture velocityInView:desktop];
             if (gesture == self.panGesture &&
                 [self performVerticalGestureIfNeededWithTranslation:translation velocity:velocity]) {
+                break;
+            }
+            if (gesture == self.panGesture &&
+                [self performHorizontalWorkspaceGestureIfNeededWithTranslation:translation velocity:velocity]) {
                 break;
             }
 
@@ -416,18 +450,18 @@ static const CGFloat kEdgeActivationInset = 44.0;
     CGFloat magnitude = std::hypot(velocity.x, velocity.y);
     if (magnitude <= 80.0) {
         // Begin early and direction-lock once the user's intent is measurable.
-        return self.verticalGestureHandler != nil || fullscreenCount >= 2;
+        // Workspace paging must remain available while the ordinary desktop is
+        // active and therefore cannot depend on a visible fullscreen window.
+        return self.verticalGestureHandler != nil ||
+               self.horizontalGestureHandler != nil ||
+               fullscreenCount >= 2;
     }
 
     BOOL horizontal = std::fabs(velocity.x) > std::fabs(velocity.y) * kHorizontalDominance;
     BOOL vertical = std::fabs(velocity.y) > std::fabs(velocity.x) * kHorizontalDominance;
     if (vertical) return self.verticalGestureHandler != nil;
     if (horizontal) {
-        // Consume the desktop-level gesture even when there is no second
-        // fullscreen application. Returning NO would hand it back to another
-        // workspace recognizer and could make a horizontal swipe change
-        // desktops; the ended state below intentionally becomes a no-op.
-        return YES;
+        return self.horizontalGestureHandler != nil || fullscreenCount >= 2;
     }
     return NO;
 }
