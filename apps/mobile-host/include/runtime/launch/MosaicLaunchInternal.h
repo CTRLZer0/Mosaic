@@ -42,6 +42,14 @@ FOUNDATION_EXPORT NSString* _Nullable MOSAICPrepareSignedGuestDylib(
     NSString* _Nullable cacheTag,
     NSError** error);
 
+/// Prepares the experimental cross-architecture carrier through the same dyld
+/// signing path as native runtime providers. Callers must gate this on DBT support.
+FOUNDATION_EXPORT NSString* _Nullable MOSAICPrepareSignedTranslatedGuestDylib(
+    NSString* bundlePath,
+    NSString* signingIdentifier,
+    NSString* _Nullable cacheTag,
+    NSError** error);
+
 #if TARGET_OS_IOS
 FOUNDATION_EXPORT MOSAICPreparedGuestBundle* _Nullable MOSAICPrepareSharedGuestBundle(
     NSString* bundlePath,

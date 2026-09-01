@@ -5,6 +5,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/packaging/macho/MosaicMachO.mm
     src/packaging/signing/MosaicSigner.mm
     src/packaging/signing/MosaicCertificate.mm
+    src/packaging/signing/MosaicSignedImageCache.mm
 
     src/library/core/MosaicLibrary.mm
     src/library/sources/MosaicSourceManagementController.mm

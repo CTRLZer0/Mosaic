@@ -62,6 +62,11 @@ add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
 add_subdirectory(src/aot)
+if(MOSAIC_BUILD_DBT)
+    # DBT is a reusable core module, not a mobile-host child. Register it before
+    # consumers so iOS host targets can link the same implementation as tools/tests.
+    add_subdirectory(src/dbt)
+endif()
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
 endif()
@@ -92,10 +97,6 @@ if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/terminal)
     add_subdirectory(examples/thread-local)
     add_subdirectory(examples/window)
-endif()
-
-if(MOSAIC_BUILD_DBT)
-    add_subdirectory(src/dbt)
 endif()
 
 if(MOSAIC_BUILD_TESTS)

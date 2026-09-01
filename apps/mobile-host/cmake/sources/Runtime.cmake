@@ -22,3 +22,8 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/input/MosaicInputTransport.mm
     src/runtime/input/MosaicRemoteInputRouter.mm
 )
+
+if(MOSAIC_BUILD_DBT)
+    list(APPEND MOSAIC_MOBILE_HOST_SOURCES
+        src/runtime/launch/MosaicTranslatedGuestPreparation.mm)
+endif()

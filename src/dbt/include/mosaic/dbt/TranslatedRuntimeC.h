@@ -1,0 +1,43 @@
+/*
+ * Mosaic — C ABI for the translated carrier runtime.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum mosaic_translated_stop_reason {
+    MOSAIC_TRANSLATED_RETURNED = 0,
+    MOSAIC_TRANSLATED_RUNTIME_EXIT = 1,
+    MOSAIC_TRANSLATED_MISSING_TARGET = 2,
+    MOSAIC_TRANSLATED_STEP_LIMIT = 3,
+    MOSAIC_TRANSLATED_RUNTIME_ERROR = 4,
+} mosaic_translated_stop_reason;
+
+typedef struct mosaic_translated_run_result {
+    int32_t stop_reason;
+    int32_t exit_code;
+    uint64_t guest_pc;
+    uint64_t runtime_value;
+    uint64_t executed_blocks;
+    char message[256];
+} mosaic_translated_run_result;
+
+bool mosaic_translated_carrier_probe(const void* image_header);
+
+int32_t mosaic_translated_carrier_run(const void* image_header,
+                                      int32_t argc,
+                                      char* const* argv,
+                                      char* const* envp,
+                                      mosaic_translated_run_result* result);
+
+#ifdef __cplusplus
+}
+#endif
