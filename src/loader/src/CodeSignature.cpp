@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Changelog:
+ * - 2026-09-01: hash SHA-256 incrementally in CC_LONG-bounded chunks so large
+ *   signature/code-page spans cannot be truncated by CommonCrypto length casts.
  * - 2026-09-01: reuse core checked arithmetic for signature tables, hash spans
  *   and page offsets; avoid overflow-prone ceil division.
  */
@@ -87,7 +89,21 @@ std::string nullTerminatedString(std::span<const uint8_t> blob, uint32_t offset)
 
 std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> sha256(std::span<const uint8_t> bytes) {
     std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> digest{};
-    CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest.data());
+    CC_SHA256_CTX context{};
+    CC_SHA256_Init(&context);
+
+    constexpr size_t kMaximumCommonCryptoChunk =
+        static_cast<size_t>(std::numeric_limits<CC_LONG>::max());
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const size_t chunkSize = std::min(kMaximumCommonCryptoChunk, bytes.size() - offset);
+        CC_SHA256_Update(&context,
+                         bytes.data() + offset,
+                         static_cast<CC_LONG>(chunkSize));
+        offset += chunkSize;
+    }
+
+    CC_SHA256_Final(digest.data(), &context);
     return digest;
 }
 
