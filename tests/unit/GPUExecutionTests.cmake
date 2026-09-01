@@ -119,6 +119,11 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC)
     target_link_libraries(mosaic_xec_metal_stitch_compiler_test PRIVATE mosaic::gpuexec)
     add_test(NAME xec_metal_stitch_compiler_contracts COMMAND mosaic_xec_metal_stitch_compiler_test)
 
+    add_executable(mosaic_xec_metal_stitch_eviction_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_metal_stitch_eviction_test.cpp")
+    target_link_libraries(mosaic_xec_metal_stitch_eviction_test PRIVATE mosaic::gpuexec)
+    add_test(NAME xec_metal_stitch_eviction_contracts COMMAND mosaic_xec_metal_stitch_eviction_test)
+
     add_executable(mosaic_xec_metal_session_test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/xec_metal_session_test.cpp")
     target_link_libraries(mosaic_xec_metal_session_test PRIVATE mosaic::gpuexec)
