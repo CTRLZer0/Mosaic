@@ -5,10 +5,62 @@
  */
 #include <mosaic/legacy32/AOT32SeedDiscovery.h>
 
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 namespace mosaic::legacy32 {
+namespace {
+
+constexpr uint64_t kMaximumModuleInitializers = 65'536U;
+constexpr int32_t kVmProtExecute = 0x04;
+
+core::Status invalid(const char* message) {
+    return core::Status::error(core::StatusCode::InvalidFormat, message);
+}
+
+bool executableAddress(const loader::ImageInfo& image, uint32_t address) {
+    for (const auto& segment : image.segments) {
+        if ((segment.initialProtection & kVmProtExecute) == 0 || segment.virtualSize == 0) {
+            continue;
+        }
+        if (address < segment.virtualAddress) continue;
+        const uint64_t delta = static_cast<uint64_t>(address) - segment.virtualAddress;
+        if (delta < segment.virtualSize) return true;
+    }
+    return false;
+}
+
+core::Status appendEncodedFunctionPointer(const loader::ImageInfo& image,
+                                          uint32_t encodedAddress,
+                                          std::vector<AOT32BlockKey>& seeds) {
+    if (encodedAddress == 0) {
+        return invalid("AOT32 initializer contains a null function pointer");
+    }
+
+    const bool thumb = (encodedAddress & 1U) != 0;
+    const uint32_t pc = encodedAddress & ~1U;
+    const AOT32BlockMode mode = thumb ? AOT32BlockMode::Thumb : AOT32BlockMode::Arm;
+    const uint32_t alignment = thumb ? 2U : 4U;
+    if ((pc & (alignment - 1U)) != 0) {
+        return invalid("AOT32 initializer target is misaligned for its instruction mode");
+    }
+    if (!executableAddress(image, pc)) {
+        return invalid("AOT32 initializer target is outside executable guest segments");
+    }
+    seeds.push_back({pc, mode});
+    return core::Status::ok();
+}
+
+uint32_t readLittle32(const std::array<uint8_t, 4>& bytes) {
+    return static_cast<uint32_t>(bytes[0]) |
+           (static_cast<uint32_t>(bytes[1]) << 8U) |
+           (static_cast<uint32_t>(bytes[2]) << 16U) |
+           (static_cast<uint32_t>(bytes[3]) << 24U);
+}
+
+}  // namespace
 
 core::Status AOT32SeedDiscovery::appendFunctionStarts(
     const loader::ImageInfo& image,
@@ -20,25 +72,84 @@ core::Status AOT32SeedDiscovery::appendFunctionStarts(
 
     if (image.functionStarts.size() >
         std::numeric_limits<size_t>::max() - seeds.size()) {
-        return core::Status::error(core::StatusCode::InvalidFormat,
-                                   "AOT32 function-start seed count overflows host size_t");
+        return invalid("AOT32 function-start seed count overflows host size_t");
     }
     seeds.reserve(seeds.size() + image.functionStarts.size());
 
     for (const auto& function : image.functionStarts) {
         if (function.address > std::numeric_limits<uint32_t>::max()) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "AOT32 function-start seed exceeds 32-bit guest range");
+            return invalid("AOT32 function-start seed exceeds 32-bit guest range");
         }
         const uint32_t pc = static_cast<uint32_t>(function.address);
         const AOT32BlockMode mode = function.thumb ? AOT32BlockMode::Thumb
                                                    : AOT32BlockMode::Arm;
         const uint32_t alignment = mode == AOT32BlockMode::Thumb ? 2U : 4U;
         if ((pc & (alignment - 1U)) != 0) {
-            return core::Status::error(core::StatusCode::InvalidFormat,
-                                       "AOT32 function-start seed is misaligned for its mode");
+            return invalid("AOT32 function-start seed is misaligned for its mode");
+        }
+        if (!executableAddress(image, pc)) {
+            return invalid("AOT32 function-start seed is outside executable guest segments");
         }
         seeds.push_back({pc, mode});
+    }
+    return core::Status::ok();
+}
+
+core::Status AOT32SeedDiscovery::appendModuleInitializers(
+    const GuestAddressSpace& memory,
+    const loader::ImageInfo& image,
+    std::vector<AOT32BlockKey>& seeds) {
+    if (!loader::is32BitArchitecture(image.architecture)) {
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "AOT32 initializer seeds require an ARM32 image");
+    }
+
+    uint64_t initializerCount = 0;
+    for (const auto& segment : image.segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__mod_init_func") continue;
+            if ((section.size % sizeof(uint32_t)) != 0) {
+                return invalid("ARM32 __mod_init_func size is not pointer aligned");
+            }
+            const uint64_t count = section.size / sizeof(uint32_t);
+            if (count > kMaximumModuleInitializers - initializerCount) {
+                return invalid("ARM32 __mod_init_func exceeds AOT initializer safety limit");
+            }
+            initializerCount += count;
+        }
+    }
+
+    if (initializerCount > std::numeric_limits<size_t>::max() - seeds.size()) {
+        return invalid("AOT32 initializer seed count overflows host size_t");
+    }
+    seeds.reserve(seeds.size() + static_cast<size_t>(initializerCount));
+
+    for (const auto& segment : image.segments) {
+        for (const auto& section : segment.sections) {
+            if (section.name != "__mod_init_func" || section.size == 0) continue;
+            if (section.virtualAddress > std::numeric_limits<uint32_t>::max() ||
+                section.size > std::numeric_limits<uint32_t>::max()) {
+                return invalid("ARM32 __mod_init_func exceeds the 32-bit guest address model");
+            }
+
+            const uint32_t base = static_cast<uint32_t>(section.virtualAddress);
+            const uint32_t count = static_cast<uint32_t>(section.size / sizeof(uint32_t));
+            for (uint32_t index = 0; index < count; ++index) {
+                const uint64_t pointerAddress64 =
+                    static_cast<uint64_t>(base) + index * sizeof(uint32_t);
+                if (pointerAddress64 > std::numeric_limits<uint32_t>::max()) {
+                    return invalid("ARM32 initializer pointer address overflows guest range");
+                }
+
+                std::array<uint8_t, sizeof(uint32_t)> bytes{};
+                auto status = memory.read(static_cast<uint32_t>(pointerAddress64),
+                                          std::span<uint8_t>(bytes));
+                if (!status) return status;
+
+                status = appendEncodedFunctionPointer(image, readLittle32(bytes), seeds);
+                if (!status) return status;
+            }
+        }
     }
     return core::Status::ok();
 }
