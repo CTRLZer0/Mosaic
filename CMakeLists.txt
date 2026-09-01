@@ -26,7 +26,8 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MosaicModules)
 
-option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
+option(MOSAIC_BUILD_DBT
+    "Build the external MosaicX86-64 translation backend from third_party" OFF)
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -80,6 +81,20 @@ if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
 endif()
 add_subdirectory(src/runtime)
 
+# x86-64 translation is owned by CTRLZer0/MosaicX86-64. Mosaic keeps only the
+# reusable host contracts consumed by that frontend and builds the pinned
+# third-party checkout in-tree when requested.
+if(MOSAIC_BUILD_DBT)
+    set(MOSAIC_X86_SOURCE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicX86-64")
+    if(NOT EXISTS "${MOSAIC_X86_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "MosaicX86-64 third-party source is missing. Run: git submodule update --init third_party/MosaicX86-64")
+    endif()
+    add_subdirectory("${MOSAIC_X86_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/MosaicX86-64" EXCLUDE_FROM_ALL)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_subdirectory(apps/mobile-host)
 endif()
@@ -105,10 +120,6 @@ if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/terminal)
     add_subdirectory(examples/thread-local)
     add_subdirectory(examples/window)
-endif()
-
-if(MOSAIC_BUILD_DBT)
-    add_subdirectory(src/dbt)
 endif()
 
 if(MOSAIC_BUILD_TESTS)
