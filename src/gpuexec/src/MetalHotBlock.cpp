@@ -8,6 +8,8 @@
  * kernels. Linear blocks keep guest registers in private shader registers;
  * register-dataflow blocks use a cooperative threadgroup register file.
  * Changelog:
+ * - 2026-09-01: reuse canonical XIR artifact-domain derivation for dataflow
+ *   identity instead of maintaining a backend-local FNV implementation.
  * - 2026-09-01: compact dead pure operations before register-dataflow planning
  *   while preserving original guest instruction accounting and artifact identity.
  * - 2026-09-01: eliminate trap-safe dead pure writes and coalesce architectural
@@ -39,21 +41,10 @@ namespace {
 
 constexpr size_t kMaximumHotBlockInstructions = 4096;
 constexpr size_t kMaximumDataflowWidth = 32;
-constexpr uint64_t kFNVPrime = 1099511628211ULL;
-
-void hashWord(uint64_t& hash, uint64_t value) noexcept {
-    for (unsigned shift = 0; shift < 64; shift += 8) {
-        hash ^= static_cast<uint8_t>((value >> shift) & 0xffU);
-        hash *= kFNVPrime;
-    }
-}
+constexpr uint64_t kMetalDataflowArtifactDomain = 0x5845432d464c4f57ULL;  // "XEC-FLOW"
 
 [[nodiscard]] uint64_t dataflowHash(uint64_t contentHash) noexcept {
-    // Execution model is part of artifact identity. The same XIR can coexist as
-    // a scalar-per-context pipeline and a threadgroup-dataflow pipeline.
-    uint64_t hash = contentHash;
-    hashWord(hash, 0x5845432d464c4f57ULL);  // "XEC-FLOW"
-    return hash == 0 ? 1 : hash;
+    return exec::deriveXIRArtifactHash(contentHash, kMetalDataflowArtifactDomain);
 }
 
 [[nodiscard]] std::string validationDiagnostic(const exec::XIRValidationResult& validation) {
