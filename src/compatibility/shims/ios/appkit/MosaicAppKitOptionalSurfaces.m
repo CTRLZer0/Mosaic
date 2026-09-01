@@ -513,6 +513,7 @@ MOSAIC_APPKIT_STUB(NSSavePanel)
 @property(nonatomic, readonly, strong) id colorSpace;
 + (NSArray<NSScreen*>*)screens;
 + (NSScreen*)mainScreen;
+- (CGRect)convertRectToBacking:(CGRect)rect;
 @end
 
 @implementation NSScreen {
@@ -568,6 +569,15 @@ MOSAIC_APPKIT_STUB(NSSavePanel)
         };
     }
     return self;
+}
+
+- (CGRect)convertRectToBacking:(CGRect)rect {
+    // GLFW queries the screen, rather than its view, while it initializes the
+    // content scale.  Use the same scale exposed by backingScaleFactor so the
+    // two AppKit paths cannot disagree about the drawable dimensions.
+    const CGFloat scale = _backingScaleFactor > 0.0 ? _backingScaleFactor : 1.0;
+    return CGRectMake(rect.origin.x * scale, rect.origin.y * scale,
+                      rect.size.width * scale, rect.size.height * scale);
 }
 @end
 

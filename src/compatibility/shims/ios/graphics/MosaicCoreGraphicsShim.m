@@ -93,6 +93,18 @@ __attribute__((visibility("default")))
 Boolean CGDisplayIsAlwaysInMirrorSet(CGDirectDisplayID display) { (void)display; return false; }
 __attribute__((visibility("default")))
 Boolean CGDisplayUsesOpenGLAcceleration(CGDirectDisplayID display) { (void)display; return true; }
+// GLFW's Cocoa backend captures the display while it owns a fullscreen
+// surface.  Mosaic has exactly one host-owned display and never switches an
+// OS display mode, so acknowledging the request is the safe desktop-shaped
+// behavior; there is no global capture state to mutate on iPadOS.
+__attribute__((visibility("default")))
+CGError CGDisplayCapture(CGDirectDisplayID display) {
+    return display == 1 ? kCGErrorSuccess : kCGErrorIllegalArgument;
+}
+__attribute__((visibility("default")))
+CGError CGDisplayRelease(CGDirectDisplayID display) {
+    return display == 1 ? kCGErrorSuccess : kCGErrorIllegalArgument;
+}
 __attribute__((visibility("default")))
 CFArrayRef CGDisplayCopyAllDisplayModes(CGDirectDisplayID display, CFDictionaryRef options) {
     (void)options;
