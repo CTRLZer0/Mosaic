@@ -9,6 +9,7 @@
  *         prepared native configuration for WebKit-created child windows.
  *
  * Changelog:
+ * - 2026-09-01: leave all native-view mounting to the presentation provider.
  * - 2026-08-31: preserve explicit WKProcessPool sharing per runner lease.
  * - 2026-08-31: share one native materialization path with hosted child windows.
  * - 2026-08-31: replace timed/global WKWebView data-store hooking with an
@@ -250,7 +251,11 @@ static BOOL MosaicHostedMaterializeNativeWebViewWithConfiguration(
     CGFloat x = [create[@"x"] doubleValue];
     CGFloat y = [create[@"y"] doubleValue];
     state.fillsHostView = width <= 1.0 || height <= 1.0;
-    CGRect frame = state.fillsHostView ? manager.owner.view.bounds : CGRectMake(x, y, width, height);
+    // Creation and presentation are separate responsibilities. Full-canvas
+    // WebViews start detached at zero size; the presentation adapter assigns
+    // guestCanvasView.bounds after state registration. Embedded views retain
+    // only their guest-logical rectangle until that adapter maps it to UIKit.
+    CGRect frame = state.fillsHostView ? CGRectZero : CGRectMake(x, y, width, height);
     id allocated = ((id (*)(id, SEL))objc_msgSend)(webViewClass, @selector(alloc));
     SEL initSelector = sel_registerName("initWithFrame:configuration:");
     id nativeWebView = ((id (*)(id, SEL, CGRect, id))objc_msgSend)(
@@ -269,18 +274,16 @@ static BOOL MosaicHostedMaterializeNativeWebViewWithConfiguration(
     state.navigationDelegate = navigation;
     MosaicHostedSendObject(nativeWebView, "setNavigationDelegate:", navigation);
 
+    // The materializer owns native WebKit construction only. Do not mount the
+    // view in the controller root or mutate console visibility here; the single
+    // presentation adapter decides if/where current main can present it.
     manager.states[webViewID] = state;
-    [manager.owner.view insertSubview:state.webView atIndex:0];
-    @try {
-        UITextView* consoleView = [manager.owner valueForKey:@"consoleView"];
-        if ([consoleView isKindOfClass:UITextView.class]) consoleView.hidden = YES;
-    } @catch (__unused NSException* exception) {}
 
     MosaicHostedAttachTitleObserver(manager, state);
     MosaicHostedSendStateSnapshot(state);
     [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
         [NSString stringWithFormat:
-            @"Hosted native WebKit attached id=%@ slot=%lu generation=%llu",
+            @"Hosted native WebKit materialized id=%@ slot=%lu generation=%llu",
             webViewID, (unsigned long)slotIndex, (unsigned long long)generation]];
     return YES;
 }
