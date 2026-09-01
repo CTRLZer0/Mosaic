@@ -38,7 +38,7 @@ core::Status TranslatedDispatcher::complete(
 
         case BlockExitKind::Return:
             if (block.dynamicTargetHostRegister == 0xffU) {
-                decision = {DispatchAction::MissingTarget, dynamicTarget};
+                decision = {DispatchAction::AOTCoverageFailure, dynamicTarget};
                 return core::Status::error(core::StatusCode::InvalidFormat,
                                            "translated return does not expose a dynamic target register");
             }
