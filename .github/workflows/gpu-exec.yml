@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
       - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
@@ -15,6 +16,7 @@ on:
     paths:
       - 'src/exec/**'
       - 'src/gpuexec/**'
+      - 'tools/xec-bench/**'
       - 'tests/unit/xec_*_test.cpp'
       - 'tests/unit/gpu_execution_engine_test.cpp'
       - 'tests/unit/GPUExecutionTests.cmake'
@@ -48,6 +50,7 @@ jobs:
           cmake -B build-xec -G Ninja
           -DMOSAIC_BUILD_TESTS=ON
           -DMOSAIC_BUILD_DBT=OFF
+          -DMOSAIC_BUILD_XEC_BENCHMARKS=ON
           -DMOSAIC_ENABLE_EXPERIMENTAL_JIT=OFF
           -DMOSAIC_ENABLE_EXPERIMENTAL_GPU_EXEC=ON
           -DMOSAIC_WARNINGS_AS_ERRORS=ON
