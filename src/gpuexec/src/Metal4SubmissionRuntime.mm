@@ -4,10 +4,11 @@
  * License: GNU Affero General Public License v3.0
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: official Metal 4 command queue/buffer/allocator submission ring. This
- * file is compiled only after CMake proves the active Apple SDK declares the
- * Metal 4 interfaces; there is no source-level fallback to Metal 3 types.
+ * Module: official Metal 4 queue/buffer/allocator carrier. The runtime can run
+ * the same pre-encoded MTLIndirectCommandBuffer artifacts used by classic Metal
+ * so XEC can compare submission models without changing compiled GPU work.
  * Changelog:
+ * - 2026-09-01: execute ICB groups with per-slot residency/lifetime ownership.
  * - 2026-09-01: initial reusable allocator/command-buffer ring and grouped commit.
  */
 #import <Foundation/Foundation.h>
@@ -15,15 +16,18 @@
 
 #include <mosaic/gpuexec/Metal4SubmissionRuntime.h>
 
-#include <algorithm>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 
 @interface MosaicXECMetal4Slot : NSObject
 @property(nonatomic, strong) id<MTL4CommandAllocator> allocator;
 @property(nonatomic, strong) id<MTL4CommandBuffer> commandBuffer;
+@property(nonatomic, strong) id<MTLResidencySet> residencySet;
+@property(nonatomic, strong, nullable) id<MTLIndirectCommandBuffer> indirectCommandBuffer;
+@property(nonatomic, strong, nullable) NSArray<id<MTLAllocation>>* retainedAllocations;
 @property(nonatomic, assign) uint64_t ticket;
 @end
 
@@ -39,6 +43,12 @@ constexpr size_t kMaximumMetal4SubmissionSlots = 4096;
     if (device == nil || device.name == nil) return {};
     const char* name = device.name.UTF8String;
     return name == nullptr ? std::string{} : std::string(name);
+}
+
+[[nodiscard]] bool rangeFitsNSUInteger(size_t start, size_t count) noexcept {
+    if (count == 0) return false;
+    constexpr size_t maxValue = static_cast<size_t>(std::numeric_limits<NSUInteger>::max());
+    return start <= maxValue && count <= maxValue - start;
 }
 
 class AppleMetal4SubmissionRuntime final : public Metal4SubmissionRuntime {
@@ -70,14 +80,35 @@ public:
         for (size_t index = 0; index < slotCapacity; ++index) {
             id<MTL4CommandAllocator> allocator = [device_ newCommandAllocator];
             id<MTL4CommandBuffer> commandBuffer = [device_ newCommandBuffer];
-            if (allocator == nil || commandBuffer == nil) {
+
+            MTLResidencySetDescriptor* residencyDescriptor =
+                [[MTLResidencySetDescriptor alloc] init];
+            residencyDescriptor.initialCapacity =
+                kMetal4MaximumRetainedAllocationsPerDispatch + 1;
+            NSError* residencyError = nil;
+            id<MTLResidencySet> residencySet =
+                [device_ newResidencySetWithDescriptor:residencyDescriptor
+                                                  error:&residencyError];
+
+            if (allocator == nil || commandBuffer == nil || residencySet == nil) {
                 [slots_ removeAllObjects];
-                diagnostic_ = "failed to allocate Metal 4 command allocator/buffer ring";
+                if (residencySet == nil && residencyError.localizedDescription != nil) {
+                    const char* text = residencyError.localizedDescription.UTF8String;
+                    diagnostic_ = text == nullptr
+                        ? "failed to create Metal 4 XEC residency set"
+                        : std::string(text);
+                } else {
+                    diagnostic_ = "failed to allocate Metal 4 command/ring resources";
+                }
                 return;
             }
+
+            [queue_ addResidencySet:residencySet];
+
             MosaicXECMetal4Slot* slot = [[MosaicXECMetal4Slot alloc] init];
             slot.allocator = allocator;
             slot.commandBuffer = commandBuffer;
+            slot.residencySet = residencySet;
             slot.ticket = 0;
             [slots_ addObject:slot];
         }
@@ -101,6 +132,7 @@ public:
             .reusableCommandBuffers = ready_,
             .reusableCommandAllocators = ready_,
             .groupedCommit = ready_,
+            .indirectComputeSubmission = ready_,
             .slotCapacity = static_cast<size_t>(slots_.count),
             .inFlightSlots = inFlight,
             .completedTicket = completionEvent_ == nil ? 0 : completionEvent_.signaledValue,
@@ -114,38 +146,17 @@ public:
         std::lock_guard lock(mutex_);
         ticket = {};
         diagnostic.clear();
-        if (!ready_) {
-            diagnostic = diagnostic_;
-            return false;
-        }
-        if (commandBufferCount == 0 || commandBufferCount > slots_.count) {
-            diagnostic = "Metal 4 grouped submission count is outside ring capacity";
-            return false;
-        }
-        if (nextTicket_ == 0 || nextTicket_ == std::numeric_limits<uint64_t>::max()) {
-            diagnostic = "Metal 4 submission ticket space exhausted";
-            return false;
-        }
+        if (!validateSubmissionCountLocked(commandBufferCount, diagnostic)) return false;
 
         retireCompletedLocked();
+        auto selected = selectFreeSlotsLocked(commandBufferCount, diagnostic);
+        if (selected.empty()) return false;
 
-        std::vector<MosaicXECMetal4Slot*> selected;
         std::vector<id<MTL4CommandBuffer>> commandBuffers;
         try {
-            selected.reserve(commandBufferCount);
-            commandBuffers.reserve(commandBufferCount);
+            commandBuffers.reserve(selected.size());
         } catch (...) {
             diagnostic = "failed to allocate Metal 4 grouped-submit metadata";
-            return false;
-        }
-
-        for (MosaicXECMetal4Slot* slot in slots_) {
-            if (slot.ticket != 0) continue;
-            selected.push_back(slot);
-            if (selected.size() == commandBufferCount) break;
-        }
-        if (selected.size() != commandBufferCount) {
-            diagnostic = "Metal 4 XEC submission ring has insufficient retired slots";
             return false;
         }
 
@@ -154,18 +165,59 @@ public:
             [slot.commandBuffer endCommandBuffer];
             commandBuffers.push_back(slot.commandBuffer);
         }
+        return commitGroupLocked(selected, commandBuffers, ticket, diagnostic);
+    }
 
-        const uint64_t ticketValue = nextTicket_++;
-        for (MosaicXECMetal4Slot* slot : selected) slot.ticket = ticketValue;
+    [[nodiscard]] bool submitICBGroup(
+        std::span<const Metal4ICBSubmission> submissions,
+        Metal4SubmissionTicket& ticket,
+        std::string& diagnostic) override {
+        std::lock_guard lock(mutex_);
+        ticket = {};
+        diagnostic.clear();
+        if (!validateSubmissionCountLocked(submissions.size(), diagnostic)) return false;
 
-        [queue_ commit:commandBuffers.data() count:commandBuffers.size()];
-        [queue_ signalEvent:completionEvent_ value:ticketValue];
+        for (const auto& submission : submissions) {
+            if (submission.indirectCommandBuffer == nullptr) {
+                diagnostic = "Metal 4 XEC ICB submission is missing an indirect command buffer";
+                return false;
+            }
+            if (!rangeFitsNSUInteger(submission.commandStart, submission.commandCount)) {
+                diagnostic = "Metal 4 XEC ICB command range is invalid";
+                return false;
+            }
+            if (submission.retainedAllocationCount >
+                kMetal4MaximumRetainedAllocationsPerDispatch) {
+                diagnostic = "Metal 4 XEC retained-allocation count exceeds contract capacity";
+                return false;
+            }
+        }
 
-        ticket = {
-            .value = ticketValue,
-            .commandBufferCount = commandBufferCount,
-        };
-        return true;
+        retireCompletedLocked();
+        auto selected = selectFreeSlotsLocked(submissions.size(), diagnostic);
+        if (selected.empty()) return false;
+
+        std::vector<id<MTL4CommandBuffer>> commandBuffers;
+        try {
+            commandBuffers.reserve(selected.size());
+        } catch (...) {
+            diagnostic = "failed to allocate Metal 4 ICB grouped-submit metadata";
+            return false;
+        }
+
+        size_t encodedCount = 0;
+        for (size_t index = 0; index < selected.size(); ++index) {
+            MosaicXECMetal4Slot* slot = selected[index];
+            const auto& submission = submissions[index];
+            if (!encodeICBLocked(slot, submission, diagnostic)) {
+                rollbackUnsubmittedSlotsLocked(selected, encodedCount + 1);
+                return false;
+            }
+            ++encodedCount;
+            commandBuffers.push_back(slot.commandBuffer);
+        }
+
+        return commitGroupLocked(selected, commandBuffers, ticket, diagnostic);
     }
 
     [[nodiscard]] bool complete(Metal4SubmissionTicket ticket) const override {
@@ -180,12 +232,150 @@ public:
     }
 
 private:
+    [[nodiscard]] bool validateSubmissionCountLocked(
+        size_t count,
+        std::string& diagnostic) const {
+        if (!ready_) {
+            diagnostic = diagnostic_;
+            return false;
+        }
+        if (count == 0 || count > slots_.count) {
+            diagnostic = "Metal 4 grouped submission count is outside ring capacity";
+            return false;
+        }
+        if (nextTicket_ == 0 || nextTicket_ == std::numeric_limits<uint64_t>::max()) {
+            diagnostic = "Metal 4 submission ticket space exhausted";
+            return false;
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::vector<MosaicXECMetal4Slot*> selectFreeSlotsLocked(
+        size_t count,
+        std::string& diagnostic) const {
+        std::vector<MosaicXECMetal4Slot*> selected;
+        try {
+            selected.reserve(count);
+        } catch (...) {
+            diagnostic = "failed to allocate Metal 4 slot-selection metadata";
+            return {};
+        }
+        for (MosaicXECMetal4Slot* slot in slots_) {
+            if (slot.ticket != 0) continue;
+            selected.push_back(slot);
+            if (selected.size() == count) break;
+        }
+        if (selected.size() != count) {
+            diagnostic = "Metal 4 XEC submission ring has insufficient retired slots";
+            return {};
+        }
+        return selected;
+    }
+
+    [[nodiscard]] bool encodeICBLocked(
+        MosaicXECMetal4Slot* slot,
+        const Metal4ICBSubmission& submission,
+        std::string& diagnostic) {
+        id<MTLIndirectCommandBuffer> icb =
+            (__bridge id<MTLIndirectCommandBuffer>)submission.indirectCommandBuffer;
+        if (icb == nil) {
+            diagnostic = "Metal 4 XEC ICB bridge produced nil";
+            return false;
+        }
+
+        NSMutableArray<id<MTLAllocation>>* allocations =
+            [NSMutableArray arrayWithCapacity:submission.retainedAllocationCount + 1];
+        [allocations addObject:icb];
+        for (size_t index = 0; index < submission.retainedAllocationCount; ++index) {
+            void* opaque = submission.retainedAllocations[index];
+            if (opaque == nullptr) {
+                diagnostic = "Metal 4 XEC retained allocation contains null";
+                return false;
+            }
+            id<MTLAllocation> allocation = (__bridge id<MTLAllocation>)opaque;
+            if (allocation == nil) {
+                diagnostic = "Metal 4 XEC allocation bridge produced nil";
+                return false;
+            }
+            [allocations addObject:allocation];
+        }
+
+        // The slot is known retired before this point. Replace its residency
+        // contents only while no GPU work can still reference the previous set.
+        [slot.residencySet removeAllAllocations];
+        [slot.residencySet commit];
+        [slot.residencySet addAllocations:allocations
+                                    count:allocations.count];
+        [slot.residencySet commit];
+
+        [slot.commandBuffer beginCommandBufferWithAllocator:slot.allocator];
+        id<MTL4ComputeCommandEncoder> encoder = [slot.commandBuffer computeCommandEncoder];
+        if (encoder == nil) {
+            [slot.commandBuffer endCommandBuffer];
+            diagnostic = "failed to create Metal 4 XEC compute encoder";
+            return false;
+        }
+
+        [encoder executeCommandsInBuffer:icb
+                               withRange:NSMakeRange(
+                                   static_cast<NSUInteger>(submission.commandStart),
+                                   static_cast<NSUInteger>(submission.commandCount))];
+        [encoder endEncoding];
+        [slot.commandBuffer endCommandBuffer];
+
+        slot.indirectCommandBuffer = icb;
+        slot.retainedAllocations = [allocations copy];
+        return true;
+    }
+
+    [[nodiscard]] bool commitGroupLocked(
+        const std::vector<MosaicXECMetal4Slot*>& selected,
+        const std::vector<id<MTL4CommandBuffer>>& commandBuffers,
+        Metal4SubmissionTicket& ticket,
+        std::string& diagnostic) {
+        if (selected.empty() || commandBuffers.size() != selected.size()) {
+            diagnostic = "Metal 4 XEC commit metadata is inconsistent";
+            return false;
+        }
+
+        const uint64_t ticketValue = nextTicket_++;
+        for (MosaicXECMetal4Slot* slot : selected) slot.ticket = ticketValue;
+
+        [queue_ commit:commandBuffers.data() count:commandBuffers.size()];
+        [queue_ signalEvent:completionEvent_ value:ticketValue];
+
+        ticket = {
+            .value = ticketValue,
+            .commandBufferCount = commandBuffers.size(),
+        };
+        return true;
+    }
+
+    void rollbackUnsubmittedSlotsLocked(
+        const std::vector<MosaicXECMetal4Slot*>& selected,
+        size_t encodedCount) noexcept {
+        const size_t count = std::min(encodedCount, selected.size());
+        for (size_t index = 0; index < count; ++index) {
+            MosaicXECMetal4Slot* slot = selected[index];
+            [slot.allocator reset];
+            [slot.residencySet removeAllAllocations];
+            [slot.residencySet commit];
+            slot.indirectCommandBuffer = nil;
+            slot.retainedAllocations = nil;
+            slot.ticket = 0;
+        }
+    }
+
     void retireCompletedLocked() {
         if (completionEvent_ == nil) return;
         const uint64_t completed = completionEvent_.signaledValue;
         for (MosaicXECMetal4Slot* slot in slots_) {
             if (slot.ticket == 0 || slot.ticket > completed) continue;
             [slot.allocator reset];
+            [slot.residencySet removeAllAllocations];
+            [slot.residencySet commit];
+            slot.indirectCommandBuffer = nil;
+            slot.retainedAllocations = nil;
             slot.ticket = 0;
         }
     }
