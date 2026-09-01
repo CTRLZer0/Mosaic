@@ -5,6 +5,7 @@
  */
 #include <mosaic/legacy32/ImageLoader.h>
 
+#include <mosaic/legacy32/Dyld32Rebaser.h>
 #include <mosaic/loader/MachO32FunctionStarts.h>
 #include <mosaic/loader/MachO32Inspector.h>
 #include <mosaic/loader/MachO32ThreadState.h>
@@ -200,6 +201,16 @@ core::Status ImageLoader::materialize(const std::string& path,
         return invalid("ARM32 executable has no materializable segment");
     }
     if (!entryResolved) return invalid("ARM32 entry point is outside file-backed segments");
+
+    // Main executables are currently materialized at their preferred VM
+    // addresses, so the active slide is zero. Running the classic dyld opcode
+    // stream here still validates it and, more importantly, fixes the ordering
+    // contract: all rebasing happens while segments are writable and before
+    // pointer-bearing ObjC/initializer metadata is consumed. Dependency loading
+    // can later pass a non-zero slide through the same rebaser without changing
+    // those consumers.
+    status = Dyld32Rebaser::apply(path, image, memory_, 0, nullptr);
+    if (!status) return status;
 
     for (const auto& protection : protections) {
         status = memory_.protect(protection.address, protection.size, protection.access);
