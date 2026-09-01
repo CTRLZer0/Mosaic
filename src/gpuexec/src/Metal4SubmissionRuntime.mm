@@ -300,12 +300,10 @@ private:
             [allocations addObject:allocation];
         }
 
-        // The slot is known retired before this point. Replace its residency
-        // contents only while no GPU work can still reference the previous set.
         [slot.residencySet removeAllAllocations];
         [slot.residencySet commit];
-        [slot.residencySet addAllocations:allocations
-                                    count:allocations.count];
+        for (id<MTLAllocation> allocation in allocations)
+            [slot.residencySet addAllocation:allocation];
         [slot.residencySet commit];
 
         [slot.commandBuffer beginCommandBufferWithAllocator:slot.allocator];
