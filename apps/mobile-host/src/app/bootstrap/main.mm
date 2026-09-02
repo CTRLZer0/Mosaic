@@ -47,7 +47,7 @@
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicToolchainRefreshScheduler.h"
-#if defined(MOSAIC_ENABLE_XEC) && MOSAIC_ENABLE_XEC
+#if defined(MOSAIC_ENABLE_XEC_BENCHMARK) && MOSAIC_ENABLE_XEC_BENCHMARK
 #import "MosaicXECDeviceBenchmark.h"
 #endif
 
@@ -306,7 +306,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     [self routeURLContexts:options.URLContexts toHostController:hostController];
     [self scheduleAutomationForHostController:hostController];
     [self scheduleTerminalAutomation];
-#if defined(MOSAIC_ENABLE_XEC) && MOSAIC_ENABLE_XEC
+#if defined(MOSAIC_ENABLE_XEC_BENCHMARK) && MOSAIC_ENABLE_XEC_BENCHMARK
     if (getenv("MOSAIC_AUTOTEST_XEC_BENCHMARK") != NULL) {
         MOSAICRunXECDeviceBenchmark();
     }

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: oversized guest reservations and Darwin VM interposition.
  * Changelog:
+ * - 2026-09-02 — stitch oversized reservations from fixed chunks in validated windows.
  * - 2026-08-28 — removed unsafe sparse cages and retained native mappings.
  * - 2026-08-28 — descend Mach submaps before selecting free cage gaps.
  * - 2026-08-28 — enumerate recursive Mach VM regions for valid cage placement.
@@ -125,6 +126,121 @@ static bool MosaicTryAllocateWholeVirtualReservation(mach_port_t task,
     return false;
 }
 
+// MAP_FIXED silently replaces any existing mapping, so a fixed chunk placed
+// over a live guest region (thread stacks, images, shims) turns it PROT_NONE
+// and crashes the guest later with KERN_PROTECTION_FAILURE. Every fixed
+// placement must therefore prove the target range is unmapped first.
+static bool MosaicRangeIsUnmapped(mach_port_t task, vm_address_t address,
+                                  size_t length) {
+    vm_address_t regionAddress = address;
+    vm_size_t regionSize = 0;
+    vm_region_basic_info_data_64_t regionInfo = {0};
+    mach_msg_type_number_t regionInfoCount = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t objectName = MACH_PORT_NULL;
+    kern_return_t status = vm_region_64(
+        task,
+        &regionAddress,
+        &regionSize,
+        VM_REGION_BASIC_INFO_64,
+        (vm_region_info_t)&regionInfo,
+        &regionInfoCount,
+        &objectName
+    );
+    if (status == KERN_INVALID_ADDRESS) {
+        // No region exists at or after the address: the range is free.
+        return true;
+    }
+    if (status != KERN_SUCCESS) {
+        return false;
+    }
+    if (objectName != MACH_PORT_NULL) {
+        mach_port_deallocate(mach_task_self(), objectName);
+    }
+    // The next region starts at or inside our range: something is mapped there.
+    return regionAddress >= address + (vm_address_t)length;
+}
+
+// iOS refuses oversized single anonymous mappings even when the address
+// space has terabytes free. Guests (Chromium PartitionAlloc pools) require a
+// genuinely contiguous PROT_NONE range, so build it deterministically: pick a
+// pre-validated free window and stitch it from fixed sub-mappings. Every
+// chunk stays well below any kernel single-mapping cap while the combined
+// range remains one contiguous reservation guests can commit inside.
+static bool MosaicTryStitchedReservation(
+    MosaicNativeMmap nativeMmap,
+    MosaicNativeMunmap nativeMunmap,
+    void* hint,
+    size_t length,
+    size_t chunkSize,
+    void** result) {
+    if (nativeMmap == NULL || nativeMunmap == NULL || length == 0 ||
+        chunkSize == 0 || (length % chunkSize) != 0) {
+        return false;
+    }
+    const vm_address_t minimumWindow = (vm_address_t)1 << 33;   // 8 GiB
+    const vm_address_t maximumWindow = (vm_address_t)1 << 40;   // 1 TiB
+    const mach_port_t task = mach_task_self();
+    const uintptr_t hintBase = (uintptr_t)hint & ~((uintptr_t)length - 1);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        const vm_address_t alignment = pass == 0
+            ? (vm_address_t)length            // pool-aligned windows first
+            : (vm_address_t)1 << 30;          // then any 1 GiB-aligned window
+        vm_address_t base = pass == 0
+            ? minimumWindow
+            : minimumWindow + (vm_address_t)chunkSize;
+        if (pass == 0 && hintBase >= minimumWindow &&
+            hintBase <= maximumWindow - length) {
+            const vm_address_t hinted = (vm_address_t)hintBase;
+            if (MosaicRangeIsUnmapped(task, hinted, length)) {
+                base = hinted;  // try the guest's own preference first
+            }
+        }
+        while (base <= maximumWindow - length) {
+            if (!MosaicRangeIsUnmapped(task, base, length)) {
+                base += alignment;
+                continue;
+            }
+            size_t mapped = 0;
+            bool failed = false;
+            while (mapped < length) {
+                const size_t chunk = (length - mapped) < chunkSize
+                    ? length - mapped : chunkSize;
+                void* mapping = nativeMmap(
+                    (void*)(uintptr_t)(base + (vm_address_t)mapped),
+                    chunk,
+                    PROT_NONE,
+                    MAP_PRIVATE | MAP_ANON | MAP_FIXED,
+                    -1,
+                    0
+                );
+                if (mapping == MAP_FAILED ||
+                    mapping != (void*)(uintptr_t)(base + (vm_address_t)mapped)) {
+                    if (mapping != MAP_FAILED) {
+                        (void)nativeMunmap(mapping, chunk);
+                    }
+                    failed = true;
+                    break;
+                }
+                mapped += chunk;
+            }
+            if (!failed) {
+                *result = (void*)(uintptr_t)base;
+                return true;
+            }
+            for (size_t offset = 0; offset < mapped; ) {
+                const size_t chunk = (mapped - offset) < chunkSize
+                    ? mapped - offset : chunkSize;
+                (void)nativeMunmap((void*)(uintptr_t)(base + (vm_address_t)offset),
+                                   chunk);
+                offset += chunk;
+            }
+            base += alignment;
+        }
+    }
+    return false;
+}
+
 static bool MosaicTryNativeContiguousReservation(
     MosaicNativeMmap nativeMmap,
     MosaicNativeMunmap nativeMunmap,
@@ -159,6 +275,13 @@ static bool MosaicTryNativeContiguousReservation(
             void* requested = mapped == 0
                 ? firstHints[attempt]
                 : (void*)(uintptr_t)(base + (vm_address_t)mapped);
+            if (mapped != 0 &&
+                !MosaicRangeIsUnmapped(mach_task_self(),
+                                       (vm_address_t)(uintptr_t)requested,
+                                       chunk)) {
+                failed = true;
+                break;
+            }
             const int flags = mappingFlags | (mapped == 0 ? 0 : MAP_FIXED);
             void* mapping = nativeMmap(requested, chunk, PROT_NONE,
                                        flags, -1, 0);
@@ -282,6 +405,22 @@ static bool MosaicFindFreeVirtualGap(mach_port_t task,
     return false;
 }
 
+static void MosaicLogReservationFailure(const char* stage, void* hint,
+                                        size_t length, kern_return_t status,
+                                        vm_address_t candidate) {
+    char message[192];
+    const int count = snprintf(
+        message, sizeof(message),
+        "[MosaicSys] reservation %s failed hint=%p len=%zu status=%d candidate=0x%llx\n",
+        stage, hint, length, status,
+        (unsigned long long)(uintptr_t)candidate);
+    if (count > 0) {
+        (void)write(STDERR_FILENO, message,
+                    (size_t)(count < (int)sizeof(message) ? count
+                                                          : (int)sizeof(message)));
+    }
+}
+
 static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
                                               kern_return_t* lastFailure) {
     mach_port_t task = mach_task_self();
@@ -301,9 +440,10 @@ static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
                                                  &failureStatus)) {
             return result;
         }
+    } else {
+        MosaicLogReservationFailure("gap-search", hint, length, failureStatus,
+                                    gapCandidate);
     }
-
-    // Chromium supplies a preferred base. Try aligned placements around it
     // before asking the kernel for an arbitrary first chunk; this avoids the
     // common case where a random first chunk has no 32 GiB continuation.
     vm_address_t candidates[17] = {0};
@@ -331,6 +471,10 @@ static void* MosaicAllocateVirtualReservation(void* hint, size_t length,
     }
 
     // Last resort: retain the previous anywhere allocation strategy.
+    // The mapped scan above only proves contiguity by luck: the first chunk
+    // is placed anywhere, so subsequent fixed chunks rarely line up with a
+    // 32 GiB continuation. Prefer a deterministic, pre-validated window via
+    // MosaicTryStitchedReservation before falling back to these attempts.
     for (int attempt = 0; attempt < 8; ++attempt) {
         void* result = NULL;
         if (MosaicTryAllocateWholeVirtualReservation(task, 0, length,
@@ -367,6 +511,7 @@ void* mmap(void* address, size_t length, int protection, int flags,
     result = nativeMmap(address, length, protection, flags, descriptor, offset);
     int noReserveRetried = 0;
     int nativeChunkRetried = 0;
+    int stitchedRetried = 0;
     int machReservationRetried = 0;
     kern_return_t machFailureStatus = KERN_SUCCESS;
 
@@ -381,6 +526,20 @@ void* mmap(void* address, size_t length, int protection, int flags,
                             descriptor, offset);
     }
 #endif
+    if (result == MAP_FAILED && length >= MosaicMinimumReservationLength &&
+        length <= MosaicMaximumFallbackLength &&
+        protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
+        (flags & MAP_FIXED) == 0 && nativeMunmap != NULL) {
+        stitchedRetried = 1;
+        (void)MosaicTryStitchedReservation(
+            nativeMmap,
+            nativeMunmap,
+            address,
+            length,
+            MosaicNativeReservationChunkLength,
+            &result
+        );
+    }
     if (result == MAP_FAILED && length >= MosaicMinimumReservationLength &&
         length <= MosaicMaximumFallbackLength &&
         protection == PROT_NONE && (flags & MAP_ANON) != 0 &&
@@ -409,7 +568,8 @@ void* mmap(void* address, size_t length, int protection, int flags,
                               address, length, protection, flags,
                               (machReservationRetried ? "mach-vm" :
                               (nativeChunkRetried ? "native-chunks" :
-                              (noReserveRetried ? "noreserve" : "none"))),
+                              (stitchedRetried ? "stitched" :
+                              (noReserveRetried ? "noreserve" : "none")))),
                               result, result == MAP_FAILED ? errno : 0,
                               machFailureStatus);
         if (count > 0) {

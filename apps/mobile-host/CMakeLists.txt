@@ -162,6 +162,10 @@ target_link_libraries(mosaic_mobile_host PRIVATE
 if(MOSAIC_ENABLE_XEC)
     target_link_libraries(mosaic_mobile_host PRIVATE mosaic::xec)
 endif()
+if(MOSAIC_ENABLE_XEC AND TARGET mosaicxec::benchmark)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaicxec::benchmark)
+    target_compile_definitions(mosaic_mobile_host PRIVATE MOSAIC_ENABLE_XEC_BENCHMARK=1)
+endif()
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")

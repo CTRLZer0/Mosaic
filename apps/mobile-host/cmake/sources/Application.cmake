@@ -18,7 +18,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/device-lab/bridge/MosaicDeviceLabBootstrap.mm
 )
 
-if(MOSAIC_ENABLE_XEC)
+if(MOSAIC_ENABLE_XEC AND TARGET mosaicxec::benchmark)
     list(APPEND MOSAIC_MOBILE_HOST_SOURCES
         src/diagnostics/performance/MosaicXECDeviceBenchmark.mm)
 endif()

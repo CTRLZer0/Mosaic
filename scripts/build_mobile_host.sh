@@ -21,6 +21,7 @@ TEAM="${MOSAIC_DEVELOPMENT_TEAM:-TEAMID0000}"
 IDENTITY="${MOSAIC_SIGN_IDENTITY:-SIGNING_IDENTITY}"
 DEVICE="${1:-}"
 IOS_BUILD_DIR="${MOSAIC_IOS_BUILD_DIR:-$ROOT/build-ios}"
+CONFIGURATION="${MOSAIC_IOS_CONFIGURATION:-Debug}"
 PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
 RUNNER_SLOTS=(0 1 2 3)
 VFS_GROUP="group.dev.mosaic.vfs"
@@ -82,7 +83,7 @@ fi
 # so an up-to-date package is a no-op and does not rebuild the mobile host.
 cmake --build "$IOS_BUILD_DIR" \
     --target mosaic_qt_qpa_facades \
-    --config Debug
+    --config "$CONFIGURATION"
 
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
 if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
@@ -92,7 +93,7 @@ if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
     fi
     python3 "$ROOT/scripts/audit_guest_compatibility.py" \
         "$MOSAIC_GUEST_APP" \
-        --shim-root "$ROOT/ios/MosaicAOT/.build/sym/Debug-iphoneos" \
+        --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
         --output "$GENERATED_SHIMS_DIR/guest-compatibility.json"
     python3 "$ROOT/tools/shimgen/shimgen.py" \
         --diff "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
@@ -110,7 +111,7 @@ if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]; then
 else
     xcodebuild -project "$IOS_BUILD_DIR/Mosaic.xcodeproj" \
         -target mosaic_mobile_host \
-        -configuration Debug \
+        -configuration "$CONFIGURATION" \
         -sdk iphoneos \
         CODE_SIGNING_ALLOWED=NO \
         -allowProvisioningUpdates \
@@ -127,7 +128,7 @@ else
     for slot in "${RUNNER_SLOTS[@]}"; do
         xcodebuild -project ios/MosaicAOT/MosaicAOT.xcodeproj \
             -target "MosaicAOTSlot${slot}" \
-            -configuration Debug \
+            -configuration "$CONFIGURATION" \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
@@ -144,7 +145,7 @@ if [ "${MOSAIC_SKIP_FILE_PROVIDER_BUILD:-0}" = "1" ]; then
 else
     xcodebuild -project ios/MosaicFileProvider/MosaicFileProvider.xcodeproj \
         -target MosaicFileProvider \
-        -configuration Debug \
+        -configuration "$CONFIGURATION" \
         -sdk iphoneos \
         CODE_SIGNING_ALLOWED=NO \
         SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
@@ -196,9 +197,9 @@ require_profile_get_task_allow() {
 
 OUT_APP="/tmp/MosaicMobile.app"
 RUNNER_TMP_ROOT="/tmp/MosaicRunnerSlots"
-FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/Debug-iphoneos/MosaicFileProvider.appex"
+FILE_PROVIDER_SOURCE="ios/MosaicFileProvider/.build/sym/${CONFIGURATION}-iphoneos/MosaicFileProvider.appex"
 FILE_PROVIDER_TMP="/tmp/MosaicFileProvider.appex"
-HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-$IOS_BUILD_DIR/apps/mobile-host/Debug-iphoneos/MosaicMobile.app}"
+HOST_APP_SOURCE="${MOSAIC_HOST_PRODUCT:-$IOS_BUILD_DIR/apps/mobile-host/${CONFIGURATION}-iphoneos/MosaicMobile.app}"
 rm -rf "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 mkdir -p "$RUNNER_TMP_ROOT"
 if [ ! -d "$HOST_APP_SOURCE" ]; then
@@ -217,14 +218,22 @@ if [ ! -f "$OUT_APP/MosaicQtQPA/manifest.json" ]; then
     echo "Qt QPA non incorporato nella root iOS del bundle: $OUT_APP/MosaicQtQPA" >&2
     exit 1
 fi
-python3 "$ROOT/scripts/stage_runtime_providers.py" \
-    --host-app "$OUT_APP" \
-    --catalog-url "$RUNTIME_CATALOG_URL" \
-    --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"
 RUNTIME_PROVIDER_ROOT="$OUT_APP/Mosaic/RuntimeProviders"
+if [ "${MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING:-0}" = "1" ]; then
+    # The XEC-only diagnostic host does not load runtime providers. This
+    # opt-out keeps the benchmark runnable when the external catalog is
+    # unavailable; normal packaging remains fail-closed by default.
+    mkdir -p "$RUNTIME_PROVIDER_ROOT"
+    echo "MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING=1: runtime providers non inclusi."
+else
+    python3 "$ROOT/scripts/stage_runtime_providers.py" \
+        --host-app "$OUT_APP" \
+        --catalog-url "$RUNTIME_CATALOG_URL" \
+        --cache-dir "$RUNTIME_PROVIDER_CACHE_ROOT"
+fi
 
 for slot in "${RUNNER_SLOTS[@]}"; do
-    source_appex="ios/MosaicAOT/.build/sym/Debug-iphoneos/MosaicAOTSlot${slot}.appex"
+    source_appex="ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos/MosaicAOTSlot${slot}.appex"
     if [ ! -d "$source_appex" ]; then
         echo "Prodotto runner Slot${slot} assente: $source_appex" >&2
         exit 1
@@ -453,28 +462,30 @@ fi
 # iOS can only dlopen native providers shipped inside the signed application.
 # Sign every embedded provider/tool before sealing the outer app bundle, then
 # verify each image independently so a partial runtime package cannot ship.
-runtime_image_count=0
-while IFS= read -r runtime_image; do
-    if ! /usr/bin/file -b "$runtime_image" | grep -Fq 'Mach-O'; then
-        continue
-    fi
-    codesign --force --sign "$IDENTITY" --timestamp=none "$runtime_image"
-    codesign --verify --strict --verbose=2 "$runtime_image"
-    runtime_image_count=$((runtime_image_count + 1))
-done < <(find "$RUNTIME_PROVIDER_ROOT" -type f -print | sort)
-if [ "$runtime_image_count" -eq 0 ]; then
-    echo "Nessuna immagine Mach-O nei provider runtime incorporati." >&2
-    exit 1
-fi
-for provider_entry in \
-    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.curl/lib/CurlProvider.dylib" \
-    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-tools/lib/GenericDarwinCLIProvider.dylib" \
-    "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib"; do
-    if [ ! -f "$provider_entry" ]; then
-        echo "Provider runtime bootstrap non incorporato: $provider_entry" >&2
+if [ "${MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING:-0}" != "1" ]; then
+    runtime_image_count=0
+    while IFS= read -r runtime_image; do
+        if ! /usr/bin/file -b "$runtime_image" | grep -Fq 'Mach-O'; then
+            continue
+        fi
+        codesign --force --sign "$IDENTITY" --timestamp=none "$runtime_image"
+        codesign --verify --strict --verbose=2 "$runtime_image"
+        runtime_image_count=$((runtime_image_count + 1))
+    done < <(find "$RUNTIME_PROVIDER_ROOT" -type f -print | sort)
+    if [ "$runtime_image_count" -eq 0 ]; then
+        echo "Nessuna immagine Mach-O nei provider runtime incorporati." >&2
         exit 1
     fi
-done
+    for provider_entry in \
+        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.curl/lib/CurlProvider.dylib" \
+        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-tools/lib/GenericDarwinCLIProvider.dylib" \
+        "$RUNTIME_PROVIDER_ROOT/org.mosaic.runtime.posix-shell/lib/PosixShellProvider.dylib"; do
+        if [ ! -f "$provider_entry" ]; then
+            echo "Provider runtime bootstrap non incorporato: $provider_entry" >&2
+            exit 1
+        fi
+    done
+fi
 
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 for slot in "${RUNNER_SLOTS[@]}"; do

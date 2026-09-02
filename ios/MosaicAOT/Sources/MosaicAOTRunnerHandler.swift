@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-09-02 — run the guest entry point on a dedicated 64 MB guarded stack.
+ * - 2026-09-02 — install an alternate signal stack so guest overflows stay loggable.
+ * - 2026-09-02 — record the faulting PC and the address-space limit in guest crash logs.
  * - 2026-09-01 — reuse LC_MAIN when a prepared guest does not export a `main` symbol.
  * - 2026-09-01 — clear runner-side symbol probe errors before entering guest code.
  * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
@@ -21,7 +24,7 @@ import Foundation
 import MachO
 
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
-nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
+nonisolated(unsafe) private var mosaicCrashOld: [Int32: UnsafeMutableRawPointer] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
 private let mosaicMaxGuestArgumentCount = 256
 private let mosaicMaxGuestArgumentLength = 16 * 1024
@@ -373,8 +376,20 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         to: responseURL
                     )
                     let argc = Int32(argumentStrings.count)
+                    // The extension main thread stack is far smaller than
+                    // what desktop Chromium expects for its browser main
+                    // thread. Enter the guest on a dedicated 64 MB guarded
+                    // stack so deep guest initialization cannot overflow.
+                    let stackNote = String(
+                        format: "[MosaicRunner] stack guest: %.0f MB riservati con guard page\n",
+                        Double(mosaicGuestLargeStackBytes()) / (1024.0 * 1024.0)
+                    )
+                    stackNote.withCString { bytes in
+                        _ = write(STDERR_FILENO, bytes, strlen(bytes))
+                    }
+                    mosaicGuestLogAddressSpaceLimit()
                     let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                        entry(argc, buffer.baseAddress, environ)
+                        mosaicGuestRunOnLargeStack(entry, argc, buffer.baseAddress, environ)
                     }
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
@@ -506,6 +521,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         setvbuf(stderr, nil, _IONBF, 0)
         dup2(crashLogFD, STDOUT_FILENO)
         dup2(crashLogFD, STDERR_FILENO)
+        mosaicGuestInstallAltstack()
         installCrashLogging(to: crashLogFD)
 
         let banner: StaticString = "[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n"
@@ -707,14 +723,23 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
     private func installCrashLogging(to fd: Int32) {
         mosaicCrashLogFD = fd
+        // SA_ONSTACK keeps the handler alive when the guest overflows its
+        // stack: the fault unwinds onto the alternate signal stack instead
+        // of dying with an unloggable double fault.
         for signalNumber in mosaicCrashSignals {
-            mosaicCrashOld[signalNumber] = signal(signalNumber, mosaicCrashHandler)
+            var previous: UnsafeMutableRawPointer?
+            if mosaicGuestSigactionOnstack(signalNumber, mosaicCrashHandler, &previous) == 0 {
+                mosaicCrashOld[signalNumber] = previous
+            }
         }
+        // The siginfo logger overwrites the handlers above and chains back
+        // into mosaicCrashHandler, adding the exact faulting PC to the log.
+        mosaicGuestInstallFaultInfoLogger(mosaicCrashHandler)
     }
 
     private func restoreCrashLogging() {
         for (signalNumber, previous) in mosaicCrashOld {
-            signal(signalNumber, previous)
+            mosaicGuestSigactionRestore(signalNumber, previous)
         }
         mosaicCrashOld.removeAll()
         mosaicCrashLogFD = -1

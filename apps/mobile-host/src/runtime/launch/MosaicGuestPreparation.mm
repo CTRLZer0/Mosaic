@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Module: main executable extraction/signing, dependency patching, exact-minor
- * Qt QPA substitution and generation-bound runner bundle caching.
+ * Qt QPA substitution, MSys refresh from the host build, and generation-bound
+ * runner bundle caching.
  */
 #import "MosaicLaunchInternal.h"
 
@@ -29,7 +30,7 @@ static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dyl
 static NSString* const kDylibCacheVersion = @"22";
 // Bump whenever dependency staging/patch semantics change. Version 42 forces
 // existing runner bundles through the converted-image anchor rewrite.
-static NSString* const kGuestBundleCacheVersion = @"42";
+static NSString* const kGuestBundleCacheVersion = @"43";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
@@ -483,13 +484,20 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
 
     NSUInteger signedDependencyCount = 0;
     NSUInteger qtQPAReplacementCount = 0;
+    NSUInteger msysRefreshCount = 0;
     for (NSURL* fileURL in enumerator) {
         @autoreleasepool {
             NSString* relative = [fileURL.path substringFromIndex:
                 MIN(fileURL.path.length, temporaryBundle.path.length + 1)];
+            const BOOL isMSysImage =
+                [relative hasPrefix:@"Contents/Frameworks/MSys.framework/"] &&
+                [relative.lastPathComponent isEqualToString:@"MSys"];
             if ([relative isEqualToString:executableRelative] ||
                 [relative hasPrefix:@"Contents/Resources/Mosaic/"]) continue;
-            if (reusedPreparedBundle &&
+            // MSys is Mosaic-provided and must always track the current host
+            // build: shim fixes (e.g. stitched oversized reservations) ship in
+            // this binary, so it is refreshed even on reused prepared bundles.
+            if (reusedPreparedBundle && !isMSysImage &&
                 ![relative.lastPathComponent isEqualToString:@"libqcocoa.dylib"] &&
                 ![relative.lastPathComponent isEqualToString:@"qcocoa.dylib"]) continue;
 
@@ -538,6 +546,23 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                     }
                     [fileManager removeItemAtURL:temporaryRoot error:nil];
                     return nil;
+                }
+            }
+
+            if (isMSysImage) {
+                // Refresh MSys from the running host so guest processes always
+                // execute the current Mosaic system-shim build.
+                NSString* runnerMSys = [[NSBundle mainBundle].bundlePath
+                    stringByAppendingPathComponent:@"Frameworks/MSys.framework/MSys"];
+                NSData* msysReplacement = OptionalARM64MachOSlice(runnerMSys);
+                if (msysReplacement != nil) {
+                    image = msysReplacement;
+                    info = MOSAICParseMachO(image, nil);
+                    ++msysRefreshCount;
+                    if (outputHandler != nil) {
+                        outputHandler(
+                            @"[MosaicMSys] aggiornato alla build corrente dell'host");
+                    }
                 }
             }
 

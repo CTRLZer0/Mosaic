@@ -32,6 +32,11 @@ static MosaicNativeDlopen MosaicNativeDlopenImpl;
 static MosaicNativeDlerror MosaicNativeDlerrorImpl;
 static _Thread_local char MosaicSyntheticDlerror[1024];
 static _Thread_local int MosaicSyntheticDlerrorPending;
+// dlerror() must return a char* that stays valid until the next loader call.
+// The native diagnostic is copied here so the signature matches the SDK
+// declaration exactly (char* dlerror(void)); returning it as const char*
+// conflicts with the SDK prototype and fails the MosaicSys build.
+static _Thread_local char MosaicNativeDlerrorCopy[1024];
 
 static void MosaicResolveNativeLoader(void) {
     if (MosaicNativeDlopenImpl == NULL) {
@@ -65,13 +70,17 @@ static void MosaicSetPolicyLoaderError(const char* path) {
 }
 
 __attribute__((visibility("default")))
-const char* dlerror(void) {
+char* dlerror(void) {
     MosaicResolveNativeLoader();
     if (MosaicSyntheticDlerrorPending) {
         MosaicSyntheticDlerrorPending = 0;
         return MosaicSyntheticDlerror;
     }
-    return MosaicNativeDlerrorImpl != NULL ? MosaicNativeDlerrorImpl() : NULL;
+    if (MosaicNativeDlerrorImpl == NULL) return NULL;
+    const char* native = MosaicNativeDlerrorImpl();
+    if (native == NULL) return NULL;
+    snprintf(MosaicNativeDlerrorCopy, sizeof(MosaicNativeDlerrorCopy), "%s", native);
+    return MosaicNativeDlerrorCopy;
 }
 
 __attribute__((visibility("default")))
