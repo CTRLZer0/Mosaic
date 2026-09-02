@@ -207,6 +207,12 @@ static BOOL MosaicInitializeEAGLBackend(MOSAICOpenGLBackendState* backend,
         }
     }
     if (backend.eaglContext == nil) return NO;
+    if (sharedBackend.eaglContext != nil &&
+        backend.eaglContext.sharegroup != sharedBackend.eaglContext.sharegroup) {
+        MosaicLogOpenGLState("EAGL sharegroup mismatch");
+        backend.eaglContext = nil;
+        return NO;
+    }
     backend.backendID = MOSAICGraphicsBackendNativeOpenGLES;
     return YES;
 }
@@ -614,7 +620,7 @@ void MosaicOpenGLContextConfigure(void* contextPointer, void* shareContextPointe
     id shareContext = (__bridge id)shareContextPointer;
     if (context == nil) return;
     objc_setAssociatedObject(context, &kMosaicOpenGLShareContextKey, shareContext,
-                             OBJC_ASSOCIATION_ASSIGN);
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 __attribute__((visibility("default")))
@@ -647,12 +653,12 @@ void MosaicOpenGLContextSetDrawableSize(void* contextPointer, double width, doub
 }
 
 __attribute__((visibility("default")))
-void MosaicOpenGLContextMakeCurrent(void* contextPointer) {
+BOOL MosaicOpenGLContextMakeCurrent(void* contextPointer) {
     id context = (__bridge id)contextPointer;
     MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, YES);
-    if (backend == nil || !MosaicMakeBackendCurrent(backend)) return;
+    if (backend == nil || !MosaicMakeBackendCurrent(backend)) return NO;
+    if (!MosaicCreateFramebufferIfNeeded(backend)) return NO;
     NSThread.currentThread.threadDictionary[kMosaicCurrentBackendThreadKey] = backend;
-    if (!MosaicCreateFramebufferIfNeeded(backend)) return;
 
     typedef void (*BindProc)(MosaicGLenum, MosaicGLuint);
     typedef void (*ViewportProc)(MosaicGLint, MosaicGLint, MosaicGLsizei, MosaicGLsizei);
@@ -662,6 +668,7 @@ void MosaicOpenGLContextMakeCurrent(void* contextPointer) {
         backend, "glViewport");
     if (bindFramebuffer != NULL) bindFramebuffer(kMosaicGLFramebuffer, backend.framebuffer);
     if (viewport != NULL) viewport(0, 0, backend.width, backend.height);
+    return YES;
 }
 
 __attribute__((visibility("default")))
@@ -678,6 +685,16 @@ void MosaicOpenGLContextClearCurrentTarget(void) {
 __attribute__((visibility("default")))
 unsigned int MosaicOpenGLDefaultFramebuffer(void) {
     MOSAICOpenGLBackendState* backend = MosaicCurrentBackend();
+    return backend != nil && backend.framebufferReady ? backend.framebuffer : 0;
+}
+
+__attribute__((visibility("default")))
+unsigned int MosaicOpenGLContextDefaultFramebuffer(void* contextPointer) {
+    id context = (__bridge id)contextPointer;
+    MOSAICOpenGLBackendState* backend = MosaicBackendForContext(context, NO);
+    // Accessors used by QOpenGLContext::defaultFramebufferObject() must never
+    // switch EAGL current state. The FBO is created transactionally by
+    // MosaicOpenGLContextMakeCurrent before Qt can issue rendering commands.
     return backend != nil && backend.framebufferReady ? backend.framebuffer : 0;
 }
 
@@ -716,13 +733,13 @@ void MosaicOpenGLContextFlush(void* contextPointer) {
                  MOSAICGraphicsBackendGetName(backend.backendID));
         MosaicLogOpenGLState(message);
     }
-    MosaicOpenGLContextMakeCurrent(contextPointer);
+    if (!MosaicOpenGLContextMakeCurrent(contextPointer)) return;
     MosaicPublishFramebuffer(backend);
 }
 
 __attribute__((visibility("default")))
 void MosaicOpenGLContextUpdate(void* contextPointer) {
-    MosaicOpenGLContextMakeCurrent(contextPointer);
+    (void)MosaicOpenGLContextMakeCurrent(contextPointer);
 }
 
 __attribute__((visibility("default")))

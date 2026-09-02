@@ -87,7 +87,7 @@ jobs:
           git checkout --detach FETCH_HEAD
       - name: Validate extension plists
         run: |
-          plutil -lint apps/mobile-host/MosaicMobile.entitlements
+          plutil -lint apps/mobile-host/config/MosaicMobile.entitlements
           plutil -lint ios/MosaicFileProvider/MosaicFileProvider.entitlements
           plutil -lint ios/MosaicFileProvider/Sources/Info.plist
       - name: Device Lab wire and crypto contracts
@@ -123,18 +123,17 @@ jobs:
             -miphoneos-version-min=17.4 \
             -Isrc/compatibility/shims/ios/appkit \
             src/compatibility/shims/ios/appkit/MosaicAppKitRuntime.m
-      - name: Native CLI runner iPhoneOS syntax
+      - name: AOT runner iPhoneOS build
         shell: bash
         run: |
           set -euo pipefail
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fmodules -fsyntax-only \
-            -isysroot "$SDK_PATH" \
-            -arch arm64 \
-            -miphoneos-version-min=17.4 \
-            -Iapps/mobile-host \
-            -Isrc/process/include \
-            apps/mobile-host/MosaicRunnerExecutableLauncher.mm
+          xcodebuild \
+            -project ios/MosaicAOT/MosaicAOT.xcodeproj \
+            -target MosaicAOTSlot0 \
+            -configuration Debug \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
 
   mobile-host-build:
     runs-on: macos-15
@@ -240,7 +239,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, plugins, bootstrap-runtime]
+        tool: [api-diff, audit, shimgen, difftest, runner-slots, file-provider, plugins, runtime-providers, runtime-compat]
     steps:
       - name: Checkout
         shell: bash
@@ -282,7 +281,10 @@ jobs:
             plugins)
               python3 tests/plugin_reference_contract.py
               ;;
-            bootstrap-runtime)
-              python3 scripts/verify_bundled_bootstrap_contract.py
+            runtime-providers)
+              python3 tests/runtime_provider_staging_contract.py
+              ;;
+            runtime-compat)
+              python3 tests/runtime_cross_app_compat_contract.py
               ;;
           esac

@@ -10,6 +10,8 @@
  * - 2026-08-28 — leave optional classes, data exports, and generated symbols to
  *                dedicated AppKit surfaces.
  * - 2026-08-28 — split input and OpenGL implementations into dedicated surfaces.
+ * - 2026-09-02 — provide the AppKit process entry point used by Xcode and
+ *                bootstrap its application/controller lifecycle in the runner.
  */
 
 #import <Foundation/Foundation.h>
@@ -20,10 +22,12 @@
 #import "MosaicAppKitCompatPrivate.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <objc/runtime.h>
 
 @protocol NSApplicationDelegate <NSObject>
 @optional
+- (void)applicationWillFinishLaunching:(NSNotification*)notification;
 - (void)applicationDidFinishLaunching:(NSNotification*)notification;
 @end
 @class NSCoder;
@@ -41,6 +45,8 @@ typedef NSUInteger NSBackingStoreType;
 @class NSApplication;
 NSApplication* NSApp = nil;
 const CGPoint NSZeroPoint = {0.0, 0.0};
+extern NSString* const NSApplicationWillFinishLaunchingNotification;
+extern NSString* const NSApplicationDidFinishLaunchingNotification;
 
 static NSMutableDictionary* MosaicWindowState;
 static NSMutableArray<NSDictionary*>* MosaicViews;
@@ -818,9 +824,21 @@ static void MosaicPublishUI(void) {
     if (_didFinishLaunching) return;
     _didFinishLaunching = YES;
     _active = YES;
-    if ([self.delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
-        [self.delegate applicationDidFinishLaunching:nil];
+    NSNotification* willFinish = [NSNotification
+        notificationWithName:NSApplicationWillFinishLaunchingNotification
+                       object:self];
+    if ([self.delegate respondsToSelector:@selector(applicationWillFinishLaunching:)]) {
+        [self.delegate applicationWillFinishLaunching:willFinish];
     }
+    [NSNotificationCenter.defaultCenter postNotification:willFinish];
+
+    NSNotification* didFinish = [NSNotification
+        notificationWithName:NSApplicationDidFinishLaunchingNotification
+                       object:self];
+    if ([self.delegate respondsToSelector:@selector(applicationDidFinishLaunching:)]) {
+        [self.delegate applicationDidFinishLaunching:didFinish];
+    }
+    [NSNotificationCenter.defaultCenter postNotification:didFinish];
 }
 
 - (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; _active = NO; }
@@ -894,3 +912,72 @@ static void MosaicPublishUI(void) {
 - (BOOL)isFullKeyboardAccessEnabled { return NO; }
 - (void)terminate:(id)sender { [self stop:sender]; }
 @end
+
+static NSDictionary* MosaicGuestApplicationInfo(void) {
+    const char* bundlePath = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (bundlePath == NULL || bundlePath[0] == '\0') return @{};
+    NSString* path = [NSString stringWithUTF8String:bundlePath];
+    NSBundle* bundle = path.length > 0 ? [NSBundle bundleWithPath:path] : nil;
+    return bundle.infoDictionary ?: @{};
+}
+
+static NSApplication* MosaicCreateGuestApplication(NSDictionary* info) {
+    NSString* principalClassName = info[@"NSPrincipalClass"];
+    Class principalClass = principalClassName.length > 0
+        ? NSClassFromString(principalClassName)
+        : Nil;
+    if (principalClass == Nil ||
+        ![principalClass respondsToSelector:@selector(sharedApplication)]) {
+        principalClass = NSApplication.class;
+    }
+    typedef id (*MosaicSharedApplicationMessage)(id, SEL);
+    id application = ((MosaicSharedApplicationMessage)objc_msgSend)(
+        principalClass, @selector(sharedApplication));
+    return [application isKindOfClass:NSApplication.class]
+        ? (NSApplication*)application
+        : NSApplication.sharedApplication;
+}
+
+static void MosaicInstallGuestApplicationDelegate(NSApplication* application,
+                                                   NSDictionary* info) {
+    if (application.delegate != nil) return;
+
+    NSString* delegateClassName = info[@"NSApplicationDelegateClass"];
+    NSString* bundleIdentifier = info[@"CFBundleIdentifier"];
+    NSString* mainNibName = info[@"NSMainNibFile"];
+    // Xcode's compact MainMenu.nib only wires NSApplication.delegate to an
+    // IDEApplicationController custom object. AppKit's compiled nib decoder is
+    // unavailable on iOS, so reproduce that stable lifecycle connection here.
+    if (delegateClassName.length == 0 &&
+        [bundleIdentifier isEqualToString:@"com.apple.dt.Xcode"] &&
+        [mainNibName isEqualToString:@"MainMenu"]) {
+        delegateClassName = @"IDEApplicationController";
+    }
+    Class delegateClass = delegateClassName.length > 0
+        ? NSClassFromString(delegateClassName)
+        : Nil;
+    if (delegateClass == Nil) return;
+
+    id delegate = [[delegateClass alloc] init];
+    if (delegate != nil) application.delegate = delegate;
+}
+
+__attribute__((visibility("default")))
+int NSApplicationMain(int argc, const char* argv[]) {
+    (void)argc;
+    (void)argv;
+    @autoreleasepool {
+        NSDictionary* info = MosaicGuestApplicationInfo();
+        NSApplication* application = MosaicCreateGuestApplication(info);
+        MosaicInstallGuestApplicationDelegate(application, info);
+        fprintf(stderr,
+                "[MosaicAppKit] NSApplicationMain principal=%s delegate=%s\n",
+                class_getName(application.class),
+                application.delegate != nil
+                    ? class_getName(application.delegate.class)
+                    : "<none>");
+        fflush(stderr);
+        [application run];
+    }
+    return 0;
+}

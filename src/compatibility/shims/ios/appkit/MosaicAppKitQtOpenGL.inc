@@ -84,7 +84,7 @@ enum {
     MosaicNSOpenGLProfileVersion4_1Core = 0x4100,
 };
 
-extern void MosaicOpenGLContextMakeCurrent(void* context);
+extern BOOL MosaicOpenGLContextMakeCurrent(void* context);
 extern void MosaicOpenGLContextFlush(void* context);
 extern void MosaicOpenGLContextUpdate(void* context);
 extern void MosaicOpenGLContextSetValues(void* context, const int* values, NSInteger parameter);
@@ -308,8 +308,12 @@ static id MosaicOpenGLContextView(id self, SEL _cmd) {
 
 static void MosaicOpenGLContextMakeCurrentIMP(id self, SEL _cmd) {
     (void)_cmd;
-    NSThread.currentThread.threadDictionary[kMosaicCurrentOpenGLContextThreadKey] = self;
-    MosaicOpenGLContextMakeCurrent((__bridge void*)self);
+    if (MosaicOpenGLContextMakeCurrent((__bridge void*)self)) {
+        NSThread.currentThread.threadDictionary[kMosaicCurrentOpenGLContextThreadKey] = self;
+    } else {
+        [NSThread.currentThread.threadDictionary
+            removeObjectForKey:kMosaicCurrentOpenGLContextThreadKey];
+    }
 }
 
 static void MosaicOpenGLContextUpdateIMP(id self, SEL _cmd) {

@@ -69,6 +69,10 @@ std::optional<std::filesystem::path> resolvePath(CommandEnvironment& environment
                                                  std::string_view guestPath,
                                                  bool mayNotExist,
                                                  std::string& error);
+/// Resolves and contains the parent path while preserving the final component.
+/// Use this for operations on a symlink itself rather than on its target.
+std::optional<std::filesystem::path> resolveMutationLeaf(
+    CommandEnvironment& environment, std::string_view guestPath, std::string& error);
 std::string guestPathFor(CommandEnvironment& environment,
                          const std::filesystem::path& hostPath);
 std::optional<std::string> readFileBounded(const std::filesystem::path& path,

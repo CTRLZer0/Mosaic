@@ -55,7 +55,7 @@ def require(text: str, needle: str, owner: Path) -> None:
 def verify_entitlements(root: Path) -> None:
     runner_groups = {f"{GROUP_PREFIX}{slot}" for slot in range(SLOT_COUNT)}
     expected_host_groups = runner_groups | {VFS_GROUP}
-    host_path = root / "apps/mobile-host/MosaicMobile.entitlements"
+    host_path = root / "apps/mobile-host/config/MosaicMobile.entitlements"
     host = read_plist(host_path)
     host_groups = set(host.get("com.apple.security.application-groups", []))
     if host_groups != expected_host_groups:
@@ -114,19 +114,19 @@ def verify_build_packaging(root: Path) -> None:
 
 
 def verify_host_transport(root: Path) -> None:
-    transport = root / "apps/mobile-host/MosaicRunnerTransport.mm"
+    transport = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerTransport.mm"
     transport_text = read_text(transport)
     require(transport_text, "kMosaicRunnerSlotCount = 4", transport)
     require(transport_text, 'return [NSString stringWithFormat:@"group.dev.mosaic.runner.slot%lu"', transport)
     require(transport_text, 'return [NSString stringWithFormat:@"s%lu-g%llu-%@"', transport)
 
-    launch = root / "apps/mobile-host/MosaicLaunch.mm"
+    launch = root / "apps/mobile-host/src/runtime/launch/MosaicLaunch.mm"
     launch_text = read_text(launch)
     require(launch_text, "acquireLeaseForAppKey", launch)
     require(launch_text, "MOSAICValidateGuestArguments(arguments, &error)", launch)
     require(launch_text, "validatedArguments,\n        startedAt", launch)
 
-    execution = root / "apps/mobile-host/MosaicRunnerExecution.mm"
+    execution = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerExecution.mm"
     execution_text = read_text(execution)
     require(execution_text, "MOSAICRunnerTransportKey(lease.slotIndex, lease.generation)", execution)
     require(execution_text, '@"runnerSlot" : @(lease.slotIndex)', execution)
@@ -136,24 +136,24 @@ def verify_host_transport(root: Path) -> None:
     require(execution_text, "QuarantineRunnerLease", execution)
     require(execution_text, "RecycleRunnerLease", execution)
 
-    validation = root / "apps/mobile-host/MosaicLaunchValidation.mm"
+    validation = root / "apps/mobile-host/src/runtime/launch/MosaicLaunchValidation.mm"
     validation_text = read_text(validation)
     require(validation_text, "kMaxGuestArgumentCount = 256", validation)
     require(validation_text, "kMaxGuestArgumentBytes = 128 * 1024", validation)
 
-    input_transport = root / "apps/mobile-host/MosaicInputTransport.mm"
+    input_transport = root / "apps/mobile-host/src/runtime/input/MosaicInputTransport.mm"
     input_text = read_text(input_transport)
     require(input_text, "MOSAICRunnerAppGroupForInputKey(inputKey)", input_transport)
     require(input_text, "MosaicAppendJSONEvent(appGroup, inputKey", input_transport)
     if LEGACY_GROUP in input_text or "MOSAICSendGuestInputEventLegacy" in input_text:
         fail(f"{input_transport}: legacy shared input transport is forbidden")
 
-    coordinator = root / "apps/mobile-host/MosaicRunnerSlotCoordinator.mm"
+    coordinator = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerSlotCoordinator.mm"
     coordinator_text = read_text(coordinator)
     if LEGACY_GROUP in coordinator_text or "dev.mosaic.Mobile.MosaicAOT\"" in coordinator_text:
         fail(f"{coordinator}: legacy single-runner fallback is forbidden")
 
-    signer = root / "apps/mobile-host/MosaicSigner.mm"
+    signer = root / "apps/mobile-host/src/packaging/signing/MosaicSigner.mm"
     signer_text = read_text(signer)
     if LEGACY_GROUP in signer_text or "MosaicAOT.appex" in signer_text:
         fail(f"{signer}: signer must resolve the requested packaged slot only")
@@ -194,7 +194,7 @@ def verify_runner_identity(root: Path) -> None:
 
 
 def verify_desktop_gate(root: Path) -> None:
-    path = root / "apps/mobile-host/MosaicDesktopGuestLaunchCoordinator.mm"
+    path = root / "apps/mobile-host/src/ui/desktop/launch/MosaicDesktopGuestLaunchCoordinator.mm"
     text = read_text(path)
     require(text, "isStrictSlotPackagingAvailable", path)
     require(text, "reserveGuestForAppKey", path)
@@ -215,11 +215,11 @@ def verify_cold_resource_management(root: Path) -> None:
     ):
         require(cmake_text, source, cmake)
 
-    manager_header = root / "apps/mobile-host/MosaicRunnerResourceManager.h"
+    manager_header = root / "apps/mobile-host/include/runtime/runner/MosaicRunnerResourceManager.h"
     manager_header_text = read_text(manager_header)
     require(manager_header_text, "ownerKey:(NSString*)ownerKey", manager_header)
 
-    manager = root / "apps/mobile-host/MosaicRunnerResourceManager.mm"
+    manager = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerResourceManager.mm"
     manager_text = read_text(manager)
     require(manager_text, "NSProcessInfo.processInfo.physicalMemory", manager)
     require(manager_text, "UIApplicationDidReceiveMemoryWarningNotification", manager)
@@ -232,7 +232,7 @@ def verify_cold_resource_management(root: Path) -> None:
     if "prewarm" in manager_text.lower() or "keepwarm" in manager_text.lower():
         fail(f"{manager}: default resource manager must not create a warm-pool dependency")
 
-    control = root / "apps/mobile-host/MosaicRunnerControl.mm"
+    control = root / "apps/mobile-host/src/runtime/runner/MosaicRunnerControl.mm"
     control_text = read_text(control)
     require(control_text, "MOSAICRunnerTransportKeyParse(inputKey", control)
     require(control_text, 'openat(requestFD, "terminate.request"', control)
@@ -250,26 +250,26 @@ def verify_cold_resource_management(root: Path) -> None:
     appkit_input = root / "src/compatibility/shims/ios/appkit/MosaicAppKitInput.m"
     require(read_text(appkit_input), '#import "MosaicRunnerTerminationMonitor.m"', appkit_input)
 
-    desktop = root / "apps/mobile-host/MosaicSceneDesktopExperienceController.mm"
+    desktop = root / "apps/mobile-host/src/ui/desktop/scene/MosaicSceneDesktopExperienceController.mm"
     desktop_text = read_text(desktop)
     require(desktop_text, "requestGuestProcessTerminationWithReason", desktop)
     require(desktop_text, "mosaicRemoveTerminalGuestForEntryID", desktop)
     require(desktop_text, "desktop.scene.", desktop)
     require(desktop_text, "ownerKey:[self mosaicRunnerFocusOwnerKey]", desktop)
 
-    phone = root / "apps/mobile-host/MosaicScenePhoneExperienceController.mm"
+    phone = root / "apps/mobile-host/src/ui/phone/scene/MosaicScenePhoneExperienceController.mm"
     phone_text = read_text(phone)
     require(phone_text, "phone.scene.", phone)
     require(phone_text, "pendingReplacementEntry", phone)
     require(phone_text, "requestGuestProcessTerminationWithReason", phone)
     require(phone_text, "MOSAICGuestDidTerminateNotification", phone)
 
-    main = root / "apps/mobile-host/main.mm"
+    main = root / "apps/mobile-host/src/app/bootstrap/main.mm"
     main_text = read_text(main)
     require(main_text, "MosaicScenePhoneExperienceController", main)
     require(main_text, "MosaicSceneDesktopExperienceController", main)
 
-    perf = root / "apps/mobile-host/MosaicPerformanceCenterController.mm"
+    perf = root / "apps/mobile-host/src/diagnostics/performance/MosaicPerformanceCenterController.mm"
     perf_text = read_text(perf)
     require(perf_text, "MOSAICRunnerResourceStateDidChangeNotification", perf)
     require(perf_text, "sessionSnapshots", perf)

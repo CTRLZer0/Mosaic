@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Offline contracts for shared macOS-guest compatibility fixes.
+
+These checks intentionally target reusable runtime contracts instead of bundle
+identifiers. They cover the failure classes reproduced by PkgToolBox, Electron,
+Cinemax, MemDBG and ChatGPT/Codex logs.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def source(path: str) -> str:
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+class CrossAppCompatibilityContracts(unittest.TestCase):
+    def test_appkit_exports_xcode_application_entry_point(self) -> None:
+        appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m")
+        self.assertIn("int NSApplicationMain(int argc, const char* argv[])", appkit)
+        self.assertIn('getenv("MOSAIC_GUEST_BUNDLE_PATH")', appkit)
+        self.assertIn('info[@"NSPrincipalClass"]', appkit)
+        self.assertIn('@"IDEApplicationController"', appkit)
+        self.assertIn("[application run]", appkit)
+
+    def test_runner_reuses_lc_main_when_main_is_not_exported(self) -> None:
+        runner = source("ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift")
+        self.assertIn('dlsym(handle, "main")', runner)
+        self.assertIn("mosaicLoadedGuestLCMain(executablePath:", runner)
+        self.assertIn("command.cmd == LC_MAIN", runner)
+        self.assertIn("main non esportato; entry point risolto da LC_MAIN", runner)
+        main_probe = runner.index('dlsym(handle, "main")')
+        lc_main_fallback = runner.index(
+            "mosaicLoadedGuestLCMain(executablePath:", main_probe
+        )
+        self.assertLess(main_probe, lc_main_fallback)
+
+    def test_optional_runner_symbol_probe_cannot_leak_dlerror(self) -> None:
+        runner = source("ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift")
+        probe = runner.index('dlsym(handle, "glfwGetError")')
+        guest_argv = runner.index("let argumentStrings", probe)
+        self.assertIn("_ = dlerror()", runner[probe:guest_argv])
+
+        facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
+        self.assertIn("static _Thread_local char MosaicSyntheticDlerror", facade)
+        self.assertIn("char* dlerror(void)", facade)
+        self.assertIn("MosaicSetPolicyLoaderError(path)", facade)
+        self.assertIn("MosaicSetLoaderErrorText(reason)", facade)
+
+    def test_converted_executable_preserves_embedded_framework_anchor(self) -> None:
+        macho = source("apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
+        self.assertIn("RewriteConvertedExecutableAnchors", macho)
+        self.assertIn("command->cmd == LC_RPATH", macho)
+        self.assertIn('@"@executable_path/"', macho)
+        self.assertIn('@"@loader_path/"', macho)
+        self.assertIn("!RewriteConvertedExecutableAnchors(header, error)", macho)
+
+        preparation = source("apps/mobile-host/src/runtime/launch/MosaicGuestPreparation.mm")
+        self.assertIn('kDylibCacheVersion = @"22"', preparation)
+        self.assertIn('kGuestBundleCacheVersion = @"43"', preparation)
+
+    def test_nsevent_local_monitors_cover_fallback_and_fast_input(self) -> None:
+        appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitInput.m")
+        self.assertIn("addLocalMonitorForEventsMatchingMask:(NSUInteger)mask", appkit)
+        self.assertIn("+ (void)removeMonitor:(id)eventMonitor", appkit)
+        apply_index = appkit.index("event = MosaicApplyLocalEventMonitors(event);")
+        dispatch_index = appkit.index("((EventMessage)objc_msgSend)(MosaicEventView, selector, event);")
+        self.assertLess(apply_index, dispatch_index)
+        self.assertIn("if (event == nil) return nil;", appkit)
+
+        fast_input = source("src/compatibility/shims/ios/appkit/MosaicAppKitFastInput.inc")
+        fast_apply = fast_input.index("event = MosaicApplyLocalEventMonitors(event);")
+        fast_dispatch = fast_input.index("((EventMessage)objc_msgSend)(eventView, selector, event);")
+        self.assertLess(fast_apply, fast_dispatch)
+        self.assertIn("selector = MosaicSelectorForEvent(event)", fast_input)
+
+    def test_absolute_guest_traversal_is_canonicalized_but_escape_is_denied(self) -> None:
+        compiler = shutil.which("cc") or shutil.which("clang")
+        if compiler is None:
+            self.skipTest("C compiler unavailable")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = root / "Guest.app"
+            macos = bundle / "Contents" / "MacOS"
+            frameworks = bundle / "Contents" / "Frameworks"
+            outside = root / "Outside"
+            macos.mkdir(parents=True)
+            frameworks.mkdir(parents=True)
+            outside.mkdir()
+            (frameworks / "Inside.dylib").write_bytes(b"inside")
+            (outside / "Outside.dylib").write_bytes(b"outside")
+            (frameworks / "escape").symlink_to(outside, target_is_directory=True)
+
+            harness = root / "sandbox_contract.c"
+            harness.write_text(
+                textwrap.dedent(
+                    r'''
+                    #include <stdio.h>
+                    #include <stdlib.h>
+                    #include "MosaicSandboxFastPath.h"
+
+                    int main(int argc, char** argv) {
+                        if (argc != 4) return 64;
+                        if (setenv("MOSAIC_GUEST_BUNDLE_PATH", argv[1], 1) != 0) return 65;
+                        printf("%d %d\n",
+                            mosaicSandboxFastPathAllowsDynamicLoad(argv[2]),
+                            mosaicSandboxFastPathAllowsDynamicLoad(argv[3]));
+                        return 0;
+                    }
+                    '''
+                ),
+                encoding="utf-8",
+            )
+            executable = root / "sandbox_contract"
+            subprocess.run(
+                [
+                    compiler,
+                    "-std=c11",
+                    "-D_XOPEN_SOURCE=700",
+                    "-I",
+                    str(ROOT / "src/compatibility/shims/ios/system"),
+                    str(harness),
+                    "-o",
+                    str(executable),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+
+            valid = macos / ".." / "Frameworks" / "Inside.dylib"
+            escaped = macos / ".." / "Frameworks" / "escape" / "Outside.dylib"
+            result = subprocess.run(
+                [str(executable), str(bundle), str(valid), str(escaped)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.stdout.strip(), "1 0")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,9 +35,9 @@ static BOOL MosaicIsCompatibilityRuntime(void) {
 @implementation MosaicTerminalDescriptorView
 - (NSDictionary*)mosaicDescription {
     return @{
-        @"type" : self.mosaicType ?: @"terminalOutput",
-        @"text" : self.mosaicText ?: @"",
-        @"placeholder" : self.mosaicPlaceholder ?: @"",
+        @"type" : self.mosaicType != nil ? self.mosaicType : @"terminalOutput",
+        @"text" : self.mosaicText != nil ? self.mosaicText : @"",
+        @"placeholder" : self.mosaicPlaceholder != nil ? self.mosaicPlaceholder : @"",
         @"x" : @(self.frame.origin.x),
         @"y" : @(self.frame.origin.y),
         @"width" : @(self.frame.size.width),
@@ -73,7 +73,7 @@ static BOOL MosaicIsCompatibilityRuntime(void) {
 - (BOOL)acceptsFirstResponder { return YES; }
 
 - (void)keyDown:(NSEvent*)event {
-    NSString* characters = event.characters ?: @"";
+    NSString* characters = event.characters != nil ? event.characters : @"";
     if (event.keyCode == 36 || [characters isEqualToString:@"\r"] ||
         [characters isEqualToString:@"\n"]) {
         NSString* command = [self.terminal.pendingInput copy];
@@ -188,7 +188,9 @@ static BOOL MosaicIsCompatibilityRuntime(void) {
 
 - (void)nativeInputSubmitted:(id)sender {
     (void)sender;
-    NSString* command = self.nativeInputField.stringValue ?: @"";
+    NSString* command = self.nativeInputField.stringValue != nil
+        ? self.nativeInputField.stringValue
+        : @"";
     self.nativeInputField.stringValue = @"";
     [self submitCommandString:command];
 }

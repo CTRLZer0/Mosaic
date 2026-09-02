@@ -154,8 +154,14 @@ std::unique_ptr<process::RuntimeProcess> UserlandSession::createProcess(
     std::vector<std::string> arguments, bool terminal, process::TerminalSize terminalSize) {
     if (!active() || arguments.empty()) return {};
     if (terminal && (terminalSize.columns == 0 || terminalSize.rows == 0)) return {};
-    const auto iterator = runtimeAdapters_.find(runtimeCommandName(arguments.front()));
+    const std::string commandName = runtimeCommandName(arguments.front());
+    const auto iterator = runtimeAdapters_.find(commandName);
     if (iterator == runtimeAdapters_.end() || iterator->second == nullptr) return {};
+
+    // Providers run inside the virtual userland and must not receive the host
+    // spelling of an absolute command path as argv[0]. Keep aliases intact,
+    // but normalize `/usr/bin/node` to the command name used for dispatch.
+    arguments.front() = commandName;
 
     process::RuntimeProcessSpec spec;
     spec.arguments = std::move(arguments);

@@ -7,6 +7,10 @@
  * normalized records directly to QWindowSystemInterface. Pointer records are
  * screen-space so real QPA multi-window presentation can hit-test and capture
  * the correct top-level window without NSEvent/qcocoa.
+ *
+ * The runner executes FreeCAD inside DispatchQueue.main.sync, so GCD's main
+ * queue cannot drain for the lifetime of QApplication::exec(). Wakeups and
+ * retries therefore use the Qt thread's CFRunLoop, not dispatch_get_main_queue.
  */
 #import <Foundation/Foundation.h>
 
@@ -14,10 +18,13 @@
 
 #include <mosaic/core/InputRing.h>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QPointer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QWindow>
 #include <qpa/qwindowsysteminterface.h>
+
+#include <CoreFoundation/CoreFoundation.h>
 
 #include <algorithm>
 #include <atomic>
@@ -148,44 +155,53 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     MosaicInputRing* ring = nullptr;
     size_t ringLength = 0;
     int notifyToken = -1;
-    bool retryScheduled = false;
+    CFRunLoopRef qtLoop = nullptr;
+    CFRunLoopTimerRef timer = nullptr;
+    dispatch_queue_t notifyQueue = nullptr;
     std::shared_ptr<std::atomic_bool> alive = std::make_shared<std::atomic_bool>(true);
     Qt::KeyboardModifiers modifiers = Qt::NoModifier;
     QPointer<QWindow> pointerCapture;
     NSString* appGroup = nil;
     NSString* inputKey = nil;
+    bool attachLogged = false;
+    bool drainInProgress = false;
 
     ~Impl() { stop(); }
 
-    void start() {
-        if (attach()) {
-            drain();
-            return;
-        }
-        scheduleRetry();
+    static void timerFired(CFRunLoopTimerRef, void* info) {
+        auto* self = static_cast<Impl*>(info);
+        if (self == nullptr || !self->alive->load(std::memory_order_acquire)) return;
+        if (self->attach()) self->drain();
     }
 
-    // QEventDispatcherCoreFoundation only captures its CFRunLoop in startingUp(),
-    // after QPlatformIntegration::initialize() returns. A QTimer started here
-    // would CFRunLoopAddTimer on a null loop and SIGSEGV.
-    void scheduleRetry() {
-        if (retryScheduled || !alive->load(std::memory_order_acquire)) return;
-        retryScheduled = true;
-        const auto lifetime = alive;
-        const auto self = shared_from_this();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
-                       dispatch_get_main_queue(), ^{
-            if (!lifetime->load(std::memory_order_acquire)) return;
-            self->retryScheduled = false;
-            if (self->attach()) self->drain();
-            else self->scheduleRetry();
-        });
+    void start() {
+        qtLoop = CFRunLoopGetCurrent();
+        if (notifyQueue == nullptr)
+            notifyQueue = dispatch_queue_create("dev.mosaic.qt.input", DISPATCH_QUEUE_SERIAL);
+        installTimer();
+        if (attach()) drain();
+    }
+
+    void installTimer() {
+        if (timer != nullptr || qtLoop == nullptr) return;
+        CFRunLoopTimerContext context = {0, this, nullptr, nullptr, nullptr};
+        // Interval drain is the reliable path: the runner holds GCD's main
+        // queue for QApplication::exec(), so dispatch_after never runs.
+        timer = CFRunLoopTimerCreate(kCFAllocatorDefault,
+                                     CFAbsoluteTimeGetCurrent() + 0.02,
+                                     0.016, 0, 0, &Impl::timerFired, &context);
+        if (timer != nullptr)
+            CFRunLoopAddTimer(qtLoop, timer, kCFRunLoopCommonModes);
     }
 
     void stop() {
         if (alive) alive->store(false, std::memory_order_release);
-        retryScheduled = false;
         pointerCapture.clear();
+        if (timer != nullptr) {
+            CFRunLoopTimerInvalidate(timer);
+            CFRelease(timer);
+            timer = nullptr;
+        }
         if (ring != nullptr && mosaic_input_ring_is_valid(ring))
             mosaic_input_ring_set_consumer_ready(ring, 0);
         if (notifyToken >= 0) {
@@ -195,6 +211,84 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
         if (ring != nullptr && ringLength != 0) munmap(ring, ringLength);
         ring = nullptr;
         ringLength = 0;
+        qtLoop = nullptr;
+    }
+
+    bool mapRingFile(NSString* path) {
+        const size_t expected = mosaic_input_ring_bytes();
+        int fd = open(path.fileSystemRepresentation, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) {
+            fd = open(path.fileSystemRepresentation,
+                      O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (fd >= 0) {
+                if (ftruncate(fd, static_cast<off_t>(expected)) != 0) {
+                    close(fd);
+                    unlink(path.fileSystemRepresentation);
+                    return false;
+                }
+            } else {
+                fd = open(path.fileSystemRepresentation, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+                if (fd < 0) return false;
+            }
+        }
+
+        struct stat attributes = {};
+        if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
+            attributes.st_size < 0) {
+            close(fd);
+            return false;
+        }
+        if (static_cast<uint64_t>(attributes.st_size) != expected) {
+            if (attributes.st_size == 0 && ftruncate(fd, static_cast<off_t>(expected)) != 0) {
+                close(fd);
+                return false;
+            }
+            if (fstat(fd, &attributes) != 0 ||
+                static_cast<uint64_t>(attributes.st_size) != expected) {
+                close(fd);
+                return false;
+            }
+        }
+
+        void* address = mmap(nullptr, expected, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+        if (address == MAP_FAILED) return false;
+        auto* mapped = static_cast<MosaicInputRing*>(address);
+        if (!mosaic_input_ring_is_valid(mapped)) mosaic_input_ring_initialize(mapped);
+        if (!mosaic_input_ring_is_valid(mapped)) {
+            munmap(address, expected);
+            return false;
+        }
+        ring = mapped;
+        ringLength = expected;
+        return true;
+    }
+
+    void installNotify() {
+        if (notifyToken >= 0 || inputKey.length == 0 || qtLoop == nullptr) return;
+        if (notifyQueue == nullptr)
+            notifyQueue = dispatch_queue_create("dev.mosaic.qt.input", DISPATCH_QUEUE_SERIAL);
+        NSString* wake = [NSString stringWithFormat:@"%s%@", kWakePrefix, inputKey];
+        const auto lifetime = alive;
+        CFRunLoopRef loop = qtLoop;
+        __block Impl* owner = this;
+        if (notify_register_dispatch(wake.UTF8String, &notifyToken, notifyQueue,
+                                     ^(int token) {
+                (void)token;
+                if (!lifetime->load(std::memory_order_acquire) || owner == nullptr ||
+                    loop == nullptr) {
+                    return;
+                }
+                CFRunLoopPerformBlock(loop, kCFRunLoopCommonModes, ^{
+                    if (!lifetime->load(std::memory_order_acquire) || owner == nullptr) return;
+                    if (owner->ring != nullptr)
+                        mosaic_input_ring_consumer_did_wake(owner->ring);
+                    owner->drain();
+                });
+                CFRunLoopWakeUp(loop);
+            }) != NOTIFY_STATUS_OK) {
+            notifyToken = -1;
+        }
     }
 
     bool attach() {
@@ -211,46 +305,25 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
         NSURL* root = [NSFileManager.defaultManager
             containerURLForSecurityApplicationGroupIdentifier:appGroup];
         if (root == nil) return false;
-        NSURL* path = [[[root URLByAppendingPathComponent:@"MosaicRunner/input" isDirectory:YES]
-            URLByAppendingPathComponent:inputKey] URLByAppendingPathExtension:@"ring"];
-        int fd = open(path.fileSystemRepresentation, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) return false;
-
-        struct stat attributes = {};
-        const size_t expected = mosaic_input_ring_bytes();
-        if (fstat(fd, &attributes) != 0 || !S_ISREG(attributes.st_mode) ||
-            attributes.st_size < 0 || static_cast<uint64_t>(attributes.st_size) != expected) {
-            close(fd);
-            return false;
-        }
-        void* address = mmap(nullptr, expected, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        close(fd);
-        if (address == MAP_FAILED) return false;
-        auto* mapped = static_cast<MosaicInputRing*>(address);
-        if (!mosaic_input_ring_is_valid(mapped)) {
-            munmap(address, expected);
-            return false;
-        }
-
-        ring = mapped;
-        ringLength = expected;
-        mosaic_input_ring_set_consumer_ready(ring, 1);
-
-        if (notifyToken < 0) {
-            NSString* wake = [NSString stringWithFormat:@"%s%@", kWakePrefix, inputKey];
-            const auto lifetime = alive;
-            __block Impl* owner = this;
-            if (notify_register_dispatch(wake.UTF8String, &notifyToken,
-                                         dispatch_get_main_queue(), ^(int token) {
-                    (void)token;
-                    if (lifetime->load(std::memory_order_acquire) && owner != nullptr) {
-                        mosaic_input_ring_consumer_did_wake(owner->ring);
-                        owner->drain();
-                    }
-                }) != NOTIFY_STATUS_OK) {
-                notifyToken = -1;
+        NSURL* directory = [[root URLByAppendingPathComponent:@"MosaicRunner" isDirectory:YES]
+            URLByAppendingPathComponent:@"input" isDirectory:YES];
+        [NSFileManager.defaultManager createDirectoryAtURL:directory
+                               withIntermediateDirectories:YES
+                                                attributes:nil
+                                                     error:nil];
+        NSURL* path = [[directory URLByAppendingPathComponent:inputKey]
+            URLByAppendingPathExtension:@"ring"];
+        if (!mapRingFile(path.path)) {
+            if (!attachLogged) {
+                fprintf(stderr, "[MosaicQtQPA] native input ring attach failed key=%s\n",
+                        inputKey.UTF8String);
+                attachLogged = true;
             }
+            return false;
         }
+
+        mosaic_input_ring_set_consumer_ready(ring, 1);
+        installNotify();
         fprintf(stderr, "[MosaicQtQPA] native input ring attached key=%s\n", inputKey.UTF8String);
         return true;
     }
@@ -294,6 +367,11 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
         close(fd);
         unlink(path.fileSystemRepresentation);
         return offset == bytes.size() ? QString::fromUtf8(bytes) : QString{};
+    }
+
+    void flushPendingWindowSystemEvents() const {
+        if (QCoreApplication::instance() != nullptr && !QCoreApplication::closingDown())
+            QWindowSystemInterface::flushWindowSystemEvents();
     }
 
     void dispatchPointerRecord(const MosaicInputRingRecord& record,
@@ -374,15 +452,28 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     }
 
     void drain() {
-        if (ring == nullptr || !mosaic_input_ring_is_valid(ring)) return;
+        if (drainInProgress || ring == nullptr || !mosaic_input_ring_is_valid(ring)) return;
+        drainInProgress = true;
+
         MosaicInputRingRecord record = {};
         size_t drained = 0;
-        while (drained < MOSAIC_INPUT_RING_CAPACITY && mosaic_input_ring_pop(ring, &record)) {
+        while (drained < MOSAIC_INPUT_RING_CAPACITY && ring != nullptr &&
+               mosaic_input_ring_is_valid(ring) && mosaic_input_ring_pop(ring, &record)) {
             dispatchRecord(record);
             ++drained;
+
+            // QWindowSystemInterface delivery is re-entrant: enter/leave, focus or mouse
+            // handlers can close a transient QWindow. Do not leave later ring records
+            // queued against that window; commit each record before resolving the next
+            // target so QPointer capture and QGuiApplication state can observe teardown.
+            flushPendingWindowSystemEvents();
         }
-        if (mosaic_input_ring_pending(ring) == 0)
+
+        if (ring != nullptr && mosaic_input_ring_is_valid(ring) &&
+            mosaic_input_ring_pending(ring) == 0) {
             (void)mosaic_input_ring_prepare_consumer_sleep(ring);
+        }
+        drainInProgress = false;
     }
 };
 

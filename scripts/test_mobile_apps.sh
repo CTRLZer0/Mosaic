@@ -108,14 +108,24 @@ copy_from_device() {
     local source="$1"
     local destination="$2"
     mkdir -p "$(dirname "$destination")"
-    xcrun devicectl device copy from \
-        --device "$DEVICE" \
-        --domain-type appDataContainer \
-        --domain-identifier dev.mosaic.Mobile \
-        --source "$source" \
-        --destination "$destination" \
-        --timeout 60 \
-        --quiet
+    # The host rotates session logs while the copy enumerates Documents/Logs,
+    # which aborts devicectl with NSCocoaErrorDomain 260. Retry transient
+    # rotation races before giving up.
+    local attempt
+    for ((attempt = 1; attempt <= 4; attempt++)); do
+        if xcrun devicectl device copy from \
+            --device "$DEVICE" \
+            --domain-type appDataContainer \
+            --domain-identifier dev.mosaic.Mobile \
+            --source "$source" \
+            --destination "$destination" \
+            --timeout 300 \
+            --quiet; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
 }
 
 pull_snapshot() {

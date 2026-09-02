@@ -26,7 +26,8 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MosaicModules)
 
-option(MOSAIC_BUILD_DBT   "Build the x86_64 dynamic binary translation backend" OFF)
+option(MOSAIC_BUILD_DBT
+    "Build the external MosaicX86-64 translation backend from third_party" OFF)
 option(MOSAIC_BUILD_TESTS "Build test targets" ON)
 option(MOSAIC_BUILD_HOST_TOOLS "Build host-side Mosaic command-line tools" ON)
 option(MOSAIC_BUILD_EXAMPLES "Build example macOS application bundles" ON)
@@ -34,10 +35,24 @@ option(MOSAIC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(MOSAIC_TEST_NATIVE_UI "Run native AppKit tests that require WindowServer" OFF)
 option(MOSAIC_ENABLE_EXPERIMENTAL_JIT
     "Build the archived experimental device-JIT coordinator/provider path" OFF)
-option(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS
-    "Build the iOS 26 ExtensionFoundation terminal process experiment" OFF)
+option(MOSAIC_ENABLE_XEC
+    "Enable the external MosaicXEC execution backend contract" OFF)
+option(MOSAIC_ENABLE_XEC_METAL
+    "Enable MosaicXEC's optional Metal execution target" ${APPLE})
+option(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID
+    "Build the experimental external MosaicAndroid runtime" OFF)
+set(MOSAIC_XEC_SOURCE_DIR "" CACHE PATH
+    "Optional MosaicXEC source checkout; empty uses third_party/MosaicXEC when present or find_package(MosaicXEC CONFIG)")
+set(MOSAIC_ANDROID_SOURCE_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicAndroid" CACHE PATH
+    "MosaicAndroid source checkout; defaults to the pinned private third-party submodule")
 set(MOSAIC_DEVELOPMENT_TEAM "" CACHE STRING
     "Apple development team used to sign the optional iOS host")
+
+if(MOSAIC_ENABLE_XEC)
+    include(MosaicXECDependency)
+    mosaic_resolve_xec_dependency()
+endif()
 
 if(MOSAIC_BUILD_TESTS)
     enable_testing()
@@ -62,11 +77,50 @@ add_subdirectory(src/windowserver)
 add_subdirectory(src/graphics)
 add_subdirectory(src/media)
 add_subdirectory(src/exec)
+if(MOSAIC_ENABLE_XEC)
+    add_subdirectory(src/xec)
+endif()
 add_subdirectory(src/aot)
 if(MOSAIC_ENABLE_EXPERIMENTAL_JIT)
     add_subdirectory(src/mosaicjit)
 endif()
+if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+    get_filename_component(_mosaic_android_source
+        "${MOSAIC_ANDROID_SOURCE_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(NOT EXISTS "${_mosaic_android_source}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "MosaicAndroid external source is missing at '${_mosaic_android_source}'. "
+            "Initialize third_party/MosaicAndroid or set MOSAIC_ANDROID_SOURCE_DIR to a local checkout.")
+    endif()
+
+    # Mosaic owns integration tests. The external repository contributes only
+    # the Android runtime target and consumes Mosaic's already-created host
+    # contracts at the same build insertion point used by the original PR.
+    set(MOSAIC_ANDROID_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(
+        "${_mosaic_android_source}"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/MosaicAndroid"
+        EXCLUDE_FROM_ALL)
+    if(NOT TARGET mosaic::android)
+        message(FATAL_ERROR
+            "MosaicAndroid was added but did not export the mosaic::android target")
+    endif()
+endif()
 add_subdirectory(src/runtime)
+
+# x86-64 translation is owned by CTRLZer0/MosaicX86-64. Mosaic keeps only the
+# reusable host contracts consumed by that frontend and builds the pinned
+# third-party checkout in-tree when requested.
+if(MOSAIC_BUILD_DBT)
+    set(MOSAIC_X86_SOURCE_DIR
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MosaicX86-64")
+    if(NOT EXISTS "${MOSAIC_X86_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "MosaicX86-64 third-party source is missing. Run: git submodule update --init third_party/MosaicX86-64")
+    endif()
+    add_subdirectory("${MOSAIC_X86_SOURCE_DIR}"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/MosaicX86-64" EXCLUDE_FROM_ALL)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_subdirectory(apps/mobile-host)
@@ -95,14 +149,16 @@ if(MOSAIC_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     add_subdirectory(examples/window)
 endif()
 
-if(MOSAIC_BUILD_DBT)
-    add_subdirectory(src/dbt)
-endif()
-
 if(MOSAIC_BUILD_TESTS)
     add_subdirectory(tests/unit)
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/GraphicsBackendTests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/IPCCompatibilityTests.cmake")
+    if(MOSAIC_ENABLE_XEC)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/XECIntegrationTests.cmake")
+    endif()
+    if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
+        include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/AndroidIntegrationTests.cmake")
+    endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME plugin_reference_contracts

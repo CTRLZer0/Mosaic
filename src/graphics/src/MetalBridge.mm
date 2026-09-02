@@ -8,6 +8,7 @@
  * MoltenVK and Dawn framework discovery without hard runtime dependencies.
  * Also exposes Apple presentation-transport availability to the portable policy.
  * Changelog:
+ * - 2026-09-01: own one process-wide native Metal device for graphics/compute reuse.
  * - 2026-08-30: keep MoltenVK/Dawn provider images distinct from MVK/MWG guest facades.
  * - 2026-08-30: detect live MWG guest-facade readiness without a link-time cycle.
  * - 2026-08-30: add MetalLayer/IOSurface/DirectLayer presentation probes.
@@ -20,6 +21,7 @@
 #import <Metal/Metal.h>
 
 #include <mosaic/graphics/GraphicsBridge.h>
+#include <mosaic/graphics/GraphicsBackendC.h>
 #include <mosaic/graphics/PresentationBridge.h>
 
 #include <dlfcn.h>
@@ -29,6 +31,11 @@
 
 namespace mosaic::graphics {
 namespace {
+
+id<MTLDevice> sharedMetalDevice() {
+    static id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    return device;
+}
 
 void* openFrameworkAtPath(NSString* path) {
     if (path.length == 0) return nullptr;
@@ -65,13 +72,25 @@ void* handleForLoadedProviderSymbol(const char* symbolName, NSString* guestFacad
     void* symbol = dlsym(RTLD_DEFAULT, symbolName);
     if (symbol == nullptr || symbolComesFromBinary(symbol, guestFacadeBinary)) return nullptr;
 
+    // Static/unit-test links can place a guest facade and the graphics bridge
+    // in the same Mach-O instead of their production frameworks. Never reopen
+    // that image as a provider: resolution would return the facade again and
+    // recurse forever (for example vkEnumerateInstanceVersion -> MVK -> self).
+    Dl_info symbolInfo = {};
+    Dl_info mosaicInfo = {};
+    if (dladdr(symbol, &symbolInfo) != 0 &&
+        dladdr(reinterpret_cast<const void*>(&MOSAICGraphicsResolveBackendSymbol),
+               &mosaicInfo) != 0 &&
+        symbolInfo.dli_fbase == mosaicInfo.dli_fbase) {
+        return nullptr;
+    }
+
     // Do not keep RTLD_DEFAULT as the provider handle. Once a guest facade is
     // loaded it exports the same public names and would win later dlsym calls,
     // creating a self-recursive dispatch loop. Re-open the exact image that
     // supplied the already-loaded provider symbol instead.
-    Dl_info info = {};
-    if (dladdr(symbol, &info) == 0 || info.dli_fname == nullptr) return nullptr;
-    return dlopen(info.dli_fname, RTLD_LAZY | RTLD_LOCAL);
+    if (symbolInfo.dli_fname == nullptr) return nullptr;
+    return dlopen(symbolInfo.dli_fname, RTLD_LAZY | RTLD_LOCAL);
 }
 
 void* metalHandle() {
@@ -167,13 +186,12 @@ bool hasSymbols(void* handle, std::initializer_list<std::string_view> symbols) {
 
 }  // namespace
 
-void* GraphicsBridge::forwardMetalDevice() {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    return (__bridge void*)device;
+void* GraphicsBridge::nativeMetalDevice() {
+    return (__bridge void*)sharedMetalDevice();
 }
 
 bool GraphicsBridge::nativeMetalAvailable() {
-    return metalHandle() != nullptr && MTLCreateSystemDefaultDevice() != nil;
+    return metalHandle() != nullptr && sharedMetalDevice() != nil;
 }
 
 bool GraphicsBridge::nativeOpenGLESAvailable() {

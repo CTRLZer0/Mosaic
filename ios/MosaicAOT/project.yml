@@ -9,6 +9,7 @@ settings:
     SWIFT_VERSION: "6.0"
     DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
+    SWIFT_OBJC_BRIDGING_HEADER: Sources/MosaicAOTRunner-Bridging-Header.h
 
 targetTemplates:
   MosaicAOTRunner:

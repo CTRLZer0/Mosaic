@@ -128,6 +128,18 @@ class QtQpaBundleStagingContracts(unittest.TestCase):
             self.assertIn("hash", str(raised.exception))
             self.assertTrue(payload.is_file())
 
+    def test_mobile_packaging_refreshes_qpa_before_reusing_host(self) -> None:
+        script = (ROOT / "scripts" / "build_mobile_host.sh").read_text(encoding="utf-8")
+        refresh = 'cmake --build "$IOS_BUILD_DIR" \\\n    --target mosaic_qt_qpa_facades \\\n    --config "$CONFIGURATION"'
+        self.assertIn(refresh, script)
+        refresh_offset = script.index(refresh)
+        skip_offset = script.index('if [ "${MOSAIC_SKIP_HOST_BUILD:-0}" = "1" ]')
+        self.assertLess(
+            refresh_offset,
+            skip_offset,
+            "the exact-minor QPA package must be refreshed before a cached host is reused",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

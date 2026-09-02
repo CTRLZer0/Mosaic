@@ -817,14 +817,18 @@ void glViewport(GLint x, GLint y, GLsizei width, GLsizei height) {
 }
 
 __attribute__((visibility("default")))
-void glBindFramebuffer(GLenum target, GLuint framebuffer) {
+void MosaicOpenGLBindFramebuffer(GLenum target, GLuint framebuffer) {
     typedef void (*MosaicProc)(GLenum, GLuint);
-    static MosaicProc proc;
-    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glBindFramebuffer");
+    MosaicProc proc = (MosaicProc)MosaicOpenGLESResolve("glBindFramebuffer");
     if (proc != NULL) {
         const GLuint actual = framebuffer == 0 ? MosaicOpenGLDefaultFramebuffer() : framebuffer;
         proc(target, actual);
     }
+}
+
+__attribute__((visibility("default")))
+void glBindFramebuffer(GLenum target, GLuint framebuffer) {
+    MosaicOpenGLBindFramebuffer(target, framebuffer);
 }
 
 static char* MosaicReplaceAllOwned(char* source, const char* needle, const char* replacement) {
@@ -918,11 +922,10 @@ static char* MosaicTranslateGLSLSource(const char* source) {
 }
 
 __attribute__((visibility("default")))
-void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
-                    const GLint* lengths) {
+void MosaicOpenGLShaderSource(GLuint shader, GLsizei count, const char* const* strings,
+                              const GLint* lengths) {
     typedef void (*MosaicProc)(GLuint, GLsizei, const char* const*, const GLint*);
-    static MosaicProc proc;
-    if (proc == NULL) proc = (MosaicProc)MosaicOpenGLESResolve("glShaderSource");
+    MosaicProc proc = (MosaicProc)MosaicOpenGLESResolve("glShaderSource");
     if (proc == NULL || strings == NULL || count <= 0) return;
     const char** translated = (const char**)calloc((size_t)count, sizeof(char*));
     char** owned = (char**)calloc((size_t)count, sizeof(char*));
@@ -946,6 +949,12 @@ void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
     for (GLsizei index = 0; index < count; ++index) free(owned[index]);
     free(owned);
     free(translated);
+}
+
+__attribute__((visibility("default")))
+void glShaderSource(GLuint shader, GLsizei count, const char* const* strings,
+                    const GLint* lengths) {
+    MosaicOpenGLShaderSource(shader, count, strings, lengths);
 }
 
 #undef MOSAIC_FORWARD_VOID

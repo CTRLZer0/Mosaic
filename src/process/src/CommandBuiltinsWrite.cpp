@@ -68,21 +68,6 @@ std::string randomToken() {
     return token;
 }
 
-std::optional<std::filesystem::path> resolveMutationLeaf(CommandEnvironment& environment,
-                                                         std::string_view guestPath,
-                                                         std::string& error) {
-    std::filesystem::path requested{std::string(guestPath)};
-    if (requested.empty() || requested.filename().empty()) {
-        error = "invalid destination path";
-        return std::nullopt;
-    }
-    std::filesystem::path parent = requested.parent_path();
-    if (parent.empty()) parent = ".";
-    const auto resolvedParent = resolvePath(environment, parent.string(), false, error);
-    if (!resolvedParent.has_value()) return std::nullopt;
-    return (*resolvedParent / requested.filename()).lexically_normal();
-}
-
 }  // namespace
 
 std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
@@ -377,7 +362,10 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
         const auto normalized = normalizedEnvironment(environment, normalizationError);
         if (!normalized.has_value()) return failure(kIoError, "mv: " + normalizationError);
         std::string error;
-        const auto source = resolvePath(environment, operands[0], false, error);
+        // Preserve the source leaf itself when it is a symlink. Canonicalizing
+        // it here would move the link target instead of the link, which breaks
+        // the atomic `ln -s pending && mv -Tf pending current` installer idiom.
+        const auto source = resolveMutationLeaf(environment, operands[0], error);
         if (!source.has_value()) return failure(1, "mv: " + error);
         if (samePath(*source, normalized->root)) return failure(1, "mv: refusing to move Mosaic command root");
 
@@ -388,7 +376,9 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
         if (samePath(*destination, normalized->root)) return failure(1, "mv: refusing to replace Mosaic command root");
 
         std::error_code ec;
-        const bool sourceIsDirectory = std::filesystem::is_directory(*source, ec);
+        const auto sourceStatus = std::filesystem::symlink_status(*source, ec);
+        if (ec) return mutateFailure("mv", operands[0], ec);
+        const bool sourceIsDirectory = std::filesystem::is_directory(sourceStatus);
         ec.clear();
         if (!noTargetDirectory && std::filesystem::is_directory(*destination, ec)) {
             *destination /= source->filename();

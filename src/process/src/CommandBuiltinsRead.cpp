@@ -117,7 +117,9 @@ std::optional<CommandResult> runReadBuiltin(const CommandRuntime& runtime,
     if (name == "readlink" || name == "realpath" || name == "stat") {
         if (argv.size() != 2) return failure(kUsageError, name + ": expected one path");
         std::string error;
-        const auto path = resolvePath(environment, argv[1], false, error);
+        const auto path = name == "realpath"
+            ? resolvePath(environment, argv[1], false, error)
+            : resolveMutationLeaf(environment, argv[1], error);
         if (!path.has_value()) return failure(1, name + ": " + error);
         std::error_code ec;
         CommandResult result;

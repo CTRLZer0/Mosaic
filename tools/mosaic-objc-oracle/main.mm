@@ -336,7 +336,7 @@ std::vector<SemanticCandidate> inferSemanticCandidates(const std::set<Query>& qu
 
     std::map<Query, SemanticCandidate> candidates;
     for (const auto& [query, method] : resolvedQueries) {
-        candidates.emplace(query, SemanticCandidate{method});
+        candidates.emplace(query, SemanticCandidate{method, "unsupported", "", "", 0, 0});
     }
 
     // A state pair is a candidate relationship, not proof. Add both sides so
@@ -345,10 +345,10 @@ std::vector<SemanticCandidate> inferSemanticCandidates(const std::set<Query>& qu
     for (const auto& [key, pair] : statePairs) {
         const auto slot = stateSlots.find(key);
         if (slot == stateSlots.end()) continue;
-        SemanticCandidate getter{pair.getter};
+        SemanticCandidate getter{pair.getter, "unsupported", "", "", 0, 0};
         getter.strategy = "state-get";
         getter.stateSlot = slot->second;
-        SemanticCandidate setter{pair.setter};
+        SemanticCandidate setter{pair.setter, "unsupported", "", "", 0, 0};
         setter.strategy = "state-set";
         setter.stateSlot = slot->second;
         setter.argumentIndex = 2;

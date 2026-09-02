@@ -179,7 +179,17 @@ int main() {
             mosaic::xpc::mosaic_xpc_connection_create_mach_service(
                 "com.apple.virtual-xpc", nullptr, 0);
         assert(client != nullptr);
+        xpc_connection_set_event_handler(client, ^(xpc_object_t) {});
+        xpc_connection_activate(client);
+        xpc_connection_cancel(client);
         xpc_release(client);
+        xpc_connection_set_event_handler(listener, ^(xpc_object_t event) {
+            if (xpc_get_type(event) == XPC_TYPE_CONNECTION) {
+                xpc_connection_cancel((xpc_connection_t)event);
+            }
+        });
+        xpc_connection_activate(listener);
+        xpc_connection_cancel(listener);
         xpc_release(listener);
     }
     xpcBridge.unregisterXPCEndpoint("dev.mosaic.virtual-xpc");

@@ -5,6 +5,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: loads prepared guest images and provides their process ABI bridge.
  * Changelog:
+ * - 2026-09-02 — run the guest entry point on a dedicated 64 MB guarded stack.
+ * - 2026-09-02 — install an alternate signal stack so guest overflows stay loggable.
+ * - 2026-09-02 — record the faulting PC and the address-space limit in guest crash logs.
+ * - 2026-09-01 — reuse LC_MAIN when a prepared guest does not export a `main` symbol.
+ * - 2026-09-01 — clear runner-side symbol probe errors before entering guest code.
  * - 2026-08-29 — validate/forward guest argv and remove universal Chromium diagnostic flags.
  * - 2026-08-29 — wipe private runner state per generation and terminate after terminal response.
  * - 2026-08-29 — bind requests and transport environment to the signed slot identity/generation.
@@ -16,9 +21,10 @@
 
 import Darwin
 import Foundation
+import MachO
 
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
-nonisolated(unsafe) private var mosaicCrashOld: [Int32: (@convention(c) (Int32) -> Void)?] = [:]
+nonisolated(unsafe) private var mosaicCrashOld: [Int32: UnsafeMutableRawPointer] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
 private let mosaicMaxGuestArgumentCount = 256
 private let mosaicMaxGuestArgumentLength = 16 * 1024
@@ -96,6 +102,63 @@ private final class MainThreadProbe: @unchecked Sendable {
         stopped = true
         lock.unlock()
     }
+}
+
+private func mosaicCanonicalPath(_ path: String) -> String {
+    var storage = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let resolved: String? = storage.withUnsafeMutableBufferPointer { buffer in
+        guard let base = buffer.baseAddress else { return nil }
+        return path.withCString { source in
+            guard realpath(source, base) != nil else { return nil }
+            return String(cString: base)
+        }
+    }
+    return resolved ?? URL(fileURLWithPath: path).standardizedFileURL.path
+}
+
+private func mosaicLCMainEntryPoint(
+    from imageHeader: UnsafePointer<mach_header>
+) -> UnsafeMutableRawPointer? {
+    guard imageHeader.pointee.magic == MH_MAGIC_64 else { return nil }
+
+    let rawHeader = UnsafeRawPointer(imageHeader)
+    let header64 = rawHeader.assumingMemoryBound(to: mach_header_64.self)
+    var cursor = rawHeader.advanced(by: MemoryLayout<mach_header_64>.size)
+    var remaining = Int(header64.pointee.sizeofcmds)
+
+    for _ in 0..<Int(header64.pointee.ncmds) {
+        guard remaining >= MemoryLayout<load_command>.size else { return nil }
+        let command = cursor.assumingMemoryBound(to: load_command.self).pointee
+        let commandSize = Int(command.cmdsize)
+        guard commandSize >= MemoryLayout<load_command>.size,
+              commandSize <= remaining
+        else { return nil }
+
+        if command.cmd == LC_MAIN {
+            guard commandSize >= MemoryLayout<entry_point_command>.size else { return nil }
+            let entry = cursor.assumingMemoryBound(to: entry_point_command.self).pointee
+            guard entry.entryoff > 0, entry.entryoff <= UInt64(Int.max) else { return nil }
+            return UnsafeMutableRawPointer(
+                mutating: rawHeader.advanced(by: Int(entry.entryoff))
+            )
+        }
+
+        cursor = cursor.advanced(by: commandSize)
+        remaining -= commandSize
+    }
+    return nil
+}
+
+private func mosaicLoadedGuestLCMain(executablePath: String) -> UnsafeMutableRawPointer? {
+    let canonicalTarget = mosaicCanonicalPath(executablePath)
+    for index in 0..<_dyld_image_count() {
+        guard let imageName = _dyld_get_image_name(index),
+              let imageHeader = _dyld_get_image_header(index),
+              mosaicCanonicalPath(String(cString: imageName)) == canonicalTarget
+        else { continue }
+        return mosaicLCMainEntryPoint(from: imageHeader)
+    }
+    return nil
 }
 
 private func mosaicResidentMemoryMB() -> UInt64 {
@@ -250,8 +313,29 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         startedAt: startedAt,
                         to: responseURL
                     )
-                    guard let symbol = dlsym(handle, "main") else {
-                        throw self.runnerError("Il guest non esporta il simbolo main.")
+
+                    var usedLCMain = false
+                    let symbol: UnsafeMutableRawPointer
+                    if let exportedMain = dlsym(handle, "main") {
+                        symbol = exportedMain
+                    } else {
+                        // Clear the failed dlsym diagnostic before falling back.
+                        // A guest must never inherit loader state produced by a
+                        // runner-side optional symbol probe.
+                        _ = dlerror()
+                        guard let lcMain = mosaicLoadedGuestLCMain(executablePath: executableURL.path) else {
+                            throw self.runnerError(
+                                "Il guest non espone main né un LC_MAIN valido."
+                            )
+                        }
+                        symbol = lcMain
+                        usedLCMain = true
+                    }
+                    if usedLCMain {
+                        let diagnostic = "[MosaicRunner] main non esportato; entry point risolto da LC_MAIN\n"
+                        diagnostic.withCString { bytes in
+                            _ = write(STDERR_FILENO, bytes, strlen(bytes))
+                        }
                     }
 
                     typealias GuestMain = @convention(c) (
@@ -263,9 +347,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         UnsafeMutablePointer<UnsafePointer<CChar>?>?
                     ) -> Int32
                     let entry = unsafeBitCast(symbol, to: GuestMain.self)
-                    let glfwGetError = dlsym(handle, "glfwGetError").map {
+                    let glfwSymbol = dlsym(handle, "glfwGetError")
+                    let glfwGetError = glfwSymbol.map {
                         unsafeBitCast($0, to: GuestGLFWGetError.self)
                     }
+                    // Missing optional diagnostics are normal. Keep the guest's
+                    // first dlerror() deterministic and independent of the runner.
+                    _ = dlerror()
 
                     let argumentStrings = [executableURL.path] + guestArguments
                     var arguments: [UnsafeMutablePointer<CChar>?] = []
@@ -288,8 +376,20 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         to: responseURL
                     )
                     let argc = Int32(argumentStrings.count)
+                    // The extension main thread stack is far smaller than
+                    // what desktop Chromium expects for its browser main
+                    // thread. Enter the guest on a dedicated 64 MB guarded
+                    // stack so deep guest initialization cannot overflow.
+                    let stackNote = String(
+                        format: "[MosaicRunner] stack guest: %.0f MB riservati con guard page\n",
+                        Double(mosaicGuestLargeStackBytes()) / (1024.0 * 1024.0)
+                    )
+                    stackNote.withCString { bytes in
+                        _ = write(STDERR_FILENO, bytes, strlen(bytes))
+                    }
+                    mosaicGuestLogAddressSpaceLimit()
                     let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                        entry(argc, buffer.baseAddress, environ)
+                        mosaicGuestRunOnLargeStack(entry, argc, buffer.baseAddress, environ)
                     }
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
@@ -421,6 +521,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         setvbuf(stderr, nil, _IONBF, 0)
         dup2(crashLogFD, STDOUT_FILENO)
         dup2(crashLogFD, STDERR_FILENO)
+        mosaicGuestInstallAltstack()
         installCrashLogging(to: crashLogFD)
 
         let banner: StaticString = "[MosaicRunner] stream attivo: stdout/stderr del guest canalizzati\n"
@@ -622,14 +723,23 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
     private func installCrashLogging(to fd: Int32) {
         mosaicCrashLogFD = fd
+        // SA_ONSTACK keeps the handler alive when the guest overflows its
+        // stack: the fault unwinds onto the alternate signal stack instead
+        // of dying with an unloggable double fault.
         for signalNumber in mosaicCrashSignals {
-            mosaicCrashOld[signalNumber] = signal(signalNumber, mosaicCrashHandler)
+            var previous: UnsafeMutableRawPointer?
+            if mosaicGuestSigactionOnstack(signalNumber, mosaicCrashHandler, &previous) == 0 {
+                mosaicCrashOld[signalNumber] = previous
+            }
         }
+        // The siginfo logger overwrites the handlers above and chains back
+        // into mosaicCrashHandler, adding the exact faulting PC to the log.
+        mosaicGuestInstallFaultInfoLogger(mosaicCrashHandler)
     }
 
     private func restoreCrashLogging() {
         for (signalNumber, previous) in mosaicCrashOld {
-            signal(signalNumber, previous)
+            mosaicGuestSigactionRestore(signalNumber, previous)
         }
         mosaicCrashOld.removeAll()
         mosaicCrashLogFD = -1

@@ -23,9 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern void MosaicOpenGLContextMakeCurrent(void* contextPointer);
+extern BOOL MosaicOpenGLContextMakeCurrent(void* contextPointer);
 extern void* MosaicOpenGLESResolve(const char* name);
-extern unsigned int MosaicOpenGLDefaultFramebuffer(void);
+extern unsigned int MosaicOpenGLContextDefaultFramebuffer(void* contextPointer);
 
 typedef unsigned int MosaicGLenum;
 typedef unsigned int MosaicGLuint;
@@ -54,8 +54,6 @@ static char kMosaicQPAOpenGLSurfaceStateKey;
     size_t nextSurface;
     uint32_t width;
     uint32_t height;
-    uint64_t lastPixelHash;
-    BOOL lastPixelHashValid;
     IOSurfaceID lastSurfaceID;
     CFAbsoluteTime lastFrameTime;
     BOOL loggedReady;
@@ -113,7 +111,6 @@ static void MosaicQPAResetSurfaces(MOSAICQPAOpenGLSurfaceState* state) {
     }
     state->nextSurface = 0;
     state->lastSurfaceID = 0;
-    state->lastPixelHashValid = NO;
 }
 
 static BOOL MosaicQPAEnsureSurfaces(MOSAICQPAOpenGLSurfaceState* state,
@@ -156,15 +153,6 @@ static CFTimeInterval MosaicQPAFrameInterval(void) {
         else if (thermal == NSProcessInfoThermalStateCritical) interval = 1.0 / 8.0;
     }
     return interval;
-}
-
-static uint64_t MosaicQPAHashPixels(const uint8_t* pixels, size_t byteCount) {
-    uint64_t hash = 1469598103934665603ULL;
-    for (size_t index = 0; index < byteCount; index += 16) {
-        hash ^= pixels[index];
-        hash *= 1099511628211ULL;
-    }
-    return hash;
 }
 
 static BOOL MosaicQPACopyRGBAIntoSurface(MOSAICQPAOpenGLSurfaceState* state,
@@ -221,7 +209,7 @@ uint32_t MosaicOpenGLContextCopyFrameToIOSurface(void* contextPointer,
         return (uint32_t)state->lastSurfaceID;
     }
 
-    MosaicOpenGLContextMakeCurrent(contextPointer);
+    if (!MosaicOpenGLContextMakeCurrent(contextPointer)) return 0;
     MosaicGLBindFramebufferProc bindFramebuffer =
         (MosaicGLBindFramebufferProc)MosaicOpenGLESResolve("glBindFramebuffer");
     MosaicGLReadPixelsProc readPixels =
@@ -238,22 +226,14 @@ uint32_t MosaicOpenGLContextCopyFrameToIOSurface(void* contextPointer,
         state->readbackCapacity = byteCount;
     }
 
-    bindFramebuffer(kMosaicGLFramebuffer, MosaicOpenGLDefaultFramebuffer());
+    bindFramebuffer(kMosaicGLFramebuffer,
+                    MosaicOpenGLContextDefaultFramebuffer(contextPointer));
     readPixels(0, 0, (MosaicGLsizei)requestedWidth, (MosaicGLsizei)requestedHeight,
                kMosaicGLRGBA, kMosaicGLUnsignedByte, state->readbackPixels);
-
-    const uint64_t hash = MosaicQPAHashPixels(state->readbackPixels, byteCount);
-    if (state->lastPixelHashValid && hash == state->lastPixelHash &&
-        state->lastSurfaceID != 0) {
-        state->lastFrameTime = now;
-        return (uint32_t)state->lastSurfaceID;
-    }
 
     IOSurfaceRef surface = state->surfaces[state->nextSurface];
     if (!MosaicQPACopyRGBAIntoSurface(state, surface, requestedWidth, requestedHeight)) return 0;
     state->nextSurface = (state->nextSurface + 1u) % 2u;
-    state->lastPixelHash = hash;
-    state->lastPixelHashValid = YES;
     state->lastSurfaceID = IOSurfaceGetID(surface);
     state->lastFrameTime = now;
     if (!state->loggedReady && state->lastSurfaceID != 0) {

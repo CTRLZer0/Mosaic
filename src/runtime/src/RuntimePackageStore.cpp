@@ -61,7 +61,8 @@ std::filesystem::path RuntimePackageStore::packageVersionRoot(
 }
 
 Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manifest,
-                                            const std::filesystem::path& stagingDirectory) {
+                                            const std::filesystem::path& stagingDirectory,
+                                            bool replaceExisting) {
     const auto validation = validateRuntimePackageManifest(manifest);
     if (!validation) return validation;
     if (!validComponent(manifest.packageID) || !validComponent(manifest.version)) {
@@ -94,11 +95,34 @@ Status RuntimePackageStore::installVerified(const RuntimePackageManifest& manife
     const auto destination = packageVersionRoot(manifest.packageID, manifest.version);
     std::filesystem::create_directories(destination.parent_path(), ec);
     if (ec) return Status::error(StatusCode::InternalError, "cannot create runtime version directory");
-    if (std::filesystem::exists(destination, ec)) {
+    const bool destinationExists = std::filesystem::exists(destination, ec);
+    if (ec) {
+        return Status::error(StatusCode::InternalError, "cannot inspect runtime version directory");
+    }
+    if (destinationExists && !replaceExisting) {
         return Status::error(StatusCode::InvalidFormat, "runtime version is already installed");
     }
+
+    std::filesystem::path replaced;
+    if (destinationExists) {
+        replaced = destination.string() + ".replaced-" + randomSuffix();
+        std::filesystem::rename(destination, replaced, ec);
+        if (ec) {
+            return Status::error(StatusCode::InternalError,
+                                 "cannot stage existing runtime version for replacement");
+        }
+    }
     std::filesystem::rename(staged, destination, ec);
-    if (ec) return Status::error(StatusCode::InternalError, "cannot finalize verified runtime package");
+    if (ec) {
+        if (!replaced.empty()) {
+            std::error_code rollbackError;
+            std::filesystem::rename(replaced, destination, rollbackError);
+        }
+        return Status::error(StatusCode::InternalError, "cannot finalize verified runtime package");
+    }
+    if (!replaced.empty()) {
+        std::filesystem::remove_all(replaced, ec);
+    }
     return Status::ok();
 }
 

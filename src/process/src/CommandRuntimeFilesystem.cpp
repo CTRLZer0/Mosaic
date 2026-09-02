@@ -88,6 +88,20 @@ std::optional<std::filesystem::path> resolvePath(CommandEnvironment& environment
     return resolved;
 }
 
+std::optional<std::filesystem::path> resolveMutationLeaf(
+    CommandEnvironment& environment, std::string_view guestPath, std::string& error) {
+    std::filesystem::path requested{std::string(guestPath)};
+    if (requested.empty() || requested.filename().empty()) {
+        error = "invalid destination path";
+        return std::nullopt;
+    }
+    std::filesystem::path parent = requested.parent_path();
+    if (parent.empty()) parent = ".";
+    const auto resolvedParent = resolvePath(environment, parent.string(), false, error);
+    if (!resolvedParent.has_value()) return std::nullopt;
+    return (*resolvedParent / requested.filename()).lexically_normal();
+}
+
 std::string guestPathFor(CommandEnvironment& environment, const std::filesystem::path& hostPath) {
     std::string error;
     const auto normalized = normalizedEnvironment(environment, error);

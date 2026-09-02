@@ -9,152 +9,39 @@ else()
         <integer>2</integer>
     </array>")
 endif()
-configure_file(Info.plist.in MosaicMobile-Info.plist @ONLY)
+configure_file(config/Info.plist.in MosaicMobile-Info.plist @ONLY)
 
 set(MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL
     "https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt"
     CACHE STRING "Default HTTPS Mosaic runtime/toolchain catalog")
 
-if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS AND NOT CMAKE_GENERATOR STREQUAL "Xcode")
-    message(FATAL_ERROR
-        "MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS requires the Xcode generator")
-endif()
+# Keep source registration explicit, but split the manifest by functional owner
+# so adding or reviewing a component does not require editing one monolithic list.
+set(MOSAIC_MOBILE_HOST_SOURCES "")
+set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES "")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Application.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Runtime.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Data.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/DiagnosticsSettings.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/UI.cmake")
 
-set(MOSAIC_MOBILE_HOST_SOURCES
-    main.mm
-    ../../src/platform/ios/MosaicSharedVFSStorage.m
-    MosaicZip.mm
-    MosaicDiskImage.mm
-    MosaicLibrary.mm
-    MosaicRuntime.mm
-    MosaicRuntimeUpdateService.mm
-    MosaicCompatibilityResourceSync.mm
-    MosaicSourceManagementController.mm
-    MosaicRuntimeSettingsController.mm
-    MosaicToolchainManager.mm
-    MosaicToolchainRefreshScheduler.mm
-    MosaicStartupSetupController.mm
-    MosaicMachO.mm
-    MosaicSigner.mm
-    MosaicCertificate.mm
-    MosaicLaunch.mm
-    MosaicLaunchValidation.mm
-    MosaicGuestPreparation.mm
-    MosaicRunnerExecution.mm
-    MosaicLocalGuestExecution.mm
-    MosaicQtQPAStaging.mm
-    MosaicRunnerTransport.mm
-    MosaicRunnerControl.mm
-    MosaicRunnerResourceManager.mm
-    MosaicInputTransport.mm
-    MosaicAppDetailSheet.mm
-    MosaicGuestConsoleController.mm
-    MosaicGuestConsoleController+LiveConsole.mm
-    MosaicGuestConsoleController+Lifecycle.mm
-    MosaicGuestConsoleController+MenuBridge.mm
-    MosaicGuestConsoleController+RemoteInput.mm
-    MosaicGuestConsoleController+QtBridge.mm
-    MosaicGuestConsoleController+QtWindows.mm
-    MosaicRemoteInputRouter.mm
-    MosaicMetalSurfaceView.mm
-    MosaicTerminalInputBridge.mm
-    MosaicLogManager.mm
-    MosaicLogFiltering.mm
-    MosaicDiagnosticsManager.mm
-    MosaicDiagnosticsController.mm
-    MosaicGraphicsRuntimeDiagnostics.mm
-    MosaicAppLogsController.mm
-    MosaicLogDetailController.mm
-    MosaicLogOverviewController.mm
-    MosaicOptionPickerController.mm
-    MosaicSettingsController.mm
-    MosaicSettingsSidebarController.mm
-    MosaicResponsiveSettingsController.mm
-    MosaicStorageSettingsController.mm
-    MosaicLibrarySettingsController.mm
-    MosaicAppearanceSettingsController.mm
-    MosaicPerformanceHUD.mm
-    MosaicPerformanceSettingsController.mm
-    MosaicAccountService.mm
-    MosaicBuiltInAccountProviders.mm
-    MosaicAccountController.mm
-    MosaicRunnerSlotCoordinator.mm
-    MosaicDeviceLabBridge.mm
-    MosaicDeviceLabBootstrap.mm
-    MosaicDeviceLabSettingsController.mm
-    MosaicDesktopAppearance.mm
-    MosaicDefaultWallpaperView.mm
-    MosaicDesktopLayoutStore.mm
-    MosaicDesktopIconGridView.mm
-    MosaicDesktopCustomizeController.mm
-    MosaicDesktopWindowView.mm
-    MosaicDesktopWindowView+WorkspaceState.mm
-    MosaicDesktopWindowView+MacChrome.mm
-    MosaicDesktopGuestLaunchCoordinator.mm
-    MosaicDesktopController+GuestLifecycle.mm
-    MosaicDesktopSystemWindowLifecycle.mm
-    MosaicDesktopController+DockVisibility.mm
-    MosaicFullscreenGestureCoordinator.mm
-    MosaicWorkspaceCoordinator.mm
-    MosaicWorkspaceCoordinator+FullscreenSpaces.mm
-    MosaicWorkspaceCoordinator+AnimatedPaging.mm
-    MosaicCommandPaletteController.mm
-    MosaicActivityCenter.mm
-    MosaicCompatibilityDoctor.mm
-    MosaicCompatibilityDoctorPickerController.mm
-    MosaicPerformanceCenterController.mm
-    MosaicVirtualFileSystem.mm
-    MosaicVirtualFileSystem+Creation.mm
-    MosaicVFSDestinationPickerController.mm
-    MosaicSystemFilesController.mm
-    MosaicSystemFilesController+Enhancements.mm
-    MosaicPhoneFilesController.mm
-    MosaicPhoneHomeStore.mm
-    MosaicPhoneHomeEditorController.mm
-    MosaicSystemTerminalController.mm
-    MosaicDesktopDockView.mm
-    MosaicDesktopDockView+VisibilityMenu.mm
-    MosaicDesktopController.mm
-    MosaicDesktopExperienceController.mm
-    MosaicDesktopExperienceController+SystemApps.mm
-    MosaicSceneDesktopExperienceController.mm
-    MosaicSceneDesktopExperienceController+NativeFullscreen.mm
-    MosaicExternalDisplayCoordinator.mm
-    MosaicPhoneExternalControlController.mm
-    MosaicPhoneController.mm
-    MosaicPhoneController+GuestLifecycle.mm
-    MosaicPhoneExperienceController.mm
-    MosaicScenePhoneExperienceController.mm
-    MosaicStoreClient.mm
-    MosaicStoreAppDetailController.mm
-    MosaicStoreVisualPolish.mm
-    MosaicStoreController.mm
-    MosaicGridController.mm
-    MosaicGridController+DesktopChrome.mm
-    MosaicGridController+ShortcutRouting.mm
-    MosaicHomeShortcut.mm
-    MosaicShortcutController.mm)
-
-set(MOSAIC_MOBILE_HOST_SWIFT_SOURCES
-    ../../apple/MosaicShared/DeviceLabModels.swift
-    ../../apple/MosaicShared/DeviceLabProtocol.swift
-    ../../apple/MosaicShared/DeviceLabNetworking.swift
-    ../../apple/MosaicShared/DeviceLabSession.swift
-    MosaicDeviceLabService.swift)
+file(GLOB_RECURSE MOSAIC_MOBILE_HOST_HEADERS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
+set(MOSAIC_MOBILE_HOST_INCLUDE_DIRS "")
+foreach(_mosaic_mobile_header IN LISTS MOSAIC_MOBILE_HOST_HEADERS)
+    get_filename_component(_mosaic_mobile_header_dir "${_mosaic_mobile_header}" DIRECTORY)
+    list(APPEND MOSAIC_MOBILE_HOST_INCLUDE_DIRS "${_mosaic_mobile_header_dir}")
+endforeach()
+list(REMOVE_DUPLICATES MOSAIC_MOBILE_HOST_INCLUDE_DIRS)
 
 add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_SOURCES}
-    ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES})
-target_sources(mosaic_mobile_host PRIVATE MosaicEmbeddedExit.c)
-
-if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
-    target_sources(mosaic_mobile_host PRIVATE MosaicTerminalExtensionProcessBridge.swift)
-    target_compile_definitions(mosaic_mobile_host PRIVATE
-        MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS=1)
-    set_target_properties(mosaic_mobile_host PROPERTIES
-        XCODE_ATTRIBUTE_EX_ENABLE_EXTENSION_POINT_GENERATION YES
-        XCODE_ATTRIBUTE_SWIFT_STRICT_CONCURRENCY "minimal")
-endif()
+    ${MOSAIC_MOBILE_HOST_SWIFT_SOURCES}
+    ${MOSAIC_MOBILE_HOST_HEADERS})
+target_include_directories(mosaic_mobile_host PRIVATE
+    ${MOSAIC_MOBILE_HOST_INCLUDE_DIRS})
+target_sources(mosaic_mobile_host PRIVATE
+    src/runtime/runner/MosaicEmbeddedExit.c)
 
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
@@ -222,7 +109,7 @@ set_target_properties(mosaic_mobile_host PROPERTIES
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_SWIFT_VERSION "6.0"
     XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER
-        "${CMAKE_CURRENT_SOURCE_DIR}/MosaicDeviceLab-Bridging-Header.h")
+        "${CMAKE_CURRENT_SOURCE_DIR}/include/device-lab/bridge/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
@@ -231,7 +118,7 @@ if(MOSAIC_DEVELOPMENT_TEAM)
         XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${MOSAIC_DEVELOPMENT_TEAM}"
         XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "dev.mosaic.Mobile"
         XCODE_ATTRIBUTE_CODE_SIGN_ENTITLEMENTS
-            "${CMAKE_CURRENT_SOURCE_DIR}/MosaicMobile.entitlements")
+            "${CMAKE_CURRENT_SOURCE_DIR}/config/MosaicMobile.entitlements")
 endif()
 set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -245,13 +132,11 @@ find_library(MOSAIC_MOBILE_HOST_QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_METAL_FRAMEWORK Metal REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK IOSurface REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_COMPRESSION_FRAMEWORK Compression REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK Network REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
-if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
-    find_library(MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK ExtensionFoundation REQUIRED)
-endif()
 target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::aot
     mosaic::appkit
@@ -261,6 +146,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     mosaic::process
     mosaic::runtime
     mosaic::store
+    mosaic::windowserver
     "${MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_BACKGROUND_TASKS_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_UTI_FRAMEWORK}"
@@ -268,17 +154,21 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_METAL_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_IOSURFACE_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_COMPRESSION_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
+if(MOSAIC_ENABLE_XEC)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaic::xec)
+endif()
+if(MOSAIC_ENABLE_XEC AND TARGET mosaicxec::benchmark)
+    target_link_libraries(mosaic_mobile_host PRIVATE mosaicxec::benchmark)
+    target_compile_definitions(mosaic_mobile_host PRIVATE MOSAIC_ENABLE_XEC_BENCHMARK=1)
+endif()
 if(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK)
     target_link_libraries(mosaic_mobile_host PRIVATE
         "${MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK}")
-endif()
-if(MOSAIC_ENABLE_EXPERIMENTAL_EXTENSION_PROCESS)
-    target_link_libraries(mosaic_mobile_host PRIVATE
-        "${MOSAIC_MOBILE_HOST_EXTENSIONFOUNDATION_FRAMEWORK}")
 endif()
 mosaic_enable_warnings(mosaic_mobile_host)
 target_compile_options(mosaic_mobile_host PRIVATE
