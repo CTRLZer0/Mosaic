@@ -3,10 +3,11 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: extracts the XAR Content member, prefers the public AppleArchive
- * decoder used by modern XIP files, and falls back to PBZX/gzip/raw CPIO for
- * historical archives. No command-line utility is required.
+ * Module: extracts the XAR Content member, decodes Apple's block-compression
+ * framing and materializes the resulting CPIO without invoking xip(1), xar(1),
+ * cpio(1), or another host utility.
  * Changelog:
+ * - 2026-09-02 — share the block-compression/CPIO path with PKG import.
  * - 2026-09-02 — initial implementation.
  */
 
@@ -16,37 +17,11 @@
 #import "MosaicXar.h"
 #import "MosaicZip.h"
 
-#import <AppleArchive/AppleArchive.h>
-
-#include <fcntl.h>
-
 static NSString* const MOSAICXIPErrorDomain = @"dev.mosaic.archive.xip";
 
 static NSError* MOSAICXIPError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:MOSAICXIPErrorDomain code:code
                             userInfo:@{NSLocalizedDescriptionKey : message}];
-}
-
-static BOOL MOSAICExtractAppleArchive(NSURL* contentURL, NSURL* destinationURL) {
-    AAByteStream input = AAFileStreamOpenWithPath(contentURL.fileSystemRepresentation, O_RDONLY, 0);
-    if (input == NULL) return NO;
-    AAArchiveStream decode = AADecodeArchiveInputStreamOpen(input, NULL, NULL, 0, 0);
-    if (decode == NULL) {
-        AAByteStreamClose(input);
-        return NO;
-    }
-    AAArchiveStream extract = AAExtractArchiveOutputStreamOpen(
-        destinationURL.fileSystemRepresentation, NULL, NULL, 1, 0);
-    if (extract == NULL) {
-        AAArchiveStreamClose(decode);
-        AAByteStreamClose(input);
-        return NO;
-    }
-    ssize_t entries = AAArchiveStreamProcess(decode, extract, NULL, NULL, 0, 0);
-    int extractClose = AAArchiveStreamClose(extract);
-    AAArchiveStreamClose(decode);
-    AAByteStreamClose(input);
-    return entries >= 0 && extractClose >= 0;
 }
 
 @implementation MOSAICXIP
@@ -62,6 +37,9 @@ static BOOL MOSAICExtractAppleArchive(NSURL* contentURL, NSURL* destinationURL) 
         isDirectory:YES];
     NSURL* expandedRoot = [destinationDirectory URLByAppendingPathComponent:@"expanded"
                                                                 isDirectory:YES];
+    NSURL* cpioURL = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [@"MosaicXIP-" stringByAppendingFormat:@"%@.cpio", NSUUID.UUID.UUIDString]]];
     if (progress) progress(0.02);
     @try {
         NSArray<NSString*>* contentPaths = [MOSAICXar extractArchiveAtURL:xipURL
@@ -73,37 +51,25 @@ static BOOL MOSAICExtractAppleArchive(NSURL* contentURL, NSURL* destinationURL) 
             if (error) *error = MOSAICXIPError(1, @"Il XIP non contiene la voce Content.");
             return nil;
         }
-        if (progress) progress(0.18);
+        if (contentPaths.count != 1) {
+            if (error) *error = MOSAICXIPError(2,
+                @"Il XIP contiene più voci Content e viene rifiutato come ambiguo.");
+            return nil;
+        }
+        if (progress) progress(0.20);
+
         NSURL* contentURL = [xarRoot URLByAppendingPathComponent:contentPaths.firstObject];
+        if (![MOSAICPayload decodePayloadAtURL:contentURL toCPIOURL:cpioURL error:error]) {
+            return nil;
+        }
+        if (progress) progress(0.55);
         if (![fm createDirectoryAtURL:expandedRoot withIntermediateDirectories:YES
                             attributes:nil error:error]) return nil;
-
-        BOOL extracted = MOSAICExtractAppleArchive(contentURL, expandedRoot);
-        if (!extracted) {
-            // Older XIPs carry a PBZX-wrapped CPIO stream rather than an Apple
-            // Archive. Reset the destination before trying the legacy path so
-            // a failed decoder can never leave a mixed tree behind.
-            [fm removeItemAtURL:expandedRoot error:nil];
-            if (![fm createDirectoryAtURL:expandedRoot withIntermediateDirectories:YES
-                                attributes:nil error:error]) return nil;
-            NSURL* cpioURL = [NSURL fileURLWithPath:
-                [NSTemporaryDirectory() stringByAppendingPathComponent:
-                    [@"MosaicXIP-" stringByAppendingFormat:@"%@.cpio", NSUUID.UUID.UUIDString]]];
-            BOOL decoded = [MOSAICPayload decodePayloadAtURL:contentURL toCPIOURL:cpioURL error:error];
-            if (decoded) {
-                extracted = [MOSAICPayload extractCPIOAtURL:cpioURL
-                                                toDirectory:expandedRoot
-                                                      error:error];
-            }
-            [fm removeItemAtURL:cpioURL error:nil];
-        }
-        if (!extracted) {
-            if (error != nullptr && *error == nil) {
-                *error = MOSAICXIPError(2, @"Il contenuto XIP non usa un formato supportato.");
-            }
+        if (![MOSAICPayload extractCPIOAtURL:cpioURL toDirectory:expandedRoot error:error]) {
             return nil;
         }
         if (progress) progress(0.95);
+
         NSArray<NSURL*>* bundles = [MosaicZip appBundlesInDirectory:expandedRoot];
         if (bundles.count == 0) {
             if (error) *error = MOSAICXIPError(3,
@@ -113,6 +79,7 @@ static BOOL MOSAICExtractAppleArchive(NSURL* contentURL, NSURL* destinationURL) 
         if (progress) progress(1.0);
         return bundles;
     } @finally {
+        [fm removeItemAtURL:cpioURL error:nil];
         [fm removeItemAtURL:xarRoot error:nil];
     }
 }
