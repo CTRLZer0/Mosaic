@@ -164,6 +164,7 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     NSString* appGroup = nil;
     NSString* inputKey = nil;
     bool attachLogged = false;
+    bool drainInProgress = false;
 
     ~Impl() { stop(); }
 
@@ -368,6 +369,11 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
         return offset == bytes.size() ? QString::fromUtf8(bytes) : QString{};
     }
 
+    void flushPendingWindowSystemEvents() const {
+        if (QCoreApplication::instance() != nullptr && !QCoreApplication::closingDown())
+            QWindowSystemInterface::flushWindowSystemEvents();
+    }
+
     void dispatchPointerRecord(const MosaicInputRingRecord& record,
                                Qt::KeyboardModifiers recordModifiers) {
         const QPointF global(record.x, record.y);
@@ -446,19 +452,28 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     }
 
     void drain() {
-        if (ring == nullptr || !mosaic_input_ring_is_valid(ring)) return;
+        if (drainInProgress || ring == nullptr || !mosaic_input_ring_is_valid(ring)) return;
+        drainInProgress = true;
+
         MosaicInputRingRecord record = {};
         size_t drained = 0;
-        while (drained < MOSAIC_INPUT_RING_CAPACITY && mosaic_input_ring_pop(ring, &record)) {
+        while (drained < MOSAIC_INPUT_RING_CAPACITY && ring != nullptr &&
+               mosaic_input_ring_is_valid(ring) && mosaic_input_ring_pop(ring, &record)) {
             dispatchRecord(record);
             ++drained;
+
+            // QWindowSystemInterface delivery is re-entrant: enter/leave, focus or mouse
+            // handlers can close a transient QWindow. Do not leave later ring records
+            // queued against that window; commit each record before resolving the next
+            // target so QPointer capture and QGuiApplication state can observe teardown.
+            flushPendingWindowSystemEvents();
         }
-        if (drained > 0 && QCoreApplication::instance() != nullptr &&
-            !QCoreApplication::closingDown()) {
-            QWindowSystemInterface::flushWindowSystemEvents();
-        }
-        if (mosaic_input_ring_pending(ring) == 0)
+
+        if (ring != nullptr && mosaic_input_ring_is_valid(ring) &&
+            mosaic_input_ring_pending(ring) == 0) {
             (void)mosaic_input_ring_prepare_consumer_sleep(ring);
+        }
+        drainInProgress = false;
     }
 };
 
