@@ -5,6 +5,7 @@
  *
  * Module: safe import, persistence and lifecycle metadata for guest bundles.
  * Changelog:
+ * - 2026-09-02: accept PKG and XIP application containers without executing installer scripts.
  * - 2026-08-29: make shared VFS storage authoritative for Applications and AppData.
  * - 2026-08-27: accept DMG sources through the disk-image backend and report progress.
  * - 2026-08-28: classify unsupported executable architectures before grouping apps.
@@ -12,7 +13,9 @@
 #import "MosaicLibrary.h"
 
 #import "MosaicDiskImage.h"
+#import "MosaicPackage.h"
 #import "MosaicRuntime.h"
+#import "MosaicXIP.h"
 #import "MosaicZip.h"
 #import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 
@@ -128,6 +131,12 @@ static NSString* AOTImagePathForBundle(NSString* bundlePath) {
 - (MOSAICLibraryEntry*)importDiskImageAtURL:(NSURL*)url
                                     progress:(MOSAICDiskImageProgressHandler _Nullable)progress
                                        error:(NSError**)error;
+- (MOSAICLibraryEntry*)importPackageAtURL:(NSURL*)url
+                                  progress:(MOSAICPackageProgressHandler _Nullable)progress
+                                     error:(NSError**)error;
+- (MOSAICLibraryEntry*)importXIPAtURL:(NSURL*)url
+                              progress:(MOSAICXIPProgressHandler _Nullable)progress
+                                 error:(NSError**)error;
 @end
 
 @implementation MOSAICLibraryManager
@@ -420,6 +429,8 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         NSString* extension = url.pathExtension.lowercaseString;
         BOOL isZip = [extension isEqualToString:@"zip"];
         BOOL isDiskImage = [extension isEqualToString:@"dmg"];
+        BOOL isPackage = [extension isEqualToString:@"pkg"];
+        BOOL isXIP = [extension isEqualToString:@"xip"];
         MOSAICLibraryEntry* entry = nil;
         if (isZip) {
             entry = [self importArchiveAtURL:url error:&error];
@@ -429,6 +440,18 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                 if (progress) progress(itemIndex, urls.count, fraction);
             }
                                          error:&error];
+        } else if (isPackage) {
+            entry = [self importPackageAtURL:url
+                                    progress:^(double fraction) {
+                if (progress) progress(itemIndex, urls.count, fraction);
+            }
+                                       error:&error];
+        } else if (isXIP) {
+            entry = [self importXIPAtURL:url
+                                progress:^(double fraction) {
+                if (progress) progress(itemIndex, urls.count, fraction);
+            }
+                                   error:&error];
         } else {
             entry = [self importAppBundleAtURL:url error:&error];
         }
@@ -650,6 +673,62 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:5 userInfo:@{
                     NSLocalizedDescriptionKey : @"Il DMG non contiene alcun bundle .app macOS."
+                }];
+            }
+            return nil;
+        }
+        return [self importAppBundleAtURL:bundles.firstObject error:error];
+    } @finally {
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
+    }
+}
+
+- (MOSAICLibraryEntry*)importPackageAtURL:(NSURL*)url
+                                  progress:(MOSAICPackageProgressHandler _Nullable)progress
+                                     error:(NSError**)error {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* temporaryDirectory = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [@"MosaicPKG-" stringByAppendingString:NSUUID.UUID.UUIDString]]
+        isDirectory:YES];
+    @try {
+        NSArray<NSURL*>* bundles = [MOSAICPackage extractApplicationBundlesAtURL:url
+                                                                     toDirectory:temporaryDirectory
+                                                                        progress:progress
+                                                                           error:error];
+        if (bundles.count == 0) {
+            if (error != nullptr && *error == nil) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:8 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Il PKG non contiene alcun bundle .app macOS."
+                }];
+            }
+            return nil;
+        }
+        return [self importAppBundleAtURL:bundles.firstObject error:error];
+    } @finally {
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        [NSFileManager.defaultManager removeItemAtURL:temporaryDirectory error:nil];
+    }
+}
+
+- (MOSAICLibraryEntry*)importXIPAtURL:(NSURL*)url
+                              progress:(MOSAICXIPProgressHandler _Nullable)progress
+                                 error:(NSError**)error {
+    BOOL scoped = [url startAccessingSecurityScopedResource];
+    NSURL* temporaryDirectory = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:
+            [@"MosaicXIP-" stringByAppendingString:NSUUID.UUID.UUIDString]]
+        isDirectory:YES];
+    @try {
+        NSArray<NSURL*>* bundles = [MOSAICXIP extractApplicationBundlesAtURL:url
+                                                                 toDirectory:temporaryDirectory
+                                                                    progress:progress
+                                                                       error:error];
+        if (bundles.count == 0) {
+            if (error != nullptr && *error == nil) {
+                *error = [NSError errorWithDomain:@"dev.mosaic.library" code:9 userInfo:@{
+                    NSLocalizedDescriptionKey : @"Il XIP non contiene alcun bundle .app macOS."
                 }];
             }
             return nil;
