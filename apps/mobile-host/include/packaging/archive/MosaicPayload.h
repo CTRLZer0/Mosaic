@@ -1,0 +1,29 @@
+/*
+ * Mosaic — Apple installer payload decoder.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ * Module: PBZX/gzip/raw CPIO decoding shared by PKG and legacy XIP import.
+ * Changelog:
+ * - 2026-09-02 — initial implementation.
+ */
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface MOSAICPayload : NSObject
+
+/// Converts a raw, gzip, or PBZX-wrapped installer payload into a CPIO file.
++ (BOOL)decodePayloadAtURL:(NSURL*)payloadURL
+                 toCPIOURL:(NSURL*)cpioURL
+                     error:(NSError**)error;
+
+/// Extracts a newc/crc CPIO stream without following archive-created symlinks.
++ (BOOL)extractCPIOAtURL:(NSURL*)cpioURL
+             toDirectory:(NSURL*)destinationDirectory
+                   error:(NSError**)error;
+
+@end
+
+NS_ASSUME_NONNULL_END
