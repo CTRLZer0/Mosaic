@@ -3,9 +3,11 @@
  * Copyright (C) 2026 seregonwar and Mosaic contributors.
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * Module: bounded PBZX/gzip decoding and traversal-safe newc CPIO extraction.
- * Installer scripts are intentionally not interpreted or executed.
+ * Module: bounded Apple block-compression/gzip decoding and traversal-safe
+ * newc CPIO extraction. Installer scripts are intentionally not interpreted
+ * or executed.
  * Changelog:
+ * - 2026-09-02 — support pbzx/pbzz/pbz4/pbze block-compression streams.
  * - 2026-09-02 — initial implementation.
  */
 
@@ -17,8 +19,8 @@
 
 static NSString* const MOSAICPayloadErrorDomain = @"dev.mosaic.archive.payload";
 static const NSUInteger kMOSAICPayloadChunk = 256 * 1024;
-static const uint64_t kMOSAICMaxPBZXBlock = 64ull * 1024ull * 1024ull;
-static const uint64_t kMOSAICMaxPBZXCompressedBlock = 96ull * 1024ull * 1024ull;
+static const uint64_t kMOSAICMaxBlockSize = 64ull * 1024ull * 1024ull;
+static const uint64_t kMOSAICMaxCompressedBlock = 96ull * 1024ull * 1024ull;
 static const uint64_t kMOSAICMaxSymlinkTarget = 64ull * 1024ull;
 
 static NSError* MOSAICPayloadError(NSInteger code, NSString* message) {
@@ -105,15 +107,20 @@ static BOOL MOSAICGunzip(NSFileHandle* input, NSFileHandle* output, NSError** er
     return YES;
 }
 
-static BOOL MOSAICDecodePBZX(NSFileHandle* input, NSFileHandle* output, NSError** error) {
+static BOOL MOSAICDecodeBlockCompression(NSFileHandle* input,
+                                         NSFileHandle* output,
+                                         compression_algorithm algorithm,
+                                         NSString* codecName,
+                                         NSError** error) {
     NSData* blockSizeData = MOSAICReadExact(input, 8);
     if (blockSizeData == nil) {
-        if (error) *error = MOSAICPayloadError(5, @"Header PBZX troncato.");
+        if (error) *error = MOSAICPayloadError(5, @"Header block-compression troncato.");
         return NO;
     }
     uint64_t blockSize = MOSAICPayloadBE64((const uint8_t*)blockSizeData.bytes);
-    if (blockSize == 0 || blockSize > kMOSAICMaxPBZXBlock) {
-        if (error) *error = MOSAICPayloadError(6, @"Dimensione blocco PBZX fuori dai limiti consentiti.");
+    if (blockSize == 0 || blockSize > kMOSAICMaxBlockSize) {
+        if (error) *error = MOSAICPayloadError(6,
+            @"Dimensione blocco Apple block-compression fuori dai limiti consentiti.");
         return NO;
     }
 
@@ -122,21 +129,24 @@ static BOOL MOSAICDecodePBZX(NSFileHandle* input, NSFileHandle* output, NSError*
             NSData* sizes = [input readDataOfLength:16];
             if (sizes.length == 0) break;
             if (sizes.length != 16) {
-                if (error) *error = MOSAICPayloadError(7, @"Header di blocco PBZX troncato.");
+                if (error) *error = MOSAICPayloadError(7,
+                    @"Header di blocco Apple block-compression troncato.");
                 return NO;
             }
             const uint8_t* p = (const uint8_t*)sizes.bytes;
             uint64_t uncompressedSize = MOSAICPayloadBE64(p);
             uint64_t compressedSize = MOSAICPayloadBE64(p + 8);
             if (uncompressedSize == 0 || uncompressedSize > blockSize ||
-                uncompressedSize > kMOSAICMaxPBZXBlock || compressedSize == 0 ||
-                compressedSize > kMOSAICMaxPBZXCompressedBlock || compressedSize > NSUIntegerMax) {
-                if (error) *error = MOSAICPayloadError(8, @"Dimensioni del blocco PBZX non valide.");
+                uncompressedSize > kMOSAICMaxBlockSize || compressedSize == 0 ||
+                compressedSize > kMOSAICMaxCompressedBlock || compressedSize > NSUIntegerMax) {
+                if (error) *error = MOSAICPayloadError(8,
+                    @"Dimensioni del blocco Apple block-compression non valide.");
                 return NO;
             }
             NSData* encoded = MOSAICReadExact(input, (NSUInteger)compressedSize);
             if (encoded == nil) {
-                if (error) *error = MOSAICPayloadError(9, @"Blocco PBZX troncato.");
+                if (error) *error = MOSAICPayloadError(9,
+                    @"Blocco Apple block-compression troncato.");
                 return NO;
             }
             if (compressedSize == uncompressedSize) {
@@ -146,17 +156,44 @@ static BOOL MOSAICDecodePBZX(NSFileHandle* input, NSFileHandle* output, NSError*
             NSMutableData* decoded = [NSMutableData dataWithLength:(NSUInteger)uncompressedSize];
             size_t written = compression_decode_buffer(
                 (uint8_t*)decoded.mutableBytes, decoded.length,
-                (const uint8_t*)encoded.bytes, encoded.length, NULL, COMPRESSION_LZMA);
+                (const uint8_t*)encoded.bytes, encoded.length, NULL, algorithm);
             if (written != uncompressedSize) {
-                if (error) *error = MOSAICPayloadError(10, @"Blocco XZ/LZMA2 del payload PBZX non valido.");
+                if (error) *error = MOSAICPayloadError(10,
+                    [NSString stringWithFormat:@"Blocco %@ non valido o troncato.", codecName]);
                 return NO;
             }
             [output writeData:decoded];
         }
         return YES;
     } @catch (NSException* exception) {
-        if (error) *error = MOSAICPayloadError(11, exception.reason ?: @"Errore durante la decodifica PBZX.");
+        if (error) *error = MOSAICPayloadError(11,
+            exception.reason ?: @"Errore durante la decodifica block-compression.");
         return NO;
+    }
+}
+
+static BOOL MOSAICBlockCompressionAlgorithm(uint8_t marker,
+                                            compression_algorithm* algorithm,
+                                            NSString* _Nullable * codecName) {
+    switch (marker) {
+        case 'x':
+            *algorithm = COMPRESSION_LZMA;
+            if (codecName) *codecName = @"LZMA2/XZ";
+            return YES;
+        case 'z':
+            *algorithm = COMPRESSION_ZLIB;
+            if (codecName) *codecName = @"zlib";
+            return YES;
+        case '4':
+            *algorithm = COMPRESSION_LZ4;
+            if (codecName) *codecName = @"LZ4";
+            return YES;
+        case 'e':
+            *algorithm = COMPRESSION_LZFSE;
+            if (codecName) *codecName = @"LZFSE";
+            return YES;
+        default:
+            return NO;
     }
 }
 
@@ -234,12 +271,19 @@ static BOOL MOSAICSkipPadding(NSFileHandle* input, uint64_t logicalOffset, NSErr
             ok = MOSAICCopyFile(input, output, error);
         } else if (magic.length >= 2 && p[0] == 0x1f && p[1] == 0x8b) {
             ok = MOSAICGunzip(input, output, error);
-        } else if (magic.length >= 4 && memcmp(p, "pbzx", 4) == 0) {
-            [input seekToFileOffset:4];
-            ok = MOSAICDecodePBZX(input, output, error);
+        } else if (magic.length >= 4 && p[0] == 'p' && p[1] == 'b' && p[2] == 'z') {
+            compression_algorithm algorithm = COMPRESSION_LZMA;
+            NSString* codecName = nil;
+            if (!MOSAICBlockCompressionAlgorithm(p[3], &algorithm, &codecName)) {
+                if (error) *error = MOSAICPayloadError(12,
+                    [NSString stringWithFormat:@"Codec Apple block-compression sconosciuto: 0x%02x.", p[3]]);
+            } else {
+                [input seekToFileOffset:4];
+                ok = MOSAICDecodeBlockCompression(input, output, algorithm, codecName, error);
+            }
         } else {
-            if (error) *error = MOSAICPayloadError(12,
-                @"Formato Payload non riconosciuto: attesi CPIO, gzip o PBZX.");
+            if (error) *error = MOSAICPayloadError(13,
+                @"Formato Payload non riconosciuto: attesi CPIO, gzip o Apple block-compression.");
         }
     } @finally {
         [input closeFile];
