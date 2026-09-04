@@ -31,6 +31,8 @@ GRAPHICS_PROVIDER_ARGS=()
 RUNTIME_CATALOG_URL="${MOSAIC_RUNTIME_CATALOG_URL:-https://github.com/CTRLZer0/Mosaic-Packages/releases/download/runtime-catalog/catalog.txt}"
 RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/runtime-provider-cache}"
 QT_QPA_PACKAGE_ROOT="$IOS_BUILD_DIR/qt-qpa-package/MosaicQtQPA"
+HOST_TOOLS_BUILD_DIR="${MOSAIC_HOST_TOOLS_BUILD_DIR:-$ROOT/build-host-tools}"
+MOSAIC_COMPAT_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-compat/mosaic-compat"
 
 if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
@@ -86,14 +88,36 @@ cmake --build "$IOS_BUILD_DIR" \
     --config "$CONFIGURATION"
 
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
+
+# Provider identity is always exported by the Dependency Engine, even for a
+# guest-independent build. Packaging therefore never falls back to a second
+# hard-coded provider list and newly registered runtime facades are discoverable
+# without editing the Xcode project or this script.
+if [ ! -f "$HOST_TOOLS_BUILD_DIR/CMakeCache.txt" ]; then
+    cmake -S "$ROOT" -B "$HOST_TOOLS_BUILD_DIR" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DMOSAIC_BUILD_TESTS=OFF \
+        -DMOSAIC_BUILD_EXAMPLES=OFF \
+        -DMOSAIC_BUILD_HOST_TOOLS=ON
+fi
+cmake --build "$HOST_TOOLS_BUILD_DIR" --target mosaic_compat >/dev/null
+if [ ! -x "$MOSAIC_COMPAT_BIN" ]; then
+    echo "Dependency Engine CLI missing: $MOSAIC_COMPAT_BIN" >&2
+    exit 1
+fi
+mkdir -p "$GENERATED_SHIMS_DIR"
+"$MOSAIC_COMPAT_BIN" registry --json > "$GENERATED_SHIMS_DIR/registry.json"
+
 if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
     if [ ! -e "$MOSAIC_GUEST_APP" ]; then
-        echo "MOSAIC_GUEST_APP non esiste: $MOSAIC_GUEST_APP" >&2
+        echo "MOSAIC_GUEST_APP does not exist: $MOSAIC_GUEST_APP" >&2
         exit 1
     fi
+
     python3 "$ROOT/scripts/audit_guest_compatibility.py" \
         "$MOSAIC_GUEST_APP" \
         --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
+        --registry "$GENERATED_SHIMS_DIR/registry.json" \
         --output "$GENERATED_SHIMS_DIR/guest-compatibility.json"
     python3 "$ROOT/tools/shimgen/shimgen.py" \
         --diff "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
@@ -267,6 +291,12 @@ xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+VFS_ARCHIVE="$IOS_BUILD_DIR/src/vfs/${CONFIGURATION}-iphoneos/libmosaic_vfs.a"
+cmake --build "$IOS_BUILD_DIR" --target mosaic_vfs --config "$CONFIGURATION" >/dev/null
+if [ ! -f "$VFS_ARCHIVE" ]; then
+    echo "mosaic_vfs archive missing: $VFS_ARCHIVE" >&2
+    exit 1
+fi
 printf 'static int mosaic_alias_dummy;\n' > /tmp/mosaic_alias_dummy.c
 xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
@@ -275,20 +305,88 @@ xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/graphics/MosaicColorSyncCompat.m" \
     -o /tmp/mosaic_colorsync_compat.o
-xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+xcrun clang -fobjc-arc -x objective-c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/appkit/MosaicCoreServicesIconCompat.c" \
     -o /tmp/mosaic_core_services_icon_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicUniversalAccessCompat.c" \
+    -o /tmp/mosaic_universal_access_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicAppleSystemInfoCompat.c" \
+    -o /tmp/mosaic_apple_system_info_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicAssertionServicesCompat.c" \
+    -o /tmp/mosaic_assertion_services_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicLoginCompat.c" \
+    -o /tmp/mosaic_login_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/system/MosaicSoftLinkingCompat.c" \
+    -o /tmp/mosaic_soft_linking_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/system/MosaicRemoteServiceDiscoveryCompat.c" \
+    -o /tmp/mosaic_remote_service_discovery_compat.o
+xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicAssetCacheServicesCompat.m" \
+    -o /tmp/mosaic_asset_cache_services_compat.o
+xcrun clang -fobjc-arc -fblocks -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicCoreAnalyticsCompat.m" \
+    -o /tmp/mosaic_core_analytics_compat.o
+xcrun clang -fobjc-arc -fblocks -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicMobileAssetCompat.m" \
+    -o /tmp/mosaic_mobile_asset_compat.o
+xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicSecurityFoundationCompat.m" \
+    -o /tmp/mosaic_security_foundation_compat.o
+xcrun clang -fobjc-arc -fblocks -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/security/MosaicSecurityCompat.m" \
+    -o /tmp/mosaic_security_compat.o
+xcrun clang++ -x objective-c++ -std=c++20 -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    -I "$ROOT/src/vfs/include" \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicDiskImagesCompat.mm" \
+    -o /tmp/mosaic_disk_images_compat.o
 
 make_reexport_alias() {
     local alias="$1" provider="$2" bundle_identifier="${3:-dev.mosaic.Mobile.Alias.$1}"
     local install_name="${4:-@rpath/$alias.framework/$alias}"
     local extra_object="${5:-}"
     local extra_framework="${6:-}"
+    local extra_linker_args=()
+    if (( $# > 6 )); then
+        extra_linker_args=("${@:7}")
+    fi
     local dir="$APPEX_OUT/Frameworks/$alias.framework"
     local alias_objects=(/tmp/mosaic_alias_dummy.o)
     if [ -n "$extra_object" ]; then
         alias_objects+=("$extra_object")
+    fi
+
+    # shimgen names its source after the Dependency Engine runtimeProvider. Any
+    # alias facade therefore picks up safe generated exports automatically; no
+    # provider-specific build-script branch is required when the registry grows.
+    local generated_source="$GENERATED_SHIMS_DIR/$alias.generated.m"
+    local generated_object=""
+    if [ -f "$generated_source" ] &&
+       ! grep -q "No ABI-safe generated symbols" "$generated_source"; then
+        generated_object="/tmp/mosaic_generated_${alias}.o"
+        xcrun clang -fobjc-arc -fblocks -x objective-c -c \
+            -isysroot "$SDK_PATH" -arch arm64 \
+            -miphoneos-version-min=17.4 \
+            "$generated_source" -o "$generated_object"
+        alias_objects+=("$generated_object")
     fi
     rm -rf "$dir"
     mkdir -p "$dir"
@@ -298,12 +396,29 @@ make_reexport_alias() {
         -syslibroot "$SDK_PATH"
         -F "$APPEX_OUT/Frameworks"
         -install_name "$install_name"
-        -reexport_framework "$provider"
     )
+    if [ -n "$provider" ]; then
+        linker_command+=(-reexport_framework "$provider")
+    else
+        # A presence-only dylib still needs the platform runtime to satisfy
+        # ld's dylib contract, but deliberately exports/re-exports no API.
+        linker_command+=(-lSystem)
+    fi
     if [ -n "$extra_framework" ]; then
         linker_command+=(-framework "$extra_framework")
     fi
+    if [ -n "$extra_object" ] || [ -n "$generated_object" ]; then
+        # Facades containing executable compatibility code need the platform C
+        # runtime (stack protector, memcpy, etc.), not just their re-export.
+        linker_command+=(-lSystem)
+    fi
+    if [ -n "$generated_object" ]; then
+        linker_command+=(-framework Foundation -lobjc)
+    fi
     linker_command+=(-o "$dir/$alias" "${alias_objects[@]}")
+    if (( ${#extra_linker_args[@]} > 0 )); then
+        linker_command+=("${extra_linker_args[@]}")
+    fi
     "${linker_command[@]}"
     plutil -create xml1 "$dir/Info.plist"
     plutil -insert CFBundleExecutable -string "$alias" "$dir/Info.plist"
@@ -313,8 +428,41 @@ make_reexport_alias() {
     plutil -insert CFBundleVersion -string 1 "$dir/Info.plist"
 }
 
+prepare_swift_runtime_aliases() {
+    while IFS=$'\t' read -r component runtime_provider; do
+        [ -n "$component" ] || continue
+        [ -n "$runtime_provider" ] || continue
+
+        local source="$ROOT/src/compatibility/shims/ios/swift/$runtime_provider.c"
+        local object=""
+        if [ -f "$source" ]; then
+            object="/tmp/mosaic_${runtime_provider}.o"
+            xcrun clang -c -isysroot "$SDK_PATH" -arch arm64 \
+                -miphoneos-version-min=17.4 "$source" -o "$object"
+        fi
+
+        local swift_library="${component#lib}"
+        make_reexport_alias "$runtime_provider" "" \
+            "dev.mosaic.Mobile.Alias.$runtime_provider" \
+            "@rpath/$runtime_provider.framework/$runtime_provider" \
+            "$object" "" \
+            -L "$SDK_PATH/usr/lib/swift" "-reexport-l$swift_library"
+    done < <(python3 - "$GENERATED_SHIMS_DIR/registry.json" <<'PYREG'
+import json
+import sys
+for entry in json.load(open(sys.argv[1], encoding="utf-8")):
+    if entry.get("category") != "swift-runtime":
+        continue
+    component = str(entry.get("component", ""))
+    provider = str(entry.get("runtimeProvider", ""))
+    if component and provider:
+        print(f"{component}\t{provider}")
+PYREG
+    )
+}
+
 prepare_runner_aliases() {
-    for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD ME MF MG MJ MK; do
+    for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD MDM MIS MOA MPK MQL MSP MSC MVB ME MF MG MJ MK; do
         if [ "$alias" = M2 ]; then
             continue
         fi
@@ -323,13 +471,73 @@ prepare_runner_aliases() {
         elif [ "$alias" = M1 ]; then
             make_reexport_alias "$alias" M2
         elif [ "$alias" = MJ ]; then
-            make_reexport_alias "$alias" MC "dev.mosaic.Mobile.Alias.$alias" \
+            make_reexport_alias "$alias" CoreServices "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \
-                /tmp/mosaic_core_services_icon_compat.o
+                /tmp/mosaic_core_services_icon_compat.o CoreFoundation \
+                -reexport_framework MC -lobjc
         else
             make_reexport_alias "$alias" MC
         fi
     done
+
+    # Presence-only facade: Xcode 27's DVTUserInterfaceKit loads FeatureFlags
+    # but imports no symbols from it, so keep this namespace intentionally empty.
+    make_reexport_alias MFF "" dev.mosaic.Mobile.Alias.MFF
+
+    make_reexport_alias MDT "" dev.mosaic.Mobile.Alias.MDT
+
+    # Presence-only facade: consumers may carry ArgumentParserInternal as a strong
+    # image dependency while importing no ABI from it.
+    make_reexport_alias MAP "" dev.mosaic.Mobile.Alias.MAP
+    # Presence-only: DVTDeviceKit carries AuthKitUI as a strong image
+    # dependency but imports no ABI from it; AuthKit itself remains native.
+    make_reexport_alias MAKU "" dev.mosaic.Mobile.Alias.MAKU
+
+    make_reexport_alias MLOGIN "" dev.mosaic.Mobile.Alias.MLOGIN \
+        "@rpath/MLOGIN.framework/MLOGIN" \
+        /tmp/mosaic_login_compat.o
+
+    make_reexport_alias MSL "" dev.mosaic.Mobile.Alias.MSL \
+        "@rpath/MSL.framework/MSL" \
+        /tmp/mosaic_soft_linking_compat.o
+
+    make_reexport_alias MRS "" dev.mosaic.Mobile.Alias.MRS \
+        "@rpath/MRS.framework/MRS" \
+        /tmp/mosaic_remote_service_discovery_compat.o
+
+    make_reexport_alias MUA "" dev.mosaic.Mobile.Alias.MUA \
+        "@rpath/MUA.framework/MUA" \
+        /tmp/mosaic_universal_access_compat.o
+
+    make_reexport_alias MASI "" dev.mosaic.Mobile.Alias.MASI \
+        "@rpath/MASI.framework/MASI" \
+        /tmp/mosaic_apple_system_info_compat.o CoreFoundation
+
+    make_reexport_alias MARS "" dev.mosaic.Mobile.Alias.MARS \
+        "@rpath/MARS.framework/MARS" \
+        /tmp/mosaic_assertion_services_compat.o CoreFoundation
+
+    make_reexport_alias MACS "" dev.mosaic.Mobile.Alias.MACS \
+        "@rpath/MACS.framework/MACS" \
+        /tmp/mosaic_asset_cache_services_compat.o Foundation
+
+    make_reexport_alias MCAN "" dev.mosaic.Mobile.Alias.MCAN \
+        "@rpath/MCAN.framework/MCAN" \
+        /tmp/mosaic_core_analytics_compat.o Foundation
+
+    make_reexport_alias MMA "" dev.mosaic.Mobile.Alias.MMA \
+        "@rpath/MMA.framework/MMA" \
+        /tmp/mosaic_mobile_asset_compat.o Foundation
+
+    make_reexport_alias MSF "" dev.mosaic.Mobile.Alias.MSF \
+        "@rpath/MSF.framework/MSF" \
+        /tmp/mosaic_security_foundation_compat.o Foundation \
+        -framework Security
+
+    make_reexport_alias MDI "" dev.mosaic.Mobile.Alias.MDI \
+        "@rpath/MDI.framework/MDI" \
+        /tmp/mosaic_disk_images_compat.o Foundation \
+        "$VFS_ARCHIVE" -lc++ -lbz2 -framework CoreFoundation
 
     make_reexport_alias ColorSync MT dev.mosaic.Mobile.Alias.ColorSync \
         /System/Library/Frameworks/ColorSync.framework/ColorSync \
@@ -372,8 +580,20 @@ prepare_runner_aliases() {
         if [ "$alias" = MV ] || [ "$alias" = MW ]; then
             continue
         fi
-        make_reexport_alias "$alias" MZ
+        if [ "$alias" = MU ]; then
+            # Security's authoritative Dependency Engine provider is MU. Keep
+            # desktop-only contracts here and re-export the native iOS surface
+            # so consumers never depend on the umbrella provider by accident.
+            make_reexport_alias "$alias" MZ "dev.mosaic.Mobile.Alias.$alias" \
+                "@rpath/$alias.framework/$alias" \
+                /tmp/mosaic_security_compat.o "" \
+                -reexport_framework Security
+        else
+            make_reexport_alias "$alias" MZ
+        fi
     done
+
+    prepare_swift_runtime_aliases
 }
 
 P12_PASSWORD="${MOSAIC_P12_PASSWORD:-$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)}"
@@ -508,9 +728,11 @@ if [ -n "$DEVICE" ]; then
         launch_options=(--device "$DEVICE" --terminate-existing)
         if [ -n "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" ] ||
-           [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ]; then
+           [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" ]; then
             autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
-                "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" <<'PY'
+                "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" \
+                "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" <<'PY'
 import json
 import os
 import sys
@@ -522,6 +744,8 @@ if sys.argv[2]:
     values["MOSAIC_AUTOTEST_IMPORT_PATH"] = sys.argv[2]
 if sys.argv[3]:
     values["MOSAIC_AUTOTEST_RUN_ID"] = sys.argv[3]
+if sys.argv[4]:
+    values["MOSAIC_AUTOTEST_PRESENTATION_THEME"] = sys.argv[4]
 if os.environ.get("MOSAIC_AUTOTEST_XEC_BENCHMARK"):
     values["MOSAIC_AUTOTEST_XEC_BENCHMARK"] = "1"
 if os.environ.get("MOSAIC_AUTOTEST_XEC_SOURCE_REVISION"):

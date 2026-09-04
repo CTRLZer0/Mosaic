@@ -378,6 +378,10 @@ CFStringRef kTISPropertyInputSourceLanguages =
     CFSTR("kTISPropertyInputSourceLanguages");
 
 __attribute__((used, visibility("default")))
+CFStringRef kTISNotifySelectedKeyboardInputSourceChanged =
+    CFSTR("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged");
+
+__attribute__((used, visibility("default")))
 const char MosaicCarbonCompatAnchor = 0;
 
 typedef struct MosaicCarbonIconRefOpaque* MosaicCarbonIconRef;

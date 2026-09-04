@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: typed NSWorkspace and NSRunningApplication process/application metadata.
  * Changelog:
+ * - 2026-09-04 — add guest-aware application discovery used by the LaunchServices facade.
  * - 2026-08-30 — implement NSWorkspace content-type icon lookup used by Qt Cocoa focus handling.
  * - 2026-08-28 — tighten Objective-C runtime declarations and running-app getters.
  * - 2026-08-28 — replace identity-only workspace/process stubs with conservative typed behavior.
@@ -197,14 +198,116 @@ static NSNotificationCenter* WorkspaceNotificationCenter(id self, SEL _cmd) {
     return center;
 }
 
+static NSBundle* WorkspaceGuestBundle(void) {
+    const char* guestBundlePath = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (guestBundlePath != NULL && guestBundlePath[0] != '\0') {
+        NSString* path = [NSString stringWithUTF8String:guestBundlePath];
+        NSBundle* bundle = path.length > 0 ? [NSBundle bundleWithPath:path] : nil;
+        if (bundle != nil) return bundle;
+    }
+    return NSBundle.mainBundle;
+}
+
 static NSURL* WorkspaceURLForBundleIdentifier(id self, SEL _cmd, NSString* bundleIdentifier) {
     (void)self;
     (void)_cmd;
+    NSBundle* bundle = WorkspaceGuestBundle();
     if (bundleIdentifier.length == 0 ||
-        ![bundleIdentifier isEqualToString:NSBundle.mainBundle.bundleIdentifier]) {
+        ![bundleIdentifier isEqualToString:bundle.bundleIdentifier]) {
         return nil;
     }
-    return NSBundle.mainBundle.bundleURL;
+    return bundle.bundleURL;
+}
+
+static NSArray* WorkspaceURLsForBundleIdentifier(id self, SEL _cmd, NSString* bundleIdentifier) {
+    NSURL* url = WorkspaceURLForBundleIdentifier(self, _cmd, bundleIdentifier);
+    return url != nil ? @[url] : @[];
+}
+
+static BOOL WorkspaceGuestHandlesContentType(NSString* contentType) {
+    if (contentType.length == 0) return NO;
+    NSArray* documentTypes = WorkspaceGuestBundle().infoDictionary[@"CFBundleDocumentTypes"];
+    if (![documentTypes isKindOfClass:NSArray.class]) return NO;
+    for (NSDictionary* declaration in documentTypes) {
+        if (![declaration isKindOfClass:NSDictionary.class]) continue;
+        NSArray* contentTypes = declaration[@"LSItemContentTypes"];
+        if (![contentTypes isKindOfClass:NSArray.class]) continue;
+        for (NSString* declaredType in contentTypes) {
+            if (![declaredType isKindOfClass:NSString.class]) continue;
+            if ([declaredType isEqualToString:@"*"] ||
+                [declaredType caseInsensitiveCompare:contentType] == NSOrderedSame) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL WorkspaceGuestHandlesURL(NSURL* url) {
+    if (url == nil) return NO;
+    NSBundle* bundle = WorkspaceGuestBundle();
+    NSDictionary* info = bundle.infoDictionary;
+    if (url.isFileURL) {
+        NSString* bundlePath = bundle.bundleURL.standardizedURL.path;
+        NSString* itemPath = url.standardizedURL.path;
+        if (bundlePath.length > 0 &&
+            ([itemPath isEqualToString:bundlePath] ||
+             [itemPath hasPrefix:[bundlePath stringByAppendingString:@"/"]])) {
+            return YES;
+        }
+        NSString* extension = url.pathExtension.lowercaseString;
+        NSArray* documentTypes = info[@"CFBundleDocumentTypes"];
+        if (![documentTypes isKindOfClass:NSArray.class]) return NO;
+        for (NSDictionary* declaration in documentTypes) {
+            if (![declaration isKindOfClass:NSDictionary.class]) continue;
+            NSArray* extensions = declaration[@"CFBundleTypeExtensions"];
+            if (![extensions isKindOfClass:NSArray.class]) continue;
+            for (NSString* declaredExtension in extensions) {
+                if (![declaredExtension isKindOfClass:NSString.class]) continue;
+                NSString* normalized = declaredExtension.lowercaseString;
+                if ([normalized isEqualToString:@"*"] ||
+                    (extension.length > 0 && [normalized isEqualToString:extension])) {
+                    return YES;
+                }
+            }
+        }
+        return NO;
+    }
+
+    NSString* scheme = url.scheme.lowercaseString;
+    if (scheme.length == 0) return NO;
+    NSArray* urlTypes = info[@"CFBundleURLTypes"];
+    if (![urlTypes isKindOfClass:NSArray.class]) return NO;
+    for (NSDictionary* declaration in urlTypes) {
+        if (![declaration isKindOfClass:NSDictionary.class]) continue;
+        NSArray* schemes = declaration[@"CFBundleURLSchemes"];
+        if (![schemes isKindOfClass:NSArray.class]) continue;
+        for (NSString* declaredScheme in schemes) {
+            if ([declaredScheme isKindOfClass:NSString.class] &&
+                [declaredScheme.lowercaseString isEqualToString:scheme]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static NSArray* WorkspaceURLsForApplicationsToOpenURL(id self, SEL _cmd, NSURL* url) {
+    (void)self;
+    (void)_cmd;
+    NSURL* applicationURL = WorkspaceGuestBundle().bundleURL;
+    return applicationURL != nil && WorkspaceGuestHandlesURL(url) ? @[applicationURL] : @[];
+}
+
+static NSURL* WorkspaceURLForApplicationToOpenURL(id self, SEL _cmd, NSURL* url) {
+    NSArray* urls = WorkspaceURLsForApplicationsToOpenURL(self, _cmd, url);
+    return urls.firstObject;
+}
+
+static NSURL* WorkspaceURLForApplicationToOpenContentType(id self, SEL _cmd, NSString* contentType) {
+    (void)self;
+    (void)_cmd;
+    return WorkspaceGuestHandlesContentType(contentType) ? WorkspaceGuestBundle().bundleURL : nil;
 }
 
 static NSString* WorkspacePathForBundleIdentifier(id self, SEL _cmd, NSString* bundleIdentifier) {
@@ -334,6 +437,14 @@ static NSArray* WorkspaceFileLabelColors(id self, SEL _cmd) {
     MosaicWorkspaceInstall(workspace, "notificationCenter", (IMP)WorkspaceNotificationCenter, "@@:");
     MosaicWorkspaceInstall(workspace, "URLForApplicationWithBundleIdentifier:",
                            (IMP)WorkspaceURLForBundleIdentifier, "@@:@");
+    MosaicWorkspaceInstall(workspace, "URLsForApplicationsWithBundleIdentifier:",
+                           (IMP)WorkspaceURLsForBundleIdentifier, "@@:@");
+    MosaicWorkspaceInstall(workspace, "URLsForApplicationsToOpenURL:",
+                           (IMP)WorkspaceURLsForApplicationsToOpenURL, "@@:@");
+    MosaicWorkspaceInstall(workspace, "URLForApplicationToOpenURL:",
+                           (IMP)WorkspaceURLForApplicationToOpenURL, "@@:@");
+    MosaicWorkspaceInstall(workspace, "URLForApplicationToOpenContentType:",
+                           (IMP)WorkspaceURLForApplicationToOpenContentType, "@@:@");
     MosaicWorkspaceInstall(workspace, "absolutePathForAppBundleWithIdentifier:",
                            (IMP)WorkspacePathForBundleIdentifier, "@@:@");
     MosaicWorkspaceInstall(workspace, "fullPathForApplication:",

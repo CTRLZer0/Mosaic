@@ -981,3 +981,13 @@ int NSApplicationMain(int argc, const char* argv[]) {
     }
     return 0;
 }
+
+// Swift's AppKit overlay exposes NSApplicationMain as a Swift symbol rather
+// than the C AppKit entry point. Keep both ABIs on the same implementation so
+// Swift/Flutter macOS guests do not need a private macOS Swift overlay dylib.
+__attribute__((visibility("default")))
+int MosaicSwiftNSApplicationMain(int argc, const char* argv[])
+    __asm__("$s6AppKit17NSApplicationMainys5Int32VAD_SpySpys4Int8VGSgGtF");
+int MosaicSwiftNSApplicationMain(int argc, const char* argv[]) {
+    return NSApplicationMain(argc, argv);
+}

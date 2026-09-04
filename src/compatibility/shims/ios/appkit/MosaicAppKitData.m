@@ -45,6 +45,23 @@ __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameAqua = @"NSAppearanceNameAqua";
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameDarkAqua = @"NSAppearanceNameDarkAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameVibrantDark = @"NSAppearanceNameVibrantDark";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameVibrantLight = @"NSAppearanceNameVibrantLight";
+
+// FlutterMacOS binds these desktop notification/text-input names directly from
+// AppKit. Preserve Apple's string values while the actual lifecycle/text input
+// behavior continues to flow through Mosaic's typed compatibility classes.
+__attribute__((used, visibility("default")))
+NSString* const NSApplicationDidChangeOcclusionStateNotification =
+    @"NSApplicationDidChangeOcclusionStateNotification";
+__attribute__((used, visibility("default")))
+NSString* const NSTextContentTypeOneTimeCode = @"one-time-code";
+__attribute__((used, visibility("default")))
+NSString* const NSTextContentTypePassword = @"password";
+__attribute__((used, visibility("default")))
+NSString* const NSTextContentTypeUsername = @"username";
 
 // NSBitmapImageRepPropertyKey constants used by image encoders.
 NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";

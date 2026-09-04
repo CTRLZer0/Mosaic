@@ -2,6 +2,7 @@
 # Objective-C ARC options are not applied to the C translation unit.
 list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/core/MosaicRuntime.mm
+    src/runtime/core/MosaicCompatibilityEngineBridge.mm
     src/runtime/core/MosaicRuntimeUpdateService.mm
 
     src/runtime/launch/MosaicLaunch.mm

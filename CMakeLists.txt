@@ -161,6 +161,12 @@ if(MOSAIC_BUILD_TESTS)
     endif()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME compatibility_audit_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_audit_guest_compatibility.py")
+        add_test(NAME compatibility_workflow_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_compatibility_workflow.py")
         add_test(NAME plugin_reference_contracts
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_reference_contract.py")

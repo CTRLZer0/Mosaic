@@ -259,11 +259,18 @@ static NSString* MosaicFastInputCharacters(const MosaicInputRingRecord* record) 
 }
 
 static void MosaicFastInputDispatchRecord(const MosaicInputRingRecord* record) {
-    if (record == NULL || MosaicEventView == nil ||
+    if (record == NULL ||
         !isfinite(record->x) || !isfinite(record->y) ||
         !isfinite(record->delta_x) || !isfinite(record->delta_y)) {
         return;
     }
+    if (record->kind == MOSAIC_INPUT_RING_KIND_HEALTH_PROBE) {
+        fprintf(stderr, "[MosaicRunner] ui-health-ack token=%u source=appkit\n",
+                record->key_code);
+        fflush(stderr);
+        return;
+    }
+    if (MosaicEventView == nil) return;
 
     id eventView = (id)MosaicEventView;
     if (![eventView respondsToSelector:@selector(bounds)]) return;

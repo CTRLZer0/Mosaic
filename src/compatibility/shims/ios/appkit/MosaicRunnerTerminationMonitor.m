@@ -14,6 +14,7 @@
 #import <Foundation/Foundation.h>
 
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <notify.h>
 #include <stdio.h>
@@ -25,10 +26,31 @@ static dispatch_source_t MosaicRunnerTerminationSource;
 static dispatch_source_t MosaicRunnerTerminationBootstrapTimer;
 static int MosaicRunnerTerminationNotifyToken = -1;
 static NSObject* MosaicRunnerTerminationLock;
+static NSExtensionContext* MosaicRunnerTerminationExtensionContext;
 
 static void MosaicEnsureTerminationLock(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{ MosaicRunnerTerminationLock = [[NSObject alloc] init]; });
+}
+
+void mosaic_appkit_runner_set_extension_context(void* opaqueContext) {
+    MosaicEnsureTerminationLock();
+    @synchronized(MosaicRunnerTerminationLock) {
+        MosaicRunnerTerminationExtensionContext = opaqueContext != NULL
+            ? (__bridge NSExtensionContext*)opaqueContext : nil;
+    }
+}
+
+static BOOL MosaicCompleteRunnerExtensionContext(void) {
+    MosaicEnsureTerminationLock();
+    NSExtensionContext* context = nil;
+    @synchronized(MosaicRunnerTerminationLock) {
+        context = MosaicRunnerTerminationExtensionContext;
+        MosaicRunnerTerminationExtensionContext = nil;
+    }
+    if (context == nil) return NO;
+    [context completeRequestReturningItems:nil completionHandler:nil];
+    return YES;
 }
 
 static NSString* MosaicTerminationEnvironmentString(const char* name) {
@@ -85,11 +107,11 @@ static void MosaicConsumeTerminationRequest(int requestDirectoryFD,
     if (count < 0) return;
     NSData* payload = [NSData dataWithBytes:bytes length:(NSUInteger)count];
     NSString* reason = [[NSString alloc] initWithData:payload encoding:NSUTF8StringEncoding];
-    if (reason.length == 0) reason = @"Terminazione richiesta da Mosaic.";
+    if (reason.length == 0) reason = @"Termination requested by Mosaic.";
 
     NSDictionary* terminal = @{
         @"state" : @"terminated",
-        @"title" : @"Guest terminato da Mosaic",
+        @"title" : @"Guest Terminated da Mosaic",
         @"message" : reason,
         @"duration" : @0.0,
         @"runnerSlot" : @(slot),
@@ -106,9 +128,14 @@ static void MosaicConsumeTerminationRequest(int requestDirectoryFD,
   withIntermediateDirectories:YES attributes:nil error:nil];
     if (![response writeToURL:responseURL options:NSDataWritingAtomic error:&error]) return;
 
+    const BOOL completedContext = MosaicCompleteRunnerExtensionContext();
     fprintf(stderr,
         "[MosaicRunner] controlled termination Slot%llu generation %llu: %s\n",
         slot, generation, reason.UTF8String ?: "requested");
+    if (!completedContext) {
+        fprintf(stderr,
+            "[MosaicRunner] termination context unavailable; forcing process exit\n");
+    }
     fflush(NULL);
     _exit(0);
 }

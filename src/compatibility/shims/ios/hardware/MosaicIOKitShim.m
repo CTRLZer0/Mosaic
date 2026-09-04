@@ -35,7 +35,7 @@ typedef uint32_t IOOptionBits;
 // IOKit.framework già caricato dal sistema.
 //
 
-// Tutte le funzioni ritornano il valore “nessun display / non supportato”
+// All le funzioni ritornano il valore “nessun display / non supportato”
 // così il guest può gestire il fallback (tipico: memdbg interroga EDID
 // per diagnostica memoria/video e prosegue anche con dizionario vuoto).
 

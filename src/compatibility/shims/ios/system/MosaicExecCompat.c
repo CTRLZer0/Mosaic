@@ -19,8 +19,20 @@
 #include "MosaicSandboxFastPath.h"
 
 typedef int (*MosaicGuestMain)(int, char**);
+typedef int (*MosaicGuestFaultIn)(const char*);
 
 static _Atomic int mosaicExecHandoffInProgress = 0;
+
+static int mosaicRequestExecTargetFaultIn(const char* path) {
+    dlerror();
+    MosaicGuestFaultIn faultIn = (MosaicGuestFaultIn)dlsym(
+        RTLD_DEFAULT, "mosaic_runner_request_guest_image_fault_in");
+    const char* lookupError = dlerror();
+    if (faultIn == NULL || lookupError != NULL) return 0;
+    int repaired = faultIn(path);
+    dlerror();
+    return repaired;
+}
 
 static size_t mosaicArgumentCount(char* const argv[]) {
     if (argv == NULL) {
@@ -136,6 +148,11 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
     fflush(stderr);
 
     void* handle = dlopen(path, RTLD_LAZY | RTLD_GLOBAL);
+    if (handle == NULL && mosaicRequestExecTargetFaultIn(path)) {
+        fprintf(stderr, "[MosaicSys] execve fault-in resolved -> retry %s\n", path);
+        fflush(stderr);
+        handle = dlopen(path, RTLD_LAZY | RTLD_GLOBAL);
+    }
     if (handle == NULL) {
         const char* reason = dlerror();
         fprintf(stderr, "[MosaicSys] execve target load failed: %s%s%s\n",

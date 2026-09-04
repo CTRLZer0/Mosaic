@@ -31,6 +31,18 @@
 // image. Each stub is deliberately inert until a feature-specific bridge is
 // implemented (printing, disk arbitration, global hotkeys, etc.).
 
+// The macOS Swift AppKit overlay is not present on iOS.  MC already depends
+// on MosaicAppKitCompat, so expose the one overlay entry point required by
+// Swift/Flutter guests from this short install-name provider and forward it
+// to the typed AppKit implementation.
+extern int NSApplicationMain(int argc, const char* argv[]);
+__attribute__((visibility("default")))
+int MosaicSwiftNSApplicationMain(int argc, const char* argv[])
+    __asm__("$s6AppKit17NSApplicationMainys5Int32VAD_SpySpys4Int8VGSgGtF");
+int MosaicSwiftNSApplicationMain(int argc, const char* argv[]) {
+    return NSApplicationMain(argc, argv);
+}
+
 #define MOSAIC_STUB_CLASS(name) \
     @interface name : NSObject @end \
     @implementation name @end
@@ -54,6 +66,291 @@ MOSAIC_STUB_CLASS(SCShareableContent)
 MOSAIC_STUB_CLASS(SCStream)
 MOSAIC_STUB_CLASS(SCStreamConfiguration)
 MOSAIC_STUB_CLASS(SFCertificatePanel)
+
+// DiskManagement.framework is private to macOS. Xcode's IDEKit/DVTFoundation
+// only require DMManager during bootstrap to describe the storage hosting
+// Xcode/projects. Keep the object ABI typed and conservative: iPad storage is
+// internal solid-state storage, while DADiskRef-producing desktop operations
+// have no meaningful iOS equivalent and fail closed with nil.
+@interface DMManager : NSObject
+- (void)setDefaultDASession:(const void*)session;
+- (void)done;
+- (CFTypeRef)copyRootDisk:(NSError**)error;
+- (CFTypeRef)copyDiskForPath:(NSString*)path error:(NSError**)error;
+- (BOOL)isOnSameWholeDiskAsRoot:(CFTypeRef)disk error:(NSError**)error;
+- (BOOL)isAppleDiskImage:(CFTypeRef)disk error:(NSError**)error;
+- (BOOL)isNetworkDisk:(CFTypeRef)disk error:(NSError**)error;
+- (BOOL)isSolidStateDisk:(CFTypeRef)disk error:(NSError**)error;
+- (BOOL)isInternalDisk:(CFTypeRef)disk error:(NSError**)error;
+@end
+
+@implementation DMManager
+- (void)setDefaultDASession:(const void*)session { (void)session; }
+- (void)done {}
+- (CFTypeRef)copyRootDisk:(NSError**)error {
+    if (error != NULL) *error = nil;
+    return NULL;
+}
+- (CFTypeRef)copyDiskForPath:(NSString*)path error:(NSError**)error {
+    (void)path;
+    if (error != NULL) *error = nil;
+    return NULL;
+}
+- (BOOL)isOnSameWholeDiskAsRoot:(CFTypeRef)disk error:(NSError**)error {
+    (void)disk;
+    if (error != NULL) *error = nil;
+    return YES;
+}
+- (BOOL)isAppleDiskImage:(CFTypeRef)disk error:(NSError**)error {
+    (void)disk;
+    if (error != NULL) *error = nil;
+    return NO;
+}
+- (BOOL)isNetworkDisk:(CFTypeRef)disk error:(NSError**)error {
+    (void)disk;
+    if (error != NULL) *error = nil;
+    return NO;
+}
+- (BOOL)isSolidStateDisk:(CFTypeRef)disk error:(NSError**)error {
+    (void)disk;
+    if (error != NULL) *error = nil;
+    return YES;
+}
+- (BOOL)isInternalDisk:(CFTypeRef)disk error:(NSError**)error {
+    (void)disk;
+    if (error != NULL) *error = nil;
+    return YES;
+}
+@end
+
+// IconServices.framework is private to macOS. DVTCocoaAdditionsKit only needs
+// ISIcon to wrap a file URL before handing the object to NSImage. Preserve the
+// typed object and its source URL; rendering remains owned by the AppKit bridge.
+@interface ISIcon : NSObject
+@property(nonatomic, readonly, copy) NSURL* URL;
+@property(nonatomic, readonly) NSUInteger options;
+- (instancetype)initWithURL:(NSURL*)URL options:(NSUInteger)options;
+@end
+
+@implementation ISIcon {
+    NSURL* _URL;
+    NSUInteger _options;
+}
+- (instancetype)initWithURL:(NSURL*)URL options:(NSUInteger)options {
+    self = [super init];
+    if (self != nil) {
+        _URL = [URL copy];
+        _options = options;
+    }
+    return self;
+}
+- (NSURL*)URL { return _URL; }
+- (NSUInteger)options { return _options; }
+@end
+
+// OSAnalytics.framework is private to macOS. IDEKit only imports the legacy
+// crash-log transformer and its two result keys. Preserve the object ABI and
+// provide a deterministic local fallback: readable reports are passed through
+// as text, while invalid URLs return an NSError under the canonical error key.
+__attribute__((used, visibility("default")))
+NSString* const OSATransformResultError = @"xform-error";
+__attribute__((used, visibility("default")))
+NSString* const OSATransformResultReport = @"symbolicated_log";
+
+@interface OSALegacyXform : NSObject
++ (NSDictionary*)transformURL:(NSURL*)url options:(NSDictionary*)options;
+@end
+
+@implementation OSALegacyXform
++ (NSDictionary*)transformURL:(NSURL*)url options:(NSDictionary*)options {
+    (void)options;
+    NSError* readError = nil;
+    NSString* report = url != nil
+        ? [NSString stringWithContentsOfURL:url encoding:NSUTF8StringEncoding error:&readError]
+        : nil;
+    if (report != nil) return @{ OSATransformResultReport : report };
+    NSError* error = readError ?: [NSError errorWithDomain:@"dev.mosaic.OSAnalytics"
+                                                      code:1
+                                                  userInfo:@{NSLocalizedDescriptionKey :
+                                                      @"Crash report URL is unavailable in the iOS guest."}];
+    return @{ OSATransformResultError : error };
+}
+@end
+
+// PackageKit.framework is a macOS-only installer service. IDEKit links its
+// package inspection/install types even when no install is requested. Keep the
+// metadata/preflight surface functional while making actual installation inert.
+@interface PKPackage : NSObject { NSURL* _fileURL; }
++ (instancetype)packageWithURL:(NSURL*)url;
+- (instancetype)initWithURL:(NSURL*)url options:(id)options;
+- (NSURL*)fileURL;
+- (NSString*)packageVersion;
+@end
+@implementation PKPackage
++ (instancetype)packageWithURL:(NSURL*)url { return [[self alloc] initWithURL:url options:nil]; }
+- (instancetype)initWithURL:(NSURL*)url options:(id)options {
+    (void)options; if ((self = [super init])) _fileURL = [url copy]; return self;
+}
+- (NSURL*)fileURL { return _fileURL; }
+- (NSString*)packageVersion { return @"0"; }
+@end
+
+@interface PKPackageSpecifier : NSObject { PKPackage* _package; }
+- (instancetype)initWithPackage:(PKPackage*)package;
+- (NSString*)displayName;
+@end
+@implementation PKPackageSpecifier
+- (instancetype)initWithPackage:(PKPackage*)package {
+    if ((self = [super init])) _package = package; return self;
+}
+- (NSString*)displayName { return _package.fileURL.lastPathComponent ?: @"Package"; }
+@end
+
+@interface PKInstallRequest : NSObject { NSArray* _packages; NSString* _destinationPath; }
++ (instancetype)requestWithPackages:(NSArray*)packages destination:(NSString*)destination;
+- (instancetype)initWithPackages:(NSArray*)packages destination:(NSString*)destination;
+- (BOOL)performPreflightCheckReturningError:(NSError**)error;
+- (uint64_t)totalSizeRequired;
+@end
+@implementation PKInstallRequest
++ (instancetype)requestWithPackages:(NSArray*)packages destination:(NSString*)destination {
+    return [[self alloc] initWithPackages:packages destination:destination];
+}
+- (instancetype)initWithPackages:(NSArray*)packages destination:(NSString*)destination {
+    if ((self = [super init])) { _packages = [packages copy] ?: @[]; _destinationPath = [destination copy]; }
+    return self;
+}
+- (BOOL)performPreflightCheckReturningError:(NSError**)error { if (error) *error = nil; return YES; }
+- (uint64_t)totalSizeRequired { return 0; }
+@end
+
+@interface PKInstallClient : NSObject
+- (instancetype)initWithRequest:(PKInstallRequest*)request delegate:(id)delegate
+                         options:(uint64_t)options error:(NSError**)error;
+@end
+@implementation PKInstallClient
+- (instancetype)initWithRequest:(PKInstallRequest*)request delegate:(id)delegate
+                         options:(uint64_t)options error:(NSError**)error {
+    (void)request; (void)delegate; (void)options; if (error) *error = nil;
+    return [super init];
+}
+@end
+
+
+// QuickLookUI.framework is macOS-only. Xcode uses its seamless-opening types
+// as an optional transition layer around editors/previews. Preserve the typed
+// object surface while making desktop window animations inert on iPad.
+@interface QLSeamlessOpener : NSObject { id _delegate; id _closerDelegate; NSURL* _applicationURL; }
++ (instancetype)seamlessOpenerWithDelegate:(id)delegate;
+- (id)delegate; - (void)setDelegate:(id)delegate;
+- (id)closerDelegate; - (void)setCloserDelegate:(id)delegate;
+- (NSURL*)applicationURL; - (void)setApplicationURL:(NSURL*)URL;
+- (void)openItems:(NSArray*)items; - (void)openItems:(NSArray*)items withOptions:(NSDictionary*)options;
+- (int)openItemsSynchronously:(NSArray*)items;
+@end
+@implementation QLSeamlessOpener
++ (instancetype)seamlessOpenerWithDelegate:(id)delegate { QLSeamlessOpener* o=[[self alloc] init]; o.delegate=delegate; return o; }
+- (id)delegate { return _delegate; } - (void)setDelegate:(id)v { _delegate=v; }
+- (id)closerDelegate { return _closerDelegate; } - (void)setCloserDelegate:(id)v { _closerDelegate=v; }
+- (NSURL*)applicationURL { return _applicationURL; } - (void)setApplicationURL:(NSURL*)v { _applicationURL=[v copy]; }
+- (void)openItems:(NSArray*)items { (void)items; }
+- (void)openItems:(NSArray*)items withOptions:(NSDictionary*)options { (void)items; (void)options; }
+- (int)openItemsSynchronously:(NSArray*)items { (void)items; return 0; }
+@end
+
+@interface QLSeamlessDocumentOpener : NSObject { NSURL* _URL; double _loadingProgress; BOOL _opening; }
++ (instancetype)seamlessDocumentOpenerForURL:(NSURL*)URL;
++ (instancetype)existingSeamlessDocumentOpenerForURL:(NSURL*)URL;
++ (BOOL)isSeamlesslyOpeningDocuments;
+- (instancetype)initWithURL:(NSURL*)URL; - (NSURL*)URL;
+- (void)beginDocumentLoading; - (void)endDocumentLoading;
+- (void)beginDocumentOpening; - (void)endDocumentOpening;
+- (BOOL)isOpening; - (double)loadingProgress; - (void)setLoadingProgress:(double)value;
+@end
+@implementation QLSeamlessDocumentOpener
++ (instancetype)seamlessDocumentOpenerForURL:(NSURL*)URL { return [[self alloc] initWithURL:URL]; }
++ (instancetype)existingSeamlessDocumentOpenerForURL:(NSURL*)URL { (void)URL; return nil; }
++ (BOOL)isSeamlesslyOpeningDocuments { return NO; }
+- (instancetype)initWithURL:(NSURL*)URL { if ((self=[super init])) _URL=[URL copy]; return self; }
+- (NSURL*)URL { return _URL; }
+- (void)beginDocumentLoading {} - (void)endDocumentLoading {}
+- (void)beginDocumentOpening { _opening=YES; } - (void)endDocumentOpening { _opening=NO; }
+- (BOOL)isOpening { return _opening; }
+- (double)loadingProgress { return _loadingProgress; } - (void)setLoadingProgress:(double)v { _loadingProgress=v; }
+@end
+
+@interface QLSeamlessDocumentCloser : NSObject { id _displayState; }
++ (instancetype)seamlessDocumentCloserForURL:(NSURL*)URL;
++ (instancetype)seamlessDocumentCloserForWindow:(id)window;
++ (instancetype)existingSeamlessDocumentCloserForWindow:(id)window;
+- (id)displayState; - (void)setDisplayState:(id)state; - (BOOL)isAnimating;
+@end
+@implementation QLSeamlessDocumentCloser
++ (instancetype)seamlessDocumentCloserForURL:(NSURL*)URL { (void)URL; return [[self alloc] init]; }
++ (instancetype)seamlessDocumentCloserForWindow:(id)window { (void)window; return [[self alloc] init]; }
++ (instancetype)existingSeamlessDocumentCloserForWindow:(id)window { (void)window; return nil; }
+- (id)displayState { return _displayState; } - (void)setDisplayState:(id)v { _displayState=v; }
+- (BOOL)isAnimating { return NO; }
+@end
+
+// SignpostSupport is a macOS diagnostics helper. Xcode links its extractor and
+// subsystem/category allowlist during launch-metric setup, but diagnostics must
+// never become a launch dependency on iPad. Preserve typed, stateful objects and
+// make filtering permissive; extraction of unavailable macOS log archives
+// returns an empty collection instead of failing application bootstrap.
+@interface SignpostSupportSubsystemCategoryAllowlist : NSObject
+- (void)addSubsystem:(NSString*)subsystem category:(NSString*)category;
+- (void)setSubsystemCategoryFilter:(id)filter;
+- (BOOL)containsSubsystem:(NSString*)subsystem category:(NSString*)category;
+@end
+@implementation SignpostSupportSubsystemCategoryAllowlist
+- (void)addSubsystem:(NSString*)subsystem category:(NSString*)category { (void)subsystem; (void)category; }
+- (void)setSubsystemCategoryFilter:(id)filter { (void)filter; }
+- (BOOL)containsSubsystem:(NSString*)subsystem category:(NSString*)category {
+    (void)subsystem; (void)category; return YES;
+}
+@end
+
+@interface SignpostSupportObjectExtractor : NSObject {
+    id _subsystemCategoryFilter;
+}
+@property(nonatomic, strong) id subsystemCategoryFilter;
+- (NSArray*)extractObjectsFromURL:(NSURL*)URL error:(NSError**)error;
+@end
+@implementation SignpostSupportObjectExtractor
+@synthesize subsystemCategoryFilter = _subsystemCategoryFilter;
+- (NSArray*)extractObjectsFromURL:(NSURL*)URL error:(NSError**)error {
+    (void)URL; if (error != NULL) *error = nil; return @[];
+}
+@end
+
+// ViewBridge is used by Xcode for optional out-of-process desktop UI such as
+// Touch Bar simulation. UIKit cannot host those AppKit view services, but the
+// class identities and parameter object are required during IDEKit bootstrap.
+// Keep them typed and explicitly unavailable rather than advertising a fake
+// remote service connection.
+@interface NSRemoteViewControllerParameters : NSObject
+@property(nonatomic, copy) NSString* serviceName;
+@property(nonatomic, copy) NSString* viewControllerClassName;
+@end
+@implementation NSRemoteViewControllerParameters @end
+
+@interface NSRemoteViewController : NSObject
++ (void)requestViewControllerWithParameters:(NSRemoteViewControllerParameters*)parameters
+                          completionHandler:(void (^)(NSRemoteViewController*, NSError*))handler;
+- (void)invalidate;
+@end
+@implementation NSRemoteViewController
++ (void)requestViewControllerWithParameters:(NSRemoteViewControllerParameters*)parameters
+                          completionHandler:(void (^)(NSRemoteViewController*, NSError*))handler {
+    (void)parameters;
+    if (handler != nil) handler(nil, [NSError errorWithDomain:@"dev.mosaic.ViewBridge"
+                                                        code:1
+                                                    userInfo:@{NSLocalizedDescriptionKey:
+                                                        @"macOS remote view services are unavailable on iPad."}]);
+}
+- (void)invalidate {}
+@end
 
 #define MOSAIC_STUB_FUNCTION(name) \
     __attribute__((visibility("default"))) uintptr_t name(void) { return 0; }
@@ -151,8 +448,8 @@ MOSAIC_STUB_FUNCTION(PMSessionGetCurrentPrinter)
 MOSAIC_STUB_FUNCTION(PMSessionGetDestinationType)
 MOSAIC_STUB_FUNCTION(PMSessionSetCurrentPMPrinter)
 MOSAIC_STUB_FUNCTION(PMSessionSetDestination)
-MOSAIC_STUB_FUNCTION(PMSessionValidatePageFormat)
-MOSAIC_STUB_FUNCTION(PMSessionValidatePrintSettings)
+MOSAIC_STUB_FUNCTION(PMSessionValidtePageFormat)
+MOSAIC_STUB_FUNCTION(PMSessionValidtePrintSettings)
 MOSAIC_STUB_FUNCTION(PMSetCollate)
 MOSAIC_STUB_FUNCTION(PMSetCopies)
 MOSAIC_STUB_FUNCTION(PMSetDuplex)
@@ -268,7 +565,7 @@ MOSAIC_STUB_FUNCTION(ippNewRequest)
 MOSAIC_STUB_FUNCTION(ippNextAttribute)
 MOSAIC_STUB_FUNCTION(ippPort)
 MOSAIC_STUB_FUNCTION(ippSetVersion)
-MOSAIC_STUB_FUNCTION(ippValidateAttributes)
+MOSAIC_STUB_FUNCTION(ippValidteAttributes)
 MOSAIC_STUB_FUNCTION(pwgMediaForSize)
 
 //
@@ -998,6 +1295,14 @@ MOSAIC_STUB_CONSTANT(SCStreamFrameInfoScaleFactor);
 MOSAIC_STUB_CONSTANT(SCStreamFrameInfoStatus);
 
 
+// FSEvents is unavailable to an iOS-hosted macOS guest. Flutter only requires
+// flush as a lifecycle synchronization point; the surrounding stream methods
+// already degrade to inert MC fallbacks, so preserve the ABI and return.
+__attribute__((used, visibility("default")))
+void FSEventStreamFlushSync(void* stream) {
+    (void)stream;
+}
+
 // ===== GENERATED-STUB-BLOCK-BEGIN =====
 /* ---- funzioni stub (generate) ---- */
 __attribute__((used, visibility("default"))) void* AECreateAppleEvent(void) { return 0; }
@@ -1010,7 +1315,7 @@ __attribute__((used, visibility("default"))) void* AERemoveEventHandler(void) { 
 __attribute__((used, visibility("default"))) void* AESendMessage(void) { return 0; }
 __attribute__((used, visibility("default"))) void* FSEventStreamCreate(void) { return 0; }
 __attribute__((used, visibility("default"))) void* FSEventStreamGetLatestEventId(void) { return 0; }
-__attribute__((used, visibility("default"))) void* FSEventStreamInvalidate(void) { return 0; }
+__attribute__((used, visibility("default"))) void* FSEventStreamInvalidatete(void) { return 0; }
 __attribute__((used, visibility("default"))) void* FSEventStreamRelease(void) { return 0; }
 __attribute__((used, visibility("default"))) void* FSEventStreamSetDispatchQueue(void) { return 0; }
 __attribute__((used, visibility("default"))) void* FSEventStreamStart(void) { return 0; }

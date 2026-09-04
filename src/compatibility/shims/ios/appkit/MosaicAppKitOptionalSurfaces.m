@@ -66,7 +66,49 @@
 MOSAIC_APPKIT_STUB(NSAccessibilityCustomAction)
 MOSAIC_APPKIT_STUB(NSAccessibilityElement)
 MOSAIC_APPKIT_STUB(NSAccessibilityRemoteUIElement)
-MOSAIC_APPKIT_STUB(NSAlert)
+@interface NSAlert : MOSAICAppKitStub {
+    NSString* _messageText;
+    NSString* _informativeText;
+    NSMutableArray<NSString*>* _buttonTitles;
+}
+@property(nonatomic, copy) NSString* messageText;
+@property(nonatomic, copy) NSString* informativeText;
++ (instancetype)alertWithError:(NSError*)error;
+- (id)addButtonWithTitle:(NSString*)title;
+- (NSInteger)runModal;
+- (void)beginSheetModalForWindow:(id)window
+               completionHandler:(void (^ _Nullable)(NSInteger returnCode))handler;
+@end
+
+@implementation NSAlert
++ (instancetype)alertWithError:(NSError*)error {
+    NSAlert* alert = [[self alloc] init];
+    alert.messageText = error.localizedDescription ?: @"Error";
+    alert.informativeText = error.localizedFailureReason ?: @"";
+    return alert;
+}
+- (void)setMessageText:(NSString*)text { _messageText = [text copy] ?: @""; }
+- (NSString*)messageText { return _messageText ?: @""; }
+- (void)setInformativeText:(NSString*)text { _informativeText = [text copy] ?: @""; }
+- (NSString*)informativeText { return _informativeText ?: @""; }
+- (id)addButtonWithTitle:(NSString*)title {
+    if (_buttonTitles == nil) _buttonTitles = [NSMutableArray array];
+    [_buttonTitles addObject:title ?: @""];
+    return [[MOSAICAppKitStub alloc] init];
+}
+- (NSInteger)runModal {
+    fprintf(stderr, "[MosaicAppKit] NSAlert: %s — %s\n",
+            self.messageText.UTF8String ?: "", self.informativeText.UTF8String ?: "");
+    fflush(stderr);
+    return 1000;  // NSAlertFirstButtonReturn
+}
+- (void)beginSheetModalForWindow:(id)window
+               completionHandler:(void (^ _Nullable)(NSInteger returnCode))handler {
+    (void)window;
+    NSInteger result = [self runModal];
+    if (handler != nil) handler(result);
+}
+@end
 MOSAIC_APPKIT_STUB(NSAnimation)
 MOSAIC_APPKIT_STUB(NSAnimationContext)
 @interface NSAppearance : MOSAICAppKitStub {
@@ -405,6 +447,7 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
                        flipped:(BOOL)flipped
                 drawingHandler:(id)handler;
 - (instancetype)imageWithSymbolConfiguration:(id)configuration;
+- (instancetype)initWithISIcon:(id)icon;
 @end
 
 @implementation NSImage
@@ -427,6 +470,15 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
 - (instancetype)imageWithSymbolConfiguration:(id)configuration {
     (void)configuration;
     return self;
+}
+
+- (instancetype)initWithISIcon:(id)icon {
+    // DVTCocoaAdditionsKit uses this only to obtain an NSImage-compatible
+    // object after stripping desktop-only icon decorations. Keep the source
+    // object alive for the duration of initialization but do not depend on
+    // private IconServices rendering semantics.
+    (void)icon;
+    return [self init];
 }
 @end
 
@@ -478,6 +530,8 @@ MOSAIC_APPKIT_VIEW_STUB(NSProgressIndicator)
 MOSAIC_APPKIT_VIEW_STUB(NSSlider)
 MOSAIC_APPKIT_VIEW_STUB(NSSplitView)
 MOSAIC_APPKIT_STUB(NSCell)
+@interface NSTextFieldCell : NSCell @end
+@implementation NSTextFieldCell @end
 @interface NSButtonCell : NSCell @end
 @implementation NSButtonCell @end
 @interface NSStepperCell : NSCell @end

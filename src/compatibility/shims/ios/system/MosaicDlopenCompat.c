@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: iOS system SDK compatibility shim.
  * Changelog:
+ * - 2026-09-03 — resolve guest-relative @rpath/@executable_path dlopen strings to in-bundle absolute paths.
  * - 2026-09-01 — preserve native loader diagnostics consumed by compatibility logging.
  * - 2026-09-01 — keep policy failures in thread-local dlerror state and clear stale runner diagnostics.
  * - 2026-08-28 — enforce strict per-guest dynamic-load boundaries before dyld.
@@ -14,6 +15,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +29,7 @@
 // delegated unchanged to libSystem through RTLD_NEXT.
 typedef void* (*MosaicNativeDlopen)(const char*, int);
 typedef const char* (*MosaicNativeDlerror)(void);
+typedef int (*MosaicGuestFaultIn)(const char*);
 
 static MosaicNativeDlopen MosaicNativeDlopenImpl;
 static MosaicNativeDlerror MosaicNativeDlerrorImpl;
@@ -45,6 +48,18 @@ static void MosaicResolveNativeLoader(void) {
     if (MosaicNativeDlerrorImpl == NULL) {
         MosaicNativeDlerrorImpl = (MosaicNativeDlerror)dlsym(RTLD_NEXT, "dlerror");
     }
+}
+
+static int MosaicRequestGuestImageFaultIn(const char* path) {
+    if (path == NULL || path[0] == '\0') return 0;
+    dlerror();
+    MosaicGuestFaultIn faultIn = (MosaicGuestFaultIn)dlsym(
+        RTLD_DEFAULT, "mosaic_runner_request_guest_image_fault_in");
+    const char* lookupError = dlerror();
+    if (faultIn == NULL || lookupError != NULL) return 0;
+    int repaired = faultIn(path);
+    dlerror();
+    return repaired;
 }
 
 static void MosaicClearLoaderError(void) {
@@ -91,17 +106,29 @@ void* dlopen(const char* path, int mode) {
     }
     MosaicClearLoaderError();
 
-    if (!mosaicSandboxFastPathAllowsDynamicLoad(path)) {
+    // dyld anchors @rpath/@executable_path to the image issuing the loader
+    // call, which is this shim inside the runner appex rather than the guest.
+    // When the string maps onto an existing file inside the guest bundle, hand
+    // dyld the absolute path; the sandbox check below then covers it like any
+    // other in-bundle load.
+    char resolvedGuestPath[PATH_MAX];
+    const char* loadPath = path;
+    if (mosaicSandboxResolveGuestRelativePath(path, resolvedGuestPath,
+                                              sizeof(resolvedGuestPath))) {
+        loadPath = resolvedGuestPath;
+    }
+
+    if (!mosaicSandboxFastPathAllowsDynamicLoad(loadPath)) {
         errno = EPERM;
-        MosaicSetPolicyLoaderError(path);
+        MosaicSetPolicyLoaderError(loadPath);
         fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
-                path != NULL ? path : "(null)");
+                loadPath != NULL ? loadPath : "(null)");
         fflush(stderr);
         return NULL;
     }
 
     const char* desktopOpenGLPath = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
-    if (path != NULL && strcmp(path, desktopOpenGLPath) == 0) {
+    if (loadPath != NULL && strcmp(loadPath, desktopOpenGLPath) == 0) {
         const char* shimPath = getenv("MOSAIC_OPENGL_SHIM_PATH");
         void* handle = (shimPath != NULL && shimPath[0] != '\0')
             ? MosaicNativeDlopenImpl(shimPath, mode | RTLD_GLOBAL)
@@ -121,17 +148,23 @@ void* dlopen(const char* path, int mode) {
     // after Mosaic has loaded a typed compatibility provider. Resolve every
     // Qt plugin against the global provider namespace while loading it, so a
     // missing symbol is reported by dlopen instead of crashing on first use.
-    const int isQtPlugin = path != NULL && strstr(path, "/plugins/") != NULL;
+    const int isQtPlugin = loadPath != NULL && strstr(loadPath, "/plugins/") != NULL;
     const int pluginMode = isQtPlugin
         ? (mode | RTLD_NOW | RTLD_GLOBAL)
         : mode;
-    void* handle = MosaicNativeDlopenImpl(path, pluginMode);
-    if (handle == NULL && path != NULL &&
-        (strstr(path, "/plugins/") != NULL ||
-         strstr(path, "libQt6") != NULL)) {
+    void* handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+    if (handle == NULL && loadPath != NULL && MosaicRequestGuestImageFaultIn(loadPath)) {
+        fprintf(stderr, "[MosaicSys] dlopen fault-in resolved -> retry %s\n", loadPath);
+        fflush(stderr);
+        handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+    }
+    if (handle == NULL && loadPath != NULL &&
+        (strstr(loadPath, "/plugins/") != NULL ||
+         strstr(loadPath, "libQt6") != NULL ||
+         strstr(loadPath, "/lib-dynload/") != NULL)) {
         const char* reason = MosaicNativeDlerrorImpl != NULL ? MosaicNativeDlerrorImpl() : NULL;
         fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
-                path, reason != NULL ? reason : "unknown");
+                loadPath, reason != NULL ? reason : "unknown");
         fflush(stderr);
         // Logging consumed the native thread-local error. Copy it into Mosaic's
         // own one-shot slot so the guest observes the same dlerror() result.

@@ -5,6 +5,7 @@
  *
  * Module: low-overhead C path checks used by libSystem interposers.
  * Changelog:
+ * - 2026-09-03: resolve in-bundle @rpath/@executable_path dlopen strings against the guest bundle layout.
  * - 2026-09-01: allow canonical in-boundary absolute paths containing `..` while still rejecting escapes.
  * - 2026-08-29: canonicalize executable/load boundaries to close symlink escapes.
  * - 2026-08-29: deny unconstrained @rpath dlopen by default; keep an explicit compatibility opt-in.
@@ -14,6 +15,7 @@
 #define MOSAIC_SANDBOX_FAST_PATH_H
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,6 +91,78 @@ static inline int mosaicSandboxFastPathIsRPathRelative(const char* path) {
     return path != NULL && strncmp(path, "@rpath/", 7) == 0;
 }
 
+// @rpath and @executable_path dlopen strings are anchored by dyld to the
+// image that issued the loader call. Inside a guest that image is the Mosaic
+// shim, not the guest binary, so dyld would expand these anchors against the
+// runner appex and never find guest libraries. Guests prepared by Mosaic keep
+// the standard macOS bundle layout, so the anchors resolve to these roots
+// inside MOSAIC_GUEST_BUNDLE_PATH. Resolution only succeeds when the candidate
+// canonicalizes inside the guest bundle: desktop apps such as Xcode call
+// dlopen("@rpath/Frameworks/...") on their startup path and the shim can then
+// hand dyld an absolute in-bundle path without any global compatibility
+// opt-in.
+static inline int mosaicSandboxResolveGuestRelativePath(const char* path,
+                                                        char* resolved,
+                                                        size_t resolvedSize) {
+    if (path == NULL || resolved == NULL || resolvedSize == 0) return 0;
+    const char* rest = NULL;
+    if (strncmp(path, "@rpath/", 7) == 0) {
+        rest = path + 7;
+    } else if (strncmp(path, "@executable_path/", 17) == 0) {
+        rest = path + 17;
+    } else {
+        return 0;
+    }
+    if (rest[0] == '\0') return 0;
+    const char* bundleRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (bundleRoot == NULL || bundleRoot[0] != '/') return 0;
+
+    if (strncmp(path, "@executable_path/", 17) == 0) {
+        // Anchor to the directory of the prepared guest executable. The
+        // runner exposes it explicitly; fall back to the standard layout.
+        char executableDirectory[PATH_MAX];
+        const char* executablePath = getenv("MOSAIC_GUEST_EXECUTABLE_PATH");
+        if (executablePath != NULL && executablePath[0] == '/') {
+            const char* lastSlash = strrchr(executablePath, '/');
+            size_t length = lastSlash != NULL
+                ? (size_t)(lastSlash - executablePath)
+                : strlen(executablePath);
+            if (length == 0 || length >= sizeof(executableDirectory)) return 0;
+            memcpy(executableDirectory, executablePath, length);
+            executableDirectory[length] = '\0';
+        } else {
+            snprintf(executableDirectory, sizeof(executableDirectory), "%s/Contents/MacOS", bundleRoot);
+        }
+        const int count = snprintf(resolved, resolvedSize, "%s/%s",
+                                   executableDirectory, rest);
+        if (count <= 0 || (size_t)count >= resolvedSize) return 0;
+        return mosaicSandboxFastPathCanonicalWithin(resolved, bundleRoot);
+    }
+
+    static const char* const rpathBundleRoots[] = {
+        "Contents/Frameworks",
+        "Contents/SharedFrameworks",
+        "Contents/PlugIns",
+        "Contents",
+    };
+    for (size_t index = 0;
+         index < sizeof(rpathBundleRoots) / sizeof(rpathBundleRoots[0]);
+         ++index) {
+        const int count = snprintf(resolved, resolvedSize, "%s/%s/%s",
+                                   bundleRoot, rpathBundleRoots[index], rest);
+        if (count <= 0 || (size_t)count >= resolvedSize) continue;
+        if (mosaicSandboxFastPathCanonicalWithin(resolved, bundleRoot)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static inline int mosaicSandboxFastPathRPathWithinGuestBundle(const char* path) {
+    char resolved[PATH_MAX];
+    return mosaicSandboxResolveGuestRelativePath(path, resolved, sizeof(resolved));
+}
+
 static inline int mosaicSandboxFastPathAllowsRPathCompatibility(void) {
     // @rpath resolution follows LC_RPATH entries controlled by the guest image.
     // Strict mode therefore rejects explicit @rpath dlopen calls unless the user
@@ -135,7 +209,8 @@ static inline int mosaicSandboxFastPathAllowsDynamicLoad(const char* path) {
     if (mosaicSandboxFastPathHasTraversal(path)) return 0;
     if (mosaicSandboxFastPathIsLoaderRelative(path)) return 1;
     if (mosaicSandboxFastPathIsRPathRelative(path)) {
-        return mosaicSandboxFastPathAllowsRPathCompatibility();
+        return mosaicSandboxFastPathRPathWithinGuestBundle(path) ||
+               mosaicSandboxFastPathAllowsRPathCompatibility();
     }
     return 0;
 }
