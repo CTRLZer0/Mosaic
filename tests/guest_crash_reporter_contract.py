@@ -35,7 +35,7 @@ class GuestCrashReporterContracts(unittest.TestCase):
         self.assertIn('Guest Faulting Thread Crashed:', reporter)
         self.assertIn('Binary Images:', reporter)
         self.assertIn('Raw Mosaic fatal-signal record', reporter)
-        self.assertIn('stringByAppendingPathComponent:@"CrashReports"', reporter)
+        self.assertIn('URLByAppendingPathComponent:@"CrashReports"', reporter)
         self.assertIn('@"%@-%@.crash"', reporter)
 
     def test_crash_dialog_is_shareable_and_ipad_safe(self) -> None:
