@@ -953,14 +953,19 @@ core::Status ApplicationRuntime::prepareAtAddresses(
 core::Status ApplicationRuntime::executeMain(const std::string& bundlePath,
                                              const std::vector<std::string>& arguments,
                                              ExecutionResult& out) const {
-    return executeMainImpl(bundlePath, arguments, nullptr, out);
+    return executeMainImpl(bundlePath, arguments, nullptr, true, out);
+}
+
+core::Status ApplicationRuntime::probeInitialization(
+    const std::string& bundlePath, ExecutionResult& out) const {
+    return executeMainImpl(bundlePath, {}, nullptr, false, out);
 }
 
 core::Status ApplicationRuntime::executeAOTImage(const std::string& bundlePath,
                                                  const std::string& aotImagePath,
                                                  const std::vector<std::string>& arguments,
                                                  ExecutionResult& out) const {
-    return executeMainImpl(bundlePath, arguments, &aotImagePath, out);
+    return executeMainImpl(bundlePath, arguments, &aotImagePath, true, out);
 }
 
 ExecutionPlan ApplicationRuntime::planExecution(
@@ -973,6 +978,7 @@ ExecutionPlan ApplicationRuntime::planExecution(
 core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  const std::vector<std::string>& arguments,
                                                  const std::string* aotImagePath,
+                                                 bool invokeMain,
                                                  ExecutionResult& out) const {
     emitInitializationTrace("process-start", "@main");
     LaunchPlan plan;
@@ -1207,14 +1213,19 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     }
     terminatorCount += mainTerminatorCount;
 
-    using MainFunction = int (*)(int, char**, char**, const char* const*);
-    const auto mainFunction =
-        reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
-    emitInitializationTrace("guest-main", "@main");
-    const int exitCode = mainFunction(
-        static_cast<int>(ownedArguments.size()), argumentPointers.data(),
-        environ, appleValues);
-    emitInitializationTrace("main-return", "@main");
+    int exitCode = 0;
+    if (invokeMain) {
+        using MainFunction = int (*)(int, char**, char**, const char* const*);
+        const auto mainFunction =
+            reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
+        emitInitializationTrace("guest-main", "@main");
+        exitCode = mainFunction(
+            static_cast<int>(ownedArguments.size()), argumentPointers.data(),
+            environ, appleValues);
+        emitInitializationTrace("main-return", "@main");
+    } else {
+        emitInitializationTrace("probe-complete", "@main");
+    }
     ExecutionResult result;
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();

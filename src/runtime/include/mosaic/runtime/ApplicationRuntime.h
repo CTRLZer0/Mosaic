@@ -119,6 +119,10 @@ public:
     core::Status executeMain(const std::string& bundlePath,
                              const std::vector<std::string>& arguments,
                              ExecutionResult& out) const;
+    /// Execute the compatibility-relevant initialization path and stop before
+    /// LC_MAIN. Intended for corpus learning without running application logic.
+    core::Status probeInitialization(const std::string& bundlePath,
+                                     ExecutionResult& out) const;
     core::Status executeAOTImage(const std::string& bundlePath,
                                  const std::string& aotImagePath,
                                  const std::vector<std::string>& arguments,
@@ -160,6 +164,7 @@ private:
     core::Status executeMainImpl(const std::string& bundlePath,
                                  const std::vector<std::string>& arguments,
                                  const std::string* aotImagePath,
+                                 bool invokeMain,
                                  ExecutionResult& out) const;
 
     process::ApplicationBundle bundleInspector_;

@@ -52,11 +52,12 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 
 void printUsage(std::ostream& stream) {
     stream << "Usage: mosaic-run [--host-appkit] [--initialization-trace] "
-              "[--prepare|--execute] [--aot FILE] <application.app> [arguments...]\n"
+              "[--prepare|--execute|--initialization-probe] [--aot FILE] <application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
+              "With --initialization-probe, execute initializers and stop before LC_MAIN.\n"
               "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
               "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
               "With --initialization-trace, emit compatibility-centric first-use events for model learning.\n";
@@ -67,6 +68,7 @@ void printUsage(std::ostream& stream) {
 int main(int argc, char** argv) {
     bool prepare = false;
     bool execute = false;
+    bool initializationProbe = false;
     bool hostAppKit = false;
     bool initializationTrace = false;
     std::string aotImagePath;
@@ -77,12 +79,17 @@ int main(int argc, char** argv) {
             printUsage(std::cout);
             return 0;
         }
-        if (option == "--prepare" && !prepare && !execute) {
+        if (option == "--prepare" && !prepare && !execute && !initializationProbe) {
             prepare = true;
             continue;
         }
-        if (option == "--execute" && !prepare && !execute) {
+        if (option == "--execute" && !prepare && !execute && !initializationProbe) {
             execute = true;
+            continue;
+        }
+        if (option == "--initialization-probe" && !prepare && !execute && !initializationProbe) {
+            initializationProbe = true;
+            initializationTrace = true;
             continue;
         }
         if (option == "--host-appkit" && !hostAppKit) {
@@ -99,7 +106,8 @@ int main(int argc, char** argv) {
         }
         break;
     }
-    if (bundleIndex >= argc || (!execute && bundleIndex + 1 != argc)) {
+    if (bundleIndex >= argc || ((!execute && !initializationProbe) && bundleIndex + 1 != argc) ||
+        (initializationProbe && bundleIndex + 1 != argc)) {
         printUsage(std::cerr);
         return 64;
     }
@@ -110,7 +118,7 @@ int main(int argc, char** argv) {
 
     std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;
     if (!aotImagePath.empty()) {
-        if (!execute) {
+        if (!execute || initializationProbe) {
             std::cerr << "mosaic-run: --aot requires --execute\n";
             return 64;
         }
@@ -133,7 +141,9 @@ int main(int argc, char** argv) {
     mosaic::runtime::LaunchPlan preflightPlan;
     const std::string_view bundlePath = argv[bundleIndex];
     mosaic::core::Status status;
-    if (execute) {
+    if (initializationProbe) {
+        status = runtime.probeInitialization(std::string(bundlePath), execution);
+    } else if (execute) {
         std::vector<std::string> arguments;
         for (int index = bundleIndex + 1; index < argc; ++index) {
             arguments.emplace_back(argv[index]);
@@ -151,7 +161,8 @@ int main(int argc, char** argv) {
         std::cerr << "mosaic-run: " << status.message << '\n';
         return 1;
     }
-    const auto& plan = execute ? execution.plan : (prepare ? prepared.plan : preflightPlan);
+    const auto& plan = (execute || initializationProbe)
+        ? execution.plan : (prepare ? prepared.plan : preflightPlan);
 
     std::cout << "Application: " << plan.application.displayName << '\n'
               << "Bundle ID:   " << plan.application.bundleIdentifier << '\n'
@@ -186,7 +197,7 @@ int main(int argc, char** argv) {
                   << "Preparation:" << ' '
                   << (prepared.isReadyForExecution() ? "READY" : "BLOCKED") << '\n';
     }
-    if (execute) {
+    if (execute || initializationProbe) {
         std::cout << "Fixups:     " << execution.fixupCount << '\n'
                   << "Guest images:" << ' ' << execution.guestImageCount << '\n'
                   << "Initializers:" << ' ' << execution.initializerCount << '\n'
@@ -204,7 +215,9 @@ int main(int argc, char** argv) {
                   << "Image life:  "
                   << (execution.imageRetainedForProcessLifetime ? "process" : "temporary")
                   << '\n'
-                  << "Execution:  EXITED (" << execution.exitCode << ")\n";
+                  << (initializationProbe ? "Initialization probe: READY\n"
+                                          : "Execution:  EXITED (" +
+                                                std::to_string(execution.exitCode) + ")\n");
     }
     if (!plan.isReady() || (prepare && !prepared.isReadyForExecution())) {
         return 2;
