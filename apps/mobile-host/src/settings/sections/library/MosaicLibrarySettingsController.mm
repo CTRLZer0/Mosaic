@@ -5,15 +5,24 @@
  *
  * Module: one-row-per-app library browser plus per-app AOT/cache/data lifecycle.
  * Changelog:
+ * - 2026-09-04: refine Library list/detail density, app-icon borders, action tiles and typography for desktop Settings.
  * - 2026-08-29: keep the per-app header aligned with the visible split-view pane.
  * - 2026-08-29: add app list, detailed maintenance page and safe async operations.
  */
 #import "MosaicLibrarySettingsController.h"
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
+#import "MosaicSettingsIconStyle.h"
 
 #import "MosaicLibrary.h"
 #import "MosaicRuntime.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+static UIImage* MOSAICLibrarySettingsTile(NSString* symbolName, UIColor* color) {
+    return MOSAICSettingsStyledIcon(symbolName, color, MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+}
+
 
 static uint64_t MOSAICDirectorySizeAtURL(NSURL* url) {
     if (url == nil || ![NSFileManager.defaultManager fileExistsAtPath:url.path]) return 0;
@@ -75,7 +84,11 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = self.entry.name ?: @"Applicazione";
+    self.title = self.entry.name ?: MOSAICL(@"common.application");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    self.tableView.rowHeight = MOSAICAppleSettingsRowHeight();
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     [self buildHeader];
     [self refreshPresentation];
 }
@@ -126,20 +139,26 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     self.iconView.translatesAutoresizingMaskIntoConstraints = NO;
     self.iconView.contentMode = UIViewContentModeScaleAspectFill;
     self.iconView.clipsToBounds = YES;
-    self.iconView.layer.cornerRadius = 18.0;
+    self.iconView.layer.cornerRadius = MOSAICAppleAppIconCornerRadius(76.0);
+    self.iconView.layer.borderWidth = 0.6;
+    self.iconView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.42].CGColor;
+    self.iconView.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.iconView.layer.shadowOpacity = 0.10;
+    self.iconView.layer.shadowRadius = 6.0;
+    self.iconView.layer.shadowOffset = CGSizeMake(0.0, 2.0);
     self.iconView.layer.cornerCurve = kCACornerCurveContinuous;
     [header addSubview:self.iconView];
 
     self.nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.nameLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    self.nameLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightSemibold];
     self.nameLabel.adjustsFontForContentSizeCategory = YES;
     self.nameLabel.numberOfLines = 1;
     [header addSubview:self.nameLabel];
 
     self.subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.subtitleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    self.subtitleLabel.font = MOSAICAppleFontDetail();
     self.subtitleLabel.textColor = UIColor.secondaryLabelColor;
     self.subtitleLabel.adjustsFontForContentSizeCategory = YES;
     self.subtitleLabel.numberOfLines = 2;
@@ -147,7 +166,7 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
     self.statusBadge = [[UILabel alloc] initWithFrame:CGRectZero];
     self.statusBadge.translatesAutoresizingMaskIntoConstraints = NO;
-    self.statusBadge.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    self.statusBadge.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold];
     self.statusBadge.textAlignment = NSTextAlignmentCenter;
     self.statusBadge.layer.cornerRadius = 11.0;
     self.statusBadge.layer.masksToBounds = YES;
@@ -183,13 +202,13 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)refreshPresentation {
     self.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:self.entry];
-    self.nameLabel.text = self.entry.name ?: @"Applicazione";
+    self.nameLabel.text = self.entry.name ?: MOSAICL(@"common.application");
     NSMutableArray<NSString*>* subtitle = [NSMutableArray array];
     if (self.entry.version.length > 0) {
-        [subtitle addObject:[@"Versione " stringByAppendingString:self.entry.version]];
+        [subtitle addObject:MOSAICLF(@"settings.library.version_format", self.entry.version)];
     }
     if (self.entry.bundleIdentifier.length > 0) [subtitle addObject:self.entry.bundleIdentifier];
-    self.subtitleLabel.text = subtitle.count > 0 ? [subtitle componentsJoinedByString:@" • "] : @"Bundle importato";
+    self.subtitleLabel.text = subtitle.count > 0 ? [subtitle componentsJoinedByString:@" • "] : MOSAICL(@"settings.library.imported_bundle");
     [self updateAOTBadge];
     [self beginMetricRefresh];
     [self.tableView reloadData];
@@ -197,7 +216,7 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)updateAOTBadge {
     BOOL ready = [MOSAICLibraryManager.sharedManager isAOTReady:self.entry];
-    self.statusBadge.text = ready ? @"  AOT pronta  " : @"  AOT da generare  ";
+    self.statusBadge.text = ready ? MOSAICL(@"settings.library.aot_ready") : MOSAICL(@"settings.library.aot_not_generated");
     self.statusBadge.textColor = ready ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
     self.statusBadge.backgroundColor = [self.statusBadge.textColor colorWithAlphaComponent:0.13];
 }
@@ -258,10 +277,10 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch (section) {
-        case 0: return @"Informazioni";
-        case 1: return @"Preparazione AOT";
-        case 2: return @"Cache e dati";
-        case 3: return @"Applicazione";
+        case 0: return MOSAICL(@"settings.library.sections.information");
+        case 1: return MOSAICL(@"settings.library.sections.aot_preparation");
+        case 2: return MOSAICL(@"settings.library.sections.cache_data");
+        case 3: return MOSAICL(@"settings.library.sections.application");
         default: return nil;
     }
 }
@@ -269,22 +288,29 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 1) {
-        return @"Rigenera forza una nuova immagine AOT. Invalida rimuove soltanto l'immagine corrente: verrà ricreata automaticamente al prossimo avvio o su richiesta.";
+        return MOSAICL(@"settings.library.footer.aot");
     }
     if (section == 2) {
-        return @"Svuota cache elimina solo directory temporanee comuni. Resetta dati rimuove invece l'intero ambiente dati isolato dell'app.";
+        return MOSAICL(@"settings.library.footer.cache");
     }
     if (section == 3) {
-        return @"La disinstallazione rimuove il bundle dalla libreria. Se l'app è in esecuzione, terminala prima dal Dock.";
+        return MOSAICL(@"settings.library.footer.application");
     }
     return nil;
 }
 
-- (UITableViewCell*)valueCell:(NSString*)title value:(NSString*)value {
+- (UITableViewCell*)valueCell:(NSString*)title
+                            value:(NSString*)value
+                           symbol:(NSString*)symbol
+                            color:(UIColor*)color {
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.text = title;
+    cell.textLabel.font = MOSAICAppleFontBody();
     cell.detailTextLabel.text = value;
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+    cell.imageView.image = MOSAICLibrarySettingsTile(symbol, color);
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -294,8 +320,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.textLabel.text = title;
     cell.textLabel.textColor = color;
-    cell.imageView.image = [UIImage systemImageNamed:symbol];
-    cell.imageView.tintColor = color;
+    cell.imageView.image = MOSAICLibrarySettingsTile(symbol, color);
+    cell.textLabel.font = MOSAICAppleFontBody();
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = self.operationInFlight
         ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
@@ -307,45 +333,47 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     (void)tableView;
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
-            return [self valueCell:@"Stato AOT"
+            return [self valueCell:MOSAICL(@"settings.library.aot_status")
                              value:[MOSAICLibraryManager.sharedManager isAOTReady:self.entry]
-                                 ? @"Pronta" : @"Non generata"];
+                                 ? MOSAICL(@"common.ready") : MOSAICL(@"settings.library.aot_not_generated")
+                            symbol:@"bolt.fill" color:UIColor.systemOrangeColor];
         }
         if (indexPath.row == 1) {
-            return [self valueCell:@"Architettura" value:self.architecture ?: @"Calcolo…"];
+            return [self valueCell:MOSAICL(@"common.architecture") value:self.architecture ?: MOSAICL(@"settings.library.calculating") symbol:@"cpu.fill" color:UIColor.systemPurpleColor];
         }
         if (indexPath.row == 2) {
-            return [self valueCell:@"Dimensione app"
+            return [self valueCell:MOSAICL(@"settings.library.app_size")
                              value:self.bundleSize > 0
-                                 ? [MOSAICLibraryManager formattedSize:self.bundleSize] : @"Calcolo…"];
+                                 ? [MOSAICLibraryManager formattedSize:self.bundleSize] : MOSAICL(@"settings.library.calculating")
+                            symbol:@"internaldrive.fill" color:UIColor.systemIndigoColor];
         }
-        return [self valueCell:@"Dati app"
+        return [self valueCell:MOSAICL(@"settings.library.app_data")
                          value:self.appDataSize > 0
-                             ? [MOSAICLibraryManager formattedSize:self.appDataSize] : @"0 B"];
+                             ? [MOSAICLibraryManager formattedSize:self.appDataSize] : @"0 B"
+                        symbol:@"folder.fill" color:UIColor.systemBlueColor];
     }
 
     if (indexPath.section == 1) {
         if (indexPath.row == 0) {
-            return [self actionCell:@"Rigenera AOT" symbol:@"arrow.clockwise.circle"
+            return [self actionCell:MOSAICL(@"settings.library.regenerate_aot") symbol:@"arrow.clockwise.circle"
                               color:self.view.tintColor];
         }
-        return [self actionCell:@"Invalida immagine AOT" symbol:@"bolt.slash"
+        return [self actionCell:MOSAICL(@"settings.library.invalidate_aot") symbol:@"bolt.slash"
                           color:UIColor.systemOrangeColor];
     }
 
     if (indexPath.section == 2) {
         if (indexPath.row == 0) {
             NSString* title = self.cacheSize > 0
-                ? [NSString stringWithFormat:@"Svuota cache (%@)",
-                    [MOSAICLibraryManager formattedSize:self.cacheSize]]
-                : @"Svuota cache";
+                ? MOSAICLF(@"settings.library.clear_cache_format", [MOSAICLibraryManager formattedSize:self.cacheSize])
+                : MOSAICL(@"settings.library.clear_cache");
             return [self actionCell:title symbol:@"trash.slash" color:self.view.tintColor];
         }
-        return [self actionCell:@"Resetta dati applicazione" symbol:@"externaldrive.badge.xmark"
+        return [self actionCell:MOSAICL(@"settings.library.reset_application_data") symbol:@"externaldrive.badge.xmark"
                           color:UIColor.systemRedColor];
     }
 
-    return [self actionCell:@"Disinstalla applicazione" symbol:@"trash"
+    return [self actionCell:MOSAICL(@"settings.library.uninstall_application") symbol:@"trash"
                       color:UIColor.systemRedColor];
 }
 
@@ -355,7 +383,7 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     if (indexPath.section == 1 && indexPath.row == 0) {
         [self confirmRegenerateAOT];
     } else if (indexPath.section == 1) {
-        [self confirmInvalidateAOT];
+        [self confirmInvalidateteAOT];
     } else if (indexPath.section == 2 && indexPath.row == 0) {
         [self confirmClearCache];
     } else if (indexPath.section == 2) {
@@ -385,7 +413,7 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
                                                                     message:message
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -393,11 +421,11 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)confirmRegenerateAOT {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Rigenerare l'immagine AOT?"
-                         message:@"Mosaic invaliderà temporaneamente l'immagine corrente e ne genererà una nuova. In caso di errore proverà a ripristinare quella precedente."
+        alertControllerWithTitle:MOSAICL(@"settings.library.dialog.regenerate_title")
+                         message:MOSAICL(@"settings.library.dialog.regenerate_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Rigenera" style:UIAlertActionStyleDefault
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.library.regenerate") style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self regenerateAOT];
@@ -418,8 +446,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         if (hadAOT && ![fm moveItemAtPath:aotPath toPath:backupPath error:&moveError]) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setOperationBusy:NO];
-                [self showAlertWithTitle:@"Rigenerazione non riuscita"
-                                 message:moveError.localizedDescription ?: @"Impossibile invalidare l'immagine AOT corrente."];
+                [self showAlertWithTitle:MOSAICL(@"settings.library.dialog.regenerate_failed")
+                                 message:moveError.localizedDescription ?: MOSAICL(@"settings.library.dialog.unable_to_invalidate")];
             });
             return;
         }
@@ -438,20 +466,20 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
             [self updateAOTBadge];
             [self beginMetricRefresh];
             [self.tableView reloadData];
-            [self showAlertWithTitle:ok ? @"AOT rigenerata" : @"Rigenerazione non riuscita"
-                             message:ok ? @"La nuova immagine AOT è pronta."
-                                       : (buildError.localizedDescription ?: @"Errore sconosciuto durante la preparazione AOT.")];
+            [self showAlertWithTitle:ok ? MOSAICL(@"settings.library.dialog.regenerated") : MOSAICL(@"settings.library.dialog.regenerate_failed")
+                             message:ok ? MOSAICL(@"settings.library.dialog.new_aot_ready")
+                                       : (buildError.localizedDescription ?: MOSAICL(@"settings.library.dialog.unknown_preparation_error"))];
         });
     });
 }
 
-- (void)confirmInvalidateAOT {
+- (void)confirmInvalidateteAOT {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Invalidare l'immagine AOT?"
-                         message:@"Verrà rimossa solo l'immagine preparata. Il bundle originale e i dati dell'app non vengono modificati."
+        alertControllerWithTitle:MOSAICL(@"settings.library.dialog.invalidate_title")
+                         message:MOSAICL(@"settings.library.dialog.invalidate_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Invalida" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.library.invalidate") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self invalidateAOT];
@@ -471,8 +499,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
             [self updateAOTBadge];
             [self beginMetricRefresh];
             [self.tableView reloadData];
-            [self showAlertWithTitle:ok ? @"AOT invalidata" : @"Operazione non riuscita"
-                             message:ok ? @"L'immagine verrà rigenerata quando necessaria."
+            [self showAlertWithTitle:ok ? MOSAICL(@"settings.library.dialog.invalidated") : MOSAICL(@"settings.library.dialog.operation_failed")
+                             message:ok ? MOSAICL(@"settings.library.dialog.regenerated_when_needed")
                                        : error.localizedDescription];
         });
     });
@@ -482,11 +510,11 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)confirmClearCache {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Svuotare la cache?"
-                         message:@"Verranno eliminati soltanto i contenuti delle directory di cache e temporanee dell'ambiente isolato. Documenti e preferenze restano invariati."
+        alertControllerWithTitle:MOSAICL(@"settings.library.dialog.cache_title")
+                         message:MOSAICL(@"settings.library.dialog.cache_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Svuota" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.clear") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self clearCache];
@@ -514,8 +542,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setOperationBusy:NO];
             [self beginMetricRefresh];
-            [self showAlertWithTitle:ok ? @"Cache svuotata" : @"Cache parzialmente svuotata"
-                             message:ok ? @"Le directory temporanee dell'app sono state ripulite."
+            [self showAlertWithTitle:ok ? MOSAICL(@"settings.library.dialog.cache_cleared") : MOSAICL(@"settings.library.dialog.cache_partially_cleared")
+                             message:ok ? MOSAICL(@"settings.library.dialog.temporary_directories_cleaned")
                                        : firstError.localizedDescription];
         });
     });
@@ -523,11 +551,11 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)confirmResetData {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Resettare tutti i dati dell'app?"
-                         message:@"Questa operazione elimina l'intero ambiente dati isolato dell'app e non può essere annullata."
+        alertControllerWithTitle:MOSAICL(@"settings.library.dialog.reset_data_title")
+                         message:MOSAICL(@"settings.library.dialog.reset_data_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Resetta dati" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.reset_data") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self resetData];
@@ -544,8 +572,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setOperationBusy:NO];
             [self beginMetricRefresh];
-            [self showAlertWithTitle:ok ? @"Dati resettati" : @"Reset non riuscito"
-                             message:ok ? @"L'ambiente dati isolato è stato ricreato vuoto."
+            [self showAlertWithTitle:ok ? MOSAICL(@"settings.library.dialog.data_reset") : MOSAICL(@"settings.library.dialog.reset_failed")
+                             message:ok ? MOSAICL(@"settings.library.dialog.isolated_data_recreated")
                                        : error.localizedDescription];
         });
     });
@@ -555,16 +583,16 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)confirmUninstall {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:[NSString stringWithFormat:@"Disinstallare %@?", self.entry.name]
-                         message:@"Puoi mantenere i dati isolati per una futura reinstallazione oppure rimuovere anche quelli. Se l'app è in esecuzione, terminala prima dal Dock."
+        alertControllerWithTitle:MOSAICLF(@"settings.library.dialog.uninstall_title_format", self.entry.name)
+                         message:MOSAICL(@"settings.library.dialog.uninstall_message")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Disinstalla" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.library.uninstall") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self uninstallRemovingData:NO];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Disinstalla e rimuovi dati"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.library.uninstall_and_remove_data")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -592,8 +620,8 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setOperationBusy:NO];
             if (!ok) {
-                [self showAlertWithTitle:@"Disinstallazione non riuscita"
-                                 message:error.localizedDescription ?: @"Impossibile rimuovere il bundle applicazione."];
+                [self showAlertWithTitle:MOSAICL(@"settings.library.dialog.uninstall_failed")
+                                 message:error.localizedDescription ?: MOSAICL(@"settings.library.dialog.unable_to_remove_bundle")];
                 return;
             }
             // removeEntry also updates the persisted library model. The bundle
@@ -623,14 +651,17 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Libreria";
-    self.tableView.rowHeight = 64.0;
+    self.title = MOSAICL(@"settings.library.title");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    self.tableView.rowHeight = 58.0;
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
 
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
     self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.searchController.searchBar.placeholder = @"Cerca applicazioni";
+    self.searchController.searchBar.placeholder = MOSAICL(@"settings.library.search_applications");
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
@@ -692,16 +723,16 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView; (void)section;
     return self.allEntries.count > 0
-        ? [NSString stringWithFormat:@"%lu applicazioni", (unsigned long)self.allEntries.count]
+        ? [NSString stringWithFormat:MOSAICLocalizedPluralString(@"settings.library.application_count", self.allEntries.count), (unsigned long)self.allEntries.count]
         : nil;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
     if (self.allEntries.count == 0) {
-        return @"Le applicazioni importate compariranno qui e potranno essere gestite singolarmente.";
+        return MOSAICL(@"settings.library.footer.empty");
     }
-    return @"Seleziona un'app per gestire immagine AOT, cache, dati isolati e disinstallazione.";
+    return MOSAICL(@"settings.library.footer.selection");
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -712,16 +743,19 @@ static NSString* MOSAICAOTPathForEntry(MOSAICLibraryEntry* entry) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
         cell.imageView.clipsToBounds = YES;
-        cell.imageView.layer.cornerRadius = 10.0;
+        cell.imageView.layer.cornerRadius = MOSAICAppleAppIconCornerRadius(48.0);
         cell.imageView.layer.cornerCurve = kCACornerCurveContinuous;
+        cell.imageView.layer.borderWidth = 0.5;
+        cell.imageView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.40].CGColor;
     }
 
     MOSAICLibraryEntry* entry = self.visibleEntries[(NSUInteger)indexPath.row];
     cell.textLabel.text = entry.name;
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
     BOOL ready = [MOSAICLibraryManager.sharedManager isAOTReady:entry];
     NSMutableArray<NSString*>* detail = [NSMutableArray array];
     if (entry.version.length > 0) [detail addObject:[@"v" stringByAppendingString:entry.version]];
-    [detail addObject:ready ? @"AOT pronta" : @"AOT da generare"];
+    [detail addObject:ready ? MOSAICL(@"settings.library.aot_ready") : MOSAICL(@"settings.library.aot_not_generated")];
     if (entry.bundleIdentifier.length > 0) [detail addObject:entry.bundleIdentifier];
     cell.detailTextLabel.text = [detail componentsJoinedByString:@" • "];
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;

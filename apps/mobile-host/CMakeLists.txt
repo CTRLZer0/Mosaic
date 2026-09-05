@@ -45,9 +45,29 @@ target_sources(mosaic_mobile_host PRIVATE
 
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
+    Resources/settings-brand-opengl.png
+    Resources/settings-brand-vulkan.png
+    Resources/settings-brand-patreon.png
     ${CMAKE_CURRENT_SOURCE_DIR}/../../assets/logo-nobg.png)
 set_source_files_properties(${MOSAIC_MOBILE_HOST_RESOURCES}
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+
+# Settings localization catalogs are bundled offline with the application.
+set(MOSAIC_LOCALES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../locales")
+file(GLOB MOSAIC_MOBILE_HOST_LOCALIZATION_RESOURCES CONFIGURE_DEPENDS
+    "${MOSAIC_LOCALES_DIR}/*.json")
+set_source_files_properties(${MOSAIC_MOBILE_HOST_LOCALIZATION_RESOURCES}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/locales)
+
+set(MOSAIC_MOBILE_HOST_LEGAL_INDEX_RESOURCES
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../docs/LICENSING.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../THIRD_PARTY_NOTICES.md)
+file(GLOB MOSAIC_MOBILE_HOST_LEGAL_LICENSE_RESOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/licenses/*")
+set_source_files_properties(${MOSAIC_MOBILE_HOST_LEGAL_INDEX_RESOURCES}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/Legal)
+set_source_files_properties(${MOSAIC_MOBILE_HOST_LEGAL_LICENSE_RESOURCES}
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources/Legal/licenses)
 
 set(MOSAIC_MOBILE_HOST_PROFILE_RESOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/../../db/compat/apps/memdbg.profile)
@@ -111,6 +131,9 @@ set_target_properties(mosaic_mobile_host PROPERTIES
     XCODE_ATTRIBUTE_SWIFT_OBJC_BRIDGING_HEADER
         "${CMAKE_CURRENT_SOURCE_DIR}/include/device-lab/bridge/MosaicDeviceLab-Bridging-Header.h")
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_RESOURCES})
+target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_LOCALIZATION_RESOURCES})
+target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_LEGAL_INDEX_RESOURCES})
+target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_LEGAL_LICENSE_RESOURCES})
 target_sources(mosaic_mobile_host PRIVATE ${MOSAIC_MOBILE_HOST_PROFILE_RESOURCES})
 if(MOSAIC_DEVELOPMENT_TEAM)
     set_target_properties(mosaic_mobile_host PROPERTIES

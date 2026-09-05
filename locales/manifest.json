@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "default_locale": "en",
+  "fallback_locale": "en",
+  "catalog_format": "mosaic-json-v1",
+  "languages": [
+    {
+      "code": "en",
+      "name": "English",
+      "native_name": "English",
+      "file": "en.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "it",
+      "name": "Italian",
+      "native_name": "Italiano",
+      "file": "it.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "es",
+      "name": "Spanish",
+      "native_name": "Español",
+      "file": "es.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "fr",
+      "name": "French",
+      "native_name": "Français",
+      "file": "fr.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "ja",
+      "name": "Japanese",
+      "native_name": "日本語",
+      "file": "ja.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "zh-Hans",
+      "name": "Chinese (Simplified)",
+      "native_name": "简体中文",
+      "file": "zh-Hans.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "de",
+      "name": "German",
+      "native_name": "Deutsch",
+      "file": "de.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "pt-BR",
+      "name": "Portuguese (Brazil)",
+      "native_name": "Português (Brasil)",
+      "file": "pt-BR.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "ko",
+      "name": "Korean",
+      "native_name": "한국어",
+      "file": "ko.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "ru",
+      "name": "Russian",
+      "native_name": "Русский",
+      "file": "ru.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "nl",
+      "name": "Dutch",
+      "native_name": "Nederlands",
+      "file": "nl.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "pl",
+      "name": "Polish",
+      "native_name": "Polski",
+      "file": "pl.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "tr",
+      "name": "Turkish",
+      "native_name": "Türkçe",
+      "file": "tr.json",
+      "direction": "ltr",
+      "embedded": true
+    },
+    {
+      "code": "ar",
+      "name": "Arabic",
+      "native_name": "العربية",
+      "file": "ar.json",
+      "direction": "rtl",
+      "embedded": true
+    },
+    {
+      "code": "zh-Hant",
+      "name": "Chinese (Traditional)",
+      "native_name": "繁體中文",
+      "file": "zh-Hant.json",
+      "direction": "ltr",
+      "embedded": true
+    }
+  ]
+}

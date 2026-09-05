@@ -11,6 +11,8 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/ui/shared/controls/MosaicOptionPickerController.mm
     src/ui/shared/commands/MosaicCommandPaletteController.mm
     src/ui/shared/activity/MosaicActivityCenter.mm
+    src/ui/shared/appearance/MosaicAppleDesignTokens.mm
+    src/ui/shared/appearance/MosaicVisualRole.mm
     src/ui/shared/grid/MosaicGridController.mm
     src/ui/shared/grid/MosaicGridController+DesktopChrome.mm
     src/ui/shared/grid/MosaicGridController+ShortcutRouting.mm

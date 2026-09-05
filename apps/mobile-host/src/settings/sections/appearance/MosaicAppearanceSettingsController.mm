@@ -5,6 +5,7 @@
  *
  * Module: dock placement, desktop theme and custom wallpaper configuration.
  * Changelog:
+ * - 2026-09-04: refine Appearance row density, controls, wallpaper preview border and typography for desktop Settings.
  * - 2026-08-28: avoid self-triggered table rebuilds and move wallpaper processing off-main.
  * - 2026-08-28: initial implementation.
  */
@@ -13,11 +14,54 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "MosaicDesktopAppearance.h"
+#import "MosaicAppleDesignTokens.h"
+#import "MosaicLocalization.h"
+#import "MosaicSettingsIconStyle.h"
+#import "MosaicVisualRole.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const kThemeKey = @"MOSAICTheme";
 static NSString* const kReduceMotionKey = @"MOSAICReduceMotion";
+
+// Keep main's existing persistence contract (Automatico/Chiaro/Scuro) so the
+// desktop controller continues to apply the selected interface appearance.
+// Only presentation is localized here; no global presentation-theme system is
+// pulled in from ui/dual-style-system.
+static NSString* MOSAICThemeDisplayName(NSString* storedValue) {
+    if ([storedValue isEqualToString:@"Chiaro"]) return MOSAICL(@"appearance.theme.light");
+    if ([storedValue isEqualToString:@"Scuro"]) return MOSAICL(@"appearance.theme.dark");
+    return MOSAICL(@"appearance.theme.automatic");
+}
+
+static NSString* MOSAICThemeStoredValueForDisplayName(NSString* displayName) {
+    if ([displayName isEqualToString:MOSAICL(@"appearance.theme.light")]) return @"Chiaro";
+    if ([displayName isEqualToString:MOSAICL(@"appearance.theme.dark")]) return @"Scuro";
+    return @"Automatico";
+}
+
+static UIImage* _Nullable MOSAICAppearanceRowIcon(NSString* title) {
+    static NSDictionary<NSString*, NSArray*>* styles;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        styles = @{
+            MOSAICL(@"appearance.theme.title") : @[ @"circle.lefthalf.filled", UIColor.systemGrayColor ],
+            MOSAICL(@"appearance.icon_style.title") : @[ @"square.grid.2x2", UIColor.systemBlueColor ],
+            MOSAICL(@"appearance.reduce_motion.title") : @[ @"figure.walk.motion", UIColor.systemBlueColor ],
+            MOSAICL(@"appearance.dock.position") : @[ @"dock.rectangle", UIColor.systemIndigoColor ],
+            MOSAICL(@"appearance.dock.auto_hide") : @[ @"eye.slash.fill", UIColor.systemPurpleColor ],
+            MOSAICL(@"appearance.dock.behavior") : @[ @"rectangle.split.3x1.fill", UIColor.systemTealColor ],
+            MOSAICL(@"appearance.wallpaper.current") : @[ @"photo.fill", UIColor.systemBlueColor ],
+            MOSAICL(@"appearance.wallpaper.choose") : @[ @"photo.on.rectangle.angled", UIColor.systemBlueColor ],
+            MOSAICL(@"appearance.wallpaper.blur") : @[ @"drop.fill", UIColor.systemCyanColor ],
+            MOSAICL(@"appearance.wallpaper.dimming") : @[ @"sun.min.fill", UIColor.systemOrangeColor ],
+            MOSAICL(@"appearance.wallpaper.restore") : @[ @"arrow.counterclockwise", UIColor.systemRedColor ],
+        };
+    });
+    NSArray* style = styles[title];
+    if (style.count != 2) return nil;
+    return MOSAICSettingsStyledIcon(style[0], style[1], MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+}
 
 typedef NS_ENUM(NSInteger, MOSAICAppearanceSection) {
     MOSAICAppearanceSectionDesktop = 0,
@@ -28,6 +72,7 @@ typedef NS_ENUM(NSInteger, MOSAICAppearanceSection) {
 
 typedef NS_ENUM(NSInteger, MOSAICDesktopRow) {
     MOSAICDesktopRowTheme = 0,
+    MOSAICDesktopRowIconStyle,
     MOSAICDesktopRowReduceMotion,
     MOSAICDesktopRowCount,
 };
@@ -67,7 +112,11 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Aspetto";
+    self.title = MOSAICL(@"settings.appearance.title");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    self.tableView.rowHeight = MOSAICAppleSettingsRowHeight();
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -105,6 +154,14 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     if (reload) [self.tableView reloadData];
 }
 
+- (void)tableView:(UITableView*)tableView
+  willDisplayCell:(UITableViewCell*)cell
+forRowAtIndexPath:(NSIndexPath*)indexPath {
+    (void)tableView;
+    (void)indexPath;
+    if (cell.mosaicVisualRole.length == 0) cell.mosaicVisualRole = MosaicVisualRoleSettingsRow;
+}
+
 #pragma mark - Table structure
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
@@ -126,9 +183,9 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch ((MOSAICAppearanceSection)section) {
-        case MOSAICAppearanceSectionDesktop: return @"Desktop";
-        case MOSAICAppearanceSectionDock: return @"Dock applicazioni";
-        case MOSAICAppearanceSectionWallpaper: return @"Sfondo";
+        case MOSAICAppearanceSectionDesktop: return MOSAICL(@"appearance.section.desktop");
+        case MOSAICAppearanceSectionDock: return MOSAICL(@"appearance.section.dock");
+        case MOSAICAppearanceSectionWallpaper: return MOSAICL(@"appearance.section.wallpaper");
         case MOSAICAppearanceSectionCount: break;
     }
     return nil;
@@ -136,11 +193,14 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
+    if (section == MOSAICAppearanceSectionDesktop) {
+        return MOSAICL(@"appearance.footer.icon_style");
+    }
     if (section == MOSAICAppearanceSectionDock) {
-        return @"Il dock può comparire dal bordo sinistro, destro o inferiore. Overlay si sovrappone al desktop; Fisso riserva spazio alla superficie di lavoro.";
+        return MOSAICL(@"appearance.footer.dock");
     }
     if (section == MOSAICAppearanceSectionWallpaper) {
-        return @"Le immagini molto grandi vengono ridimensionate e compresse fuori dalla main thread per limitare memoria e costo di compositing.";
+        return MOSAICL(@"appearance.footer.wallpaper");
     }
     return nil;
 }
@@ -149,7 +209,11 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.text = title;
+    cell.imageView.image = MOSAICAppearanceRowIcon(title);
     cell.detailTextLabel.text = value;
+    cell.textLabel.font = MOSAICAppleFontBody();
+    cell.detailTextLabel.font = MOSAICAppleFontDetail();
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
@@ -160,8 +224,11 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.textLabel.text = title;
+    cell.textLabel.font = MOSAICAppleFontBody();
+    cell.imageView.image = MOSAICAppearanceRowIcon(title);
     UISwitch* control = [[UISwitch alloc] initWithFrame:CGRectZero];
     control.on = value;
+    control.transform = CGAffineTransformMakeScale(MOSAICAppleCompactControlScale(), MOSAICAppleCompactControlScale());
     [control addTarget:self action:action forControlEvents:UIControlEventValueChanged];
     cell.accessoryView = control;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -173,12 +240,16 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     (void)tableView;
     if (indexPath.section == MOSAICAppearanceSectionDesktop) {
         if (indexPath.row == MOSAICDesktopRowTheme) {
-            NSString* theme = [NSUserDefaults.standardUserDefaults stringForKey:kThemeKey]
-                ?: @"Automatico";
-            return [self valueCellWithTitle:@"Tema" value:theme];
+            NSString* storedTheme = [NSUserDefaults.standardUserDefaults stringForKey:kThemeKey] ?: @"Automatico";
+            return [self valueCellWithTitle:MOSAICL(@"appearance.theme.title")
+                                      value:MOSAICThemeDisplayName(storedTheme)];
+        }
+        if (indexPath.row == MOSAICDesktopRowIconStyle) {
+            return [self valueCellWithTitle:MOSAICL(@"appearance.icon_style.title")
+                                      value:MOSAICSettingsIconStyleDisplayName(MOSAICCurrentSettingsIconStyle())];
         }
         BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:kReduceMotionKey];
-        return [self switchCellWithTitle:@"Riduci movimento"
+        return [self switchCellWithTitle:MOSAICL(@"appearance.reduce_motion.title")
                                    value:reduceMotion
                                   action:@selector(reduceMotionChanged:)];
     }
@@ -186,19 +257,20 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
     if (indexPath.section == MOSAICAppearanceSectionDock) {
         switch ((MOSAICDockRow)indexPath.row) {
             case MOSAICDockRowEdge: {
-                NSString* value = @"Sinistra";
-                if (self.appearance.dockEdge == MOSAICDockEdgeRight) value = @"Destra";
-                if (self.appearance.dockEdge == MOSAICDockEdgeBottom) value = @"In basso";
-                return [self valueCellWithTitle:@"Posizione" value:value];
+                NSString* value = MOSAICL(@"appearance.dock.left");
+                if (self.appearance.dockEdge == MOSAICDockEdgeRight) value = MOSAICL(@"appearance.dock.right");
+                if (self.appearance.dockEdge == MOSAICDockEdgeBottom) value = MOSAICL(@"appearance.dock.bottom");
+                return [self valueCellWithTitle:MOSAICL(@"appearance.dock.position") value:value];
             }
             case MOSAICDockRowAutoHide:
-                return [self switchCellWithTitle:@"Nascondi automaticamente"
+                return [self switchCellWithTitle:MOSAICL(@"appearance.dock.auto_hide")
                                            value:self.appearance.dockAutoHide
                                           action:@selector(autoHideChanged:)];
             case MOSAICDockRowLayout:
-                return [self valueCellWithTitle:@"Comportamento"
+                return [self valueCellWithTitle:MOSAICL(@"appearance.dock.behavior")
                                            value:self.appearance.dockLayoutMode == MOSAICDockLayoutModePinned
-                                               ? @"Fisso" : @"Overlay"];
+                                               ? MOSAICL(@"appearance.dock.pinned")
+                                               : MOSAICL(@"appearance.dock.overlay")];
             case MOSAICDockRowCount: break;
         }
     }
@@ -207,14 +279,16 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
         case MOSAICWallpaperRowPreview: {
             UITableViewCell* cell = [[UITableViewCell alloc]
                 initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-            cell.textLabel.text = @"Sfondo corrente";
+            cell.textLabel.text = MOSAICL(@"appearance.wallpaper.current");
             cell.detailTextLabel.text = self.wallpaperOperationInFlight
-                ? @"Elaborazione…" : self.appearance.wallpaperDisplayName;
+                ? MOSAICL(@"common.processing") : self.appearance.wallpaperDisplayName;
             UIImage* image = self.appearance.wallpaperImage;
             cell.imageView.image = image ?: [UIImage systemImageNamed:@"rectangle.fill"];
             cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
             cell.imageView.clipsToBounds = YES;
-            cell.imageView.layer.cornerRadius = 9.0;
+            MOSAICAppleApplyContinuousCorner(cell.imageView.layer, MOSAICAppleRadiusCompact());
+            cell.imageView.layer.borderWidth = 0.5;
+            cell.imageView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.40].CGColor;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             if (self.wallpaperOperationInFlight) {
                 UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
@@ -227,8 +301,8 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
         case MOSAICWallpaperRowChoose: {
             UITableViewCell* cell = [[UITableViewCell alloc]
                 initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = @"Scegli immagine…";
-            cell.imageView.image = [UIImage systemImageNamed:@"photo.on.rectangle"];
+            cell.textLabel.text = MOSAICL(@"appearance.wallpaper.choose");
+            cell.imageView.image = MOSAICAppearanceRowIcon(cell.textLabel.text);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.userInteractionEnabled = !self.wallpaperOperationInFlight;
             cell.textLabel.textColor = self.wallpaperOperationInFlight
@@ -236,18 +310,20 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
             return cell;
         }
         case MOSAICWallpaperRowBlur:
-            return [self switchCellWithTitle:@"Sfocatura"
+            return [self switchCellWithTitle:MOSAICL(@"appearance.wallpaper.blur")
                                        value:self.appearance.wallpaperBlurEnabled
                                       action:@selector(blurChanged:)];
         case MOSAICWallpaperRowDim: {
             UITableViewCell* cell = [[UITableViewCell alloc]
                 initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = @"Oscuramento";
+            cell.textLabel.text = MOSAICL(@"appearance.wallpaper.dimming");
+            cell.imageView.image = MOSAICAppearanceRowIcon(cell.textLabel.text);
             UISlider* slider = [[UISlider alloc] initWithFrame:CGRectMake(0, 0, 180, 32)];
             slider.minimumValue = 0.0f;
             slider.maximumValue = 0.85f;
             slider.value = (float)self.appearance.wallpaperDimAmount;
             slider.continuous = YES;
+            slider.transform = CGAffineTransformMakeScale(1.0, MOSAICAppleCompactControlScale());
             [slider addTarget:self action:@selector(dimChanged:)
              forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = slider;
@@ -257,7 +333,8 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
         case MOSAICWallpaperRowRemove: {
             UITableViewCell* cell = [[UITableViewCell alloc]
                 initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = @"Ripristina sfondo predefinito";
+            cell.textLabel.text = MOSAICL(@"appearance.wallpaper.restore");
+            cell.imageView.image = MOSAICAppearanceRowIcon(cell.textLabel.text);
             BOOL enabled = self.appearance.hasCustomWallpaper && !self.wallpaperOperationInFlight;
             cell.textLabel.textColor = enabled ? UIColor.systemRedColor : UIColor.tertiaryLabelColor;
             cell.selectionStyle = enabled ? UITableViewCellSelectionStyleDefault
@@ -319,7 +396,7 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
             handler(option);
         }]];
     }
-    [picker addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [picker addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
     if (picker.popoverPresentationController != nil) {
@@ -335,15 +412,19 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
 
     if (indexPath.section == MOSAICAppearanceSectionDesktop &&
         indexPath.row == MOSAICDesktopRowTheme) {
-        NSString* current = [NSUserDefaults.standardUserDefaults stringForKey:kThemeKey]
-            ?: @"Automatico";
-        [self showChoiceWithTitle:@"Tema"
-                          options:@[ @"Automatico", @"Chiaro", @"Scuro" ]
-                         selected:current
-                           source:source
+        NSString* storedTheme = [NSUserDefaults.standardUserDefaults stringForKey:kThemeKey] ?: @"Automatico";
+        NSString* current = MOSAICThemeDisplayName(storedTheme);
+        NSArray<NSString*>* options = @[
+            MOSAICL(@"appearance.theme.automatic"),
+            MOSAICL(@"appearance.theme.light"),
+            MOSAICL(@"appearance.theme.dark"),
+        ];
+        [self showChoiceWithTitle:MOSAICL(@"appearance.theme.title")
+                          options:options selected:current source:source
                           handler:^(NSString* value) {
             [self performLocalAppearanceMutation:^{
-                [NSUserDefaults.standardUserDefaults setObject:value forKey:kThemeKey];
+                [NSUserDefaults.standardUserDefaults setObject:MOSAICThemeStoredValueForDisplayName(value)
+                                                        forKey:kThemeKey];
                 [NSNotificationCenter.defaultCenter
                     postNotificationName:MOSAICDesktopAppearanceDidChangeNotification
                                   object:self.appearance];
@@ -352,19 +433,42 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
         return;
     }
 
+    if (indexPath.section == MOSAICAppearanceSectionDesktop &&
+        indexPath.row == MOSAICDesktopRowIconStyle) {
+        NSString* colorful = MOSAICSettingsIconStyleDisplayName(MOSAICSettingsIconStyleColorful);
+        NSString* minimal = MOSAICSettingsIconStyleDisplayName(MOSAICSettingsIconStyleMinimal);
+        NSString* system = MOSAICSettingsIconStyleDisplayName(MOSAICSettingsIconStyleSystem);
+        NSArray<NSString*>* options = @[ colorful, minimal, system ];
+        NSString* current = MOSAICSettingsIconStyleDisplayName(MOSAICCurrentSettingsIconStyle());
+        [self showChoiceWithTitle:MOSAICL(@"appearance.icon_style.title")
+                          options:options selected:current source:source
+                          handler:^(NSString* value) {
+            MOSAICSettingsIconStyle style = [value isEqualToString:minimal]
+                ? MOSAICSettingsIconStyleMinimal
+                : [value isEqualToString:system]
+                    ? MOSAICSettingsIconStyleSystem : MOSAICSettingsIconStyleColorful;
+            [NSUserDefaults.standardUserDefaults setInteger:style forKey:MOSAICSettingsIconStyleDefaultsKey];
+            [NSNotificationCenter.defaultCenter postNotificationName:MOSAICSettingsIconStyleDidChangeNotification
+                                                              object:nil];
+            [self.tableView reloadData];
+        }];
+        return;
+    }
+
     if (indexPath.section == MOSAICAppearanceSectionDock) {
         if (indexPath.row == MOSAICDockRowEdge) {
-            NSString* current = self.appearance.dockEdge == MOSAICDockEdgeLeft ? @"Sinistra"
-                : self.appearance.dockEdge == MOSAICDockEdgeRight ? @"Destra" : @"In basso";
-            [self showChoiceWithTitle:@"Posizione dock"
-                              options:@[ @"Sinistra", @"Destra", @"In basso" ]
-                             selected:current
-                               source:source
+            NSString* left = MOSAICL(@"appearance.dock.left");
+            NSString* right = MOSAICL(@"appearance.dock.right");
+            NSString* bottom = MOSAICL(@"appearance.dock.bottom");
+            NSString* current = self.appearance.dockEdge == MOSAICDockEdgeLeft ? left
+                : self.appearance.dockEdge == MOSAICDockEdgeRight ? right : bottom;
+            [self showChoiceWithTitle:MOSAICL(@"appearance.dock.position_title")
+                              options:@[ left, right, bottom ] selected:current source:source
                               handler:^(NSString* value) {
                 [self performLocalAppearanceMutation:^{
-                    if ([value isEqualToString:@"Destra"]) {
+                    if ([value isEqualToString:right]) {
                         self.appearance.dockEdge = MOSAICDockEdgeRight;
-                    } else if ([value isEqualToString:@"In basso"]) {
+                    } else if ([value isEqualToString:bottom]) {
                         self.appearance.dockEdge = MOSAICDockEdgeBottom;
                     } else {
                         self.appearance.dockEdge = MOSAICDockEdgeLeft;
@@ -372,15 +476,15 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
                 } reload:YES];
             }];
         } else if (indexPath.row == MOSAICDockRowLayout) {
+            NSString* overlay = MOSAICL(@"appearance.dock.overlay");
+            NSString* pinned = MOSAICL(@"appearance.dock.pinned");
             NSString* current = self.appearance.dockLayoutMode == MOSAICDockLayoutModePinned
-                ? @"Fisso" : @"Overlay";
-            [self showChoiceWithTitle:@"Comportamento dock"
-                              options:@[ @"Overlay", @"Fisso" ]
-                             selected:current
-                               source:source
+                ? pinned : overlay;
+            [self showChoiceWithTitle:MOSAICL(@"appearance.dock.behavior_title")
+                              options:@[ overlay, pinned ] selected:current source:source
                               handler:^(NSString* value) {
                 [self performLocalAppearanceMutation:^{
-                    self.appearance.dockLayoutMode = [value isEqualToString:@"Fisso"]
+                    self.appearance.dockLayoutMode = [value isEqualToString:pinned]
                         ? MOSAICDockLayoutModePinned : MOSAICDockLayoutModeOverlay;
                 } reload:YES];
             }];
@@ -404,7 +508,7 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
             }
         } reload:YES];
         if (error != nil) {
-            [self showError:error.localizedDescription ?: @"Impossibile rimuovere lo sfondo."];
+            [self showError:error.localizedDescription ?: @"Unable to Remove Wallpaper."];
         }
     }
 }
@@ -436,17 +540,17 @@ typedef NS_ENUM(NSInteger, MOSAICWallpaperRow) {
                 [NSIndexSet indexSetWithIndex:MOSAICAppearanceSectionWallpaper]
                                     withRowAnimation:UITableViewRowAnimationFade];
             if (!installed) {
-                [strongSelf showError:error.localizedDescription ?: @"Impossibile impostare lo sfondo."];
+                [strongSelf showError:error.localizedDescription ?: @"Unable to Set Wallpaper."];
             }
         });
     });
 }
 
 - (void)showError:(NSString*)message {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Aspetto"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"settings.appearance.title")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                              style:UIAlertActionStyleDefault
                                            handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

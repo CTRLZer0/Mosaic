@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "tr",
+    "name": "Turkish",
+    "native_name": "Türkçe",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "Referans kataloğu. Çeviri anahtarları stabildir API; denetleyici kodu hiçbir zaman kullanıcının görebileceği geri dönüş metni içermemelidir."
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "Otomatik Olarak Gizle",
+      "behavior": "Davranış",
+      "behavior_title": "Dock Davranışı",
+      "bottom": "Alt",
+      "left": "Sol",
+      "overlay": "Kaplama",
+      "pinned": "Sabitlendi",
+      "position": "Konum",
+      "position_title": "Yuva Konumu",
+      "right": "Sağ"
+    },
+    "footer": {
+      "dock": "Dock sol, sağ veya alt kenarda görünebilir. Yer paylaşımı masaüstünün üzerinde yüzer; Sabitlenmiş rezervler çalışma alanı alanı.",
+      "icon_style": "Renkli Mosaic döşemelerini kullanır; Minimal, tek renkli semboller kullanır; Sistem renkleri döşemesiz tutar. Arka uç logoları mevcut olduğunda özgün kalır.",
+      "wallpaper": "Belleği ve birleştirme maliyetini sınırlamak için çok büyük resimler yeniden boyutlandırılır ve ana iş parçacığından sıkıştırılır."
+    },
+    "icon_style": {
+      "title": "Simge Stili"
+    },
+    "reduce_motion": {
+      "title": "Hareketi Azalt"
+    },
+    "section": {
+      "desktop": "Masaüstü",
+      "dock": "Uygulama Yuvası",
+      "wallpaper": "Duvar Kağıdı"
+    },
+    "theme": {
+      "automatic": "Otomatik",
+      "dark": "Koyu",
+      "light": "Açık",
+      "title": "Tema"
+    },
+    "wallpaper": {
+      "blur": "Bulanıklaştırma",
+      "choose": "Görüntü Seçin…",
+      "current": "Geçerli Duvar Kağıdı",
+      "dimming": "Karartma",
+      "restore": "Varsayılan Duvar Kağıdını Geri Yükle"
+    }
+  },
+  "common": {
+    "application": "Uygulama",
+    "architecture": "Mimari",
+    "back": "Geri",
+    "cancel": "İptal",
+    "clear": "Temizle",
+    "disabled": "Devre Dışı",
+    "loading": "Yükleniyor…",
+    "no_results": "Sonuç Yok",
+    "none": "Yok",
+    "ok": "OK",
+    "processing": "İşleniyor…",
+    "ready": "Hazır",
+    "search": "Arama",
+    "status": "Durum",
+    "unknown": "bilinmiyor"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "Verileri Sıfırla"
+    },
+    "sources": {
+      "remove": "Kaldır",
+      "sources": "Kaynaklar"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic Hesap Merkezi",
+      "summary": "Mosaic'ye bağlı hesaplar ve harici hizmetler.",
+      "title": "Hesap"
+    },
+    "appearance": {
+      "summary": "Tema, Dock ve masaüstü duvar kağıdı.",
+      "title": "Görünüm"
+    },
+    "compatibility": {
+      "summary": "Grafik arka uçları ve uyumluluk seçenekleri.",
+      "title": "Uyumluluk"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — açık kaynak lisansı altında yayımlanan kod.",
+      "active_certificate": "Aktif Sertifika",
+      "certificate_imported": "Sertifika İçe Aktarıldı",
+      "certificate_imported_message": "Yeni sertifika, konukları imzalamak için kullanılacak.",
+      "certificate_password": "Sertifika Şifresi",
+      "creator_and_maintainer": "Oluşturucu ve Bakımcı",
+      "credits": "Kredi",
+      "enter_the_pkcs_12_file_password": "PKCS#12 dosya şifresini girin.",
+      "footer": {
+        "certificate": "Sertifika, konuk AOT resimlerini imzalamak için kullanılır. Kullanıcı tarafından içe aktarılan bir sertifika, paket sertifikaya göre önceliklidir.",
+        "credits_full": "Mosaic kullandığınız için teşekkür ederiz. Proje açık kaynaktır: raporlar, fikirler ve katkılar memnuniyetle karşılanmaktadır."
+      },
+      "import": "İçe Aktar",
+      "import_certificate": "Sertifikayı İçe Aktar…",
+      "import_failed": "İçe Aktarma Başarısız Oldu",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic, varsa paket sertifikaya geri dönecektir.",
+      "open_source_project": "Açık Kaynak Projesi",
+      "password": "Şifre",
+      "remove_imported_certificate": "İçe Aktarılan Sertifikayı Kaldır",
+      "remove_the_certificate": "Sertifika kaldırılsın mı?",
+      "signing_certificate": "İmzalama Sertifikası",
+      "unable_to_read_the_selected_file": "Seçilen Dosya Okunamıyor.",
+      "unknown_error": "Bilinmeyen hata."
+    },
+    "credits": {
+      "summary": "Mosaic projesi, lisansı ve katkıda bulunanlar.",
+      "title": "Kredi"
+    },
+    "developer": {
+      "summary": "İzleme, AOT hata ayıklama ve gelişmiş seçenekler.",
+      "title": "Geliştirici"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "Çalışma zamanı tarafından kullanılan aynı codec bileşeniyle üretilen aktif paketler ve doğrulama sonuçları.",
+      "allow_mosaic_compatibility_studio_to_discover_": "Mosaic Compatibility Studio'nun bu cihazı keşfetmesine ve doğrulanmış bir oturum istemesine izin verin.",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT görüntü durumu, gerçek koşucu yuvaları, karantina/temizleme ve izolasyon durumu.",
+      "available_foreground": "Mosaic ön plandayken kullanılabilir",
+      "compatibility_packs": "Uyumluluk Paketleri",
+      "enable_device_lab": "Cihaz Laboratuvarını Etkinleştir",
+      "encrypted_session": "Şifrelenmiş Oturum",
+      "footer": {
+        "connection": "Etkinleştirildiğinde, Mosaic yalnızca uygulama ön plandayken yerel ağdaki Compatibility Studio tarafından görülebilir. Her yeni Mac'in cihazda manuel olarak onaylanması gerekir.",
+        "privacy": "Cihaz Laboratuvarı, Mosaic için yerel olarak rastgele bir tanımlayıcı kullanır. Cihazın UDID'sini, seri numarasını veya diğer kalıcı donanım tanımlayıcılarını açığa çıkarmaz."
+      },
+      "foreground_only": "Yalnızca Ön Plan",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "Model, iOS veya iPadOS sürüm/yapı, CPU, RAM, depolama, pil ve termal durum.",
+      "runtime_aot_and_runner": "Çalışma zamanı, AOT ve Runner",
+      "sections": {
+        "connection": "Bağlantı",
+        "security": "Güvenlik",
+        "shared_data": "Paylaşılan Veri"
+      },
+      "summary": "Mosaic Compatibility Studio ile güvenli bağlantı.",
+      "technical_environment": "Teknik Ortam",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "Mosaic ön plandan ayrıldığında dinleyici kapanır; arka planda hiçbir gizli tanılama hizmeti çalışmaya devam etmez.",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "Oturuma güvenilmeden önce Mac ve cihaz aynı 6 haneli kodu gösterir.",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "Oturum anahtarı X25519/HKDF ile türetilir ve mesajların kimliği ChaCha20-Poly1305 ve sıra numaralarıyla doğrulanır.",
+      "title": "Cihaz Laboratuvarı",
+      "verify_on_both_screens": "Her İki Ekranda Doğrulayın"
+    },
+    "diagnostics": {
+      "summary": "Çalışma zamanı durumu ve tanılama araçları.",
+      "title": "Diagnostik"
+    },
+    "execution": {
+      "summary": "AOT çalışma zamanı ve hazırlık tercihleri.",
+      "title": "Yürütme"
+    },
+    "general": {
+      "cache_cleared": "Önbellek Temizlendi",
+      "clear_the_aot_cache": "AOT Önbelleği temizlensin mi?",
+      "compatibility": "Uyumluluk",
+      "footer_compatibility": "Metal tercih edilen yol olmaya devam ediyor; diğer arka uçlar uyumluluk geri dönüşleridir.",
+      "footer_developer": "Teşhis seçenekleri çalışma süresini ve günlük kaydı yükünü artırabilir.",
+      "footer_execution": "Mosaic, ARM64 AOT yolunu kullanır; hazırlık arka planda önceden yapılabilir.",
+      "footer_general": "Terminal adı yalnızca yerel bir arayüz kimliğidir ve hesapları veya izinleri değiştirmez.",
+      "graphics_backend_title": "Grafik Arka Uç",
+      "graphics_validation": "Grafik Doğrulaması",
+      "images_removed": {
+        "one": "%ld görüntüsü kaldırıldı.",
+        "other": "%ld resimleri kaldırıldı."
+      },
+      "language": "Dil",
+      "language_system": "Sistem",
+      "language_system_format": "Sistem (%@)",
+      "log_verbosity_title": "Günlük Ayrıntı",
+      "metal_preferred": "Metal (tercih edilir)",
+      "mode_compatibility": "Uyumluluk",
+      "mode_developer": "Geliştirici",
+      "mode_execution": "Yürütme",
+      "mode_general": "Genel",
+      "open_immediately": "Hemen Aç",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "Performans",
+      "preference": "Tercih",
+      "prepared_images_will_be_removed_in_the_backgro": "Hazırlanan görüntüler arka planda kaldırılacak ve bir sonraki başlatmada yeniden oluşturulacak.",
+      "restore_admin": "Yöneticiyi geri yükle",
+      "save": "Kaydet",
+      "show_details": "Ayrıntıları Göster",
+      "summary": "Etkileşim, masaüstü, terminal ve imzalama sertifikası.",
+      "tap_an_app": "Bir Uygulamaya dokunun",
+      "terminal_username": "Terminal Kullanıcı Adı",
+      "title": "Genel",
+      "used_only_in_the_terminal_prompt_letters_numbe": "Yalnızca terminal isteminde kullanılır. Harflere, sayılara, noktalara, kısa çizgilere ve alt çizgilere izin verilir.",
+      "validation_complete": "Tamamlandı",
+      "validation_disabled": "Devre Dışı",
+      "validation_standard": "Standart",
+      "verbosity_detailed": "Ayrıntılı",
+      "verbosity_minimal": "Minimum",
+      "verbosity_normal": "Normal",
+      "verbosity_trace": "Trace",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "Renkli",
+      "minimal": "Minimum",
+      "system": "Sistem"
+    },
+    "legal": {
+      "full_license_not_bundled": "Bu bileşen için ayrı bir tam lisans metni paketlenmemiştir.",
+      "integration": "Entegrasyon",
+      "license": "Lisans",
+      "license_text": "Lisans metni",
+      "origin": "Kaynak",
+      "registry_not_found": "Lisans kaydı uygulama paketinde bulunamadı.",
+      "registry_unreadable": "Lisans kaydı okunamadı.",
+      "row_subtitle": "Üçüncü taraf yazılımlar, kaynak ve lisans metinleri",
+      "section_footer": "Bu liste, docs/LICENSING.md içinde tutulan kaynak matrisi kullanılarak oluşturulur. Mevcut tam lisans metinleri uygulama paketine dahildir.",
+      "section_header": "Üçüncü taraf yazılımlar, bileşenler ve referanslar",
+      "status": "Durum",
+      "title": "Lisanslar ve atıflar",
+      "unable_to_load": "Atıflar yüklenemedi"
+    },
+    "library": {
+      "aot_not_generated": "AOT Oluşturulmadı",
+      "aot_ready": "AOT Hazır",
+      "aot_status": "AOT Durum",
+      "app_data": "Uygulama Verileri",
+      "app_size": "Uygulama Boyutu",
+      "application_count": {
+        "one": "%lu uygulama",
+        "other": "%lu uygulamalar"
+      },
+      "calculating": "Hesaplanıyor…",
+      "clear_cache": "Önbelleği Temizle",
+      "clear_cache_format": "Önbelleği Temizle (%@)",
+      "dialog": {
+        "cache_cleared": "Önbellek Temizlendi",
+        "cache_message": "Yalnızca izole edilmiş ortamdaki önbellek ve geçici dizinlerin içeriği silinecektir. Belgeler ve tercihler değişmeden kalır.",
+        "cache_partially_cleared": "Önbellek Kısmen Temizlendi",
+        "cache_title": "Önbellek temizlensin mi?",
+        "data_reset": "Veri Sıfırlama",
+        "invalidate_message": "Yalnızca hazırlanan görüntü kaldırılacaktır. Orijinal paket ve uygulama verileri değiştirilmez.",
+        "invalidate_title": "AOT Görüntüsü geçersiz kılınsın mı?",
+        "invalidated": "AOT Geçersiz",
+        "isolated_data_recreated": "Yalıtılmış veri ortamı boş olarak yeniden oluşturuldu.",
+        "new_aot_ready": "Yeni AOT görüntüsü hazır.",
+        "operation_failed": "İşlem Başarısız",
+        "regenerate_failed": "Yenileme Başarısız",
+        "regenerate_message": "Mosaic mevcut görüntüyü geçici olarak geçersiz kılacak ve yeni bir tane oluşturacaktır. Bir hata oluşursa önceki görüntüyü geri yüklemeye çalışır.",
+        "regenerate_title": "AOT Görüntüsü yeniden oluşturulsun mu?",
+        "regenerated": "AOT Yenilendi",
+        "regenerated_when_needed": "Gerektiğinde görüntü yeniden oluşturulacak.",
+        "reset_data_message": "Bu işlem, uygulamanın yalıtılmış veri ortamının tamamını siler ve geri alınamaz.",
+        "reset_data_title": "Tüm Uygulama Verileri Sıfırlansın mı?",
+        "reset_failed": "Sıfırlama Başarısız",
+        "temporary_directories_cleaned": "Uygulamanın geçici dizinleri temizlendi.",
+        "unable_to_invalidate": "Geçerli AOT görüntüsü geçersiz kılınamıyor.",
+        "unable_to_remove_bundle": "Uygulama paketi kaldırılamıyor.",
+        "uninstall_failed": "Kaldırma Başarısız Oldu",
+        "uninstall_message": "Gelecekte yeniden yüklemek için yalıtılmış verileri saklayabilir veya kaldırabilirsiniz. Uygulama çalışıyorsa önce Dock'tan çıkın.",
+        "uninstall_title_format": "%@ kaldırılsın mı?",
+        "unknown_preparation_error": "AOT hazırlığı sırasında bilinmeyen hata."
+      },
+      "footer": {
+        "aot": "Yeniden oluşturma, yeni bir AOT görüntüsünü zorlar. Geçersiz kıl yalnızca geçerli görüntüyü kaldırır; bir sonraki başlatmada veya istek üzerine otomatik olarak yeniden oluşturulacaktır.",
+        "application": "Kaldırma işlemi, paketi Kitaplıktan kaldırır. Uygulama çalışıyorsa önce Dock'tan çıkın.",
+        "cache": "Önbelleği Temizle yalnızca yaygın olarak kullanılan geçici dizinleri kaldırır. Verileri Sıfırla, uygulamanın yalıtılmış veri ortamının tamamını kaldırır.",
+        "empty": "İçe aktarılan uygulamalar burada görünür ve ayrı ayrı yönetilebilir.",
+        "selection": "AOT görüntüsünü, önbelleğini, yalıtılmış verilerini ve kaldırma seçeneklerini yönetmek için bir uygulama seçin."
+      },
+      "imported_bundle": "İçe Aktarılan Paket",
+      "invalidate": "Geçersiz kılın",
+      "invalidate_aot": "AOT Görüntüsünü Geçersiz Kıl",
+      "regenerate": "Yeniden oluştur",
+      "regenerate_aot": "Yeniden oluştur AOT",
+      "reset_application_data": "Uygulama Verilerini Sıfırla",
+      "search_applications": "Arama Uygulamaları",
+      "sections": {
+        "aot_preparation": "AOT Hazırlık",
+        "application": "Uygulama",
+        "cache_data": "Önbellek ve Veri",
+        "information": "Bilgi"
+      },
+      "summary": "İçe aktarılan uygulamaları ve uygulama başına bakımı yönetin.",
+      "title": "Kütüphane",
+      "uninstall": "Kaldır",
+      "uninstall_and_remove_data": "Verileri Kaldırın ve Kaldırın",
+      "uninstall_application": "Uygulamayı Kaldır",
+      "version_format": "Sürüm %@"
+    },
+    "logs": {
+      "summary": "Mosaic tarafından oluşturulan günlükleri görüntüleyin ve filtreleyin.",
+      "title": "Günlükler"
+    },
+    "performance": {
+      "background_opacity": "Arka Plan Opaklığı",
+      "footer": {
+        "metrics": "FPS ve sunum aralığı, konuk tarafından Mosaic'e yayınlanan güncellemelerden gelir; FT dahili bir GPU zamanlayıcısı değildir. CPU ve bellek verileri yalıtılmış koşucu işleminden gelir.",
+        "mosaic": "Etkinleştirildiğinde, Mosaic işlemi CPU ve RAM'yi ayrı bir satır olarak ekler, böylece çalışma zamanı ek yükünün uygulama maliyetinden ayırt edilmesini kolaylaştırır.",
+        "overlay": "Opaklık yalnızca arka planı, bulanıklığı, kenarlığı ve vurguyu değiştirir; metin tamamen okunabilir durumda kalır ve bağımsız bir renk kullanabilir. Yenileme hızı yalnızca HUD görsel güncelleme aralığını kontrol eder.",
+        "preview": "Önizleme simüle edilmiş verileri kullanır. Gerçek kaplama tamamen konuk çerçeve arabelleğinin dışında kalır ve uygulama oluşturmayı değiştirmez."
+      },
+      "guest_preview": "Konuk önizlemesi",
+      "overlay_background_opacity": "Yer Paylaşımı Arka Plan Opaklığı",
+      "overlay_position": "Yer Paylaşımı Konumu",
+      "overlay_text_color": "Yer Paylaşımı Metin Rengi",
+      "position": "Konum",
+      "refresh_rate": "HUD Yenileme",
+      "sections": {
+        "app_metrics": "Uygulama Metrikleri",
+        "mosaic": "Mosaic",
+        "overlay": "Kaplama",
+        "preview": "Önizleme"
+      },
+      "show_mosaic_performance": "Mosaic Performansını da Göster",
+      "show_overlay": "Yer Paylaşımını Göster",
+      "style": "Stil",
+      "style_apple": "Apple",
+      "style_minimal": "Minimum",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD, uygulama ölçümleri ve telemetri.",
+      "text_color": "Metin Rengi",
+      "text_color_amber": "Amber",
+      "text_color_auto": "Otomatik",
+      "text_color_cyan": "Camgöbeği",
+      "text_color_green": "Yeşil",
+      "text_color_white": "Beyaz",
+      "title": "Performans"
+    },
+    "phone_home": {
+      "summary": "iPhone'da Mosaic Ana Ekranını düzenleyin.",
+      "title": "iPhone Home"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ ve bağımlılıklar etkinleştirildi.",
+      "all_up_to_date_format": "%lu paketleri kontrol edildi: her şey güncel.",
+      "available_components": "Mevcut Bileşenler",
+      "available_format": "%lu paketleri kontrol edildi · %lu mevcut.",
+      "check_catalogs_and_updates": "Katalogları ve Güncellemeleri Kontrol Edin",
+      "check_catalogs_to_view_versions_provenance_ins": "Sürümleri, kaynağı, kurulumları ve güncellemeleri görüntülemek için katalogları kontrol edin.",
+      "checking_sources_manifests_and_versions": "Kaynaklar, bildirimler ve sürümler kontrol ediliyor…",
+      "enabled_sources_contain_no_packages_compatible": "Etkinleştirilen kaynaklar iOS arm64 ile uyumlu paket içermiyor.",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "Mosaic'in çalışma zamanlarını, derleyicileri, SDK'ları ve yardımcı programları keşfetmek için kullandığı HTTPS katalogları. Resmi kaynak, ayrılmış paketlere göre önceliği korur.",
+      "install_update": "Yükle / Güncelle",
+      "installed_available_format": "Yüklü: %@ · Kullanılabilir: %@",
+      "installing_format": "Bağımlılıkları çözme ve yükleme %@ %@…",
+      "manage_sources": "Kaynakları Yönet",
+      "not_installed": "yüklü değil",
+      "only_affects_ordering_and_recommendations_it_d": "Yalnızca sıralamayı ve önerileri etkiler. Yükleyebileceğiniz şeyleri sınırlamaz.",
+      "ready_to_check_configured_sources": "Yapılandırılmış kaynakları kontrol etmeye hazır.",
+      "recommendation_profile": "Öneri Profili",
+      "restored_format": "%@, %@ sürümüne geri yüklendi.",
+      "rollback": "Geri Alma",
+      "rollback_failed": "Paketin geri alınması başarısız oldu.",
+      "runtime_and_toolchain": "Çalışma Zamanı ve Araç Zinciri",
+      "source_format": "Kaynak: %@",
+      "source_summary_format": "%lu yapılandırılmış · %lu etkin",
+      "source_summary_issues_format": "%lu yapılandırılmış · %lu etkin · %lu sorunları var",
+      "summary": "Çalışma zamanı, araç zinciri, kaynaklar ve güncellemeler.",
+      "title": "Çalışma Zamanı",
+      "updated": "Güncellendi"
+    },
+    "storage": {
+      "aot_cache": "AOT Önbellek",
+      "application_bundles": "Uygulama Paketleri",
+      "cache_cleared": "AOT Önbellek Temizlendi",
+      "calculating": "Hesaplanıyor…",
+      "clear_global_aot_cache": "Genel AOT Önbelleğini Temizle",
+      "clear_the_entire_aot_cache": "Tüm AOT Önbelleği temizlensin mi?",
+      "distributed_in_bundles": "Paketler halinde Dağıtılmıştır",
+      "footer": {
+        "overall": "Bu sayfa genel depolamayı yönetir. AOT, önbellek, veri ve uygulama başına kaldırma seçenekleri için Ayarlar > Kitaplık'ı kullanın.",
+        "usage": "Depolama kullanımı, ana iş parçacığından alınan kararlı kitaplık anlık görüntüsünden hesaplanır."
+      },
+      "installed_applications": "Yüklü Uygulamalar",
+      "prepared_images_for_all_applications_will_be_r": "Tüm uygulamalar için hazırlanan görseller arka planda kaldırılacaktır. Orijinal paketler ve uygulama verileri değiştirilmez.",
+      "section": {
+        "maintenance": "Genel Bakım",
+        "usage": "Depolama Kullanımı"
+      },
+      "summary": "Depolama kullanımı ve önbellek bakımı.",
+      "title": "Depolama"
+    },
+    "window": {
+      "forward": "İlet"
+    }
+  }
+}

@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "ar",
+    "name": "Arabic",
+    "native_name": "العربية",
+    "direction": "rtl",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "كتالوج مرجعي. مفاتيح الترجمة مستقرة API؛ يجب ألا يحتوي رمز وحدة التحكم أبدًا على نص احتياطي مرئي للمستخدم."
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "إخفاء تلقائيًا",
+      "behavior": "السلوك",
+      "behavior_title": "سلوك الإرساء",
+      "bottom": "أسفل",
+      "left": "يسار",
+      "overlay": "تراكب",
+      "pinned": "مثبت",
+      "position": "الموضع",
+      "position_title": "موضع الإرساء",
+      "right": "اليمين"
+    },
+    "footer": {
+      "dock": "يمكن أن يظهر Dock على الحافة اليسرى أو اليمنى أو السفلية. يطفو التراكب فوق سطح المكتب؛ منطقة مساحة عمل الاحتياطيات المثبتة.",
+      "icon_style": "يستخدم اللون Mosaic البلاط؛ الحد الأدنى يستخدم رموز أحادية اللون؛ يحافظ النظام على الألوان بدون بلاط. تظل شعارات الواجهة الخلفية أصلية عند توفرها.",
+      "wallpaper": "يتم تغيير حجم الصور الكبيرة جدًا وضغطها خارج الخيط الرئيسي للحد من تكلفة الذاكرة والتركيب."
+    },
+    "icon_style": {
+      "title": "نمط الأيقونة"
+    },
+    "reduce_motion": {
+      "title": "تقليل الحركة"
+    },
+    "section": {
+      "desktop": "سطح المكتب",
+      "dock": "رصيف التطبيق",
+      "wallpaper": "ورق الجدران"
+    },
+    "theme": {
+      "automatic": "تلقائي",
+      "dark": "داكن",
+      "light": "فاتح",
+      "title": "Theme"
+    },
+    "wallpaper": {
+      "blur": "طمس",
+      "choose": "اختر صورة...",
+      "current": "الخلفية الحالية",
+      "dimming": "Dimming",
+      "restore": "استعادة الخلفية الافتراضية"
+    }
+  },
+  "common": {
+    "application": "التطبيق",
+    "architecture": "الهندسة المعمارية",
+    "back": "العودة",
+    "cancel": "إلغاء",
+    "clear": "مسح",
+    "disabled": "معطل",
+    "loading": "جاري التحميل...",
+    "no_results": "لا توجد نتائج",
+    "none": "لا شيء",
+    "ok": "OK",
+    "processing": "معالجة...",
+    "ready": "جاهز",
+    "search": "بحث",
+    "status": "الحالة",
+    "unknown": "غير معروف"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "إعادة تعيين البيانات"
+    },
+    "sources": {
+      "remove": "Remove",
+      "sources": "المصادر"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic مركز الحساب",
+      "summary": "الحسابات والخدمات الخارجية المتصلة بـ Mosaic.",
+      "title": "الحساب"
+    },
+    "appearance": {
+      "summary": "السمة والإرساء وخلفية سطح المكتب.",
+      "title": "المظهر"
+    },
+    "compatibility": {
+      "summary": "الواجهات الخلفية للرسومات وخيارات التوافق.",
+      "title": "التوافق"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar - كود تم إصداره بموجب ترخيص مفتوح المصدر.",
+      "active_certificate": "الشهادة النشطة",
+      "certificate_imported": "تم استيراد الشهادة",
+      "certificate_imported_message": "سيتم استخدام الشهادة الجديدة لتوقيع الضيوف.",
+      "certificate_password": "كلمة مرور الشهادة",
+      "creator_and_maintainer": "المنشئ والمشرف",
+      "credits": "الاعتمادات",
+      "enter_the_pkcs_12_file_password": "أدخل كلمة مرور الملف PKCS#12.",
+      "footer": {
+        "certificate": "يتم استخدام الشهادة لتوقيع صور الضيف AOT. تتمتع الشهادة التي يستوردها المستخدم بالأولوية على الشهادة المجمعة.",
+        "credits_full": "شكرا لاستخدامك Mosaic. المشروع مفتوح المصدر: نرحب بالتقارير والأفكار والمساهمات."
+      },
+      "import": "استيراد",
+      "import_certificate": "استيراد شهادة...",
+      "import_failed": "فشل الاستيراد",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic سوف يعود إلى الشهادة المجمعة، إذا كانت متوفرة.",
+      "open_source_project": "مشروع مفتوح المصدر",
+      "password": "كلمة المرور",
+      "remove_imported_certificate": "إزالة الشهادة المستوردة",
+      "remove_the_certificate": "هل تريد إزالة الشهادة؟",
+      "signing_certificate": "شهادة التوقيع",
+      "unable_to_read_the_selected_file": "غير قادر على قراءة الملف المحدد.",
+      "unknown_error": "خطأ غير معروف."
+    },
+    "credits": {
+      "summary": "مشروع Mosaic، والترخيص، والمساهمين.",
+      "title": "الاعتمادات"
+    },
+    "developer": {
+      "summary": "التتبع وتصحيح الأخطاء AOT والخيارات المتقدمة.",
+      "title": "المطور"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "يتم إنتاج الحزم النشطة ونتائج التحقق باستخدام نفس برنامج الترميز المستخدم في وقت التشغيل.",
+      "allow_mosaic_compatibility_studio_to_discover_": "السماح لاستوديو التوافق Mosaic باكتشاف هذا الجهاز وطلب جلسة تم التحقق منها.",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT صحة الصورة، وفتحات العداء الحقيقية، والحجر/التعقيم، وحالة العزل.",
+      "available_foreground": "متاح عندما يكون Mosaic في المقدمة",
+      "compatibility_packs": "حزم التوافق",
+      "enable_device_lab": "تمكين Device Lab",
+      "encrypted_session": "جلسة مشفرة",
+      "footer": {
+        "connection": "عند التمكين، يكون Mosaic مرئيًا لـ Compatibility Studio على الشبكة المحلية فقط عندما يكون التطبيق في المقدمة. يجب تأكيد كل جهاز Mac جديد يدويًا على الجهاز.",
+        "privacy": "يستخدم Device Lab معرفًا عشوائيًا محليًا لـ Mosaic. ولا يكشف عن UDID للجهاز أو الرقم التسلسلي أو معرفات الأجهزة الثابتة الأخرى."
+      },
+      "foreground_only": "المقدمة فقط",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "الطراز، iOS أو iPadOS الإصدار/الإنشاء، CPU، RAM، والتخزين، والبطارية، والحالة الحرارية.",
+      "runtime_aot_and_runner": "وقت التشغيل، AOT، والعداء",
+      "sections": {
+        "connection": "الاتصال",
+        "security": "الأمان",
+        "shared_data": "البيانات المشتركة"
+      },
+      "summary": "اتصال آمن باستوديو التوافق Mosaic.",
+      "technical_environment": "البيئة التقنية",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "يُغلق المستمع عندما يغادر Mosaic المقدمة؛ لا تبقى أي خدمة تشخيصية مخفية قيد التشغيل في الخلفية.",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "يُظهر جهاز Mac والجهاز نفس الرمز المكون من 6 أرقام قبل الوثوق بالجلسة.",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "يتم اشتقاق مفتاح الجلسة من X25519/HKDF ويتم مصادقة الرسائل باستخدام ChaCha20-Poly1305 والأرقام التسلسلية.",
+      "title": "Device Lab",
+      "verify_on_both_screens": "التحقق على كلتا الشاشتين"
+    },
+    "diagnostics": {
+      "summary": "حالة وقت التشغيل وأدوات التشخيص.",
+      "title": "التشخيص"
+    },
+    "execution": {
+      "summary": "تفضيلات وقت التشغيل والإعداد AOT.",
+      "title": "التنفيذ"
+    },
+    "general": {
+      "cache_cleared": "مسح ذاكرة التخزين المؤقت",
+      "clear_the_aot_cache": "مسح ذاكرة التخزين المؤقت AOT؟",
+      "compatibility": "التوافق",
+      "footer_compatibility": "يظل Metal هو المسار المفضل؛ الواجهات الخلفية الأخرى هي إجراءات احتياطية للتوافق.",
+      "footer_developer": "خيارات التشخيص يمكن أن تزيد من وقت التشغيل وتسجيل الحمل.",
+      "footer_execution": "Mosaic يستخدم المسار ARM64 AOT؛ يمكن إجراء التحضير مسبقًا في الخلفية.",
+      "footer_general": "اسم المحطة هو هوية واجهة محلية فقط ولا يغير الحسابات أو الأذونات.",
+      "graphics_backend_title": "الخلفية الرسومية",
+      "graphics_validation": "التحقق من صحة الرسومات",
+      "images_removed": {
+        "one": "تمت إزالة الصورة %ld.",
+        "other": "تمت إزالة الصور %ld."
+      },
+      "language": "اللغة",
+      "language_system": "النظام",
+      "language_system_format": "النظام (%@)",
+      "log_verbosity_title": "إسهاب السجل",
+      "metal_preferred": "Metal (مفضل)",
+      "mode_compatibility": "التوافق",
+      "mode_developer": "المطور",
+      "mode_execution": "التنفيذ",
+      "mode_general": "عام",
+      "open_immediately": "فتح على الفور",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "الأداء",
+      "preference": "التفضيلات",
+      "prepared_images_will_be_removed_in_the_backgro": "ستتم إزالة الصور المعدة في الخلفية وإعادة إنشائها عند الإطلاق التالي.",
+      "restore_admin": "استعادة المشرف",
+      "save": "حفظ",
+      "show_details": "عرض التفاصيل",
+      "summary": "شهادة التفاعل وسطح المكتب والمحطة الطرفية والتوقيع.",
+      "tap_an_app": "اضغط على تطبيق",
+      "terminal_username": "اسم مستخدم المحطة الطرفية",
+      "title": "عام",
+      "used_only_in_the_terminal_prompt_letters_numbe": "يستخدم فقط في موجه المحطة الطرفية. يُسمح باستخدام الحروف والأرقام والنقاط والواصلات والشرطات السفلية.",
+      "validation_complete": "كامل",
+      "validation_disabled": "معطل",
+      "validation_standard": "قياسي",
+      "verbosity_detailed": "تفصيلي",
+      "verbosity_minimal": "الحد الأدنى",
+      "verbosity_normal": "عادي",
+      "verbosity_trace": "تتبع",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "ملون",
+      "minimal": "الحد الأدنى",
+      "system": "النظام"
+    },
+    "legal": {
+      "full_license_not_bundled": "لا تتضمن الحزمة نص ترخيص كاملًا منفصلًا لهذا المكوّن.",
+      "integration": "التكامل",
+      "license": "الترخيص",
+      "license_text": "نص الترخيص",
+      "origin": "المصدر",
+      "registry_not_found": "لم يتم العثور على سجل التراخيص داخل حزمة التطبيق.",
+      "registry_unreadable": "تعذّرت قراءة سجل التراخيص.",
+      "row_subtitle": "برامج الجهات الخارجية ومصادرها ونصوص تراخيصها",
+      "section_footer": "تُنشأ هذه القائمة من مصفوفة المصادر المحفوظة في docs/LICENSING.md. وتُضمَّن نصوص التراخيص الكاملة المتاحة داخل حزمة التطبيق.",
+      "section_header": "برامج ومكوّنات ومراجع الجهات الخارجية",
+      "status": "الحالة",
+      "title": "التراخيص ونسب الحقوق",
+      "unable_to_load": "تعذّر تحميل معلومات نسب الحقوق"
+    },
+    "library": {
+      "aot_not_generated": "AOT لم يتم إنشاؤه",
+      "aot_ready": "AOT جاهز",
+      "aot_status": "AOT الحالة",
+      "app_data": "بيانات التطبيق",
+      "app_size": "حجم التطبيق",
+      "application_count": {
+        "one": "تطبيق %lu",
+        "other": "تطبيقات %lu"
+      },
+      "calculating": "جارٍ الحساب...",
+      "clear_cache": "مسح ذاكرة التخزين المؤقت",
+      "clear_cache_format": "مسح ذاكرة التخزين المؤقت (%@)",
+      "dialog": {
+        "cache_cleared": "مسح ذاكرة التخزين المؤقت",
+        "cache_message": "سيتم حذف محتويات ذاكرة التخزين المؤقت والدلائل المؤقتة في البيئة المعزولة فقط. تظل المستندات والتفضيلات دون تغيير.",
+        "cache_partially_cleared": "تم مسح ذاكرة التخزين المؤقت جزئيًا",
+        "cache_title": "مسح ذاكرة التخزين المؤقت؟",
+        "data_reset": "إعادة تعيين البيانات",
+        "invalidate_message": "ستتم إزالة الصورة المعدة فقط. لا يتم تعديل الحزمة الأصلية وبيانات التطبيق.",
+        "invalidate_title": "هل تريد إبطال صورة AOT؟",
+        "invalidated": "AOT غير صالحة",
+        "isolated_data_recreated": "تمت إعادة إنشاء بيئة البيانات المعزولة فارغة.",
+        "new_aot_ready": "صورة AOT الجديدة جاهزة.",
+        "operation_failed": "فشلت العملية",
+        "regenerate_failed": "فشل التجديد",
+        "regenerate_message": "Mosaic سيؤدي إلى إبطال الصورة الحالية مؤقتًا وإنشاء صورة جديدة. في حالة حدوث خطأ، سيتم محاولة استعادة الصورة السابقة.",
+        "regenerate_title": "هل تريد إعادة إنشاء صورة AOT؟",
+        "regenerated": "AOT متجدد",
+        "regenerated_when_needed": "سيتم إعادة إنشاء الصورة عند الحاجة.",
+        "reset_data_message": "تؤدي هذه العملية إلى حذف بيئة البيانات المعزولة للتطبيق بالكامل ولا يمكن التراجع عنها.",
+        "reset_data_title": "هل تريد إعادة ضبط جميع بيانات التطبيق؟",
+        "reset_failed": "فشلت إعادة التعيين",
+        "temporary_directories_cleaned": "تم تنظيف الدلائل المؤقتة للتطبيق.",
+        "unable_to_invalidate": "غير قادر على إبطال صورة AOT الحالية.",
+        "unable_to_remove_bundle": "غير قادر على إزالة حزمة التطبيق.",
+        "uninstall_failed": "فشل إلغاء التثبيت",
+        "uninstall_message": "يمكنك الاحتفاظ بالبيانات المعزولة لإعادة تثبيتها في المستقبل أو إزالتها أيضًا. إذا كان التطبيق قيد التشغيل، فقم بإنهاء تشغيله من Dock أولاً.",
+        "uninstall_title_format": "إلغاء تثبيت %@؟",
+        "unknown_preparation_error": "خطأ غير معروف أثناء تحضير AOT."
+      },
+      "footer": {
+        "aot": "يفرض إعادة الإنشاء صورة AOT جديدة. يؤدي الخيار Invalidate إلى إزالة الصورة الحالية فقط؛ سيتم إعادة إنشائه تلقائيًا عند الإطلاق التالي أو عند الطلب.",
+        "application": "يؤدي إلغاء التثبيت إلى إزالة الحزمة من المكتبة. إذا كان التطبيق قيد التشغيل، فقم بإنهاء تشغيله من Dock أولاً.",
+        "cache": "مسح ذاكرة التخزين المؤقت يزيل فقط الدلائل المؤقتة الشائعة. تؤدي إعادة تعيين البيانات إلى إزالة بيئة البيانات المعزولة بالكامل للتطبيق.",
+        "empty": "ستظهر التطبيقات المستوردة هنا ويمكن إدارتها بشكل فردي.",
+        "selection": "حدد تطبيقًا لإدارة خيارات الصورة AOT وذاكرة التخزين المؤقت والبيانات المعزولة وإلغاء التثبيت."
+      },
+      "imported_bundle": "الحزمة المستوردة",
+      "invalidate": "إبطال",
+      "invalidate_aot": "إبطال AOT Image",
+      "regenerate": "إعادة إنشاء",
+      "regenerate_aot": "إعادة إنشاء AOT",
+      "reset_application_data": "إعادة تعيين بيانات التطبيق",
+      "search_applications": "تطبيقات البحث",
+      "sections": {
+        "aot_preparation": "تحضير AOT",
+        "application": "التطبيق",
+        "cache_data": "ذاكرة التخزين المؤقت والبيانات",
+        "information": "معلومات"
+      },
+      "summary": "إدارة التطبيقات المستوردة والصيانة لكل تطبيق.",
+      "title": "المكتبة",
+      "uninstall": "إلغاء التثبيت",
+      "uninstall_and_remove_data": "إلغاء تثبيت وإزالة البيانات",
+      "uninstall_application": "إلغاء تثبيت التطبيق",
+      "version_format": "الإصدار %@"
+    },
+    "logs": {
+      "summary": "عرض وتصفية السجلات التي تم إنشاؤها بواسطة Mosaic.",
+      "title": "السجلات"
+    },
+    "performance": {
+      "background_opacity": "عتامة الخلفية",
+      "footer": {
+        "metrics": "FPS والفاصل الزمني للعرض يأتي من التحديثات التي نشرها الضيف إلى Mosaic؛ FT ليس مؤقتًا داخليًا لوحدة معالجة الرسومات. CPU وبيانات الذاكرة تأتي من عملية التشغيل المعزولة.",
+        "mosaic": "عند التمكين، تتم إضافة عملية Mosaic CPU وRAM كصف منفصل، مما يجعل من السهل التمييز بين تكاليف وقت التشغيل وتكلفة التطبيق.",
+        "overlay": "العتامة تغير فقط الخلفية، والتمويه، والحدود، واللكنة؛ يظل النص قابلاً للقراءة بالكامل ويمكنه استخدام لون مستقل. يتحكم معدل التحديث فقط في الفاصل الزمني للتحديث المرئي لـ HUD.",
+        "preview": "تستخدم المعاينة بيانات محاكاة. يظل التراكب الحقيقي بالكامل خارج المخزن المؤقت لإطارات الضيف ولا يعدل عرض التطبيق."
+      },
+      "guest_preview": "معاينة الضيف",
+      "overlay_background_opacity": "تراكب عتامة الخلفية",
+      "overlay_position": "موضع التراكب",
+      "overlay_text_color": "تراكب لون النص",
+      "position": "الموضع",
+      "refresh_rate": "تحديث HUD",
+      "sections": {
+        "app_metrics": "مقاييس التطبيق",
+        "mosaic": "Mosaic",
+        "overlay": "تراكب",
+        "preview": "معاينة"
+      },
+      "show_mosaic_performance": "عرض Mosaic الأداء أيضًا",
+      "show_overlay": "عرض التراكب",
+      "style": "النمط",
+      "style_apple": "Apple",
+      "style_minimal": "الحد الأدنى",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD، ومقاييس التطبيق، والقياس عن بعد.",
+      "text_color": "لون النص",
+      "text_color_amber": "Amber",
+      "text_color_auto": "تلقائي",
+      "text_color_cyan": "سماوي",
+      "text_color_green": "أخضر",
+      "text_color_white": "أبيض",
+      "title": "الأداء"
+    },
+    "phone_home": {
+      "summary": "تنظيم Mosaic الشاشة الرئيسية على iPhone.",
+      "title": "iPhone Home"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ وتفعيل التبعيات.",
+      "all_up_to_date_format": "%lu الحزم المحددة: كل شيء محدث.",
+      "available_components": "المكونات المتاحة",
+      "available_format": "%lu الحزم التي تم فحصها · %lu متاحة.",
+      "check_catalogs_and_updates": "التحقق من الكتالوجات والتحديثات",
+      "check_catalogs_to_view_versions_provenance_ins": "تحقق من الكتالوجات لعرض الإصدارات والمصدر والتثبيتات والتحديثات.",
+      "checking_sources_manifests_and_versions": "التحقق من المصادر والبيانات والإصدارات...",
+      "enabled_sources_contain_no_packages_compatible": "لا تحتوي المصادر الممكّنة على حزم متوافقة مع iOS Arm64.",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "تستخدم كتالوجات HTTPS Mosaic لاكتشاف أوقات التشغيل والمترجمين وحزم SDK والأدوات المساعدة. المصدر الرسمي يحتفظ بالأولوية على الحزم المحجوزة.",
+      "install_update": "تثبيت/تحديث",
+      "installed_available_format": "مثبت: %@ · متاح: %@",
+      "installing_format": "حل التبعيات وتثبيت %@ %@…",
+      "manage_sources": "إدارة المصادر",
+      "not_installed": "غير مثبت",
+      "only_affects_ordering_and_recommendations_it_d": "يؤثر فقط على الطلب والتوصيات. لا يحد ما يمكنك تثبيته.",
+      "ready_to_check_configured_sources": "جاهز للتحقق من المصادر التي تم تكوينها.",
+      "recommendation_profile": "ملف التوصية",
+      "restored_format": "تمت استعادة %@ إلى الإصدار %@.",
+      "rollback": "التراجع",
+      "rollback_failed": "فشل التراجع عن الحزمة.",
+      "runtime_and_toolchain": "وقت التشغيل وسلسلة الأدوات",
+      "source_format": "المصدر: %@",
+      "source_summary_format": "تم تكوين %lu · %lu نشط",
+      "source_summary_issues_format": "%lu تم تكوينه · %lu نشط · %lu مع المشكلات",
+      "summary": "وقت التشغيل وسلسلة الأدوات والمصادر والتحديثات.",
+      "title": "وقت التشغيل",
+      "updated": "تم التحديث"
+    },
+    "storage": {
+      "aot_cache": "AOT ذاكرة التخزين المؤقت",
+      "application_bundles": "حزم التطبيقات",
+      "cache_cleared": "AOT ذاكرة التخزين المؤقت مسح",
+      "calculating": "جارٍ الحساب...",
+      "clear_global_aot_cache": "مسح ذاكرة التخزين المؤقت العالمية AOT",
+      "clear_the_entire_aot_cache": "مسح ذاكرة التخزين المؤقت AOT بالكامل؟",
+      "distributed_in_bundles": "موزعة في حزم",
+      "footer": {
+        "overall": "تدير هذه الصفحة مساحة التخزين الإجمالية. بالنسبة إلى خيارات AOT وذاكرة التخزين المؤقت والبيانات وإلغاء التثبيت لكل تطبيق، استخدم الإعدادات > المكتبة.",
+        "usage": "يتم حساب استخدام التخزين من لقطة مكتبة مستقرة خارج الموضوع الرئيسي."
+      },
+      "installed_applications": "التطبيقات المثبتة",
+      "prepared_images_for_all_applications_will_be_r": "ستتم إزالة الصور المعدة لجميع التطبيقات في الخلفية. لا يتم تعديل الحزم الأصلية وبيانات التطبيق.",
+      "section": {
+        "maintenance": "الصيانة العالمية",
+        "usage": "استخدام التخزين"
+      },
+      "summary": "استخدام التخزين وصيانة ذاكرة التخزين المؤقت.",
+      "title": "التخزين"
+    },
+    "window": {
+      "forward": "إعادة توجيه"
+    }
+  }
+}

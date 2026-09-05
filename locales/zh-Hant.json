@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "zh-Hant",
+    "name": "Chinese (Traditional)",
+    "native_name": "繁體中文",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "參考目錄。 翻譯鍵穩定API； 控制器程式碼絕不能包含使用者可見的後備文字。"
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "自動隱藏",
+      "behavior": "行為",
+      "behavior_title": "停靠行為",
+      "bottom": "底部",
+      "left": "左",
+      "overlay": "覆蓋",
+      "pinned": "固定",
+      "position": "位置",
+      "position_title": "Dock 位置",
+      "right": "右"
+    },
+    "footer": {
+      "dock": "Dock 可以出現在左側、右側或底部邊緣。 覆蓋浮在桌面上方； 固定保留工作區。",
+      "icon_style": "多彩使用 Mosaic 瓷磚； 最少使用單色符號； 系統保持顏色而無需平鋪。 後端徽標在可用時保持真實。",
+      "wallpaper": "非常大的影象在主執行緒中調整大小和壓縮，以限制記憶體和合成成本。"
+    },
+    "icon_style": {
+      "title": "# 圖示樣式"
+    },
+    "reduce_motion": {
+      "title": "減少運動"
+    },
+    "section": {
+      "desktop": "桌面",
+      "dock": "應用程式 Dock",
+      "wallpaper": "桌布"
+    },
+    "theme": {
+      "automatic": "自動",
+      "dark": "深色",
+      "light": "淺色",
+      "title": "主題"
+    },
+    "wallpaper": {
+      "blur": "模糊",
+      "choose": "選擇影象...",
+      "current": "當前桌布",
+      "dimming": "調光",
+      "restore": "恢復預設桌布"
+    }
+  },
+  "common": {
+    "application": "應用程式",
+    "architecture": "架構",
+    "back": "返回",
+    "cancel": "取消",
+    "clear": "清除",
+    "disabled": "已禁用",
+    "loading": "正在載入...",
+    "no_results": "無結果",
+    "none": "無",
+    "ok": "OK",
+    "processing": "正在處理...",
+    "ready": "已就緒",
+    "search": "搜尋",
+    "status": "狀態",
+    "unknown": "未知"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "重置資料"
+    },
+    "sources": {
+      "remove": "刪除",
+      "sources": "源"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic 帳戶中心",
+      "summary": "連線到 Mosaic 的帳戶和外部服務。",
+      "title": "帳戶"
+    },
+    "appearance": {
+      "summary": "主題、Dock 和桌面桌布。",
+      "title": "外觀"
+    },
+    "compatibility": {
+      "summary": "圖形後端和相容性選項。",
+      "title": "相容性"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — 根據開源許可證釋出的程式碼。",
+      "active_certificate": "活動證書",
+      "certificate_imported": "證書已匯入",
+      "certificate_imported_message": "新證書將用於為來賓簽名。",
+      "certificate_password": "證書密碼",
+      "creator_and_maintainer": "建立者和維護者",
+      "credits": "# 積分",
+      "enter_the_pkcs_12_file_password": "# 輸入 PKCS#12 檔案密碼。",
+      "footer": {
+        "certificate": "該證書用於簽署來賓 AOT 影象。 使用者匯入的證書優先於捆綁的證書。",
+        "credits_full": "感謝您使用 Mosaic。 該專案是開源的：歡迎報告、想法和貢獻。"
+      },
+      "import": "匯入",
+      "import_certificate": "匯入證書...",
+      "import_failed": "匯入失敗",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic 將回退到捆綁證書（如果可用）。",
+      "open_source_project": "開源專案",
+      "password": "密碼",
+      "remove_imported_certificate": "刪除匯入的證書",
+      "remove_the_certificate": "刪除證書？",
+      "signing_certificate": "簽名證書",
+      "unable_to_read_the_selected_file": "無法讀取所選檔案。",
+      "unknown_error": "未知錯誤。"
+    },
+    "credits": {
+      "summary": "Mosaic 專案、許可證和貢獻者。",
+      "title": "# 積分"
+    },
+    "developer": {
+      "summary": "跟蹤、AOT 除錯和高階選項。",
+      "title": "開發人員"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "使用執行時使用的相同編解碼器生成的活動包和驗證結果。",
+      "allow_mosaic_compatibility_studio_to_discover_": "允許 Mosaic Compatibility Studio 發現此裝置並請求經過驗證的會話。",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT 映像執行狀況、真實執行程式槽位、隔離/清理和隔離狀態。",
+      "available_foreground": "# 當 Mosaic 位於前臺時可用",
+      "compatibility_packs": "相容包",
+      "enable_device_lab": "啟用裝置實驗室",
+      "encrypted_session": "加密會話",
+      "footer": {
+        "connection": "啟用後，僅當應用程式位於前臺時，Mosaic 對本地網路上的 Compatibility Studio 可見。 每臺新 Mac 都必須在裝置上手動確認。",
+        "privacy": "# 裝置實驗室使用 Mosaic 本地的隨機識別符號。 它不會公開裝置 UDID、序列號或其他持久硬體識別符號。"
+      },
+      "foreground_only": "僅前臺",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "型號、iOS 或 iPadOS 版本/版本、CPU、RAM、儲存、電池和熱狀態。",
+      "runtime_aot_and_runner": "執行時、AOT 和執行程式",
+      "sections": {
+        "connection": "連線",
+        "security": "安全性",
+        "shared_data": "共享資料"
+      },
+      "summary": "與 Mosaic Compatibility Studio 的安全連線。",
+      "technical_environment": "技術環境",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "當 Mosaic 離開前臺時，偵聽器關閉； 沒有隱藏的診斷服務仍在後臺執行。",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "在會話受信任之前，Mac 和裝置會顯示相同的 6 位數程式碼。",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "會話金鑰由 X25519/HKDF 派生，訊息透過 ChaCha20-Poly1305 和序列號進行身份驗證。",
+      "title": "裝置實驗室",
+      "verify_on_both_screens": "在兩個螢幕上進行驗證"
+    },
+    "diagnostics": {
+      "summary": "執行時狀態和診斷工具。",
+      "title": "診斷"
+    },
+    "execution": {
+      "summary": "AOT 執行時和準備首選項。",
+      "title": "執行"
+    },
+    "general": {
+      "cache_cleared": "快取已清除",
+      "clear_the_aot_cache": "清除 AOT 快取？",
+      "compatibility": "相容性",
+      "footer_compatibility": "Metal 仍然是首選路徑； 其他後端是相容性回退。",
+      "footer_developer": "診斷選項會增加執行時間和日誌記錄開銷。",
+      "footer_execution": "Mosaic 使用 ARM64 AOT 路徑； 可以在後臺提前進行準備。",
+      "footer_general": "終端名稱只是本地介面標識，不會更改帳戶或許可權。",
+      "graphics_backend_title": "圖形後端",
+      "graphics_validation": "圖形驗證",
+      "images_removed": {
+        "one": "%ld 影象已刪除。",
+        "other": "%ld 影象已刪除。"
+      },
+      "language": "語言",
+      "language_system": "系統",
+      "language_system_format": "系統 (%@)",
+      "log_verbosity_title": "日誌詳細程度",
+      "metal_preferred": "Metal （首選）",
+      "mode_compatibility": "相容性",
+      "mode_developer": "開發人員",
+      "mode_execution": "執行",
+      "mode_general": "常規",
+      "open_immediately": "立即開啟",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "效能",
+      "preference": "首選項",
+      "prepared_images_will_be_removed_in_the_backgro": "準備好的影象將在後臺刪除並在下次啟動時重新建立。",
+      "restore_admin": "恢復管理員",
+      "save": "儲存",
+      "show_details": "顯示詳細資訊",
+      "summary": "互動、桌面、終端和簽名證書。",
+      "tap_an_app": "點選應用程式",
+      "terminal_username": "終端使用者名稱",
+      "title": "常規",
+      "used_only_in_the_terminal_prompt_letters_numbe": "僅在終端提示符中使用。 允許使用字母、數字、句點、連字元和下劃線。",
+      "validation_complete": "完整",
+      "validation_disabled": "已禁用",
+      "validation_standard": "標準",
+      "verbosity_detailed": "詳細",
+      "verbosity_minimal": "最小",
+      "verbosity_normal": "正常",
+      "verbosity_trace": "跟蹤",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "多彩",
+      "minimal": "最小",
+      "system": "系統"
+    },
+    "legal": {
+      "full_license_not_bundled": "此元件未另外附帶完整的授權條款文字。",
+      "integration": "整合方式",
+      "license": "授權條款",
+      "license_text": "授權條款全文",
+      "origin": "來源",
+      "registry_not_found": "在 App 套件中找不到授權條款登記檔。",
+      "registry_unreadable": "無法讀取授權條款登記檔。",
+      "row_subtitle": "第三方軟體、來源及授權條款全文",
+      "section_footer": "此列表依據 docs/LICENSING.md 中維護的來源矩陣產生。可用的完整授權條款文字已包含在 App 套件中。",
+      "section_header": "第三方軟體、元件與參考來源",
+      "status": "狀態",
+      "title": "授權條款與歸屬聲明",
+      "unable_to_load": "無法載入歸屬聲明"
+    },
+    "library": {
+      "aot_not_generated": "AOT 未生成",
+      "aot_ready": "AOT 已準備好",
+      "aot_status": "AOT 狀態",
+      "app_data": "應用程式資料",
+      "app_size": "應用程式大小",
+      "application_count": {
+        "one": "%lu 應用程式",
+        "other": "%lu 應用程式"
+      },
+      "calculating": "正在計算...",
+      "clear_cache": "清除快取",
+      "clear_cache_format": "清除快取 (%@)",
+      "dialog": {
+        "cache_cleared": "快取已清除",
+        "cache_message": "# 只會刪除隔離環境中的快取和臨時目錄的內容。 檔案和首選項保持不變。",
+        "cache_partially_cleared": "快取部分清除",
+        "cache_title": "清除快取？",
+        "data_reset": "資料重置",
+        "invalidate_message": "僅刪除準備好的影象。 原始捆綁包和應用程式資料不會被修改。",
+        "invalidate_title": "# 使 AOT 影象無效？",
+        "invalidated": "AOT 無效",
+        "isolated_data_recreated": "隔離資料環境已重新建立為空。",
+        "new_aot_ready": "新的 AOT 影象已準備就緒。",
+        "operation_failed": "操作失敗",
+        "regenerate_failed": "再生失敗",
+        "regenerate_message": "Mosaic 將暫時使當前映像失效並生成新映像。 如果發生錯誤，它將嘗試恢復以前的影象。",
+        "regenerate_title": "重新生成 AOT 影象？",
+        "regenerated": "AOT 重新生成",
+        "regenerated_when_needed": "影象將在需要時重新生成。",
+        "reset_data_message": "此操作將刪除應用程式的整個隔離資料環境，並且無法撤消。",
+        "reset_data_title": "# 重置所有應用程式資料？",
+        "reset_failed": "重置失敗",
+        "temporary_directories_cleaned": "應用程式臨時目錄已清理。",
+        "unable_to_invalidate": "無法使當前 AOT 影象無效。",
+        "unable_to_remove_bundle": "無法刪除應用程式包。",
+        "uninstall_failed": "# 解除安裝失敗",
+        "uninstall_message": "您可以保留隔離資料以供將來重新安裝或刪除。 如果應用程式正在執行，請先從 Dock 中退出。",
+        "uninstall_title_format": "解除安裝%@？",
+        "unknown_preparation_error": "AOT 準備期間發生未知錯誤。"
+      },
+      "footer": {
+        "aot": "重新生成強制生成新的 AOT 映像。 無效僅刪除當前影象； 它將在下次啟動時或根據請求自動重新建立。",
+        "application": "解除安裝將從庫中刪除捆綁包。 如果應用程式正在執行，請先從 Dock 中退出。",
+        "cache": "清除快取僅刪除常見的臨時目錄。 重置資料會刪除應用程式的整個隔離資料環境。",
+        "empty": "匯入的應用程式將出現在此處，並且可以單獨管理。",
+        "selection": "選擇一個應用程式來管理其 AOT 影象、快取、隔離資料和解除安裝選項。"
+      },
+      "imported_bundle": "匯入捆綁包",
+      "invalidate": "無效",
+      "invalidate_aot": "使 AOT 影象",
+      "regenerate": "重新生成",
+      "regenerate_aot": "重新生成 __MOSAICSEP### 重新生成 AOT",
+      "reset_application_data": "重置應用程式資料",
+      "search_applications": "搜尋應用程式",
+      "sections": {
+        "aot_preparation": "AOT 準備",
+        "application": "應用程式",
+        "cache_data": "快取和資料",
+        "information": "資訊"
+      },
+      "summary": "管理匯入的應用程式和每個應用程式的維護。",
+      "title": "庫",
+      "uninstall": "解除安裝",
+      "uninstall_and_remove_data": "解除安裝並刪除資料",
+      "uninstall_application": "解除安裝應用程式",
+      "version_format": "版本 %@"
+    },
+    "logs": {
+      "summary": "檢視和過濾由 Mosaic 生成的日誌。",
+      "title": "日誌"
+    },
+    "performance": {
+      "background_opacity": "背景不透明度",
+      "footer": {
+        "metrics": "FPS 和演示間隔來自訪客釋出到 Mosaic 的更新； FT 不是內部 GPU 計時器。 CPU 和記憶體資料來自隔離的執行器程序。",
+        "mosaic": "啟用後，將 Mosaic 程序 CPU 和 RAM 新增為單獨的行，從而可以輕鬆區分執行時開銷和應用程式成本。",
+        "overlay": "不透明度僅改變背景、模糊、邊框和強調； 文字保持完全可讀並且可以使用獨立的顏色。 重新整理率僅控制HUD視覺更新間隔。",
+        "preview": "預覽使用模擬資料。 真正的覆蓋完全保留在來賓幀緩衝區之外，並且不會修改應用程式渲染。"
+      },
+      "guest_preview": "來賓預覽",
+      "overlay_background_opacity": "疊加背景不透明度",
+      "overlay_position": "疊加位置",
+      "overlay_text_color": "疊加文字顏色",
+      "position": "位置",
+      "refresh_rate": "HUD 重新整理",
+      "sections": {
+        "app_metrics": "應用程式指標",
+        "mosaic": "Mosaic",
+        "overlay": "覆蓋",
+        "preview": "預覽"
+      },
+      "show_mosaic_performance": "顯示 Mosaic 效能",
+      "show_overlay": "顯示疊加",
+      "style": "樣式",
+      "style_apple": "Apple",
+      "style_minimal": "最小",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD、應用程式指標和遙測。",
+      "text_color": "文字顏色",
+      "text_color_amber": "琥珀色",
+      "text_color_auto": "自動",
+      "text_color_cyan": "青色",
+      "text_color_green": "綠色",
+      "text_color_white": "白色",
+      "title": "效能"
+    },
+    "phone_home": {
+      "summary": "整理 iPhone 上的 Mosaic 主螢幕。",
+      "title": "iPhone 主頁"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ 並啟用依賴關係。",
+      "all_up_to_date_format": "%lu 軟體包已檢查：一切都是最新的。",
+      "available_components": "可用元件",
+      "available_format": "%lu 軟體包已檢查 · %lu 可用。",
+      "check_catalogs_and_updates": "檢查目錄和更新",
+      "check_catalogs_to_view_versions_provenance_ins": "檢查目錄以檢視版本、出處、安裝和更新。",
+      "checking_sources_manifests_and_versions": "檢查源、清單和版本...",
+      "enabled_sources_contain_no_packages_compatible": "啟用的源不包含與 iOS arm64 相容的軟體包。",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "# HTTPS 目錄 Mosaic 用於發現執行時、編譯器、SDK 和實用程式。 官方源優先於保留包。",
+      "install_update": "安裝/更新",
+      "installed_available_format": "已安裝：%@ · 可用：%@",
+      "installing_format": "解決依賴關係並安裝 %@ %@…",
+      "manage_sources": "管理源",
+      "not_installed": "未安裝",
+      "only_affects_ordering_and_recommendations_it_d": "僅影響訂購和推薦。 它不限制您可以安裝的內容。",
+      "ready_to_check_configured_sources": "# 準備檢查配置的源。",
+      "recommendation_profile": "推薦配置檔案",
+      "restored_format": "# %@ 恢復到版本 %@。",
+      "rollback": "回滾",
+      "rollback_failed": "# 包回滾失敗。",
+      "runtime_and_toolchain": "執行時和工具鏈",
+      "source_format": "來源：%@",
+      "source_summary_format": "%lu 配置 · %lu 活動",
+      "source_summary_issues_format": "%lu 已配置 · %lu 處於活動狀態 · %lu 有問題",
+      "summary": "執行時、工具鏈、原始碼和更新。",
+      "title": "執行時",
+      "updated": "已更新"
+    },
+    "storage": {
+      "aot_cache": "AOT 快取",
+      "application_bundles": "應用程式捆綁包",
+      "cache_cleared": "__MOSAICSEP### 已清除快取",
+      "calculating": "正在計算...",
+      "clear_global_aot_cache": "清除全域性 AOT 快取",
+      "clear_the_entire_aot_cache": "清除整個 AOT 快取？",
+      "distributed_in_bundles": "以捆綁包形式分發",
+      "footer": {
+        "overall": "此頁面管理整體儲存。 對於 AOT、快取、資料和每個應用程式解除安裝選項，請使用“設定”>“庫”。",
+        "usage": "儲存使用量是根據主執行緒外的穩定庫快照計算的。"
+      },
+      "installed_applications": "已安裝的應用程式",
+      "prepared_images_for_all_applications_will_be_r": "為所有應用程式準備的影象將在後臺刪除。 原始捆綁包和應用程式資料不會被修改。",
+      "section": {
+        "maintenance": "全域性維護",
+        "usage": "# 儲存使用情況"
+      },
+      "summary": "儲存使用和快取維護。",
+      "title": "儲存"
+    },
+    "window": {
+      "forward": "轉發"
+    }
+  }
+}

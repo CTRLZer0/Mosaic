@@ -5,15 +5,20 @@
  *
  * Module: category-local settings models that avoid repository-wide work on appearance.
  * Changelog:
+ * - 2026-09-04: refine responsive Settings row density, control scale, typography and separators.
  * - 2026-08-29: add a local terminal username preference, defaulting to admin.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicResponsiveSettingsController.h"
 
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
 #import "MosaicCertificate.h"
 #import "MosaicLibrary.h"
 #import "MosaicOptionPickerController.h"
 #import "MosaicSettingsController.h"
+#import "MosaicSettingsIconStyle.h"
+#import "MosaicVisualRole.h"
 #import "MosaicTerminalPreferences.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -25,8 +30,84 @@ static NSString* const kAutomaticAOTKey = @"MOSAICAutomaticAOT";
 static NSString* const kBackgroundPreparationKey = @"MOSAICBackgroundPreparation";
 static NSString* const kPreferCompatibilityKey = @"MOSAICPreferCompatibility";
 static NSString* const kGraphicsBackendKey = @"MOSAICGraphicsBackend";
+static NSString* const kGraphicsValidationKey = @"MOSAICGraphicsValidation";
+static NSString* const kLegacyGraphicsValidationKey = @"MOSAICGraphicsValidtion";
 static NSString* const kLogVerbosityKey = @"MOSAICLogVerbosity";
 static NSString* const kEditScreenRequestNotification = @"MOSAICEditScreenRequest";
+
+static NSString* const kBackendMetal = @"metal";
+static NSString* const kBackendOpenGL = @"opengl";
+static NSString* const kBackendVulkan = @"vulkan";
+static NSString* const kValidationDisabled = @"disabled";
+static NSString* const kValidationStandard = @"standard";
+static NSString* const kValidationComplete = @"complete";
+static NSString* const kVerbosityMinimal = @"minimal";
+static NSString* const kVerbosityNormal = @"normal";
+static NSString* const kVerbosityDetailed = @"detailed";
+static NSString* const kVerbosityTrace = @"trace";
+
+
+static NSString* MOSAICNormalizedBackendToken(NSString* value) {
+    NSString* lower = value.lowercaseString;
+    if ([lower isEqualToString:kBackendOpenGL] || [lower hasPrefix:@"opengl"]) return kBackendOpenGL;
+    if ([lower isEqualToString:kBackendVulkan] || [lower hasPrefix:@"vulkan"]) return kBackendVulkan;
+    return kBackendMetal;
+}
+
+static NSString* MOSAICBackendDisplayName(NSString* token) {
+    if ([token isEqualToString:kBackendOpenGL]) return MOSAICL(@"settings.general.opengl_angle");
+    if ([token isEqualToString:kBackendVulkan]) return MOSAICL(@"settings.general.vulkan_moltenvk");
+    return MOSAICL(@"settings.general.metal_preferred");
+}
+
+static NSString* MOSAICNormalizedValidationToken(NSString* value) {
+    NSString* lower = value.lowercaseString;
+    if ([lower isEqualToString:kValidationStandard] || [lower hasPrefix:@"standard"]) return kValidationStandard;
+    if ([lower isEqualToString:kValidationComplete] || [lower hasPrefix:@"complete"]) return kValidationComplete;
+    return kValidationDisabled;
+}
+
+static NSString* MOSAICValidationDisplayName(NSString* token) {
+    if ([token isEqualToString:kValidationStandard]) return MOSAICL(@"settings.general.validation_standard");
+    if ([token isEqualToString:kValidationComplete]) return MOSAICL(@"settings.general.validation_complete");
+    return MOSAICL(@"settings.general.validation_disabled");
+}
+
+static NSString* MOSAICNormalizedVerbosityToken(NSString* value) {
+    NSString* lower = value.lowercaseString;
+    if ([lower isEqualToString:kVerbosityMinimal]) return kVerbosityMinimal;
+    if ([lower isEqualToString:kVerbosityDetailed]) return kVerbosityDetailed;
+    if ([lower isEqualToString:kVerbosityTrace]) return kVerbosityTrace;
+    return kVerbosityNormal;
+}
+
+static NSString* MOSAICVerbosityDisplayName(NSString* token) {
+    if ([token isEqualToString:kVerbosityMinimal]) return MOSAICL(@"settings.general.verbosity_minimal");
+    if ([token isEqualToString:kVerbosityDetailed]) return MOSAICL(@"settings.general.verbosity_detailed");
+    if ([token isEqualToString:kVerbosityTrace]) return MOSAICL(@"settings.general.verbosity_trace");
+    return MOSAICL(@"settings.general.verbosity_normal");
+}
+
+static NSString* MOSAICLanguageNativeName(NSString* code) {
+    for (NSDictionary<NSString*, id>* record in MOSAICAvailableLanguages()) {
+        if (![record[@"code"] isKindOfClass:NSString.class] ||
+            ![record[@"code"] isEqualToString:code]) continue;
+        NSString* nativeName = [record[@"native_name"] isKindOfClass:NSString.class]
+            ? record[@"native_name"] : nil;
+        NSString* name = [record[@"name"] isKindOfClass:NSString.class] ? record[@"name"] : nil;
+        return nativeName.length > 0 ? nativeName : (name.length > 0 ? name : code);
+    }
+    return code;
+}
+
+static NSString* MOSAICLanguageSelectionDisplayName(void) {
+    NSString* stored = [NSUserDefaults.standardUserDefaults stringForKey:MOSAICLanguageDefaultsKey];
+    NSString* resolved = MOSAICCurrentLanguageCode();
+    if (stored.length == 0 || [stored isEqualToString:@"system"]) {
+        return MOSAICLF(@"settings.general.language_system_format", MOSAICLanguageNativeName(resolved));
+    }
+    return MOSAICLanguageNativeName(resolved);
+}
 
 typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     MOSAICResponsiveRowKindValue = 0,
@@ -35,6 +116,55 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     MOSAICResponsiveRowKindAction,
     MOSAICResponsiveRowKindCertificate,
 };
+
+static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
+    static NSDictionary<NSString*, NSArray*>* styles;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        styles = @{
+            @"settings.general.language" : @[ @"globe", UIColor.systemBlueColor ],
+            @"settings.general.tap_an_app" : @[ @"hand.tap.fill", UIColor.systemBlueColor ],
+            @"settings.general.drag_to_reorder" : @[ @"arrow.up.arrow.down", UIColor.systemIndigoColor ],
+            @"settings.general.long_press_menu" : @[ @"hand.point.up.left.fill", UIColor.systemOrangeColor ],
+            @"settings.general.edit_desktop" : @[ @"rectangle.3.group.fill", UIColor.systemPurpleColor ],
+            @"settings.general.terminal_username" : @[ @"terminal.fill", UIColor.systemGrayColor ],
+            @"settings.general.signing_certificate" : @[ @"checkmark.seal.fill", UIColor.systemGreenColor ],
+            @"settings.runtime.title" : @[ @"cpu.fill", UIColor.systemOrangeColor ],
+            @"settings.general.preference" : @[ @"slider.horizontal.3", UIColor.systemBlueColor ],
+            @"settings.general.automatic_aot_preparation" : @[ @"bolt.fill", UIColor.systemYellowColor ],
+            @"settings.general.background_preparation" : @[ @"clock.arrow.circlepath", UIColor.systemTealColor ],
+            @"settings.general.clear_aot_cache" : @[ @"trash.slash.fill", UIColor.systemRedColor ],
+            @"settings.general.preferred_backend" : @[ @"gpu", UIColor.systemPurpleColor ],
+            @"settings.general.graphics_validation" : @[ @"checkmark.shield.fill", UIColor.systemGreenColor ],
+            @"settings.general.metal" : @[ @"apple.logo", UIColor.systemGrayColor ],
+            @"settings.general.opengl_angle" : @[ @"cube.fill", UIColor.systemBlueColor ],
+            @"settings.general.vulkan_moltenvk" : @[ @"triangle.fill", UIColor.systemRedColor ],
+            @"settings.general.host_bundle" : @[ @"shippingbox.fill", UIColor.systemBlueColor ],
+            @"settings.general.architectures" : @[ @"memorychip.fill", UIColor.systemPurpleColor ],
+            @"settings.general.execution_provider" : @[ @"bolt.horizontal.fill", UIColor.systemOrangeColor ],
+            @"settings.general.tracing_api" : @[ @"waveform.path.ecg", UIColor.systemTealColor ],
+            @"settings.general.symbol_tracing" : @[ @"textformat.abc", UIColor.systemIndigoColor ],
+            @"settings.general.objective_c_selector_tracing" : @[ @"curlybraces", UIColor.systemPinkColor ],
+            @"settings.general.framework_routing_diagnostics" : @[ @"point.3.connected.trianglepath.dotted", UIColor.systemBlueColor ],
+            @"settings.general.compatibility_override" : @[ @"switch.2", UIColor.systemOrangeColor ],
+            @"settings.general.performance_counters" : @[ @"gauge.with.dots.needle.50percent", UIColor.systemGreenColor ],
+            @"settings.general.aot_debug_information" : @[ @"ladybug.fill", UIColor.systemRedColor ],
+            @"logs.overview.log_verbosity" : @[ @"doc.text.magnifyingglass", UIColor.systemGrayColor ],
+        };
+    });
+    NSArray* style = styles[rowKey];
+    if (style.count != 2) return nil;
+    NSString* symbolName = style[0];
+    UIColor* color = style[1];
+    CGSize size = MOSAICAppleSettingsIconTileSize();
+    if ([rowKey isEqualToString:@"settings.general.opengl_angle"]) {
+        return MOSAICSettingsBrandIcon(@"opengl", symbolName, color, size, MOSAICAppleSettingsIconSymbolSize());
+    }
+    if ([rowKey isEqualToString:@"settings.general.vulkan_moltenvk"]) {
+        return MOSAICSettingsBrandIcon(@"vulkan", symbolName, color, size, MOSAICAppleSettingsIconSymbolSize());
+    }
+    return MOSAICSettingsStyledIcon(symbolName, color, size, MOSAICAppleSettingsIconSymbolSize());
+}
 
 @interface MosaicResponsiveSettingsController ()
 @property(nonatomic, assign) MOSAICResponsiveSettingsMode mode;
@@ -52,6 +182,10 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [self titleForMode];
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    self.tableView.rowHeight = MOSAICAppleSettingsRowHeight();
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -69,10 +203,10 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
 
 - (NSString*)titleForMode {
     switch (self.mode) {
-        case MOSAICResponsiveSettingsModeGeneral: return @"Generale";
-        case MOSAICResponsiveSettingsModeExecution: return @"Esecuzione";
-        case MOSAICResponsiveSettingsModeCompatibility: return @"Compatibilità";
-        case MOSAICResponsiveSettingsModeDeveloper: return @"Sviluppatore";
+        case MOSAICResponsiveSettingsModeGeneral: return MOSAICL(@"settings.general.mode_general");
+        case MOSAICResponsiveSettingsModeExecution: return MOSAICL(@"settings.general.mode_execution");
+        case MOSAICResponsiveSettingsModeCompatibility: return MOSAICL(@"settings.general.mode_compatibility");
+        case MOSAICResponsiveSettingsModeDeveloper: return MOSAICL(@"settings.general.mode_developer");
     }
 }
 
@@ -85,25 +219,27 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     switch (self.mode) {
         case MOSAICResponsiveSettingsModeGeneral: {
             NSInteger tap = [defaults integerForKey:kTapActionKey];
-            NSString* certificate = MOSAICCertificateDescription() ?: @"Nessuno";
+            NSString* certificate = MOSAICCertificateDescription() ?: MOSAICL(@"common.none");
             NSString* terminalUsername = MOSAICTerminalUsername();
             self.sections = @[
                 @[
-                    @{ @"title": @"Tocco su un'app", @"value": tap == 1 ? @"Mostra dettagli" : @"Apri subito",
+                    @{ @"titleKey": @"settings.general.language", @"value": MOSAICLanguageSelectionDisplayName(),
+                       @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"language" },
+                    @{ @"titleKey": @"settings.general.tap_an_app", @"value": tap == 1 ? MOSAICL(@"settings.general.show_details") : MOSAICL(@"settings.general.open_immediately"),
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"tap" },
-                    @{ @"title": @"Riordina con trascinamento", @"key": kDragReorderKey,
+                    @{ @"titleKey": @"settings.general.drag_to_reorder", @"key": kDragReorderKey,
                        @"default": @YES, @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Menu al tocco prolungato", @"key": kLongPressMenuKey,
+                    @{ @"titleKey": @"settings.general.long_press_menu", @"key": kLongPressMenuKey,
                        @"default": @YES, @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Modifica desktop", @"kind": @(MOSAICResponsiveRowKindAction),
+                    @{ @"titleKey": @"settings.general.edit_desktop", @"kind": @(MOSAICResponsiveRowKindAction),
                        @"action": @"edit" },
                 ],
                 @[
-                    @{ @"title": @"Nome utente terminale", @"value": terminalUsername,
+                    @{ @"titleKey": @"settings.general.terminal_username", @"value": terminalUsername,
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"terminalUsername" },
                 ],
                 @[
-                    @{ @"title": @"Certificato di firma", @"value": certificate,
+                    @{ @"titleKey": @"settings.general.signing_certificate", @"value": certificate,
                        @"kind": @(MOSAICResponsiveRowKindCertificate) },
                 ],
             ];
@@ -111,73 +247,80 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
         }
         case MOSAICResponsiveSettingsModeExecution: {
             NSString* preference = [defaults boolForKey:kPreferCompatibilityKey]
-                ? @"Compatibilità" : @"Prestazioni";
+                ? MOSAICL(@"settings.general.compatibility") : MOSAICL(@"settings.general.performance");
             self.sections = @[
                 @[
-                    @{ @"title": @"Runtime", @"value": @"AOT ARM64",
+                    @{ @"titleKey": @"settings.runtime.title", @"valueKey": @"settings.general.aot_arm64",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
-                    @{ @"title": @"Preferenza", @"value": preference,
+                    @{ @"titleKey": @"settings.general.preference", @"value": preference,
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"preference" },
-                    @{ @"title": @"Preparazione AOT automatica", @"key": kAutomaticAOTKey,
+                    @{ @"titleKey": @"settings.general.automatic_aot_preparation", @"key": kAutomaticAOTKey,
                        @"default": @YES, @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Preparazione in background", @"key": kBackgroundPreparationKey,
+                    @{ @"titleKey": @"settings.general.background_preparation", @"key": kBackgroundPreparationKey,
                        @"default": @YES, @"kind": @(MOSAICResponsiveRowKindSwitch) },
                 ],
                 @[
-                    @{ @"title": @"Svuota cache AOT", @"kind": @(MOSAICResponsiveRowKindAction),
+                    @{ @"titleKey": @"settings.general.clear_aot_cache", @"kind": @(MOSAICResponsiveRowKindAction),
                        @"action": @"clearAOT" },
                 ],
             ];
             break;
         }
         case MOSAICResponsiveSettingsModeCompatibility: {
-            NSString* backend = [defaults stringForKey:kGraphicsBackendKey] ?: @"Metal (preferito)";
-            NSString* validation = [defaults stringForKey:@"MOSAICGraphicsValidation"] ?: @"Disattivata";
+            NSString* backendToken = MOSAICNormalizedBackendToken([defaults stringForKey:kGraphicsBackendKey] ?: kBackendMetal);
+            [defaults setObject:backendToken forKey:kGraphicsBackendKey];
+            NSString* legacyValidation = [defaults stringForKey:kLegacyGraphicsValidationKey];
+            NSString* validationToken = MOSAICNormalizedValidationToken(
+                [defaults stringForKey:kGraphicsValidationKey] ?: legacyValidation ?: kValidationDisabled);
+            [defaults setObject:validationToken forKey:kGraphicsValidationKey];
+            [defaults removeObjectForKey:kLegacyGraphicsValidationKey];
             self.sections = @[
                 @[
-                    @{ @"title": @"Backend preferito", @"value": backend,
-                       @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"graphics" },
-                    @{ @"title": @"Validazione grafica", @"value": validation,
+                    @{ @"titleKey": @"settings.general.preferred_backend", @"value": MOSAICBackendDisplayName(backendToken),
+                       @"backendToken": backendToken, @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"graphics" },
+                    @{ @"titleKey": @"settings.general.graphics_validation", @"value": MOSAICValidationDisplayName(validationToken),
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"validation" },
                 ],
                 @[
-                    @{ @"title": @"Metal", @"value": @"Rendering e compositing nativi Apple",
+                    @{ @"titleKey": @"settings.general.metal", @"valueKey": @"settings.general.rendering_e_compositing_nativi_apple",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
-                    @{ @"title": @"OpenGL / ANGLE", @"value": @"Fallback per app legacy",
+                    @{ @"titleKey": @"settings.general.opengl_angle", @"valueKey": @"settings.general.fallback_for_legacy_apps",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
-                    @{ @"title": @"Vulkan / MoltenVK", @"value": @"Provider opzionale",
+                    @{ @"titleKey": @"settings.general.vulkan_moltenvk", @"valueKey": @"settings.general.optional_provider",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
                 ],
             ];
             break;
         }
         case MOSAICResponsiveSettingsModeDeveloper: {
-            NSString* verbosity = [defaults stringForKey:kLogVerbosityKey] ?: @"Normale";
+            NSString* verbosityToken = MOSAICNormalizedVerbosityToken([defaults stringForKey:kLogVerbosityKey] ?: kVerbosityNormal);
+            [defaults setObject:verbosityToken forKey:kLogVerbosityKey];
+            NSString* verbosity = MOSAICVerbosityDisplayName(verbosityToken);
             self.sections = @[
                 @[
-                    @{ @"title": @"Bundle host", @"value": @"dev.mosaic.Mobile",
+                    @{ @"titleKey": @"settings.general.host_bundle", @"value": @"dev.mosaic.Mobile",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
-                    @{ @"title": @"Architetture", @"value": @"arm64 / arm64e",
+                    @{ @"titleKey": @"settings.general.architectures", @"valueKey": @"settings.general.arm64_arm64e",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
-                    @{ @"title": @"Execution provider", @"value": @"AOT (fisso)",
+                    @{ @"titleKey": @"settings.general.execution_provider", @"valueKey": @"settings.general.aot_fixed",
                        @"kind": @(MOSAICResponsiveRowKindValue) },
                 ],
                 @[
-                    @{ @"title": @"Tracing API", @"key": @"MOSAICAPITracing", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.tracing_api", @"key": @"MOSAICAPITracing", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Tracing simboli", @"key": @"MOSAICSymbolTracing", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.symbol_tracing", @"key": @"MOSAICSymbolTracing", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Tracing selettori ObjC", @"key": @"MOSAICObjCTracing", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.objective_c_selector_tracing", @"key": @"MOSAICObjCTracing", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Diagnostica routing framework", @"key": @"MOSAICRoutingDiagnostics", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.framework_routing_diagnostics", @"key": @"MOSAICRoutingDiagnostics", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Override compatibilità", @"key": @"MOSAICCompatibilityOverride", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.compatibility_override", @"key": @"MOSAICCompatibilityOverride", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Contatori prestazioni", @"key": @"MOSAICPerformanceCounters", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.performance_counters", @"key": @"MOSAICPerformanceCounters", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Informazioni debug AOT", @"key": @"MOSAICAOTDebugInfo", @"default": @NO,
+                    @{ @"titleKey": @"settings.general.aot_debug_information", @"key": @"MOSAICAOTDebugInfo", @"default": @NO,
                        @"kind": @(MOSAICResponsiveRowKindSwitch) },
-                    @{ @"title": @"Verbosity log", @"value": verbosity,
+                    @{ @"titleKey": @"logs.overview.log_verbosity", @"value": verbosity,
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"verbosity" },
                 ],
             ];
@@ -201,14 +344,10 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     (void)tableView;
     if (section != self.sections.count - 1) return nil;
     switch (self.mode) {
-        case MOSAICResponsiveSettingsModeGeneral:
-            return @"Il nome del terminale è solo un'identità locale dell'interfaccia e non modifica account o permessi.";
-        case MOSAICResponsiveSettingsModeExecution:
-            return @"Mosaic usa il percorso AOT ARM64; la preparazione può essere anticipata in background.";
-        case MOSAICResponsiveSettingsModeCompatibility:
-            return @"Metal resta il percorso preferito; gli altri backend sono fallback di compatibilità.";
-        case MOSAICResponsiveSettingsModeDeveloper:
-            return @"Le opzioni diagnostiche possono aumentare il costo del runtime e dei log.";
+        case MOSAICResponsiveSettingsModeGeneral: return MOSAICL(@"settings.general.footer_general");
+        case MOSAICResponsiveSettingsModeExecution: return MOSAICL(@"settings.general.footer_execution");
+        case MOSAICResponsiveSettingsModeCompatibility: return MOSAICL(@"settings.general.footer_compatibility");
+        case MOSAICResponsiveSettingsModeDeveloper: return MOSAICL(@"settings.general.footer_developer");
     }
 }
 
@@ -222,14 +361,19 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
                                           reuseIdentifier:@"ResponsiveSwitch"];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.mosaicVisualRole = MosaicVisualRoleSettingsRow;
         }
-        cell.textLabel.text = row[@"title"];
+        NSString* titleKey = row[@"titleKey"];
+        cell.textLabel.text = titleKey.length > 0 ? MOSAICL(titleKey) : (row[@"title"] ?: @"");
+        cell.textLabel.font = MOSAICAppleFontBody();
+        cell.imageView.image = MOSAICResponsiveSettingsRowIcon(titleKey);
         UISwitch* control = [[UISwitch alloc] initWithFrame:CGRectZero];
         NSString* key = row[@"key"];
         id persisted = [NSUserDefaults.standardUserDefaults objectForKey:key];
         control.on = persisted ? [NSUserDefaults.standardUserDefaults boolForKey:key]
                                : [row[@"default"] boolValue];
         control.accessibilityIdentifier = key;
+        control.transform = CGAffineTransformMakeScale(MOSAICAppleCompactControlScale(), MOSAICAppleCompactControlScale());
         [control addTarget:self action:@selector(switchChanged:)
           forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = control;
@@ -241,8 +385,27 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
                                       reuseIdentifier:@"ResponsiveValue"];
     }
-    cell.textLabel.text = row[@"title"];
-    cell.detailTextLabel.text = row[@"value"] ?: @"";
+    cell.mosaicVisualRole = MosaicVisualRoleSettingsRow;
+    NSString* titleKey = row[@"titleKey"];
+    cell.textLabel.text = titleKey.length > 0 ? MOSAICL(titleKey) : (row[@"title"] ?: @"");
+    cell.textLabel.font = MOSAICAppleFontBody();
+    NSString* valueKey = row[@"valueKey"];
+    NSString* value = valueKey.length > 0 ? MOSAICL(valueKey) : (row[@"value"] ?: @"");
+    if ([row[@"action"] isEqualToString:@"graphics"] && [row[@"backendToken"] isEqualToString:kBackendOpenGL]) {
+        cell.imageView.image = MOSAICSettingsBrandIcon(@"opengl", @"cube.fill",
+            UIColor.systemBlueColor, MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+    } else if ([row[@"action"] isEqualToString:@"graphics"] && [row[@"backendToken"] isEqualToString:kBackendVulkan]) {
+        cell.imageView.image = MOSAICSettingsBrandIcon(@"vulkan", @"triangle.fill",
+            UIColor.systemRedColor, MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+    } else if ([row[@"action"] isEqualToString:@"graphics"] && [row[@"backendToken"] isEqualToString:kBackendMetal]) {
+        cell.imageView.image = MOSAICSettingsStyledIcon(@"apple.logo", UIColor.systemGrayColor,
+            MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+    } else {
+        cell.imageView.image = MOSAICResponsiveSettingsRowIcon(titleKey);
+    }
+    cell.detailTextLabel.text = value;
+    cell.detailTextLabel.font = MOSAICAppleFontDetail();
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.textLabel.textColor = UIColor.labelColor;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.accessoryType = UITableViewCellAccessoryNone;
@@ -277,28 +440,49 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     if ([action isEqualToString:@"edit"]) {
         [NSNotificationCenter.defaultCenter postNotificationName:kEditScreenRequestNotification object:nil];
         [self.splitViewController dismissViewControllerAnimated:YES completion:nil];
+    } else if ([action isEqualToString:@"language"]) {
+        NSMutableArray<NSString*>* options = [NSMutableArray arrayWithObject:MOSAICL(@"settings.general.language_system")];
+        NSMutableArray<NSString*>* values = [NSMutableArray arrayWithObject:@"system"];
+        for (NSDictionary<NSString*, id>* record in MOSAICAvailableLanguages()) {
+            NSString* code = [record[@"code"] isKindOfClass:NSString.class] ? record[@"code"] : nil;
+            if (code.length == 0) continue;
+            [values addObject:code];
+            [options addObject:MOSAICLanguageNativeName(code)];
+        }
+        NSString* stored = [NSUserDefaults.standardUserDefaults stringForKey:MOSAICLanguageDefaultsKey] ?: @"system";
+        NSUInteger selected = [values indexOfObject:stored];
+        if (selected == NSNotFound) selected = 0;
+        __weak __typeof__(self) weakSelf = self;
+        MosaicOptionPickerController* picker = [[MosaicOptionPickerController alloc]
+            initWithTitle:MOSAICL(@"settings.general.language") options:options selectedIndex:(NSInteger)selected
+            onSelect:^(NSInteger index) {
+                if (index < 0 || (NSUInteger)index >= values.count) return;
+                MOSAICSetLanguageCode(values[(NSUInteger)index]);
+                [weakSelf rebuildLocalModel];
+            }];
+        [self.navigationController pushViewController:picker animated:YES];
     } else if ([action isEqualToString:@"tap"]) {
-        [self pushPickerWithTitle:@"Tocco su un'app"
-                          options:@[ @"Apri subito", @"Mostra dettagli" ]
-                              key:kTapActionKey boolSecond:NO];
+        [self pushPickerWithTitle:MOSAICL(@"settings.general.tap_an_app")
+                          options:@[ MOSAICL(@"settings.general.open_immediately"), MOSAICL(@"settings.general.show_details") ]
+                           values:@[ @0, @1 ] key:kTapActionKey boolSecond:NO];
     } else if ([action isEqualToString:@"terminalUsername"]) {
         [self presentTerminalUsernameEditor];
     } else if ([action isEqualToString:@"preference"]) {
-        [self pushPickerWithTitle:@"Preferenza"
-                          options:@[ @"Prestazioni", @"Compatibilità" ]
-                              key:kPreferCompatibilityKey boolSecond:YES];
+        [self pushPickerWithTitle:MOSAICL(@"settings.general.preference")
+                          options:@[ MOSAICL(@"settings.general.performance"), MOSAICL(@"settings.general.compatibility") ]
+                           values:@[ @0, @1 ] key:kPreferCompatibilityKey boolSecond:YES];
     } else if ([action isEqualToString:@"graphics"]) {
-        [self pushPickerWithTitle:@"Backend grafico"
-                          options:@[ @"Metal (preferito)", @"OpenGL / ANGLE", @"Vulkan / MoltenVK" ]
-                              key:kGraphicsBackendKey boolSecond:NO];
+        [self pushPickerWithTitle:MOSAICL(@"settings.general.graphics_backend_title")
+                          options:@[ MOSAICL(@"settings.general.metal_preferred"), MOSAICL(@"settings.general.opengl_angle"), MOSAICL(@"settings.general.vulkan_moltenvk") ]
+                           values:@[ kBackendMetal, kBackendOpenGL, kBackendVulkan ] key:kGraphicsBackendKey boolSecond:NO];
     } else if ([action isEqualToString:@"validation"]) {
-        [self pushPickerWithTitle:@"Validazione grafica"
-                          options:@[ @"Disattivata", @"Standard", @"Completa" ]
-                              key:@"MOSAICGraphicsValidation" boolSecond:NO];
+        [self pushPickerWithTitle:MOSAICL(@"settings.general.graphics_validation")
+                          options:@[ MOSAICL(@"settings.general.validation_disabled"), MOSAICL(@"settings.general.validation_standard"), MOSAICL(@"settings.general.validation_complete") ]
+                           values:@[ kValidationDisabled, kValidationStandard, kValidationComplete ] key:kGraphicsValidationKey boolSecond:NO];
     } else if ([action isEqualToString:@"verbosity"]) {
-        [self pushPickerWithTitle:@"Verbosity log"
-                          options:@[ @"Minimo", @"Normale", @"Dettagliato", @"Trace" ]
-                              key:kLogVerbosityKey boolSecond:NO];
+        [self pushPickerWithTitle:MOSAICL(@"settings.general.log_verbosity_title")
+                          options:@[ MOSAICL(@"settings.general.verbosity_minimal"), MOSAICL(@"settings.general.verbosity_normal"), MOSAICL(@"settings.general.verbosity_detailed"), MOSAICL(@"settings.general.verbosity_trace") ]
+                           values:@[ kVerbosityMinimal, kVerbosityNormal, kVerbosityDetailed, kVerbosityTrace ] key:kLogVerbosityKey boolSecond:NO];
     } else if ([action isEqualToString:@"clearAOT"]) {
         [self confirmClearAOTCache];
     }
@@ -306,8 +490,8 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
 
 - (void)presentTerminalUsernameEditor {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Nome utente terminale"
-                         message:@"Usato solo nel prompt del terminale. Sono ammessi lettere, numeri, punto, trattino e underscore."
+        alertControllerWithTitle:MOSAICL(@"settings.general.terminal_username")
+                         message:MOSAICL(@"settings.general.used_only_in_the_terminal_prompt_letters_numbe")
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
         textField.text = MOSAICTerminalUsername();
@@ -320,17 +504,17 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
     }];
 
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Ripristina admin"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.general.restore_admin")
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction* action) {
         (void)action;
         MOSAICSetTerminalUsername(@"admin");
         [weakSelf rebuildLocalModel];
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Salva"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.general.save")
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -342,16 +526,18 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
 
 - (void)pushPickerWithTitle:(NSString*)title
                     options:(NSArray<NSString*>*)options
+                     values:(NSArray*)values
                         key:(NSString*)key
                  boolSecond:(BOOL)boolSecond {
     id stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
     NSInteger selected = 0;
     if (boolSecond) {
         selected = [NSUserDefaults.standardUserDefaults boolForKey:key] ? 1 : 0;
-    } else if ([stored isKindOfClass:NSNumber.class]) {
-        selected = [stored integerValue];
-    } else if ([stored isKindOfClass:NSString.class]) {
-        NSUInteger found = [options indexOfObject:stored];
+    } else if ([stored isKindOfClass:NSNumber.class] && values.count > 0) {
+        NSUInteger found = [values indexOfObject:stored];
+        selected = found == NSNotFound ? [stored integerValue] : (NSInteger)found;
+    } else if (stored != nil && values.count > 0) {
+        NSUInteger found = [values indexOfObject:stored];
         selected = found == NSNotFound ? 0 : (NSInteger)found;
     }
     __weak __typeof__(self) weakSelf = self;
@@ -359,10 +545,8 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
         initWithTitle:title options:options selectedIndex:selected onSelect:^(NSInteger index) {
         if (boolSecond) {
             [NSUserDefaults.standardUserDefaults setBool:index == 1 forKey:key];
-        } else if ([stored isKindOfClass:NSNumber.class] || [key isEqualToString:kTapActionKey]) {
-            [NSUserDefaults.standardUserDefaults setInteger:index forKey:key];
-        } else {
-            [NSUserDefaults.standardUserDefaults setObject:options[index] forKey:key];
+        } else if (index >= 0 && (NSUInteger)index < values.count) {
+            [NSUserDefaults.standardUserDefaults setObject:values[(NSUInteger)index] forKey:key];
         }
         [weakSelf rebuildLocalModel];
     }];
@@ -371,11 +555,11 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
 
 - (void)confirmClearAOTCache {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Svuotare la cache AOT?"
-                         message:@"Le immagini preparate verranno rimosse in background e ricreate al prossimo avvio."
+        alertControllerWithTitle:MOSAICL(@"settings.general.clear_the_aot_cache")
+                         message:MOSAICL(@"settings.general.prepared_images_will_be_removed_in_the_backgro")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Svuota" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.clear") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [self clearAOTCacheInBackground];
@@ -399,10 +583,10 @@ typedef NS_ENUM(NSInteger, MOSAICResponsiveRowKind) {
             if (!strongSelf) return;
             strongSelf.view.userInteractionEnabled = YES;
             UIAlertController* done = [UIAlertController
-                alertControllerWithTitle:@"Cache svuotata"
-                                 message:[NSString stringWithFormat:@"%ld immagini rimosse.", (long)removed]
+                alertControllerWithTitle:MOSAICL(@"settings.general.cache_cleared")
+                                 message:[NSString stringWithFormat:MOSAICLocalizedPluralString(@"settings.general.images_removed", removed), (long)removed]
                           preferredStyle:UIAlertControllerStyleAlert];
-            [done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [done addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
             [strongSelf presentViewController:done animated:YES completion:nil];
         });
     });

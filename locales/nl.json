@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "nl",
+    "name": "Dutch",
+    "native_name": "Nederlands",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "Referentiecatalogus. Vertaalsleutels zijn stabiel API; controllercode mag nooit voor de gebruiker zichtbare fallback-tekst bevatten."
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "Automatisch verbergen",
+      "behavior": "Gedrag",
+      "behavior_title": "Dockgedrag",
+      "bottom": "Onder",
+      "left": "Links",
+      "overlay": "Overlay",
+      "pinned": "Vastgezet",
+      "position": "Positie",
+      "position_title": "Dockpositie",
+      "right": "Rechts"
+    },
+    "footer": {
+      "dock": "Het Dock kan aan de linker-, rechter- of onderrand verschijnen. Overlay zweeft boven het bureaublad; Werkruimtegebied Vastgezette reserves.",
+      "icon_style": "Kleurrijk gebruikt Mosaic tegels; Minimaal gebruik van monochrome symbolen; Systeem behoudt kleuren zonder tegels. Backend-logo's blijven authentiek indien beschikbaar.",
+      "wallpaper": "Zeer grote afbeeldingen worden verkleind en gecomprimeerd buiten de hoofdthread om de geheugen- en compositiekosten te beperken."
+    },
+    "icon_style": {
+      "title": "Pictogramstijl"
+    },
+    "reduce_motion": {
+      "title": "Beweging verminderen"
+    },
+    "section": {
+      "desktop": "Bureaublad",
+      "dock": "Applicatie Dock",
+      "wallpaper": "Achtergrond"
+    },
+    "theme": {
+      "automatic": "Automatisch",
+      "dark": "Donker",
+      "light": "Licht",
+      "title": "Thema"
+    },
+    "wallpaper": {
+      "blur": "Vervagen",
+      "choose": "Kies afbeelding…",
+      "current": "Huidige achtergrond",
+      "dimming": "Dimmen",
+      "restore": "Standaardachtergrond herstellen"
+    }
+  },
+  "common": {
+    "application": "Toepassing",
+    "architecture": "Architectuur",
+    "back": "Terug",
+    "cancel": "Annuleren",
+    "clear": "Wissen",
+    "disabled": "Uitgeschakeld",
+    "loading": "Laden…",
+    "no_results": "Geen resultaten",
+    "none": "Geen",
+    "ok": "OK",
+    "processing": "Bezig met verwerken…",
+    "ready": "Klaar",
+    "search": "Zoeken",
+    "status": "Status",
+    "unknown": "onbekend"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "Gegevens resetten"
+    },
+    "sources": {
+      "remove": "Verwijderen",
+      "sources": "Bronnen"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic Account Hub",
+      "summary": "Accounts en externe services verbonden met Mosaic.",
+      "title": "Account"
+    },
+    "appearance": {
+      "summary": "Thema, Dock en bureaubladachtergrond.",
+      "title": "Uiterlijk"
+    },
+    "compatibility": {
+      "summary": "Grafische backends en compatibiliteitsopties.",
+      "title": "Compatibiliteit"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — code vrijgegeven onder een open source-licentie.",
+      "active_certificate": "Actief certificaat",
+      "certificate_imported": "Certificaat geïmporteerd",
+      "certificate_imported_message": "Het nieuwe certificaat wordt gebruikt om gasten te ondertekenen.",
+      "certificate_password": "Certificaatwachtwoord",
+      "creator_and_maintainer": "Schepper en Onderhouder",
+      "credits": "Credits",
+      "enter_the_pkcs_12_file_password": "Voer het PKCS#12 bestandswachtwoord in.",
+      "footer": {
+        "certificate": "Het certificaat wordt gebruikt om AOT gastafbeeldingen te ondertekenen. Een door de gebruiker geïmporteerd certificaat heeft voorrang op het gebundelde certificaat.",
+        "credits_full": "Bedankt dat je Mosaic gebruikt. Het project is open source: rapporten, ideeën en bijdragen zijn welkom."
+      },
+      "import": "Importeren",
+      "import_certificate": "Certificaat importeren…",
+      "import_failed": "Importeren mislukt",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic zal terugvallen op het gebundelde certificaat, indien beschikbaar.",
+      "open_source_project": "Open Source Project",
+      "password": "Wachtwoord",
+      "remove_imported_certificate": "Geïmporteerd certificaat verwijderen",
+      "remove_the_certificate": "Het certificaat verwijderen?",
+      "signing_certificate": "Ondertekeningscertificaat",
+      "unable_to_read_the_selected_file": "Kan het geselecteerde bestand niet lezen.",
+      "unknown_error": "Onbekende fout."
+    },
+    "credits": {
+      "summary": "Mosaic project, licentie en bijdragers.",
+      "title": "Credits"
+    },
+    "developer": {
+      "summary": "Tracering, AOT foutopsporing en geavanceerde opties.",
+      "title": "Ontwikkelaar"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "Actieve pakketten en validatieresultaten geproduceerd met dezelfde codec die door de runtime wordt gebruikt.",
+      "allow_mosaic_compatibility_studio_to_discover_": "Sta Mosaic Compatibility Studio toe dit apparaat te ontdekken en een geverifieerde sessie aan te vragen.",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT afbeeldingsstatus, echte runner-slots, quarantaine/opschoning en isolatiestatus.",
+      "available_foreground": "Beschikbaar terwijl Mosaic op de voorgrond staat",
+      "compatibility_packs": "Compatibiliteitspakketten",
+      "enable_device_lab": "Device Lab inschakelen",
+      "encrypted_session": "Gecodeerde sessie",
+      "footer": {
+        "connection": "Indien ingeschakeld, is Mosaic alleen zichtbaar voor Compatibility Studio op het lokale netwerk terwijl de app op de voorgrond staat. Elke nieuwe Mac moet handmatig op het apparaat worden bevestigd.",
+        "privacy": "Device Lab gebruikt een willekeurige identificatie die lokaal is voor Mosaic. Het maakt de UDID, het serienummer of andere persistente hardware-ID's van het apparaat niet zichtbaar."
+      },
+      "foreground_only": "Alleen voorgrond",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "Model, iOS of iPadOS versie/build, CPU, RAM, opslag, batterij en thermische status.",
+      "runtime_aot_and_runner": "Runtime, AOT en Runner",
+      "sections": {
+        "connection": "Verbinding",
+        "security": "Beveiliging",
+        "shared_data": "Gedeelde gegevens"
+      },
+      "summary": "Veilige verbinding met Mosaic Compatibiliteitsstudio.",
+      "technical_environment": "Technische omgeving",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "De luisteraar sluit wanneer Mosaic de voorgrond verlaat; er blijft geen verborgen diagnostische service op de achtergrond actief.",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "De Mac en het apparaat tonen dezelfde 6-cijferige code voordat de sessie wordt vertrouwd.",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "De sessiesleutel wordt afgeleid met X25519/HKDF en berichten worden geverifieerd met ChaCha20-Poly1305 en volgnummers.",
+      "title": "Device Lab",
+      "verify_on_both_screens": "Verifiëren op beide schermen"
+    },
+    "diagnostics": {
+      "summary": "Runtimestatus en diagnostische hulpmiddelen.",
+      "title": "Diagnostiek"
+    },
+    "execution": {
+      "summary": "AOT runtime- en voorbereidingsvoorkeuren.",
+      "title": "Uitvoering"
+    },
+    "general": {
+      "cache_cleared": "Cache gewist",
+      "clear_the_aot_cache": "De AOT cache wissen?",
+      "compatibility": "Compatibiliteit",
+      "footer_compatibility": "Metal blijft het voorkeurspad; andere backends zijn compatibiliteitsfallbacks.",
+      "footer_developer": "Diagnostische opties kunnen de runtime en logoverhead verhogen.",
+      "footer_execution": "Mosaic gebruikt het pad ARM64 AOT; De voorbereiding kan van tevoren op de achtergrond worden uitgevoerd.",
+      "footer_general": "De terminalnaam is alleen een lokale interface-identiteit en verandert geen accounts of machtigingen.",
+      "graphics_backend_title": "Grafische backend",
+      "graphics_validation": "Grafische validatie",
+      "images_removed": {
+        "one": "%ld afbeelding verwijderd.",
+        "other": "%ld afbeeldingen verwijderd."
+      },
+      "language": "Taal",
+      "language_system": "Systeem",
+      "language_system_format": "Systeem (%@)",
+      "log_verbosity_title": "Logboekbreedsprakigheid",
+      "metal_preferred": "Metal (bij voorkeur)",
+      "mode_compatibility": "Compatibiliteit",
+      "mode_developer": "Ontwikkelaar",
+      "mode_execution": "Uitvoering",
+      "mode_general": "Algemeen",
+      "open_immediately": "Onmiddellijk openen",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "Prestaties",
+      "preference": "Voorkeur",
+      "prepared_images_will_be_removed_in_the_backgro": "Voorbereide afbeeldingen worden op de achtergrond verwijderd en bij de volgende lancering opnieuw gemaakt.",
+      "restore_admin": "Beheerder herstellen",
+      "save": "Opslaan",
+      "show_details": "Details tonen",
+      "summary": "Interactie, desktop, terminal en ondertekeningscertificaat.",
+      "tap_an_app": "Tik op een app",
+      "terminal_username": "Terminalgebruikersnaam",
+      "title": "Algemeen",
+      "used_only_in_the_terminal_prompt_letters_numbe": "Alleen gebruikt in de terminalprompt. Letters, cijfers, punten, koppeltekens en onderstrepingstekens zijn toegestaan.",
+      "validation_complete": "Compleet",
+      "validation_disabled": "Uitgeschakeld",
+      "validation_standard": "Standaard",
+      "verbosity_detailed": "Gedetailleerd",
+      "verbosity_minimal": "Minimaal",
+      "verbosity_normal": "Normaal",
+      "verbosity_trace": "Trace",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "Kleurrijk",
+      "minimal": "Minimaal",
+      "system": "Systeem"
+    },
+    "legal": {
+      "full_license_not_bundled": "Voor dit onderdeel is geen afzonderlijke volledige licentietekst meegeleverd.",
+      "integration": "Integratie",
+      "license": "Licentie",
+      "license_text": "Licentietekst",
+      "origin": "Herkomst",
+      "registry_not_found": "Het licentieregister is niet gevonden in de appbundel.",
+      "registry_unreadable": "Het licentieregister kon niet worden gelezen.",
+      "row_subtitle": "Software van derden, herkomst en licentieteksten",
+      "section_footer": "Deze lijst wordt gegenereerd uit de herkomstmatrix die wordt bijgehouden in docs/LICENSING.md. Beschikbare volledige licentieteksten zijn opgenomen in de appbundel.",
+      "section_header": "Software, componenten en referenties van derden",
+      "status": "Status",
+      "title": "Licenties en naamsvermeldingen",
+      "unable_to_load": "Naamsvermeldingen kunnen niet worden geladen"
+    },
+    "library": {
+      "aot_not_generated": "AOT Niet gegenereerd",
+      "aot_ready": "AOT Gereed",
+      "aot_status": "AOT Status",
+      "app_data": "App-gegevens",
+      "app_size": "App-grootte",
+      "application_count": {
+        "one": "%lu applicatie",
+        "other": "%lu toepassingen"
+      },
+      "calculating": "Bezig met berekenen...",
+      "clear_cache": "Cache wissen",
+      "clear_cache_format": "Cache wissen (%@)",
+      "dialog": {
+        "cache_cleared": "Cache gewist",
+        "cache_message": "Alleen de inhoud van de cache en tijdelijke mappen in de geïsoleerde omgeving wordt verwijderd. Documenten en voorkeuren blijven ongewijzigd.",
+        "cache_partially_cleared": "Cache gedeeltelijk gewist",
+        "cache_title": "Cache wissen?",
+        "data_reset": "Gegevens opnieuw instellen",
+        "invalidate_message": "Alleen de voorbereide afbeelding wordt verwijderd. De oorspronkelijke bundel- en app-gegevens worden niet gewijzigd.",
+        "invalidate_title": "De AOT afbeelding ongeldig maken?",
+        "invalidated": "AOT Ongeldig gemaakt",
+        "isolated_data_recreated": "De geïsoleerde gegevensomgeving is leeg opnieuw gemaakt.",
+        "new_aot_ready": "De nieuwe AOT afbeelding is klaar.",
+        "operation_failed": "Bewerking mislukt",
+        "regenerate_failed": "Regeneratie mislukt",
+        "regenerate_message": "Mosaic zal de huidige afbeelding tijdelijk ongeldig maken en een nieuwe genereren. Als er een fout optreedt, wordt geprobeerd de vorige afbeelding te herstellen.",
+        "regenerate_title": "De AOT afbeelding opnieuw genereren?",
+        "regenerated": "AOT opnieuw gegenereerd",
+        "regenerated_when_needed": "De afbeelding wordt indien nodig opnieuw gegenereerd.",
+        "reset_data_message": "Met deze bewerking wordt de gehele geïsoleerde gegevensomgeving van de app verwijderd en kan deze niet ongedaan worden gemaakt.",
+        "reset_data_title": "Alle app-gegevens resetten?",
+        "reset_failed": "Opnieuw instellen mislukt",
+        "temporary_directories_cleaned": "De tijdelijke mappen van de app zijn opgeschoond.",
+        "unable_to_invalidate": "Kan de huidige AOT afbeelding niet ongeldig maken.",
+        "unable_to_remove_bundle": "Kan de applicatiebundel niet verwijderen.",
+        "uninstall_failed": "Verwijderen mislukt",
+        "uninstall_message": "U kunt geïsoleerde gegevens bewaren voor een toekomstige herinstallatie, of deze ook verwijderen. Als de app actief is, sluit u deze eerst af via het Dock.",
+        "uninstall_title_format": "%@ verwijderen?",
+        "unknown_preparation_error": "Onbekende fout tijdens AOT voorbereiding."
+      },
+      "footer": {
+        "aot": "Opnieuw genereren forceert een nieuwe AOT afbeelding. Ongeldig verwijdert alleen de huidige afbeelding; het wordt automatisch opnieuw aangemaakt bij de volgende lancering of op verzoek.",
+        "application": "Als u de installatie ongedaan maakt, wordt de bundel uit de bibliotheek verwijderd. Als de app actief is, sluit u deze eerst af via het Dock.",
+        "cache": "Cache wissen verwijdert alleen algemene tijdelijke mappen. Gegevens resetten verwijdert de volledige geïsoleerde gegevensomgeving van de app.",
+        "empty": "Geïmporteerde applicaties verschijnen hier en kunnen individueel worden beheerd.",
+        "selection": "Selecteer een app om de AOT afbeelding, cache, geïsoleerde gegevens en verwijderopties te beheren."
+      },
+      "imported_bundle": "Geïmporteerde bundel",
+      "invalidate": "Ongeldig maken",
+      "invalidate_aot": "AOT afbeelding ongeldig maken",
+      "regenerate": "Opnieuw genereren",
+      "regenerate_aot": "AOT opnieuw genereren",
+      "reset_application_data": "Applicatiegegevens opnieuw instellen",
+      "search_applications": "Zoektoepassingen",
+      "sections": {
+        "aot_preparation": "AOT Voorbereiding",
+        "application": "Toepassing",
+        "cache_data": "Cache en gegevens",
+        "information": "Informatie"
+      },
+      "summary": "Beheer geïmporteerde applicaties en onderhoud per app.",
+      "title": "Bibliotheek",
+      "uninstall": "Verwijderen",
+      "uninstall_and_remove_data": "Gegevens verwijderen en verwijderen",
+      "uninstall_application": "Applicatie verwijderen",
+      "version_format": "Versie %@"
+    },
+    "logs": {
+      "summary": "Bekijk en filter logs gegenereerd door Mosaic.",
+      "title": "Logboeken"
+    },
+    "performance": {
+      "background_opacity": "Achtergronddekking",
+      "footer": {
+        "metrics": "FPS en presentatie-interval zijn afkomstig van updates die door de gast zijn gepubliceerd in Mosaic; FT is geen interne GPU-timer. CPU en geheugengegevens zijn afkomstig van het geïsoleerde runner-proces.",
+        "mosaic": "Indien ingeschakeld, worden Mosaic proces CPU en RAM toegevoegd als een aparte rij, waardoor het gemakkelijk wordt om runtime-overhead te onderscheiden van applicatiekosten.",
+        "overlay": "De dekking verandert alleen de achtergrond, vervaging, rand en accent; tekst blijft volledig leesbaar en kan een onafhankelijke kleur gebruiken. De vernieuwingsfrequentie regelt alleen het visuele update-interval van de HUD.",
+        "preview": "Het voorbeeld maakt gebruik van gesimuleerde gegevens. De echte overlay blijft volledig buiten de gastframebuffer en verandert de weergave van de applicatie niet."
+      },
+      "guest_preview": "Gastvoorbeeld",
+      "overlay_background_opacity": "Overlay Achtergronddekking",
+      "overlay_position": "Overlaypositie",
+      "overlay_text_color": "Overlaytekstkleur",
+      "position": "Positie",
+      "refresh_rate": "HUD Verversen",
+      "sections": {
+        "app_metrics": "Applicatiestatistieken",
+        "mosaic": "Mosaic",
+        "overlay": "Overlay",
+        "preview": "Voorbeeld"
+      },
+      "show_mosaic_performance": "Mosaic-prestaties ook weergeven",
+      "show_overlay": "Overlay weergeven",
+      "style": "Stijl",
+      "style_apple": "Apple",
+      "style_minimal": "Minimaal",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD, applicatiestatistieken en telemetrie.",
+      "text_color": "Tekstkleur",
+      "text_color_amber": "Amber",
+      "text_color_auto": "Auto",
+      "text_color_cyan": "Cyaan",
+      "text_color_green": "Groen",
+      "text_color_white": "Wit",
+      "title": "Prestaties"
+    },
+    "phone_home": {
+      "summary": "Organiseer het Mosaic startscherm op de iPhone.",
+      "title": "iPhone Home"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ en afhankelijkheden geactiveerd.",
+      "all_up_to_date_format": "%lu pakketten gecontroleerd: alles is up-to-date.",
+      "available_components": "Beschikbare componenten",
+      "available_format": "%lu pakketten gecontroleerd · %lu beschikbaar.",
+      "check_catalogs_and_updates": "Catalogi en updates controleren",
+      "check_catalogs_to_view_versions_provenance_ins": "Bekijk catalogi om versies, herkomst, installaties en updates te bekijken.",
+      "checking_sources_manifests_and_versions": "Bronnen, manifesten en versies controleren...",
+      "enabled_sources_contain_no_packages_compatible": "Ingeschakelde bronnen bevatten geen pakketten die compatibel zijn met iOS arm64.",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "HTTPS-catalogi Mosaic gebruiken om runtimes, compilers, SDK's en hulpprogramma's te ontdekken. De officiële bron behoudt voorrang op gereserveerde pakketten.",
+      "install_update": "Installeren / Update",
+      "installed_available_format": "Geïnstalleerd: %@ · Beschikbaar: %@",
+      "installing_format": "Afhankelijkheden oplossen en %@ %@ installeren...",
+      "manage_sources": "Bronnen beheren",
+      "not_installed": "niet geïnstalleerd",
+      "only_affects_ordering_and_recommendations_it_d": "Heeft alleen invloed op bestellingen en aanbevelingen. Het beperkt niet wat u kunt installeren.",
+      "ready_to_check_configured_sources": "Klaar om geconfigureerde bronnen te controleren.",
+      "recommendation_profile": "Aanbevelingsprofiel",
+      "restored_format": "%@ hersteld naar versie %@.",
+      "rollback": "Terugdraaien",
+      "rollback_failed": "Pakket terugdraaien mislukt.",
+      "runtime_and_toolchain": "Runtime en Toolchain",
+      "source_format": "Bron: %@",
+      "source_summary_format": "%lu geconfigureerd · %lu actief",
+      "source_summary_issues_format": "%lu geconfigureerd · %lu actief · %lu met problemen",
+      "summary": "Runtime, toolchain, bronnen en updates.",
+      "title": "Runtime",
+      "updated": "Bijgewerkt"
+    },
+    "storage": {
+      "aot_cache": "AOT Cache",
+      "application_bundles": "Applicatiebundels",
+      "cache_cleared": "AOT Cache gewist",
+      "calculating": "Bezig met berekenen...",
+      "clear_global_aot_cache": "Globale AOT cache wissen",
+      "clear_the_entire_aot_cache": "De volledige AOT cache wissen?",
+      "distributed_in_bundles": "Gedistribueerd in bundels",
+      "footer": {
+        "overall": "Deze pagina beheert de algehele opslag. Gebruik Instellingen > Bibliotheek voor opties voor AOT, cache, gegevens en verwijdering per app.",
+        "usage": "Het opslaggebruik wordt berekend op basis van een stabiele bibliotheekmomentopname buiten de hoofdthread."
+      },
+      "installed_applications": "Geïnstalleerde applicaties",
+      "prepared_images_for_all_applications_will_be_r": "Voorbereide afbeeldingen voor alle toepassingen worden op de achtergrond verwijderd. Originele bundels en app-gegevens worden niet gewijzigd.",
+      "section": {
+        "maintenance": "Globaal onderhoud",
+        "usage": "Opslaggebruik"
+      },
+      "summary": "Opslaggebruik en cache-onderhoud.",
+      "title": "Opslag"
+    },
+    "window": {
+      "forward": "Vooruit"
+    }
+  }
+}

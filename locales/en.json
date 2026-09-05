@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "en",
+    "name": "English",
+    "native_name": "English",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "Reference catalog. Translation keys are stable API; controller code must never contain user-visible fallback text."
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "Automatically Hide",
+      "behavior": "Behavior",
+      "behavior_title": "Dock Behavior",
+      "bottom": "Bottom",
+      "left": "Left",
+      "overlay": "Overlay",
+      "pinned": "Pinned",
+      "position": "Position",
+      "position_title": "Dock Position",
+      "right": "Right"
+    },
+    "footer": {
+      "dock": "The Dock can appear on the left, right, or bottom edge. Overlay floats above the desktop; Pinned reserves workspace area.",
+      "icon_style": "Colorful uses Mosaic tiles; Minimal uses monochrome symbols; System keeps colors without tiles. Backend logos remain authentic when available.",
+      "wallpaper": "Very large images are resized and compressed off the main thread to limit memory and compositing cost."
+    },
+    "icon_style": {
+      "title": "Icon Style"
+    },
+    "reduce_motion": {
+      "title": "Reduce Motion"
+    },
+    "section": {
+      "desktop": "Desktop",
+      "dock": "Application Dock",
+      "wallpaper": "Wallpaper"
+    },
+    "theme": {
+      "automatic": "Automatic",
+      "dark": "Dark",
+      "light": "Light",
+      "title": "Theme"
+    },
+    "wallpaper": {
+      "blur": "Blur",
+      "choose": "Choose Image…",
+      "current": "Current Wallpaper",
+      "dimming": "Dimming",
+      "restore": "Restore Default Wallpaper"
+    }
+  },
+  "common": {
+    "application": "Application",
+    "architecture": "Architecture",
+    "back": "Back",
+    "cancel": "Cancel",
+    "clear": "Clear",
+    "disabled": "Disabled",
+    "loading": "Loading…",
+    "no_results": "No Results",
+    "none": "None",
+    "ok": "OK",
+    "processing": "Processing…",
+    "ready": "Ready",
+    "search": "Search",
+    "status": "Status",
+    "unknown": "unknown"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "Reset Data"
+    },
+    "sources": {
+      "remove": "Remove",
+      "sources": "Sources"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic Account Hub",
+      "summary": "Accounts and external services connected to Mosaic.",
+      "title": "Account"
+    },
+    "appearance": {
+      "summary": "Theme, Dock, and desktop wallpaper.",
+      "title": "Appearance"
+    },
+    "compatibility": {
+      "summary": "Graphics backends and compatibility options.",
+      "title": "Compatibility"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — code released under an open source license.",
+      "active_certificate": "Active Certificate",
+      "certificate_imported": "Certificate Imported",
+      "certificate_imported_message": "The new certificate will be used to sign guests.",
+      "certificate_password": "Certificate Password",
+      "creator_and_maintainer": "Creator and Maintainer",
+      "credits": "Credits",
+      "enter_the_pkcs_12_file_password": "Enter the PKCS#12 file password.",
+      "footer": {
+        "certificate": "The certificate is used to sign guest AOT images. A user-imported certificate takes priority over the bundled certificate.",
+        "credits_full": "Thanks for using Mosaic. The project is open source: reports, ideas, and contributions are welcome."
+      },
+      "import": "Import",
+      "import_certificate": "Import Certificate…",
+      "import_failed": "Import Failed",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic will fall back to the bundled certificate, if available.",
+      "open_source_project": "Open Source Project",
+      "password": "Password",
+      "remove_imported_certificate": "Remove Imported Certificate",
+      "remove_the_certificate": "Remove the Certificate?",
+      "signing_certificate": "Signing Certificate",
+      "unable_to_read_the_selected_file": "Unable to Read the Selected File.",
+      "unknown_error": "Unknown error."
+    },
+    "credits": {
+      "summary": "Mosaic project, license, and contributors.",
+      "title": "Credits"
+    },
+    "developer": {
+      "summary": "Tracing, AOT debugging, and advanced options.",
+      "title": "Developer"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "Active packs and validation results produced with the same codec used by the runtime.",
+      "allow_mosaic_compatibility_studio_to_discover_": "Allow Mosaic Compatibility Studio to discover this device and request a verified session.",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT image health, real runner slots, quarantine/sanitization, and isolation status.",
+      "available_foreground": "Available while Mosaic is in the foreground",
+      "compatibility_packs": "Compatibility Packs",
+      "enable_device_lab": "Enable Device Lab",
+      "encrypted_session": "Encrypted Session",
+      "footer": {
+        "connection": "When enabled, Mosaic is visible to Compatibility Studio on the local network only while the app is in the foreground. Each new Mac must be confirmed manually on the device.",
+        "privacy": "Device Lab uses a random identifier local to Mosaic. It does not expose the device UDID, serial number, or other persistent hardware identifiers."
+      },
+      "foreground_only": "Foreground Only",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "Model, iOS or iPadOS version/build, CPU, RAM, storage, battery, and thermal state.",
+      "runtime_aot_and_runner": "Runtime, AOT, and Runner",
+      "sections": {
+        "connection": "Connection",
+        "security": "Security",
+        "shared_data": "Shared Data"
+      },
+      "summary": "Secure connection to Mosaic Compatibility Studio.",
+      "technical_environment": "Technical Environment",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "The listener closes when Mosaic leaves the foreground; no hidden diagnostic service remains running in the background.",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "The Mac and device show the same 6-digit code before the session is trusted.",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "The session key is derived with X25519/HKDF and messages are authenticated with ChaCha20-Poly1305 and sequence numbers.",
+      "title": "Device Lab",
+      "verify_on_both_screens": "Verify on Both Screens"
+    },
+    "diagnostics": {
+      "summary": "Runtime status and diagnostic tools.",
+      "title": "Diagnostics"
+    },
+    "execution": {
+      "summary": "AOT runtime and preparation preferences.",
+      "title": "Execution"
+    },
+    "general": {
+      "cache_cleared": "Cache Cleared",
+      "clear_the_aot_cache": "Clear the AOT Cache?",
+      "compatibility": "Compatibility",
+      "footer_compatibility": "Metal remains the preferred path; other backends are compatibility fallbacks.",
+      "footer_developer": "Diagnostic options can increase runtime and logging overhead.",
+      "footer_execution": "Mosaic uses the ARM64 AOT path; preparation can be performed ahead of time in the background.",
+      "footer_general": "The terminal name is only a local interface identity and does not change accounts or permissions.",
+      "graphics_backend_title": "Graphics Backend",
+      "graphics_validation": "Graphics Validation",
+      "images_removed": {
+        "one": "%ld image removed.",
+        "other": "%ld images removed."
+      },
+      "language": "Language",
+      "language_system": "System",
+      "language_system_format": "System (%@)",
+      "log_verbosity_title": "Log Verbosity",
+      "metal_preferred": "Metal (preferred)",
+      "mode_compatibility": "Compatibility",
+      "mode_developer": "Developer",
+      "mode_execution": "Execution",
+      "mode_general": "General",
+      "open_immediately": "Open Immediately",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "Performance",
+      "preference": "Preference",
+      "prepared_images_will_be_removed_in_the_backgro": "Prepared images will be removed in the background and recreated on the next launch.",
+      "restore_admin": "Restore admin",
+      "save": "Save",
+      "show_details": "Show Details",
+      "summary": "Interaction, desktop, terminal, and signing certificate.",
+      "tap_an_app": "Tap an App",
+      "terminal_username": "Terminal Username",
+      "title": "General",
+      "used_only_in_the_terminal_prompt_letters_numbe": "Used only in the terminal prompt. Letters, numbers, periods, hyphens, and underscores are allowed.",
+      "validation_complete": "Complete",
+      "validation_disabled": "Disabled",
+      "validation_standard": "Standard",
+      "verbosity_detailed": "Detailed",
+      "verbosity_minimal": "Minimal",
+      "verbosity_normal": "Normal",
+      "verbosity_trace": "Trace",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "Colorful",
+      "minimal": "Minimal",
+      "system": "System"
+    },
+    "legal": {
+      "full_license_not_bundled": "A separate full license text is not bundled for this component.",
+      "integration": "Integration",
+      "license": "License",
+      "license_text": "License Text",
+      "origin": "Source",
+      "registry_not_found": "The license registry was not found in the app bundle.",
+      "registry_unreadable": "The license registry could not be read.",
+      "row_subtitle": "Third-party software, provenance, and license texts",
+      "section_footer": "This list is generated from the provenance matrix maintained in docs/LICENSING.md. Available full license texts are included in the app bundle.",
+      "section_header": "Third-Party Software, Components & References",
+      "status": "Status",
+      "title": "Licenses & Attributions",
+      "unable_to_load": "Unable to Load Attributions"
+    },
+    "library": {
+      "aot_not_generated": "AOT Not Generated",
+      "aot_ready": "AOT Ready",
+      "aot_status": "AOT Status",
+      "app_data": "App Data",
+      "app_size": "App Size",
+      "application_count": {
+        "one": "%lu application",
+        "other": "%lu applications"
+      },
+      "calculating": "Calculating…",
+      "clear_cache": "Clear Cache",
+      "clear_cache_format": "Clear Cache (%@)",
+      "dialog": {
+        "cache_cleared": "Cache Cleared",
+        "cache_message": "Only the contents of cache and temporary directories in the isolated environment will be deleted. Documents and preferences remain unchanged.",
+        "cache_partially_cleared": "Cache Partially Cleared",
+        "cache_title": "Clear the Cache?",
+        "data_reset": "Data Reset",
+        "invalidate_message": "Only the prepared image will be removed. The original bundle and app data are not modified.",
+        "invalidate_title": "Invalidate the AOT Image?",
+        "invalidated": "AOT Invalidated",
+        "isolated_data_recreated": "The isolated data environment was recreated empty.",
+        "new_aot_ready": "The new AOT image is ready.",
+        "operation_failed": "Operation Failed",
+        "regenerate_failed": "Regeneration Failed",
+        "regenerate_message": "Mosaic will temporarily invalidate the current image and generate a new one. If an error occurs, it will attempt to restore the previous image.",
+        "regenerate_title": "Regenerate the AOT Image?",
+        "regenerated": "AOT Regenerated",
+        "regenerated_when_needed": "The image will be regenerated when needed.",
+        "reset_data_message": "This operation deletes the app’s entire isolated data environment and cannot be undone.",
+        "reset_data_title": "Reset All App Data?",
+        "reset_failed": "Reset Failed",
+        "temporary_directories_cleaned": "The app temporary directories were cleaned.",
+        "unable_to_invalidate": "Unable to invalidate the current AOT image.",
+        "unable_to_remove_bundle": "Unable to remove the application bundle.",
+        "uninstall_failed": "Uninstall Failed",
+        "uninstall_message": "You can keep isolated data for a future reinstall or remove it as well. If the app is running, quit it from the Dock first.",
+        "uninstall_title_format": "Uninstall %@?",
+        "unknown_preparation_error": "Unknown error during AOT preparation."
+      },
+      "footer": {
+        "aot": "Regenerate forces a new AOT image. Invalidate removes only the current image; it will be recreated automatically on the next launch or on request.",
+        "application": "Uninstalling removes the bundle from the Library. If the app is running, quit it from the Dock first.",
+        "cache": "Clear Cache removes only common temporary directories. Reset Data removes the app’s entire isolated data environment.",
+        "empty": "Imported applications will appear here and can be managed individually.",
+        "selection": "Select an app to manage its AOT image, cache, isolated data, and uninstall options."
+      },
+      "imported_bundle": "Imported Bundle",
+      "invalidate": "Invalidate",
+      "invalidate_aot": "Invalidate AOT Image",
+      "regenerate": "Regenerate",
+      "regenerate_aot": "Regenerate AOT",
+      "reset_application_data": "Reset Application Data",
+      "search_applications": "Search Applications",
+      "sections": {
+        "aot_preparation": "AOT Preparation",
+        "application": "Application",
+        "cache_data": "Cache and Data",
+        "information": "Information"
+      },
+      "summary": "Manage imported applications and per-app maintenance.",
+      "title": "Library",
+      "uninstall": "Uninstall",
+      "uninstall_and_remove_data": "Uninstall and Remove Data",
+      "uninstall_application": "Uninstall Application",
+      "version_format": "Version %@"
+    },
+    "logs": {
+      "summary": "View and filter logs generated by Mosaic.",
+      "title": "Logs"
+    },
+    "performance": {
+      "background_opacity": "Background Opacity",
+      "footer": {
+        "metrics": "FPS and presentation interval come from updates published by the guest to Mosaic; FT is not an internal GPU timer. CPU and memory data come from the isolated runner process.",
+        "mosaic": "When enabled, adds Mosaic process CPU and RAM as a separate row, making it easy to distinguish runtime overhead from application cost.",
+        "overlay": "Opacity only changes the background, blur, border, and accent; text remains fully readable and can use an independent color. Refresh rate only controls the HUD visual update interval.",
+        "preview": "The preview uses simulated data. The real overlay remains entirely outside the guest framebuffer and does not modify application rendering."
+      },
+      "guest_preview": "Guest preview",
+      "overlay_background_opacity": "Overlay Background Opacity",
+      "overlay_position": "Overlay Position",
+      "overlay_text_color": "Overlay Text Color",
+      "position": "Position",
+      "refresh_rate": "HUD Refresh",
+      "sections": {
+        "app_metrics": "Application Metrics",
+        "mosaic": "Mosaic",
+        "overlay": "Overlay",
+        "preview": "Preview"
+      },
+      "show_mosaic_performance": "Show Mosaic Performance Too",
+      "show_overlay": "Show Overlay",
+      "style": "Style",
+      "style_apple": "Apple",
+      "style_minimal": "Minimal",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD, application metrics, and telemetry.",
+      "text_color": "Text Color",
+      "text_color_amber": "Amber",
+      "text_color_auto": "Auto",
+      "text_color_cyan": "Cyan",
+      "text_color_green": "Green",
+      "text_color_white": "White",
+      "title": "Performance"
+    },
+    "phone_home": {
+      "summary": "Organize the Mosaic Home Screen on iPhone.",
+      "title": "iPhone Home"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ and dependencies activated.",
+      "all_up_to_date_format": "%lu packages checked: everything is up to date.",
+      "available_components": "Available Components",
+      "available_format": "%lu packages checked · %lu available.",
+      "check_catalogs_and_updates": "Check Catalogs and Updates",
+      "check_catalogs_to_view_versions_provenance_ins": "Check catalogs to view versions, provenance, installations, and updates.",
+      "checking_sources_manifests_and_versions": "Checking sources, manifests, and versions…",
+      "enabled_sources_contain_no_packages_compatible": "Enabled sources contain no packages compatible with iOS arm64.",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "HTTPS catalogs Mosaic uses to discover runtimes, compilers, SDKs, and utilities. The official source keeps priority over reserved packages.",
+      "install_update": "Install / Update",
+      "installed_available_format": "Installed: %@  ·  Available: %@",
+      "installing_format": "Resolving dependencies and installing %@ %@…",
+      "manage_sources": "Manage Sources",
+      "not_installed": "not installed",
+      "only_affects_ordering_and_recommendations_it_d": "Only affects ordering and recommendations. It does not limit what you can install.",
+      "ready_to_check_configured_sources": "Ready to check configured sources.",
+      "recommendation_profile": "Recommendation Profile",
+      "restored_format": "%@ restored to version %@.",
+      "rollback": "Rollback",
+      "rollback_failed": "Package rollback failed.",
+      "runtime_and_toolchain": "Runtime and Toolchain",
+      "source_format": "Source: %@",
+      "source_summary_format": "%lu configured · %lu active",
+      "source_summary_issues_format": "%lu configured · %lu active · %lu with issues",
+      "summary": "Runtime, toolchain, sources, and updates.",
+      "title": "Runtime",
+      "updated": "Updated"
+    },
+    "storage": {
+      "aot_cache": "AOT Cache",
+      "application_bundles": "Application Bundles",
+      "cache_cleared": "AOT Cache Cleared",
+      "calculating": "Calculating…",
+      "clear_global_aot_cache": "Clear Global AOT Cache",
+      "clear_the_entire_aot_cache": "Clear the Entire AOT Cache?",
+      "distributed_in_bundles": "Distributed in Bundles",
+      "footer": {
+        "overall": "This page manages overall storage. For AOT, cache, data, and per-app uninstall options, use Settings > Library.",
+        "usage": "Storage usage is calculated from a stable library snapshot off the main thread."
+      },
+      "installed_applications": "Installed Applications",
+      "prepared_images_for_all_applications_will_be_r": "Prepared images for all applications will be removed in the background. Original bundles and app data are not modified.",
+      "section": {
+        "maintenance": "Global Maintenance",
+        "usage": "Storage Usage"
+      },
+      "summary": "Storage usage and cache maintenance.",
+      "title": "Storage"
+    },
+    "window": {
+      "forward": "Forward"
+    }
+  }
+}

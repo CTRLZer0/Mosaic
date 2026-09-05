@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "ja",
+    "name": "Japanese",
+    "native_name": "日本語",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "参考カタログです。 翻訳キーは安定した API です。 コントローラー コードには、ユーザーに表示されるフォールバック テキストを決して含めてはなりません。"
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "自動的に非表示",
+      "behavior": "動作",
+      "behavior_title": "ドック動作",
+      "bottom": "下部",
+      "left": "左",
+      "overlay": "オーバーレイ",
+      "pinned": "固定されました",
+      "position": "位置",
+      "position_title": "ドックの位置",
+      "right": "右"
+    },
+    "footer": {
+      "dock": "ドックは、左端、右端、または下端に表示できます。 オーバーレイはデスクトップ上に浮遊します。 固定された予約ワークスペース領域。",
+      "icon_style": "Colorful は Mosaic タイルを使用します。 Minimal ではモノクロのシンボルが使用されます。 システムはタイルなしで色を維持します。 バックエンドのロゴは、利用可能な場合は本物のままです。",
+      "wallpaper": "メモリと合成コストを制限するために、非常に大きな画像はメインスレッドからサイズ変更および圧縮されます。"
+    },
+    "icon_style": {
+      "title": "アイコン スタイル"
+    },
+    "reduce_motion": {
+      "title": "動きを減らす"
+    },
+    "section": {
+      "desktop": "デスクトップ",
+      "dock": "アプリケーション ドック",
+      "wallpaper": "壁紙"
+    },
+    "theme": {
+      "automatic": "自動",
+      "dark": "ダーク",
+      "light": "ライト",
+      "title": "テーマ"
+    },
+    "wallpaper": {
+      "blur": "ぼかし",
+      "choose": "画像を選択…",
+      "current": "現在の壁紙",
+      "dimming": "調光",
+      "restore": "デフォルトの壁紙に戻す"
+    }
+  },
+  "common": {
+    "application": "アプリケーション",
+    "architecture": "アーキテクチャ",
+    "back": "戻る",
+    "cancel": "キャンセル",
+    "clear": "クリア",
+    "disabled": "無効化",
+    "loading": "読み込み中…",
+    "no_results": "結果なし",
+    "none": "なし",
+    "ok": "OK",
+    "processing": "処理中…",
+    "ready": "準備完了",
+    "search": "検索",
+    "status": "ステータス",
+    "unknown": "不明"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "データのリセット"
+    },
+    "sources": {
+      "remove": "削除",
+      "sources": "ソース"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic アカウント ハブ",
+      "summary": "Mosaic に接続されているアカウントと外部サービス。",
+      "title": "アカウント"
+    },
+    "appearance": {
+      "summary": "テーマ、ドック、デスクトップの壁紙。",
+      "title": "外観"
+    },
+    "compatibility": {
+      "summary": "グラフィック バックエンドと互換性オプション。",
+      "title": "互換性"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — オープンソース ライセンスの下でリリースされたコード。",
+      "active_certificate": "アクティブな証明書",
+      "certificate_imported": "証明書がインポートされました",
+      "certificate_imported_message": "新しい証明書はゲストの署名に使用されます。",
+      "certificate_password": "証明書のパスワード",
+      "creator_and_maintainer": "作成者およびメンテナ",
+      "credits": "クレジット",
+      "enter_the_pkcs_12_file_password": "PKCS#12 ファイルのパスワードを入力します。",
+      "footer": {
+        "certificate": "証明書は、ゲスト AOT イメージに署名するために使用されます。 ユーザーがインポートした証明書は、バンドルされた証明書よりも優先されます。",
+        "credits_full": "Mosaic をご利用いただきありがとうございます。 このプロジェクトはオープンソースです。レポート、アイデア、貢献を歓迎します。"
+      },
+      "import": "インポート",
+      "import_certificate": "証明書をインポートします…",
+      "import_failed": "インポートに失敗しました",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic は、バンドルされた証明書 (利用可能な場合) にフォールバックします。",
+      "open_source_project": "オープン ソース プロジェクト",
+      "password": "パスワード",
+      "remove_imported_certificate": "インポートされた証明書を削除します",
+      "remove_the_certificate": "証明書を削除しますか?",
+      "signing_certificate": "証明書の署名",
+      "unable_to_read_the_selected_file": "選択したファイルを読み取れません。",
+      "unknown_error": "不明なエラー。"
+    },
+    "credits": {
+      "summary": "Mosaic プロジェクト、ライセンス、および貢献者。",
+      "title": "クレジット"
+    },
+    "developer": {
+      "summary": "トレース、AOT デバッグ、および詳細オプション。",
+      "title": "開発者"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "ランタイムで使用されるのと同じコーデックで生成されたアクティブなパックと検証結果。",
+      "allow_mosaic_compatibility_studio_to_discover_": "Mosaic Compatibility Studio がこのデバイスを検出し、検証済みのセッションを要求できるようにします。",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT イメージの健全性、実際のランナー スロット、隔離/サニタイズ、および分離ステータス。",
+      "available_foreground": "Mosaic がフォアグラウンドにあるときに使用できます。",
+      "compatibility_packs": "互換性パック",
+      "enable_device_lab": "Device Lab を有効にする",
+      "encrypted_session": "暗号化セッション",
+      "footer": {
+        "connection": "有効にすると、アプリがフォアグラウンドにある間のみ、Mosaic がローカル ネットワーク上の互換性スタジオに表示されます。 新しい Mac はそれぞれ、デバイス上で手動で確認する必要があります。",
+        "privacy": "Device Lab は、Mosaic にローカルなランダム識別子を使用します。 デバイスの UDID、シリアル番号、またはその他の永続的なハードウェア識別子は公開されません。"
+      },
+      "foreground_only": "フォアグラウンドのみ",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "モデル、iOS または iPadOS バージョン/ビルド、CPU、RAM、ストレージ、バッテリー、および熱状態。",
+      "runtime_aot_and_runner": "ランタイム、AOT、およびランナー",
+      "sections": {
+        "connection": "接続",
+        "security": "セキュリティ",
+        "shared_data": "共有データ"
+      },
+      "summary": "Mosaic Compatibility Studio への安全な接続。",
+      "technical_environment": "技術環境",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "Mosaic がフォアグラウンドを離れるとリスナーは閉じます。 隠れた診断サービスがバックグラウンドで実行されたままになることはありません。",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "セッションが信頼される前に、Mac とデバイスに同じ 6 桁のコードが表示されます。",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "セッション キーは X25519/HKDF で導出され、メッセージは ChaCha20-Poly1305 とシーケンス番号で認証されます。",
+      "title": "Device Lab",
+      "verify_on_both_screens": "両方の画面で確認する"
+    },
+    "diagnostics": {
+      "summary": "ランタイム ステータスおよび診断ツール。",
+      "title": "診断"
+    },
+    "execution": {
+      "summary": "AOT ランタイムと準備の設定。",
+      "title": "実行"
+    },
+    "general": {
+      "cache_cleared": "キャッシュがクリアされました",
+      "clear_the_aot_cache": "AOT キャッシュをクリアしますか?",
+      "compatibility": "互換性",
+      "footer_compatibility": "Metal が優先パスのままです。 他のバックエンドは互換性フォールバックです。",
+      "footer_developer": "診断オプションにより、実行時間とログのオーバーヘッドが増加する可能性があります。",
+      "footer_execution": "Mosaic は ARM64 AOT パスを使用します。 準備はバックグラウンドで事前に実行できます。",
+      "footer_general": "端末名はローカル インターフェイス ID にすぎず、アカウントや権限は変更されません。",
+      "graphics_backend_title": "グラフィックス バックエンド",
+      "graphics_validation": "グラフィック検証",
+      "images_removed": {
+        "one": "%ld 画像が削除されました。",
+        "other": "%ld 個の画像が削除されました。"
+      },
+      "language": "言語",
+      "language_system": "システム",
+      "language_system_format": "システム (%@)",
+      "log_verbosity_title": "ログの詳細度",
+      "metal_preferred": "Metal (推奨)",
+      "mode_compatibility": "互換性",
+      "mode_developer": "開発者",
+      "mode_execution": "実行",
+      "mode_general": "一般",
+      "open_immediately": "すぐに開きます",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "パフォーマンス",
+      "preference": "環境設定",
+      "prepared_images_will_be_removed_in_the_backgro": "準備された画像はバックグラウンドで削除され、次回の起動時に再作成されます。",
+      "restore_admin": "管理者を復元",
+      "save": "保存",
+      "show_details": "詳細を表示",
+      "summary": "インタラクション、デスクトップ、ターミナル、および署名証明書。",
+      "tap_an_app": "アプリをタップ",
+      "terminal_username": "端末ユーザー名",
+      "title": "一般",
+      "used_only_in_the_terminal_prompt_letters_numbe": "端末プロンプトでのみ使用されます。 文字、数字、ピリオド、ハイフン、アンダースコアを使用できます。",
+      "validation_complete": "完全",
+      "validation_disabled": "無効化",
+      "validation_standard": "標準",
+      "verbosity_detailed": "詳細",
+      "verbosity_minimal": "最小",
+      "verbosity_normal": "通常",
+      "verbosity_trace": "トレース",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "カラフル",
+      "minimal": "最小",
+      "system": "システム"
+    },
+    "legal": {
+      "full_license_not_bundled": "このコンポーネントには完全なライセンス本文が個別には同梱されていません。",
+      "integration": "統合方法",
+      "license": "ライセンス",
+      "license_text": "ライセンス本文",
+      "origin": "出典",
+      "registry_not_found": "アプリのバンドルにライセンス登録情報が見つかりません。",
+      "registry_unreadable": "ライセンス登録情報を読み取れません。",
+      "row_subtitle": "サードパーティソフトウェア、出典、ライセンス本文",
+      "section_footer": "この一覧は docs/LICENSING.md で管理されている出典マトリクスから生成されます。利用可能な完全なライセンス本文はアプリのバンドルに含まれています。",
+      "section_header": "サードパーティのソフトウェア、コンポーネント、参照元",
+      "status": "状態",
+      "title": "ライセンスと帰属表示",
+      "unable_to_load": "帰属情報を読み込めません"
+    },
+    "library": {
+      "aot_not_generated": "AOT 未生成",
+      "aot_ready": "AOT 準備完了",
+      "aot_status": "AOT ステータス",
+      "app_data": "アプリ データ",
+      "app_size": "アプリ サイズ",
+      "application_count": {
+        "one": "%lu アプリケーション",
+        "other": "%lu アプリケーション"
+      },
+      "calculating": "計算中…",
+      "clear_cache": "キャッシュをクリア",
+      "clear_cache_format": "キャッシュのクリア (%@)",
+      "dialog": {
+        "cache_cleared": "キャッシュがクリアされました",
+        "cache_message": "分離環境内のキャッシュと一時ディレクトリの内容のみが削除されます。 ドキュメントと設定は変更されません。",
+        "cache_partially_cleared": "キャッシュが部分的にクリアされました",
+        "cache_title": "キャッシュをクリアしますか?",
+        "data_reset": "データ リセット",
+        "invalidate_message": "準備された画像のみが削除されます。 元のバンドルとアプリのデータは変更されません。",
+        "invalidate_title": "AOT 画像を無効にしますか?",
+        "invalidated": "AOT 無効です",
+        "isolated_data_recreated": "分離データ環境は空で再作成されました。",
+        "new_aot_ready": "新しい AOT イメージの準備ができました。",
+        "operation_failed": "操作が失敗しました",
+        "regenerate_failed": "再生成に失敗しました",
+        "regenerate_message": "Mosaic は、現在のイメージを一時的に無効にし、新しいイメージを生成します。 エラーが発生した場合は、前のイメージの復元が試行されます。",
+        "regenerate_title": "AOT イメージを再生成しますか?",
+        "regenerated": "AOT 再生成されました",
+        "regenerated_when_needed": "画像は必要に応じて再生成されます。",
+        "reset_data_message": "この操作はアプリの分離されたデータ環境全体を削除するため、元に戻すことはできません。",
+        "reset_data_title": "すべてのアプリデータをリセットしますか?",
+        "reset_failed": "リセット失敗",
+        "temporary_directories_cleaned": "アプリの一時ディレクトリがクリーンになりました。",
+        "unable_to_invalidate": "実行できません 現在の AOT イメージを無効にします。",
+        "unable_to_remove_bundle": "アプリケーションバンドルを削除できません。",
+        "uninstall_failed": "アンインストールに失敗しました",
+        "uninstall_message": "将来の再インストールに備えて分離されたデータを保存したり、削除したりすることもできます。 アプリが実行中の場合は、まず Dock から終了します。",
+        "uninstall_title_format": "%@ をアンインストールしますか?",
+        "unknown_preparation_error": "AOT の準備中に不明なエラーが発生しました。"
+      },
+      "footer": {
+        "aot": "再生成により、新しい AOT イメージが強制的に作成されます。 Invalidate は現在のイメージのみを削除します。 次回の起動時またはリクエストに応じて自動的に再作成されます。",
+        "application": "アンインストールすると、ライブラリからバンドルが削除されます。 アプリが実行中の場合は、まず Dock から終了します。",
+        "cache": "キャッシュのクリアでは、共通の一時ディレクトリのみが削除されます。 データをリセットすると、アプリの分離されたデータ環境全体が削除されます。",
+        "empty": "インポートされたアプリケーションがここに表示され、個別に管理できます。",
+        "selection": "AOT 画像、キャッシュ、分離データ、およびアンインストール オプションを管理するアプリを選択します。"
+      },
+      "imported_bundle": "インポートされたバンドル",
+      "invalidate": "無効化",
+      "invalidate_aot": "AOT 画像を無効化",
+      "regenerate": "",
+      "regenerate_aot": "再生成 AOT",
+      "reset_application_data": "アプリケーション データのリセット",
+      "search_applications": "検索アプリケーション",
+      "sections": {
+        "aot_preparation": "AOT 準備",
+        "application": "アプリケーション",
+        "cache_data": "キャッシュとデータ",
+        "information": "情報"
+      },
+      "summary": "インポートされたアプリケーションとアプリごとのメンテナンスを管理します。",
+      "title": "ライブラリ",
+      "uninstall": "アンインストール",
+      "uninstall_and_remove_data": "アンインストールしてデータを削除",
+      "uninstall_application": "アプリケーションのアンインストール",
+      "version_format": "バージョン %@"
+    },
+    "logs": {
+      "summary": "Mosaic によって生成されたログを表示およびフィルターします。",
+      "title": ""
+    },
+    "performance": {
+      "background_opacity": "背景の不透明度",
+      "footer": {
+        "metrics": "FPS とプレゼンテーション間隔は、ゲストによって Mosaic に公開された更新から取得されます。 FT は内部 GPU タイマーではありません。 CPU とメモリ データは、分離されたランナー プロセスから取得されます。",
+        "mosaic": "有効にすると、Mosaic プロセス CPU および RAM が別の行として追加され、実行時のオーバーヘッドとアプリケーション コストを区別しやすくなります。",
+        "overlay": "不透明度は、背景、ぼかし、境界線、アクセントのみを変更します。 テキストは完全に読みやすく、独立した色を使用できます。 リフレッシュ レートは、HUD ビジュアル更新間隔のみを制御します。",
+        "preview": "プレビューではシミュレートされたデータが使用されます。 実際のオーバーレイは完全にゲスト フレームバッファの外側に残り、アプリケーションのレンダリングを変更しません。"
+      },
+      "guest_preview": "ゲスト プレビュー",
+      "overlay_background_opacity": "オーバーレイの背景の不透明度",
+      "overlay_position": "オーバーレイの位置",
+      "overlay_text_color": "オーバーレイのテキストの色",
+      "position": "位置",
+      "refresh_rate": "HUD 更新",
+      "sections": {
+        "app_metrics": "アプリケーション メトリクス",
+        "mosaic": "Mosaic",
+        "overlay": "オーバーレイ",
+        "preview": "プレビュー"
+      },
+      "show_mosaic_performance": "Mosaic のパフォーマンスも表示",
+      "show_overlay": "オーバーレイの表示",
+      "style": "スタイル",
+      "style_apple": "Apple",
+      "style_minimal": "最小",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD、アプリケーション メトリック、およびテレメトリをログに記録します。",
+      "text_color": "テキストの色",
+      "text_color_amber": "アンバー",
+      "text_color_auto": "自動",
+      "text_color_cyan": "シアン",
+      "text_color_green": "緑",
+      "text_color_white": "白",
+      "title": "パフォーマンス"
+    },
+    "phone_home": {
+      "summary": "iPhone の Mosaic ホーム画面を整理します。",
+      "title": "iPhone ホーム"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ をインストールし、依存関係をアクティブ化します。",
+      "all_up_to_date_format": "%lu パッケージをチェックしました: すべてが最新です。",
+      "available_components": "利用可能なコンポーネント",
+      "available_format": "%lu パッケージがチェックされました · %lu が利用可能です。",
+      "check_catalogs_and_updates": "カタログと更新の確認",
+      "check_catalogs_to_view_versions_provenance_ins": "カタログをチェックして、バージョン、来歴、インストール、更新を確認してください。",
+      "checking_sources_manifests_and_versions": "ソース、マニフェスト、およびバージョンを確認しています…",
+      "enabled_sources_contain_no_packages_compatible": "有効なソースには、iOS arm64 と互換性のあるパッケージが含まれていません。",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "HTTPS カタログ Mosaic は、ランタイム、コンパイラ、SDK、およびユーティリティを検出するために使用します。 公式ソースは予約されたパッケージよりも優先されます。",
+      "install_update": "インストール/更新",
+      "installed_available_format": "インストール済み: %@ · 利用可能: %@",
+      "installing_format": "依存関係を解決し、%@ %@…",
+      "manage_sources": "ソースの管理",
+      "not_installed": "がインストールされていません",
+      "only_affects_ordering_and_recommendations_it_d": "順序と推奨にのみ影響します。 インストールできるものは制限されません。",
+      "ready_to_check_configured_sources": "設定されたソースを確認する準備ができました。",
+      "recommendation_profile": "推奨プロファイル",
+      "restored_format": "%@ はバージョン %@ に復元されました。",
+      "rollback": "ロールバック",
+      "rollback_failed": "パッケージのロールバックに失敗しました。",
+      "runtime_and_toolchain": "ランタイムとツールチェーン",
+      "source_format": "ソース: %@",
+      "source_summary_format": "%lu 構成済み · %lu アクティブ",
+      "source_summary_issues_format": "%lu 構成済み · %lu アクティブ · %lu (問題あり)",
+      "summary": "ランタイム、ツールチェーン、ソース、およびアップデート。",
+      "title": "ランタイム",
+      "updated": "更新済み"
+    },
+    "storage": {
+      "aot_cache": "AOT キャッシュ",
+      "application_bundles": "アプリケーション バンドル",
+      "cache_cleared": "AOT キャッシュのクリア",
+      "calculating": "計算中…",
+      "clear_global_aot_cache": "グローバル AOT キャッシュをクリア",
+      "clear_the_entire_aot_cache": "AOT キャッシュ全体をクリアしますか?",
+      "distributed_in_bundles": "バンドルで配布",
+      "footer": {
+        "overall": "このページはストレージ全体を管理します。 AOT、キャッシュ、データ、アプリごとのアンインストール オプションについては、[設定] > [ライブラリ] を使用します。",
+        "usage": "ストレージ使用量は、メインスレッドからの安定したライブラリのスナップショットから計算されます。"
+      },
+      "installed_applications": "インストールされたアプリケーション",
+      "prepared_images_for_all_applications_will_be_r": "すべてのアプリケーション用に準備された画像はバックグラウンドで削除されます。 元のバンドルとアプリのデータは変更されません。",
+      "section": {
+        "maintenance": "グローバル メンテナンス",
+        "usage": "ストレージ使用量"
+      },
+      "summary": "ストレージの使用量とキャッシュのメンテナンス。",
+      "title": "ストレージ"
+    },
+    "window": {
+      "forward": "転送"
+    }
+  }
+}

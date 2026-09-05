@@ -6,20 +6,30 @@
  * Module: routes legacy settings entry points to category-local controllers and
  *         owns the signing-certificate flow that has not yet been extracted.
  * Changelog:
+ * - 2026-09-04: refine Credits and certificate rows, icon tiles, borders and typography for desktop Settings.
  * - 2026-08-31: restore the original credits presentation (banner, avatar, license).
  * - 2026-08-28: replace eager all-category model with lightweight routing.
  */
 #import "MosaicSettingsController.h"
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
+#import "MosaicSettingsIconStyle.h"
 
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "MosaicAppearanceSettingsController.h"
 #import "MosaicCertificate.h"
 #import "MosaicLogOverviewController.h"
+#import "MosaicLegalNoticesController.h"
 #import "MosaicResponsiveSettingsController.h"
 #import "MosaicStorageSettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+static UIImage* MOSAICLegacySettingsTile(NSString* symbolName, UIColor* color) {
+    return MOSAICSettingsStyledIcon(symbolName, color, MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+}
+
 
 static NSString* const kGitHubAvatarURL =
     @"https://avatars.githubusercontent.com/u/109359355?v=4";
@@ -63,7 +73,10 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     }
 
     self.title = self.category == MOSAICSettingsCategoryCertificate
-        ? @"Certificato di firma" : @"Crediti";
+        ? MOSAICL(@"settings.core.signing_certificate") : MOSAICL(@"settings.core.credits");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -139,7 +152,7 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
             ? MOSAICCertificateRowCount : MOSAICCertificateRowCount - 1;
     }
     if (self.category == MOSAICSettingsCategoryCredits) {
-        return 3;
+        return 4;
     }
     return 0;
 }
@@ -148,11 +161,10 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     (void)tableView;
     (void)section;
     if (self.category == MOSAICSettingsCategoryCertificate) {
-        return @"Il certificato viene usato per firmare le immagini guest AOT. Un certificato importato dall'utente ha priorità su quello integrato nel bundle.";
+        return MOSAICL(@"settings.core.footer.certificate");
     }
     if (self.category == MOSAICSettingsCategoryCredits) {
-        return @"Grazie per usare Mosaic. Il progetto è open source: "
-               @"segnalazioni, idee e contributi sono benvenuti.";
+        return MOSAICL(@"settings.core.footer.credits_full");
     }
     return nil;
 }
@@ -179,6 +191,11 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
                 UIImageView* banner = [[UIImageView alloc] initWithFrame:CGRectZero];
                 banner.translatesAutoresizingMaskIntoConstraints = NO;
                 banner.contentMode = UIViewContentModeScaleAspectFit;
+                banner.layer.cornerRadius = 10.0;
+                banner.layer.cornerCurve = kCACornerCurveContinuous;
+                banner.layer.borderWidth = 0.6;
+                banner.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.35].CGColor;
+                banner.clipsToBounds = YES;
                 banner.tag = 42;
                 [cell.contentView addSubview:banner];
                 [NSLayoutConstraint activateConstraints:@[
@@ -211,21 +228,41 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
             cell.imageView.image = avatar;
             cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
             cell.imageView.layer.cornerRadius = 22;
+            cell.imageView.layer.borderWidth = 0.6;
+            cell.imageView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.42].CGColor;
             cell.imageView.layer.cornerCurve = kCACornerCurveContinuous;
             cell.imageView.clipsToBounds = YES;
             cell.imageView.backgroundColor = UIColor.secondarySystemBackgroundColor;
             cell.textLabel.text = @"@seregonwar";
-            cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-            cell.detailTextLabel.text = @"Creatore e mantenitore";
-            cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+            cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+            cell.detailTextLabel.text = MOSAICL(@"settings.core.creator_and_maintainer");
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
             cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            return cell;
+        }
+
+        if (indexPath.row == 2) {
+            UITableViewCell* cell = [[UITableViewCell alloc]
+                initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+            cell.textLabel.text = MOSAICL(@"settings.legal.title");
+            cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+            cell.detailTextLabel.text = MOSAICL(@"settings.legal.row_subtitle");
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            cell.detailTextLabel.numberOfLines = 2;
+            cell.imageView.image = MOSAICLegacySettingsTile(@"doc.text.magnifyingglass", UIColor.systemIndigoColor);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
         }
 
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = @"Progetto open source";
-        cell.detailTextLabel.text = @"© 2026 seregonwar — codice rilasciato sotto licenza open source.";
+        cell.textLabel.text = MOSAICL(@"settings.core.open_source_project");
+        cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        cell.detailTextLabel.text = MOSAICL(@"settings.core.2026_seregonwar_code_released_under_an_open_so");
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+        cell.imageView.image = nil;
         cell.detailTextLabel.numberOfLines = 0;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
@@ -234,8 +271,11 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     if (indexPath.row == MOSAICCertificateRowCurrent) {
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-        cell.textLabel.text = @"Certificato attivo";
-        cell.detailTextLabel.text = MOSAICCertificateDescription() ?: @"Nessuno";
+        cell.textLabel.text = MOSAICL(@"settings.core.active_certificate");
+        cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+        cell.detailTextLabel.text = MOSAICCertificateDescription() ?: MOSAICL(@"common.none");
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+        cell.imageView.image = MOSAICLegacySettingsTile(@"checkmark.seal.fill", UIColor.systemGreenColor);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
@@ -243,16 +283,17 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (indexPath.row == MOSAICCertificateRowImport) {
-        cell.textLabel.text = @"Importa certificato…";
+        cell.textLabel.text = MOSAICL(@"settings.core.import_certificate");
         cell.textLabel.textColor = self.view.tintColor;
-        cell.imageView.image = [UIImage systemImageNamed:@"square.and.arrow.down"];
+        cell.imageView.image = MOSAICLegacySettingsTile(@"square.and.arrow.down.fill", UIColor.systemBlueColor);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
-    cell.textLabel.text = @"Rimuovi certificato importato";
+    cell.textLabel.text = MOSAICL(@"settings.core.remove_imported_certificate");
     cell.textLabel.textColor = UIColor.systemRedColor;
-    cell.imageView.image = [UIImage systemImageNamed:@"trash"];
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+    cell.imageView.image = MOSAICLegacySettingsTile(@"trash.fill", UIColor.systemRedColor);
     return cell;
 }
 
@@ -262,6 +303,9 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     if (self.category == MOSAICSettingsCategoryCredits) {
         if (indexPath.row == 1) {
             [self openURL:kGitHubProfileURL];
+        } else if (indexPath.row == 2) {
+            MosaicLegalNoticesController* legal = [[MosaicLegalNoticesController alloc] init];
+            [self.navigationController pushViewController:legal animated:YES];
         }
         return;
     }
@@ -344,8 +388,8 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     NSData* data = [NSData dataWithContentsOfURL:url];
     if (accessed) [url stopAccessingSecurityScopedResource];
     if (data.length == 0) {
-        [self showAlertWithTitle:@"Importazione fallita"
-                         message:@"Impossibile leggere il file selezionato."];
+        [self showAlertWithTitle:MOSAICL(@"settings.core.import_failed")
+                         message:MOSAICL(@"settings.core.unable_to_read_the_selected_file")];
         return;
     }
     self.pendingCertificateData = data;
@@ -354,22 +398,22 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
 
 - (void)promptForCertificatePassword {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Password del certificato"
-                         message:@"Inserisci la password del file PKCS#12."
+        alertControllerWithTitle:MOSAICL(@"settings.core.certificate_password")
+                         message:MOSAICL(@"settings.core.enter_the_pkcs_12_file_password")
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
         textField.secureTextEntry = YES;
-        textField.placeholder = @"Password";
+        textField.placeholder = MOSAICL(@"settings.core.password");
         textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:^(UIAlertAction* action) {
         (void)action;
         self.pendingCertificateData = nil;
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Importa"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"settings.core.import")
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -395,23 +439,23 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
             if (strongSelf == nil) return;
             strongSelf.view.userInteractionEnabled = YES;
             [strongSelf.tableView reloadData];
-            [strongSelf showAlertWithTitle:imported ? @"Certificato importato" : @"Importazione fallita"
+            [strongSelf showAlertWithTitle:imported ? MOSAICL(@"settings.core.certificate_imported") : MOSAICL(@"settings.core.import_failed")
                                    message:imported
-                                       ? @"Il nuovo certificato verrà usato per firmare i guest."
-                                       : (error.localizedDescription ?: @"Errore sconosciuto.")];
+                                       ? MOSAICL(@"settings.core.certificate_imported_message")
+                                       : (error.localizedDescription ?: MOSAICL(@"settings.core.unknown_error"))];
         });
     });
 }
 
 - (void)confirmRemoveImportedCertificate {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Rimuovere il certificato?"
-                         message:@"Mosaic tornerà al certificato integrato, se disponibile."
+        alertControllerWithTitle:MOSAICL(@"settings.core.remove_the_certificate")
+                         message:MOSAICL(@"settings.core.mosaic_will_fall_back_to_the_bundled_certifica")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Rimuovi"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.sources.remove")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -425,7 +469,7 @@ typedef NS_ENUM(NSInteger, MOSAICCertificateRow) {
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                              style:UIAlertActionStyleDefault
                                            handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];

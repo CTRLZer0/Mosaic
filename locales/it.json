@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "it",
+    "name": "Italian",
+    "native_name": "Italiano",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "Catalogo di riferimento. Le chiavi di traduzione sono stabili API; il codice del controller non deve mai contenere testo di fallback visibile all'utente."
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "Nascondi automaticamente",
+      "behavior": "Comportamento",
+      "behavior_title": "Comportamento del Dock",
+      "bottom": "In basso",
+      "left": "A sinistra",
+      "overlay": "Sovrapposizione",
+      "pinned": "Appuntato",
+      "position": "Posizione",
+      "position_title": "Posizione Dock",
+      "right": "Destra"
+    },
+    "footer": {
+      "dock": "Il Dock può essere visualizzato sul bordo sinistro, destro o inferiore. L'overlay fluttua sopra il desktop; Area di lavoro delle riserve bloccate.",
+      "icon_style": "Colorato utilizza Mosaic piastrelle; Il minimo utilizza simboli monocromatici; Il sistema mantiene i colori senza tessere. I loghi di backend rimangono autentici quando disponibili.",
+      "wallpaper": "Le immagini molto grandi vengono ridimensionate e compresse dal thread principale per limitare i costi di memoria e composizione."
+    },
+    "icon_style": {
+      "title": "Stile icona"
+    },
+    "reduce_motion": {
+      "title": "Riduci movimento"
+    },
+    "section": {
+      "desktop": "Desktop",
+      "dock": "Dock delle applicazioni",
+      "wallpaper": "Sfondo"
+    },
+    "theme": {
+      "automatic": "Automatico",
+      "dark": "Scuro",
+      "light": "Chiaro",
+      "title": "Tema"
+    },
+    "wallpaper": {
+      "blur": "Sfocatura",
+      "choose": "Scegli immagine…",
+      "current": "Sfondo corrente",
+      "dimming": "Oscuramento",
+      "restore": "Ripristina sfondo predefinito"
+    }
+  },
+  "common": {
+    "application": "Applicazione",
+    "architecture": "Architettura",
+    "back": "Indietro",
+    "cancel": "Annulla",
+    "clear": "Cancella",
+    "disabled": "Disabilitato",
+    "loading": "Caricamento…",
+    "no_results": "Nessun risultato",
+    "none": "Nessuno",
+    "ok": "OK",
+    "processing": "Elaborazione…",
+    "ready": "Pronto",
+    "search": "Cerca",
+    "status": "Stato",
+    "unknown": "sconosciuto"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "Reimposta dati"
+    },
+    "sources": {
+      "remove": "Rimuovi",
+      "sources": "Sorgenti"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic Hub account",
+      "summary": "Account e servizi esterni collegati a Mosaic.",
+      "title": "Account"
+    },
+    "appearance": {
+      "summary": "Tema, Dock e sfondo del desktop.",
+      "title": "Aspetto"
+    },
+    "compatibility": {
+      "summary": "Backend grafici e opzioni di compatibilità.",
+      "title": "Compatibilità"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — codice rilasciato sotto una licenza open source.",
+      "active_certificate": "Certificato attivo",
+      "certificate_imported": "Certificato importato",
+      "certificate_imported_message": "Il nuovo certificato verrà utilizzato per firmare gli ospiti.",
+      "certificate_password": "Password certificato",
+      "creator_and_maintainer": "Creatore e manutentore",
+      "credits": "Crediti",
+      "enter_the_pkcs_12_file_password": "Inserisci la password del file PKCS#12.",
+      "footer": {
+        "certificate": "Il certificato viene utilizzato per firmare le immagini AOT degli ospiti. Un certificato importato dall'utente ha la priorità sul certificato in bundle.",
+        "credits_full": "Grazie per aver utilizzato Mosaic. Il progetto è open source: segnalazioni, idee e contributi sono benvenuti."
+      },
+      "import": "Importa",
+      "import_certificate": "Importa certificato…",
+      "import_failed": "Importazione non riuscita",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic utilizzerà il certificato in bundle, se disponibile.",
+      "open_source_project": "Progetto Open Source",
+      "password": "Password",
+      "remove_imported_certificate": "Rimuovi certificato importato",
+      "remove_the_certificate": "Rimuovere il certificato?",
+      "signing_certificate": "Certificato di firma",
+      "unable_to_read_the_selected_file": "Impossibile leggere il file selezionato.",
+      "unknown_error": "Errore sconosciuto."
+    },
+    "credits": {
+      "summary": "Mosaic progetto, licenza e contributori.",
+      "title": "Crediti"
+    },
+    "developer": {
+      "summary": "Tracciamento, AOT debug e opzioni avanzate.",
+      "title": "Sviluppatore"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "Pacchetti attivi e risultati di validazione prodotti con lo stesso codec utilizzato dal runtime.",
+      "allow_mosaic_compatibility_studio_to_discover_": "Consenti a Mosaic Compatibility Studio di rilevare questo dispositivo e richiedere una sessione verificata.",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT salute dell'immagine, slot runner reali, quarantena/sanificazione e stato di isolamento.",
+      "available_foreground": "Disponibile mentre Mosaic è in primo piano",
+      "compatibility_packs": "Pacchetti di compatibilità",
+      "enable_device_lab": "Abilita Device Lab",
+      "encrypted_session": "Sessione crittografata",
+      "footer": {
+        "connection": "Se abilitato, Mosaic è visibile a Compatibility Studio sulla rete locale solo mentre l'app è in primo piano. Ogni nuovo Mac deve essere confermato manualmente sul dispositivo.",
+        "privacy": "Device Lab utilizza un identificatore casuale locale a Mosaic. Non espone l'UDID del dispositivo, il numero di serie o altri identificatori hardware persistenti."
+      },
+      "foreground_only": "Solo primo piano",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "Modello, iOS o iPadOS versione/build, CPU, RAM, conservazione, batteria e stato termico.",
+      "runtime_aot_and_runner": "Runtime, AOT e Runner",
+      "sections": {
+        "connection": "Connessione",
+        "security": "Sicurezza",
+        "shared_data": "Dati condivisi"
+      },
+      "summary": "Connessione sicura a Mosaic Compatibility Studio.",
+      "technical_environment": "Ambiente tecnico",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "L'ascoltatore si chiude quando Mosaic lascia il primo piano; nessun servizio diagnostico nascosto rimane in esecuzione in background.",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "Il Mac e il dispositivo mostrano lo stesso codice a 6 cifre prima che la sessione venga considerata attendibile.",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "La chiave di sessione è derivata con X25519/HKDF e i messaggi sono autenticati con ChaCha20-Poly1305 e numeri di sequenza.",
+      "title": "Device Lab",
+      "verify_on_both_screens": "Verifica su entrambi gli schermi"
+    },
+    "diagnostics": {
+      "summary": "Stato del runtime e strumenti diagnostici.",
+      "title": "Diagnostica"
+    },
+    "execution": {
+      "summary": "AOT preferenze di runtime e preparazione.",
+      "title": "Esecuzione"
+    },
+    "general": {
+      "cache_cleared": "Cache cancellata",
+      "clear_the_aot_cache": "Svuota la cache AOT?",
+      "compatibility": "Compatibilità",
+      "footer_compatibility": "Metal rimane il percorso preferito; altri backend sono fallback di compatibilità.",
+      "footer_developer": "Le opzioni diagnostiche possono aumentare il tempo di esecuzione e il sovraccarico della registrazione.",
+      "footer_execution": "Mosaic utilizza il percorso ARM64 AOT; la preparazione può essere eseguita in anticipo in background.",
+      "footer_general": "Il nome del terminale è solo un'identità dell'interfaccia locale e non modifica account o autorizzazioni.",
+      "graphics_backend_title": "Backend grafico",
+      "graphics_validation": "Convalida grafica",
+      "images_removed": {
+        "one": "%ld immagine rimossa.",
+        "other": "Immagini %ld rimosse."
+      },
+      "language": "Lingua",
+      "language_system": "Sistema",
+      "language_system_format": "Sistema (%@)",
+      "log_verbosity_title": "Verbosity registro",
+      "metal_preferred": "Metal (preferito)",
+      "mode_compatibility": "Compatibilità",
+      "mode_developer": "Sviluppatore",
+      "mode_execution": "Esecuzione",
+      "mode_general": "Generale",
+      "open_immediately": "Apri immediatamente",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "Prestazioni",
+      "preference": "Preferenza",
+      "prepared_images_will_be_removed_in_the_backgro": "Le immagini preparate verranno rimosse in background e ricreate al prossimo lancio.",
+      "restore_admin": "Ripristina amministratore",
+      "save": "Salva",
+      "show_details": "Mostra dettagli",
+      "summary": "Certificato di interazione, desktop, terminale e firma.",
+      "tap_an_app": "Tocca un'app",
+      "terminal_username": "Nome utente terminale",
+      "title": "Generale",
+      "used_only_in_the_terminal_prompt_letters_numbe": "Utilizzato solo nel prompt del terminale. Sono consentiti lettere, numeri, punti, trattini e trattini bassi.",
+      "validation_complete": "Completo",
+      "validation_disabled": "Disabilitato",
+      "validation_standard": "Standard",
+      "verbosity_detailed": "Traccia dettagliata",
+      "verbosity_minimal": "Minimo",
+      "verbosity_normal": "Normale",
+      "verbosity_trace": "",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "Colorato",
+      "minimal": "Minimo",
+      "system": "Sistema"
+    },
+    "legal": {
+      "full_license_not_bundled": "Per questo componente non è incluso separatamente il testo completo della licenza.",
+      "integration": "Integrazione",
+      "license": "Licenza",
+      "license_text": "Testo della licenza",
+      "origin": "Provenienza",
+      "registry_not_found": "Il registro delle licenze non è stato trovato nel bundle dell’app.",
+      "registry_unreadable": "Il registro delle licenze non è leggibile.",
+      "row_subtitle": "Software di terze parti, provenienza e testi di licenza",
+      "section_footer": "Questa lista è generata dalla matrice di provenienza mantenuta in docs/LICENSING.md. I testi completi delle licenze disponibili sono inclusi nel bundle dell’app.",
+      "section_header": "Software, componenti e riferimenti di terze parti",
+      "status": "Stato",
+      "title": "Licenze e attribuzioni",
+      "unable_to_load": "Impossibile caricare le attribuzioni"
+    },
+    "library": {
+      "aot_not_generated": "AOT Non generato",
+      "aot_ready": "AOT Pronto",
+      "aot_status": "AOT Stato",
+      "app_data": "Dati app",
+      "app_size": "Dimensioni app",
+      "application_count": {
+        "one": "%lu applicazione",
+        "other": "%lu applicazioni"
+      },
+      "calculating": "Calcolo in corso…",
+      "clear_cache": "Svuota cache",
+      "clear_cache_format": "Svuota cache (%@)",
+      "dialog": {
+        "cache_cleared": "Cache cancellata",
+        "cache_message": "Verranno eliminati solo il contenuto della cache e le directory temporanee nell'ambiente isolato. I documenti e le preferenze rimangono invariati.",
+        "cache_partially_cleared": "Cache parzialmente cancellata",
+        "cache_title": "Svuota la cache?",
+        "data_reset": "Ripristino dati",
+        "invalidate_message": "Verrà rimossa solo l'immagine preparata. Il bundle originale e i dati dell'app non vengono modificati.",
+        "invalidate_title": "Invalidare l'immagine AOT?",
+        "invalidated": "AOT Invalidato",
+        "isolated_data_recreated": "L'ambiente dati isolato è stato ricreato vuoto.",
+        "new_aot_ready": "La nuova immagine AOT è pronta.",
+        "operation_failed": "Operazione non riuscita",
+        "regenerate_failed": "Rigenerazione non riuscita",
+        "regenerate_message": "Mosaic invaliderà temporaneamente l'immagine corrente e ne genererà una nuova. Se si verifica un errore, tenterà di ripristinare l'immagine precedente.",
+        "regenerate_title": "Rigenerare l'immagine AOT?",
+        "regenerated": "AOT Rigenerato",
+        "regenerated_when_needed": "L'immagine verrà rigenerata quando necessario.",
+        "reset_data_message": "Questa operazione elimina l'intero ambiente dati isolato dell'app e non può essere annullata.",
+        "reset_data_title": "Reimpostare tutti i dati dell'app?",
+        "reset_failed": "Ripristino non riuscito",
+        "temporary_directories_cleaned": "Le directory temporanee dell'app sono state pulite.",
+        "unable_to_invalidate": "Impossibile invalidare l'immagine AOT corrente.",
+        "unable_to_remove_bundle": "Impossibile rimuovere il pacchetto dell'applicazione.",
+        "uninstall_failed": "Disinstallazione non riuscita",
+        "uninstall_message": "È possibile mantenere i dati isolati per una futura reinstallazione o anche rimuoverli. Se l'app è in esecuzione, chiudila prima dal Dock.",
+        "uninstall_title_format": "Disinstallare %@?",
+        "unknown_preparation_error": "Errore sconosciuto durante la preparazione di AOT."
+      },
+      "footer": {
+        "aot": "La rigenerazione forza una nuova immagine AOT. Invalida rimuove solo l'immagine corrente; verrà ricreato automaticamente al prossimo avvio o su richiesta.",
+        "application": "La disinstallazione rimuove il bundle dalla Libreria. Se l'app è in esecuzione, chiudila prima dal Dock.",
+        "cache": "Cancella cache rimuove solo le directory temporanee comuni. Reimposta dati rimuove l'intero ambiente dati isolato dell'app.",
+        "empty": "Le applicazioni importate appariranno qui e potranno essere gestite individualmente.",
+        "selection": "Seleziona un'app per gestirne l'immagine AOT, la cache, i dati isolati e le opzioni di disinstallazione."
+      },
+      "imported_bundle": "Bundle importato",
+      "invalidate": "Invalida",
+      "invalidate_aot": "Invalida AOT Immagine",
+      "regenerate": "Rigenera",
+      "regenerate_aot": "Rigenera AOT",
+      "reset_application_data": "Ripristina dati applicazione",
+      "search_applications": "Cerca applicazioni",
+      "sections": {
+        "aot_preparation": "AOT Preparazione",
+        "application": "Applicazione",
+        "cache_data": "Cache e dati",
+        "information": "Informazioni"
+      },
+      "summary": "Gestisci le applicazioni importate e la manutenzione per app.",
+      "title": "Libreria",
+      "uninstall": "Disinstalla",
+      "uninstall_and_remove_data": "Disinstalla e rimuovi dati",
+      "uninstall_application": "Disinstalla applicazione",
+      "version_format": "Versione %@"
+    },
+    "logs": {
+      "summary": "Visualizza e filtra i log generati da Mosaic.",
+      "title": "Registri"
+    },
+    "performance": {
+      "background_opacity": "Opacità sfondo",
+      "footer": {
+        "metrics": "FPS e l'intervallo di presentazione provengono dagli aggiornamenti pubblicati dall'ospite su Mosaic; FT non è un timer GPU interno. CPU e i dati della memoria provengono dal processo runner isolato.",
+        "mosaic": "Quando abilitato, aggiunge il processo Mosaic CPU e RAM come una riga separata, rendendo facile distinguere il sovraccarico in esecuzione dal costo dell'applicazione.",
+        "overlay": "L'opacità cambia solo lo sfondo, la sfocatura, il bordo e l'accento; il testo rimane completamente leggibile e può utilizzare un colore indipendente. La frequenza di aggiornamento controlla solo l'intervallo di aggiornamento visivo dell'HUD.",
+        "preview": "L'anteprima utilizza dati simulati. L'overlay reale rimane interamente all'esterno del framebuffer guest e non modifica il rendering dell'applicazione."
+      },
+      "guest_preview": "Anteprima ospite",
+      "overlay_background_opacity": "Opacità sfondo sovrapposizione",
+      "overlay_position": "Posizione sovrapposizione",
+      "overlay_text_color": "Colore testo sovrapposto",
+      "position": "Posizione",
+      "refresh_rate": "Aggiornamento HUD",
+      "sections": {
+        "app_metrics": "Metriche applicazione",
+        "mosaic": "Mosaic",
+        "overlay": "Sovrapposizione",
+        "preview": "Anteprima"
+      },
+      "show_mosaic_performance": "Mostra anche le prestazioni di Mosaic",
+      "show_overlay": "Mostra Overlay",
+      "style": "Stile",
+      "style_apple": "Apple",
+      "style_minimal": "Minimo",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD, metriche dell'applicazione e telemetria.",
+      "text_color": "Colore del Testo",
+      "text_color_amber": "Ambra",
+      "text_color_auto": "Automatico",
+      "text_color_cyan": "Ciano",
+      "text_color_green": "Verde",
+      "text_color_white": "Bianco",
+      "title": "Prestazioni"
+    },
+    "phone_home": {
+      "summary": "Organizza la schermata Home Mosaic su iPhone.",
+      "title": "Home iPhone"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ e dipendenze attivate.",
+      "all_up_to_date_format": "%lu pacchetti controllati: tutto è aggiornato.",
+      "available_components": "Componenti disponibili",
+      "available_format": "%lu pacchetti controllati · %lu disponibili.",
+      "check_catalogs_and_updates": "Controlla cataloghi e aggiornamenti",
+      "check_catalogs_to_view_versions_provenance_ins": "Controlla i cataloghi per visualizzare versioni, provenienza, installazioni e aggiornamenti.",
+      "checking_sources_manifests_and_versions": "Controllo delle sorgenti, dei manifest e delle versioni…",
+      "enabled_sources_contain_no_packages_compatible": "Le sorgenti abilitate non contengono pacchetti compatibili con iOS arm64.",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "I cataloghi HTTPS vengono utilizzati da Mosaic per individuare runtime, compilatori, SDK e utilità. La fonte ufficiale mantiene la priorità sui pacchetti riservati.",
+      "install_update": "Installa / Aggiorna",
+      "installed_available_format": "Installato: %@ · Disponibile: %@",
+      "installing_format": "Risoluzione delle dipendenze e installazione di %@ %@…",
+      "manage_sources": "Gestisci sorgenti",
+      "not_installed": "non installato",
+      "only_affects_ordering_and_recommendations_it_d": "Influisce solo sugli ordini e sui consigli. Non limita ciò che puoi installare.",
+      "ready_to_check_configured_sources": "Pronto per controllare le sorgenti configurate.",
+      "recommendation_profile": "Profilo dei consigli",
+      "restored_format": "%@ ripristinato alla versione %@.",
+      "rollback": "Rollback",
+      "rollback_failed": "Rollback del pacchetto non riuscito.",
+      "runtime_and_toolchain": "Runtime e Toolchain",
+      "source_format": "Sorgente: %@",
+      "source_summary_format": "%lu configurato · %lu attivo",
+      "source_summary_issues_format": "%lu configurato · %lu attivo · %lu con problemi",
+      "summary": "Runtime, toolchain, sorgenti e aggiornamenti.",
+      "title": "Runtime",
+      "updated": "Aggiornato"
+    },
+    "storage": {
+      "aot_cache": "AOT Cache",
+      "application_bundles": "Pacchetti di applicazioni",
+      "cache_cleared": "AOT Cache cancellata",
+      "calculating": "Calcolo in corso…",
+      "clear_global_aot_cache": "Cancella la cache globale AOT",
+      "clear_the_entire_aot_cache": "Cancella l'intera cache AOT?",
+      "distributed_in_bundles": "Distribuiti in bundle",
+      "footer": {
+        "overall": "Questa pagina gestisce l'archiviazione complessiva. Per le opzioni di AOT, cache, dati e disinstallazione per app, utilizza Impostazioni > Libreria.",
+        "usage": "L'utilizzo dello spazio di archiviazione viene calcolato da uno snapshot stabile della libreria dal thread principale."
+      },
+      "installed_applications": "Applicazioni installate",
+      "prepared_images_for_all_applications_will_be_r": "Le immagini preparate per tutte le applicazioni verranno rimosse in background. I bundle originali e i dati delle app non vengono modificati.",
+      "section": {
+        "maintenance": "Manutenzione globale",
+        "usage": "Utilizzo dello spazio di archiviazione"
+      },
+      "summary": "Utilizzo dello spazio di archiviazione e manutenzione della cache.",
+      "title": "Archiviazione"
+    },
+    "window": {
+      "forward": "Avanti"
+    }
+  }
+}

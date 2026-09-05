@@ -5,16 +5,25 @@
  *
  * Module: aggregate storage sizing and global maintenance UI.
  * Changelog:
+ * - 2026-09-04: refine storage rows, icons, typography and separators for the macOS Settings shell.
  * - 2026-08-29: move per-app Library management to its dedicated controller.
  * - 2026-08-28: snapshot library entries before background filesystem work.
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicStorageSettingsController.h"
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
+#import "MosaicSettingsIconStyle.h"
 
 #import "MosaicLibrary.h"
 #import "MosaicLibrarySettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
+
+static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
+    return MOSAICSettingsStyledIcon(symbol, color, MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+}
+
 
 @interface MosaicStorageSettingsController ()
 @property(nonatomic, assign) MOSAICStorageSettingsMode mode;
@@ -50,7 +59,11 @@ NS_ASSUME_NONNULL_BEGIN
         }
     }
 
-    self.title = @"Archiviazione";
+    self.title = MOSAICL(@"settings.storage.title");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    self.tableView.rowHeight = MOSAICAppleSettingsRowHeight();
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -114,22 +127,32 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? @"Utilizzo spazio" : @"Manutenzione globale";
+    return section == 0 ? MOSAICL(@"settings.storage.section.usage") : MOSAICL(@"settings.storage.section.maintenance");
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"Il calcolo dello spazio occupato usa uno snapshot stabile della libreria ed è eseguito fuori dalla main thread.";
+        return MOSAICL(@"settings.storage.footer.usage");
     }
-    return @"Questa pagina gestisce lo storage complessivo. Per AOT, cache, dati e disinstallazione di una singola app usa Impostazioni > Libreria.";
+    return MOSAICL(@"settings.storage.footer.overall");
 }
 
 - (UITableViewCell*)valueCellWithTitle:(NSString*)title value:(NSString*)value {
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.textLabel.text = title;
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
     cell.detailTextLabel.text = value;
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    if ([title isEqualToString:MOSAICL(@"settings.storage.installed_applications")]) {
+        cell.imageView.image = MOSAICStorageRowIcon(@"square.grid.2x2.fill", UIColor.systemBlueColor);
+    } else if ([title isEqualToString:MOSAICL(@"settings.storage.application_bundles")]) {
+        cell.imageView.image = MOSAICStorageRowIcon(@"internaldrive.fill", UIColor.systemIndigoColor);
+    } else {
+        cell.imageView.image = MOSAICStorageRowIcon(@"bolt.horizontal.circle.fill", UIColor.systemOrangeColor);
+    }
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -140,12 +163,12 @@ NS_ASSUME_NONNULL_BEGIN
     MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
     if (indexPath.section == 0) {
         if (indexPath.row == 0) {
-            return [self valueCellWithTitle:@"Applicazioni installate"
+            return [self valueCellWithTitle:MOSAICL(@"settings.storage.installed_applications")
                                       value:[NSString stringWithFormat:@"%lu", (unsigned long)manager.apps.count]];
         }
-        UITableViewCell* cell = [self valueCellWithTitle:@"Bundle applicazioni"
+        UITableViewCell* cell = [self valueCellWithTitle:MOSAICL(@"settings.storage.application_bundles")
                                                    value:self.loadingSize
-                                                       ? @"Calcolo…"
+                                                       ? MOSAICL(@"settings.storage.calculating")
                                                        : [MOSAICLibraryManager formattedSize:self.measuredSize]];
         if (self.loadingSize) {
             UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
@@ -157,14 +180,15 @@ NS_ASSUME_NONNULL_BEGIN
     }
 
     if (indexPath.row == 0) {
-        return [self valueCellWithTitle:@"Cache AOT"
-                                  value:@"Distribuita nei bundle"];
+        return [self valueCellWithTitle:MOSAICL(@"settings.storage.aot_cache")
+                                  value:MOSAICL(@"settings.storage.distributed_in_bundles")];
     }
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-    cell.textLabel.text = @"Svuota cache AOT globale";
-    cell.textLabel.textColor = self.view.tintColor;
-    cell.imageView.image = [UIImage systemImageNamed:@"trash.slash"];
+    cell.textLabel.text = MOSAICL(@"settings.storage.clear_global_aot_cache");
+    cell.textLabel.textColor = UIColor.systemRedColor;
+    cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+    cell.imageView.image = MOSAICStorageRowIcon(@"trash.slash.fill", UIColor.systemRedColor);
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     return cell;
 }
@@ -178,12 +202,12 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)confirmClearAOTCache {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Svuotare tutta la cache AOT?"
-                         message:@"Le immagini preparate di tutte le applicazioni verranno rimosse in background. I bundle originali e i dati delle app non vengono modificati."
+        alertControllerWithTitle:MOSAICL(@"settings.storage.clear_the_entire_aot_cache")
+                         message:MOSAICL(@"settings.storage.prepared_images_for_all_applications_will_be_r")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Svuota"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.clear")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -210,10 +234,10 @@ NS_ASSUME_NONNULL_BEGIN
             strongSelf.view.userInteractionEnabled = YES;
             [strongSelf beginSizeMeasurement];
             UIAlertController* done = [UIAlertController
-                alertControllerWithTitle:@"Cache AOT svuotata"
-                                 message:[NSString stringWithFormat:@"%ld immagini rimosse.", (long)removed]
+                alertControllerWithTitle:MOSAICL(@"settings.storage.cache_cleared")
+                                 message:[NSString stringWithFormat:MOSAICLocalizedPluralString(@"settings.general.images_removed", removed), (long)removed]
                           preferredStyle:UIAlertControllerStyleAlert];
-            [done addAction:[UIAlertAction actionWithTitle:@"OK"
+            [done addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                      style:UIAlertActionStyleDefault
                                                    handler:nil]];
             [strongSelf presentViewController:done animated:YES completion:nil];

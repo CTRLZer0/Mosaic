@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: live preview and persisted controls for the per-application performance HUD.
  * Changelog:
+ * - 2026-09-04: align HUD settings rows, controls, borders and icon tiles with the macOS Settings visual language.
  * - 2026-08-30: add independent background-opacity slider and text-color selector with live preview.
  * - 2026-08-30: avoid a duplicate preview reload after preference notifications.
  * - 2026-08-30: describe FT as presentation interval rather than GPU execution time.
@@ -13,11 +14,40 @@
  */
 #import "MosaicPerformanceSettingsController.h"
 
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
 #import "MosaicPerformanceHUD.h"
+#import "MosaicSettingsIconStyle.h"
 
 #include <math.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+
+static UIImage* MOSAICPerformanceRowIcon(NSString* rowKey) {
+    static NSDictionary<NSString*, NSArray*>* map;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        map = @{
+            @"settings.performance.show_overlay" : @[ @"rectangle.inset.filled", UIColor.systemBlueColor ],
+            @"settings.performance.metric.fps" : @[ @"speedometer", UIColor.systemGreenColor ],
+            @"settings.performance.metric.frame_interval" : @[ @"waveform.path.ecg", UIColor.systemOrangeColor ],
+            @"settings.performance.metric.guest_cpu" : @[ @"cpu.fill", UIColor.systemPurpleColor ],
+            @"settings.performance.metric.guest_ram" : @[ @"memorychip.fill", UIColor.systemIndigoColor ],
+            @"settings.performance.metric.available_memory" : @[ @"gauge.with.dots.needle.33percent", UIColor.systemTealColor ],
+            @"settings.performance.metric.runner_generation" : @[ @"shippingbox.fill", UIColor.systemBlueColor ],
+            @"settings.performance.show_mosaic_performance" : @[ @"m.square.fill", UIColor.systemGrayColor ],
+            @"settings.performance.style" : @[ @"paintpalette.fill", UIColor.systemPurpleColor ],
+            @"settings.performance.position" : @[ @"square.grid.2x2.fill", UIColor.systemIndigoColor ],
+            @"settings.performance.background_opacity" : @[ @"circle.lefthalf.filled", UIColor.systemGrayColor ],
+            @"settings.performance.text_color" : @[ @"textformat", UIColor.systemBlueColor ],
+            @"settings.performance.refresh_rate" : @[ @"arrow.clockwise.circle.fill", UIColor.systemTealColor ],
+        };
+    });
+    NSArray* style = map[rowKey];
+    if (style.count != 2) return nil;
+    return MOSAICSettingsStyledIcon(style[0], style[1], MOSAICAppleSettingsIconTileSize(), MOSAICAppleSettingsIconSymbolSize());
+}
 
 static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{
@@ -62,8 +92,10 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     MOSAICRegisterPerformanceSettingsDefaults();
-    self.title = @"Prestazioni";
-    self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
+    self.title = MOSAICL(@"settings.performance.title");
+    self.tableView.backgroundColor = UIColor.clearColor;
+    self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
+    if (@available(iOS 15.0, *)) self.tableView.sectionHeaderTopPadding = 8.0;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 56.0;
 }
@@ -86,10 +118,10 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
 - (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch (section) {
-        case 0: return @"Anteprima";
-        case 1: return @"Overlay";
-        case 2: return @"Metriche applicazione";
-        default: return @"Mosaic";
+        case 0: return MOSAICL(@"settings.performance.sections.preview");
+        case 1: return MOSAICL(@"settings.performance.sections.overlay");
+        case 2: return MOSAICL(@"settings.performance.sections.app_metrics");
+        default: return MOSAICL(@"settings.performance.sections.mosaic");
     }
 }
 
@@ -97,13 +129,13 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     (void)tableView;
     switch (section) {
         case 0:
-            return @"L'anteprima usa dati simulati. L'overlay reale resta completamente fuori dal framebuffer del guest e non modifica il rendering dell'applicazione.";
+            return MOSAICL(@"settings.performance.footer.preview");
         case 1:
-            return @"L'opacità modifica solo sfondo, blur, bordo e accento: il testo resta pienamente leggibile e può avere un colore indipendente. La frequenza regola solo l'aggiornamento visivo dell'HUD.";
+            return MOSAICL(@"settings.performance.footer.overlay");
         case 2:
-            return @"FPS e intervallo di presentazione derivano dagli aggiornamenti pubblicati dal guest verso Mosaic; FT non è un timer GPU interno. CPU e memoria arrivano dal processo runner isolato.";
+            return MOSAICL(@"settings.performance.footer.metrics");
         default:
-            return @"Se attivo, aggiunge CPU e RAM del processo Mosaic come riga separata, così è facile distinguere il costo del runtime da quello dell'applicazione.";
+            return MOSAICL(@"settings.performance.footer.mosaic");
     }
 }
 
@@ -111,7 +143,7 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     if (indexPath.section == 0) return [self previewCell];
     if (indexPath.section == 1) {
         switch (indexPath.row) {
-            case 0: return [self switchCellWithTitle:@"Mostra overlay" key:MOSAICPerformanceHUDEnabledKey];
+            case 0: return [self switchCellWithTitle:MOSAICL(@"settings.performance.show_overlay") iconKey:@"settings.performance.show_overlay" key:MOSAICPerformanceHUDEnabledKey];
             case 1: return [self styleCell];
             case 2: return [self positionCell];
             case 3: return [self opacityCell];
@@ -124,19 +156,20 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
         static dispatch_once_t onceToken;
         dispatch_once(&onceToken, ^{
             rows = @[
-                @[ @"FPS", MOSAICPerformanceHUDShowFPSKey ],
-                @[ @"Intervallo frame", MOSAICPerformanceHUDShowFrameTimeKey ],
-                @[ @"CPU guest", MOSAICPerformanceHUDShowGuestCPUKey ],
-                @[ @"RAM guest", MOSAICPerformanceHUDShowGuestMemoryKey ],
-                @[ @"Memoria disponibile", MOSAICPerformanceHUDShowAvailableMemoryKey ],
-                @[ @"Runner / generazione", MOSAICPerformanceHUDShowRunnerKey ],
+                @[ @"settings.performance.metric.fps", MOSAICPerformanceHUDShowFPSKey ],
+                @[ @"settings.performance.metric.frame_interval", MOSAICPerformanceHUDShowFrameTimeKey ],
+                @[ @"settings.performance.metric.guest_cpu", MOSAICPerformanceHUDShowGuestCPUKey ],
+                @[ @"settings.performance.metric.guest_ram", MOSAICPerformanceHUDShowGuestMemoryKey ],
+                @[ @"settings.performance.metric.available_memory", MOSAICPerformanceHUDShowAvailableMemoryKey ],
+                @[ @"settings.performance.metric.runner_generation", MOSAICPerformanceHUDShowRunnerKey ],
             ];
         });
         NSArray<NSString*>* item = rows[(NSUInteger)indexPath.row];
-        return [self switchCellWithTitle:item[0] key:item[1]];
+        return [self switchCellWithTitle:MOSAICL(item[0]) iconKey:item[0] key:item[1]];
     }
-    return [self switchCellWithTitle:@"Mostra anche le prestazioni di Mosaic"
-                                 key:MOSAICPerformanceHUDShowMosaicKey];
+    return [self switchCellWithTitle:MOSAICL(@"settings.performance.show_mosaic_performance")
+                              iconKey:@"settings.performance.show_mosaic_performance"
+                                  key:MOSAICPerformanceHUDShowMosaicKey];
 }
 
 - (UITableViewCell*)previewCell {
@@ -147,16 +180,18 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     UIView* canvas = [[UIView alloc] initWithFrame:CGRectZero];
     canvas.translatesAutoresizingMaskIntoConstraints = NO;
     canvas.backgroundColor = [UIColor colorWithRed:0.055 green:0.06 blue:0.07 alpha:1.0];
-    canvas.layer.cornerRadius = 16.0;
+    canvas.layer.cornerRadius = MOSAICAppleRadiusControl();
+    canvas.layer.borderWidth = 0.6;
+    canvas.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.35].CGColor;
     canvas.layer.cornerCurve = kCACornerCurveContinuous;
     canvas.clipsToBounds = YES;
     [cell.contentView addSubview:canvas];
 
     UILabel* hint = [[UILabel alloc] initWithFrame:CGRectZero];
     hint.translatesAutoresizingMaskIntoConstraints = NO;
-    hint.text = @"Guest preview";
-    hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.22];
-    hint.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    hint.text = MOSAICL(@"settings.performance.guest_preview");
+    hint.textColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    hint.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold];
     [canvas addSubview:hint];
 
     MosaicPerformanceHUDView* preview = [[MosaicPerformanceHUDView alloc] initWithAppName:@"FreeCAD" previewMode:YES];
@@ -178,32 +213,48 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     return cell;
 }
 
-- (UITableViewCell*)switchCellWithTitle:(NSString*)title key:(NSString*)key {
+- (UITableViewCell*)switchCellWithTitle:(NSString*)title iconKey:(NSString*)iconKey key:(NSString*)key {
     UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.textLabel.text = title;
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.textLabel.font = MOSAICAppleFontBody();
+    cell.imageView.image = MOSAICPerformanceRowIcon(iconKey);
     MOSAICPerformanceSettingSwitch* toggle = [[MOSAICPerformanceSettingSwitch alloc] initWithFrame:CGRectZero];
     toggle.defaultsKey = key;
     toggle.on = [NSUserDefaults.standardUserDefaults boolForKey:key];
+    toggle.transform = CGAffineTransformMakeScale(MOSAICAppleCompactControlScale(), MOSAICAppleCompactControlScale());
     [toggle addTarget:self action:@selector(toggleChanged:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView = toggle;
     return cell;
 }
 
-- (UITableViewCell*)segmentedCellWithTitle:(NSString*)title control:(UISegmentedControl*)control {
+- (UITableViewCell*)segmentedCellWithTitle:(NSString*)title iconKey:(NSString*)iconKey control:(UISegmentedControl*)control {
     UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UIImageView* icon = [[UIImageView alloc] initWithImage:MOSAICPerformanceRowIcon(iconKey)];
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    [icon.widthAnchor constraintEqualToConstant:26.0].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:26.0].active = YES;
     UILabel* label = [[UILabel alloc] initWithFrame:CGRectZero];
     label.translatesAutoresizingMaskIntoConstraints = NO;
     label.text = title;
-    label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    label.font = MOSAICAppleFontBody();
     label.adjustsFontForContentSizeCategory = YES;
+    UIStackView* heading = [[UIStackView alloc] initWithArrangedSubviews:@[ icon, label ]];
+    heading.axis = UILayoutConstraintAxisHorizontal;
+    heading.spacing = MOSAICAppleSpacingS();
+    heading.alignment = UIStackViewAlignmentCenter;
     control.translatesAutoresizingMaskIntoConstraints = NO;
-    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[ label, control ]];
+    control.selectedSegmentTintColor = UIColor.tertiarySystemFillColor;
+    [control setTitleTextAttributes:@{ NSFontAttributeName : [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium] }
+                            forState:UIControlStateNormal];
+    control.layer.cornerCurve = kCACornerCurveContinuous;
+    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[ heading, control ]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 9.0;
+    stack.spacing = 8.0;
     [cell.contentView addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],
@@ -215,31 +266,40 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
 }
 
 - (UITableViewCell*)styleCell {
-    UISegmentedControl* control = [[UISegmentedControl alloc] initWithItems:@[ @"NVIDIA", @"Apple", @"Minimal" ]];
+    UISegmentedControl* control = [[UISegmentedControl alloc] initWithItems:@[ MOSAICL(@"settings.performance.style_nvidia"), MOSAICL(@"settings.performance.style_apple"), MOSAICL(@"settings.performance.style_minimal") ]];
     NSInteger selected = [NSUserDefaults.standardUserDefaults integerForKey:MOSAICPerformanceHUDStyleKey];
     control.selectedSegmentIndex = MIN(MAX(selected, 0), 2);
     [control addTarget:self action:@selector(styleChanged:) forControlEvents:UIControlEventValueChanged];
-    return [self segmentedCellWithTitle:@"Stile" control:control];
+    return [self segmentedCellWithTitle:MOSAICL(@"settings.performance.style") iconKey:@"settings.performance.style" control:control];
 }
 
 - (UITableViewCell*)positionCell {
     UISegmentedControl* control = [[UISegmentedControl alloc] initWithItems:@[ @"↖︎", @"↗︎", @"↙︎", @"↘︎" ]];
     NSInteger selected = [NSUserDefaults.standardUserDefaults integerForKey:MOSAICPerformanceHUDPositionKey];
     control.selectedSegmentIndex = MIN(MAX(selected, 0), 3);
-    control.accessibilityLabel = @"Posizione overlay";
+    control.accessibilityLabel = MOSAICL(@"settings.performance.overlay_position");
     [control addTarget:self action:@selector(positionChanged:) forControlEvents:UIControlEventValueChanged];
-    return [self segmentedCellWithTitle:@"Posizione" control:control];
+    return [self segmentedCellWithTitle:MOSAICL(@"settings.performance.position") iconKey:@"settings.performance.position" control:control];
 }
 
 - (UITableViewCell*)opacityCell {
     UITableViewCell* cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
+    UIImageView* opacityIcon = [[UIImageView alloc] initWithImage:MOSAICPerformanceRowIcon(@"settings.performance.background_opacity")];
+    opacityIcon.translatesAutoresizingMaskIntoConstraints = NO;
+    opacityIcon.contentMode = UIViewContentModeScaleAspectFit;
+    [opacityIcon.widthAnchor constraintEqualToConstant:26.0].active = YES;
+    [opacityIcon.heightAnchor constraintEqualToConstant:26.0].active = YES;
     UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"Opacità sfondo";
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    title.text = MOSAICL(@"settings.performance.background_opacity");
+    title.font = MOSAICAppleFontBody();
     title.adjustsFontForContentSizeCategory = YES;
+    UIStackView* titleRow = [[UIStackView alloc] initWithArrangedSubviews:@[ opacityIcon, title ]];
+    titleRow.axis = UILayoutConstraintAxisHorizontal;
+    titleRow.spacing = MOSAICAppleSpacingS();
+    titleRow.alignment = UIStackViewAlignmentCenter;
 
     UILabel* value = [[UILabel alloc] initWithFrame:CGRectZero];
     value.translatesAutoresizingMaskIntoConstraints = NO;
@@ -255,7 +315,7 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     CGFloat stored = (CGFloat)[NSUserDefaults.standardUserDefaults doubleForKey:MOSAICPerformanceHUDOpacityKey];
     slider.value = (float)MIN(MAX(stored, 0.20), 1.0);
     slider.valueLabel = value;
-    slider.accessibilityLabel = @"Opacità dello sfondo dell'overlay";
+    slider.accessibilityLabel = MOSAICL(@"settings.performance.overlay_background_opacity");
     value.text = [NSString stringWithFormat:@"%.0f%%", slider.value * 100.0f];
     [slider addTarget:self action:@selector(opacityChanged:) forControlEvents:UIControlEventValueChanged];
 
@@ -265,7 +325,7 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     sliderRow.spacing = 12.0;
     sliderRow.alignment = UIStackViewAlignmentCenter;
 
-    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[ title, sliderRow ]];
+    UIStackView* stack = [[UIStackView alloc] initWithArrangedSubviews:@[ titleRow, sliderRow ]];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 8.0;
@@ -283,12 +343,12 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
 
 - (UITableViewCell*)textColorCell {
     UISegmentedControl* control = [[UISegmentedControl alloc]
-        initWithItems:@[ @"Auto", @"Bianco", @"Verde", @"Ciano", @"Ambra" ]];
+        initWithItems:@[ MOSAICL(@"settings.performance.text_color_auto"), MOSAICL(@"settings.performance.text_color_white"), MOSAICL(@"settings.performance.text_color_green"), MOSAICL(@"settings.performance.text_color_cyan"), MOSAICL(@"settings.performance.text_color_amber") ]];
     NSInteger selected = [NSUserDefaults.standardUserDefaults integerForKey:MOSAICPerformanceHUDTextColorKey];
     control.selectedSegmentIndex = MIN(MAX(selected, 0), 4);
-    control.accessibilityLabel = @"Colore del testo dell'overlay";
+    control.accessibilityLabel = MOSAICL(@"settings.performance.overlay_text_color");
     [control addTarget:self action:@selector(textColorChanged:) forControlEvents:UIControlEventValueChanged];
-    return [self segmentedCellWithTitle:@"Colore testo" control:control];
+    return [self segmentedCellWithTitle:MOSAICL(@"settings.performance.text_color") iconKey:@"settings.performance.text_color" control:control];
 }
 
 - (UITableViewCell*)refreshRateCell {
@@ -296,7 +356,7 @@ static void MOSAICRegisterPerformanceSettingsDefaults(void) {
     NSInteger rate = [NSUserDefaults.standardUserDefaults integerForKey:MOSAICPerformanceHUDRefreshRateKey];
     control.selectedSegmentIndex = rate == 1 ? 0 : (rate == 4 ? 2 : 1);
     [control addTarget:self action:@selector(refreshRateChanged:) forControlEvents:UIControlEventValueChanged];
-    return [self segmentedCellWithTitle:@"Aggiornamento HUD" control:control];
+    return [self segmentedCellWithTitle:MOSAICL(@"settings.performance.refresh_rate") iconKey:@"settings.performance.refresh_rate" control:control];
 }
 
 - (void)toggleChanged:(MOSAICPerformanceSettingSwitch*)toggle {

@@ -1,0 +1,396 @@
+{
+  "_meta": {
+    "schema": 1,
+    "code": "zh-Hans",
+    "name": "Chinese (Simplified)",
+    "native_name": "简体中文",
+    "direction": "ltr",
+    "revision": 1,
+    "authors": [
+      "Mosaic contributors"
+    ],
+    "note": "参考目录。 翻译键稳定API； 控制器代码绝不能包含用户可见的后备文本。"
+  },
+  "appearance": {
+    "dock": {
+      "auto_hide": "自动隐藏",
+      "behavior": "行为",
+      "behavior_title": "停靠行为",
+      "bottom": "底部",
+      "left": "左",
+      "overlay": "覆盖",
+      "pinned": "固定",
+      "position": "位置",
+      "position_title": "Dock 位置",
+      "right": "右"
+    },
+    "footer": {
+      "dock": "Dock 可以出现在左侧、右侧或底部边缘。 覆盖浮在桌面上方； 固定保留工作区。",
+      "icon_style": "多彩使用 Mosaic 瓷砖； 最少使用单色符号； 系统保持颜色而无需平铺。 后端徽标在可用时保持真实。",
+      "wallpaper": "非常大的图像在主线程中调整大小和压缩，以限制内存和合成成本。"
+    },
+    "icon_style": {
+      "title": "# 图标样式"
+    },
+    "reduce_motion": {
+      "title": "减少运动"
+    },
+    "section": {
+      "desktop": "桌面",
+      "dock": "应用程序 Dock",
+      "wallpaper": "壁纸"
+    },
+    "theme": {
+      "automatic": "自动",
+      "dark": "深色",
+      "light": "浅色",
+      "title": "主题"
+    },
+    "wallpaper": {
+      "blur": "模糊",
+      "choose": "选择图像...",
+      "current": "当前壁纸",
+      "dimming": "调光",
+      "restore": "恢复默认壁纸"
+    }
+  },
+  "common": {
+    "application": "应用程序",
+    "architecture": "架构",
+    "back": "返回",
+    "cancel": "取消",
+    "clear": "清除",
+    "disabled": "已禁用",
+    "loading": "正在加载...",
+    "no_results": "无结果",
+    "none": "无",
+    "ok": "OK",
+    "processing": "正在处理...",
+    "ready": "已就绪",
+    "search": "搜索",
+    "status": "状态",
+    "unknown": "未知"
+  },
+  "library": {
+    "detail": {
+      "reset_data": "重置数据"
+    },
+    "sources": {
+      "remove": "删除",
+      "sources": "源"
+    }
+  },
+  "settings": {
+    "account": {
+      "subtitle": "Mosaic 帐户中心",
+      "summary": "连接到 Mosaic 的帐户和外部服务。",
+      "title": "帐户"
+    },
+    "appearance": {
+      "summary": "主题、Dock 和桌面壁纸。",
+      "title": "外观"
+    },
+    "compatibility": {
+      "summary": "图形后端和兼容性选项。",
+      "title": "兼容性"
+    },
+    "core": {
+      "2026_seregonwar_code_released_under_an_open_so": "© 2026 seregonwar — 根据开源许可证发布的代码。",
+      "active_certificate": "活动证书",
+      "certificate_imported": "证书已导入",
+      "certificate_imported_message": "新证书将用于为来宾签名。",
+      "certificate_password": "证书密码",
+      "creator_and_maintainer": "创建者和维护者",
+      "credits": "# 积分",
+      "enter_the_pkcs_12_file_password": "# 输入 PKCS#12 文件密码。",
+      "footer": {
+        "certificate": "该证书用于签署来宾 AOT 图像。 用户导入的证书优先于捆绑的证书。",
+        "credits_full": "感谢您使用 Mosaic。 该项目是开源的：欢迎报告、想法和贡献。"
+      },
+      "import": "导入",
+      "import_certificate": "导入证书...",
+      "import_failed": "导入失败",
+      "mosaic_will_fall_back_to_the_bundled_certifica": "Mosaic 将回退到捆绑证书（如果可用）。",
+      "open_source_project": "开源项目",
+      "password": "密码",
+      "remove_imported_certificate": "删除导入的证书",
+      "remove_the_certificate": "删除证书？",
+      "signing_certificate": "签名证书",
+      "unable_to_read_the_selected_file": "无法读取所选文件。",
+      "unknown_error": "未知错误。"
+    },
+    "credits": {
+      "summary": "Mosaic 项目、许可证和贡献者。",
+      "title": "# 积分"
+    },
+    "developer": {
+      "summary": "跟踪、AOT 调试和高级选项。",
+      "title": "开发人员"
+    },
+    "device_lab": {
+      "active_packs_and_validation_results_produced_wit": "使用运行时使用的相同编解码器生成的活动包和验证结果。",
+      "allow_mosaic_compatibility_studio_to_discover_": "允许 Mosaic Compatibility Studio 发现此设备并请求经过验证的会话。",
+      "aot_image_health_real_runner_slots_quarantine_sa": "AOT 映像运行状况、真实运行程序槽位、隔离/清理和隔离状态。",
+      "available_foreground": "# 当 Mosaic 位于前台时可用",
+      "compatibility_packs": "兼容包",
+      "enable_device_lab": "启用设备实验室",
+      "encrypted_session": "加密会话",
+      "footer": {
+        "connection": "启用后，仅当应用程序位于前台时，Mosaic 对本地网络上的 Compatibility Studio 可见。 每台新 Mac 都必须在设备上手动确认。",
+        "privacy": "# 设备实验室使用 Mosaic 本地的随机标识符。 它不会公开设备 UDID、序列号或其他持久硬件标识符。"
+      },
+      "foreground_only": "仅前台",
+      "model_ios_or_ipados_version_build_cpu_ram_storag": "型号、iOS 或 iPadOS 版本/版本、CPU、RAM、存储、电池和热状态。",
+      "runtime_aot_and_runner": "运行时、AOT 和运行程序",
+      "sections": {
+        "connection": "连接",
+        "security": "安全性",
+        "shared_data": "共享数据"
+      },
+      "summary": "与 Mosaic Compatibility Studio 的安全连接。",
+      "technical_environment": "技术环境",
+      "the_listener_closes_when_mosaic_leaves_the_foreg": "当 Mosaic 离开前台时，侦听器关闭； 没有隐藏的诊断服务仍在后台运行。",
+      "the_mac_and_device_show_the_same_6_digit_code_be": "在会话受信任之前，Mac 和设备会显示相同的 6 位数代码。",
+      "the_session_key_is_derived_with_x25519_hkdf_and_": "会话密钥由 X25519/HKDF 派生，消息通过 ChaCha20-Poly1305 和序列号进行身份验证。",
+      "title": "设备实验室",
+      "verify_on_both_screens": "在两个屏幕上进行验证"
+    },
+    "diagnostics": {
+      "summary": "运行时状态和诊断工具。",
+      "title": "诊断"
+    },
+    "execution": {
+      "summary": "AOT 运行时和准备首选项。",
+      "title": "执行"
+    },
+    "general": {
+      "cache_cleared": "缓存已清除",
+      "clear_the_aot_cache": "清除 AOT 缓存？",
+      "compatibility": "兼容性",
+      "footer_compatibility": "Metal 仍然是首选路径； 其他后端是兼容性回退。",
+      "footer_developer": "诊断选项会增加运行时间和日志记录开销。",
+      "footer_execution": "Mosaic 使用 ARM64 AOT 路径； 可以在后台提前进行准备。",
+      "footer_general": "终端名称只是本地接口标识，不会更改帐户或权限。",
+      "graphics_backend_title": "图形后端",
+      "graphics_validation": "图形验证",
+      "images_removed": {
+        "one": "%ld 图像已删除。",
+        "other": "%ld 图像已删除。"
+      },
+      "language": "语言",
+      "language_system": "系统",
+      "language_system_format": "系统 (%@)",
+      "log_verbosity_title": "日志详细程度",
+      "metal_preferred": "Metal （首选）",
+      "mode_compatibility": "兼容性",
+      "mode_developer": "开发人员",
+      "mode_execution": "执行",
+      "mode_general": "常规",
+      "open_immediately": "立即打开",
+      "opengl_angle": "OpenGL / ANGLE",
+      "performance": "性能",
+      "preference": "首选项",
+      "prepared_images_will_be_removed_in_the_backgro": "准备好的图像将在后台删除并在下次启动时重新创建。",
+      "restore_admin": "恢复管理员",
+      "save": "保存",
+      "show_details": "显示详细信息",
+      "summary": "交互、桌面、终端和签名证书。",
+      "tap_an_app": "点击应用程序",
+      "terminal_username": "终端用户名",
+      "title": "常规",
+      "used_only_in_the_terminal_prompt_letters_numbe": "仅在终端提示符中使用。 允许使用字母、数字、句点、连字符和下划线。",
+      "validation_complete": "完整",
+      "validation_disabled": "已禁用",
+      "validation_standard": "标准",
+      "verbosity_detailed": "详细",
+      "verbosity_minimal": "最小",
+      "verbosity_normal": "正常",
+      "verbosity_trace": "跟踪",
+      "vulkan_moltenvk": "Vulkan / MoltenVK"
+    },
+    "icon_style": {
+      "colorful": "多彩",
+      "minimal": "最小",
+      "system": "系统"
+    },
+    "legal": {
+      "full_license_not_bundled": "此组件未单独打包完整的许可证文本。",
+      "integration": "集成方式",
+      "license": "许可证",
+      "license_text": "许可证全文",
+      "origin": "来源",
+      "registry_not_found": "在应用包中未找到许可证登记文件。",
+      "registry_unreadable": "无法读取许可证登记文件。",
+      "row_subtitle": "第三方软件、来源及许可证全文",
+      "section_footer": "此列表根据 docs/LICENSING.md 中维护的来源矩阵生成。可用的完整许可证文本已包含在应用包中。",
+      "section_header": "第三方软件、组件与参考来源",
+      "status": "状态",
+      "title": "许可证与归属声明",
+      "unable_to_load": "无法加载归属声明"
+    },
+    "library": {
+      "aot_not_generated": "AOT 未生成",
+      "aot_ready": "AOT 已准备好",
+      "aot_status": "AOT 状态",
+      "app_data": "应用程序数据",
+      "app_size": "应用程序大小",
+      "application_count": {
+        "one": "%lu 应用程序",
+        "other": "%lu 应用程序"
+      },
+      "calculating": "正在计算...",
+      "clear_cache": "清除缓存",
+      "clear_cache_format": "清除缓存 (%@)",
+      "dialog": {
+        "cache_cleared": "缓存已清除",
+        "cache_message": "# 只会删除隔离环境中的缓存和临时目录的内容。 文件和首选项保持不变。",
+        "cache_partially_cleared": "缓存部分清除",
+        "cache_title": "清除缓存？",
+        "data_reset": "数据重置",
+        "invalidate_message": "仅删除准备好的图像。 原始捆绑包和应用程序数据不会被修改。",
+        "invalidate_title": "# 使 AOT 图像无效？",
+        "invalidated": "AOT 无效",
+        "isolated_data_recreated": "隔离数据环境已重新创建为空。",
+        "new_aot_ready": "新的 AOT 图像已准备就绪。",
+        "operation_failed": "操作失败",
+        "regenerate_failed": "再生失败",
+        "regenerate_message": "Mosaic 将暂时使当前映像失效并生成新映像。 如果发生错误，它将尝试恢复以前的图像。",
+        "regenerate_title": "重新生成 AOT 图像？",
+        "regenerated": "AOT 重新生成",
+        "regenerated_when_needed": "图像将在需要时重新生成。",
+        "reset_data_message": "此操作将删除应用程序的整个隔离数据环境，并且无法撤消。",
+        "reset_data_title": "# 重置所有应用程序数据？",
+        "reset_failed": "重置失败",
+        "temporary_directories_cleaned": "应用程序临时目录已清理。",
+        "unable_to_invalidate": "无法使当前 AOT 图像无效。",
+        "unable_to_remove_bundle": "无法删除应用程序包。",
+        "uninstall_failed": "# 卸载失败",
+        "uninstall_message": "您可以保留隔离数据以供将来重新安装或删除。 如果应用程序正在运行，请先从 Dock 中退出。",
+        "uninstall_title_format": "卸载%@？",
+        "unknown_preparation_error": "AOT 准备期间发生未知错误。"
+      },
+      "footer": {
+        "aot": "重新生成强制生成新的 AOT 映像。 无效仅删除当前图像； 它将在下次启动时或根据请求自动重新创建。",
+        "application": "卸载将从库中删除捆绑包。 如果应用程序正在运行，请先从 Dock 中退出。",
+        "cache": "清除缓存仅删除常见的临时目录。 重置数据会删除应用程序的整个隔离数据环境。",
+        "empty": "导入的应用程序将出现在此处，并且可以单独管理。",
+        "selection": "选择一个应用程序来管理其 AOT 图像、缓存、隔离数据和卸载选项。"
+      },
+      "imported_bundle": "导入捆绑包",
+      "invalidate": "无效",
+      "invalidate_aot": "使 AOT 图像",
+      "regenerate": "重新生成",
+      "regenerate_aot": "重新生成 __MOSAICSEP### 重新生成 AOT",
+      "reset_application_data": "重置应用程序数据",
+      "search_applications": "搜索应用程序",
+      "sections": {
+        "aot_preparation": "AOT 准备",
+        "application": "应用程序",
+        "cache_data": "缓存和数据",
+        "information": "信息"
+      },
+      "summary": "管理导入的应用程序和每个应用程序的维护。",
+      "title": "库",
+      "uninstall": "卸载",
+      "uninstall_and_remove_data": "卸载并删除数据",
+      "uninstall_application": "卸载应用程序",
+      "version_format": "版本 %@"
+    },
+    "logs": {
+      "summary": "查看和过滤由 Mosaic 生成的日志。",
+      "title": "日志"
+    },
+    "performance": {
+      "background_opacity": "背景不透明度",
+      "footer": {
+        "metrics": "FPS 和演示间隔来自访客发布到 Mosaic 的更新； FT 不是内部 GPU 计时器。 CPU 和内存数据来自隔离的运行器进程。",
+        "mosaic": "启用后，将 Mosaic 进程 CPU 和 RAM 添加为单独的行，从而可以轻松区分运行时开销和应用程序成本。",
+        "overlay": "不透明度仅改变背景、模糊、边框和强调； 文本保持完全可读并且可以使用独立的颜色。 刷新率仅控制HUD视觉更新间隔。",
+        "preview": "预览使用模拟数据。 真正的覆盖完全保留在来宾帧缓冲区之外，并且不会修改应用程序渲染。"
+      },
+      "guest_preview": "来宾预览",
+      "overlay_background_opacity": "叠加背景不透明度",
+      "overlay_position": "叠加位置",
+      "overlay_text_color": "叠加文本颜色",
+      "position": "位置",
+      "refresh_rate": "HUD 刷新",
+      "sections": {
+        "app_metrics": "应用程序指标",
+        "mosaic": "Mosaic",
+        "overlay": "覆盖",
+        "preview": "预览"
+      },
+      "show_mosaic_performance": "显示 Mosaic 性能",
+      "show_overlay": "显示叠加",
+      "style": "样式",
+      "style_apple": "Apple",
+      "style_minimal": "最小",
+      "style_nvidia": "NVIDIA",
+      "summary": "HUD、应用程序指标和遥测。",
+      "text_color": "文本颜色",
+      "text_color_amber": "琥珀色",
+      "text_color_auto": "自动",
+      "text_color_cyan": "青色",
+      "text_color_green": "绿色",
+      "text_color_white": "白色",
+      "title": "性能"
+    },
+    "phone_home": {
+      "summary": "整理 iPhone 上的 Mosaic 主屏幕。",
+      "title": "iPhone 主页"
+    },
+    "runtime": {
+      "activated_format": "%@ %@ 并激活依赖关系。",
+      "all_up_to_date_format": "%lu 软件包已检查：一切都是最新的。",
+      "available_components": "可用组件",
+      "available_format": "%lu 软件包已检查 · %lu 可用。",
+      "check_catalogs_and_updates": "检查目录和更新",
+      "check_catalogs_to_view_versions_provenance_ins": "检查目录以查看版本、出处、安装和更新。",
+      "checking_sources_manifests_and_versions": "检查源、清单和版本...",
+      "enabled_sources_contain_no_packages_compatible": "启用的源不包含与 iOS arm64 兼容的软件包。",
+      "https_catalogs_mosaic_uses_to_discover_runtime": "# HTTPS 目录 Mosaic 用于发现运行时、编译器、SDK 和实用程序。 官方源优先于保留包。",
+      "install_update": "安装/更新",
+      "installed_available_format": "已安装：%@ · 可用：%@",
+      "installing_format": "解决依赖关系并安装 %@ %@…",
+      "manage_sources": "管理源",
+      "not_installed": "未安装",
+      "only_affects_ordering_and_recommendations_it_d": "仅影响订购和推荐。 它不限制您可以安装的内容。",
+      "ready_to_check_configured_sources": "# 准备检查配置的源。",
+      "recommendation_profile": "推荐配置文件",
+      "restored_format": "# %@ 恢复到版本 %@。",
+      "rollback": "回滚",
+      "rollback_failed": "# 包回滚失败。",
+      "runtime_and_toolchain": "运行时和工具链",
+      "source_format": "来源：%@",
+      "source_summary_format": "%lu 配置 · %lu 活动",
+      "source_summary_issues_format": "%lu 已配置 · %lu 处于活动状态 · %lu 有问题",
+      "summary": "运行时、工具链、源代码和更新。",
+      "title": "运行时",
+      "updated": "已更新"
+    },
+    "storage": {
+      "aot_cache": "AOT 缓存",
+      "application_bundles": "应用程序捆绑包",
+      "cache_cleared": "__MOSAICSEP### 已清除缓存",
+      "calculating": "正在计算...",
+      "clear_global_aot_cache": "清除全局 AOT 缓存",
+      "clear_the_entire_aot_cache": "清除整个 AOT 缓存？",
+      "distributed_in_bundles": "以捆绑包形式分发",
+      "footer": {
+        "overall": "此页面管理整体存储。 对于 AOT、缓存、数据和每个应用程序卸载选项，请使用“设置”>“库”。",
+        "usage": "存储使用量是根据主线程外的稳定库快照计算的。"
+      },
+      "installed_applications": "已安装的应用程序",
+      "prepared_images_for_all_applications_will_be_r": "为所有应用程序准备的图像将在后台删除。 原始捆绑包和应用程序数据不会被修改。",
+      "section": {
+        "maintenance": "全局维护",
+        "usage": "# 存储使用情况"
+      },
+      "summary": "存储使用和缓存维护。",
+      "title": "存储"
+    },
+    "window": {
+      "forward": "转发"
+    }
+  }
+}
