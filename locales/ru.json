@@ -392,5 +392,58 @@
     "window": {
       "forward": "Переслать"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Закрыть окно",
+      "minimize": "Свернуть окно",
+      "zoom": "Окно масштабирования"
+    },
+    "workspace": {
+      "delete_format": "Удалить рабочий стол %ld",
+      "desktop_format": "Рабочий стол %ld",
+      "main_cannot_delete_format": "Рабочий стол %ld является основным рабочим столом и невозможно удалить",
+      "main_format": "Рабочий стол %ld — основной",
+      "set_main_format": "Установить рабочий стол %ld в качестве основного"
+    }
+  },
+  "system_app": {
+    "files": "Файлы",
+    "settings": "Настройки",
+    "store": "Магазин",
+    "terminal": "Терминал"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Центр действий",
+      "application_library": "Библиотека приложений",
+      "guest_window_ready": "Гостевое окно готово.",
+      "launch_timeout_detail": "Подготовка не создала окно в течение тайм-аута наблюдения.",
+      "launching_detail": "Анализ совместимости и подготовка AOT…",
+      "launching_format": "Запуск %@",
+      "menu": "Меню",
+      "mission_control": "Mission Control",
+      "new_desktop": "Новый рабочий стол",
+      "next_desktop": "Следующий рабочий стол",
+      "previous_desktop": "Предыдущий рабочий стол",
+      "show_desktop": "Показать рабочий стол",
+      "subtitle": {
+        "activity": "Запуск, подготовка AOT и последние операции",
+        "library": "Открыть библиотеку Mosaic",
+        "mission_control": "Показать все окна рабочего стола",
+        "new_desktop": "Добавить Mosaic Пробел",
+        "next_desktop": "Переключиться на следующее пространство",
+        "previous_desktop": "Переключиться на предыдущее пространство",
+        "settings": "Настройка Mosaic",
+        "show_desktop": "Свернуть окна в текущем пространстве"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Изменить размер окна"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Добавить рабочий стол",
+      "no_windows_on_this_desktop": "На этом рабочем столе нет окон"
+    }
   }
 }

@@ -11,6 +11,7 @@
  */
 #import "MosaicDesktopController.h"
 
+#import "MosaicLocalization.h"
 #import "MosaicDesktopWindowView.h"
 #import "MosaicDiagnosticsManager.h"
 
@@ -99,7 +100,7 @@ static UIViewController* _Nullable MOSAICChildControllerOwnedByWindow(
     BOOL wasFocused = [self mosaic_lifecycleFocusedWindow] == window;
     NSString* diagnosticName = MOSAICSystemWindowDiagnosticName(window);
     [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
-        [NSString stringWithFormat:@"Chiusura finestra di sistema: %@", diagnosticName]];
+        [NSString stringWithFormat:@"Closing system window: %@", diagnosticName]];
 
     [window mosaic_lifecyclePrepareForRemoval];
     UIViewController* child = MOSAICChildControllerOwnedByWindow(self, window);
@@ -118,7 +119,7 @@ static UIViewController* _Nullable MOSAICChildControllerOwnedByWindow(
     if (wasFocused) {
         [self mosaic_lifecycleFocusFrontmostWindowExcluding:window];
     } else if ([self mosaic_lifecycleFocusedWindow] == nil) {
-        self.activeContextLabel.text = @"Desktop";
+        self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     }
 
     if ([self respondsToSelector:@selector(persistDesktopSession)]) {
@@ -126,7 +127,7 @@ static UIViewController* _Nullable MOSAICChildControllerOwnedByWindow(
     }
 
     [MOSAICDiagnosticsManager.sharedManager recordBreadcrumb:
-        [NSString stringWithFormat:@"Finestra di sistema distrutta: %@", diagnosticName]];
+        [NSString stringWithFormat:@"System window destroyed: %@", diagnosticName]];
 }
 
 @end

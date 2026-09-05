@@ -392,5 +392,58 @@
     "window": {
       "forward": "Avançar"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Fechar janela",
+      "minimize": "Minimizar janela",
+      "zoom": "Janela de zoom"
+    },
+    "workspace": {
+      "delete_format": "Excluir área de trabalho %ld",
+      "desktop_format": "Desktop %ld",
+      "main_cannot_delete_format": "Desktop %ld é o desktop principal e não pode ser excluído",
+      "main_format": "Desktop %ld — Principal",
+      "set_main_format": "Definir Desktop %ld como principal"
+    }
+  },
+  "system_app": {
+    "files": "Arquivos",
+    "settings": "Configurações",
+    "store": "Armazenar",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Centro de atividades",
+      "application_library": "Biblioteca de aplicativos",
+      "guest_window_ready": "Janela de convidado pronta.",
+      "launch_timeout_detail": "A preparação não produziu uma janela dentro do tempo limite de observação.",
+      "launching_detail": "Análise de compatibilidade e preparação de AOT…",
+      "launching_format": "Iniciando %@",
+      "menu": "Menu",
+      "mission_control": "Controle de missão",
+      "new_desktop": "Nova área de trabalho",
+      "next_desktop": "Próxima área de trabalho",
+      "previous_desktop": "Área de trabalho anterior",
+      "show_desktop": "Mostrar área de trabalho",
+      "subtitle": {
+        "activity": "Lançamentos, AOT preparação e operações recentes",
+        "library": "Abrir biblioteca Mosaic",
+        "mission_control": "Mostrar todas as janelas da área de trabalho",
+        "new_desktop": "Adicionar um Mosaic Espaço",
+        "next_desktop": "Mudar para o próximo espaço",
+        "previous_desktop": "Mudar para o espaço anterior",
+        "settings": "Configurar Mosaic",
+        "show_desktop": "Minimizar janelas no espaço atual"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Redimensionar janela"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Adicionar área de trabalho",
+      "no_windows_on_this_desktop": "Nenhuma janela nesta área de trabalho"
+    }
   }
 }

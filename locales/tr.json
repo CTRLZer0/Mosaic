@@ -392,5 +392,58 @@
     "window": {
       "forward": "İlet"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Pencereyi Kapat",
+      "minimize": "Pencereyi Küçült",
+      "zoom": "Yakınlaştırma Penceresi"
+    },
+    "workspace": {
+      "delete_format": "Masaüstünü Sil %ld",
+      "desktop_format": "Masaüstü %ld",
+      "main_cannot_delete_format": "Masaüstü %ld ana masaüstüdür ve silinemez",
+      "main_format": "Masaüstü %ld — Ana",
+      "set_main_format": "%ld Masaüstünü Ana Olarak Ayarla"
+    }
+  },
+  "system_app": {
+    "files": "Dosyalar",
+    "settings": "Ayarlar",
+    "store": "Depola",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Etkinlik Merkezi",
+      "application_library": "Uygulama Kitaplığı",
+      "guest_window_ready": "Misafir penceresi hazır.",
+      "launch_timeout_detail": "Hazırlık, gözlem zaman aşımı süresi içinde bir pencere oluşturmadı.",
+      "launching_detail": "Uyumluluk analizi ve AOT hazırlığı…",
+      "launching_format": "Başlatılıyor %@",
+      "menu": "Menü",
+      "mission_control": "Görev Kontrolü",
+      "new_desktop": "Yeni Masaüstü",
+      "next_desktop": "Sonraki Masaüstü",
+      "previous_desktop": "Önceki Masaüstü",
+      "show_desktop": "Masaüstünü Göster",
+      "subtitle": {
+        "activity": "Başlatılır, AOT Hazırlığı ve Son İşlemler",
+        "library": "Mosaic Kitaplığını Açın",
+        "mission_control": "Tüm Masaüstü Pencerelerini Göster",
+        "new_desktop": "Ekle Mosaic Space",
+        "next_desktop": "Sonraki Space'e Geç",
+        "previous_desktop": "Önceki Space'e Geç",
+        "settings": "Mosaic'ı Yapılandırın",
+        "show_desktop": "Geçerli Alandaki Windows'u Küçültün"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Pencereyi yeniden boyutlandır"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Masaüstü Ekle",
+      "no_windows_on_this_desktop": "Bu masaüstünde pencere yok"
+    }
   }
 }

@@ -392,5 +392,58 @@
     "window": {
       "forward": "Forward"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Close Window",
+      "minimize": "Minimize Window",
+      "zoom": "Zoom Window"
+    },
+    "workspace": {
+      "delete_format": "Delete Desktop %ld",
+      "desktop_format": "Desktop %ld",
+      "main_cannot_delete_format": "Desktop %ld is the main desktop and cannot be deleted",
+      "main_format": "Desktop %ld — Main",
+      "set_main_format": "Set Desktop %ld as Main"
+    }
+  },
+  "system_app": {
+    "files": "Files",
+    "settings": "Settings",
+    "store": "Store",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Activity Center",
+      "application_library": "Application Library",
+      "guest_window_ready": "Guest window ready.",
+      "launch_timeout_detail": "Preparation did not produce a window within the observation timeout.",
+      "launching_detail": "Compatibility analysis and AOT preparation…",
+      "launching_format": "Launching %@",
+      "menu": "Menu",
+      "mission_control": "Mission Control",
+      "new_desktop": "New Desktop",
+      "next_desktop": "Next Desktop",
+      "previous_desktop": "Previous Desktop",
+      "show_desktop": "Show Desktop",
+      "subtitle": {
+        "activity": "Launches, AOT Preparation, and Recent Operations",
+        "library": "Open Mosaic Library",
+        "mission_control": "Show All Desktop Windows",
+        "new_desktop": "Add a Mosaic Space",
+        "next_desktop": "Switch to Next Space",
+        "previous_desktop": "Switch to Previous Space",
+        "settings": "Configure Mosaic",
+        "show_desktop": "Minimize Windows in the Current Space"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Resize Window"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Add Desktop",
+      "no_windows_on_this_desktop": "No windows on this desktop"
+    }
   }
 }

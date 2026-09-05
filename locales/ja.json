@@ -392,5 +392,58 @@
     "window": {
       "forward": "転送"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "ウィンドウを閉じる",
+      "minimize": "ウィンドウを最小化",
+      "zoom": "ウィンドウをズーム"
+    },
+    "workspace": {
+      "delete_format": "デスクトップの削除 %ld",
+      "desktop_format": "デスクトップ %ld",
+      "main_cannot_delete_format": "デスクトップ %ld はメイン デスクトップであるため、削除できません",
+      "main_format": "デスクトップ %ld — メイン",
+      "set_main_format": "デスクトップ %ld をメインとして設定"
+    }
+  },
+  "system_app": {
+    "files": "ファイル",
+    "settings": "設定",
+    "store": "保存",
+    "terminal": "ターミナル"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "アクティビティ センター",
+      "application_library": "アプリケーション ライブラリ",
+      "guest_window_ready": "ゲスト ウィンドウの準備ができました。",
+      "launch_timeout_detail": "準備では、監視タイムアウト内にウィンドウが生成されませんでした。",
+      "launching_detail": "互換性分析と AOT 準備を起動しています…",
+      "launching_format": "%@",
+      "menu": "メニュー",
+      "mission_control": "ミッション コントロール",
+      "new_desktop": "新しいデスクトップ",
+      "next_desktop": "次のデスクトップ",
+      "previous_desktop": "前のデスクトップ",
+      "show_desktop": "デスクトップの表示",
+      "subtitle": {
+        "activity": "起動、AOT の準備、および最近の操作",
+        "library": "Mosaic ライブラリを開く",
+        "mission_control": "すべてのデスクトップ ウィンドウを表示",
+        "new_desktop": "Mosaic スペースの追加",
+        "next_desktop": "次のスペースに切り替える",
+        "previous_desktop": "前のスペースに切り替える",
+        "settings": "Mosaic の構成",
+        "show_desktop": "現在のスペースでウィンドウを最小化"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "ウィンドウのサイズ変更"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "デスクトップの追加",
+      "no_windows_on_this_desktop": "このデスクトップにはウィンドウがありません"
+    }
   }
 }

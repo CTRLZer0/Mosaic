@@ -392,5 +392,58 @@
     "window": {
       "forward": "Avanti"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Chiudi finestra",
+      "minimize": "Riduci a icona la finestra",
+      "zoom": "Zoom finestra"
+    },
+    "workspace": {
+      "delete_format": "Elimina desktop %ld",
+      "desktop_format": "Desktop %ld",
+      "main_cannot_delete_format": "Desktop %ld è il desktop principale e non può essere eliminato",
+      "main_format": "Desktop %ld — Principale",
+      "set_main_format": "Imposta il desktop %ld come principale"
+    }
+  },
+  "system_app": {
+    "files": "File",
+    "settings": "Impostazioni",
+    "store": "Store",
+    "terminal": "Terminale"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Centro Attività",
+      "application_library": "Libreria Applicazioni",
+      "guest_window_ready": "Finestra ospite pronta.",
+      "launch_timeout_detail": "La preparazione non ha prodotto una finestra all'interno del timeout di osservazione.",
+      "launching_detail": "Analisi di compatibilità e preparazione di AOT…",
+      "launching_format": "Avvio di %@",
+      "menu": "Menu",
+      "mission_control": "Controllo Missione",
+      "new_desktop": "Nuovo Desktop",
+      "next_desktop": "Desktop Successivo",
+      "previous_desktop": "Desktop Precedente",
+      "show_desktop": "Mostra Desktop",
+      "subtitle": {
+        "activity": "Avvia, AOT Preparazione e operazioni recenti",
+        "library": "Apri la libreria Mosaic",
+        "mission_control": "Mostra tutte le finestre del desktop",
+        "new_desktop": "Aggiungi uno spazio Mosaic",
+        "next_desktop": "Passa allo spazio successivo",
+        "previous_desktop": "Passa allo spazio precedente",
+        "settings": "Configura Mosaic",
+        "show_desktop": "Riduci a icona le finestre nello spazio corrente"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Ridimensiona finestra"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Aggiungi desktop",
+      "no_windows_on_this_desktop": "Nessuna finestra su questo desktop"
+    }
   }
 }

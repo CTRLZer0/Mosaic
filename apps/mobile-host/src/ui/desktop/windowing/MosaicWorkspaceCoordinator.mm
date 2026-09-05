@@ -11,6 +11,8 @@
  */
 #import "MosaicWorkspaceCoordinator.h"
 
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
 #import <objc/message.h>
 
 #import "MosaicDesktopWindowView.h"
@@ -115,7 +117,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
 - (NSString*)titleForSpaceIndex:(NSInteger)index {
     MosaicDesktopWindowView* fullscreen = [self fullscreenWindowForSpaceIndex:index];
     if (fullscreen.titleLabel.text.length > 0) return fullscreen.titleLabel.text;
-    return [NSString stringWithFormat:@"Desktop %ld", (long)index + 1];
+    return MOSAICLF(@"desktop.workspace.desktop_format", (long)index + 1);
 }
 
 - (void)persistWorkspaceMetadata {
@@ -236,7 +238,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     [self.hostController.view bringSubviewToFront:overlay];
     BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:@"MOSAICReduceMotion"];
     if (reduceMotion) overlay.alpha = 1.0;
-    else [UIView animateWithDuration:0.20 animations:^{ overlay.alpha = 1.0; }];
+    else [UIView animateWithDuration:MOSAICAppleDuration(MOSAICAppleMotionDurationStandard) animations:^{ overlay.alpha = 1.0; }];
 }
 
 - (void)buildMissionControlContents {
@@ -261,8 +263,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
         UIVisualEffectView* spacePill = [[UIVisualEffectView alloc]
             initWithEffect:MOSAICWorkspaceGlassEffect()];
         spacePill.translatesAutoresizingMaskIntoConstraints = NO;
-        spacePill.layer.cornerRadius = 18.0;
-        spacePill.layer.cornerCurve = kCACornerCurveContinuous;
+        MOSAICAppleApplyContinuousCorner(spacePill.layer, MOSAICAppleRadiusWindow());
         spacePill.layer.borderWidth = 0.6;
         spacePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         spacePill.clipsToBounds = YES;
@@ -301,8 +302,8 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
         primaryConfiguration.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 4.0, 4.0, 4.0);
         primaryButton.configuration = primaryConfiguration;
         primaryButton.accessibilityLabel = primary
-            ? [NSString stringWithFormat:@"Desktop %ld principale", (long)index + 1]
-            : [NSString stringWithFormat:@"Imposta Desktop %ld come principale", (long)index + 1];
+            ? MOSAICLF(@"desktop.workspace.main_format", (long)index + 1)
+            : MOSAICLF(@"desktop.workspace.set_main_format", (long)index + 1);
         primaryButton.tag = index;
         [primaryButton addTarget:self action:@selector(primarySpaceButtonTapped:)
                  forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -321,8 +322,8 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
         remove.enabled = !primary;
         remove.alpha = primary ? 0.35 : 1.0;
         remove.accessibilityLabel = primary
-            ? [NSString stringWithFormat:@"Desktop %ld principale: non eliminabile", (long)index + 1]
-            : [NSString stringWithFormat:@"Elimina Desktop %ld", (long)index + 1];
+            ? MOSAICLF(@"desktop.workspace.main_cannot_delete_format", (long)index + 1)
+            : MOSAICLF(@"desktop.workspace.delete_format", (long)index + 1);
         remove.tag = index;
         [remove addTarget:self action:@selector(removeSpaceButtonTapped:)
          forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -344,7 +345,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     addConfiguration.image = [UIImage systemImageNamed:@"plus.circle.fill"];
     addConfiguration.baseForegroundColor = UIColor.labelColor;
     addSpace.configuration = addConfiguration;
-    addSpace.accessibilityLabel = @"Aggiungi desktop";
+    addSpace.accessibilityLabel = MOSAICL(@"ui.workspace_coordinator.add_desktop");
     [addSpace addTarget:self action:@selector(addSpaceTapped)
        forControlEvents:UIControlEventPrimaryActionTriggered];
     [spaces addArrangedSubview:addSpace];
@@ -386,7 +387,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     if (visible.count == 0) {
         UILabel* label = [[UILabel alloc] initWithFrame:container.bounds];
         label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        label.text = @"Nessuna finestra in questo desktop";
+        label.text = MOSAICL(@"ui.workspace_coordinator.no_windows_on_this_desktop");
         label.textAlignment = NSTextAlignmentCenter;
         label.textColor = UIColor.secondaryLabelColor;
         label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
@@ -409,8 +410,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
         MosaicMissionControlCard* card = [[MosaicMissionControlCard alloc] initWithFrame:frame];
         card.representedWindow = window;
         card.backgroundColor = [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.72];
-        card.layer.cornerRadius = 18.0;
-        card.layer.cornerCurve = kCACornerCurveContinuous;
+        MOSAICAppleApplyContinuousCorner(card.layer, MOSAICAppleRadiusWindow());
         card.clipsToBounds = YES;
         [card addTarget:self action:@selector(missionControlCardTapped:)
        forControlEvents:UIControlEventPrimaryActionTriggered];
@@ -517,7 +517,7 @@ static UIView* _Nullable MOSAICWorkspaceMenuBar(UIViewController* hostController
     self.cardsContainer = nil;
     BOOL reduceMotion = [NSUserDefaults.standardUserDefaults boolForKey:@"MOSAICReduceMotion"];
     if (reduceMotion) [overlay removeFromSuperview];
-    else [UIView animateWithDuration:0.16 animations:^{ overlay.alpha = 0.0; }
+    else [UIView animateWithDuration:MOSAICAppleDuration(MOSAICAppleMotionDurationStandard) animations:^{ overlay.alpha = 0.0; }
         completion:^(BOOL finished) { (void)finished; [overlay removeFromSuperview]; }];
 }
 

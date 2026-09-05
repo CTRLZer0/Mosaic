@@ -392,5 +392,58 @@
     "window": {
       "forward": "Vooruit"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Venster sluiten",
+      "minimize": "Venster minimaliseren",
+      "zoom": "Zoomvenster"
+    },
+    "workspace": {
+      "delete_format": "Bureaublad verwijderen %ld",
+      "desktop_format": "Bureaublad %ld",
+      "main_cannot_delete_format": "Bureaublad %ld is het hoofdbureaublad en kan niet worden verwijderd",
+      "main_format": "Bureaublad %ld — Hoofd",
+      "set_main_format": "Bureaublad %ld instellen als hoofdbureaublad"
+    }
+  },
+  "system_app": {
+    "files": "Bestanden",
+    "settings": "Instellingen",
+    "store": "Opslaan",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Activiteitencentrum",
+      "application_library": "Applicatiebibliotheek",
+      "guest_window_ready": "Gastvenster gereed.",
+      "launch_timeout_detail": "De voorbereiding leverde geen venster op binnen de observatietime-out.",
+      "launching_detail": "Compatibiliteitsanalyse en AOT voorbereiding…",
+      "launching_format": "%@ starten",
+      "menu": "Menu",
+      "mission_control": "Missiecontrole",
+      "new_desktop": "Nieuw bureaublad",
+      "next_desktop": "Volgend bureaublad",
+      "previous_desktop": "Vorig bureaublad",
+      "show_desktop": "Bureaublad tonen",
+      "subtitle": {
+        "activity": "Start, AOT Voorbereiding en recente bewerkingen",
+        "library": "Open Mosaic Bibliotheek",
+        "mission_control": "Toon alle bureaubladvensters",
+        "new_desktop": "Voeg een Mosaic Spatie",
+        "next_desktop": "Overschakelen naar volgende ruimte",
+        "previous_desktop": "Overschakelen naar vorige ruimte",
+        "settings": "Configureer Mosaic",
+        "show_desktop": "Minimaliseer Windows in de huidige ruimte"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Venstergrootte wijzigen"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Bureaublad toevoegen",
+      "no_windows_on_this_desktop": "Geen vensters op dit bureaublad"
+    }
   }
 }

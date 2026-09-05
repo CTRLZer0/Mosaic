@@ -392,5 +392,58 @@
     "window": {
       "forward": "转发"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "关闭窗口",
+      "minimize": "最小化窗口",
+      "zoom": "缩放窗口"
+    },
+    "workspace": {
+      "delete_format": "删除桌面 %ld",
+      "desktop_format": "桌面 %ld",
+      "main_cannot_delete_format": "桌面 %ld 为主桌面，不可删除",
+      "main_format": "桌面 %ld — 主",
+      "set_main_format": "将桌面 %ld 设置为主"
+    }
+  },
+  "system_app": {
+    "files": "文件",
+    "settings": "设置",
+    "store": "存储",
+    "terminal": "终端"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "活动中心",
+      "application_library": "应用程序库",
+      "guest_window_ready": "# 访客窗口已准备就绪。",
+      "launch_timeout_detail": "准备在观察超时内未产生窗口。",
+      "launching_detail": "兼容性分析和 AOT 准备...",
+      "launching_format": "正在启动 %@",
+      "menu": "菜单",
+      "mission_control": "任务控制",
+      "new_desktop": "新桌面",
+      "next_desktop": "下一个桌面",
+      "previous_desktop": "上一个桌面",
+      "show_desktop": "显示桌面",
+      "subtitle": {
+        "activity": "启动、AOT 准备和最近操作",
+        "library": "打开 Mosaic 库",
+        "mission_control": "显示所有桌面窗口",
+        "new_desktop": "添加 Mosaic 空间",
+        "next_desktop": "切换到下一个空间",
+        "previous_desktop": "切换到上一个空间",
+        "settings": "配置 Mosaic",
+        "show_desktop": "最小化当前空间中的窗口"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "调整窗口大小"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "添加桌面",
+      "no_windows_on_this_desktop": "此桌面上没有窗口"
+    }
   }
 }

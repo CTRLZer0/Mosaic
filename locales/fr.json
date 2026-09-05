@@ -392,5 +392,58 @@
     "window": {
       "forward": "Transférer"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Fermer la fenêtre",
+      "minimize": "Réduire la fenêtre",
+      "zoom": "Zoom sur la fenêtre"
+    },
+    "workspace": {
+      "delete_format": "Supprimer le bureau %ld",
+      "desktop_format": "Bureau %ld",
+      "main_cannot_delete_format": "Bureau %ld est le bureau principal et ne peut pas être supprimé",
+      "main_format": "Bureau %ld — Principal",
+      "set_main_format": "Définir le bureau %ld comme principal"
+    }
+  },
+  "system_app": {
+    "files": "Fichiers",
+    "settings": "Paramètres",
+    "store": "Magasin",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Centre d'activités",
+      "application_library": "Bibliothèque d'applications",
+      "guest_window_ready": "Fenêtre invité prête.",
+      "launch_timeout_detail": "La préparation n'a produit aucune fenêtre dans le délai d'observation.",
+      "launching_detail": "Analyse de compatibilité et préparation de AOT…",
+      "launching_format": "Lancement de %@",
+      "menu": "Menu",
+      "mission_control": "Mission Control",
+      "new_desktop": "Nouveau bureau",
+      "next_desktop": "Bureau suivant",
+      "previous_desktop": "Bureau précédent",
+      "show_desktop": "Afficher le bureau",
+      "subtitle": {
+        "activity": "Lancements, préparation de AOT et opérations récentes",
+        "library": "Ouvrir la bibliothèque Mosaic",
+        "mission_control": "Afficher toutes les fenêtres du bureau",
+        "new_desktop": "Ajouter un Mosaic Espace",
+        "next_desktop": "Passer à l'espace suivant",
+        "previous_desktop": "Passer à l'espace précédent",
+        "settings": "Configurer Mosaic",
+        "show_desktop": "Réduire les fenêtres dans l'espace actuel"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Redimensionner la fenêtre"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Ajouter un bureau",
+      "no_windows_on_this_desktop": "Aucune fenêtre sur ce bureau"
+    }
   }
 }

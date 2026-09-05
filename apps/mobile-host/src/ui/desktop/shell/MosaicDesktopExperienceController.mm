@@ -10,6 +10,7 @@
  */
 #import "MosaicDesktopExperienceController.h"
 
+#import "MosaicLocalization.h"
 #import "MosaicActivityCenter.h"
 #import "MosaicCommandPaletteController.h"
 #import "MosaicDesktopGuestLaunchCoordinator.h"
@@ -34,7 +35,6 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 - (void)createGuestWindowForEntry:(MOSAICLibraryEntry*)entry
                        controller:(MosaicGuestConsoleController*)controller;
 - (void)restoreLibraryWindow;
-- (void)presentSettings;
 - (void)desktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window;
 - (void)desktopWindowDidRequestMinimize:(MosaicDesktopWindowView*)window;
 - (void)desktopWindowDidRequestToggleZoom:(MosaicDesktopWindowView*)window;
@@ -51,6 +51,10 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
 @property(nonatomic, assign) BOOL attemptedSessionRestore;
 - (void)setGuestMenuItems:(NSArray<NSDictionary*>*)items
                 controller:(MosaicGuestConsoleController* _Nullable)controller;
+@end
+
+@interface MosaicDesktopExperienceController (MosaicSystemAppsForward)
+- (void)openMosaicSettings;
 @end
 
 @implementation MosaicDesktopExperienceController
@@ -187,8 +191,8 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
     if ([self guestWindowForEntryID:entry.entryID] == nil &&
         self.pendingLaunchActivities[entry.entryID] == nil) {
         NSString* activity = [MosaicActivityCenter.sharedCenter
-            beginActivityWithTitle:[NSString stringWithFormat:@"Avvio %@", entry.name]
-                             detail:@"Analisi compatibilità e preparazione AOT…"];
+            beginActivityWithTitle:MOSAICLF(@"ui.desktop_experience_controller.launching_format", entry.name)
+                             detail:MOSAICL(@"ui.desktop_experience_controller.launching_detail")];
         self.pendingLaunchActivities[entry.entryID] = activity;
         __weak __typeof__(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60.0 * NSEC_PER_SEC)),
@@ -197,7 +201,7 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
             NSString* stillPending = self.pendingLaunchActivities[entry.entryID];
             if (stillPending != nil && [self guestWindowForEntryID:entry.entryID] == nil) {
                 [MosaicActivityCenter.sharedCenter finishActivity:stillPending success:NO
-                                                           detail:@"La preparazione non ha prodotto una finestra entro il limite di osservazione."];
+                                                           detail:MOSAICL(@"ui.desktop_experience_controller.launch_timeout_detail")];
                 [self.pendingLaunchActivities removeObjectForKey:entry.entryID];
             }
         });
@@ -222,7 +226,7 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
     }
     NSString* activity = self.pendingLaunchActivities[entry.entryID];
     if (activity != nil) {
-        [MosaicActivityCenter.sharedCenter finishActivity:activity success:YES detail:@"Finestra guest pronta."];
+        [MosaicActivityCenter.sharedCenter finishActivity:activity success:YES detail:MOSAICL(@"ui.desktop_experience_controller.guest_window_ready")];
         [self.pendingLaunchActivities removeObjectForKey:entry.entryID];
     }
 }
@@ -356,7 +360,7 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
         }
         UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
         UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
-        configuration.title = title.length > 0 ? title : @"Menu";
+        configuration.title = title.length > 0 ? title : MOSAICL(@"ui.desktop_experience_controller.menu");
         configuration.baseForegroundColor = UIColor.labelColor;
         configuration.contentInsets = NSDirectionalEdgeInsetsMake(3.0, 7.0, 3.0, 7.0);
         button.configuration = configuration;
@@ -403,28 +407,28 @@ static CGFloat const kMosaicSnapThreshold = 38.0;
     __weak __typeof__(self) weakSelf = self;
     NSArray* actions = @[
         [MosaicCommandPaletteAction actionWithIdentifier:@"mission-control"
-            title:@"Mission Control" subtitle:@"Mostra tutte le finestre del desktop"
+            title:MOSAICL(@"ui.desktop_experience_controller.mission_control") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.mission_control")
             symbol:@"rectangle.3.group" handler:^{ [weakSelf.workspaceCoordinator presentMissionControl]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"show-desktop"
-            title:@"Mostra Desktop" subtitle:@"Riduci le finestre dello Space corrente"
+            title:MOSAICL(@"ui.desktop_experience_controller.show_desktop") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.show_desktop")
             symbol:@"macwindow.on.rectangle" handler:^{ [weakSelf.workspaceCoordinator showDesktop]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"library"
-            title:@"Libreria applicazioni" subtitle:@"Apri la libreria Mosaic"
+            title:MOSAICL(@"ui.desktop_experience_controller.application_library") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.library")
             symbol:@"square.grid.2x2" handler:^{ [weakSelf restoreLibraryWindow]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"activity"
-            title:@"Centro attività" subtitle:@"Avvii, preparazione AOT e operazioni recenti"
+            title:MOSAICL(@"ui.desktop_experience_controller.activity_center") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.activity")
             symbol:@"clock.arrow.circlepath" handler:^{ [weakSelf presentActivityCenter]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"settings"
-            title:@"Impostazioni" subtitle:@"Configura Mosaic"
-            symbol:@"gearshape" handler:^{ [weakSelf presentSettings]; }],
+            title:MOSAICL(@"system_app.settings") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.settings")
+            symbol:@"gearshape" handler:^{ [weakSelf openMosaicSettings]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"add-space"
-            title:@"Nuovo Desktop" subtitle:@"Aggiungi uno Space Mosaic"
+            title:MOSAICL(@"ui.desktop_experience_controller.new_desktop") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.new_desktop")
             symbol:@"plus.rectangle.on.rectangle" handler:^{ [weakSelf.workspaceCoordinator addSpace]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"next-space"
-            title:@"Desktop successivo" subtitle:@"Passa allo Space successivo"
+            title:MOSAICL(@"ui.desktop_experience_controller.next_desktop") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.next_desktop")
             symbol:@"arrow.right.square" handler:^{ [weakSelf.workspaceCoordinator cycleSpaceByOffset:1]; }],
         [MosaicCommandPaletteAction actionWithIdentifier:@"previous-space"
-            title:@"Desktop precedente" subtitle:@"Passa allo Space precedente"
+            title:MOSAICL(@"ui.desktop_experience_controller.previous_desktop") subtitle:MOSAICL(@"ui.desktop_experience_controller.subtitle.previous_desktop")
             symbol:@"arrow.left.square" handler:^{ [weakSelf.workspaceCoordinator cycleSpaceByOffset:-1]; }],
     ];
     MosaicCommandPaletteController* palette = [[MosaicCommandPaletteController alloc]

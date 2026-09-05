@@ -392,5 +392,58 @@
     "window": {
       "forward": "Reenviar"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Cerrar ventana",
+      "minimize": "Minimizar ventana",
+      "zoom": "Maximizar ventana"
+    },
+    "workspace": {
+      "delete_format": "Eliminar escritorio %ld",
+      "desktop_format": "Escritorio %ld",
+      "main_cannot_delete_format": "El escritorio %ld es el principal y no puede eliminarse",
+      "main_format": "Escritorio %ld — Principal",
+      "set_main_format": "Establecer escritorio %ld como principal"
+    }
+  },
+  "system_app": {
+    "files": "Archivos",
+    "settings": "Configuración",
+    "store": "Almacenar",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Centro de actividades",
+      "application_library": "Biblioteca de aplicaciones",
+      "guest_window_ready": "Ventana de invitado lista.",
+      "launch_timeout_detail": "La preparación no produjo una ventana dentro del tiempo de espera de observación.",
+      "launching_detail": "Análisis de compatibilidad y preparación de AOT…",
+      "launching_format": "Lanzando %@",
+      "menu": "Menú",
+      "mission_control": "Control de misión",
+      "new_desktop": "Nuevo escritorio",
+      "next_desktop": "Siguiente escritorio",
+      "previous_desktop": "Escritorio anterior",
+      "show_desktop": "Mostrar escritorio",
+      "subtitle": {
+        "activity": "Lanzamientos, AOT Preparación y operaciones recientes",
+        "library": "Abrir biblioteca Mosaic",
+        "mission_control": "Mostrar todas las ventanas del escritorio",
+        "new_desktop": "Agregar un Mosaic Espacio",
+        "next_desktop": "Cambiar al siguiente espacio",
+        "previous_desktop": "Cambiar al espacio anterior",
+        "settings": "Configurar Mosaic",
+        "show_desktop": "Minimizar Windows en el espacio actual"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Cambiar tamaño de ventana"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Agregar escritorio",
+      "no_windows_on_this_desktop": "No hay ventanas en este escritorio"
+    }
   }
 }

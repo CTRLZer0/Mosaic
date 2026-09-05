@@ -392,5 +392,58 @@
     "window": {
       "forward": "إعادة توجيه"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "إغلاق النافذة",
+      "minimize": "تصغير النافذة",
+      "zoom": "تكبير النافذة"
+    },
+    "workspace": {
+      "delete_format": "حذف سطح المكتب %ld",
+      "desktop_format": "سطح المكتب %ld",
+      "main_cannot_delete_format": "سطح المكتب %ld هو سطح المكتب الرئيسي ولا يمكن حذفه",
+      "main_format": "سطح المكتب %ld — رئيسي",
+      "set_main_format": "تعيين سطح المكتب %ld كرئيسي"
+    }
+  },
+  "system_app": {
+    "files": "ملفات",
+    "settings": "الإعدادات",
+    "store": "المتجر",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "مركز الأنشطة",
+      "application_library": "مكتبة التطبيقات",
+      "guest_window_ready": "نافذة الضيف جاهزة.",
+      "launch_timeout_detail": "لم ينتج عن الإعداد نافذة خلال مهلة المراقبة.",
+      "launching_detail": "تحليل التوافق وإعداد AOT…",
+      "launching_format": "الإطلاق %@",
+      "menu": "القائمة",
+      "mission_control": "التحكم في المهمة",
+      "new_desktop": "سطح المكتب الجديد",
+      "next_desktop": "سطح المكتب التالي",
+      "previous_desktop": "سطح المكتب السابق",
+      "show_desktop": "عرض سطح المكتب",
+      "subtitle": {
+        "activity": "التشغيل، AOT التحضير والعمليات الأخيرة",
+        "library": "فتح مكتبة Mosaic",
+        "mission_control": "عرض جميع نوافذ سطح المكتب",
+        "new_desktop": "إضافة Mosaic مسافة",
+        "next_desktop": "التبديل إلى المساحة التالية",
+        "previous_desktop": "التبديل إلى المساحة السابقة",
+        "settings": "تكوين Mosaic",
+        "show_desktop": "تصغير Windows في المساحة الحالية"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "تغيير حجم النافذة"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "إضافة سطح المكتب",
+      "no_windows_on_this_desktop": "لا توجد نوافذ على سطح المكتب هذا"
+    }
   }
 }

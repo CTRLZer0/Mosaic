@@ -12,6 +12,9 @@
  */
 #import "MosaicDesktopWindowView.h"
 
+#import "MosaicLocalization.h"
+#import "MosaicAppleDesignTokens.h"
+#import "MosaicVisualRole.h"
 #import <objc/message.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -50,34 +53,34 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
     _spaceIdentifier = @"space.0";
     _minimumWindowSize = CGSizeMake(360.0, 260.0);
     self.backgroundColor = UIColor.clearColor;
-    self.layer.cornerRadius = 20.0;
-    self.layer.cornerCurve = kCACornerCurveContinuous;
-    self.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.layer.shadowOpacity = 0.28;
-    self.layer.shadowRadius = 26.0;
-    self.layer.shadowOffset = CGSizeMake(0.0, 14.0);
+    self.mosaicVisualRole = MosaicVisualRoleWindow;
+    MOSAICAppleApplyContinuousCorner(self.layer, MOSAICAppleRadiusWindow());
+    MOSAICAppleApplyShadow(self.layer, MOSAICAppleShadowElevationWindow);
 
     self.materialView = [[UIVisualEffectView alloc] initWithEffect:MOSAICWindowMaterialEffect()];
     self.materialView.frame = self.bounds;
+    self.materialView.mosaicVisualRole = MosaicVisualRoleWindowSurface;
     self.materialView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    self.materialView.layer.cornerRadius = 20.0;
-    self.materialView.layer.cornerCurve = kCACornerCurveContinuous;
+    MOSAICAppleApplyContinuousCorner(self.materialView.layer, MOSAICAppleRadiusWindow());
     self.materialView.clipsToBounds = YES;
     [self addSubview:self.materialView];
 
     self.titleBar = [[UIVisualEffectView alloc]
         initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
     self.titleBar.translatesAutoresizingMaskIntoConstraints = NO;
+    self.titleBar.mosaicVisualRole = MosaicVisualRoleWindowTitleBar;
     [self.materialView.contentView addSubview:self.titleBar];
 
     self.contentView = [[UIView alloc] initWithFrame:CGRectZero];
     self.contentView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.contentView.mosaicVisualRole = MosaicVisualRoleWindowContent;
     self.contentView.backgroundColor = UIColor.clearColor;
     self.contentView.clipsToBounds = YES;
     [self.materialView.contentView addSubview:self.contentView];
 
     self.titleIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
     self.titleIconView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.titleIconView.mosaicVisualRole = MosaicVisualRoleAppIcon;
     self.titleIconView.contentMode = UIViewContentModeScaleAspectFill;
     self.titleIconView.clipsToBounds = YES;
     self.titleIconView.layer.cornerRadius = 6.0;
@@ -85,18 +88,19 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
 
     self.titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    self.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    self.titleLabel.font = MOSAICAppleFontChromeTitle();
     self.titleLabel.textColor = UIColor.labelColor;
     self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.titleLabel.mosaicVisualRole = MosaicVisualRoleSpecValue;
     [self.titleBar.contentView addSubview:self.titleLabel];
 
     self.closeButton = [self chromeButtonWithSymbol:@"xmark" action:@selector(closeTapped)
-                                      accessibility:@"Chiudi finestra"];
+                                      accessibility:MOSAICL(@"desktop.window.close")];
     self.minimizeButton = [self chromeButtonWithSymbol:@"minus" action:@selector(minimizeTapped)
-                                         accessibility:@"Riduci finestra ad icona"];
+                                         accessibility:MOSAICL(@"desktop.window.minimize")];
     self.zoomButton = [self chromeButtonWithSymbol:@"arrow.up.left.and.arrow.down.right"
                                             action:@selector(zoomTapped)
-                                     accessibility:@"Ingrandisci finestra"];
+                                     accessibility:MOSAICL(@"desktop.window.zoom")];
     for (UIButton* button in @[ self.closeButton, self.minimizeButton, self.zoomButton ]) {
         [self.titleBar.contentView addSubview:button];
     }
@@ -104,10 +108,11 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
     self.resizeHandle = [[UIImageView alloc]
         initWithImage:[UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left"]];
     self.resizeHandle.translatesAutoresizingMaskIntoConstraints = NO;
+    self.resizeHandle.mosaicVisualRole = MosaicVisualRoleWindowChromeControl;
     self.resizeHandle.tintColor = UIColor.tertiaryLabelColor;
     self.resizeHandle.contentMode = UIViewContentModeCenter;
     self.resizeHandle.userInteractionEnabled = YES;
-    self.resizeHandle.accessibilityLabel = @"Ridimensiona finestra";
+    self.resizeHandle.accessibilityLabel = MOSAICL(@"ui.desktop_window_view.resize_window");
     [self.materialView.contentView addSubview:self.resizeHandle];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -160,6 +165,7 @@ static UIVisualEffect* MOSAICWindowMaterialEffect(void) {
                        accessibility:(NSString*)accessibility {
     UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
+    button.mosaicVisualRole = MosaicVisualRoleWindowChromeControl;
     UIButtonConfiguration* configuration = [UIButtonConfiguration plainButtonConfiguration];
     configuration.image = [UIImage systemImageNamed:symbol];
     configuration.baseForegroundColor = UIColor.secondaryLabelColor;

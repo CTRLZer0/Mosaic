@@ -392,5 +392,58 @@
     "window": {
       "forward": "Weiterleiten"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Fenster schließen",
+      "minimize": "Fenster minimieren",
+      "zoom": "Fenster vergrößern"
+    },
+    "workspace": {
+      "delete_format": "Desktop löschen %ld",
+      "desktop_format": "Desktop %ld",
+      "main_cannot_delete_format": "Desktop %ld ist der Hauptdesktop und kann nicht gelöscht werden",
+      "main_format": "Desktop %ld – Haupt",
+      "set_main_format": "Desktop %ld als Haupt festlegen"
+    }
+  },
+  "system_app": {
+    "files": "Dateien",
+    "settings": "Einstellungen",
+    "store": "Speichern",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Aktivitätscenter",
+      "application_library": "Anwendungsbibliothek",
+      "guest_window_ready": "Gastfenster bereit.",
+      "launch_timeout_detail": "Die Vorbereitung hat innerhalb des Beobachtungszeitlimits kein Fenster erzeugt.",
+      "launching_detail": "Kompatibilitätsanalyse und AOT-Vorbereitung…",
+      "launching_format": "Starten von %@",
+      "menu": "Menü",
+      "mission_control": "Mission Control",
+      "new_desktop": "Neuer Desktop",
+      "next_desktop": "Nächster Desktop",
+      "previous_desktop": "Vorheriger Desktop",
+      "show_desktop": "Desktop anzeigen",
+      "subtitle": {
+        "activity": "Starts, AOT-Vorbereitung und letzte Vorgänge",
+        "library": "Mosaic-Bibliothek öffnen",
+        "mission_control": "Alle Desktop-Fenster anzeigen",
+        "new_desktop": "Einen Mosaic-Bereich hinzufügen",
+        "next_desktop": "Zum nächsten Bereich wechseln",
+        "previous_desktop": "Zum vorherigen Bereich wechseln",
+        "settings": "Mosaic konfigurieren",
+        "show_desktop": "Fenster im aktuellen Bereich minimieren"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Fenstergröße ändern"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Desktop hinzufügen",
+      "no_windows_on_this_desktop": "Keine Fenster auf diesem Desktop"
+    }
   }
 }

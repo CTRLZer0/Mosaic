@@ -392,5 +392,58 @@
     "window": {
       "forward": "Prześlij dalej"
     }
+  },
+  "desktop": {
+    "window": {
+      "close": "Zamknij okno",
+      "minimize": "Minimalizuj okno",
+      "zoom": "Powiększ okno"
+    },
+    "workspace": {
+      "delete_format": "Usuń pulpit %ld",
+      "desktop_format": "Pulpit %ld",
+      "main_cannot_delete_format": "Pulpit %ld jest głównym pulpitem i nie można go usunąć",
+      "main_format": "Pulpit %ld — Główny",
+      "set_main_format": "Ustaw pulpit %ld jako główny"
+    }
+  },
+  "system_app": {
+    "files": "Pliki",
+    "settings": "Ustawienia",
+    "store": "Przechowuj",
+    "terminal": "Terminal"
+  },
+  "ui": {
+    "desktop_experience_controller": {
+      "activity_center": "Centrum aktywności",
+      "application_library": "Biblioteka aplikacji",
+      "guest_window_ready": "Okno gościnne gotowe.",
+      "launch_timeout_detail": "Preparat nie wytworzył okna w ramach limitu czasu obserwacji.",
+      "launching_detail": "Analiza kompatybilności i przygotowanie AOT…",
+      "launching_format": "Uruchamianie %@",
+      "menu": "Menu",
+      "mission_control": "Kontrola misji",
+      "new_desktop": "Nowy pulpit",
+      "next_desktop": "Następny pulpit",
+      "previous_desktop": "Poprzedni pulpit",
+      "show_desktop": "Pokaż pulpit",
+      "subtitle": {
+        "activity": "Uruchamia, AOT przygotowanie i ostatnie operacje",
+        "library": "Otwórz bibliotekę Mosaic",
+        "mission_control": "Pokaż wszystkie okna pulpitu",
+        "new_desktop": "Dodaj Mosaic Spacja",
+        "next_desktop": "Przełącz na następną spację",
+        "previous_desktop": "Przełącz na poprzednią spację",
+        "settings": "Skonfiguruj Mosaic",
+        "show_desktop": "Minimalizuj okna w bieżącej przestrzeni"
+      }
+    },
+    "desktop_window_view": {
+      "resize_window": "Zmień rozmiar okna"
+    },
+    "workspace_coordinator": {
+      "add_desktop": "Dodaj pulpit",
+      "no_windows_on_this_desktop": "Brak okien na tym pulpicie"
+    }
   }
 }
