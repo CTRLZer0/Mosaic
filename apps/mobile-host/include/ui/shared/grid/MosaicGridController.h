@@ -12,6 +12,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// its standalone fallback launcher.
 - (BOOL)gridController:(MosaicGridController*)controller
  didRequestLaunchEntry:(MOSAICLibraryEntry*)entry;
+@optional
+/// Return YES when the enclosing presentation host opened its native Settings surface.
+- (BOOL)gridControllerDidRequestSettings:(MosaicGridController*)controller;
 @end
 
 /// Application Library: adaptive grid of imported apps with search, sorting,

@@ -655,6 +655,12 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     return YES;
 }
 
+- (BOOL)gridControllerDidRequestSettings:(MosaicGridController*)controller {
+    (void)controller;
+    [self settingsTapped];
+    return YES;
+}
+
 - (NSArray<NSDictionary*>*)switcherSurfaces {
     NSMutableArray<NSDictionary*>* result = [NSMutableArray arrayWithObject:@{
         @"id": kPhoneHome, @"title": @"Home", @"subtitle": @"Mosaic", @"symbol": @"circle.grid.2x2.fill"

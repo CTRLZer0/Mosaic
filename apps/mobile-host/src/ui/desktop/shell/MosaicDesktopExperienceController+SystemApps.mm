@@ -16,6 +16,7 @@
 #import "MosaicDesktopDockView.h"
 #import "MosaicDesktopWindowView.h"
 #import "MosaicLocalization.h"
+#import "MosaicGridController.h"
 #import "MosaicSettingsSidebarController.h"
 #import "MosaicStoreController.h"
 #import "MosaicSystemFilesController.h"
@@ -245,6 +246,12 @@ static void MOSAICStyleSettingsWindowChrome(MosaicDesktopWindowView* window, UIV
 - (void)desktopDockDidRequestSettings:(MosaicDesktopDockView*)dock {
     (void)dock;
     [self openMosaicSettings];
+}
+
+- (BOOL)gridControllerDidRequestSettings:(MosaicGridController*)controller {
+    (void)controller;
+    [self openMosaicSettings];
+    return YES;
 }
 
 @end

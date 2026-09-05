@@ -19,6 +19,7 @@
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsIconStyle.h"
 #import "MosaicVisualRole.h"
+#import "MosaicPresentationThemeRegistry.h"
 #import "MosaicTerminalPreferences.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -377,6 +378,7 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
         [control addTarget:self action:@selector(switchChanged:)
           forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = control;
+        MosaicApplyActivePresentationVisualStyleToView(cell);
         return cell;
     }
 
@@ -416,6 +418,7 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         cell.textLabel.textColor = self.view.tintColor;
     }
+    MosaicApplyActivePresentationVisualStyleToView(cell);
     return cell;
 }
 

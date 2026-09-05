@@ -28,6 +28,7 @@
 #import "MosaicRuntimeSettingsController.h"
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsIconStyle.h"
+#import "MosaicPresentationThemeRegistry.h"
 #import "MosaicVisualRole.h"
 #import "MosaicStorageSettingsController.h"
 
@@ -524,6 +525,7 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
             background.backgroundColor = UIColor.clearColor;
         }
         listCell.backgroundConfiguration = background;
+        MosaicApplyActivePresentationVisualStyleToView(listCell);
     };
     [cell setNeedsUpdateConfiguration];
     cell.accessories = [self usesStackNavigation]

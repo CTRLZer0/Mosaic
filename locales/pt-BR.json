@@ -445,5 +445,9 @@
       "add_desktop": "Adicionar área de trabalho",
       "no_windows_on_this_desktop": "Nenhuma janela nesta área de trabalho"
     }
+  },
+  "presentation_theme": {
+    "apple_name": "Apple Style",
+    "apple_summary": "Uma experiência Mosaic refinada no estilo macOS, baseada em controles, materiais e interações nativas da Apple."
   }
 }

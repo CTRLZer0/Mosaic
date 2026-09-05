@@ -818,19 +818,12 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 }
 
 - (void)presentSettings {
-    MosaicSettingsSidebarController* sidebar = [[MosaicSettingsSidebarController alloc] init];
-    UINavigationController* sidebarNav = [[UINavigationController alloc] initWithRootViewController:sidebar];
-    MosaicSettingsController* detail = [[MosaicSettingsController alloc]
-        initWithCategory:MOSAICSettingsCategoryInteraction];
-    UINavigationController* detailNav = [[UINavigationController alloc] initWithRootViewController:detail];
-    UISplitViewController* split = [[UISplitViewController alloc]
-        initWithStyle:UISplitViewControllerStyleDoubleColumn];
-    split.primaryBackgroundStyle = UISplitViewControllerBackgroundStyleSidebar;
-    [split setViewController:sidebarNav forColumn:UISplitViewControllerColumnPrimary];
-    [split setViewController:detailNav forColumn:UISplitViewControllerColumnSecondary];
-    split.preferredDisplayMode = UISplitViewControllerDisplayModeOneBesideSecondary;
-    split.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:split animated:YES completion:nil];
+    // Compatibility fallback for callers that do not run through the desktop
+    // experience layer. The normal desktop path is the first-class
+    // mosaic.system.settings window owned by MosaicDesktopExperienceController.
+    MosaicSettingsWindowController* settings = [[MosaicSettingsWindowController alloc] init];
+    settings.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:settings animated:YES completion:nil];
 }
 
 - (void)updateClock {

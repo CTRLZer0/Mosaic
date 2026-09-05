@@ -445,5 +445,9 @@
       "add_desktop": "Ajouter un bureau",
       "no_windows_on_this_desktop": "Aucune fenêtre sur ce bureau"
     }
+  },
+  "presentation_theme": {
+    "apple_name": "Apple Style",
+    "apple_summary": "Une expérience Mosaic raffinée inspirée de macOS, fondée sur les contrôles, matériaux et interactions natives Apple."
   }
 }

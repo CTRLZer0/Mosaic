@@ -6,6 +6,8 @@
 #import "MosaicSettingsIconStyle.h"
 #import "MosaicLocalization.h"
 #import "MosaicAppleDesignTokens.h"
+#import "MosaicPresentationThemeRegistry.h"
+#import "MosaicVisualRole.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -54,6 +56,15 @@ static UIImage* MOSAICDrawSymbol(NSString* symbolName, UIColor* color,
 
 UIImage* _Nullable MOSAICSettingsStyledIcon(NSString* symbolName, UIColor* accentColor,
                                              CGSize size, CGFloat symbolMaxDimension) {
+    id<MosaicPresentationThemeProvider> provider = MosaicPresentationThemeRegistry.sharedRegistry.activeProvider;
+    if ([provider respondsToSelector:@selector(imageForSystemSymbol:visualRole:accentColor:size:symbolMaxDimension:)]) {
+        UIImage* themed = [provider imageForSystemSymbol:symbolName
+                                              visualRole:MosaicVisualRoleSettingsRow
+                                             accentColor:accentColor
+                                                    size:size
+                                      symbolMaxDimension:symbolMaxDimension];
+        if (themed != nil) return themed;
+    }
     MOSAICSettingsIconStyle style = MOSAICCurrentSettingsIconStyle();
     if (style == MOSAICSettingsIconStyleMinimal) {
         UIColor* color = [UIColor.secondaryLabelColor

@@ -1160,17 +1160,17 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 #pragma mark - Settings
 
 - (void)openSettings {
-    MosaicSettingsSidebarController* sidebar = [[MosaicSettingsSidebarController alloc] init];
-    UINavigationController* sidebarNav = [[UINavigationController alloc] initWithRootViewController:sidebar];
-    MosaicSettingsController* detail = [[MosaicSettingsController alloc]
-        initWithCategory:MOSAICSettingsCategoryInteraction];
-    UINavigationController* detailNav = [[UINavigationController alloc] initWithRootViewController:detail];
-    UISplitViewController* split = [[UISplitViewController alloc] init];
-    split.primaryBackgroundStyle = UISplitViewControllerBackgroundStyleSidebar;
-    split.preferredDisplayMode = UISplitViewControllerDisplayModeOneBesideSecondary;
-    split.viewControllers = @[ sidebarNav, detailNav ];
-    split.modalPresentationStyle = UIModalPresentationFullScreen;
-    [self presentViewController:split animated:YES completion:nil];
+    id<MosaicGridControllerLaunchDelegate> delegate = self.launchDelegate;
+    if ([delegate respondsToSelector:@selector(gridControllerDidRequestSettings:)] &&
+        [delegate gridControllerDidRequestSettings:self]) {
+        return;
+    }
+
+    // Standalone Library fallback: use the same fixed-column Settings shell as
+    // the desktop system window rather than reconstructing the legacy split view.
+    MosaicSettingsWindowController* settings = [[MosaicSettingsWindowController alloc] init];
+    settings.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:settings animated:YES completion:nil];
 }
 
 @end

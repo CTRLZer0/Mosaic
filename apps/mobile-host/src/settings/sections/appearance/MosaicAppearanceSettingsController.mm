@@ -16,6 +16,7 @@
 #import "MosaicDesktopAppearance.h"
 #import "MosaicAppleDesignTokens.h"
 #import "MosaicLocalization.h"
+#import "MosaicPresentationThemeRegistry.h"
 #import "MosaicSettingsIconStyle.h"
 #import "MosaicVisualRole.h"
 
@@ -160,6 +161,7 @@ forRowAtIndexPath:(NSIndexPath*)indexPath {
     (void)tableView;
     (void)indexPath;
     if (cell.mosaicVisualRole.length == 0) cell.mosaicVisualRole = MosaicVisualRoleSettingsRow;
+    MosaicApplyActivePresentationVisualStyleToView(cell);
 }
 
 #pragma mark - Table structure

@@ -39,6 +39,8 @@
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
 #import "MosaicMobileHostController.h"
+#import "MosaicBuiltinPresentationThemes.h"
+#import "MosaicPresentationThemeRegistry.h"
 #import "MosaicPhoneController.h"
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicSceneDesktopExperienceController.h"
@@ -75,6 +77,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
 @property(nonatomic, assign) BOOL automationScheduled;
 @property(nonatomic, assign) BOOL toolchainSyncInFlight;
 @property(nonatomic, assign) BOOL onboardingScheduled;
+@property(nonatomic, strong, nullable) id<MosaicPresentationThemeProvider> activeThemeProvider;
 @property(nonatomic, strong) MosaicSystemTerminalController* terminalAutomationController;
 @end
 
@@ -84,6 +87,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id>*)launchOptions {
     (void)application;
     (void)launchOptions;
+    MosaicRegisterBuiltinPresentationThemes();
     [MosaicToolchainRefreshScheduler registerScheduler];
     mosaic_embedded_exit_install();
     NSURL* documents = [NSFileManager.defaultManager
@@ -238,10 +242,21 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
 }
 
 - (UIViewController<MosaicMobileHostController>*)hostControllerForWindowScene:(UIWindowScene*)windowScene {
-    if (windowScene.traitCollection.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
-        return [[MosaicScenePhoneExperienceController alloc] init];
+    id<MosaicPresentationThemeProvider> provider =
+        [MosaicPresentationThemeRegistry.sharedRegistry selectedProviderForWindowScene:windowScene];
+    NSAssert(provider != nil, @"At least one Mosaic presentation theme must support this scene.");
+    id<MosaicPresentationThemeProvider> previousProvider = self.activeThemeProvider;
+    if (previousProvider != provider &&
+        [provider respondsToSelector:@selector(presentationThemeWillActivate)]) {
+        [provider presentationThemeWillActivate];
     }
-    return [[MosaicSceneDesktopExperienceController alloc] init];
+    [MosaicPresentationThemeRegistry.sharedRegistry markProviderActive:provider];
+    self.activeThemeProvider = provider;
+    if (previousProvider != nil && previousProvider != provider &&
+        [previousProvider respondsToSelector:@selector(presentationThemeDidDeactivate)]) {
+        [previousProvider presentationThemeDidDeactivate];
+    }
+    return [provider makeHostControllerForWindowScene:windowScene];
 }
 
 - (void)synchronizeDueToolchainsAfterDelay:(NSTimeInterval)delay {

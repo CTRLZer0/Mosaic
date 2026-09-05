@@ -445,5 +445,9 @@
       "add_desktop": "Desktop hinzufügen",
       "no_windows_on_this_desktop": "Keine Fenster auf diesem Desktop"
     }
+  },
+  "presentation_theme": {
+    "apple_name": "Apple Style",
+    "apple_summary": "Ein verfeinertes macOS-ähnliches Mosaic-Erlebnis mit nativen Apple-Steuerelementen, Materialien und Interaktionsmustern."
   }
 }

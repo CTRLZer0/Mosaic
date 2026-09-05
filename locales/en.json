@@ -445,5 +445,9 @@
       "add_desktop": "Add Desktop",
       "no_windows_on_this_desktop": "No windows on this desktop"
     }
+  },
+  "presentation_theme": {
+    "apple_name": "Apple Style",
+    "apple_summary": "A refined macOS-like Mosaic experience built around native Apple controls, materials and interaction patterns."
   }
 }
