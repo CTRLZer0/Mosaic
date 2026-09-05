@@ -175,9 +175,13 @@ core::Status fixupLocation(const MappedImage& image, const LocationState& state,
 }
 
 core::Status advance(LocationState& state, uint64_t amount) {
-    if (!addUnsigned(state.segmentOffset, amount)) {
-        return invalid("legacy dyld fixup address overflows");
-    }
+    // LC_DYLD_INFO uses pointer-sized unsigned arithmetic for location deltas.
+    // Linkers intentionally encode a backwards movement as an underflowed
+    // ULEB128 value (for example offset - previousOffset in lld). Apple's dyld
+    // therefore permits modulo-2^64 wrap here. Safety is enforced when a fixup
+    // is actually consumed by fixupLocation(), which requires the resulting
+    // segment-relative location to fit entirely inside the selected segment.
+    state.segmentOffset += amount;
     return core::Status::ok();
 }
 
@@ -298,7 +302,11 @@ core::Status decodeRebases(std::span<const uint8_t> stream, MappedImage& image,
                 return invalid("unknown legacy rebase opcode");
         }
     }
-    return invalid("legacy rebase opcode stream is unterminated");
+    // Modern dyld accepts a rebase program which ends exactly at the
+    // LC_DYLD_INFO rebase_size boundary without an explicit DONE opcode.
+    // Operand readers above still reject genuinely truncated ULEB/SLEB data,
+    // so range exhaustion after a complete opcode is a valid termination.
+    return core::Status::ok();
 }
 
 struct BindState : LocationState {
@@ -588,8 +596,11 @@ core::Status decodeBinds(std::span<const uint8_t> stream, MappedImage& image,
                 return invalid("unknown legacy bind opcode");
         }
     }
-    return lazyStream ? core::Status::ok()
-                      : invalid("legacy bind opcode stream is unterminated");
+    // As with the rebase stream, a regular/weak bind program may end exactly
+    // at the LC_DYLD_INFO range boundary without an explicit DONE opcode.
+    // Lazy streams already use DONE as a record separator rather than a final
+    // terminator. Operand/string readers still reject genuine truncation.
+    return core::Status::ok();
 }
 
 core::Status streamFor(const MappedImage& image, const LinkeditDataInfo& range,

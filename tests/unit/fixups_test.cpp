@@ -75,6 +75,15 @@ void writeLittle64(std::span<uint8_t> bytes, size_t offset, uint64_t value) {
     }
 }
 
+void appendULEB128(std::vector<uint8_t>& bytes, uint64_t value) {
+    do {
+        uint8_t byte = static_cast<uint8_t>(value & 0x7fU);
+        value >>= 7U;
+        if (value != 0) byte |= 0x80U;
+        bytes.push_back(byte);
+    } while (value != 0);
+}
+
 void writeSegment(std::span<uint8_t> bytes, size_t offset, std::string_view name,
                   uint64_t vmAddress, uint64_t fileOffset, int32_t protections) {
     writeLittle32(bytes, offset, 0x19);  // LC_SEGMENT_64
@@ -326,6 +335,141 @@ void testLegacyDylib(const std::string& path) {
             "legacy guest dylib applies both rebase and bind opcodes");
 }
 
+void testLegacyBindRangeBoundaryTermination(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo originalInfo;
+    auto status = loader.inspectImage(path, originalInfo);
+    require(static_cast<bool>(status) && originalInfo.dyldInfo.has_value(),
+            "bind-boundary fixture exposes legacy dyld info");
+    const auto& bind = originalInfo.dyldInfo->bind;
+    require(bind.size >= 2, "bind-boundary fixture has a bind opcode stream");
+    auto bytes = readFile(path);
+    const size_t last = static_cast<size_t>(originalInfo.sliceOffset +
+                                            bind.fileOffset + bind.size - 1);
+    require(last < bytes.size() && bytes[last] == 0x00,
+            "legacy fixture ends its bind stream with DONE");
+    bytes[last] = 0x51;  // complete SET_TYPE_IMM(pointer) at the range boundary
+    TemporaryFile fixture(bytes);
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        fixture.path().string(), mapped,
+        [](const auto&) { return std::optional<uint64_t>(0x732000000ULL); },
+        fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.bindCount() > 0,
+            "bind stream ending exactly at its range boundary remains valid");
+}
+
+void testLegacyRebaseRangeBoundaryTermination(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo originalInfo;
+    auto status = loader.inspectImage(path, originalInfo);
+    require(static_cast<bool>(status) && originalInfo.dyldInfo.has_value(),
+            "boundary fixture exposes legacy dyld info");
+    const auto& rebase = originalInfo.dyldInfo->rebase;
+    require(rebase.size >= 2, "boundary fixture has a rebase opcode stream");
+    auto bytes = readFile(path);
+    const size_t last = static_cast<size_t>(originalInfo.sliceOffset +
+                                            rebase.fileOffset + rebase.size - 1);
+    require(last < bytes.size() && bytes[last] == 0x00,
+            "legacy fixture ends its rebase stream with DONE");
+    // A complete no-operand opcode at the declared range boundary is legal
+    // even without an explicit DONE. This matches modern dyld's p < end loop.
+    bytes[last] = 0x11;  // REBASE_OPCODE_SET_TYPE_IMM(pointer)
+    TemporaryFile fixture(bytes);
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        fixture.path().string(), mapped,
+        [](const auto&) { return std::optional<uint64_t>(0x730000000ULL); },
+        fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.rebaseCount() > 0,
+            "rebase stream ending exactly at its range boundary remains valid");
+}
+
+void testLegacyWrappedAddressDelta(const std::string& path) {
+    mosaic::loader::MachOLoader loader;
+    mosaic::loader::ImageInfo originalInfo;
+    auto status = loader.inspectImage(path, originalInfo);
+    require(static_cast<bool>(status) && originalInfo.dyldInfo.has_value(),
+            "wrapped-delta fixture exposes legacy dyld info");
+    const auto segment = std::find_if(
+        originalInfo.segments.begin(), originalInfo.segments.end(), [](const auto& candidate) {
+            return candidate.name == "__DATA" && candidate.fileSize >= 0x200 &&
+                   candidate.virtualSize >= 0x200;
+        });
+    require(segment != originalInfo.segments.end(),
+            "wrapped-delta fixture has a sufficiently large data segment");
+    const size_t segmentIndex = static_cast<size_t>(segment - originalInfo.segments.begin());
+    require(segmentIndex < 16, "wrapped-delta segment fits opcode immediate");
+
+    auto bytes = readFile(path);
+    const auto& dyldInfo = *originalInfo.dyldInfo;
+    require(dyldInfo.bind.size >= 24, "wrapped-delta fixture has a replaceable bind stream");
+    if (dyldInfo.rebase.size != 0) {
+        bytes[static_cast<size_t>(originalInfo.sliceOffset + dyldInfo.rebase.fileOffset)] = 0;
+    }
+    if (dyldInfo.lazyBind.size != 0) {
+        const size_t lazyOffset = static_cast<size_t>(
+            originalInfo.sliceOffset + dyldInfo.lazyBind.fileOffset);
+        std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(lazyOffset),
+                    static_cast<size_t>(dyldInfo.lazyBind.size), uint8_t{0});
+    }
+    if (dyldInfo.weakBind.size != 0) {
+        const size_t weakOffset = static_cast<size_t>(
+            originalInfo.sliceOffset + dyldInfo.weakBind.fileOffset);
+        std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(weakOffset),
+                    static_cast<size_t>(dyldInfo.weakBind.size), uint8_t{0});
+    }
+
+    std::vector<uint8_t> opcodes;
+    opcodes.push_back(0x12);  // libSystem ordinal
+    opcodes.insert(opcodes.end(), {0x40, '_', 'p', 'u', 't', 's', 0x00});
+    opcodes.push_back(static_cast<uint8_t>(0x70U | segmentIndex));
+    appendULEB128(opcodes, 0x70);
+    opcodes.push_back(0x90);  // bind at +0x70, then implicit +8
+    opcodes.push_back(0x80);  // ADD_ADDR_ULEB
+    constexpr uint64_t kBackwardDelta = uint64_t{0} - uint64_t{0x38};
+    appendULEB128(opcodes, kBackwardDelta);  // +0x78 -> +0x40 by modulo wrap
+    opcodes.push_back(0x90);  // bind at +0x40
+    opcodes.push_back(0x00);
+    require(opcodes.size() <= dyldInfo.bind.size,
+            "wrapped-delta opcode sequence fits the fixture bind stream");
+    const size_t bindOffset = static_cast<size_t>(
+        originalInfo.sliceOffset + dyldInfo.bind.fileOffset);
+    std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(bindOffset),
+                static_cast<size_t>(dyldInfo.bind.size), uint8_t{0});
+    std::copy(opcodes.begin(), opcodes.end(),
+              bytes.begin() + static_cast<std::ptrdiff_t>(bindOffset));
+    TemporaryFile fixture(bytes);
+
+    mosaic::loader::MappedImage mapped;
+    status = loader.materializeImage(fixture.path().string(), 0, mapped);
+    require(static_cast<bool>(status), status.message);
+    mosaic::loader::ChainedFixupsInfo fixupInfo;
+    constexpr uint64_t kPutsAddress = 0x731000000ULL;
+    status = mosaic::loader::LegacyDyldFixups().apply(
+        fixture.path().string(), mapped,
+        [kPutsAddress](const auto& imported) {
+            require(imported.name == "_puts", "wrapped-delta target symbol is decoded");
+            return std::optional<uint64_t>(kPutsAddress);
+        }, fixupInfo);
+    require(static_cast<bool>(status), status.message);
+    require(fixupInfo.bindCount() == 2,
+            "wrapped legacy address delta applies both binds");
+    require(fixupInfo.fixups[0].preferredLocation == segment->virtualAddress + 0x70 &&
+            fixupInfo.fixups[1].preferredLocation == segment->virtualAddress + 0x40,
+            "underflowed ULEB delta intentionally moves the legacy bind cursor backwards");
+}
+
 void testThreadedLegacyChain(const std::string& path) {
     mosaic::loader::MachOLoader loader;
     mosaic::loader::ImageInfo originalInfo;
@@ -449,6 +593,9 @@ int main(int argc, char** argv) try {
     testArm64eAuthentication();
     testLegacyApplication(argv[3]);
     testLegacyDylib(argv[4]);
+    testLegacyBindRangeBoundaryTermination(argv[3]);
+    testLegacyRebaseRangeBoundaryTermination(argv[3]);
+    testLegacyWrappedAddressDelta(argv[3]);
     testThreadedLegacyChain(argv[3]);
     testLegacyFailureIsTransactional(argv[3]);
 

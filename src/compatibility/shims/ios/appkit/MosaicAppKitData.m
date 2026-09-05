@@ -66,6 +66,20 @@ NSString* const NSTextContentTypeUsername = @"username";
 // NSBitmapImageRepPropertyKey constants used by image encoders.
 NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";
 
+// NSApplication about-panel option keys. These are public NSString-backed
+// NSAboutPanelOptionKey values. Keep the exact macOS runtime strings so guests
+// can construct one options dictionary without requiring desktop AppKit.
+__attribute__((used, visibility("default")))
+NSString* const NSAboutPanelOptionApplicationIcon = @"ApplicationIcon";
+__attribute__((used, visibility("default")))
+NSString* const NSAboutPanelOptionApplicationName = @"ApplicationName";
+__attribute__((used, visibility("default")))
+NSString* const NSAboutPanelOptionApplicationVersion = @"ApplicationVersion";
+__attribute__((used, visibility("default")))
+NSString* const NSAboutPanelOptionCredits = @"Credits";
+__attribute__((used, visibility("default")))
+NSString* const NSAboutPanelOptionVersion = @"Version";
+
 // NSPasteboard type constants (AppKit NSPasteboard.h). Same rationale as the
 // color space names: guests bind these NSString globals by symbol.
 NSString* const NSPasteboardTypeString = @"public.utf8-plain-text";

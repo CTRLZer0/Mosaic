@@ -897,10 +897,18 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         [this](const std::string& path, loader::MappedImage& image,
                const loader::SymbolResolver& resolver,
                loader::ChainedFixupsInfo& fixups) -> core::Status {
-        if (image.info().chainedFixups.has_value()) {
-            return chainedFixups_.apply(path, image, resolver, fixups);
+        const bool chained = image.info().chainedFixups.has_value();
+        emitInitializationTrace("fixup-enter", path,
+                                chained ? "chained" : "legacy-dyld");
+        const auto fixupStatus = chained
+            ? chainedFixups_.apply(path, image, resolver, fixups)
+            : legacyDyldFixups_.apply(path, image, resolver, fixups);
+        if (fixupStatus) {
+            emitInitializationTrace("fixup-complete", path,
+                                    chained ? "chained" : "legacy-dyld", {},
+                                    fixups.fixups.size());
         }
-        return legacyDyldFixups_.apply(path, image, resolver, fixups);
+        return fixupStatus;
     };
 
     for (auto& guest : prepared.guestImages) {
