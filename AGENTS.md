@@ -38,6 +38,14 @@ python3 tools/shimgen/shimgen.py \
   --diff /tmp/mosaic-audit.json \
   --out-dir /tmp/mosaic-generated-shims \
   --existing-source src/compatibility/shims/ios
+
+# Optional on the development Mac: promote only SDK-certified NSString data
+# imports whose exact runtime value can be observed safely in an isolated child.
+python3 tools/shimgen/shimgen.py \
+  --diff /tmp/mosaic-audit.json \
+  --out-dir /tmp/mosaic-generated-shims \
+  --existing-source src/compatibility/shims/ios \
+  --data-oracle build-host-tools/tools/mosaic-objc-oracle/mosaic-objc-oracle
 ```
 
 Use the real closure whenever one exists. A closure audit is more valuable than auditing only the main executable because strong imports can originate many levels below the entry image.
@@ -78,7 +86,7 @@ For shared Apple runtimes such as Swift:
 - Treat `libswift*` specially: never classify an import as native solely because its provider name starts with `lib`.
 - Verify Swift symbols export-by-export against the actual iOS SDK/runtime.
 
-For data constants that exist only on macOS, prefer the real documented/observed Apple value when it is stable and meaningful. A `NULL` data symbol is loader-safe but may still violate guest semantics.
+For data constants that exist only on macOS, prefer the real documented/observed Apple value when it is stable and meaningful. A `NULL` data symbol is loader-safe but may still violate guest semantics. `shimgen --data-oracle` may promote a value automatically only when the macOS SDK AST classifies the import as data with exact `NSString *` ABI and the isolated `mosaic-objc-oracle resolve-data` child returns the `host-exact` contract. Never infer a constant value from its name. Oracle failure, timeout, type mismatch, or malformed output must fall back to `NULL` plus semantic review, not fail open.
 
 ## Device testing and regressions
 

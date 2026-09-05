@@ -14,6 +14,10 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <limits.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -67,6 +71,7 @@ void usage() {
         << "  mosaic-objc-oracle from-log <runtime.log> -o <catalog.mosaicabi> [--strict]\n"
         << "  mosaic-objc-oracle semantic-from-log <runtime.log> -o <catalog.mosaicsem> [--strict]\n"
         << "  mosaic-objc-oracle resolve <Class> <selector> [--class]\n"
+        << "  mosaic-objc-oracle resolve-data <symbol> --kind nsstring [--framework NAME|PATH]\n"
         << "  mosaic-objc-oracle dump-class <Class> -o <catalog.mosaicabi>\n\n"
         << "semantic-from-log emits evidence only. Contracts are tagged Observed and\n"
         << "must be differentially verified before Mosaic may execute them.\n";
@@ -464,6 +469,154 @@ int commandResolve(const std::vector<std::string>& args) {
     return 0;
 }
 
+std::string dlsymSpelling(std::string symbol) {
+    if (!symbol.empty() && symbol.front() == '_' &&
+        (symbol.size() == 1 || symbol[1] != '$')) {
+        symbol.erase(symbol.begin());
+    }
+    return symbol;
+}
+
+int commandResolveData(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        usage();
+        return 2;
+    }
+    const auto kind = optionValue(args, "--kind");
+    if (!kind.has_value() || *kind != "nsstring") {
+        std::cerr << "error: resolve-data currently requires --kind nsstring\n";
+        return 2;
+    }
+
+    @autoreleasepool {
+        uint32_t executablePathSize = 0;
+        (void)_NSGetExecutablePath(nullptr, &executablePathSize);
+        if (executablePathSize == 0 || executablePathSize > static_cast<uint32_t>(PATH_MAX * 4)) {
+            std::cerr << "error: oracle executable path is unavailable\n";
+            return 1;
+        }
+        std::vector<char> executablePath(executablePathSize, '\0');
+        if (_NSGetExecutablePath(executablePath.data(), &executablePathSize) != 0) {
+            std::cerr << "error: oracle executable path could not be resolved\n";
+            return 1;
+        }
+        NSString* executable = [[NSString stringWithUTF8String:executablePath.data()]
+            stringByStandardizingPath];
+
+        NSMutableArray<NSString*>* childArguments = [NSMutableArray array];
+        [childArguments addObject:@"resolve-data-unsafe"];
+        [childArguments addObject:[NSString stringWithUTF8String:args[2].c_str()]];
+        [childArguments addObject:@"--kind"];
+        [childArguments addObject:@"nsstring"];
+        if (const auto framework = optionValue(args, "--framework")) {
+            [childArguments addObject:@"--framework"];
+            [childArguments addObject:[NSString stringWithUTF8String:framework->c_str()]];
+        }
+
+        NSTask* task = [[NSTask alloc] init];
+        task.executableURL = [NSURL fileURLWithPath:executable];
+        task.arguments = childArguments;
+        NSPipe* outputPipe = [NSPipe pipe];
+        NSPipe* errorPipe = [NSPipe pipe];
+        task.standardOutput = outputPipe;
+        task.standardError = errorPipe;
+        NSError* launchError = nil;
+        if (![task launchAndReturnError:&launchError]) {
+            std::cerr << "error: could not launch isolated data oracle: "
+                      << (launchError.localizedDescription.UTF8String != nullptr
+                              ? launchError.localizedDescription.UTF8String : "unknown") << '\n';
+            return 1;
+        }
+        [task waitUntilExit];
+        NSData* outputData = [outputPipe.fileHandleForReading readDataToEndOfFile];
+        NSData* errorData = [errorPipe.fileHandleForReading readDataToEndOfFile];
+        if (task.terminationReason != NSTaskTerminationReasonExit || task.terminationStatus != 0) {
+            NSString* childError = [[NSString alloc] initWithData:errorData
+                                                          encoding:NSUTF8StringEncoding];
+            std::cerr << "error: isolated data observation failed";
+            if (task.terminationReason == NSTaskTerminationReasonUncaughtSignal) {
+                std::cerr << " (child signal " << task.terminationStatus << ')';
+            }
+            if (childError.length != 0) std::cerr << ": " << childError.UTF8String;
+            if (childError.length == 0 || ![childError hasSuffix:@"\n"]) std::cerr << '\n';
+            return 1;
+        }
+        std::cout.write(reinterpret_cast<const char*>(outputData.bytes),
+                        static_cast<std::streamsize>(outputData.length));
+        return 0;
+    }
+}
+
+int commandResolveDataUnsafe(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        usage();
+        return 2;
+    }
+    const auto kind = optionValue(args, "--kind");
+    if (!kind.has_value() || *kind != "nsstring") {
+        std::cerr << "error: resolve-data currently requires --kind nsstring\n";
+        return 2;
+    }
+
+    void* ownedHandle = nullptr;
+    void* lookupHandle = RTLD_DEFAULT;
+    const auto framework = optionValue(args, "--framework");
+    std::string frameworkPath;
+    if (framework.has_value() && !framework->empty()) {
+        frameworkPath = framework->find('/') != std::string::npos
+            ? *framework
+            : "/System/Library/Frameworks/" + *framework + ".framework/" + *framework;
+        ownedHandle = dlopen(frameworkPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (ownedHandle == nullptr) {
+            const char* loadError = dlerror();
+            std::cerr << "error: framework could not be loaded: "
+                      << (loadError != nullptr ? loadError : frameworkPath.c_str()) << '\n';
+            return 1;
+        }
+        lookupHandle = ownedHandle;
+    }
+
+    const std::string lookupName = dlsymSpelling(args[2]);
+    dlerror();
+    void* symbolAddress = dlsym(lookupHandle, lookupName.c_str());
+    const char* symbolError = dlerror();
+    if (symbolAddress == nullptr || symbolError != nullptr) {
+        if (ownedHandle != nullptr) dlclose(ownedHandle);
+        std::cerr << "unresolved data symbol: " << args[2] << '\n';
+        return 1;
+    }
+    @autoreleasepool {
+        id value = *reinterpret_cast<id const*>(symbolAddress);
+        if (value == nil || ![value isKindOfClass:[NSString class]]) {
+            if (ownedHandle != nullptr) dlclose(ownedHandle);
+            std::cerr << "error: data symbol is not an NSString value: " << args[2] << '\n';
+            return 1;
+        }
+        NSDictionary* payload = @{
+            @"schemaVersion": @1,
+            @"symbol": [NSString stringWithUTF8String:args[2].c_str()],
+            @"kind": @"nsstring",
+            @"value": (NSString*)value,
+            @"runtime": [NSProcessInfo processInfo].operatingSystemVersionString,
+            @"framework": framework.has_value()
+                ? [NSString stringWithUTF8String:framework->c_str()] : @"RTLD_DEFAULT",
+            @"trust": @"host-exact",
+        };
+        NSError* error = nil;
+        NSData* json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:&error];
+        if (json == nil) {
+            if (ownedHandle != nullptr) dlclose(ownedHandle);
+            std::cerr << "error: could not serialize data observation\n";
+            return 1;
+        }
+        std::cout.write(reinterpret_cast<const char*>(json.bytes),
+                        static_cast<std::streamsize>(json.length));
+        std::cout << '\n';
+    }
+    if (ownedHandle != nullptr) dlclose(ownedHandle);
+    return 0;
+}
+
 int commandDumpClass(const std::vector<std::string>& args) {
     if (args.size() < 3) {
         usage();
@@ -511,6 +664,8 @@ int main(int argc, char** argv) {
     if (args[1] == "from-log") return commandFromLog(args);
     if (args[1] == "semantic-from-log") return commandSemanticFromLog(args);
     if (args[1] == "resolve") return commandResolve(args);
+    if (args[1] == "resolve-data") return commandResolveData(args);
+    if (args[1] == "resolve-data-unsafe") return commandResolveDataUnsafe(args);
     if (args[1] == "dump-class") return commandDumpClass(args);
     usage();
     return 2;
