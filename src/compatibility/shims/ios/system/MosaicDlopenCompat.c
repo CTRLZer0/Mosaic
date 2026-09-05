@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <mach-o/dyld.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,45 @@ static _Thread_local int MosaicSyntheticDlerrorPending;
 // declaration exactly (char* dlerror(void)); returning it as const char*
 // conflicts with the SDK prototype and fails the MosaicSys build.
 static _Thread_local char MosaicNativeDlerrorCopy[1024];
+
+static void MosaicLogDynamicLoad(const char* event, const char* requested,
+                                 const char* resolved, int mode) {
+    if (event == NULL || requested == NULL || requested[0] == '\0') return;
+    char requestedSafe[PATH_MAX];
+    char resolvedSafe[PATH_MAX];
+    const char* inputs[2] = {requested, resolved != NULL ? resolved : requested};
+    char* outputs[2] = {requestedSafe, resolvedSafe};
+    for (size_t item = 0; item < 2; ++item) {
+        size_t out = 0;
+        for (const unsigned char* cursor = (const unsigned char*)inputs[item];
+             *cursor != '\0' && out + 1 < PATH_MAX; ++cursor) {
+            const unsigned char value = *cursor;
+            outputs[item][out++] = (value < 0x20 || value == 0x7f) ? '_' : (char)value;
+        }
+        outputs[item][out] = '\0';
+    }
+    fprintf(stderr,
+            "[MosaicDynamicLoad] event=%s path=%s resolved=%s mode=0x%x\n",
+            event, requestedSafe, resolvedSafe, mode);
+    fflush(stderr);
+}
+
+static void MosaicObserveDyldImage(const struct mach_header* header, intptr_t slide) {
+    (void)slide;
+    if (header == NULL) return;
+    Dl_info info = {0};
+    if (dladdr((const void*)header, &info) == 0 ||
+        info.dli_fname == NULL || info.dli_fname[0] != '/') return;
+    const char* guestRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (guestRoot == NULL || guestRoot[0] != '/' ||
+        !mosaicSandboxFastPathWithin(info.dli_fname, guestRoot)) return;
+    MosaicLogDynamicLoad("dyld-image", info.dli_fname, info.dli_fname, 0);
+}
+
+__attribute__((constructor))
+static void MosaicInstallDyldImageObserver(void) {
+    _dyld_register_func_for_add_image(MosaicObserveDyldImage);
+}
 
 static void MosaicResolveNativeLoader(void) {
     if (MosaicNativeDlopenImpl == NULL) {
@@ -118,12 +158,15 @@ void* dlopen(const char* path, int mode) {
         loadPath = resolvedGuestPath;
     }
 
+    if (path != NULL) MosaicLogDynamicLoad("request", path, loadPath, mode);
+
     if (!mosaicSandboxFastPathAllowsDynamicLoad(loadPath)) {
         errno = EPERM;
         MosaicSetPolicyLoaderError(loadPath);
         fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
                 loadPath != NULL ? loadPath : "(null)");
         fflush(stderr);
+        if (path != NULL) MosaicLogDynamicLoad("failed", path, loadPath, mode);
         return NULL;
     }
 
@@ -137,6 +180,7 @@ void* dlopen(const char* path, int mode) {
             fprintf(stderr, "[MosaicSys] redirect OpenGL.framework -> %s\n",
                     shimPath != NULL && shimPath[0] != '\0' ? shimPath : "global shim");
             fflush(stderr);
+            if (path != NULL) MosaicLogDynamicLoad("loaded", path, loadPath, mode);
             return handle;
         }
         if (MosaicNativeDlerrorImpl != NULL) {
@@ -156,6 +200,7 @@ void* dlopen(const char* path, int mode) {
     if (handle == NULL && loadPath != NULL && MosaicRequestGuestImageFaultIn(loadPath)) {
         fprintf(stderr, "[MosaicSys] dlopen fault-in resolved -> retry %s\n", loadPath);
         fflush(stderr);
+        if (path != NULL) MosaicLogDynamicLoad("fault-in", path, loadPath, pluginMode);
         handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
     }
     if (handle == NULL && loadPath != NULL &&
@@ -169,6 +214,9 @@ void* dlopen(const char* path, int mode) {
         // Logging consumed the native thread-local error. Copy it into Mosaic's
         // own one-shot slot so the guest observes the same dlerror() result.
         MosaicSetLoaderErrorText(reason);
+    }
+    if (path != NULL) {
+        MosaicLogDynamicLoad(handle != NULL ? "loaded" : "failed", path, loadPath, pluginMode);
     }
     return handle;
 }
