@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -61,6 +62,46 @@ struct GuestInitializerContext {
 
 [[noreturn]] void legacyDyldStubBinderSentinel() {
     std::abort();
+}
+
+bool initializationTraceEnabled() {
+    const char* value = std::getenv("MOSAIC_INITIALIZATION_TRACE");
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0 &&
+           std::strcmp(value, "false") != 0 && std::strcmp(value, "off") != 0;
+}
+
+std::string initializationTraceToken(std::string_view value) {
+    std::string result(value);
+    for (char& c : result) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        if (byte <= 0x20 || byte == 0x7f) c = '_';
+    }
+    return result;
+}
+
+void emitInitializationTrace(std::string_view event,
+                             std::string_view path = {},
+                             std::string_view provider = {},
+                             std::string_view symbol = {},
+                             std::optional<size_t> count = std::nullopt,
+                             std::string_view bundle = {},
+                             std::string_view version = {}) {
+    if (!initializationTraceEnabled()) return;
+    const std::string safeEvent = initializationTraceToken(event);
+    const std::string safePath = initializationTraceToken(path);
+    const std::string safeProvider = initializationTraceToken(provider);
+    const std::string safeSymbol = initializationTraceToken(symbol);
+    const std::string safeBundle = initializationTraceToken(bundle);
+    const std::string safeVersion = initializationTraceToken(version);
+    std::fprintf(stderr, "[MosaicInit] event=%s", safeEvent.c_str());
+    if (!safePath.empty()) std::fprintf(stderr, " path=%s", safePath.c_str());
+    if (!safeProvider.empty()) std::fprintf(stderr, " provider=%s", safeProvider.c_str());
+    if (!safeSymbol.empty()) std::fprintf(stderr, " symbol=%s", safeSymbol.c_str());
+    if (count.has_value()) std::fprintf(stderr, " count=%zu", *count);
+    if (!safeBundle.empty()) std::fprintf(stderr, " bundle=%s", safeBundle.c_str());
+    if (!safeVersion.empty()) std::fprintf(stderr, " version=%s", safeVersion.c_str());
+    std::fputc('\n', stderr);
+    std::fflush(stderr);
 }
 
 struct RetainedExecution {
@@ -264,9 +305,11 @@ std::string frameworkInstallName(std::string_view framework) {
 }
 
 core::Status runInitializers(const loader::MappedImage& image,
+                             std::string_view imageIdentity,
                              const GuestInitializerContext& context,
                              size_t& initializerCount) {
     initializerCount = 0;
+    bool traceEntered = false;
     for (const auto& segment : image.info().segments) {
         for (const auto& section : segment.sections) {
             const uint32_t sectionType = section.flags & kSectionTypeMask;
@@ -306,6 +349,10 @@ core::Status runInitializers(const loader::MappedImage& image,
                 if (initializerAddress == 0) {
                     continue;
                 }
+                if (!traceEntered) {
+                    emitInitializationTrace("initializer-enter", imageIdentity);
+                    traceEntered = true;
+                }
                 using InitializerFunction = void (*)(
                     int, const char* const*, const char* const*,
                     const char* const*, const GuestProgramVariables*);
@@ -315,6 +362,9 @@ core::Status runInitializers(const loader::MappedImage& image,
                 ++initializerCount;
             }
         }
+    }
+    if (traceEntered) {
+        emitInitializationTrace("initializer-complete", imageIdentity, {}, {}, initializerCount);
     }
     return core::Status::ok();
 }
@@ -607,6 +657,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
     if (!status) {
         return status;
     }
+    emitInitializationTrace("image-load", "@main");
     prepared.guestImages.reserve(prepared.plan.guestImages.size());
     for (const auto& guestPlan : prepared.plan.guestImages) {
         if (!guestPlan.image.chainedFixups.has_value() &&
@@ -625,6 +676,7 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         if (!status) {
             return status;
         }
+        emitInitializationTrace("image-load", guestPlan.path);
         prepared.guestImages.push_back(std::move(guest));
     }
 
@@ -725,10 +777,12 @@ core::Status ApplicationRuntime::prepareAtAddresses(
         }
     }
 
+    std::set<std::string> tracedProviders;
     const auto resolverFor =
-        [this, &libraries, &guestExports](const std::vector<DependencyPlan>& dependencies) {
+        [this, &libraries, &guestExports, &tracedProviders](
+            const std::vector<DependencyPlan>& dependencies) {
         return loader::SymbolResolver(
-            [this, &libraries, &guestExports,
+            [this, &libraries, &guestExports, &tracedProviders,
              &dependencies](const loader::ImportedSymbol& imported)
                 -> std::optional<uint64_t> {
                 if (imported.name == "dyld_stub_binder" ||
@@ -748,6 +802,17 @@ core::Status ApplicationRuntime::prepareAtAddresses(
                         return std::nullopt;
                     }
                     const auto& dependency = dependencies[dependencyIndex];
+                    if (initializationTraceEnabled() &&
+                        (dependency.disposition == DependencyDisposition::GuestImage ||
+                         dependency.disposition == DependencyDisposition::CompatibilityLayer ||
+                         dependency.disposition == DependencyDisposition::HostForward)) {
+                        const std::string& provider = dependency.targetInstallName.empty()
+                            ? dependency.installName : dependency.targetInstallName;
+                        if (!provider.empty() && tracedProviders.emplace(provider).second) {
+                            emitInitializationTrace(
+                                "provider-first-bind", {}, provider, imported.name);
+                        }
+                    }
                     if (dependency.disposition == DependencyDisposition::GuestImage) {
                         const auto image = guestExports.find(dependency.targetInstallName);
                         if (image == guestExports.end()) {
@@ -909,11 +974,15 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  const std::vector<std::string>& arguments,
                                                  const std::string* aotImagePath,
                                                  ExecutionResult& out) const {
+    emitInitializationTrace("process-start", "@main");
     LaunchPlan plan;
     auto status = preflight(bundlePath, plan);
     if (!status) {
         return status;
     }
+    emitInitializationTrace(
+        "application-info", {}, {}, {}, std::nullopt,
+        plan.application.bundleIdentifier, plan.application.version);
     if (executionProvider_ == nullptr || !executionProvider_->isAvailable()) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "no native execution provider is available");
@@ -1111,7 +1180,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     size_t terminatorCount = 0;
     for (const auto& guest : prepared.guestImages) {
         size_t guestInitializerCount = 0;
-        status = runInitializers(guest.image, initializerContext,
+        status = runInitializers(guest.image, guest.plan.path, initializerContext,
                                  guestInitializerCount);
         if (!status) {
             return status;
@@ -1125,7 +1194,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
         terminatorCount += guestTerminatorCount;
     }
     size_t mainInitializerCount = 0;
-    status = runInitializers(prepared.image, initializerContext,
+    status = runInitializers(prepared.image, "@main", initializerContext,
                              mainInitializerCount);
     if (!status) {
         return status;
@@ -1141,9 +1210,11 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     using MainFunction = int (*)(int, char**, char**, const char* const*);
     const auto mainFunction =
         reinterpret_cast<MainFunction>(*prepared.image.entryPointAddress());
+    emitInitializationTrace("guest-main", "@main");
     const int exitCode = mainFunction(
         static_cast<int>(ownedArguments.size()), argumentPointers.data(),
         environ, appleValues);
+    emitInitializationTrace("main-return", "@main");
     ExecutionResult result;
     result.plan = std::move(prepared.plan);
     result.fixupCount = prepared.fixups.fixups.size();

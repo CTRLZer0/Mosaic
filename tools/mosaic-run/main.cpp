@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -50,14 +51,15 @@ std::string_view fixupEncodingName(mosaic::loader::FixupEncoding encoding) {
 }
 
 void printUsage(std::ostream& stream) {
-    stream << "Usage: mosaic-run [--host-appkit] [--prepare|--execute] [--aot FILE] "
-              "<application.app> [arguments...]\n"
+    stream << "Usage: mosaic-run [--host-appkit] [--initialization-trace] "
+              "[--prepare|--execute] [--aot FILE] <application.app> [arguments...]\n"
               "\n"
               "Validate a macOS application bundle and print Mosaic's launch preflight.\n"
               "With --prepare, resolve native symbols and apply Mach-O fixups.\n"
               "With --execute, invoke LC_MAIN from a protected guest mapping.\n"
               "With --aot FILE, execute the matching file-backed AOT v2 image.\n"
-              "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n";
+              "With --host-appkit, forward AppKit to macOS instead of the headless shim.\n"
+              "With --initialization-trace, emit compatibility-centric first-use events for model learning.\n";
 }
 
 }  // namespace
@@ -66,6 +68,7 @@ int main(int argc, char** argv) {
     bool prepare = false;
     bool execute = false;
     bool hostAppKit = false;
+    bool initializationTrace = false;
     std::string aotImagePath;
     int bundleIndex = 1;
     for (; bundleIndex < argc; ++bundleIndex) {
@@ -86,6 +89,10 @@ int main(int argc, char** argv) {
             hostAppKit = true;
             continue;
         }
+        if (option == "--initialization-trace" && !initializationTrace) {
+            initializationTrace = true;
+            continue;
+        }
         if (option == "--aot" && aotImagePath.empty() && bundleIndex + 1 < argc) {
             aotImagePath = argv[++bundleIndex];
             continue;
@@ -95,6 +102,10 @@ int main(int argc, char** argv) {
     if (bundleIndex >= argc || (!execute && bundleIndex + 1 != argc)) {
         printUsage(std::cerr);
         return 64;
+    }
+
+    if (initializationTrace) {
+        setenv("MOSAIC_INITIALIZATION_TRACE", "1", 1);
     }
 
     std::shared_ptr<mosaic::aot::AOTExecutionProvider> aotProvider;

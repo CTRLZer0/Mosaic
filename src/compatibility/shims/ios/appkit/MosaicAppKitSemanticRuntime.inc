@@ -98,6 +98,49 @@ static NSObject* MOSAICSemanticRegistryLock(void) {
     return lock;
 }
 
+static NSMutableSet<NSString*>* MOSAICSemanticExecutedContracts(void) {
+    static NSMutableSet<NSString*>* values;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ values = [NSMutableSet set]; });
+    return values;
+}
+
+static BOOL MOSAICSemanticInitializationTraceEnabled(void) {
+    const char* value = getenv("MOSAIC_INITIALIZATION_TRACE");
+    return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0 &&
+           strcmp(value, "false") != 0 && strcmp(value, "off") != 0;
+}
+
+static const char* MOSAICSemanticRuntimeStrategyName(MOSAICSemanticRuntimeStrategy strategy) {
+    switch (strategy) {
+        case MOSAICSemanticRuntimeStrategyNativeExact: return "native-exact";
+        case MOSAICSemanticRuntimeStrategyNativeRenamed: return "native-renamed";
+        case MOSAICSemanticRuntimeStrategyStateGet: return "state-get";
+        case MOSAICSemanticRuntimeStrategyStateSet: return "state-set";
+        case MOSAICSemanticRuntimeStrategyUnsupported: return "unsupported";
+    }
+    return "unsupported";
+}
+
+static void MOSAICSemanticReportFirstExecution(
+    Class targetClass, SEL selector, BOOL classMethod,
+    MOSAICSemanticRuntimeContract* contract) {
+    if (!MOSAICSemanticInitializationTraceEnabled() || targetClass == Nil ||
+        selector == NULL || contract == nil) return;
+    NSString* key = [NSString stringWithFormat:@"%c%@\t%@",
+                     classMethod ? '+' : '-', NSStringFromClass(targetClass),
+                     NSStringFromSelector(selector)];
+    NSMutableSet<NSString*>* executed = MOSAICSemanticExecutedContracts();
+    @synchronized (executed) {
+        if ([executed containsObject:key]) return;
+        [executed addObject:key];
+    }
+    fprintf(stderr, "[MosaicSemantic] executed contract %c[%s %s] strategy=%s\n",
+            classMethod ? '+' : '-', class_getName(targetClass), sel_getName(selector),
+            MOSAICSemanticRuntimeStrategyName(contract.strategy));
+    fflush(stderr);
+}
+
 static NSString* MOSAICSemanticKey(NSString* className, NSString* selectorName) {
     if (className.length == 0 || selectorName.length == 0) return nil;
     return [NSString stringWithFormat:@"%@\t%@", className, selectorName];
@@ -561,6 +604,9 @@ static BOOL MOSAICSemanticForwardInvocation(id target,
     if (!handled) {
         MOSAICSemanticReportExecutionFault(targetClass, invocation.selector,
                                            @"verified contract could not execute");
+    } else {
+        MOSAICSemanticReportFirstExecution(
+            targetClass, invocation.selector, classMethod, contract);
     }
     return handled;
 }
