@@ -605,7 +605,11 @@ prepare_runner_aliases() {
         if [ "$alias" = M2 ]; then
             continue
         fi
-        if [ "$alias" = M8 ]; then
+        if [ "$alias" = M4 ]; then
+            # M4 owns the DiskArbitration fallback ABI directly. Keep DA symbols
+            # out of MC so provider boundaries match the Dependency Engine.
+            continue
+        elif [ "$alias" = M8 ]; then
             # M8 is an authoritative Xcode target, not an MC alias. Its GL/CGL
             # exports must stay scoped to the canonical OpenGL.framework facade.
             continue

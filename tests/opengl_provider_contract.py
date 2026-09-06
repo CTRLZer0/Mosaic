@@ -33,7 +33,8 @@ class OpenGLProviderContracts(unittest.TestCase):
 
     def test_shimgen_keeps_permanent_m8_generated_slot(self) -> None:
         shimgen = (ROOT / "tools/shimgen/shimgen.py").read_text()
-        self.assertIn('"M2", "M8", "MC"', shimgen)
+        known_shims = shimgen.split("KNOWN_SHIMS = (", 1)[1].split(")", 1)[0]
+        self.assertIn('"M8"', known_shims)
 
 
 if __name__ == "__main__":

@@ -484,23 +484,6 @@ MOSAIC_STUB_FUNCTION(TSMRemoveDocumentProperty)
 MOSAIC_STUB_FUNCTION(TSMSetDocumentProperty)
 MOSAIC_STUB_FUNCTION(UnregisterEventHotKey)
 
-MOSAIC_STUB_FUNCTION(DADiskClaim)
-MOSAIC_STUB_FUNCTION(DADiskCopyDescription)
-MOSAIC_STUB_FUNCTION(DADiskCopyIOMedia)
-MOSAIC_STUB_FUNCTION(DADiskCopyWholeDisk)
-MOSAIC_STUB_FUNCTION(DADiskCreateFromBSDName)
-MOSAIC_STUB_FUNCTION(DADiskEject)
-MOSAIC_STUB_FUNCTION(DADiskUnclaim)
-MOSAIC_STUB_FUNCTION(DADiskUnmount)
-MOSAIC_STUB_FUNCTION(DADissenterCreate)
-MOSAIC_STUB_FUNCTION(DADissenterGetStatus)
-MOSAIC_STUB_FUNCTION(DADissenterGetStatusString)
-MOSAIC_STUB_FUNCTION(DARegisterDiskAppearedCallback)
-MOSAIC_STUB_FUNCTION(DARegisterDiskDescriptionChangedCallback)
-MOSAIC_STUB_FUNCTION(DARegisterDiskDisappearedCallback)
-MOSAIC_STUB_FUNCTION(DASessionCreate)
-MOSAIC_STUB_FUNCTION(DASessionScheduleWithRunLoop)
-MOSAIC_STUB_FUNCTION(DASessionUnscheduleFromRunLoop)
 
 MOSAIC_STUB_FUNCTION(FFCreateDevice)
 MOSAIC_STUB_FUNCTION(FFDeviceCreateEffect)
@@ -520,17 +503,6 @@ MOSAIC_STUB_FUNCTION(SMJobBless)
 
 MOSAIC_STUB_CONSTANT(kTISPropertyInputSourceID);
 MOSAIC_STUB_CONSTANT(kTISPropertyUnicodeKeyLayoutData);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionDeviceModelKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionDeviceRevisionKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionDeviceVendorKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionMatchVolumeMountable);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionMediaBSDNameKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionMediaRemovableKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionMediaSizeKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionVolumeNameKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionVolumePathKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionVolumeUUIDKey);
-MOSAIC_STUB_CONSTANT(kDADiskDescriptionWatchVolumePath);
 MOSAIC_STUB_CONSTANT(kODAttributeTypeAllAttributes);
 MOSAIC_STUB_CONSTANT(kODAttributeTypeAltSecurityIdentities);
 MOSAIC_STUB_CONSTANT(kODAttributeTypeMetaRecordName);

@@ -46,6 +46,8 @@ targetTemplates:
         embed: true
       - target: MosaicMacOSCompat
         embed: true
+      - target: MosaicDiskArbitrationCompat
+        embed: true
       - target: MosaicCUPSCompat
         embed: true
       - target: MosaicCarbonCompat
@@ -419,6 +421,23 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
+  MosaicDiskArbitrationCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/storage/MosaicDiskArbitrationCompat.c
+      - path: .build/generated-shims/M4.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: M4
+        LD_DYLIB_INSTALL_NAME: "@rpath/M4.framework/M4"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicDiskArbitrationCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
   MosaicCUPSCompat:
     type: framework
     platform: iOS
