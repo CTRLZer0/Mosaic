@@ -623,6 +623,27 @@ prepare_runner_aliases() {
             # ME is the canonical libcups.2 target. Do not overwrite its CUPS,
             # HTTP and IPP exports with a generic re-export of MC.
             continue
+        elif [ "$alias" = MDM ]; then
+            # MDM is an authoritative DiskManagement provider target.
+            continue
+        elif [ "$alias" = MIS ]; then
+            # MIS is an authoritative IconServices provider target.
+            continue
+        elif [ "$alias" = MOA ]; then
+            # MOA is an authoritative OSAnalytics provider target.
+            continue
+        elif [ "$alias" = MPK ]; then
+            # MPK is an authoritative PackageKit provider target.
+            continue
+        elif [ "$alias" = MQL ]; then
+            # MQL is an authoritative QuickLookUI provider target.
+            continue
+        elif [ "$alias" = MSP ]; then
+            # MSP is an authoritative SignpostSupport provider target.
+            continue
+        elif [ "$alias" = MVB ]; then
+            # MVB is an authoritative ViewBridge provider target.
+            continue
         elif [ "$alias" = M1 ]; then
             make_reexport_alias "$alias" M2 "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \

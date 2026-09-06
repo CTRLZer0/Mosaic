@@ -50,6 +50,35 @@ class DesktopProviderContracts(unittest.TestCase):
         self.assertNotIn("IOBluetoothDevice", mc)
         self.assertNotIn("IOBluetoothPreferenceSetControllerPowerState", mc)
 
+    def test_typed_desktop_services_have_dedicated_providers(self) -> None:
+        providers = (
+            ("MosaicDiskManagementCompat", "MDM", "storage/MosaicDiskManagementCompat.m", "DMManager", "DiskManagement"),
+            ("MosaicIconServicesCompat", "MIS", "icons/MosaicIconServicesCompat.m", "ISIcon", "IconServices"),
+            ("MosaicOSAnalyticsCompat", "MOA", "diagnostics/MosaicOSAnalyticsCompat.m", "OSALegacyXform", "OSAnalytics"),
+            ("MosaicPackageKitCompat", "MPK", "packages/MosaicPackageKitCompat.m", "PKInstallRequest", "PackageKit"),
+            ("MosaicQuickLookCompat", "MQL", "quicklook/MosaicQuickLookCompat.m", "QLSeamlessDocumentOpener", "QuickLookUI"),
+            ("MosaicSignpostSupportCompat", "MSP", "diagnostics/MosaicSignpostSupportCompat.m", "SignpostSupportObjectExtractor", "SignpostSupport"),
+            ("MosaicViewBridgeCompat", "MVB", "viewbridge/MosaicViewBridgeCompat.m", "NSRemoteViewController", "ViewBridge"),
+        )
+        project = (ROOT / "ios/MosaicAOT/project.yml").read_text()
+        packaging = (ROOT / "scripts/build_mobile_host.sh").read_text()
+        audit = (ROOT / "scripts/audit_guest_compatibility.py").read_text()
+        mc = (ROOT / "src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m").read_text()
+        shimgen = (ROOT / "tools/shimgen/shimgen.py").read_text()
+        known_shims = shimgen.split("KNOWN_SHIMS = (", 1)[1].split(")", 1)[0]
+
+        for target, provider, source, sentinel, component in providers:
+            with self.subTest(provider=provider):
+                self.assertIn(f"{target}:", project)
+                self.assertIn(source, project)
+                self.assertIn(f"PRODUCT_NAME: {provider}", project)
+                self.assertIn(f'LD_DYLIB_INSTALL_NAME: "@rpath/{provider}.framework/{provider}"', project)
+                self.assertIn(sentinel, (ROOT / "src/compatibility/shims/ios" / source).read_text())
+                self.assertNotIn(sentinel, mc)
+                self.assertIn(f'[ "$alias" = {provider} ]', packaging)
+                self.assertIn(f'"{component}": "{provider}"', audit)
+                self.assertIn(f'"{provider}"', known_shims)
+
     def test_me_owns_cups_surface_and_identity(self) -> None:
         project = (ROOT / "ios/MosaicAOT/project.yml").read_text()
         self.assertIn("MosaicCUPSCompat:", project)

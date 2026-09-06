@@ -52,6 +52,20 @@ targetTemplates:
         embed: true
       - target: MosaicBluetoothCompat
         embed: true
+      - target: MosaicDiskManagementCompat
+        embed: true
+      - target: MosaicIconServicesCompat
+        embed: true
+      - target: MosaicOSAnalyticsCompat
+        embed: true
+      - target: MosaicPackageKitCompat
+        embed: true
+      - target: MosaicQuickLookCompat
+        embed: true
+      - target: MosaicSignpostSupportCompat
+        embed: true
+      - target: MosaicViewBridgeCompat
+        embed: true
       - target: MosaicCUPSCompat
         embed: true
       - target: MosaicCarbonCompat
@@ -470,6 +484,125 @@ targets:
         PRODUCT_NAME: M6
         LD_DYLIB_INSTALL_NAME: "@rpath/M6.framework/M6"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicBluetoothCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicDiskManagementCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/storage/MosaicDiskManagementCompat.m
+      - path: .build/generated-shims/MDM.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MDM
+        LD_DYLIB_INSTALL_NAME: "@rpath/MDM.framework/MDM"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicDiskManagementCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation -framework CoreFoundation
+
+  MosaicIconServicesCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/icons/MosaicIconServicesCompat.m
+      - path: .build/generated-shims/MIS.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MIS
+        LD_DYLIB_INSTALL_NAME: "@rpath/MIS.framework/MIS"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicIconServicesCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicOSAnalyticsCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/diagnostics/MosaicOSAnalyticsCompat.m
+      - path: .build/generated-shims/MOA.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MOA
+        LD_DYLIB_INSTALL_NAME: "@rpath/MOA.framework/MOA"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicOSAnalyticsCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicPackageKitCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/packages/MosaicPackageKitCompat.m
+      - path: .build/generated-shims/MPK.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MPK
+        LD_DYLIB_INSTALL_NAME: "@rpath/MPK.framework/MPK"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicPackageKitCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicQuickLookCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/quicklook/MosaicQuickLookCompat.m
+      - path: .build/generated-shims/MQL.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MQL
+        LD_DYLIB_INSTALL_NAME: "@rpath/MQL.framework/MQL"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicQuickLookCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicSignpostSupportCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/diagnostics/MosaicSignpostSupportCompat.m
+      - path: .build/generated-shims/MSP.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MSP
+        LD_DYLIB_INSTALL_NAME: "@rpath/MSP.framework/MSP"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicSignpostSupportCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicViewBridgeCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/viewbridge/MosaicViewBridgeCompat.m
+      - path: .build/generated-shims/MVB.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MVB
+        LD_DYLIB_INSTALL_NAME: "@rpath/MVB.framework/MVB"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicViewBridgeCompat
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
