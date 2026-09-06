@@ -52,12 +52,171 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     MOSAICCompatibilityFilterUnsupported,
 };
 
+@interface MosaicLauncherBackdropView : UIView
+@property(nonatomic, strong) CAGradientLayer* depthGradient;
+@property(nonatomic, strong) CAGradientLayer* highlightGradient;
+@end
+
+@implementation MosaicLauncherBackdropView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.backgroundColor = UIColor.clearColor;
+
+    self.depthGradient = [CAGradientLayer layer];
+    self.depthGradient.locations = @[ @0.0, @0.46, @1.0 ];
+    self.depthGradient.startPoint = CGPointMake(0.5, 0.0);
+    self.depthGradient.endPoint = CGPointMake(0.5, 1.0);
+    [self.layer addSublayer:self.depthGradient];
+
+    self.highlightGradient = [CAGradientLayer layer];
+    self.highlightGradient.locations = @[ @0.0, @0.58, @1.0 ];
+    self.highlightGradient.startPoint = CGPointMake(0.0, 0.0);
+    self.highlightGradient.endPoint = CGPointMake(0.78, 0.68);
+    [self.layer addSublayer:self.highlightGradient];
+    [self refreshGradientColors];
+    (void)[self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                            withAction:@selector(refreshGradientColors)];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    self.depthGradient.frame = self.bounds;
+    self.highlightGradient.frame = self.bounds;
+}
+
+- (void)refreshGradientColors {
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor* clear = UIColor.clearColor;
+    UIColor* top = [UIColor colorWithWhite:1.0 alpha:dark ? 0.045 : 0.16];
+    UIColor* bottom = [UIColor colorWithWhite:0.0 alpha:dark ? 0.16 : 0.035];
+    UIColor* sheen = [UIColor colorWithWhite:1.0 alpha:dark ? 0.032 : 0.10];
+    self.depthGradient.colors = @[ (__bridge id)top.CGColor, (__bridge id)clear.CGColor,
+                                   (__bridge id)bottom.CGColor ];
+    self.highlightGradient.colors = @[ (__bridge id)sheen.CGColor, (__bridge id)clear.CGColor,
+                                       (__bridge id)clear.CGColor ];
+}
+
+@end
+
+
+@interface MosaicLibraryStatusPill : UIView
+@property(nonatomic, strong) UIView* dotView;
+@property(nonatomic, strong) UILabel* label;
+- (void)updateCount:(NSUInteger)count title:(NSString*)title color:(UIColor*)color;
+@end
+
+@implementation MosaicLibraryStatusPill
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor.tertiarySystemFillColor colorWithAlphaComponent:0.52];
+    MOSAICAppleApplyContinuousCorner(self.layer, 11.0);
+
+    self.dotView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.dotView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.dotView.layer.cornerRadius = 3.5;
+    [self addSubview:self.dotView];
+
+    self.label = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.label.translatesAutoresizingMaskIntoConstraints = NO;
+    self.label.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+    self.label.textColor = UIColor.secondaryLabelColor;
+    [self addSubview:self.label];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.dotView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8.0],
+        [self.dotView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.dotView.widthAnchor constraintEqualToConstant:7.0],
+        [self.dotView.heightAnchor constraintEqualToConstant:7.0],
+        [self.label.leadingAnchor constraintEqualToAnchor:self.dotView.trailingAnchor constant:5.0],
+        [self.label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-8.0],
+        [self.label.topAnchor constraintEqualToAnchor:self.topAnchor constant:3.0],
+        [self.label.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-3.0],
+    ]];
+    return self;
+}
+
+- (void)updateCount:(NSUInteger)count title:(NSString*)title color:(UIColor*)color {
+    self.hidden = count == 0;
+    self.dotView.backgroundColor = color;
+    self.label.text = [NSString stringWithFormat:@"%lu %@", (unsigned long)count, title];
+}
+
+@end
+
+
+@interface MosaicLibrarySummaryView : UIView
+@property(nonatomic, strong) UILabel* countLabel;
+@property(nonatomic, strong) UIStackView* statusStack;
+@property(nonatomic, strong) MosaicLibraryStatusPill* readyPill;
+@property(nonatomic, strong) MosaicLibraryStatusPill* preparationPill;
+@property(nonatomic, strong) MosaicLibraryStatusPill* experimentalPill;
+@property(nonatomic, strong) MosaicLibraryStatusPill* unsupportedPill;
+@end
+
+@implementation MosaicLibrarySummaryView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = UIColor.clearColor;
+
+    self.countLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    self.countLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.countLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    self.countLabel.textColor = UIColor.secondaryLabelColor;
+    [self addSubview:self.countLabel];
+
+    self.readyPill = [[MosaicLibraryStatusPill alloc] initWithFrame:CGRectZero];
+    self.preparationPill = [[MosaicLibraryStatusPill alloc] initWithFrame:CGRectZero];
+    self.experimentalPill = [[MosaicLibraryStatusPill alloc] initWithFrame:CGRectZero];
+    self.unsupportedPill = [[MosaicLibraryStatusPill alloc] initWithFrame:CGRectZero];
+    self.statusStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.readyPill, self.preparationPill, self.experimentalPill, self.unsupportedPill
+    ]];
+    self.statusStack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusStack.axis = UILayoutConstraintAxisHorizontal;
+    self.statusStack.alignment = UIStackViewAlignmentCenter;
+    self.statusStack.spacing = 6.0;
+    [self addSubview:self.statusStack];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.countLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:26.0],
+        [self.countLabel.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.statusStack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-26.0],
+        [self.statusStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [self.countLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.statusStack.leadingAnchor constant:-12.0],
+    ]];
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    BOOL compact = self.bounds.size.width < 610.0;
+    self.statusStack.hidden = compact;
+    [self.countLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                   forAxis:UILayoutConstraintAxisHorizontal];
+    [self.statusStack setContentCompressionResistancePriority:compact ? UILayoutPriorityDefaultLow
+                                                                     : UILayoutPriorityDefaultHigh
+                                                   forAxis:UILayoutConstraintAxisHorizontal];
+}
+
+@end
+
+
 #pragma mark - Grid cell
 
 @interface MosaicGridCell : UICollectionViewCell
 @property(nonatomic, strong) UIView* iconShadowView;
 @property(nonatomic, strong) UIImageView* iconView;
 @property(nonatomic, strong) UILabel* nameLabel;
+@property(nonatomic, strong) UIView* statusBadgeView;
+@property(nonatomic, strong) UIView* statusDotView;
 @property(nonatomic, strong) UIButton* deleteBadge;
 @property(nonatomic, strong, nullable) MOSAICLibraryEntry* entry;
 @property(nonatomic, assign) BOOL jiggling;
@@ -135,6 +294,20 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.nameLabel.textColor = UIColor.labelColor;
     [self.contentView addSubview:self.nameLabel];
 
+    self.statusBadgeView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.statusBadgeView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusBadgeView.backgroundColor = [UIColor.systemBackgroundColor colorWithAlphaComponent:0.88];
+    self.statusBadgeView.layer.cornerRadius = 8.5;
+    self.statusBadgeView.layer.borderWidth = 0.75;
+    self.statusBadgeView.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.30].CGColor;
+    self.statusBadgeView.userInteractionEnabled = NO;
+    [self.contentView addSubview:self.statusBadgeView];
+
+    self.statusDotView = [[UIView alloc] initWithFrame:CGRectZero];
+    self.statusDotView.translatesAutoresizingMaskIntoConstraints = NO;
+    self.statusDotView.layer.cornerRadius = 4.0;
+    [self.statusBadgeView addSubview:self.statusDotView];
+
     self.deleteBadge = [UIButton buttonWithType:UIButtonTypeSystem];
     self.deleteBadge.translatesAutoresizingMaskIntoConstraints = NO;
     self.deleteBadge.hidden = YES;
@@ -155,12 +328,42 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         [self.nameLabel.topAnchor constraintEqualToAnchor:self.iconShadowView.bottomAnchor constant:7],
         [self.nameLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:4],
         [self.nameLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-4],
+        [self.statusBadgeView.centerXAnchor constraintEqualToAnchor:self.iconShadowView.trailingAnchor constant:-2.0],
+        [self.statusBadgeView.centerYAnchor constraintEqualToAnchor:self.iconShadowView.bottomAnchor constant:-2.0],
+        [self.statusBadgeView.widthAnchor constraintEqualToConstant:17.0],
+        [self.statusBadgeView.heightAnchor constraintEqualToConstant:17.0],
+        [self.statusDotView.centerXAnchor constraintEqualToAnchor:self.statusBadgeView.centerXAnchor],
+        [self.statusDotView.centerYAnchor constraintEqualToAnchor:self.statusBadgeView.centerYAnchor],
+        [self.statusDotView.widthAnchor constraintEqualToConstant:8.0],
+        [self.statusDotView.heightAnchor constraintEqualToConstant:8.0],
         [self.deleteBadge.topAnchor constraintEqualToAnchor:self.iconShadowView.topAnchor constant:-6],
         [self.deleteBadge.leadingAnchor constraintEqualToAnchor:self.iconShadowView.leadingAnchor constant:-6],
         [self.deleteBadge.widthAnchor constraintEqualToConstant:26],
         [self.deleteBadge.heightAnchor constraintEqualToConstant:26],
     ]];
     return self;
+}
+
+- (void)configureCompatibilityState:(MOSAICCompatibilityState)state title:(NSString*)title {
+    UIColor* color = UIColor.systemGreenColor;
+    switch (state) {
+        case MOSAICCompatibilityStatePreparationRequired:
+            color = UIColor.systemOrangeColor;
+            break;
+        case MOSAICCompatibilityStateExperimental:
+            color = UIColor.systemIndigoColor;
+            break;
+        case MOSAICCompatibilityStateUnsupported:
+            color = UIColor.systemGrayColor;
+            break;
+        case MOSAICCompatibilityStateReady:
+        default:
+            color = UIColor.systemGreenColor;
+            break;
+    }
+    self.statusDotView.backgroundColor = color;
+    self.statusBadgeView.accessibilityLabel = title;
+    self.statusBadgeView.isAccessibilityElement = YES;
 }
 
 - (void)setHighlighted:(BOOL)highlighted {
@@ -226,7 +429,9 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 @property(nonatomic, strong) UICollectionView* collectionView;
 @property(nonatomic, strong) UIVisualEffectView* backgroundMaterialView;
+@property(nonatomic, strong) MosaicLauncherBackdropView* backgroundDepthView;
 @property(nonatomic, strong) UIView* backgroundTintView;
+@property(nonatomic, strong) MosaicLibrarySummaryView* summaryView;
 @property(nonatomic, strong) NSMutableArray<MOSAICLibraryEntry*>* entries;
 @property(nonatomic, strong) NSArray<NSDictionary*>* librarySections;
 @property(nonatomic, strong) UISearchController* searchController;
@@ -255,6 +460,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.sortMode = (MOSAICSortMode)[NSUserDefaults.standardUserDefaults integerForKey:kSortModeKey];
     [self buildBackgroundSurface];
     [self buildSearchController];
+    [self buildSummaryView];
     [self buildCollectionView];
     [self buildNavigationItems];
     [self configureNavigationAppearance];
@@ -283,11 +489,15 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.backgroundMaterialView.userInteractionEnabled = NO;
     [self.view addSubview:self.backgroundMaterialView];
 
+    self.backgroundDepthView = [[MosaicLauncherBackdropView alloc] initWithFrame:CGRectZero];
+    self.backgroundDepthView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.backgroundMaterialView.contentView addSubview:self.backgroundDepthView];
+
     self.backgroundTintView = [[UIView alloc] initWithFrame:CGRectZero];
     self.backgroundTintView.translatesAutoresizingMaskIntoConstraints = NO;
     self.backgroundTintView.userInteractionEnabled = NO;
     self.backgroundTintView.backgroundColor =
-        [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.12];
+        [UIColor.secondarySystemBackgroundColor colorWithAlphaComponent:0.055];
     [self.backgroundMaterialView.contentView addSubview:self.backgroundTintView];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -295,10 +505,26 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         [self.backgroundMaterialView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.backgroundMaterialView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.backgroundMaterialView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.backgroundDepthView.topAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.topAnchor],
+        [self.backgroundDepthView.bottomAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.bottomAnchor],
+        [self.backgroundDepthView.leadingAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.leadingAnchor],
+        [self.backgroundDepthView.trailingAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.trailingAnchor],
         [self.backgroundTintView.topAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.topAnchor],
         [self.backgroundTintView.bottomAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.bottomAnchor],
         [self.backgroundTintView.leadingAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.leadingAnchor],
         [self.backgroundTintView.trailingAnchor constraintEqualToAnchor:self.backgroundMaterialView.contentView.trailingAnchor],
+    ]];
+}
+
+- (void)buildSummaryView {
+    self.summaryView = [[MosaicLibrarySummaryView alloc] initWithFrame:CGRectZero];
+    self.summaryView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:self.summaryView];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.summaryView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.summaryView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.summaryView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.summaryView.heightAnchor constraintEqualToConstant:46.0],
     ]];
 }
 
@@ -331,6 +557,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     searchField.textColor = UIColor.labelColor;
     searchField.leftView.tintColor = UIColor.secondaryLabelColor;
     searchField.layer.cornerCurve = kCACornerCurveContinuous;
+    self.searchController.searchBar.placeholder = MOSAICL(@"settings.library.search_applications");
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
@@ -384,7 +611,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                     withReuseIdentifier:@"MosaicSectionHeader"];
     [self.view addSubview:self.collectionView];
     [NSLayoutConstraint activateConstraints:@[
-        [self.collectionView.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+        [self.collectionView.topAnchor constraintEqualToAnchor:self.summaryView.bottomAnchor],
         [self.collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
         [self.collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -395,9 +622,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     UIBarButtonItem* addButton = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(addApplicationTapped)];
     UIBarButtonItem* libraryMenuButton = [[UIBarButtonItem alloc]
-        initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
+        initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease"]
                 style:UIBarButtonItemStylePlain target:nil action:nil];
     libraryMenuButton.menu = [self libraryMenu];
+    libraryMenuButton.accessibilityLabel = MOSAICL(@"settings.library.title");
     self.navigationItem.leftBarButtonItem = libraryMenuButton;
     UIBarButtonItem* storeButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"bag"] style:UIBarButtonItemStylePlain
@@ -487,6 +715,43 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         case MOSAICCompatibilityStateExperimental: return MOSAICL(@"library.grid.sections.experimental");
         case MOSAICCompatibilityStateUnsupported: return MOSAICL(@"library.grid.sections.unsupported");
     }
+}
+
+- (NSString*)statusTitleForCompatibilityState:(MOSAICCompatibilityState)state {
+    switch (state) {
+        case MOSAICCompatibilityStateReady: return MOSAICL(@"common.ready");
+        case MOSAICCompatibilityStatePreparationRequired: return MOSAICL(@"library.grid.preparation_requested");
+        case MOSAICCompatibilityStateExperimental: return MOSAICL(@"library.grid.experimental");
+        case MOSAICCompatibilityStateUnsupported: return MOSAICL(@"library.grid.unsupported");
+    }
+}
+
+- (void)updateLibrarySummary {
+    NSArray<MOSAICLibraryEntry*>* allApps = MOSAICLibraryManager.sharedManager.apps;
+    NSUInteger counts[4] = { 0, 0, 0, 0 };
+    for (MOSAICLibraryEntry* entry in allApps) {
+        MOSAICCompatibilityState state =
+            [MOSAICLibraryManager.sharedManager compatibilityStateForEntry:entry];
+        if (state >= MOSAICCompatibilityStateReady && state <= MOSAICCompatibilityStateUnsupported) {
+            counts[(NSUInteger)state] += 1;
+        }
+    }
+
+    NSString* countKey = allApps.count == 1 ? @"settings.library.application_count.one"
+                                             : @"settings.library.application_count.other";
+    self.summaryView.countLabel.text = MOSAICLF(countKey, (unsigned long)allApps.count);
+    [self.summaryView.readyPill updateCount:counts[MOSAICCompatibilityStateReady]
+                                     title:[self statusTitleForCompatibilityState:MOSAICCompatibilityStateReady]
+                                     color:UIColor.systemGreenColor];
+    [self.summaryView.preparationPill updateCount:counts[MOSAICCompatibilityStatePreparationRequired]
+                                           title:[self statusTitleForCompatibilityState:MOSAICCompatibilityStatePreparationRequired]
+                                           color:UIColor.systemOrangeColor];
+    [self.summaryView.experimentalPill updateCount:counts[MOSAICCompatibilityStateExperimental]
+                                            title:[self statusTitleForCompatibilityState:MOSAICCompatibilityStateExperimental]
+                                            color:UIColor.systemIndigoColor];
+    [self.summaryView.unsupportedPill updateCount:counts[MOSAICCompatibilityStateUnsupported]
+                                           title:[self statusTitleForCompatibilityState:MOSAICCompatibilityStateUnsupported]
+                                           color:UIColor.systemGrayColor];
 }
 
 - (MOSAICCompatibilityState)stateForFilter:(MOSAICCompatibilityFilter)filter {
@@ -579,6 +844,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                                @"entries" : sectionEntries }];
     }
     self.librarySections = sections;
+    [self updateLibrarySummary];
     [self.collectionView reloadData];
     [self updateEmptyState];
 }
@@ -620,8 +886,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     MOSAICLibraryEntry* entry = [self entryAtIndexPath:indexPath];
     if (entry == nil) return cell;
     cell.entry = entry;
-    cell.iconView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
+    MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
+    cell.iconView.image = [manager iconForEntry:entry];
     cell.nameLabel.text = entry.name;
+    MOSAICCompatibilityState state = [manager compatibilityStateForEntry:entry];
+    [cell configureCompatibilityState:state title:[self statusTitleForCompatibilityState:state]];
     [cell.deleteBadge removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
     [cell.deleteBadge addTarget:self action:@selector(deleteBadgeTapped:)
                forControlEvents:UIControlEventTouchUpInside];
