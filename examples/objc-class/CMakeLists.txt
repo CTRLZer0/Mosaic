@@ -15,10 +15,12 @@ if(MOSAIC_BUILD_TESTS AND TARGET mosaic_run)
     add_test(NAME app_objc_class_execute
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_objc_class_app>")
     set_tests_properties(app_objc_class_execute PROPERTIES
-        PASS_REGULAR_EXPRESSION "Objective-C guest class returned 42")
+        PASS_REGULAR_EXPRESSION "Objective-C guest class returned 42"
+        LABELS "objc;runtime;regression;host-e2e")
 
     add_test(NAME app_objc_load_methods
         COMMAND mosaic_run --execute "$<TARGET_BUNDLE_DIR:mosaic_objc_class_app>")
     set_tests_properties(app_objc_load_methods PROPERTIES
-        PASS_REGULAR_EXPRESSION "ObjC [+]load:  3")
+        PASS_REGULAR_EXPRESSION "ObjC [+]load:  3"
+        LABELS "objc;runtime;regression;host-e2e")
 endif()
