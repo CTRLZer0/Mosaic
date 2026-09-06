@@ -9,7 +9,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-extern NSNotificationName const MOSAICClipboardHistoryDidChangeNotification;
 
 @interface MosaicClipboardHistory : NSObject
 - (instancetype)init NS_UNAVAILABLE;

@@ -7,7 +7,6 @@
 
 #import <UIKit/UIKit.h>
 
-NSNotificationName const MOSAICClipboardHistoryDidChangeNotification = @"MOSAICClipboardHistoryDidChange";
 
 static constexpr NSUInteger kMosaicClipboardHistoryLimit = 30;
 static constexpr NSUInteger kMosaicClipboardHistoryMaximumBytes = 64 * 1024;
@@ -64,8 +63,6 @@ static constexpr NSUInteger kMosaicClipboardHistoryMaximumBytes = 64 * 1024;
                 self.mutableItems.count - kMosaicClipboardHistoryLimit)];
         }
     }
-    [NSNotificationCenter.defaultCenter
-        postNotificationName:MOSAICClipboardHistoryDidChangeNotification object:self];
 }
 
 - (void)captureCurrentPasteboard {
@@ -89,10 +86,7 @@ static constexpr NSUInteger kMosaicClipboardHistoryMaximumBytes = 64 * 1024;
         changed = self.mutableItems.count > 0;
         [self.mutableItems removeAllObjects];
     }
-    if (changed) {
-        [NSNotificationCenter.defaultCenter
-            postNotificationName:MOSAICClipboardHistoryDidChangeNotification object:self];
-    }
+    (void)changed;
 }
 
 @end
