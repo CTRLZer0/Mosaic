@@ -36,18 +36,17 @@ cp -RL "$TREE"/. "$PACKAGE"/
 # dlopen an MH_EXECUTE image, and it cannot load newly generated code from the
 # writable package store. Convert commands before the archive is embedded so
 # the app-bundle copy can be signed as trusted, loadable code.
-HOST_SDK="$(xcrun --sdk macosx --show-sdk-path)"
-HOST_CXX="$(xcrun --sdk macosx --find clang++)"
-PATCHER="$WORK/mosaic-macho-patch"
-"$HOST_CXX" \
-  -std=c++20 -O2 -fobjc-arc -isysroot "$HOST_SDK" \
-  -I"$ROOT/apps/mobile-host/include/packaging/macho" \
-  -I"$ROOT/src/compatibility/include" \
-  "$ROOT/tools/mosaic-macho-patch/main.mm" \
-  "$ROOT/apps/mobile-host/src/packaging/macho/MosaicMachO.mm" \
-  "$ROOT/src/compatibility/src/ShimRegistry.cpp" \
-  -framework Foundation \
-  -o "$PATCHER"
+command -v cmake >/dev/null
+HOST_BUILD="${MOSAIC_HOST_TOOLS_BUILD_DIR:-$ROOT/.build/host-tools-package}"
+cmake -S "$ROOT" -B "$HOST_BUILD" \
+  -DMOSAIC_BUILD_HOST_TOOLS=ON \
+  -DMOSAIC_BUILD_TESTS=OFF \
+  -DMOSAIC_BUILD_EXAMPLES=OFF \
+  -DMOSAIC_BUILD_DBT=OFF \
+  >/dev/null
+cmake --build "$HOST_BUILD" --target mosaic_macho_patch --parallel >/dev/null
+PATCHER="$HOST_BUILD/tools/mosaic-macho-patch/mosaic-macho-patch"
+[[ -x "$PATCHER" ]] || { echo "mosaic-macho-patch build did not produce $PATCHER" >&2; exit 1; }
 
 while IFS= read -r -d '' command_image; do
   if file -b "$command_image" | grep -q 'Mach-O.*executable.*arm64'; then
