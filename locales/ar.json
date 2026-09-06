@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "غير قادر على حفظ خريطة تبعية الضيف.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "تم رفض الخطأ: المسار خارج الحزمة المعدة.",
       "unable_to_write_the_signed_guest": "غير قادر على كتابة الضيف الموقع.",
-      "the_runner_slot_container_is_not_accessible": "لا يمكن الوصول إلى حاوية فتحة العداء."
+      "the_runner_slot_container_is_not_accessible": "لا يمكن الوصول إلى حاوية فتحة العداء.",
+      "cannot_write_synthetic_cli_info_plist": "تعذّر كتابة ملف Info.plist الاصطناعي لواجهة سطر الأوامر."
     }
   },
   "onboarding": {

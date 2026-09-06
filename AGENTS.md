@@ -88,6 +88,18 @@ For shared Apple runtimes such as Swift:
 
 For data constants that exist only on macOS, prefer the real documented/observed Apple value when it is stable and meaningful. A `NULL` data symbol is loader-safe but may still violate guest semantics. `shimgen --data-oracle` may promote a value automatically only when the macOS SDK AST classifies the import as data with exact `NSString *` ABI and the isolated `mosaic-objc-oracle resolve-data` child returns the `host-exact` contract. Never infer a constant value from its name. Oracle failure, timeout, type mismatch, or malformed output must fall back to `NULL` plus semantic review, not fail open.
 
+## Test placement and regression policy
+
+Every compatibility or runtime bug should become the cheapest deterministic test that can
+reproduce it. Prefer unit tests for algorithms and state, contract tests for subsystem
+boundaries, fixture/host E2E for multi-module behavior, and device E2E only for behavior
+that genuinely depends on signing, extensions, UIKit/AppKit translation, or device runtime
+semantics. Do not encode a host-reproducible bug only in the slow device harness.
+
+CTest labels are part of the development interface. New tests should receive subsystem and
+layer labels so focused commands such as `ctest -L compatibility` or `ctest -L loader` remain
+useful. See `docs/testing-strategy.md`.
+
 ## Device testing and regressions
 
 Real-device testing is mandatory for compatibility work because SDK export lists do not always match the runtime behavior of iPadOS/dyld.

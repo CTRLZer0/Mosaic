@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "无法保存来宾依赖关系图。",
       "fault_in_rejected_path_is_outside_the_prepared_b": "# 错误被拒绝：路径位于准备好的包之外。",
       "unable_to_write_the_signed_guest": "无法写入已签名的访客。",
-      "the_runner_slot_container_is_not_accessible": "# 运行槽容器不可访问。"
+      "the_runner_slot_container_is_not_accessible": "# 运行槽容器不可访问。",
+      "cannot_write_synthetic_cli_info_plist": "无法写入 CLI 的合成 Info.plist。"
     }
   },
   "onboarding": {

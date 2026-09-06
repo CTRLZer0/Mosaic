@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Kan de gastafhankelijkheidskaart niet opslaan.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Fout afgewezen: pad ligt buiten de voorbereide bundel.",
       "unable_to_write_the_signed_guest": "Kan de ondertekende gast niet schrijven.",
-      "the_runner_slot_container_is_not_accessible": "De runnersleufcontainer is niet toegankelijk."
+      "the_runner_slot_container_is_not_accessible": "De runnersleufcontainer is niet toegankelijk.",
+      "cannot_write_synthetic_cli_info_plist": "Kan de synthetische Info.plist voor de CLI niet schrijven."
     }
   },
   "onboarding": {

@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "No se puede guardar el mapa de dependencia de invitados.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Error de entrada rechazado: la ruta está fuera del paquete preparado.",
       "unable_to_write_the_signed_guest": "No se puede escribir al invitado firmado.",
-      "the_runner_slot_container_is_not_accessible": "No se puede acceder al contenedor de ranuras del corredor."
+      "the_runner_slot_container_is_not_accessible": "No se puede acceder al contenedor de ranuras del corredor.",
+      "cannot_write_synthetic_cli_info_plist": "No se puede escribir el Info.plist sintético de la CLI."
     }
   },
   "onboarding": {

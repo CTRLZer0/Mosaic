@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "ゲスト依存関係マップを保存できません。",
       "fault_in_rejected_path_is_outside_the_prepared_b": "フォールトインが拒否されました: パスは準備されたバンドルの外にあります。",
       "unable_to_write_the_signed_guest": "署名されたゲストを書き込めません。",
-      "the_runner_slot_container_is_not_accessible": "ランナー スロット コンテナーにアクセスできません。"
+      "the_runner_slot_container_is_not_accessible": "ランナー スロット コンテナーにアクセスできません。",
+      "cannot_write_synthetic_cli_info_plist": "CLI 用の合成 Info.plist を書き込めません。"
     }
   },
   "onboarding": {

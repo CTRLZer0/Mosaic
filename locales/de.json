@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Die Gastabhängigkeitskarte kann nicht gespeichert werden.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Fehler zurückgewiesen: Pfad liegt außerhalb des vorbereiteten Bündels.",
       "unable_to_write_the_signed_guest": "Der signierte Gast konnte nicht geschrieben werden.",
-      "the_runner_slot_container_is_not_accessible": "Auf den Runner-Slot-Container kann nicht zugegriffen werden."
+      "the_runner_slot_container_is_not_accessible": "Auf den Runner-Slot-Container kann nicht zugegriffen werden.",
+      "cannot_write_synthetic_cli_info_plist": "Die synthetische CLI-Info.plist kann nicht geschrieben werden."
     }
   },
   "onboarding": {

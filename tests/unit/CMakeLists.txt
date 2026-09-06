@@ -235,3 +235,9 @@ add_test(NAME apple_disk_unpacker_safety COMMAND mosaic_apple_disk_unpacker_test
 add_executable(mosaic_store_test store_test.cpp)
 target_link_libraries(mosaic_store_test PRIVATE mosaic::store)
 add_test(NAME store_capability_contracts COMMAND mosaic_store_test)
+
+add_executable(mosaic_application_runtime_plan_test application_runtime_plan_test.cpp)
+target_link_libraries(mosaic_application_runtime_plan_test PRIVATE mosaic::runtime)
+add_test(NAME application_runtime_plan_contracts COMMAND mosaic_application_runtime_plan_test)
+
+mosaic_label_current_directory_tests(BASE_LABELS unit host)

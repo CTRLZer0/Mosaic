@@ -76,6 +76,7 @@ class RuntimeProviderStagingContracts(unittest.TestCase):
                 host_app=host_app,
                 catalog_url=catalog_url,
                 cache_dir=root / "cache",
+                metadata_cache_ttl=0,
                 package_id=None,
             )
             with mock.patch.object(staging, "download", side_effect=fake_download):

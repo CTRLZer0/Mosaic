@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Nie można zapisać mapy zależności gościa.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Błąd odrzucony: ścieżka znajduje się poza przygotowanym pakietem.",
       "unable_to_write_the_signed_guest": "Nie można zapisać podpisanego gościa.",
-      "the_runner_slot_container_is_not_accessible": "Kontener gniazda prowadnicy jest niedostępny."
+      "the_runner_slot_container_is_not_accessible": "Kontener gniazda prowadnicy jest niedostępny.",
+      "cannot_write_synthetic_cli_info_plist": "Nie można zapisać syntetycznego pliku Info.plist dla CLI."
     }
   },
   "onboarding": {

@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Impossibile salvare la mappa delle dipendenze del guest.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Fault-in rifiutato: il percorso è esterno al bundle preparato.",
       "unable_to_write_the_signed_guest": "Impossibile scrivere l'ospite firmato.",
-      "the_runner_slot_container_is_not_accessible": "Il contenitore dello slot del corridore non è accessibile."
+      "the_runner_slot_container_is_not_accessible": "Il contenitore dello slot del corridore non è accessibile.",
+      "cannot_write_synthetic_cli_info_plist": "Impossibile scrivere il file Info.plist sintetico della CLI."
     }
   },
   "onboarding": {

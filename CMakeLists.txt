@@ -25,6 +25,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(MosaicModules)
+include(MosaicTesting)
 
 option(MOSAIC_BUILD_DBT
     "Build the external MosaicX86-64 translation backend from third_party" OFF)
@@ -159,25 +160,36 @@ if(MOSAIC_BUILD_TESTS)
     if(MOSAIC_ENABLE_EXPERIMENTAL_ANDROID)
         include("${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/AndroidIntegrationTests.cmake")
     endif()
-    find_package(Python3 COMPONENTS Interpreter QUIET)
-    if(Python3_Interpreter_FOUND)
-        add_test(NAME compatibility_audit_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_audit_guest_compatibility.py")
-        add_test(NAME guest_stack_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_guest_stack.py")
-        add_test(NAME compatibility_workflow_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_compatibility_workflow.py")
-        add_test(NAME plugin_reference_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/plugin_reference_contract.py")
-        add_test(NAME runtime_provider_staging_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/runtime_provider_staging_contract.py")
-        add_test(NAME qt_qpa_bundle_staging_contracts
-            COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/tests/qt_qpa_bundle_staging_contract.py")
+    execute_process(
+        COMMAND python3 -c "import json, plistlib, unittest"
+        RESULT_VARIABLE _mosaic_python_probe
+        OUTPUT_QUIET ERROR_QUIET)
+    if(_mosaic_python_probe EQUAL 0)
+        set(MOSAIC_PYTHON_TESTS_AVAILABLE TRUE)
+        mosaic_add_python_contract(compatibility_audit_contracts
+            scripts/test_audit_guest_compatibility.py LABELS compatibility)
+        mosaic_add_python_contract(guest_stack_contracts
+            scripts/test_guest_stack.py LABELS runtime regression)
+        mosaic_add_python_contract(compatibility_workflow_contracts
+            scripts/test_compatibility_workflow.py LABELS compatibility)
+        mosaic_add_python_contract(initialization_corpus_contracts
+            scripts/test_build_initialization_corpus.py LABELS compatibility initialization)
+        mosaic_add_python_contract(shimgen_contracts
+            tools/shimgen/test_shimgen.py LABELS compatibility shimgen)
+        mosaic_add_python_contract(runtime_cross_app_compat_contracts
+            tests/runtime_cross_app_compat_contract.py LABELS compatibility regression)
+        mosaic_add_python_contract(localization_catalog_contracts
+            scripts/validate_locales.py LABELS localization)
+        mosaic_add_python_contract(localization_source_audit_contracts
+            scripts/audit_localization.py LABELS localization source-audit)
+        mosaic_add_python_contract(plugin_reference_contracts
+            tests/plugin_reference_contract.py LABELS plugins)
+        mosaic_add_python_contract(runtime_provider_staging_contracts
+            tests/runtime_provider_staging_contract.py LABELS runtime packaging)
+        mosaic_add_python_contract(qt_qpa_bundle_staging_contracts
+            tests/qt_qpa_bundle_staging_contract.py LABELS compatibility graphics qt)
+    else()
+        message(WARNING "python3 cannot import Mosaic's required standard-library modules; Python contracts are skipped")
     endif()
+    mosaic_label_current_directory_tests(BASE_LABELS host)
 endif()

@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Impossible d'enregistrer la carte des dépendances de l'invité.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Défaut rejeté : le chemin se trouve en dehors du paquet préparé.",
       "unable_to_write_the_signed_guest": "Impossible d'écrire l'invité signé.",
-      "the_runner_slot_container_is_not_accessible": "Le conteneur d'emplacement de coureur n'est pas accessible."
+      "the_runner_slot_container_is_not_accessible": "Le conteneur d'emplacement de coureur n'est pas accessible.",
+      "cannot_write_synthetic_cli_info_plist": "Impossible d’écrire le fichier Info.plist synthétique de la CLI."
     }
   },
   "onboarding": {

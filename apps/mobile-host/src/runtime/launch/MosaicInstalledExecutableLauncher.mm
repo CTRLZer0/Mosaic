@@ -14,6 +14,7 @@
 #import <mach-o/loader.h>
 
 #import "MosaicLaunch.h"
+#import "MosaicLocalization.h"
 #import "MosaicMachO.h"
 
 #include <filesystem>
@@ -130,7 +131,7 @@ NSString* PrepareSyntheticBundle(const std::filesystem::path& hostPath, NSData* 
     if (![info writeToFile:[temporaryBundle.path stringByAppendingPathComponent:@"Contents/Info.plist"]
                  atomically:YES]) {
         if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.cli" code:2
-            userInfo:@{NSLocalizedDescriptionKey:@"cannot write synthetic CLI Info.plist"}];
+            userInfo:@{NSLocalizedDescriptionKey:MOSAICL(@"runtime.preparation.cannot_write_synthetic_cli_info_plist")}];
         [fm removeItemAtURL:temporary error:nil];
         return nil;
     }

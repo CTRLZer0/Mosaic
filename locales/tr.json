@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Konuk bağımlılık haritası kaydedilemiyor.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Arıza reddedildi: yol, hazırlanan paketin dışında.",
       "unable_to_write_the_signed_guest": "İmzalı konuk yazılamıyor.",
-      "the_runner_slot_container_is_not_accessible": "Koşucu yuvası konteynerine erişilemiyor."
+      "the_runner_slot_container_is_not_accessible": "Koşucu yuvası konteynerine erişilemiyor.",
+      "cannot_write_synthetic_cli_info_plist": "CLI için sentetik Info.plist yazılamıyor."
     }
   },
   "onboarding": {

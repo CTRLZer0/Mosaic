@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Unable to save the guest dependency map.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Fault-in rejected: path is outside the prepared bundle.",
       "unable_to_write_the_signed_guest": "Unable to write the signed guest.",
-      "the_runner_slot_container_is_not_accessible": "The runner slot container is not accessible."
+      "the_runner_slot_container_is_not_accessible": "The runner slot container is not accessible.",
+      "cannot_write_synthetic_cli_info_plist": "Cannot write synthetic CLI Info.plist."
     }
   },
   "onboarding": {

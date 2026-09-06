@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Não foi possível salvar o mapa de dependências do convidado.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Falha rejeitada: o caminho está fora do pacote preparado.",
       "unable_to_write_the_signed_guest": "Não foi possível gravar o convidado assinado.",
-      "the_runner_slot_container_is_not_accessible": "O contêiner do slot do executor não está acessível."
+      "the_runner_slot_container_is_not_accessible": "O contêiner do slot do executor não está acessível.",
+      "cannot_write_synthetic_cli_info_plist": "Não foi possível gravar o Info.plist sintético da CLI."
     }
   },
   "onboarding": {

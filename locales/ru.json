@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "Невозможно сохранить карту зависимостей гостя.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "Ошибка отклонена: путь находится за пределами подготовленного пакета.",
       "unable_to_write_the_signed_guest": "Невозможно записать подписанного гостя.",
-      "the_runner_slot_container_is_not_accessible": "Контейнер слота направляющего недоступен."
+      "the_runner_slot_container_is_not_accessible": "Контейнер слота направляющего недоступен.",
+      "cannot_write_synthetic_cli_info_plist": "Не удалось записать синтетический Info.plist для CLI."
     }
   },
   "onboarding": {

@@ -1086,7 +1086,8 @@
       "unable_to_save_the_guest_dependency_map": "게스트 종속성 맵을 저장할 수 없습니다.",
       "fault_in_rejected_path_is_outside_the_prepared_b": "오류 거부됨: 경로가 준비된 번들 외부에 있습니다.",
       "unable_to_write_the_signed_guest": "서명된 게스트를 쓸 수 없습니다.",
-      "the_runner_slot_container_is_not_accessible": "러너 슬롯 컨테이너에 액세스할 수 없습니다."
+      "the_runner_slot_container_is_not_accessible": "러너 슬롯 컨테이너에 액세스할 수 없습니다.",
+      "cannot_write_synthetic_cli_info_plist": "CLI용 합성 Info.plist를 쓸 수 없습니다."
     }
   },
   "onboarding": {
