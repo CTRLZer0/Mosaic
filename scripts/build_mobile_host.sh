@@ -609,6 +609,10 @@ prepare_runner_aliases() {
             # M8 is an authoritative Xcode target, not an MC alias. Its GL/CGL
             # exports must stay scoped to the canonical OpenGL.framework facade.
             continue
+        elif [ "$alias" = ME ]; then
+            # ME is the canonical libcups.2 target. Do not overwrite its CUPS,
+            # HTTP and IPP exports with a generic re-export of MC.
+            continue
         elif [ "$alias" = M1 ]; then
             make_reexport_alias "$alias" M2 "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \

@@ -46,6 +46,8 @@ targetTemplates:
         embed: true
       - target: MosaicMacOSCompat
         embed: true
+      - target: MosaicCUPSCompat
+        embed: true
       - target: MosaicCarbonCompat
         embed: true
       - target: MosaicCFNetworkCompat
@@ -417,6 +419,23 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
+  MosaicCUPSCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/printing/MosaicCUPSCompat.c
+      - path: .build/generated-shims/ME.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: ME
+        LD_DYLIB_INSTALL_NAME: "@rpath/ME.framework/ME"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCUPSCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
   MosaicCarbonCompat:
     type: framework
     platform: iOS
