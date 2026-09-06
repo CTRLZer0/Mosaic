@@ -351,6 +351,7 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitControls.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitMenus.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitPasteboard.m
+      - path: ../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.mm
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitWorkspace.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitDeveloperToolsClasses.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
@@ -367,7 +368,7 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
-        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include $(SRCROOT)/../../src/compatibility/shims/ios/shared
         SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/../../src/compatibility/shims/ios/appkit/MosaicAppKitSwiftCompatBridge.h
         OTHER_SWIFT_FLAGS: $(inherited) -module-abi-name AppKit -enable-library-evolution
         OTHER_LDFLAGS: $(inherited)

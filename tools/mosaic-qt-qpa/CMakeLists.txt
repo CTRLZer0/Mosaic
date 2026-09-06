@@ -45,6 +45,7 @@ add_library(qmosaic_objects OBJECT
     MosaicQtQPA.mm
     MosaicQtInputPump.mm
     MosaicQtClipboardSync.mm
+    ../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.mm
     MosaicQtHostRequestBridge.mm
     metadata.json)
 set_target_properties(qmosaic_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -88,7 +89,8 @@ target_include_directories(qmosaic_objects BEFORE PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_include_directories(qmosaic_objects PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../src/core/include"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/graphics/include")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/graphics/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared")
 
 target_compile_options(qmosaic_objects PRIVATE
     $<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-Wall>

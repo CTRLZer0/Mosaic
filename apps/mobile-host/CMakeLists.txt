@@ -41,7 +41,10 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE
 target_include_directories(mosaic_mobile_host PRIVATE
     ${MOSAIC_MOBILE_HOST_INCLUDE_DIRS})
 target_sources(mosaic_mobile_host PRIVATE
-    src/runtime/runner/MosaicEmbeddedExit.c)
+    src/runtime/runner/MosaicEmbeddedExit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.mm)
+target_include_directories(mosaic_mobile_host PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared)
 
 set(MOSAIC_MOBILE_HOST_RESOURCES
     Resources/credits-banner.png
@@ -104,6 +107,8 @@ add_custom_command(
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtInputPump.mm"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtInputPump.h"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtClipboardSync.mm"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.mm"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/MosaicQtHostRequestBridge.mm"
         "${MOSAIC_QT_QPA_TOOL_ROOT}/metadata.json"
         "${MOSAIC_QT_QPA_STAGER}"

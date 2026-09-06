@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, readonly) NSArray<NSString*>* items;
 
 - (void)recordText:(NSString*)text;
+- (nullable NSString*)currentTextUserInitiated;
 - (void)captureCurrentPasteboard;
 - (void)useText:(NSString*)text;
 - (void)clearHistory;

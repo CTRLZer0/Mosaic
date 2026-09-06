@@ -14,6 +14,7 @@
 #import "MosaicSystemTerminalController.h"
 
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicClipboardHistory.h"
 #import "MosaicInstalledExecutableLauncher.h"
 #import "MosaicKeyboardAccessoryView.h"
 #import "MosaicKeyboardPreferences.h"
@@ -36,6 +37,23 @@ NS_ASSUME_NONNULL_BEGIN
 static constexpr NSUInteger kTerminalSoftLimitBytes = 2 * 1024 * 1024;
 static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
 static constexpr NSUInteger kBootstrapCurlMaximumBytes = 16 * 1024 * 1024;
+
+typedef void (^MosaicTerminalPasteHandler)(NSString* text);
+
+@interface MosaicTerminalTextView : UITextView
+@property(nonatomic, copy, nullable) MosaicTerminalPasteHandler mosaicPasteHandler;
+@end
+
+@implementation MosaicTerminalTextView
+- (void)paste:(id _Nullable)sender {
+    NSString* text = [MosaicClipboardHistory.sharedHistory currentTextUserInitiated];
+    if (text.length > 0 && self.mosaicPasteHandler != nil) {
+        self.mosaicPasteHandler(text);
+        return;
+    }
+    [super paste:sender];
+}
+@end
 
 static std::filesystem::path MOSAICTerminalRuntimeStoreRoot(void) {
     NSURL* root = MOSAICRuntimePackageStoreRootURL();
@@ -194,6 +212,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 @property(nonatomic, assign) NSInteger historyIndex;
 @property(nonatomic, assign) NSUInteger currentInputStart;
 @property(nonatomic, assign) BOOL commandRunning;
+- (void)insertKeyboardAccessoryText:(NSString*)text;
 @end
 
 @implementation MosaicSystemTerminalController
@@ -294,7 +313,12 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
               temporaryError.message().c_str());
     }
 
-    self.terminalView = [[UITextView alloc] initWithFrame:CGRectZero];
+    MosaicTerminalTextView* terminalView = [[MosaicTerminalTextView alloc] initWithFrame:CGRectZero];
+    __weak __typeof__(self) weakSelf = self;
+    terminalView.mosaicPasteHandler = ^(NSString* text) {
+        [weakSelf insertKeyboardAccessoryText:text];
+    };
+    self.terminalView = terminalView;
     self.terminalView.translatesAutoresizingMaskIntoConstraints = NO;
     self.terminalView.backgroundColor = [UIColor colorWithWhite:0.075 alpha:1.0];
     self.terminalView.textColor = UIColor.whiteColor;

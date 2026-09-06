@@ -9,6 +9,7 @@
  */
 
 #import <Foundation/Foundation.h>
+#import "MosaicClipboardTransport.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -71,27 +72,12 @@ static NSInteger MosaicPasteboardBump(id pasteboard) {
     return value;
 }
 
-static id MosaicHostGeneralPasteboard(void) {
-    Class cls = NSClassFromString(@"UIPasteboard");
-    SEL selector = sel_registerName("generalPasteboard");
-    if (cls == Nil || ![cls respondsToSelector:selector]) return nil;
-    return ((id (*)(id, SEL))objc_msgSend)(cls, selector);
-}
-
 static void MosaicHostSetString(NSString* value) {
-    id host = MosaicHostGeneralPasteboard();
-    SEL selector = sel_registerName("setString:");
-    if (host != nil && [host respondsToSelector:selector]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(host, selector, value);
-    }
+    (void)MOSAICClipboardTransportWriteString(value ?: @"", @"appkit");
 }
 
 static NSString* MosaicHostString(void) {
-    id host = MosaicHostGeneralPasteboard();
-    SEL selector = sel_registerName("string");
-    if (host == nil || ![host respondsToSelector:selector]) return nil;
-    id value = ((id (*)(id, SEL))objc_msgSend)(host, selector);
-    return [value isKindOfClass:NSString.class] ? value : nil;
+    return MOSAICClipboardTransportReadString();
 }
 
 static id PasteboardWithName(id self, SEL _cmd, NSString* name) {
