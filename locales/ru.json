@@ -617,7 +617,19 @@
       "import_failed": "Ошибка импорта",
       "certificate_imported": "Сертификат импортирован",
       "certificate_imported_message": "Новый сертификат будет использоваться для подписи гостей.",
-      "unknown_error": "Неизвестная ошибка."
+      "unknown_error": "Неизвестная ошибка.",
+      "provisioning_profile": "Профиль подготовки",
+      "signing_new_configuration": "Новая конфигурация",
+      "signing_saved_configurations": "Сохранённые конфигурации",
+      "signing_p12_file": "Сертификат (.p12)",
+      "signing_choose_file": "Выбрать файл…",
+      "signing_password_set": "Задано",
+      "signing_enter_password": "Введите пароль…",
+      "signing_add_configuration": "Добавить конфигурацию",
+      "signing_no_saved_configurations": "Нет сохранённых конфигураций подписи",
+      "signing_configuration_added": "Конфигурация подписи добавлена",
+      "signing_configuration_added_message": "Конфигурация сохранена и теперь активна. Можно хранить несколько конфигураций и переключаться между ними в любое время.",
+      "signing_remove_configuration": "Удалить конфигурацию подписи?"
     },
     "window": {
       "forward": "Переслать"
@@ -1209,7 +1221,18 @@
     "no_imported_certificate": "Нет импортированного сертификата.",
     "no_bundled_certificate_reinstall_the_app_with": "Нет прилагаемого сертификата: переустановите приложение с помощью scripts/build_mobile_host.sh или импортируйте сертификат.",
     "bundled_certificate_is_unreadable": "Сертификат в комплекте не читается.",
-    "unable_to_save_the_certificate": "Невозможно сохранить сертификат в связке ключей."
+    "unable_to_save_the_certificate": "Невозможно сохранить сертификат в связке ключей.",
+    "no_imported_signing_credentials": "No complete imported signing credentials.",
+    "invalid_provisioning_profile": "The selected file is not a valid provisioning profile.",
+    "provisioning_profile_missing_team": "The provisioning profile does not contain a Team ID.",
+    "provisioning_profile_expired": "The provisioning profile is expired or has no valid expiration date.",
+    "provisioning_profile_no_certificates": "The provisioning profile does not contain any developer certificates.",
+    "unable_to_read_certificate": "Unable to read the certificate from the PKCS#12 identity.",
+    "certificate_not_in_profile": "The .p12 certificate is not included in the selected provisioning profile.",
+    "certificate_team_mismatch_format": "The certificate Team ID (%@) does not match the provisioning profile Team ID (%@).",
+    "provisioning_entitlements_team_mismatch": "The provisioning profile entitlements use a different Team ID.",
+    "installed_team_mismatch_format": "The provisioning profile Team ID (%@) does not match the installed Mosaic runner Team ID (%@). Re-sign Mosaic with the same team or choose matching credentials.",
+    "unable_to_save_signing_credentials": "Unable to save the certificate, password, and provisioning profile securely."
   },
   "archive": {
     "zip": {

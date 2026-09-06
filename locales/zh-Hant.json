@@ -617,7 +617,19 @@
       "import_failed": "匯入失敗",
       "certificate_imported": "證書已匯入",
       "certificate_imported_message": "新證書將用於為來賓簽名。",
-      "unknown_error": "未知錯誤。"
+      "unknown_error": "未知錯誤。",
+      "provisioning_profile": "描述檔",
+      "signing_new_configuration": "新增設定",
+      "signing_saved_configurations": "已儲存的設定",
+      "signing_p12_file": "憑證 (.p12)",
+      "signing_choose_file": "選擇檔案…",
+      "signing_password_set": "已設定",
+      "signing_enter_password": "輸入密碼…",
+      "signing_add_configuration": "加入設定",
+      "signing_no_saved_configurations": "沒有已儲存的簽署設定",
+      "signing_configuration_added": "已加入簽署設定",
+      "signing_configuration_added_message": "設定已儲存並設為目前使用。你可以保留多個設定，並隨時在它們之間切換。",
+      "signing_remove_configuration": "移除簽署設定？"
     },
     "window": {
       "forward": "轉發"
@@ -1209,7 +1221,18 @@
     "no_imported_certificate": "沒有匯入的證書。",
     "no_bundled_certificate_reinstall_the_app_with": "沒有內建證書：請使用 scripts/build_mobile_host.sh 重新安裝應用，或匯入證書。",
     "bundled_certificate_is_unreadable": "# 重新安裝應用程式 捆綁證書不可讀。",
-    "unable_to_save_the_certificate": "無法將證書儲存到鑰匙串。"
+    "unable_to_save_the_certificate": "無法將證書儲存到鑰匙串。",
+    "no_imported_signing_credentials": "No complete imported signing credentials.",
+    "invalid_provisioning_profile": "The selected file is not a valid provisioning profile.",
+    "provisioning_profile_missing_team": "The provisioning profile does not contain a Team ID.",
+    "provisioning_profile_expired": "The provisioning profile is expired or has no valid expiration date.",
+    "provisioning_profile_no_certificates": "The provisioning profile does not contain any developer certificates.",
+    "unable_to_read_certificate": "Unable to read the certificate from the PKCS#12 identity.",
+    "certificate_not_in_profile": "The .p12 certificate is not included in the selected provisioning profile.",
+    "certificate_team_mismatch_format": "The certificate Team ID (%@) does not match the provisioning profile Team ID (%@).",
+    "provisioning_entitlements_team_mismatch": "The provisioning profile entitlements use a different Team ID.",
+    "installed_team_mismatch_format": "The provisioning profile Team ID (%@) does not match the installed Mosaic runner Team ID (%@). Re-sign Mosaic with the same team or choose matching credentials.",
+    "unable_to_save_signing_credentials": "Unable to save the certificate, password, and provisioning profile securely."
   },
   "archive": {
     "zip": {

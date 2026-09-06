@@ -8,6 +8,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/packaging/archive/MosaicXIP.mm
     src/packaging/macho/MosaicMachO.mm
     src/packaging/signing/MosaicSigner.mm
+    src/packaging/signing/MosaicProvisioningProfile.mm
     src/packaging/signing/MosaicCertificate.mm
 
     src/library/core/MosaicLibrary.mm

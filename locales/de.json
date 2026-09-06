@@ -617,7 +617,19 @@
       "import_failed": "Import fehlgeschlagen",
       "certificate_imported": "Zertifikat importiert",
       "certificate_imported_message": "Das neue Zertifikat wird zum Signieren von Gästen verwendet.",
-      "unknown_error": "Unbekannter Fehler."
+      "unknown_error": "Unbekannter Fehler.",
+      "provisioning_profile": "Bereitstellungsprofil",
+      "signing_new_configuration": "Neue Konfiguration",
+      "signing_saved_configurations": "Gespeicherte Konfigurationen",
+      "signing_p12_file": "Zertifikat (.p12)",
+      "signing_choose_file": "Datei auswählen…",
+      "signing_password_set": "Festgelegt",
+      "signing_enter_password": "Passwort eingeben…",
+      "signing_add_configuration": "Konfiguration hinzufügen",
+      "signing_no_saved_configurations": "Keine gespeicherten Signaturkonfigurationen",
+      "signing_configuration_added": "Signaturkonfiguration hinzugefügt",
+      "signing_configuration_added_message": "Die Konfiguration wurde gespeichert und ist jetzt aktiv. Du kannst mehrere Konfigurationen speichern und jederzeit zwischen ihnen wechseln.",
+      "signing_remove_configuration": "Signaturkonfiguration entfernen?"
     },
     "window": {
       "forward": "Weiterleiten"
@@ -1209,7 +1221,18 @@
     "no_imported_certificate": "Kein importiertes Zertifikat.",
     "no_bundled_certificate_reinstall_the_app_with": "Kein gebündeltes Zertifikat: Installieren Sie die App mit scripts/build_mobile_host.sh neu oder importieren Sie ein Zertifikat.",
     "bundled_certificate_is_unreadable": "Das mitgelieferte Zertifikat ist nicht lesbar.",
-    "unable_to_save_the_certificate": "Das Zertifikat konnte nicht im Schlüsselbund gespeichert werden."
+    "unable_to_save_the_certificate": "Das Zertifikat konnte nicht im Schlüsselbund gespeichert werden.",
+    "no_imported_signing_credentials": "No complete imported signing credentials.",
+    "invalid_provisioning_profile": "The selected file is not a valid provisioning profile.",
+    "provisioning_profile_missing_team": "The provisioning profile does not contain a Team ID.",
+    "provisioning_profile_expired": "The provisioning profile is expired or has no valid expiration date.",
+    "provisioning_profile_no_certificates": "The provisioning profile does not contain any developer certificates.",
+    "unable_to_read_certificate": "Unable to read the certificate from the PKCS#12 identity.",
+    "certificate_not_in_profile": "The .p12 certificate is not included in the selected provisioning profile.",
+    "certificate_team_mismatch_format": "The certificate Team ID (%@) does not match the provisioning profile Team ID (%@).",
+    "provisioning_entitlements_team_mismatch": "The provisioning profile entitlements use a different Team ID.",
+    "installed_team_mismatch_format": "The provisioning profile Team ID (%@) does not match the installed Mosaic runner Team ID (%@). Re-sign Mosaic with the same team or choose matching credentials.",
+    "unable_to_save_signing_credentials": "Unable to save the certificate, password, and provisioning profile securely."
   },
   "archive": {
     "zip": {
