@@ -447,6 +447,23 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     [self scrollToBottom];
 }
 
+- (NSUInteger)shellWordBoundaryFromPosition:(NSUInteger)position backward:(BOOL)backward {
+    NSString* text = self.terminalView.text ?: @"";
+    NSUInteger length = text.length;
+    position = MIN(length, MAX(self.currentInputStart, position));
+    NSCharacterSet* whitespace = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    if (backward) {
+        while (position > self.currentInputStart &&
+               [whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
+        while (position > self.currentInputStart &&
+               ![whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
+        return position;
+    }
+    while (position < length && ![whitespace characterIsMember:[text characterAtIndex:position]]) position += 1;
+    while (position < length && [whitespace characterIsMember:[text characterAtIndex:position]]) position += 1;
+    return position;
+}
+
 - (void)handleKeyboardAccessoryIdentifier:(NSString*)identifier
                                   keyCode:(NSUInteger)keyCode
                                characters:(NSString*)characters
@@ -465,6 +482,52 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 
     NSUInteger length = self.terminalView.text.length;
     NSRange selection = self.terminalView.selectedRange;
+    if (selection.location < self.currentInputStart || NSMaxRange(selection) > length) {
+        selection = NSMakeRange(length, 0);
+    }
+    if ([identifier isEqualToString:@"control.a"]) {
+        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"control.e"]) {
+        self.terminalView.selectedRange = NSMakeRange(length, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"control.u"]) {
+        NSRange range = NSMakeRange(self.currentInputStart, selection.location - self.currentInputStart);
+        [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
+        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"control.k"]) {
+        NSRange range = NSMakeRange(selection.location, length - selection.location);
+        [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
+        self.terminalView.selectedRange = NSMakeRange(selection.location, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"control.w"]) {
+        NSRange range = selection;
+        if (range.length == 0) {
+            NSUInteger start = [self shellWordBoundaryFromPosition:selection.location backward:YES];
+            range = NSMakeRange(start, selection.location - start);
+        }
+        if (range.location >= self.currentInputStart && NSMaxRange(range) <= length) {
+            [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
+            self.terminalView.selectedRange = NSMakeRange(range.location, 0);
+        }
+        return;
+    }
+    if ([identifier isEqualToString:@"forwardDelete"]) {
+        NSRange range = selection;
+        if (range.length == 0 && range.location < length) {
+            range = [self.terminalView.text rangeOfComposedCharacterSequenceAtIndex:range.location];
+        }
+        if (range.length > 0 && range.location >= self.currentInputStart && NSMaxRange(range) <= length) {
+            [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
+            self.terminalView.selectedRange = NSMakeRange(range.location, 0);
+        }
+        return;
+    }
     if ([identifier isEqualToString:@"home"] ||
         ([identifier isEqualToString:@"left"] && (modifiers & (1UL << 20)) != 0)) {
         self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
@@ -477,13 +540,17 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     }
     if ([identifier isEqualToString:@"left"]) {
         NSUInteger position = selection.length > 0 ? selection.location
-            : MAX(self.currentInputStart, selection.location > 0 ? selection.location - 1 : 0);
+            : ((modifiers & (1UL << 19)) != 0
+                ? [self shellWordBoundaryFromPosition:selection.location backward:YES]
+                : MAX(self.currentInputStart, selection.location > 0 ? selection.location - 1 : 0));
         self.terminalView.selectedRange = NSMakeRange(position, 0);
         return;
     }
     if ([identifier isEqualToString:@"right"]) {
         NSUInteger position = selection.length > 0 ? NSMaxRange(selection)
-            : MIN(length, selection.location + 1);
+            : ((modifiers & (1UL << 19)) != 0
+                ? [self shellWordBoundaryFromPosition:selection.location backward:NO]
+                : MIN(length, selection.location + 1));
         self.terminalView.selectedRange = NSMakeRange(position, 0);
         return;
     }

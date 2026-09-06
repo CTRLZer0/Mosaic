@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSString* const MOSAICKeyboardAccessoryEnabledDefaultsKey = @"MOSAICKeyboardAccessoryEnabled";
 static NSString* const MOSAICKeyboardGroupOrderDefaultsKey = @"MOSAICKeyboardGroupOrder";
+static NSString* const MOSAICKeyboardActiveGroupDefaultsKey = @"MOSAICKeyboardActiveGroup";
 static NSString* const MOSAICKeyboardPreferencesDidChangeNotification = @"MOSAICKeyboardPreferencesDidChange";
 
 static NSString* const MOSAICKeyboardGroupModifiers = @"modifiers";
@@ -47,6 +48,17 @@ NS_INLINE NSArray<NSString*>* MOSAICKeyboardGroupOrder(void) {
     for (NSString* group in MOSAICKeyboardKnownGroups()) if (![result containsObject:group]) [result addObject:group];
     return result;
 }
+NS_INLINE NSString* _Nullable MOSAICKeyboardPreferredGroup(void) {
+    NSString* group = [NSUserDefaults.standardUserDefaults stringForKey:MOSAICKeyboardActiveGroupDefaultsKey];
+    if (![MOSAICKeyboardKnownGroups() containsObject:group] || [group isEqualToString:MOSAICKeyboardGroupModifiers]) return nil;
+    return group;
+}
+
+NS_INLINE void MOSAICSetKeyboardPreferredGroup(NSString* group) {
+    if (![MOSAICKeyboardKnownGroups() containsObject:group] || [group isEqualToString:MOSAICKeyboardGroupModifiers]) return;
+    [NSUserDefaults.standardUserDefaults setObject:group forKey:MOSAICKeyboardActiveGroupDefaultsKey];
+}
+
 NS_INLINE void MOSAICPostKeyboardPreferencesChanged(void) {
     [NSNotificationCenter.defaultCenter postNotificationName:MOSAICKeyboardPreferencesDidChangeNotification object:nil];
 }

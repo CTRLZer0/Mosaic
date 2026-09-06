@@ -75,7 +75,7 @@ NS_ASSUME_NONNULL_BEGIN
     if ([group isEqualToString:MOSAICKeyboardGroupModifiers]) return @"esc · tab · ⌃ · ⌥ · ⌘";
     if ([group isEqualToString:MOSAICKeyboardGroupNavigation]) return @"← ↑ ↓ → · home · end · pg↑ · pg↓";
     if ([group isEqualToString:MOSAICKeyboardGroupFunctions]) return @"F1 – F12";
-    return @"⌃C · ⌃D · ⌃Z · ⌃L · ~ · | · / · \\ · - · _ · $";
+    return @"⌃C · ⌃A/E · ⌃U/K/W · ⌃L · ~ · | · / · \\ · $";
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {

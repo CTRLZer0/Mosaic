@@ -23,15 +23,19 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 @property(nonatomic, assign) NSUInteger repeatGeneration;
 @property(nonatomic, strong) NSMutableDictionary<NSString*, UIButton*>* modifierButtons;
 @property(nonatomic, assign) NSUInteger activeModifiers;
+@property(nonatomic, assign) NSUInteger lockedModifiers;
+@property(nonatomic, strong) UISelectionFeedbackGenerator* selectionFeedback;
 @end
 
 @implementation MosaicKeyboardAccessoryView
 
 - (instancetype)initWithKeyHandler:(MOSAICKeyboardAccessoryKeyHandler)handler {
-    self = [super initWithFrame:CGRectMake(0, 0, 0, 48) inputViewStyle:UIInputViewStyleKeyboard];
+    self = [super initWithFrame:CGRectMake(0, 0, 0, 56) inputViewStyle:UIInputViewStyleKeyboard];
     if (self == nil) return nil;
     _keyHandler = [handler copy];
     _modifierButtons = [NSMutableDictionary dictionary];
+    _selectionFeedback = [[UISelectionFeedbackGenerator alloc] init];
+    [_selectionFeedback prepare];
     self.autoresizingMask = UIViewAutoresizingFlexibleHeight;
 
     _quickStackView = [[UIStackView alloc] initWithFrame:CGRectZero];
@@ -48,7 +52,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     _groupButton.configuration = [UIButtonConfiguration plainButtonConfiguration];
     _groupButton.configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
     _groupButton.configuration.contentInsets = NSDirectionalEdgeInsetsMake(5, 7, 5, 7);
-    [_groupButton.heightAnchor constraintEqualToConstant:34.0].active = YES;
+    [_groupButton.heightAnchor constraintEqualToConstant:44.0].active = YES;
     [self addSubview:_groupButton];
 
     _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
@@ -95,7 +99,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 }
 
 - (CGSize)intrinsicContentSize {
-    return CGSizeMake(UIViewNoIntrinsicMetric, 48.0);
+    return CGSizeMake(UIViewNoIntrinsicMetric, 56.0);
 }
 
 - (void)keyboardPreferencesChanged:(NSNotification*)notification {
@@ -129,6 +133,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
             [self keySpecWithTitle:@"end" identifier:@"end" keyCode:119 characters:@""],
             [self keySpecWithTitle:@"pg↑" identifier:@"pageUp" keyCode:116 characters:@""],
             [self keySpecWithTitle:@"pg↓" identifier:@"pageDown" keyCode:121 characters:@""],
+            [self keySpecWithTitle:@"⌦" identifier:@"forwardDelete" keyCode:117 characters:@""],
         ];
     }
     if ([group isEqualToString:MOSAICKeyboardGroupFunctions]) {
@@ -144,9 +149,14 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     if ([group isEqualToString:MOSAICKeyboardGroupTerminal]) {
         return @[
             @{ @"title": @"⌃C", @"id": @"control.c", @"keyCode": @8, @"characters": @"c", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃A", @"id": @"control.a", @"keyCode": @0, @"characters": @"a", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃E", @"id": @"control.e", @"keyCode": @14, @"characters": @"e", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃U", @"id": @"control.u", @"keyCode": @32, @"characters": @"u", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃K", @"id": @"control.k", @"keyCode": @40, @"characters": @"k", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃W", @"id": @"control.w", @"keyCode": @13, @"characters": @"w", @"forcedModifiers": @(kMosaicModifierControl) },
+            @{ @"title": @"⌃L", @"id": @"control.l", @"keyCode": @37, @"characters": @"l", @"forcedModifiers": @(kMosaicModifierControl) },
             @{ @"title": @"⌃D", @"id": @"control.d", @"keyCode": @2, @"characters": @"d", @"forcedModifiers": @(kMosaicModifierControl) },
             @{ @"title": @"⌃Z", @"id": @"control.z", @"keyCode": @6, @"characters": @"z", @"forcedModifiers": @(kMosaicModifierControl) },
-            @{ @"title": @"⌃L", @"id": @"control.l", @"keyCode": @37, @"characters": @"l", @"forcedModifiers": @(kMosaicModifierControl) },
             [self keySpecWithTitle:@"~" identifier:@"tilde" keyCode:50 characters:@"~"],
             [self keySpecWithTitle:@"|" identifier:@"pipe" keyCode:42 characters:@"|"],
             [self keySpecWithTitle:@"/" identifier:@"slash" keyCode:44 characters:@"/"],
@@ -161,7 +171,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 
 - (BOOL)specRepeats:(NSDictionary*)spec {
     NSString* identifier = spec[@"id"] ?: @"";
-    return [@[ @"left", @"right", @"up", @"down", @"pageUp", @"pageDown" ] containsObject:identifier];
+    return [@[ @"left", @"right", @"up", @"down", @"pageUp", @"pageDown", @"forwardDelete" ] containsObject:identifier];
 }
 
 - (void)stopRepeating {
@@ -194,10 +204,17 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     button.configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
     button.configuration.contentInsets = NSDirectionalEdgeInsetsMake(5, 9, 5, 9);
     [button setTitle:spec[@"title"] forState:UIControlStateNormal];
-    [button.heightAnchor constraintEqualToConstant:38.0].active = YES;
-    [button.widthAnchor constraintGreaterThanOrEqualToConstant:42.0].active = YES;
+    [button.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [button.widthAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
     NSNumber* modifier = spec[@"modifier"];
-    if (modifier != nil) self.modifierButtons[spec[@"id"]] = button;
+    if (modifier != nil) {
+        button.tag = (NSInteger)modifier.unsignedIntegerValue;
+        self.modifierButtons[spec[@"id"]] = button;
+        UILongPressGestureRecognizer* longPress = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(modifierLongPressed:)];
+        longPress.minimumPressDuration = 0.45;
+        [button addGestureRecognizer:longPress];
+    }
 
     __weak __typeof__(self) weakSelf = self;
     if ([self specRepeats:spec]) {
@@ -219,14 +236,38 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     return button;
 }
 
+- (void)modifierLongPressed:(UILongPressGestureRecognizer*)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    UIButton* button = [gesture.view isKindOfClass:UIButton.class] ? (UIButton*)gesture.view : nil;
+    NSUInteger modifier = (NSUInteger)button.tag;
+    if (modifier == 0) return;
+    if ((self.lockedModifiers & modifier) != 0) {
+        self.lockedModifiers &= ~modifier;
+    } else {
+        self.lockedModifiers |= modifier;
+        self.activeModifiers &= ~modifier;
+    }
+    [self.selectionFeedback selectionChanged];
+    [self.selectionFeedback prepare];
+    [self updateModifierButtons];
+}
+
 - (void)activateSpec:(NSDictionary*)spec {
     NSNumber* modifier = spec[@"modifier"];
     if (modifier != nil) {
-        self.activeModifiers ^= modifier.unsignedIntegerValue;
+        NSUInteger mask = modifier.unsignedIntegerValue;
+        if ((self.lockedModifiers & mask) != 0) {
+            self.lockedModifiers &= ~mask;
+            self.activeModifiers &= ~mask;
+        } else {
+            self.activeModifiers ^= mask;
+        }
+        [self.selectionFeedback selectionChanged];
+        [self.selectionFeedback prepare];
         [self updateModifierButtons];
         return;
     }
-    NSUInteger modifiers = self.activeModifiers;
+    NSUInteger modifiers = self.activeModifiers | self.lockedModifiers;
     NSNumber* forced = spec[@"forcedModifiers"];
     if (forced != nil) modifiers |= forced.unsignedIntegerValue;
     if (self.keyHandler != nil) {
@@ -246,13 +287,16 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     };
     [self.modifierButtons enumerateKeysAndObjectsUsingBlock:^(NSString* identifier, UIButton* button, BOOL* stop) {
         (void)stop;
-        BOOL selected = (self.activeModifiers & flags[identifier].unsignedIntegerValue) != 0;
+        NSUInteger mask = flags[identifier].unsignedIntegerValue;
+        BOOL selected = (self.activeModifiers & mask) != 0;
+        BOOL locked = (self.lockedModifiers & mask) != 0;
         UIButtonConfiguration* configuration = button.configuration ?: [UIButtonConfiguration grayButtonConfiguration];
-        configuration.baseForegroundColor = selected ? self.tintColor : UIColor.labelColor;
-        configuration.baseBackgroundColor = selected
-            ? [self.tintColor colorWithAlphaComponent:0.16] : UIColor.systemFillColor;
+        configuration.baseForegroundColor = (selected || locked) ? self.tintColor : UIColor.labelColor;
+        configuration.baseBackgroundColor = locked
+            ? [self.tintColor colorWithAlphaComponent:0.30]
+            : (selected ? [self.tintColor colorWithAlphaComponent:0.16] : UIColor.systemFillColor);
         button.configuration = configuration;
-        button.accessibilityValue = selected ? @"on" : @"off";
+        button.accessibilityValue = locked ? @"locked" : (selected ? @"on" : @"off");
     }];
 }
 
@@ -278,9 +322,15 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 }
 
 - (void)showGroup:(NSString*)group {
+    BOOL changed = ![self.activeGroup isEqualToString:group];
     self.activeGroup = group;
+    MOSAICSetKeyboardPreferredGroup(group);
     [self reloadActiveGroup];
     [self rebuildGroupMenu];
+    if (changed) {
+        [self.selectionFeedback selectionChanged];
+        [self.selectionFeedback prepare];
+    }
 }
 
 - (void)showNextGroup {
@@ -343,6 +393,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     }
     [self.modifierButtons removeAllObjects];
     self.activeModifiers = 0;
+    if (!MOSAICKeyboardGroupEnabled(MOSAICKeyboardGroupModifiers)) self.lockedModifiers = 0;
 
     if (MOSAICKeyboardGroupEnabled(MOSAICKeyboardGroupModifiers)) {
         for (NSDictionary* spec in [self specsForGroup:MOSAICKeyboardGroupModifiers]) {
@@ -352,7 +403,9 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 
     NSArray<NSString*>* groups = [self enabledPageGroups];
     if (self.activeGroup.length == 0 || ![groups containsObject:self.activeGroup]) {
-        self.activeGroup = groups.firstObject;
+        NSString* preferred = MOSAICKeyboardPreferredGroup();
+        self.activeGroup = [groups containsObject:preferred] ? preferred : groups.firstObject;
+        if (self.activeGroup.length > 0) MOSAICSetKeyboardPreferredGroup(self.activeGroup);
     }
     [self reloadActiveGroup];
     [self rebuildGroupMenu];
