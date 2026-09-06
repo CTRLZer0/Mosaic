@@ -50,7 +50,7 @@ def require(owner: Path, body: str, needle: str) -> None:
 def verify_entitlements(root: Path) -> None:
     path = root / "ios/MosaicFileProvider/MosaicFileProvider.entitlements"
     data = plist(path)
-    if data.get("application-identifier") != f"TEAMID0000.{PROVIDER_BUNDLE}":
+    if data.get("application-identifier") != f"$(DEVELOPMENT_TEAM).{PROVIDER_BUNDLE}":
         fail(f"{path}: wrong application-identifier")
     groups = data.get("com.apple.security.application-groups", [])
     if groups != [VFS_GROUP]:

@@ -69,7 +69,7 @@ def verify_entitlements(root: Path) -> None:
     for slot in range(SLOT_COUNT):
         path = root / f"ios/MosaicAOT/MosaicAOTSlot{slot}.entitlements"
         entitlements = read_plist(path)
-        expected_id = f"TEAMID0000.{EXTENSION_PREFIX}{slot}"
+        expected_id = f"$(DEVELOPMENT_TEAM).{EXTENSION_PREFIX}{slot}"
         actual_id = entitlements.get("application-identifier")
         if actual_id != expected_id:
             fail(f"{path}: application-identifier {actual_id!r} != {expected_id!r}")

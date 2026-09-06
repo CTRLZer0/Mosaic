@@ -8,7 +8,6 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: TEAMID0000
 targets:
   Mosaic:
     type: application

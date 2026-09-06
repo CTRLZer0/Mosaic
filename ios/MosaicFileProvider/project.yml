@@ -6,7 +6,6 @@ options:
   createIntermediateGroups: true
 settings:
   base:
-    DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
 
 targets:

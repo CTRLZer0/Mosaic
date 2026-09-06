@@ -17,8 +17,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TEAM="${MOSAIC_DEVELOPMENT_TEAM:-TEAMID0000}"
-IDENTITY="${MOSAIC_SIGN_IDENTITY:-SIGNING_IDENTITY}"
+TEAM="${MOSAIC_DEVELOPMENT_TEAM:-}"
+IDENTITY="${MOSAIC_SIGN_IDENTITY:-}"
 DEVICE="${1:-}"
 IOS_BUILD_DIR="${MOSAIC_IOS_BUILD_DIR:-$ROOT/build-ios}"
 CONFIGURATION="${MOSAIC_IOS_CONFIGURATION:-Debug}"
@@ -46,6 +46,16 @@ if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
 fi
 
 cd "$ROOT"
+
+# Signing/account identifiers are machine-local. Resolve them from the installed
+# provisioning profile and keychain unless the caller explicitly overrides them.
+if [ -z "$TEAM" ] || [ -z "$IDENTITY" ]; then
+    SIGNING_CONTEXT="$(python3 "$ROOT/scripts/resolve_signing_context.py" --bundle-id dev.mosaic.Mobile --profiles-dir "$PROFILES_DIR")"
+    RESOLVED_TEAM="$(printf '%s\n' "$SIGNING_CONTEXT" | sed -n '1p')"
+    RESOLVED_IDENTITY="$(printf '%s\n' "$SIGNING_CONTEXT" | sed -n '2p')"
+    TEAM="${TEAM:-$RESOLVED_TEAM}"
+    IDENTITY="${IDENTITY:-$RESOLVED_IDENTITY}"
+fi
 
 # Catch stack-switch ABI regressions before building/installing the runners.
 # This runs ordinary host-side calls only; no device/debugger/JIT is required.
@@ -258,6 +268,21 @@ else
         SYMROOT="$(pwd)/ios/MosaicFileProvider/.build/sym" \
         OBJROOT="$(pwd)/ios/MosaicFileProvider/.build/obj" build
 fi
+
+materialize_entitlements() {
+    local source="$1" bundle_id="$2" output="$3"
+    python3 - "$source" "$bundle_id" "$TEAM" "$output" <<'PY'
+import plistlib
+import sys
+source, bundle_id, team, output = sys.argv[1:]
+with open(source, "rb") as handle:
+    entitlements = plistlib.load(handle)
+entitlements["application-identifier"] = f"{team}.{bundle_id}"
+entitlements["com.apple.developer.team-identifier"] = team
+with open(output, "wb") as handle:
+    plistlib.dump(entitlements, handle, sort_keys=False)
+PY
+}
 
 latest_profile() {
     for f in "$PROFILES_DIR"/*.mobileprovision; do
@@ -834,8 +859,10 @@ for slot in "${RUNNER_SLOTS[@]}"; do
         done < <(find "$APPEX_OUT/Frameworks" -maxdepth 1 -type d -name '*.framework' -print | sort)
     fi
 
+    runner_entitlements="/tmp/mosaic-runner-slot${slot}.entitlements"
+    materialize_entitlements "ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements" "$bundle_id" "$runner_entitlements"
     codesign --force --sign "$IDENTITY" \
-        --entitlements "ios/MosaicAOT/MosaicAOTSlot${slot}.entitlements" \
+        --entitlements "$runner_entitlements" \
         --timestamp=none --generate-entitlement-der "$APPEX_OUT"
 
     actual_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APPEX_OUT/Info.plist")
@@ -851,8 +878,10 @@ FILE_PROVIDER_PROFILE=$(latest_profile "$FILE_PROVIDER_BUNDLE_ID")
 require_profile_group "$FILE_PROVIDER_PROFILE" "$VFS_GROUP" "Mosaic File Provider"
 cp "$FILE_PROVIDER_PROFILE" "$FILE_PROVIDER_TMP/embedded.mobileprovision"
 xattr -cr "$FILE_PROVIDER_TMP"
+file_provider_entitlements="/tmp/mosaic-file-provider.entitlements"
+materialize_entitlements ios/MosaicFileProvider/MosaicFileProvider.entitlements "$FILE_PROVIDER_BUNDLE_ID" "$file_provider_entitlements"
 codesign --force --sign "$IDENTITY" \
-    --entitlements ios/MosaicFileProvider/MosaicFileProvider.entitlements \
+    --entitlements "$file_provider_entitlements" \
     --timestamp=none --generate-entitlement-der "$FILE_PROVIDER_TMP"
 actual_provider_identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$FILE_PROVIDER_TMP/Info.plist")
 if [ "$actual_provider_identifier" != "$FILE_PROVIDER_BUNDLE_ID" ]; then
@@ -922,8 +951,10 @@ done
 require_profile_group "$HOST_PROFILE" "$VFS_GROUP" "Mosaic host"
 cp "$HOST_PROFILE" "$OUT_APP/embedded.mobileprovision"
 xattr -cr "$OUT_APP"
+host_entitlements="/tmp/mosaic-host.entitlements"
+materialize_entitlements apps/mobile-host/MosaicMobile.entitlements dev.mosaic.Mobile "$host_entitlements"
 codesign --force --sign "$IDENTITY" \
-    --entitlements apps/mobile-host/MosaicMobile.entitlements \
+    --entitlements "$host_entitlements" \
     --timestamp=none --generate-entitlement-der "$OUT_APP"
 codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 

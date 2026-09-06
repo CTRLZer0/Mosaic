@@ -6,7 +6,8 @@ set -euo pipefail
 # only through the developer launch environment and is not shown in release UI.
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DEVICE="${1:-REDACTED-DEVICE-ID}"
+DEVICE="${1:-${MOSAIC_DEVICE:-}}"
+if [ -z "$DEVICE" ]; then DEVICE="$(python3 "$ROOT/scripts/resolve_mobile_device.py")"; fi
 COMMAND="${2:-mosaic doctor}"
 RUN_ID="mosaic-terminal-$(date +%Y%m%d-%H%M%S)-$$"
 ARTIFACT_ROOT="$(mktemp -d /tmp/mosaic-terminal-test.XXXXXX)"

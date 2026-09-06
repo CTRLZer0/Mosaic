@@ -3416,163 +3416,123 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					04A44BA8A10B0300C285B140 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					127E82988CF756CAE55412E3 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					1C1FB3239BE34EAE148A4624 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					2355972FE2E71D390901F904 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					248BAA0A61140E20E30D7824 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					269CE9C2413A4F8D3051AE16 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					2756430B5751E291925742D7 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					27798D544D6564702B562460 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					43667AEE1FA884055D99F8C5 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					4D50BBCC8F8C440277F3EDC7 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					4E74D6698695435773669A50 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					589C45B9EA64904D1C8E2F12 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					58F9B1B3E9A229D741F2833C = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					60BDD9316AF8FC5EC32B27DE = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					6412876FF650B8ECBF60C24A = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					6615FC03AB2251EB0B1CF914 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					677698808AACFF3C62C518EE = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					7350E91234E3AF463F545D10 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					760E8C76E4A178868D0EE3AA = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					7627F28E3B32DA7E81FF426F = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					79ADE9A45C9EF5610DB3047C = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					856746B5D4D258239613D166 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					90997EBCF55948ED5E9B9E4B = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					98EF0DBB7507576677E26E6F = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					9FE899B2951F74A568BE9985 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					AFF0459B84A21F6A4FD1921A = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					B54D73479C6A7361BEB6EF4D = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					C568E2EC462198BDBB75BD66 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					C71FD2882FB22A21C8A4AA18 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					D0937DFEC9BEC4CA6F86C33C = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					D396323E8DD5EEB1EB9772EA = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					D411D09E033616019D047AA5 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					DAAB5C5265DC79A7DDB2CBF9 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					E070C857E2A6C40285D96CEE = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					E3AB69CED457A5F967D41409 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					E75ED06074D45F1151E416C7 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					E83A89B3E9E855AEEA2D88D9 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					ECF187BFA6CC89DDA8638E4B = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					F08A93A3936454191788FBFA = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 					F4108E40D2B328A89C31CD37 = {
-						DevelopmentTeam = TEAMID0000;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -4881,7 +4841,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = TEAMID0000;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;
@@ -5054,7 +5013,6 @@
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = TEAMID0000;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu11;

@@ -46,3 +46,6 @@ Thumbs.db
 # Compatibility database local state
 db/*.sqlite3
 ios/MosaicAOT/MosaicAOT.xcodeproj/MosaicAOT.xcodeproj/
+
+# Local installer diagnostics
+/aqtinstall.log

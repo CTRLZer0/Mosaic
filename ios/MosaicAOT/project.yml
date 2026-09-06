@@ -7,7 +7,6 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
     SWIFT_OBJC_BRIDGING_HEADER: Sources/MosaicAOTRunner-Bridging-Header.h
 
@@ -798,8 +797,8 @@ targets:
     entitlements:
       path: MosaicAOTSlot0.entitlements
       properties:
-        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot0
-        com.apple.developer.team-identifier: TEAMID0000
+        application-identifier: $(DEVELOPMENT_TEAM).dev.mosaic.Mobile.MosaicAOT.Slot0
+        com.apple.developer.team-identifier: $(DEVELOPMENT_TEAM)
         get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot0
@@ -812,8 +811,8 @@ targets:
     entitlements:
       path: MosaicAOTSlot1.entitlements
       properties:
-        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot1
-        com.apple.developer.team-identifier: TEAMID0000
+        application-identifier: $(DEVELOPMENT_TEAM).dev.mosaic.Mobile.MosaicAOT.Slot1
+        com.apple.developer.team-identifier: $(DEVELOPMENT_TEAM)
         get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot1
@@ -826,8 +825,8 @@ targets:
     entitlements:
       path: MosaicAOTSlot2.entitlements
       properties:
-        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot2
-        com.apple.developer.team-identifier: TEAMID0000
+        application-identifier: $(DEVELOPMENT_TEAM).dev.mosaic.Mobile.MosaicAOT.Slot2
+        com.apple.developer.team-identifier: $(DEVELOPMENT_TEAM)
         get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot2
@@ -840,8 +839,8 @@ targets:
     entitlements:
       path: MosaicAOTSlot3.entitlements
       properties:
-        application-identifier: TEAMID0000.dev.mosaic.Mobile.MosaicAOT.Slot3
-        com.apple.developer.team-identifier: TEAMID0000
+        application-identifier: $(DEVELOPMENT_TEAM).dev.mosaic.Mobile.MosaicAOT.Slot3
+        com.apple.developer.team-identifier: $(DEVELOPMENT_TEAM)
         get-task-allow: true
         com.apple.security.application-groups:
           - group.dev.mosaic.runner.slot3

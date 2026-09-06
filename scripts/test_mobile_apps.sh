@@ -14,7 +14,8 @@ set -euo pipefail
 # pulls the persistent run journal and captures the host window on-device.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEVICE="${MOSAIC_DEVICE:-REDACTED-DEVICE-ID}"
+DEVICE="${MOSAIC_DEVICE:-}"
+if [ -z "$DEVICE" ]; then DEVICE="$(python3 "$ROOT/scripts/resolve_mobile_device.py")"; fi
 ARTIFACT_ROOT="${MOSAIC_TEST_ARTIFACTS:-/tmp/mosaic-device-tests/$(date +%Y%m%d-%H%M%S)}"
 NEW_APP_SOURCE=""
 RUN_ALL=1

@@ -6,7 +6,6 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    DEVELOPMENT_TEAM: TEAMID0000
     CODE_SIGN_STYLE: Automatic
 targets:
   MosaicLoopbackTunnel:

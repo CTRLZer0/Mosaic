@@ -9,12 +9,10 @@ The runtime must execute on real ARM64/ARM64e hardware. The options considered w
 
 ## Decision
 
-1. **Primary target: iPad Pro 11-inch (M4)** (`IPAD_MODEL`, ARM64e with PAC), running iPadOS 27.0 (build OS_BUILD), with **Developer Mode enabled**.
-   - CoreDevice identifier: `REDACTED-DEVICE-ID`
-   - Network endpoint: `device.coredevice.local`
-2. **Deployment:** `xcrun devicectl device install app --device <id>` over the network, signed with the existing *Apple Development* identities in the keychain.
-3. **Secondary target:** iPhone 15 (`REDACTED-DEVICE-ID-2`), using the same workflow for architecture-compatibility validation.
-4. **Daily development environment: ARM64 Mac host** — it provides matching Mach-O/ARM64 semantics for most development work. Unit and smoke tests run there and in CI; the physical device is the integration stage.
+1. **Primary integration target:** a physical ARM64e iPad running the supported iPadOS release, with **Developer Mode enabled**. Device identifiers, hostnames and OS build fingerprints are local configuration and are never committed.
+2. **Deployment:** `xcrun devicectl device install app --device <id>` over USB or the local network, signed with an available *Apple Development* identity and matching provisioning profile discovered from the developer environment.
+3. **Secondary target:** a physical ARM64e iPhone using the same workflow for architecture-compatibility validation.
+4. **Daily development environment: ARM64 Mac host** — it provides matching Mach-O/ARM64 semantics for most development work. Unit and smoke tests run there and in CI; physical devices are the integration stage.
 5. The iOS Simulator is **not** a target. Its simulator runtime and libraries do not reproduce the native-device environment closely enough for Mosaic's forwarding model.
 
 ## Known constraints and risks
