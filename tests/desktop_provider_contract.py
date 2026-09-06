@@ -27,6 +27,29 @@ class DesktopProviderContracts(unittest.TestCase):
         self.assertNotIn("DADiskCopyDescription", mc)
         self.assertNotIn("kDADiskDescriptionVolumePathKey", mc)
 
+    def test_m5_and_m6_own_input_hardware_surfaces(self) -> None:
+        project = (ROOT / "ios/MosaicAOT/project.yml").read_text()
+        self.assertIn("MosaicForceFeedbackCompat:", project)
+        self.assertIn("PRODUCT_NAME: M5", project)
+        self.assertIn('LD_DYLIB_INSTALL_NAME: "@rpath/M5.framework/M5"', project)
+        self.assertIn("MosaicBluetoothCompat:", project)
+        self.assertIn("PRODUCT_NAME: M6", project)
+        self.assertIn('LD_DYLIB_INSTALL_NAME: "@rpath/M6.framework/M6"', project)
+
+        force_feedback = (ROOT / "src/compatibility/shims/ios/input/MosaicForceFeedbackCompat.c").read_text()
+        self.assertIn("MOSAIC_FF_STUB_FUNCTION(FFCreateDevice)", force_feedback)
+        self.assertIn("MOSAIC_FF_STUB_FUNCTION(FFEffectStart)", force_feedback)
+        bluetooth = (ROOT / "src/compatibility/shims/ios/hardware/MosaicBluetoothCompat.m").read_text()
+        self.assertIn("MOSAIC_BLUETOOTH_STUB_CLASS(IOBluetoothDevice)", bluetooth)
+        self.assertIn("IOBluetoothPreferenceSetControllerPowerState", bluetooth)
+
+    def test_mc_does_not_own_force_feedback_or_bluetooth(self) -> None:
+        mc = (ROOT / "src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m").read_text()
+        self.assertNotIn("FFCreateDevice", mc)
+        self.assertNotIn("FFEffectStart", mc)
+        self.assertNotIn("IOBluetoothDevice", mc)
+        self.assertNotIn("IOBluetoothPreferenceSetControllerPowerState", mc)
+
     def test_me_owns_cups_surface_and_identity(self) -> None:
         project = (ROOT / "ios/MosaicAOT/project.yml").read_text()
         self.assertIn("MosaicCUPSCompat:", project)
@@ -50,20 +73,30 @@ class DesktopProviderContracts(unittest.TestCase):
         self.assertIn('if [ "$alias" = M4 ]; then', packaging)
         self.assertIn("M4 owns the DiskArbitration fallback ABI directly", packaging)
 
+    def test_packaging_preserves_authoritative_m5_and_m6(self) -> None:
+        packaging = (ROOT / "scripts/build_mobile_host.sh").read_text()
+        self.assertIn('elif [ "$alias" = M5 ]; then', packaging)
+        self.assertIn('elif [ "$alias" = M6 ]; then', packaging)
+
     def test_packaging_preserves_authoritative_me(self) -> None:
         packaging = (ROOT / "scripts/build_mobile_host.sh").read_text()
         self.assertIn('elif [ "$alias" = ME ]; then', packaging)
         self.assertIn("ME is the canonical libcups.2 target", packaging)
 
-    def test_audit_and_shimgen_use_me_identity(self) -> None:
+    def test_audit_and_shimgen_use_authoritative_identities(self) -> None:
         audit = (ROOT / "scripts/audit_guest_compatibility.py").read_text()
         self.assertIn('"DiskArbitration": "M4"', audit)
+        self.assertIn('"ForceFeedback": "M5"', audit)
+        self.assertIn('"IOBluetooth": "M6"', audit)
+        self.assertIn('"OpenGL": "M8"', audit)
         self.assertIn('"libcups": "ME"', audit)
-        self.assertNotIn('"M4": "MC"', audit)
-        self.assertNotIn('"ME": "MC"', audit)
+        for provider in ("M4", "M5", "M6", "M8", "ME"):
+            self.assertNotIn(f'"{provider}": "MC"', audit)
+
         shimgen = (ROOT / "tools/shimgen/shimgen.py").read_text()
-        self.assertIn('"M2", "M4", "M8"', shimgen)
-        self.assertIn('"MC", "ME", "MH"', shimgen)
+        known_shims = shimgen.split("KNOWN_SHIMS = (", 1)[1].split(")", 1)[0]
+        for provider in ("M4", "M5", "M6", "M8", "ME"):
+            self.assertIn(f'"{provider}"', known_shims)
 
 
 if __name__ == "__main__":

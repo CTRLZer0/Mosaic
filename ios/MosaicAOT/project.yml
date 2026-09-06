@@ -48,6 +48,10 @@ targetTemplates:
         embed: true
       - target: MosaicDiskArbitrationCompat
         embed: true
+      - target: MosaicForceFeedbackCompat
+        embed: true
+      - target: MosaicBluetoothCompat
+        embed: true
       - target: MosaicCUPSCompat
         embed: true
       - target: MosaicCarbonCompat
@@ -432,6 +436,40 @@ targets:
         PRODUCT_NAME: M4
         LD_DYLIB_INSTALL_NAME: "@rpath/M4.framework/M4"
         PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicDiskArbitrationCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicForceFeedbackCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/input/MosaicForceFeedbackCompat.c
+      - path: .build/generated-shims/M5.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: M5
+        LD_DYLIB_INSTALL_NAME: "@rpath/M5.framework/M5"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicForceFeedbackCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicBluetoothCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/hardware/MosaicBluetoothCompat.m
+      - path: .build/generated-shims/M6.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: M6
+        LD_DYLIB_INSTALL_NAME: "@rpath/M6.framework/M6"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicBluetoothCompat
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO

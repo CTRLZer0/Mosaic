@@ -609,6 +609,12 @@ prepare_runner_aliases() {
             # M4 owns the DiskArbitration fallback ABI directly. Keep DA symbols
             # out of MC so provider boundaries match the Dependency Engine.
             continue
+        elif [ "$alias" = M5 ]; then
+            # M5 owns ForceFeedback directly; never replace it with an MC alias.
+            continue
+        elif [ "$alias" = M6 ]; then
+            # M6 owns IOBluetooth class/function fallbacks directly.
+            continue
         elif [ "$alias" = M8 ]; then
             # M8 is an authoritative Xcode target, not an MC alias. Its GL/CGL
             # exports must stay scoped to the canonical OpenGL.framework facade.

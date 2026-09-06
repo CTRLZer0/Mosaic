@@ -48,13 +48,6 @@ int MosaicSwiftNSApplicationMain(int argc, const char* argv[]) {
     @implementation name @end
 
 MOSAIC_STUB_CLASS(CWWiFiClient)
-MOSAIC_STUB_CLASS(IOBluetoothDevice)
-MOSAIC_STUB_CLASS(IOBluetoothDeviceInquiry)
-MOSAIC_STUB_CLASS(IOBluetoothHostController)
-MOSAIC_STUB_CLASS(IOBluetoothL2CAPChannel)
-MOSAIC_STUB_CLASS(IOBluetoothRFCOMMChannel)
-MOSAIC_STUB_CLASS(IOBluetoothSDPServiceRecord)
-MOSAIC_STUB_CLASS(IOBluetoothSDPUUID)
 MOSAIC_STUB_CLASS(ODNode)
 MOSAIC_STUB_CLASS(ODQuery)
 MOSAIC_STUB_CLASS(ODRecord)
@@ -485,16 +478,6 @@ MOSAIC_STUB_FUNCTION(TSMSetDocumentProperty)
 MOSAIC_STUB_FUNCTION(UnregisterEventHotKey)
 
 
-MOSAIC_STUB_FUNCTION(FFCreateDevice)
-MOSAIC_STUB_FUNCTION(FFDeviceCreateEffect)
-MOSAIC_STUB_FUNCTION(FFDeviceGetForceFeedbackCapabilities)
-MOSAIC_STUB_FUNCTION(FFDeviceReleaseEffect)
-MOSAIC_STUB_FUNCTION(FFEffectSetParameters)
-MOSAIC_STUB_FUNCTION(FFEffectStart)
-MOSAIC_STUB_FUNCTION(FFEffectStop)
-MOSAIC_STUB_FUNCTION(FFIsForceFeedback)
-MOSAIC_STUB_FUNCTION(FFReleaseDevice)
-MOSAIC_STUB_FUNCTION(IOBluetoothPreferenceSetControllerPowerState)
 MOSAIC_STUB_FUNCTION(SMJobBless)
 
 
