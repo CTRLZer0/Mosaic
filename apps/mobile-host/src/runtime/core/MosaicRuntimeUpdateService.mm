@@ -22,6 +22,7 @@
 #import "MosaicMachO.h"
 #import "MosaicSigner.h"
 #import "MosaicZip.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/compatibility/SupportPack.h>
 #include <mosaic/runtime/RuntimePackage.h>
@@ -73,7 +74,7 @@ static const NSTimeInterval kDefaultCheckInterval = 6.0 * 60.0 * 60.0;
 
 static NSError* MosaicRuntimeUpdateError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runtime-update" code:code userInfo:@{
-        NSLocalizedDescriptionKey : message ?: @"Errore aggiornamento package Mosaic."
+        NSLocalizedDescriptionKey : message ?: MOSAICL(@"errors.runtime_update")
     }];
 }
 

@@ -7,6 +7,7 @@
 
 #import "MosaicDesktopLayoutStore.h"
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -76,14 +77,14 @@ NS_ASSUME_NONNULL_BEGIN
         (void)suggestedActions;
         MOSAICDesktopLayoutStore* store = MOSAICDesktopLayoutStore.sharedStore;
         BOOL pinned = [store isEntryPinnedToDock:entry];
-        UIAction* pin = [UIAction actionWithTitle:pinned ? @"Rimuovi dal dock" : @"Fissa nel dock"
+        UIAction* pin = [UIAction actionWithTitle:pinned ? MOSAICL(@"desktop.customize.remove_from_dock") : MOSAICL(@"desktop.customize.pin_to_dock")
                                              image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"]
                                         identifier:nil
                                            handler:^(UIAction* action) {
             (void)action;
             [store setEntry:entry pinnedToDock:!pinned];
         }];
-        UIAction* remove = [UIAction actionWithTitle:@"Rimuovi dal desktop"
+        UIAction* remove = [UIAction actionWithTitle:MOSAICL(@"ui.desktop_icon_grid_view.remove_from_desktop")
                                                 image:[UIImage systemImageNamed:@"rectangle.badge.minus"]
                                            identifier:nil
                                               handler:^(UIAction* action) {

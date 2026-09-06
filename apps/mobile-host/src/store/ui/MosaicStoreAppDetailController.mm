@@ -14,6 +14,7 @@
 #import <SafariServices/SafariServices.h>
 
 #import "MosaicStoreClient.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -48,7 +49,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.toggleButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.toggleButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     self.toggleButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    [self.toggleButton setTitle:@"Altro" forState:UIControlStateNormal];
+    [self.toggleButton setTitle:MOSAICL(@"store.detail.other") forState:UIControlStateNormal];
     [self.toggleButton addTarget:self action:@selector(toggleExpanded) forControlEvents:UIControlEventTouchUpInside];
     [stack addArrangedSubview:self.toggleButton];
 
@@ -65,7 +66,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)toggleExpanded {
     self.expanded = !self.expanded;
     self.textLabel.numberOfLines = self.expanded ? 0 : 5;
-    [self.toggleButton setTitle:self.expanded ? @"Meno" : @"Altro" forState:UIControlStateNormal];
+    [self.toggleButton setTitle:self.expanded ? MOSAICL(@"store.detail.less") : MOSAICL(@"store.detail.other") forState:UIControlStateNormal];
     [UIView animateWithDuration:0.2 animations:^{
         [self.superview layoutIfNeeded];
     }];
@@ -176,8 +177,8 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)updateViewerTitle {
-    self.title = [NSString stringWithFormat:@"%ld di %lu",
-        (long)(self.pageControl.currentPage + 1), (unsigned long)self.urls.count];
+    self.title = MOSAICLF(@"store.detail.viewer_position_format",
+        (long)(self.pageControl.currentPage + 1), (unsigned long)self.urls.count);
 }
 
 - (void)closeViewer { [self dismissViewControllerAnimated:YES completion:nil]; }
@@ -293,32 +294,32 @@ NS_ASSUME_NONNULL_BEGIN
 
     NSArray<NSString*>* screenshots = [self screenshotURLsForApp:app];
     if (screenshots.count > 0) {
-        [self addSectionTitle:@"Anteprima"];
+        [self addSectionTitle:MOSAICL(@"store.detail.preview")];
         [self.contentStack addArrangedSubview:[self screenshotsView:screenshots]];
     }
 
     NSString* descriptionText = [self stringForKey:@"description" inDictionary:app];
     if (descriptionText.length > 0) {
-        [self addSectionTitle:@"Descrizione"];
+        [self addSectionTitle:MOSAICL(@"store.detail.description")];
         [self.contentStack addArrangedSubview:[[MosaicExpandableTextView alloc] initWithText:descriptionText collapsedLines:5]];
     }
 
     NSString* releaseNotes = [self stringForKey:@"releaseNotes" inDictionary:app];
     if (releaseNotes.length > 0) {
-        [self addSectionTitle:@"Novità"];
+        [self addSectionTitle:MOSAICL(@"store.detail.whats_new")];
         [self.contentStack addArrangedSubview:[[MosaicExpandableTextView alloc] initWithText:releaseNotes collapsedLines:4]];
     }
 
     if (self.reviews.count > 0) {
-        [self addSectionTitle:@"Recensioni recenti"];
+        [self addSectionTitle:MOSAICL(@"store.detail.recent_reviews")];
         for (NSDictionary* review in self.reviews) [self.contentStack addArrangedSubview:[self reviewView:review]];
     }
 
-    [self addSectionTitle:@"Informazioni"];
+    [self addSectionTitle:MOSAICL(@"store.detail.information")];
     [self.contentStack addArrangedSubview:[self informationViewForApp:app]];
 
     if (self.loadError.length > 0) {
-        UILabel* error = [self bodyLabel:[NSString stringWithFormat:@"Alcuni dettagli non sono disponibili: %@", self.loadError]];
+        UILabel* error = [self bodyLabel:MOSAICLF(@"store.detail.some_details_unavailable_format", self.loadError)];
         error.textColor = UIColor.secondaryLabelColor;
         [self.contentStack addArrangedSubview:error];
     }
@@ -353,7 +354,7 @@ NS_ASSUME_NONNULL_BEGIN
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
     title.adjustsFontForContentSizeCategory = YES;
     title.numberOfLines = 2;
-    title.text = [self stringForKey:@"name" inDictionary:app] ?: @"App";
+    title.text = [self stringForKey:@"name" inDictionary:app] ?: MOSAICL(@"common.application");
     [text addArrangedSubview:title];
 
     UILabel* seller = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -368,7 +369,7 @@ NS_ASSUME_NONNULL_BEGIN
     NSString* price = [self stringForKey:@"price" inDictionary:app];
     NSString* lowercasePrice = price.lowercaseString;
     acquireConfig.title = (price.length == 0 || [lowercasePrice isEqualToString:@"free"] || [lowercasePrice isEqualToString:@"gratis"])
-        ? @"Ottieni" : price;
+        ? MOSAICL(@"store.detail.get") : price;
     acquireConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     acquire.configuration = acquireConfig;
     [acquire addTarget:self action:@selector(acquisitionTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -382,11 +383,11 @@ NS_ASSUME_NONNULL_BEGIN
     utilities.spacing = 8;
     utilities.alignment = UIStackViewAlignmentTop;
 
-    UIButton* share = [self roundIconButton:@"square.and.arrow.up" accessibility:@"Condividi app"];
+    UIButton* share = [self roundIconButton:@"square.and.arrow.up" accessibility:MOSAICL(@"store.detail.share_app")];
     [share addTarget:self action:@selector(shareTapped:) forControlEvents:UIControlEventTouchUpInside];
     [utilities addArrangedSubview:share];
 
-    UIButton* safari = [self roundIconButton:@"safari" accessibility:@"Apri nel browser"];
+    UIButton* safari = [self roundIconButton:@"safari" accessibility:MOSAICL(@"store.detail.open_in_browser")];
     NSString* urlString = [self stringForKey:@"url" inDictionary:app];
     NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
     safari.enabled = [url.scheme.lowercaseString isEqualToString:@"https"];
@@ -428,16 +429,16 @@ NS_ASSUME_NONNULL_BEGIN
     NSNumber* rating = [app[@"rating"] isKindOfClass:NSNumber.class] ? app[@"rating"] : nil;
     NSNumber* count = [app[@"ratingCount"] isKindOfClass:NSNumber.class] ? app[@"ratingCount"] : nil;
     NSString* ratingValue = rating != nil ? [NSString stringWithFormat:@"%.1f", rating.doubleValue] : @"—";
-    NSString* stars = rating != nil ? [self starsForRating:rating.doubleValue] : @"Nessuna valutazione";
+    NSString* stars = rating != nil ? [self starsForRating:rating.doubleValue] : MOSAICL(@"store.detail.no_ratings");
     NSString* ratingSubtitle = count.longLongValue > 0
-        ? [NSString stringWithFormat:@"%@ valutazioni", [self compactNumber:count]] : stars;
-    [strip addArrangedSubview:[self metricViewWithValue:ratingValue title:rating != nil ? stars : @"Valutazioni" subtitle:ratingSubtitle]];
+        ? MOSAICLF(@"store.detail.ratings_format", [self compactNumber:count]) : stars;
+    [strip addArrangedSubview:[self metricViewWithValue:ratingValue title:rating != nil ? stars : MOSAICL(@"store.detail.ratings") subtitle:ratingSubtitle]];
 
     NSString* contentRating = [self stringForKey:@"contentRating" inDictionary:app] ?: @"—";
-    [strip addArrangedSubview:[self metricViewWithValue:contentRating title:@"Età" subtitle:@"Classificazione"]];
+    [strip addArrangedSubview:[self metricViewWithValue:contentRating title:MOSAICL(@"store.detail.age") subtitle:MOSAICL(@"store.detail.rating")]];
 
     NSString* genre = [self stringForKey:@"genre" inDictionary:app] ?: @"—";
-    [strip addArrangedSubview:[self metricViewWithValue:genre title:@"Categoria" subtitle:@"Mac App Store"]];
+    [strip addArrangedSubview:[self metricViewWithValue:genre title:MOSAICL(@"store.detail.category") subtitle:MOSAICL(@"store.detail.mac_app_store")]];
     return strip;
 }
 
@@ -583,7 +584,7 @@ NS_ASSUME_NONNULL_BEGIN
     card.layer.cornerCurve = kCACornerCurveContinuous;
 
     NSInteger rating = [review[@"rating"] isKindOfClass:NSNumber.class] ? [review[@"rating"] integerValue] : 0;
-    NSString* titleText = [self stringForKey:@"title" inDictionary:review] ?: @"Recensione";
+    NSString* titleText = [self stringForKey:@"title" inDictionary:review] ?: MOSAICL(@"store.detail.review");
     UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.numberOfLines = 2;
@@ -608,19 +609,19 @@ NS_ASSUME_NONNULL_BEGIN
     stack.alignment = UIStackViewAlignmentFill;
     stack.spacing = 0;
     NSMutableArray<NSArray<NSString*>*>* rows = [NSMutableArray array];
-    [self appendRow:@"Sviluppatore" value:[self stringForKey:@"seller" inDictionary:app] toRows:rows];
-    [self appendRow:@"Versione" value:[self stringForKey:@"version" inDictionary:app] toRows:rows];
-    [self appendRow:@"Categoria" value:[self stringForKey:@"genre" inDictionary:app] toRows:rows];
-    [self appendRow:@"macOS minimo" value:[self stringForKey:@"minimumOS" inDictionary:app] toRows:rows];
-    [self appendRow:@"Classificazione" value:[self stringForKey:@"contentRating" inDictionary:app] toRows:rows];
-    [self appendRow:@"Dimensione" value:[self formattedSize:[self stringForKey:@"fileSizeBytes" inDictionary:app]] toRows:rows];
-    [self appendRow:@"Lingue" value:[self joinedArray:app[@"languageCodesISO2A"]] toRows:rows];
-    [self appendRow:@"Avvertenze" value:[self joinedArray:app[@"advisories"]] toRows:rows];
-    [self appendRow:@"Aggiornata" value:[self formattedDate:[self stringForKey:@"currentVersionReleaseDate" inDictionary:app]] toRows:rows];
-    [self appendRow:@"Prima uscita" value:[self formattedDate:[self stringForKey:@"releaseDate" inDictionary:app]] toRows:rows];
-    [self appendRow:@"Bundle ID" value:[self stringForKey:@"bundleID" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.developer") value:[self stringForKey:@"seller" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.version") value:[self stringForKey:@"version" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.category") value:[self stringForKey:@"genre" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.minimum_macos") value:[self stringForKey:@"minimumOS" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.rating") value:[self stringForKey:@"contentRating" inDictionary:app] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.size") value:[self formattedSize:[self stringForKey:@"fileSizeBytes" inDictionary:app]] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.languages") value:[self joinedArray:app[@"languageCodesISO2A"]] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.advisories") value:[self joinedArray:app[@"advisories"]] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.updated") value:[self formattedDate:[self stringForKey:@"currentVersionReleaseDate" inDictionary:app]] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.initial_release") value:[self formattedDate:[self stringForKey:@"releaseDate" inDictionary:app]] toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.bundle_id") value:[self stringForKey:@"bundleID" inDictionary:app] toRows:rows];
     NSNumber* adamID = [app[@"adamID"] isKindOfClass:NSNumber.class] ? app[@"adamID"] : nil;
-    [self appendRow:@"Apple ID" value:adamID.stringValue toRows:rows];
+    [self appendRow:MOSAICL(@"store.detail.apple_id") value:adamID.stringValue toRows:rows];
 
     [rows enumerateObjectsUsingBlock:^(NSArray<NSString*>* row, NSUInteger index, BOOL* stop) {
         (void)stop;
@@ -654,10 +655,10 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)acquisitionTapped {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Download in Mosaic"
-        message:@"Questo è l'unico pulsante di acquisizione. Verrà collegato direttamente al provider Apple autenticato quando il backend download/FairPlay sarà disponibile."
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"store.detail.download_in_mosaic")
+        message:MOSAICL(@"store.detail.this_is_the_only_acquisition_button_it_will_co")
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -665,7 +666,7 @@ NS_ASSUME_NONNULL_BEGIN
     NSDictionary* app = [self mergedApp];
     NSString* urlString = [self stringForKey:@"url" inDictionary:app];
     NSURL* url = urlString.length > 0 ? [NSURL URLWithString:urlString] : nil;
-    NSString* name = [self stringForKey:@"name" inDictionary:app] ?: @"App";
+    NSString* name = [self stringForKey:@"name" inDictionary:app] ?: MOSAICL(@"store.detail.app");
     NSMutableArray* items = [NSMutableArray arrayWithObject:name];
     if (url != nil) [items addObject:url];
     UIActivityViewController* activity = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];

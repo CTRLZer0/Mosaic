@@ -23,6 +23,7 @@
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsSidebarController.h"
 #import "MosaicStoreController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -207,7 +208,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.title = @"Mosaic";
+    self.title = MOSAICL(@"phone.mosaic");
     self.entries = [NSMutableArray array];
     self.librarySections = @[];
     self.sortMode = (MOSAICSortMode)[NSUserDefaults.standardUserDefaults integerForKey:kSortModeKey];
@@ -307,7 +308,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     UIBarButtonItem* storeButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"bag"] style:UIBarButtonItemStylePlain
                target:self action:@selector(openStore)];
-    storeButton.accessibilityLabel = @"Mac App Store";
+    storeButton.accessibilityLabel = MOSAICL(@"store.home.mac_app_store");
     UIBarButtonItem* settingsButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain
                target:self action:@selector(openSettings)];
@@ -361,8 +362,8 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         @(MOSAICSortModeCustom), @(MOSAICSortModeName), @(MOSAICSortModeImportDate),
         @(MOSAICSortModeLastLaunch), @(MOSAICSortModeSize),
     ];
-    NSArray<NSString*>* titles = @[ @"Ordine personalizzato", @"Nome", @"Data di import",
-                                     @"Ultimo avvio", @"Dimensione" ];
+    NSArray<NSString*>* titles = @[ MOSAICL(@"ui.grid_controller.sort.custom_order"), MOSAICL(@"common.name"), MOSAICL(@"ui.grid_controller.sort.import_date"),
+                                     MOSAICL(@"library.detail.last_launch"), MOSAICL(@"common.size") ];
     NSMutableArray<UIAction*>* actions = [NSMutableArray array];
     [modes enumerateObjectsUsingBlock:^(NSNumber* modeNumber, NSUInteger index, BOOL* stop) {
         (void)stop;
@@ -375,7 +376,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         if (mode == self.sortMode) action.state = UIMenuElementStateOn;
         [actions addObject:action];
     }];
-    return [UIMenu menuWithTitle:@"Ordinamento" children:actions];
+    return [UIMenu menuWithTitle:MOSAICL(@"ui.grid_controller.sort.menu_title") children:actions];
 }
 
 - (void)setSortMode:(MOSAICSortMode)mode {
@@ -387,10 +388,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (NSString*)titleForCompatibilityState:(MOSAICCompatibilityState)state {
     switch (state) {
-        case MOSAICCompatibilityStateReady: return @"APP AVVIABILI";
-        case MOSAICCompatibilityStatePreparationRequired: return @"APP DA PREPARARE";
-        case MOSAICCompatibilityStateExperimental: return @"APP SPERIMENTALI";
-        case MOSAICCompatibilityStateUnsupported: return @"APP NON SUPPORTATE";
+        case MOSAICCompatibilityStateReady: return MOSAICL(@"library.grid.sections.ready");
+        case MOSAICCompatibilityStatePreparationRequired: return MOSAICL(@"library.grid.sections.preparation");
+        case MOSAICCompatibilityStateExperimental: return MOSAICL(@"library.grid.sections.experimental");
+        case MOSAICCompatibilityStateUnsupported: return MOSAICL(@"library.grid.sections.unsupported");
     }
 }
 
@@ -407,11 +408,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (UIMenu*)filterMenu {
     NSArray<NSDictionary*>* definitions = @[
-        @{ @"title" : @"Tutte", @"filter" : @(MOSAICCompatibilityFilterAll) },
-        @{ @"title" : @"Pronte", @"filter" : @(MOSAICCompatibilityFilterReady) },
-        @{ @"title" : @"Preparazione richiesta", @"filter" : @(MOSAICCompatibilityFilterPreparationRequired) },
-        @{ @"title" : @"Sperimentali", @"filter" : @(MOSAICCompatibilityFilterExperimental) },
-        @{ @"title" : @"Non supportate", @"filter" : @(MOSAICCompatibilityFilterUnsupported) },
+        @{ @"title" : MOSAICL(@"logs.app.all"), @"filter" : @(MOSAICCompatibilityFilterAll) },
+        @{ @"title" : MOSAICL(@"common.ready"), @"filter" : @(MOSAICCompatibilityFilterReady) },
+        @{ @"title" : MOSAICL(@"library.grid.preparation_requested"), @"filter" : @(MOSAICCompatibilityFilterPreparationRequired) },
+        @{ @"title" : MOSAICL(@"library.grid.experimental"), @"filter" : @(MOSAICCompatibilityFilterExperimental) },
+        @{ @"title" : MOSAICL(@"library.grid.unsupported"), @"filter" : @(MOSAICCompatibilityFilterUnsupported) },
     ];
     NSMutableArray<UIAction*>* actions = [NSMutableArray array];
     for (NSDictionary* definition in definitions) {
@@ -426,11 +427,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         action.state = filter == self.compatibilityFilter ? UIMenuElementStateOn : UIMenuElementStateOff;
         [actions addObject:action];
     }
-    return [UIMenu menuWithTitle:@"Compatibilità" children:actions];
+    return [UIMenu menuWithTitle:MOSAICL(@"settings.compatibility.title") children:actions];
 }
 
 - (UIMenu*)libraryMenu {
-    return [UIMenu menuWithTitle:@"Libreria" children:@[ [self sortMenu], [self filterMenu] ]];
+    return [UIMenu menuWithTitle:MOSAICL(@"settings.library.title") children:@[ [self sortMenu], [self filterMenu] ]];
 }
 
 - (nullable MOSAICLibraryEntry*)entryAtIndexPath:(NSIndexPath*)indexPath {
@@ -495,11 +496,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     }
     UIContentUnavailableConfiguration* empty = [UIContentUnavailableConfiguration emptyConfiguration];
     empty.image = [UIImage systemImageNamed:@"square.stack.3d.up.slash"];
-    empty.text = @"Nessuna app";
+    empty.text = MOSAICL(@"ui.grid_controller.no_apps");
     empty.secondaryText = (self.searchController.searchBar.text.length > 0 ||
                            self.compatibilityFilter != MOSAICCompatibilityFilterAll)
-        ? @"Nessun risultato con i filtri attivi."
-        : @"Importa un bundle .app, un archivio .zip o un'immagine .dmg con il pulsante +.";
+        ? MOSAICL(@"ui.grid_controller.empty_filtered")
+        : MOSAICL(@"ui.grid_controller.empty_import_hint");
     self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:empty];
 }
 
@@ -541,7 +542,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         dequeueReusableSupplementaryViewOfKind:kind
                            withReuseIdentifier:@"MosaicSectionHeader"
                                   forIndexPath:indexPath];
-    header.titleLabel.text = self.jiggleMode ? @"ORDINE PERSONALIZZATO"
+    header.titleLabel.text = self.jiggleMode ? MOSAICL(@"ui.grid_controller.custom_order")
                                              : self.librarySections[indexPath.section][@"title"];
     return header;
 }
@@ -578,34 +579,34 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     BOOL onDesktop = [layoutStore isEntryOnDesktop:entry];
     BOOL pinned = [layoutStore isEntryPinnedToDock:entry];
 
-    UIAction* run = [UIAction actionWithTitle:@"Apri" image:[UIImage systemImageNamed:@"play.fill"]
+    UIAction* run = [UIAction actionWithTitle:MOSAICL(@"common.open") image:[UIImage systemImageNamed:@"play.fill"]
                                    identifier:nil handler:^(UIAction* action) {
         (void)action;
         [self launchEntry:entry];
     }];
-    UIAction* details = [UIAction actionWithTitle:@"Dettagli" image:[UIImage systemImageNamed:@"info.circle"]
+    UIAction* details = [UIAction actionWithTitle:MOSAICL(@"common.details") image:[UIImage systemImageNamed:@"info.circle"]
                                        identifier:nil handler:^(UIAction* action) {
         (void)action;
         [self showDetailForEntry:entry];
     }];
-    UIAction* desktop = [UIAction actionWithTitle:onDesktop ? @"Rimuovi dal desktop" : @"Aggiungi al desktop"
+    UIAction* desktop = [UIAction actionWithTitle:onDesktop ? MOSAICL(@"desktop.customize.remove_from_desktop") : MOSAICL(@"desktop.customize.add_to_desktop")
                                             image:[UIImage systemImageNamed:onDesktop ? @"rectangle.badge.minus" : @"rectangle.badge.plus"]
                                        identifier:nil handler:^(UIAction* action) {
         (void)action;
         [layoutStore setEntry:entry onDesktop:!onDesktop];
     }];
-    UIAction* pin = [UIAction actionWithTitle:pinned ? @"Rimuovi dal Dock" : @"Fissa nel Dock"
+    UIAction* pin = [UIAction actionWithTitle:pinned ? MOSAICL(@"desktop.customize.remove_from_dock") : MOSAICL(@"desktop.customize.pin_to_dock")
                                         image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"]
                                    identifier:nil handler:^(UIAction* action) {
         (void)action;
         [layoutStore setEntry:entry pinnedToDock:!pinned];
     }];
-    UIAction* edit = [UIAction actionWithTitle:@"Riordina libreria" image:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
+    UIAction* edit = [UIAction actionWithTitle:MOSAICL(@"ui.grid_controller.reorder_library") image:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
                                     identifier:nil handler:^(UIAction* action) {
         (void)action;
         [self enterJiggleMode];
     }];
-    UIAction* remove = [UIAction actionWithTitle:@"Elimina" image:[UIImage systemImageNamed:@"trash"]
+    UIAction* remove = [UIAction actionWithTitle:MOSAICL(@"common.delete") image:[UIImage systemImageNamed:@"trash"]
                                       identifier:nil handler:^(UIAction* action) {
         (void)action;
         [self confirmDeleteEntry:entry];
@@ -615,7 +616,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil
         actionProvider:^UIMenu*(NSArray<UIMenuElement*>* elements) {
         (void)elements;
-        UIMenu* placement = [UIMenu menuWithTitle:@"Posizionamento" image:nil identifier:nil
+        UIMenu* placement = [UIMenu menuWithTitle:MOSAICL(@"desktop.customize.placement") image:nil identifier:nil
                                           options:UIMenuOptionsDisplayInline
                                          children:@[ desktop, pin ]];
         return [UIMenu menuWithChildren:@[ run, details, placement, edit, remove ]];
@@ -739,11 +740,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
 
 - (void)confirmDeleteEntry:(MOSAICLibraryEntry*)entry {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Elimina app"
-                         message:[NSString stringWithFormat:@"Vuoi rimuovere \"%@\" dalla libreria?", entry.name]
+        alertControllerWithTitle:MOSAICL(@"library.detail.delete_app")
+                         message:MOSAICLF(@"ui.grid_controller.remove_from_library_format", entry.name)
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.delete") style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
         [MOSAICLibraryManager.sharedManager removeEntry:entry];
@@ -865,10 +866,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
             self.launchPreparationInFlight = NO;
             if (plan == nil) {
                 UIAlertController* failed = [UIAlertController
-                    alertControllerWithTitle:@"Analisi di avvio non riuscita"
-                                     message:planError.localizedDescription ?: @"Mosaic non ha potuto analizzare il bundle."
+                    alertControllerWithTitle:MOSAICL(@"ui.grid_controller.launch_analysis_failed")
+                                     message:planError.localizedDescription ?: MOSAICL(@"ui.grid_controller.could_not_analyze_bundle")
                               preferredStyle:UIAlertControllerStyleAlert];
-                [failed addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                [failed addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
                 [self presentViewController:failed animated:YES completion:nil];
                 return;
             }
@@ -877,18 +878,18 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                 NSString* reason = analysis[@"reason"] ?:
                     @"Questa app non contiene una slice ARM64/ARM64e eseguibile su iPad.";
                 UIAlertController* unsupported = [UIAlertController
-                    alertControllerWithTitle:@"App non supportata" message:reason
+                    alertControllerWithTitle:MOSAICL(@"ui.grid_controller.unsupported_app") message:reason
                               preferredStyle:UIAlertControllerStyleAlert];
-                [unsupported addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                [unsupported addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
                 [self presentViewController:unsupported animated:YES completion:nil];
                 return;
             }
             if (![plan[@"available"] boolValue] && ![plan[@"requiresPreparation"] boolValue]) {
                 NSString* reason = plan[@"rationale"] ?: @"Nessun provider di esecuzione è disponibile su questo dispositivo.";
                 UIAlertController* unavailable = [UIAlertController
-                    alertControllerWithTitle:@"Avvio non disponibile" message:reason
+                    alertControllerWithTitle:MOSAICL(@"ui.grid_controller.launch_unavailable") message:reason
                               preferredStyle:UIAlertControllerStyleAlert];
-                [unavailable addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                [unavailable addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
                 [self presentViewController:unavailable animated:YES completion:nil];
                 return;
             }
@@ -902,10 +903,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                        plan:(NSDictionary*)plan {
     if (![plan[@"provider"] isEqualToString:@"AOT"]) {
         UIAlertController* unavailable = [UIAlertController
-            alertControllerWithTitle:@"Provider non supportato"
-                             message:@"Il runner iOS corrente esegue applicazioni tramite immagini AOT firmate."
+            alertControllerWithTitle:MOSAICL(@"ui.grid_controller.unsupported_provider")
+                             message:MOSAICL(@"ui.grid_controller.the_current_ios_runner_executes_applications_u")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [unavailable addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [unavailable addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:unavailable animated:YES completion:nil];
         return;
     }
@@ -916,16 +917,16 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
             ? [defaults boolForKey:@"MOSAICAutomaticAOT"] : YES;
         if (!automaticAOT) {
             UIAlertController* disabled = [UIAlertController
-                alertControllerWithTitle:@"Preparazione automatica disattivata"
-                                 message:@"Attiva “Preparazione AOT automatica” nelle impostazioni Esecuzione oppure usa “Prepara AOT” dal dettaglio dell'app."
+                alertControllerWithTitle:MOSAICL(@"ui.grid_controller.automatic_preparation_disabled")
+                                 message:MOSAICL(@"ui.grid_controller.enable_automatic_aot_preparation_in_execution_")
                           preferredStyle:UIAlertControllerStyleAlert];
-            [disabled addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+            [disabled addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
             [self presentViewController:disabled animated:YES completion:nil];
             return;
         }
         UIAlertController* preparing = [UIAlertController
-            alertControllerWithTitle:@"Preparazione automatica"
-                             message:@"Mosaic sta preparando l'immagine AOT. Puoi continuare a usare l'app mentre lavora."
+            alertControllerWithTitle:MOSAICL(@"ui.grid_controller.automatic_preparation")
+                             message:MOSAICL(@"ui.grid_controller.mosaic_is_preparing_the_aot_image_you_can_keep")
                       preferredStyle:UIAlertControllerStyleAlert];
         UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
             initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -935,7 +936,7 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
         [spinner.bottomAnchor constraintEqualToAnchor:preparing.view.bottomAnchor constant:-18].active = YES;
         [spinner startAnimating];
         __block BOOL cancelled = NO;
-        [preparing addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel
+        [preparing addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel
                                                      handler:^(UIAlertAction* action) {
             (void)action;
             cancelled = YES;
@@ -949,10 +950,10 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                     if (cancelled) return;
                     if (!prepared) {
                         UIAlertController* failed = [UIAlertController
-                            alertControllerWithTitle:@"Preparazione non riuscita"
-                                             message:error.localizedDescription ?: @"Mosaic non ha potuto preparare l'app."
+                            alertControllerWithTitle:MOSAICL(@"ui.grid_controller.preparation_failed")
+                                             message:error.localizedDescription ?: MOSAICL(@"ui.grid_controller.could_not_prepare_app")
                                       preferredStyle:UIAlertControllerStyleAlert];
-                        [failed addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                        [failed addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
                         [self presentViewController:failed animated:YES completion:nil];
                         return;
                     }
@@ -998,13 +999,13 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     [overlay addSubview:panel];
     UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"Importazione in corso";
+    title.text = MOSAICL(@"ui.grid_controller.importing");
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textAlignment = NSTextAlignmentCenter;
     [panel addSubview:title];
     UILabel* status = [[UILabel alloc] initWithFrame:CGRectZero];
     status.translatesAutoresizingMaskIntoConstraints = NO;
-    status.text = @"Analisi ed estrazione in corso…";
+    status.text = MOSAICL(@"ui.grid_controller.analyzing_and_extracting");
     status.textColor = UIColor.secondaryLabelColor;
     status.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     status.textAlignment = NSTextAlignmentCenter;
@@ -1059,11 +1060,11 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
     self.importProgressView.progress = (float)fraction;
     self.importProgressLabel.text = [NSString stringWithFormat:@"%d%%", (int)(fraction * 100.0 + 0.5)];
     if (completedItems < totalItems) {
-        self.importProgressStatusLabel.text = totalItems == 1 ? @"Analisi ed estrazione in corso…"
-            : [NSString stringWithFormat:@"Elemento %lu di %lu",
-                (unsigned long)(completedItems + 1), (unsigned long)totalItems];
+        self.importProgressStatusLabel.text = totalItems == 1 ? MOSAICL(@"ui.grid_controller.analyzing_and_extracting")
+            : MOSAICLF(@"ui.grid_controller.item_progress_format",
+                (unsigned long)(completedItems + 1), (unsigned long)totalItems);
     } else {
-        self.importProgressStatusLabel.text = @"Importazione completata";
+        self.importProgressStatusLabel.text = MOSAICL(@"ui.grid_controller.import_complete");
     }
 }
 
@@ -1121,22 +1122,25 @@ typedef NS_ENUM(NSInteger, MOSAICCompatibilityFilter) {
                                errors:(NSArray<NSError*>*)errors {
     if (imported.count > 0 && errors.count == 0) {
         UIAlertController* success = [UIAlertController
-            alertControllerWithTitle:@"Import completato"
-                             message:[NSString stringWithFormat:@"%lu app importate nella libreria.",
+            alertControllerWithTitle:MOSAICL(@"ui.grid_controller.import_complete")
+                             message:[NSString stringWithFormat:MOSAICLocalizedPluralString(@"ui.grid_controller.apps_imported", imported.count),
                                  (unsigned long)imported.count]
                       preferredStyle:UIAlertControllerStyleAlert];
-        [success addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+        [success addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
         [self presentViewController:success animated:YES completion:nil];
         return;
     }
     NSMutableString* detail = [NSMutableString string];
-    if (imported.count > 0) [detail appendFormat:@"Importate %lu app.\n", (unsigned long)imported.count];
-    for (NSError* error in errors) [detail appendFormat:@"• %@\n", error.localizedDescription ?: @"Errore sconosciuto"];
-    if (detail.length == 0) [detail appendString:@"Mosaic non ha potuto importare gli elementi selezionati."];
+    if (imported.count > 0) {
+        [detail appendFormat:MOSAICLocalizedPluralString(@"ui.grid_controller.imported_apps", imported.count), (unsigned long)imported.count];
+        [detail appendString:@"\n"];
+    }
+    for (NSError* error in errors) [detail appendFormat:@"• %@\n", error.localizedDescription ?: MOSAICL(@"settings.core.unknown_error")];
+    if (detail.length == 0) [detail appendString:MOSAICL(@"ui.grid_controller.could_not_import_selected_items")];
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:imported.count > 0 ? @"Import parziale" : @"Import non riuscito"
+        alertControllerWithTitle:imported.count > 0 ? MOSAICL(@"ui.grid_controller.partial_import") : MOSAICL(@"settings.core.import_failed")
                          message:detail preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 

@@ -15,6 +15,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicLogFiltering.h"
 #import "MosaicLogManager.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -30,7 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Log delle run";
+    self.title = MOSAICL(@"logs.overview.run_logs");
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -64,10 +65,10 @@ NS_ASSUME_NONNULL_BEGIN
             else if (run.crashed) interrupted += 1;
         }
 
-        NSMutableString* detail = [NSMutableString stringWithFormat:@"%lu run",
+        NSMutableString* detail = [NSMutableString stringWithFormat:MOSAICL(@"logs.overview.run"),
                                    (unsigned long)runs.count];
-        if (active > 0) [detail appendFormat:@" · %ld attiv%@", (long)active, active == 1 ? @"a" : @"e"];
-        if (interrupted > 0) [detail appendFormat:@" · %ld interrott%@", (long)interrupted,
+        if (active > 0) [detail appendFormat:MOSAICL(@"logs.overview.active"), (long)active, active == 1 ? @"a" : @"e"];
+        if (interrupted > 0) [detail appendFormat:MOSAICL(@"logs.overview.interrupted"), (long)interrupted,
                               interrupted == 1 ? @"a" : @"e"];
         [rows addObject:@{ @"appName" : appName, @"detail" : detail }];
     }
@@ -79,8 +80,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)promptVerbosityFilter {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Verbosity dei log"
-                         message:@"Il filtro riguarda solo la visualizzazione. I file salvati ed esportati restano completi."
+        alertControllerWithTitle:MOSAICL(@"logs.overview.log_verbosity")
+                         message:MOSAICL(@"logs.overview.the_filter_only_affects_display_saved_and_exported_files_r")
                   preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSNumber*>* filters = @[
         @(MOSAICLogVerbosityFilterAll),
@@ -99,7 +100,7 @@ NS_ASSUME_NONNULL_BEGIN
                           withRowAnimation:UITableViewRowAnimationNone];
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel handler:nil]];
     if (alert.popoverPresentationController != nil) {
         alert.popoverPresentationController.sourceView = self.view;
@@ -124,18 +125,18 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return @"Visualizzazione";
-    return @"Applicazioni";
+    if (section == 0) return MOSAICL(@"logs.overview.display");
+    return MOSAICL(@"common.applications");
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
     if (section == 0) {
-        return @"La classificazione è applicata soltanto al viewer: Mosaic continua a registrare e ad esportare ogni riga della run, indipendentemente dal filtro scelto.";
+        return MOSAICL(@"logs.overview.classification_only_applies_to_the_viewer_mosaic_continues");
     }
     return [NSString stringWithFormat:
-        @"Ogni avvio conserva un Run ID e un file separato. Run totali: %lu · interrotte: %ld · attive: %ld.",
+        MOSAICL(@"logs.overview.each_launch_keeps_a_run_id_and_a_separate_file_total_runs_"),
         (unsigned long)manager.sessions.count, (long)manager.crashCount,
         (long)manager.activeSessionCount];
 }
@@ -144,7 +145,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (indexPath.section == 0) {
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-        cell.textLabel.text = @"Verbosity predefinita";
+        cell.textLabel.text = MOSAICL(@"logs.overview.default_verbosity");
         cell.detailTextLabel.text = MOSAICLogVerbosityFilterShortTitle(MOSAICStoredLogVerbosityFilter());
         cell.imageView.image = [UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -154,8 +155,8 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.rows.count == 0) {
         UITableViewCell* cell = [[UITableViewCell alloc]
             initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = @"Nessuna run registrata";
-        cell.detailTextLabel.text = @"Ogni avvio di un'app guest comparirà qui come run indipendente.";
+        cell.textLabel.text = MOSAICL(@"logs.overview.no_runs_recorded");
+        cell.detailTextLabel.text = MOSAICL(@"logs.overview.each_guest_app_launch_will_appear_here_as_an_independent_r");
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         cell.imageView.image = [UIImage systemImageNamed:@"doc.text"];
         return cell;

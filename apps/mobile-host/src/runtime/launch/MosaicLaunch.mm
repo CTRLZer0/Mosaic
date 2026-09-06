@@ -16,6 +16,7 @@
 #import "MosaicLaunchInternal.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/ShimRegistry.h>
@@ -79,8 +80,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     NSArray<NSString*>* validatedArguments = MOSAICValidateGuestArguments(arguments, &error);
     if (validatedArguments == nil) {
         result.ran = NO;
-        result.title = @"Argomenti guest non validi";
-        result.message = error.localizedDescription ?: @"La lista argv non è valida.";
+        result.title = MOSAICL(@"runtime.launch.invalid_guest_arguments");
+        result.message = error.localizedDescription ?: @"The argv list is invalid.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -89,8 +90,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
     NSString* swiftUIRoute = nil;
     if (!ValidateSwiftUIBootstrap(bundlePath, &swiftUIFailure, &swiftUIRoute)) {
         result.ran = NO;
-        result.title = @"Bootstrap SwiftUI non disponibile";
-        result.message = swiftUIFailure ?: @"Il guest richiede un percorso SwiftUI non verificato.";
+        result.title = MOSAICL(@"runtime.launch.swiftui_bootstrap_unavailable");
+        result.message = swiftUIFailure ?: @"The guest requires an unverified SwiftUI path.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         if (outputHandler != nil) {
             outputHandler([NSString stringWithFormat:@"[MosaicSwiftUI] avvio bloccato: %@",
@@ -117,8 +118,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
                                                             error:&error];
     if (lease == nil) {
         result.ran = NO;
-        result.title = @"Runner isolato non disponibile";
-        result.message = error.localizedDescription ?: @"Nessuna runner slot sanitizzata disponibile.";
+        result.title = MOSAICL(@"runtime.launch.isolated_runner_unavailable");
+        result.message = error.localizedDescription ?: @"No sanitized runner slot is available.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -136,7 +137,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         bundlePath, lease.extensionIdentifier, cacheTag, &error);
     if (dylibPath.length == 0) {
         result.ran = NO;
-        result.title = @"Preparazione guest fallita";
+        result.title = MOSAICL(@"runtime.launch.guest_preparation_failed");
         result.message = error.localizedDescription ?: @"Errore sconosciuto";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
@@ -152,8 +153,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         &error);
     if (preparedBundle == nil) {
         result.ran = NO;
-        result.title = @"Preparazione bundle guest fallita";
-        result.message = error.localizedDescription ?: @"Errore sconosciuto";
+        result.title = MOSAICL(@"runtime.launch.guest_bundle_preparation_failed");
+        result.message = error.localizedDescription ?: @"Unknown Error";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
@@ -171,7 +172,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         bundlePath, kLegacyRunnerExtensionIdentifier, nil, &error);
     if (dylibPath.length == 0) {
         result.ran = NO;
-        result.title = @"Preparazione guest fallita";
+        result.title = MOSAICL(@"runtime.launch.guest_preparation_failed");
         result.message = error.localizedDescription ?: @"Errore sconosciuto";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;

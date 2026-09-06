@@ -317,7 +317,9 @@ targets:
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitMenus.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitPasteboard.m
       - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitWorkspace.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitDeveloperToolsClasses.m
       - path: ../../src/compatibility/shims/ios/graphics/MosaicMetalSurface.m
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicAppKitSwiftCompat.swift
       - path: .build/generated-shims/MosaicAppKitCompat.generated.m
         optional: true
     dependencies:
@@ -331,6 +333,8 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
         HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/graphics/include
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/../../src/compatibility/shims/ios/appkit/MosaicAppKitSwiftCompatBridge.h
+        OTHER_SWIFT_FLAGS: $(inherited) -module-abi-name AppKit -enable-library-evolution
         OTHER_LDFLAGS: $(inherited)
           -Wl,-reexport_framework,Foundation
           -Wl,-reexport_framework,UIKit
@@ -397,6 +401,8 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/carbon/MosaicCarbonCompat.m
+      - path: .build/generated-shims/M2.generated.m
+        optional: true
     dependencies:
       - target: MosaicMacOSCompat
     settings:
@@ -429,6 +435,9 @@ targets:
     platform: iOS
     sources:
       - path: ../../src/compatibility/shims/ios/swiftui/MosaicSwiftUICompat.m
+      - path: ../../src/compatibility/shims/ios/swiftui/MosaicSwiftUIDesktopCompat.swift
+    dependencies:
+      - target: MosaicAppKitCompat
     settings:
       base:
         PRODUCT_NAME: MSUI
@@ -437,7 +446,9 @@ targets:
         DEFINES_MODULE: YES
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,SwiftUI -framework SwiftUI -framework Foundation
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/../../src/compatibility/shims/ios/swiftui/MosaicSwiftUIDesktopCompatBridge.h
+        OTHER_SWIFT_FLAGS: $(inherited) -module-abi-name SwiftUI -enable-library-evolution
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,SwiftUI -framework SwiftUI -framework Foundation -framework MosaicAppKitCompat
 
   MosaicAOTSlot0:
     templates: [MosaicAOTRunner]

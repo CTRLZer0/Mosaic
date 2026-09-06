@@ -12,6 +12,7 @@
 #import "MosaicAccountService.h"
 
 #import <Security/Security.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -285,7 +286,7 @@ static NSString* const kAccountKeychainService = @"dev.mosaic.accounts";
     id<MOSAICAccountProviderAdapter> adapter = [self adapterForProvider:providerIdentifier];
     if (adapter == nil) {
         NSError* error = [NSError errorWithDomain:@"dev.mosaic.account" code:404
-                                         userInfo:@{NSLocalizedDescriptionKey : @"Provider account sconosciuto."}];
+                                         userInfo:@{NSLocalizedDescriptionKey : MOSAICL(@"account.service.unknown_account_provider")}];
         if (completion) completion(nil, error);
         return;
     }

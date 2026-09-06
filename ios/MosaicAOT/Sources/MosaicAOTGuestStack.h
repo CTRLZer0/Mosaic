@@ -34,6 +34,25 @@ void mosaicGuestLogAddressSpaceLimit(void);
  * chains into `chainHandler` for the backtrace/exit path. */
 void mosaicGuestInstallFaultInfoLogger(void (*chainHandler)(int));
 
+/* StikJIT universal-protocol jitcalls. These must only be invoked while the
+ * target process is attached to a compatible JIT debug session. */
+void* mosaicGuestJIT26PrepareRegion(void* address, size_t length);
+void mosaicGuestJIT26Detach(void);
+
+/* Returns non-zero once a debugger is tracing the runner process. */
+int mosaicGuestDebuggerAttached(void);
+
+/* Test-only W^X probe used by the device automation. Writes a two-instruction
+ * ARM64 function into anonymous memory, asks StikJIT to bless the region,
+ * changes the mapping from RW to RX and invokes it. Returns 42 on success.
+ * stage: 1=mmap/write, 2=mprotect RX, 3=TXM prepare, 4=execution. */
+int mosaicGuestProbeDynamicCode(int* stage, int* systemError);
+
+/* External-relay probe: asks debugserver to allocate the RX page by passing
+ * x0=NULL through the universal prepare-region jitcall. The Mac relay fills
+ * this test page while the process is stopped, then returns its address. */
+int mosaicGuestProbeDebuggerAllocatedCode(int* stage, int* systemError);
+
 #if defined(__cplusplus)
 }
 #endif

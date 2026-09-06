@@ -295,6 +295,27 @@ MosaicBoolean CGRequestScreenCaptureAccess(void) {
     return 0;
 }
 
+// DVTUserInterfaceKit uses CGSFindWindowAndOwner only to refine a drag target.
+// The Xcode 27 ARM64 call site establishes the eight-argument register ABI and
+// treats any non-zero result as "no WindowServer match", falling back to the
+// original NSWindow. iPadOS has no CGS WindowServer namespace, so preserve that
+// fallback and clear every optional output rather than inventing a foreign ID.
+__attribute__((used, visibility("default")))
+int32_t CGSFindWindowAndOwner(uintptr_t connection, uintptr_t startWindow,
+                              int32_t relation, uint32_t options,
+                              const CGPoint* serverPoint, CGPoint* matchedPoint,
+                              uint32_t* ownerWindow, uint32_t* matchedWindow) {
+    (void)connection;
+    (void)startWindow;
+    (void)relation;
+    (void)options;
+    (void)serverPoint;
+    if (matchedPoint != NULL) *matchedPoint = CGPointZero;
+    if (ownerWindow != NULL) *ownerWindow = 0;
+    if (matchedWindow != NULL) *matchedWindow = 0;
+    return 1;
+}
+
 // These private Quartz Server symbols have no public ABI to reproduce. Keep
 // their exports isolated and inert; public CoreGraphics fallbacks above use
 // typed signatures and explicit return contracts.

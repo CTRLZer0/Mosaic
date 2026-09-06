@@ -148,6 +148,26 @@ set_source_files_properties(${MOSAIC_MOBILE_HOST_SOURCES}
 target_compile_definitions(mosaic_mobile_host PRIVATE
     MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL="${MOSAIC_DEFAULT_TOOLCHAIN_CATALOG_URL}")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(MOSAIC_STIKJIT_ROOT "${CMAKE_SOURCE_DIR}/third_party/staged")
+    set(MOSAIC_STIKJIT_FRAMEWORK "${MOSAIC_STIKJIT_ROOT}/StikJIT.framework")
+    set(MOSAIC_STIKJIT_BINARY "${MOSAIC_STIKJIT_FRAMEWORK}/StikJIT")
+    if(NOT EXISTS "${MOSAIC_STIKJIT_BINARY}")
+        message(FATAL_ERROR "StikJIT.framework missing; run scripts/build_stikjit.sh")
+    endif()
+    set_target_properties(mosaic_mobile_host PROPERTIES
+        XCODE_ATTRIBUTE_FRAMEWORK_SEARCH_PATHS "${MOSAIC_STIKJIT_ROOT}"
+        XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "@executable_path/Frameworks /usr/lib/swift")
+    target_link_libraries(mosaic_mobile_host PRIVATE "${MOSAIC_STIKJIT_BINARY}")
+    add_custom_command(TARGET mosaic_mobile_host POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+            "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Frameworks"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${MOSAIC_STIKJIT_FRAMEWORK}"
+            "$<TARGET_BUNDLE_DIR:mosaic_mobile_host>/Frameworks/StikJIT.framework"
+        COMMENT "Embedding StikJIT runner activation framework")
+endif()
+
 find_library(MOSAIC_MOBILE_HOST_UIKIT_FRAMEWORK UIKit REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_BACKGROUND_TASKS_FRAMEWORK BackgroundTasks REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_UTI_FRAMEWORK UniformTypeIdentifiers REQUIRED)

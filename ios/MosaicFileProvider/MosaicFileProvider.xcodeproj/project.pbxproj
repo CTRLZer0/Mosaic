@@ -117,7 +117,6 @@
 				};
 			};
 			buildConfigurationList = DFFE58775DFFBBFE1014538E /* Build configuration list for PBXProject "MosaicFileProvider" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -127,6 +126,7 @@
 			mainGroup = 00C8A4FF995D2E92B737DFD1;
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
+			productRefGroup = A1CFA121090E4CC8D793AB71 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (

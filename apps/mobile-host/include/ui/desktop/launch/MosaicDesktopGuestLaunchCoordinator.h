@@ -34,6 +34,11 @@ FOUNDATION_EXPORT NSNotificationName const MOSAICGuestDidTerminateNotification;
 - (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
                        completion:(void (^)(MosaicGuestConsoleController* _Nullable controller,
                                             NSError* _Nullable error))completion;
+
+- (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
+                         arguments:(NSArray<NSString*>*)arguments
+                        completion:(void (^)(MosaicGuestConsoleController* _Nullable controller,
+                                             NSError* _Nullable error))completion;
 @end
 
 NS_ASSUME_NONNULL_END

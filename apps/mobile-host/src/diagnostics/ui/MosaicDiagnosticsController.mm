@@ -13,6 +13,7 @@
 #import "MosaicLogManager.h"
 
 #import <mach/mach.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -26,12 +27,12 @@ static uint64_t MOSAICDiagnosticsResidentMemory(void) {
 
 static NSString* MOSAICDiagnosticsThermalText(void) {
     switch (NSProcessInfo.processInfo.thermalState) {
-        case NSProcessInfoThermalStateNominal: return @"Nominale";
-        case NSProcessInfoThermalStateFair: return @"Moderato";
-        case NSProcessInfoThermalStateSerious: return @"Serio";
-        case NSProcessInfoThermalStateCritical: return @"Critico";
+        case NSProcessInfoThermalStateNominal: return MOSAICL(@"diagnostics.nominal");
+        case NSProcessInfoThermalStateFair: return MOSAICL(@"diagnostics.moderate");
+        case NSProcessInfoThermalStateSerious: return MOSAICL(@"diagnostics.serious");
+        case NSProcessInfoThermalStateCritical: return MOSAICL(@"diagnostics.critical");
     }
-    return @"Sconosciuto";
+    return MOSAICL(@"common.unknown");
 }
 
 static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity) {
@@ -73,9 +74,9 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return @"Evento";
-    if (section == 1) return @"Dettaglio";
-    return @"Contesto precedente";
+    if (section == 0) return MOSAICL(@"diagnostics.event");
+    if (section == 1) return MOSAICL(@"diagnostics.detail");
+    return MOSAICL(@"diagnostics.previous_context");
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
@@ -92,20 +93,20 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         switch (indexPath.row) {
             case 0:
-                cell.textLabel.text = @"Tipo";
+                cell.textLabel.text = MOSAICL(@"diagnostics.type");
                 cell.detailTextLabel.text = self.event.kind;
                 break;
             case 1:
-                cell.textLabel.text = @"Rilevato";
+                cell.textLabel.text = MOSAICL(@"diagnostics.detected");
                 cell.detailTextLabel.text = [self.formatter stringFromDate:self.event.detectedAt];
                 break;
             case 2:
-                cell.textLabel.text = @"Durata osservata";
+                cell.textLabel.text = MOSAICL(@"diagnostics.observed_duration");
                 cell.detailTextLabel.text = self.event.duration > 0.0
                     ? [NSString stringWithFormat:@"%.2f s", self.event.duration] : @"—";
                 break;
             case 3:
-                cell.textLabel.text = @"ID";
+                cell.textLabel.text = MOSAICL(@"ui.diagnostics_controller.id");
                 cell.detailTextLabel.text = self.event.eventID;
                 break;
         }
@@ -121,7 +122,7 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
         label.translatesAutoresizingMaskIntoConstraints = NO;
         label.numberOfLines = 0;
         label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-        label.text = self.event.detail.length > 0 ? self.event.detail : @"Nessun dettaglio disponibile.";
+        label.text = self.event.detail.length > 0 ? self.event.detail : MOSAICL(@"diagnostics.no_details_available");
         [cell.contentView addSubview:label];
         [NSLayoutConstraint activateConstraints:@[
             [label.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12.0],
@@ -139,7 +140,7 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
     cell.textLabel.font = [UIFont monospacedSystemFontOfSize:11.0 weight:UIFontWeightRegular];
     cell.textLabel.text = self.event.breadcrumbs.count > 0
         ? self.event.breadcrumbs[indexPath.row]
-        : @"Nessun breadcrumb precedente disponibile.";
+        : MOSAICL(@"diagnostics.no_previous_breadcrumb_is_available");
     return cell;
 }
 
@@ -168,7 +169,7 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Diagnostica";
+    self.title = MOSAICL(@"settings.diagnostics.title");
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -235,18 +236,18 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return @"Stato Mosaic";
-    if (section == 1) return @"Problemi rilevati";
-    return @"Azioni";
+    if (section == 0) return MOSAICL(@"diagnostics.mosaic_status");
+    if (section == 1) return MOSAICL(@"diagnostics.issues_detected");
+    return nil;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"Il watchdog usa una coda separata e registra un evento se la main thread non risponde per almeno 4 secondi. Non esegue stack sampling né lavoro nel rendering hot path.";
+        return MOSAICL(@"diagnostics.the_watchdog_uses_a_separate_queue_and_records_an_event_if");
     }
     if (section == 1) {
-        return @"Gli eventi restano disponibili dopo il riavvio. I breadcrumb conservano solo cambi di stato significativi e non l'input dell'utente.";
+        return MOSAICL(@"diagnostics.events_remain_available_after_restart_breadcrumbs_keep_onl");
     }
     return nil;
 }
@@ -280,38 +281,38 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
             case 0: {
                 BOOL responsive = self.diagnostics.mainThreadResponsive;
                 NSString* value = responsive
-                    ? [NSString stringWithFormat:@"Risponde · %.2fs", self.diagnostics.mainThreadHeartbeatAge]
-                    : [NSString stringWithFormat:@"Bloccata · %.1fs", self.diagnostics.mainThreadHeartbeatAge];
-                return [self statusCellWithTitle:@"Main thread" value:value
+                    ? [NSString stringWithFormat:MOSAICL(@"diagnostics.responsive_s"), self.diagnostics.mainThreadHeartbeatAge]
+                    : [NSString stringWithFormat:MOSAICL(@"diagnostics.stalled_s"), self.diagnostics.mainThreadHeartbeatAge];
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.main_thread") value:value
                                            image:responsive ? @"checkmark.circle.fill" : @"exclamationmark.octagon.fill"
                                            color:responsive ? UIColor.systemGreenColor : UIColor.systemRedColor];
             }
             case 1:
-                return [self statusCellWithTitle:@"Host run" value:self.diagnostics.hostRunID
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.host_run") value:self.diagnostics.hostRunID
                                            image:@"number.square" color:UIColor.secondaryLabelColor];
             case 2:
-                return [self statusCellWithTitle:@"Run guest attive"
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.active_guest_runs")
                                            value:[NSString stringWithFormat:@"%ld", (long)logs.activeSessionCount]
                                            image:@"play.circle" color:UIColor.secondaryLabelColor];
             case 3:
-                return [self statusCellWithTitle:@"Run registrate"
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.recorded_runs")
                                            value:[NSString stringWithFormat:@"%lu", (unsigned long)logs.sessions.count]
                                            image:@"doc.text" color:UIColor.secondaryLabelColor];
             case 4:
-                return [self statusCellWithTitle:@"Run interrotte"
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.interrupted_runs")
                                            value:[NSString stringWithFormat:@"%ld", (long)logs.crashCount]
                                            image:@"exclamationmark.triangle" color:logs.crashCount > 0
                                                ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor];
             case 5: {
                 double mib = (double)MOSAICDiagnosticsResidentMemory() / (1024.0 * 1024.0);
-                return [self statusCellWithTitle:@"Memoria residente"
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.resident_memory")
                                            value:[NSString stringWithFormat:@"%.1f MiB", mib]
                                            image:@"memorychip" color:UIColor.secondaryLabelColor];
             }
             case 6: {
                 NSString* thermal = MOSAICDiagnosticsThermalText();
                 BOOL hot = NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious;
-                return [self statusCellWithTitle:@"Stato termico" value:thermal
+                return [self statusCellWithTitle:MOSAICL(@"diagnostics.thermal_state") value:thermal
                                            image:@"thermometer.medium"
                                            color:hot ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor];
             }
@@ -322,8 +323,8 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
         if (self.events.count == 0) {
             UITableViewCell* cell = [[UITableViewCell alloc]
                 initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-            cell.textLabel.text = @"Nessun problema rilevato";
-            cell.detailTextLabel.text = @"Hang, memory warning ed eccezioni appariranno qui.";
+            cell.textLabel.text = MOSAICL(@"diagnostics.no_issues_detected");
+            cell.detailTextLabel.text = MOSAICL(@"diagnostics.hangs_memory_warnings_and_exceptions_will_appear_here");
             cell.imageView.image = [UIImage systemImageNamed:@"checkmark.shield"];
             cell.imageView.tintColor = UIColor.systemGreenColor;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -352,10 +353,10 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
     UITableViewCell* cell = [[UITableViewCell alloc]
         initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     if (indexPath.row == 0) {
-        cell.textLabel.text = @"Esporta diagnostica";
+        cell.textLabel.text = MOSAICL(@"diagnostics.share_diagnostics");
         cell.imageView.image = [UIImage systemImageNamed:@"square.and.arrow.up"];
     } else {
-        cell.textLabel.text = @"Cancella eventi diagnostici";
+        cell.textLabel.text = MOSAICL(@"diagnostics.clear_diagnostic_events");
         cell.textLabel.textColor = self.events.count > 0 ? UIColor.systemRedColor : UIColor.tertiaryLabelColor;
         cell.imageView.image = [UIImage systemImageNamed:@"trash"];
         cell.imageView.tintColor = cell.textLabel.textColor;
@@ -389,11 +390,11 @@ static UIColor* MOSAICDiagnosticSeverityColor(MOSAICDiagnosticSeverity severity)
     }
     if (self.events.count == 0) return;
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Cancella diagnostica?"
-                         message:@"Verranno rimossi gli eventi persistenti. I log delle applicazioni non verranno toccati."
+        alertControllerWithTitle:MOSAICL(@"diagnostics.clear_diagnostics")
+                         message:MOSAICL(@"diagnostics.persistent_events_will_be_removed_application_logs_will_no")
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancella" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.clear") style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction* action) {
         [self.diagnostics clearEvents];
     }]];

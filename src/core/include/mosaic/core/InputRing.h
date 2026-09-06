@@ -45,6 +45,7 @@ typedef enum MosaicInputRingKind {
     MOSAIC_INPUT_RING_KIND_KEY_DOWN = 5,
     MOSAIC_INPUT_RING_KIND_KEY_UP = 6,
     MOSAIC_INPUT_RING_KIND_FLAGS_CHANGED = 7,
+    MOSAIC_INPUT_RING_KIND_HEALTH_PROBE = 8,
 } MosaicInputRingKind;
 
 typedef struct MosaicInputRingRecord {

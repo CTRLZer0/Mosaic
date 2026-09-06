@@ -501,6 +501,11 @@ ApplicationRuntime::ApplicationRuntime(
 }
 
 core::Status ApplicationRuntime::preflight(const std::string& bundlePath, LaunchPlan& out) const {
+    return preflightImpl(bundlePath, out, false);
+}
+
+core::Status ApplicationRuntime::preflightImpl(const std::string& bundlePath, LaunchPlan& out,
+                                               bool allowUnverifiedSignatures) const {
     LaunchPlan plan;
     auto status = bundleInspector_.inspect(bundlePath, plan.application);
     if (!status) {
@@ -522,13 +527,20 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
     loader::CodeSignatureInfo signature;
     status = signatureVerifier_.verify(plan.application.executablePath, plan.mainImage, signature);
     if (!status) {
-        return status;
-    }
-    plan.codeSignatureValid = signature.codeSlotsValid;
-    if (!signature.codeDirectories.empty()) {
-        const auto& directory = signature.codeDirectories.front();
-        plan.cdHash = directory.cdHash;
-        plan.adHocSignature = directory.adHoc;
+        const bool probeSafeFailure =
+            status.code == core::StatusCode::Unsupported ||
+            status.code == core::StatusCode::IntegrityFailure;
+        if (!allowUnverifiedSignatures || !probeSafeFailure) {
+            return status;
+        }
+        emitInitializationTrace("signature-probe-bypass", plan.application.executablePath);
+    } else {
+        plan.codeSignatureValid = signature.codeSlotsValid;
+        if (!signature.codeDirectories.empty()) {
+            const auto& directory = signature.codeDirectories.front();
+            plan.cdHash = directory.cdHash;
+            plan.adHocSignature = directory.adHoc;
+        }
     }
 
     loader::MappedImage mappedImage;
@@ -605,9 +617,16 @@ core::Status ApplicationRuntime::preflight(const std::string& bundlePath, Launch
         loader::CodeSignatureInfo guestSignature;
         guestStatus = signatureVerifier_.verify(path, guest.image, guestSignature);
         if (!guestStatus) {
-            return guestStatus;
+            const bool probeSafeFailure =
+                guestStatus.code == core::StatusCode::Unsupported ||
+                guestStatus.code == core::StatusCode::IntegrityFailure;
+            if (!allowUnverifiedSignatures || !probeSafeFailure) {
+                return guestStatus;
+            }
+            emitInitializationTrace("signature-probe-bypass", path);
+        } else {
+            guest.codeSignatureValid = guestSignature.codeSlotsValid;
         }
-        guest.codeSignatureValid = guestSignature.codeSlotsValid;
         loader::MappedImage guestMapping;
         guestStatus = loader_.materializeImage(path, 0, guestMapping);
         if (!guestStatus) {
@@ -641,9 +660,9 @@ core::Status ApplicationRuntime::prepare(const std::string& bundlePath, uint64_t
 core::Status ApplicationRuntime::prepareAtAddresses(
     const std::string& bundlePath, uint64_t loadAddress,
     const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
-    PreparedApplication& out) const {
+    PreparedApplication& out, bool allowUnverifiedSignatures) const {
     PreparedApplication prepared;
-    auto status = preflight(bundlePath, prepared.plan);
+    auto status = preflightImpl(bundlePath, prepared.plan, allowUnverifiedSignatures);
     if (!status) {
         return status;
     }
@@ -990,7 +1009,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
                                                  ExecutionResult& out) const {
     emitInitializationTrace("process-start", "@main");
     LaunchPlan plan;
-    auto status = preflight(bundlePath, plan);
+    auto status = preflightImpl(bundlePath, plan, !invokeMain);
     if (!status) {
         return status;
     }
@@ -1081,7 +1100,7 @@ core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,
     }
     PreparedApplication prepared;
     status = prepareAtAddresses(bundlePath, executableMemory->baseAddress(),
-                                guestLoadAddresses, prepared);
+                                guestLoadAddresses, prepared, !invokeMain);
     if (!status) {
         return status;
     }

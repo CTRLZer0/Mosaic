@@ -33,6 +33,7 @@ RUNTIME_PROVIDER_CACHE_ROOT="${MOSAIC_RUNTIME_PROVIDER_CACHE_ROOT:-$ROOT/.build/
 QT_QPA_PACKAGE_ROOT="$IOS_BUILD_DIR/qt-qpa-package/MosaicQtQPA"
 HOST_TOOLS_BUILD_DIR="${MOSAIC_HOST_TOOLS_BUILD_DIR:-$ROOT/build-host-tools}"
 MOSAIC_COMPAT_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-compat/mosaic-compat"
+MOSAIC_OBJC_ORACLE_BIN="$HOST_TOOLS_BUILD_DIR/tools/mosaic-objc-oracle/mosaic-objc-oracle"
 
 if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "angle=$MOSAIC_ANGLE_PROVIDER")
@@ -45,6 +46,14 @@ if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
 fi
 
 cd "$ROOT"
+
+# Catch stack-switch ABI regressions before building/installing the runners.
+# This runs ordinary host-side calls only; no device/debugger/JIT is required.
+python3 "$ROOT/scripts/test_guest_stack.py"
+
+if [ "${MOSAIC_SKIP_STIKJIT_BUILD:-0}" != "1" ]; then
+    "$ROOT/scripts/build_stikjit.sh"
+fi
 
 if [ "${MOSAIC_BOOTSTRAP_GRAPHICS_DEPS:-0}" = "1" ]; then
     python3 "$ROOT/tools/bootstrap_graphics_dependencies.py" \
@@ -88,6 +97,8 @@ cmake --build "$IOS_BUILD_DIR" \
     --config "$CONFIGURATION"
 
 GENERATED_SHIMS_DIR="$ROOT/ios/MosaicAOT/.build/generated-shims"
+DEPENDENCY_ANALYSIS_CACHE_DIR="${MOSAIC_DEPENDENCY_ANALYSIS_CACHE_DIR:-$ROOT/.build/dependency-engine-cache}"
+mkdir -p "$DEPENDENCY_ANALYSIS_CACHE_DIR"
 
 # Provider identity is always exported by the Dependency Engine, even for a
 # guest-independent build. Packaging therefore never falls back to a second
@@ -100,7 +111,7 @@ if [ ! -f "$HOST_TOOLS_BUILD_DIR/CMakeCache.txt" ]; then
         -DMOSAIC_BUILD_EXAMPLES=OFF \
         -DMOSAIC_BUILD_HOST_TOOLS=ON
 fi
-cmake --build "$HOST_TOOLS_BUILD_DIR" --target mosaic_compat >/dev/null
+cmake --build "$HOST_TOOLS_BUILD_DIR" --target mosaic_compat mosaic_objc_oracle >/dev/null
 if [ ! -x "$MOSAIC_COMPAT_BIN" ]; then
     echo "Dependency Engine CLI missing: $MOSAIC_COMPAT_BIN" >&2
     exit 1
@@ -108,21 +119,77 @@ fi
 mkdir -p "$GENERATED_SHIMS_DIR"
 "$MOSAIC_COMPAT_BIN" registry --json > "$GENERATED_SHIMS_DIR/registry.json"
 
+run_compat_audit() {
+    local output="$1"
+    shift
+    local status
+    set +e
+    python3 "$ROOT/scripts/audit_guest_compatibility.py" "$@" --output "$output"
+    status=$?
+    set -e
+    if [ "$status" -eq 0 ]; then
+        return 0
+    fi
+    # Exit 2 can mean a usable report with scanComplete=false (for example a
+    # non-arm64 helper inside an otherwise arm64 guest).  Do not discard the
+    # report or abort shim generation; hard parser/tool failures do not produce
+    # a valid report and remain fatal.
+    if [ "$status" -eq 2 ] && python3 - "$output" <<'PYAUDIT'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+try:
+    report = json.loads(p.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    raise SystemExit(1)
+raise SystemExit(0 if report.get("scanComplete") is False and isinstance(report.get("imports"), list) else 1)
+PYAUDIT
+    then
+        echo "warning: compatibility audit is incomplete but usable: $output" >&2
+        return 0
+    fi
+    return "$status"
+}
+
 if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
     if [ ! -e "$MOSAIC_GUEST_APP" ]; then
         echo "MOSAIC_GUEST_APP does not exist: $MOSAIC_GUEST_APP" >&2
         exit 1
     fi
 
-    python3 "$ROOT/scripts/audit_guest_compatibility.py" \
-        "$MOSAIC_GUEST_APP" \
-        --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
-        --registry "$GENERATED_SHIMS_DIR/registry.json" \
-        --output "$GENERATED_SHIMS_DIR/guest-compatibility.json"
+    PREBUILD_AUDIT="$GENERATED_SHIMS_DIR/guest-compatibility.prebuild.json"
+    GENERATED_EXPORT_ARGS=()
+    SHIMGEN_ORACLE_ARGS=()
+    if [ -x "$MOSAIC_OBJC_ORACLE_BIN" ]; then
+        SHIMGEN_ORACLE_ARGS=(
+            --data-oracle "$MOSAIC_OBJC_ORACLE_BIN"
+            --probe-unknown-nsstring-provider MosaicAppKitCompat
+        )
+    fi
+    if [ -f "$GENERATED_SHIMS_DIR/generated-exports.json" ]; then
+        GENERATED_EXPORT_ARGS=(
+            --ignore-generated-exports "$GENERATED_SHIMS_DIR/generated-exports.json"
+        )
+    fi
+    if [ -n "${MOSAIC_PREBUILD_AUDIT:-}" ]; then
+        if [ ! -f "$MOSAIC_PREBUILD_AUDIT" ]; then
+            echo "MOSAIC_PREBUILD_AUDIT does not exist: $MOSAIC_PREBUILD_AUDIT" >&2
+            exit 1
+        fi
+        cp "$MOSAIC_PREBUILD_AUDIT" "$PREBUILD_AUDIT"
+        echo "Dependency Engine: riuso audit prebuild validato $MOSAIC_PREBUILD_AUDIT"
+    else
+        run_compat_audit "$PREBUILD_AUDIT" \
+            "$MOSAIC_GUEST_APP" \
+            --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
+            --registry "$GENERATED_SHIMS_DIR/registry.json" \
+            --cache-dir "$DEPENDENCY_ANALYSIS_CACHE_DIR" \
+            "${GENERATED_EXPORT_ARGS[@]}"
+    fi
     python3 "$ROOT/tools/shimgen/shimgen.py" \
-        --diff "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
+        --diff "$PREBUILD_AUDIT" \
         --out-dir "$GENERATED_SHIMS_DIR" \
-        --existing-source "$ROOT/src/compatibility/shims/ios"
+        --existing-source "$ROOT/src/compatibility/shims/ios" \
+        "${SHIMGEN_ORACLE_ARGS[@]}"
 else
     python3 "$ROOT/tools/shimgen/shimgen.py" \
         --empty \
@@ -158,6 +225,22 @@ else
             SYMROOT="$(pwd)/ios/MosaicAOT/.build/sym" \
             OBJROOT="$(pwd)/ios/MosaicAOT/.build/obj" build
     done
+fi
+
+# The pre-generation audit intentionally distrusts previous guest-generated exports.
+# Once the AOT frameworks have been rebuilt, publish an authoritative report from
+# the actual binaries that will be packaged so status=mosaic always means dyld can
+# reach the symbol in this build.
+if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
+    if [ "${MOSAIC_SKIP_POSTBUILD_AUDIT:-0}" = "1" ]; then
+        echo "MOSAIC_SKIP_POSTBUILD_AUDIT=1: checkpoint audit completo rinviato; verificare gli export firmati prima del device run."
+    else
+        run_compat_audit "$GENERATED_SHIMS_DIR/guest-compatibility.json" \
+            "$MOSAIC_GUEST_APP" \
+            --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
+            --registry "$GENERATED_SHIMS_DIR/registry.json" \
+            --cache-dir "$DEPENDENCY_ANALYSIS_CACHE_DIR"
+    fi
 fi
 
 # Mosaic Drive is a separate, cold, nonreplicated File Provider. It receives
@@ -231,6 +314,9 @@ if [ ! -d "$HOST_APP_SOURCE" ]; then
     exit 1
 fi
 cp -R "$HOST_APP_SOURCE" "$OUT_APP"
+mkdir -p "$OUT_APP/Frameworks"
+rm -rf "$OUT_APP/Frameworks/StikJIT.framework"
+cp -R "$ROOT/third_party/staged/StikJIT.framework" "$OUT_APP/Frameworks/StikJIT.framework"
 
 # Stage into the exact bundle this script signs. The stager prefers Xcode's
 # TARGET_BUILD_DIR/WRAPPER_NAME when invoked as a POST_BUILD command and uses
@@ -291,6 +377,17 @@ xattr -cr "$OUT_APP" "$RUNNER_TMP_ROOT" "$FILE_PROVIDER_TMP"
 
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+CLI_TRAMPOLINE_DIR="$OUT_APP/Mosaic/CLI"
+CLI_TRAMPOLINE="$CLI_TRAMPOLINE_DIR/MosaicCLITrampoline"
+mkdir -p "$CLI_TRAMPOLINE_DIR"
+xcrun --sdk iphoneos clang++ -std=c++20 -fobjc-arc -arch arm64 \
+    -isysroot "$SDK_PATH" -miphoneos-version-min=17.4 \
+    "$ROOT/apps/mobile-host/src/terminal/system/MosaicCLITrampoline.mm" \
+    -framework Foundation -o "$CLI_TRAMPOLINE"
+if [ ! -f "$CLI_TRAMPOLINE" ]; then
+    echo "CLI trampoline non generato: $CLI_TRAMPOLINE" >&2
+    exit 1
+fi
 VFS_ARCHIVE="$IOS_BUILD_DIR/src/vfs/${CONFIGURATION}-iphoneos/libmosaic_vfs.a"
 cmake --build "$IOS_BUILD_DIR" --target mosaic_vfs --config "$CONFIGURATION" >/dev/null
 if [ ! -f "$VFS_ARCHIVE" ]; then
@@ -313,6 +410,10 @@ xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/appkit/MosaicUniversalAccessCompat.c" \
     -o /tmp/mosaic_universal_access_compat.o
+xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/appkit/MosaicApplicationServicesCompat.c" \
+    -o /tmp/mosaic_application_services_compat.o
 xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/appkit/MosaicAppleSystemInfoCompat.c" \
@@ -353,6 +454,25 @@ xcrun clang -fobjc-arc -fblocks -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/security/MosaicSecurityCompat.m" \
     -o /tmp/mosaic_security_compat.o
+xcrun clang -fobjc-arc -fblocks -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/foundation/MosaicFoundationXMLCompat.m" \
+    -o /tmp/mosaic_foundation_xml_compat.o
+xcrun clang -fobjc-arc -c -isysroot "$SDK_PATH" -arch arm64 \
+    -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/foundation/MosaicFoundationDesktopCompat.m" \
+    -o /tmp/mosaic_foundation_desktop_compat.o
+xcrun swiftc -target arm64-apple-ios17.4 -sdk "$SDK_PATH" -parse-as-library \
+    -emit-object -module-name MosaicFoundationSwiftCompat \
+    -module-abi-name Foundation \
+    -import-objc-header "$ROOT/src/compatibility/shims/ios/foundation/MosaicFoundationSwiftCompatBridge.h" \
+    "$ROOT/src/compatibility/shims/ios/foundation/MosaicFoundationSwiftCompat.swift" \
+    -o /tmp/mosaic_foundation_swift_compat.o
+xcrun ld -r -arch arm64 \
+    -o /tmp/mosaic_foundation_compat.o \
+    /tmp/mosaic_foundation_xml_compat.o \
+    /tmp/mosaic_foundation_desktop_compat.o \
+    /tmp/mosaic_foundation_swift_compat.o
 xcrun clang++ -x objective-c++ -std=c++20 -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
     -I "$ROOT/src/vfs/include" \
@@ -433,12 +553,31 @@ prepare_swift_runtime_aliases() {
         [ -n "$component" ] || continue
         [ -n "$runtime_provider" ] || continue
 
-        local source="$ROOT/src/compatibility/shims/ios/swift/$runtime_provider.c"
+        local c_source="$ROOT/src/compatibility/shims/ios/swift/$runtime_provider.c"
+        local swift_source="$ROOT/src/compatibility/shims/ios/swift/$runtime_provider.swift"
         local object=""
-        if [ -f "$source" ]; then
-            object="/tmp/mosaic_${runtime_provider}.o"
+        local c_object=""
+        local swift_object=""
+        if [ -f "$c_source" ]; then
+            c_object="/tmp/mosaic_${runtime_provider}_c.o"
             xcrun clang -c -isysroot "$SDK_PATH" -arch arm64 \
-                -miphoneos-version-min=17.4 "$source" -o "$object"
+                -miphoneos-version-min=17.4 "$c_source" -o "$c_object"
+            object="$c_object"
+        fi
+        if [ -f "$swift_source" ]; then
+            local swift_module_abi="${component#libswift}"
+            swift_object="/tmp/mosaic_${runtime_provider}_swift.o"
+            xcrun swiftc -target arm64-apple-ios17.4 -sdk "$SDK_PATH" -parse-as-library \
+                -emit-object -module-name "Mosaic${swift_module_abi}Compat" \
+                -module-abi-name "$swift_module_abi" \
+                "$swift_source" -o "$swift_object"
+            if [ -n "$object" ]; then
+                local combined_object="/tmp/mosaic_${runtime_provider}.o"
+                xcrun ld -r -arch arm64 -o "$combined_object" "$object" "$swift_object"
+                object="$combined_object"
+            else
+                object="$swift_object"
+            fi
         fi
 
         local swift_library="${component#lib}"
@@ -469,7 +608,9 @@ prepare_runner_aliases() {
         if [ "$alias" = M8 ]; then
             make_reexport_alias "$alias" MC com.apple.opengl
         elif [ "$alias" = M1 ]; then
-            make_reexport_alias "$alias" M2
+            make_reexport_alias "$alias" M2 "dev.mosaic.Mobile.Alias.$alias" \
+                "@rpath/$alias.framework/$alias" \
+                /tmp/mosaic_application_services_compat.o
         elif [ "$alias" = MJ ]; then
             make_reexport_alias "$alias" CoreServices "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \
@@ -588,6 +729,14 @@ prepare_runner_aliases() {
                 "@rpath/$alias.framework/$alias" \
                 /tmp/mosaic_security_compat.o "" \
                 -reexport_framework Security
+        elif [ "$alias" = MY ]; then
+            # macOS Foundation still ships the NSXML DOM classes while iOS only
+            # exposes NSXMLParser. Keep the reconstructed DOM scoped to the
+            # canonical Foundation alias instead of polluting the MZ umbrella.
+            make_reexport_alias "$alias" MZ "dev.mosaic.Mobile.Alias.$alias" \
+                "@rpath/$alias.framework/$alias" \
+                /tmp/mosaic_foundation_compat.o Foundation "" \
+                -L "$SDK_PATH/usr/lib/swift" -lswiftCore -framework CoreGraphics
         else
             make_reexport_alias "$alias" MZ
         fi
@@ -707,6 +856,18 @@ if [ "${MOSAIC_SKIP_RUNTIME_PROVIDER_STAGING:-0}" != "1" ]; then
     done
 fi
 
+if [ -f "$CLI_TRAMPOLINE" ]; then
+    codesign --force --sign "$IDENTITY" --timestamp=none "$CLI_TRAMPOLINE"
+    codesign --verify --strict --verbose=2 "$CLI_TRAMPOLINE"
+fi
+
+if [ -d "$OUT_APP/Frameworks" ]; then
+    while IFS= read -r host_framework; do
+        codesign --force --sign "$IDENTITY" --timestamp=none "$host_framework"
+        codesign --verify --strict --verbose=2 "$host_framework"
+    done < <(find "$OUT_APP/Frameworks" -maxdepth 1 -type d -name '*.framework' -print | sort)
+fi
+
 HOST_PROFILE=$(latest_profile dev.mosaic.Mobile)
 for slot in "${RUNNER_SLOTS[@]}"; do
     require_profile_group "$HOST_PROFILE" "group.dev.mosaic.runner.slot${slot}" "Mosaic host"
@@ -729,7 +890,9 @@ if [ -n "$DEVICE" ]; then
         if [ -n "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ] ||
-           [ -n "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" ]; then
+           [ -n "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_TERMINAL_COMMAND:-}" ] ||
+           [ -n "${MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR:-}" ]; then
             autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
                 "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" \
                 "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" <<'PY'
@@ -746,6 +909,12 @@ if sys.argv[3]:
     values["MOSAIC_AUTOTEST_RUN_ID"] = sys.argv[3]
 if sys.argv[4]:
     values["MOSAIC_AUTOTEST_PRESENTATION_THEME"] = sys.argv[4]
+if os.environ.get("MOSAIC_AUTOTEST_TERMINAL_COMMAND"):
+    values["MOSAIC_AUTOTEST_TERMINAL_COMMAND"] = os.environ["MOSAIC_AUTOTEST_TERMINAL_COMMAND"]
+if os.environ.get("MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR"):
+    values["MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR"] = "1"
+if os.environ.get("MOSAIC_XPC_TRACE"):
+    values["MOSAIC_XPC_TRACE"] = os.environ["MOSAIC_XPC_TRACE"]
 if os.environ.get("MOSAIC_AUTOTEST_XEC_BENCHMARK"):
     values["MOSAIC_AUTOTEST_XEC_BENCHMARK"] = "1"
 if os.environ.get("MOSAIC_AUTOTEST_XEC_SOURCE_REVISION"):

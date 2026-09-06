@@ -341,7 +341,12 @@ static const void* kMosaicPerformanceHUDKey = &kMosaicPerformanceHUDKey;
 
         if ([line hasPrefix:surfaceMarker]) {
             flushOrdinary();
-            [self mosaic_presentGuestSurfaceAtPath:[line substringFromIndex:surfaceMarker.length]];
+            NSString* slotPath = [line substringFromIndex:surfaceMarker.length];
+            [logManager appendLine:
+                [NSString stringWithFormat:@"[MosaicHost] guest SurfaceSlot ricevuto: %@",
+                                           slotPath.lastPathComponent]
+                          toSession:logSessionID];
+            [self mosaic_presentGuestSurfaceAtPath:slotPath];
             continue;
         }
 

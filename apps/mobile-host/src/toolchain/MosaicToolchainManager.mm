@@ -15,6 +15,7 @@
  */
 #import "MosaicToolchainManager.h"
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/runtime/RuntimePackage.h>
 
@@ -34,7 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 static NSError* ToolchainError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.toolchains" code:code userInfo:@{
-        NSLocalizedDescriptionKey : message ?: @"Errore toolchain Mosaic."
+        NSLocalizedDescriptionKey : message ?: MOSAICL(@"errors.toolchain")
     }];
 }
 

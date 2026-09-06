@@ -16,6 +16,7 @@
 #import "MosaicToolchainManager.h"
 
 #import <objc/message.h>
+#import "MosaicLocalization.h"
 
 #include <mosaic/runtime/RuntimePackage.h>
 
@@ -125,14 +126,14 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.stepLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.stepLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
     self.stepLabel.textColor = UIColor.systemBlueColor;
-    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  1 DI 2";
+    self.stepLabel.text = MOSAICL(@"onboarding.initial_setup_1_of_2");
 
     self.titleLabel = [[UILabel alloc] init];
     self.titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleLargeTitle];
     self.titleLabel.adjustsFontForContentSizeCategory = YES;
     self.titleLabel.numberOfLines = 0;
-    self.titleLabel.text = @"Come vuoi usare Mosaic?";
+    self.titleLabel.text = MOSAICL(@"onboarding.how_do_you_want_to_use_mosaic");
 
     self.detailLabel = [[UILabel alloc] init];
     self.detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -140,7 +141,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.detailLabel.adjustsFontForContentSizeCategory = YES;
     self.detailLabel.textColor = UIColor.secondaryLabelColor;
     self.detailLabel.numberOfLines = 0;
-    self.detailLabel.text = @"Scegli il profilo che descrive meglio il tuo utilizzo. Serve solo a ordinare i suggerimenti: non limita funzioni o installazioni.";
+    self.detailLabel.text = MOSAICL(@"onboarding.choose_the_profile_that_best_describes_how_you");
 
     self.contentHost = [[UIView alloc] init];
     self.contentHost.translatesAutoresizingMaskIntoConstraints = NO;
@@ -153,12 +154,12 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.contentGlassView.clipsToBounds = YES;
     [self.contentHost addSubview:self.contentGlassView];
 
-    UIButton* developer = [self profileButtonWithTitle:@"Sviluppo e strumenti avanzati"
-                                               subtitle:@"Terminale, runtime, compilatori, package manager e toolchain"
+    UIButton* developer = [self profileButtonWithTitle:MOSAICL(@"onboarding.profile.developer_title")
+                                               subtitle:MOSAICL(@"onboarding.profile.developer_subtitle")
                                             systemImage:@"hammer.fill"
                                                  action:@selector(selectDeveloperProfile)];
-    UIButton* endUser = [self profileButtonWithTitle:@"Applicazioni e uso quotidiano"
-                                             subtitle:@"Esegui applicazioni con una configurazione più semplice e mirata"
+    UIButton* endUser = [self profileButtonWithTitle:MOSAICL(@"onboarding.profile.apps_title")
+                                             subtitle:MOSAICL(@"onboarding.profile.apps_subtitle")
                                           systemImage:@"apps.iphone"
                                                action:@selector(selectEndUserProfile)];
 
@@ -166,7 +167,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     privacy.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     privacy.textColor = UIColor.tertiaryLabelColor;
     privacy.numberOfLines = 0;
-    privacy.text = @"La preferenza resta sul dispositivo e potrà essere cambiata in qualsiasi momento da Impostazioni → Runtime e Toolchain.";
+    privacy.text = MOSAICL(@"onboarding.the_preference_remains_on_the_device_and_can_b");
 
     self.profileStack = [[UIStackView alloc] initWithArrangedSubviews:@[ developer, endUser, privacy ]];
     self.profileStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -188,8 +189,8 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.sourceButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.sourceButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* sourceConfiguration = [UIButtonConfiguration tintedButtonConfiguration];
-    sourceConfiguration.title = @"Sorgenti catalogo";
-    sourceConfiguration.subtitle = @"Caricamento…";
+    sourceConfiguration.title = MOSAICL(@"onboarding.catalog_sources");
+    sourceConfiguration.subtitle = MOSAICL(@"common.loading");
     sourceConfiguration.image = [UIImage systemImageNamed:@"network"];
     sourceConfiguration.imagePadding = 12.0;
     sourceConfiguration.imagePlacement = NSDirectionalRectEdgeLeading;
@@ -215,7 +216,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.retryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.retryButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* retryConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    retryConfiguration.title = @"Riprova";
+    retryConfiguration.title = MOSAICL(@"common.retry");
     retryConfiguration.image = [UIImage systemImageNamed:@"arrow.clockwise"];
     retryConfiguration.imagePadding = 5.0;
     self.retryButton.configuration = retryConfiguration;
@@ -231,7 +232,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.showAllButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.showAllButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* showAllConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    showAllConfiguration.title = @"Mostra tutti gli strumenti";
+    showAllConfiguration.title = MOSAICL(@"onboarding.show_all_tools");
     showAllConfiguration.image = [UIImage systemImageNamed:@"square.grid.2x2"];
     showAllConfiguration.imagePadding = 6.0;
     self.showAllButton.configuration = showAllConfiguration;
@@ -271,7 +272,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.installButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.installButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* installConfiguration = [UIButtonConfiguration filledButtonConfiguration];
-    installConfiguration.title = @"Continua";
+    installConfiguration.title = MOSAICL(@"common.continue");
     installConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
     self.installButton.configuration = installConfiguration;
     [self.installButton addTarget:self action:@selector(installSelection)
@@ -280,7 +281,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
 
     self.backButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* backConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    backConfiguration.title = @"Indietro";
+    backConfiguration.title = MOSAICL(@"common.back");
     backConfiguration.image = [UIImage systemImageNamed:@"chevron.left"];
     backConfiguration.imagePadding = 4.0;
     self.backButton.configuration = backConfiguration;
@@ -290,7 +291,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
 
     self.skipButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* skipConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    skipConfiguration.title = @"Salta configurazione";
+    skipConfiguration.title = MOSAICL(@"onboarding.skip_setup");
     self.skipButton.configuration = skipConfiguration;
     [self.skipButton addTarget:self action:@selector(skipSetup)
               forControlEvents:UIControlEventTouchUpInside];
@@ -370,11 +371,11 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.packageView.hidden = NO;
     self.installButton.hidden = NO;
     self.backButton.hidden = NO;
-    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  2 DI 2";
+    self.stepLabel.text = MOSAICL(@"onboarding.initial_setup_2_of_2");
     self.titleLabel.text = [profile isEqualToString:MOSAICUsageProfileDeveloper]
-        ? @"Prepara il tuo ambiente di sviluppo"
-        : @"Prepara Mosaic per le tue app";
-    self.detailLabel.text = @"Controlla prima le sorgenti da cui vuoi ricevere i componenti, poi scegli cosa installare. Tutto resta modificabile dalle Impostazioni.";
+        ? MOSAICL(@"onboarding.prepare_development")
+        : MOSAICL(@"onboarding.prepare_apps");
+    self.detailLabel.text = MOSAICL(@"onboarding.first_review_the_sources_you_want_to_receive_c");
     [self refreshSourceSummary];
     [self loadCatalog];
 }
@@ -385,9 +386,9 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     self.packageView.hidden = YES;
     self.installButton.hidden = YES;
     self.backButton.hidden = YES;
-    self.stepLabel.text = @"CONFIGURAZIONE INIZIALE  ·  1 DI 2";
-    self.titleLabel.text = @"Come vuoi usare Mosaic?";
-    self.detailLabel.text = @"Scegli il profilo che descrive meglio il tuo utilizzo. Serve solo a ordinare i suggerimenti: non limita funzioni o installazioni.";
+    self.stepLabel.text = MOSAICL(@"onboarding.initial_setup_1_of_2");
+    self.titleLabel.text = MOSAICL(@"onboarding.how_do_you_want_to_use_mosaic");
+    self.detailLabel.text = MOSAICL(@"onboarding.choose_the_profile_that_best_describes_how_you");
 }
 
 - (void)refreshSourceSummary {
@@ -400,10 +401,10 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     }
     UIButtonConfiguration* configuration = self.sourceButton.configuration;
     configuration.subtitle = errors > 0
-        ? [NSString stringWithFormat:@"%lu configurate · %lu attive · %lu con problemi",
-           (unsigned long)sources.count, (unsigned long)enabled, (unsigned long)errors]
-        : [NSString stringWithFormat:@"%lu configurate · %lu attive · Tocca per modificare",
-           (unsigned long)sources.count, (unsigned long)enabled];
+        ? MOSAICLF(@"onboarding.source_summary_issues_format",
+           (unsigned long)sources.count, (unsigned long)enabled, (unsigned long)errors)
+        : MOSAICLF(@"onboarding.source_summary_format",
+           (unsigned long)sources.count, (unsigned long)enabled);
     self.sourceButton.configuration = configuration;
 }
 
@@ -431,14 +432,14 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
 
 - (NSString*)categoryNameForManifest:(const mosaic::runtime::RuntimePackageManifest&)manifest {
     switch (manifest.category) {
-        case mosaic::runtime::RuntimePackageCategory::Runtime: return @"Runtime";
-        case mosaic::runtime::RuntimePackageCategory::Compiler: return @"Compilatore";
-        case mosaic::runtime::RuntimePackageCategory::Toolchain: return @"Toolchain";
-        case mosaic::runtime::RuntimePackageCategory::PackageManager: return @"Package manager";
-        case mosaic::runtime::RuntimePackageCategory::Utility: return @"Utility";
-        case mosaic::runtime::RuntimePackageCategory::SDK: return @"SDK";
+        case mosaic::runtime::RuntimePackageCategory::Runtime: return MOSAICL(@"onboarding.categories.runtime");
+        case mosaic::runtime::RuntimePackageCategory::Compiler: return MOSAICL(@"onboarding.categories.compiler");
+        case mosaic::runtime::RuntimePackageCategory::Toolchain: return MOSAICL(@"onboarding.categories.toolchain");
+        case mosaic::runtime::RuntimePackageCategory::PackageManager: return MOSAICL(@"onboarding.categories.package_manager");
+        case mosaic::runtime::RuntimePackageCategory::Utility: return MOSAICL(@"onboarding.categories.utility");
+        case mosaic::runtime::RuntimePackageCategory::SDK: return MOSAICL(@"onboarding.categories.sdk");
     }
-    return @"Strumento";
+    return MOSAICL(@"onboarding.categories.tool");
 }
 
 - (NSString*)displayNameForInfo:(MOSAICRuntimeUpdateInfo*)info
@@ -494,12 +495,12 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
 
     if (self.showAllPackages) {
         self.statusLabel.text = filtered.count > 0
-            ? @"Tutti i componenti opzionali disponibili nelle sorgenti attive."
-            : @"Nessun componente opzionale disponibile nelle sorgenti attive.";
+            ? MOSAICL(@"onboarding.all_optional_available")
+            : MOSAICL(@"onboarding.no_optional_available");
     } else if (filtered.count == 0) {
-        self.statusLabel.text = @"Nessun componente aggiuntivo consigliato per questo profilo. Puoi mostrare comunque l'intero catalogo.";
+        self.statusLabel.text = MOSAICL(@"onboarding.no_additional_components_are_recommended_for_t");
     } else {
-        self.statusLabel.text = @"Componenti consigliati in base al profilo scelto e alle sorgenti attive.";
+        self.statusLabel.text = MOSAICL(@"onboarding.components_recommended_based_on_the_selected_p");
     }
     [self updateInstallButtonTitle];
 }
@@ -520,7 +521,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     if (self.busy || self.packageView.hidden) return;
     self.retryButton.hidden = YES;
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
-    self.statusLabel.text = @"Caricamento dei cataloghi configurati…";
+    self.statusLabel.text = MOSAICL(@"onboarding.loading_configured_catalogs");
     [self setBusy:YES];
 
     __weak __typeof__(self) weakSelf = self;
@@ -536,7 +537,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
             [self.selectedPackageIDs removeAllObjects];
             [self.tableView reloadData];
             self.statusLabel.textColor = UIColor.systemOrangeColor;
-            self.statusLabel.text = @"Catalogo non disponibile. Puoi modificare le sorgenti, continuare senza installare nulla o riprovare più tardi.";
+            self.statusLabel.text = MOSAICL(@"onboarding.catalog_unavailable_you_can_edit_sources_conti");
             self.retryButton.hidden = NO;
             self.showAllButton.hidden = YES;
             [self updateInstallButtonTitle];
@@ -553,7 +554,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     if (self.busy) return;
     self.showAllPackages = !self.showAllPackages;
     UIButtonConfiguration* configuration = self.showAllButton.configuration;
-    configuration.title = self.showAllPackages ? @"Mostra solo i consigliati" : @"Mostra tutti gli strumenti";
+    configuration.title = self.showAllPackages ? MOSAICL(@"onboarding.show_recommended_only") : MOSAICL(@"onboarding.show_all_tools");
     configuration.image = [UIImage systemImageNamed:self.showAllPackages ? @"sparkles" : @"square.grid.2x2"];
     self.showAllButton.configuration = configuration;
     [self refreshDisplayedPackages];
@@ -563,8 +564,8 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     const NSUInteger selected = self.selectedPackageIDs.count;
     UIButtonConfiguration* configuration = self.installButton.configuration;
     configuration.title = selected == 0
-        ? @"Continua senza installare"
-        : [NSString stringWithFormat:@"Installa %lu e continua", (unsigned long)selected];
+        ? MOSAICL(@"onboarding.continue_without_installing")
+        : MOSAICLF(@"onboarding.install_and_continue_format", (unsigned long)selected);
     configuration.image = selected == 0 ? nil : [UIImage systemImageNamed:@"arrow.down.circle.fill"];
     configuration.imagePadding = 7.0;
     self.installButton.configuration = configuration;
@@ -589,15 +590,15 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
     MOSAICRuntimeUpdateInfo* info = self.packages[(NSUInteger)indexPath.row];
     mosaic::runtime::RuntimePackageManifest manifest;
     const auto parsed = mosaic::runtime::parseRuntimePackageManifest(info.manifestText.UTF8String, manifest);
-    NSString* category = parsed ? [self categoryNameForManifest:manifest] : @"Strumento";
+    NSString* category = parsed ? [self categoryNameForManifest:manifest] : MOSAICL(@"onboarding.categories.tool");
     cell.textLabel.text = parsed ? [self displayNameForInfo:info manifest:manifest] : info.displayName;
     cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     NSString* state = info.installedVersion.length > 0
-        ? [NSString stringWithFormat:@"installato %@", info.installedVersion]
-        : @"non installato";
+        ? MOSAICLF(@"onboarding.installed_format", info.installedVersion)
+        : MOSAICL(@"onboarding.not_installed");
     NSMutableArray<NSString*>* details = [NSMutableArray arrayWithObject:
-        [NSString stringWithFormat:@"%@ · %@ · disponibile %@", category, state, info.availableVersion]];
-    if (info.sourceName.length > 0) [details addObject:[NSString stringWithFormat:@"Sorgente: %@", info.sourceName]];
+        MOSAICLF(@"onboarding.package_detail_format", category, state, info.availableVersion)];
+    if (info.sourceName.length > 0) [details addObject:MOSAICLF(@"settings.runtime.source_format", info.sourceName)];
     cell.detailTextLabel.text = [details componentsJoinedByString:@"\n"];
     cell.detailTextLabel.numberOfLines = 2;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
@@ -632,7 +633,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
 
     [self setBusy:YES];
     self.statusLabel.textColor = UIColor.secondaryLabelColor;
-    self.statusLabel.text = @"Download, verifica e installazione degli strumenti selezionati…";
+    self.statusLabel.text = MOSAICL(@"onboarding.downloading_verifying_and_installing_selected_");
     __weak __typeof__(self) weakSelf = self;
     [MosaicToolchainManager.sharedManager installPackageIDs:packageIDs completion:^(NSError* error) {
         __typeof__(self) self = weakSelf;
@@ -643,7 +644,7 @@ static UIVisualEffect* MosaicSetupMaterial(void) {
             self.statusLabel.text = error.localizedDescription;
             self.retryButton.hidden = NO;
             UIButtonConfiguration* retryConfiguration = self.retryButton.configuration;
-            retryConfiguration.title = @"Ricarica catalogo";
+            retryConfiguration.title = MOSAICL(@"onboarding.reload_catalog");
             self.retryButton.configuration = retryConfiguration;
             return;
         }

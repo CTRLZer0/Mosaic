@@ -262,6 +262,37 @@ MOSAIC_CG_EVENT_VOID_STUB(CGEventSetIntegerValueField, CGEventRef, CGEventField,
 MOSAIC_CG_EVENT_STUB(int64_t, CGEventGetIntegerValueField, CGEventRef, CGEventField)
 MOSAIC_CG_EVENT_VOID_STUB(CGEventSetFlags, CGEventRef, CGEventFlags)
 MOSAIC_CG_EVENT_STUB(CGEventFlags, CGEventGetFlags, CGEventRef)
+
+// iOS omits the desktop Quartz event-copy/value APIs from its runtime export
+// surface. Mosaic does not manufacture native CGEvent objects: NSEvent input is
+// delivered through the AppKit compatibility layer. Match CoreGraphics' NULL
+// baseline for events without a Quartz backing object, verified against macOS.
+__attribute__((used, visibility("default")))
+CGEventRef CGEventCreateCopy(CGEventRef event) {
+    (void)event;
+    return NULL;
+}
+
+__attribute__((used, visibility("default")))
+double CGEventGetDoubleValueField(CGEventRef event, CGEventField field) {
+    (void)event;
+    (void)field;
+    return 0.0;
+}
+
+__attribute__((used, visibility("default")))
+void CGEventSetDoubleValueField(CGEventRef event, CGEventField field, double value) {
+    (void)event;
+    (void)field;
+    (void)value;
+}
+
+__attribute__((used, visibility("default")))
+bool CGEventSourceButtonState(CGEventSourceStateID stateID, CGMouseButton button) {
+    (void)stateID;
+    (void)button;
+    return false;
+}
 MOSAIC_CG_EVENT_VOID_STUB(CGEventKeyboardSetUnicodeString,
                           CGEventRef, UniCharCount, const UniChar*)
 MOSAIC_CG_EVENT_VOID_STUB(CGEventGetUnicodeString,

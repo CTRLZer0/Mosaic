@@ -16,6 +16,7 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <unistd.h>
+#import "MosaicLocalization.h"
 
 namespace {
 
@@ -129,7 +130,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     void* handle = dlopen(dylibPath.fileSystemRepresentation, RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST);
     if (handle == nullptr) {
         result.ran = NO;
-        result.title = @"Avvio guest fallito";
+        result.title = MOSAICL(@"runtime.launch.guest_launch_failed");
         const char* reason = dlerror();
         result.message = reason != nullptr ? [NSString stringWithUTF8String:reason]
                                            : @"dlopen non è riuscito a caricare il guest.";
@@ -140,8 +141,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     int (*entry)(int, char**) = LoadEntrySymbol(handle, dylibPath);
     if (entry == nullptr) {
         result.ran = NO;
-        result.title = @"Guest senza entry point";
-        result.message = @"Il guest non espone un LC_MAIN valido.";
+        result.title = MOSAICL(@"runtime.launch.guest_has_no_entry_point");
+        result.message = @"The guest does not expose a valid LC_MAIN.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -152,8 +153,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     char** argv = static_cast<char**>(calloc(static_cast<size_t>(argc) + 1u, sizeof(char*)));
     if (argv == nullptr) {
         result.ran = NO;
-        result.title = @"Avvio guest fallito";
-        result.message = @"Memoria insufficiente durante la preparazione di argv.";
+        result.title = MOSAICL(@"runtime.launch.guest_launch_failed");
+        result.message = @"Insufficient memory while preparing argv.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return result;
     }
@@ -165,7 +166,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     free(argv);
 
     result.ran = YES;
-    result.title = @"Guest terminato";
+    result.title = MOSAICL(@"runtime.guest_terminated");
     result.message = [NSString stringWithFormat:@"%@ (exit code %d)",
                                                 bundlePath.lastPathComponent, exitCode];
     result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];

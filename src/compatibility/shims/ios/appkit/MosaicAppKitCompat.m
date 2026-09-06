@@ -29,6 +29,9 @@
 @optional
 - (void)applicationWillFinishLaunching:(NSNotification*)notification;
 - (void)applicationDidFinishLaunching:(NSNotification*)notification;
+- (void)application:(id)application openFiles:(NSArray<NSString*>*)filenames;
+- (BOOL)application:(id)application openFile:(NSString*)filename;
+- (void)application:(id)application openURLs:(NSArray<NSURL*>*)urls;
 @end
 @class NSCoder;
 @class NSEvent;
@@ -54,6 +57,39 @@ static volatile BOOL MosaicApplicationRunning = NO;
 NSView* MosaicEventView = nil;
 NSWindow* MosaicEventWindow = nil;
 static char MosaicApplicationMenuKey;
+
+static void MosaicDispatchLaunchDocuments(NSApplication* application) {
+    const char* raw = getenv("MOSAIC_GUEST_OPEN_DOCUMENTS");
+    if (raw == NULL || raw[0] == '\0') return;
+    id delegate = ((id (*)(id, SEL))objc_msgSend)(application, @selector(delegate));
+    if (delegate == nil) return;
+
+    NSString* encoded = [NSString stringWithUTF8String:raw];
+    if (encoded.length == 0) return;
+    NSMutableArray<NSString*>* paths = [NSMutableArray array];
+    for (NSString* value in [encoded componentsSeparatedByString:@"\n"]) {
+        if (value.length > 0 && [value hasPrefix:@"/"]) [paths addObject:value];
+    }
+    if (paths.count == 0) return;
+
+    if ([delegate respondsToSelector:@selector(application:openURLs:)]) {
+        NSMutableArray<NSURL*>* urls = [NSMutableArray arrayWithCapacity:paths.count];
+        for (NSString* path in paths) {
+            [urls addObject:[NSURL fileURLWithPath:path]];
+        }
+        [delegate application:application openURLs:urls];
+        return;
+    }
+    if ([delegate respondsToSelector:@selector(application:openFiles:)]) {
+        [delegate application:application openFiles:paths];
+        return;
+    }
+    if ([delegate respondsToSelector:@selector(application:openFile:)]) {
+        for (NSString* path in paths) {
+            (void)[delegate application:application openFile:path];
+        }
+    }
+}
 
 
 // AppKit's responder root keeps the responder chain functional and forwards
@@ -461,7 +497,8 @@ static void MosaicPublishUI(void) {
 }
 @end
 
-@interface NSTextField : NSView
+@interface NSControl : NSView @end
+@interface NSTextField : NSControl
 @property(nonatomic, copy) NSString* stringValue;
 @property(nonatomic, assign) NSUInteger alignment;
 + (instancetype)labelWithString:(NSString*)string;
@@ -839,6 +876,7 @@ static void MosaicPublishUI(void) {
         [self.delegate applicationDidFinishLaunching:didFinish];
     }
     [NSNotificationCenter.defaultCenter postNotification:didFinish];
+    MosaicDispatchLaunchDocuments(self);
 }
 
 - (void)stop:(id)sender { (void)sender; MosaicApplicationRunning = NO; _active = NO; }

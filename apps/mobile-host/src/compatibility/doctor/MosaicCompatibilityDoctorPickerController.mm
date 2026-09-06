@@ -10,6 +10,7 @@
 
 #import "MosaicCompatibilityDoctor.h"
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 @interface MosaicCompatibilityDoctorPickerController ()
 @property(nonatomic, copy) NSArray<MOSAICLibraryEntry*>* entries;
@@ -21,7 +22,7 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Compatibility Doctor";
+    self.title = MOSAICL(@"activity.compatibility_doctor");
     self.entries = MOSAICLibraryManager.sharedManager.apps;
 }
 
@@ -36,7 +37,7 @@
     if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:identifier];
     MOSAICLibraryEntry* entry = self.entries[(NSUInteger)indexPath.row];
     cell.textLabel.text = entry.name;
-    cell.detailTextLabel.text = entry.bundleIdentifier ?: entry.version ?: @"Applicazione macOS";
+    cell.detailTextLabel.text = entry.bundleIdentifier ?: entry.version ?: MOSAICL(@"ui.command_palette_controller.macos_application");
     cell.imageView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;

@@ -3,6 +3,7 @@
 #import "MosaicAppLogsController.h"
 #import "MosaicLogManager.h"
 #import "MosaicRuntime.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -75,7 +76,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     NSMutableArray<NSString*>* subtitleParts = [NSMutableArray array];
     if (self.entry.version.length > 0) {
-        [subtitleParts addObject:[@"Versione " stringByAppendingString:self.entry.version]];
+        [subtitleParts addObject:MOSAICLF(@"library.detail.version_format", self.entry.version)];
     }
     if (self.entry.bundleIdentifier.length > 0) {
         [subtitleParts addObject:self.entry.bundleIdentifier];
@@ -100,7 +101,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* configuration = [UIButtonConfiguration filledButtonConfiguration];
-    configuration.title = @"Apri";
+    configuration.title = MOSAICL(@"common.open");
     configuration.image = [UIImage systemImageNamed:@"play.fill"];
     configuration.imagePadding = 8;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -119,7 +120,7 @@ NS_ASSUME_NONNULL_BEGIN
         self.buildAOTButton.translatesAutoresizingMaskIntoConstraints = NO;
         UIButtonConfiguration* buildConfiguration =
             [UIButtonConfiguration borderedProminentButtonConfiguration];
-        buildConfiguration.title = @"Prepara AOT";
+        buildConfiguration.title = MOSAICL(@"library.detail.prepare_aot");
         buildConfiguration.image = [UIImage systemImageNamed:@"hammer.fill"];
         buildConfiguration.imagePadding = 8;
         buildConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -130,10 +131,10 @@ NS_ASSUME_NONNULL_BEGIN
         [self.view addSubview:self.buildAOTButton];
     }
 
-    UIButton* analyzeButton = [self compactActionButtonWithTitle:@"Analizza"
+    UIButton* analyzeButton = [self compactActionButtonWithTitle:MOSAICL(@"library.detail.analyze")
                                                             image:@"checkmark.seal"
                                                            action:@selector(analyzeTapped)];
-    UIButton* planButton = [self compactActionButtonWithTitle:@"Piano"
+    UIButton* planButton = [self compactActionButtonWithTitle:MOSAICL(@"library.detail.plan")
                                                          image:@"arrow.triangle.branch"
                                                         action:@selector(planTapped)];
     self.quickActionsStack = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -147,7 +148,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.toolsButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* toolsConfiguration =
         [UIButtonConfiguration borderedButtonConfiguration];
-    toolsConfiguration.title = @"Altre azioni";
+    toolsConfiguration.title = MOSAICL(@"library.detail.more_actions");
     toolsConfiguration.image = [UIImage systemImageNamed:@"ellipsis.circle"];
     toolsConfiguration.imagePadding = 8;
     toolsConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -194,31 +195,31 @@ NS_ASSUME_NONNULL_BEGIN
     MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
     uint64_t size = [manager bundleSizeForEntry:self.entry];
 
-    [self addInfoRowWithTitle:@"Dimensione" value:[MOSAICLibraryManager formattedSize:size]];
-    [self addInfoRowWithTitle:@"Versione" value:self.entry.version ?: @"—"];
+    [self addInfoRowWithTitle:MOSAICL(@"common.size") value:[MOSAICLibraryManager formattedSize:size]];
+    [self addInfoRowWithTitle:MOSAICL(@"common.version") value:self.entry.version ?: @"—"];
     NSString* archLabel = self.architecture ?: @"—";
-    [self addInfoRowWithTitle:@"Architettura" value:archLabel];
-    NSString* launchSummary = [NSString stringWithFormat:@"%@ · %ld avvii",
+    [self addInfoRowWithTitle:MOSAICL(@"common.architecture") value:archLabel];
+    NSString* launchSummary = [NSString stringWithFormat:MOSAICLocalizedPluralString(@"library.detail.launch_summary", self.entry.launchCount),
         [MOSAICLibraryManager formattedDate:self.entry.lastLaunchAt],
         (long)self.entry.launchCount];
-    [self addInfoRowWithTitle:@"Ultimo avvio" value:launchSummary];
+    [self addInfoRowWithTitle:MOSAICL(@"library.detail.last_launch") value:launchSummary];
 
     BOOL aotReady = [manager isAOTReady:self.entry];
     BOOL supported = MOSAICArchitectureIsSupported(self.architecture);
-    NSString* statusText = @"Immagine AOT mancante";
+    NSString* statusText = MOSAICL(@"library.detail.aot_image_missing");
     UIColor* statusColor = UIColor.systemOrangeColor;
     if (aotReady) {
-        statusText = @"Pronta (AOT)";
+        statusText = MOSAICL(@"library.detail.ready_aot");
         statusColor = UIColor.systemGreenColor;
     } else if (!supported) {
         statusText = [self.architecture isEqualToString:@"x86-64"]
-            ? @"Intel x86_64: serve la build Apple Silicon"
+            ? MOSAICL(@"library.detail.intel_requires_apple_silicon")
             : (self.architecture.length == 0
-                   ? @"Architettura non riconosciuta"
-                   : @"Architettura non supportata");
+                   ? MOSAICL(@"library.detail.unrecognized_architecture")
+                   : MOSAICL(@"library.detail.unsupported_architecture"));
         statusColor = UIColor.systemRedColor;
     }
-    self.statusValueLabel = [self addInfoRowWithTitle:@"Stato"
+    self.statusValueLabel = [self addInfoRowWithTitle:MOSAICL(@"common.status")
                                                 value:statusText
                                           valueColor:statusColor];
 }
@@ -278,7 +279,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.technicalToggle.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* configuration =
         [UIButtonConfiguration plainButtonConfiguration];
-    configuration.title = @"Dettagli tecnici";
+    configuration.title = MOSAICL(@"library.detail.technical_details");
     configuration.image = [UIImage systemImageNamed:@"chevron.down"];
     configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
     configuration.imagePadding = 8;
@@ -333,7 +334,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)expandTechnical {
     self.technicalLoading = YES;
     UIButtonConfiguration* configuration = self.technicalToggle.configuration;
-    configuration.title = @"Dettagli tecnici";
+    configuration.title = MOSAICL(@"library.detail.technical_details");
     configuration.image = [UIImage systemImageNamed:@"chevron.up"];
     self.technicalToggle.configuration = configuration;
 
@@ -357,24 +358,24 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)populateTechnicalWithSummary:(nullable MOSAICRuntimeSummary*)summary {
     if (!summary) {
-        [self addTechnicalRowWithTitle:@"Eseguibile" value:self.entry.executablePath];
-        [self addTechnicalRowWithTitle:@"Architettura" value:self.architecture ?: @"—"];
-        [self addTechnicalRowWithTitle:@"Firma codice" value:@"—"];
-        [self addTechnicalRowWithTitle:@"Dipendenze" value:@"—"];
+        [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.executable") value:self.entry.executablePath];
+        [self addTechnicalRowWithTitle:MOSAICL(@"common.architecture") value:self.architecture ?: @"—"];
+        [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.code_signing") value:@"—"];
+        [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.dependencies") value:@"—"];
         return;
     }
-    [self addTechnicalRowWithTitle:@"Eseguibile" value:self.entry.executablePath];
-    [self addTechnicalRowWithTitle:@"Architettura" value:summary.architecture];
-    [self addTechnicalRowWithTitle:@"Firma codice"
-                             value:summary.codeSignatureValid ? @"Valida" : @"Ad-hoc / non valida"];
-    [self addTechnicalRowWithTitle:@"Dipendenze"
-                             value:[NSString stringWithFormat:@"%ld forward • %ld compat • %ld guest",
+    [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.executable") value:self.entry.executablePath];
+    [self addTechnicalRowWithTitle:MOSAICL(@"common.architecture") value:summary.architecture];
+    [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.code_signing")
+                             value:summary.codeSignatureValid ? MOSAICL(@"library.detail.signature_valid") : MOSAICL(@"library.detail.signature_invalid")];
+    [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.dependencies")
+                             value:MOSAICLF(@"library.detail.dependency_counts_format",
                                              (long)summary.forwardCount,
                                              (long)summary.compatibilityCount,
-                                             (long)summary.guestCount]];
+                                             (long)summary.guestCount)];
     if (self.entry.launchCount > 0) {
-        [self addTechnicalRowWithTitle:@"Durata media"
-                                 value:[NSString stringWithFormat:@"%.1f s", self.entry.averageExecutionTime]];
+        [self addTechnicalRowWithTitle:MOSAICL(@"library.detail.average_duration")
+                                 value:MOSAICLF(@"library.detail.seconds_format", self.entry.averageExecutionTime)];
     }
 }
 
@@ -428,64 +429,64 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)toolsTapped {
     UIAlertController* menu = [UIAlertController
-        alertControllerWithTitle:@"Strumenti"
-                         message:@"Azioni avanzate per questa applicazione"
+        alertControllerWithTitle:MOSAICL(@"library.detail.tools")
+                         message:MOSAICL(@"library.detail.advanced_actions_for_this_application")
                   preferredStyle:UIAlertControllerStyleActionSheet];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Dipendenze"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.dependencies")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self dependenciesTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Log"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.log")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self logsTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Dati app"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.app_data")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self dataTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Profilo compatibilità"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.compatibility_profile")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self profileTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Esporta report compatibilità"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.export_compatibility_report")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self reportTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Esporta pacchetto diagnostico"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.export_diagnostic_bundle")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self diagnosticTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Condividi bundle"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.share_bundle")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self shareTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Copia ID bundle"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.copy_bundle_id")
                                              style:UIAlertActionStyleDefault
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self copyTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Elimina app"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.delete_app")
                                              style:UIAlertActionStyleDestructive
                                            handler:^(UIAlertAction* action) {
         (void)action;
         [self deleteTapped];
     }]];
-    [menu addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [menu addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                              style:UIAlertActionStyleCancel
                                            handler:nil]];
     if (menu.popoverPresentationController != nil) {
@@ -508,7 +509,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.buildingAOT = YES;
     self.buildAOTButton.enabled = NO;
     UIButtonConfiguration* configuration = self.buildAOTButton.configuration;
-    configuration.title = @"Generazione in corso…";
+    configuration.title = MOSAICL(@"library.detail.generating");
     configuration.image = nil;
     self.buildAOTButton.configuration = configuration;
 
@@ -520,16 +521,16 @@ NS_ASSUME_NONNULL_BEGIN
             self.buildingAOT = NO;
             self.buildAOTButton.enabled = YES;
             UIButtonConfiguration* current = self.buildAOTButton.configuration;
-            current.title = @"Prepara AOT";
+            current.title = MOSAICL(@"library.detail.prepare_aot");
             current.image = [UIImage systemImageNamed:@"hammer.fill"];
             self.buildAOTButton.configuration = current;
 
             if (!ok) {
                 UIAlertController* alert = [UIAlertController
-                    alertControllerWithTitle:@"Generazione AOT non riuscita"
+                    alertControllerWithTitle:MOSAICL(@"library.detail.aot_generation_failed")
                                      message:buildError.localizedDescription
                               preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                           style:UIAlertActionStyleCancel
                                                         handler:nil]];
                 [self presentViewController:alert animated:YES completion:nil];
@@ -538,17 +539,17 @@ NS_ASSUME_NONNULL_BEGIN
 
             [self hideBuildAOTButton];
             self.runButton.enabled = YES;
-            self.statusValueLabel.text = @"Pronta (AOT)";
+            self.statusValueLabel.text = MOSAICL(@"library.detail.ready_aot");
             self.statusValueLabel.textColor = UIColor.systemGreenColor;
             if (self.delegate) {
                 [self.delegate detailSheet:self didFinishAOTBuild:self.entry];
             }
 
             UIAlertController* alert = [UIAlertController
-                alertControllerWithTitle:@"Immagine AOT generata"
-                                 message:@"L'app è ora pronta per l'esecuzione."
+                alertControllerWithTitle:MOSAICL(@"library.detail.aot_image_generated")
+                                 message:MOSAICL(@"library.detail.the_app_is_now_ready_to_run")
                           preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+            [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                       style:UIAlertActionStyleCancel
                                                     handler:nil]];
             [self presentViewController:alert animated:YES completion:nil];
@@ -559,7 +560,7 @@ NS_ASSUME_NONNULL_BEGIN
 #pragma mark - Compatibility and diagnostics
 
 - (void)analyzeTapped {
-    [self runRuntimeOperationWithTitle:@"Analisi compatibilità"
+    [self runRuntimeOperationWithTitle:MOSAICL(@"library.detail.compatibility_analysis")
                                 worker:^id _Nullable(NSError** error) {
         return MOSAICAnalyzeCompatibility(
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
@@ -571,25 +572,25 @@ NS_ASSUME_NONNULL_BEGIN
         NSMutableString* message = [NSMutableString stringWithFormat:
             @"%@ · %@\n%@\n\n%@",
             state,
-            report[@"architecture"] ?: @"Architettura sconosciuta",
+            report[@"architecture"] ?: MOSAICL(@"library.detail.architecture_unknown"),
             [self formattedGeneratedAt:report[@"generatedAt"]],
-            report[@"reason"] ?: @"Nessuna motivazione disponibile"];
+            report[@"reason"] ?: MOSAICL(@"library.detail.no_reason")];
         NSString* profile = report[@"profileID"];
         if (profile.length > 0) {
-            [message appendFormat:@"\nProfilo: %@", profile];
+            [message appendFormat:@"\n%@", MOSAICLF(@"library.detail.profile_format", profile)];
         } else {
-            [message appendString:@"\nProfilo: nessuna corrispondenza"];
+            [message appendFormat:@"\n%@", MOSAICL(@"library.detail.profile_no_match")];
         }
-        [message appendFormat:@"\n\nIngresso: %@ · Firma: %@ · AOT: %@",
-            [report[@"hasEntryPoint"] boolValue] ? @"presente" : @"mancante",
-            [report[@"hasCodeSignature"] boolValue] ? @"presente" : @"mancante",
+        [message appendFormat:@"\n\n%@", MOSAICLF(@"library.detail.entry_signature_aot_format",
+            [report[@"hasEntryPoint"] boolValue] ? MOSAICL(@"library.detail.present") : MOSAICL(@"library.detail.missing"),
+            [report[@"hasCodeSignature"] boolValue] ? MOSAICL(@"library.detail.present") : MOSAICL(@"library.detail.missing"),
             [report[@"aotImagePresent"] boolValue] ?
-                [NSString stringWithFormat:@"presente (%@)",
-                    [MOSAICLibraryManager formattedSize:[report[@"aotImageSize"] unsignedLongLongValue]]]
-                : @"non generata"];
+                MOSAICLF(@"library.detail.present_size_format",
+                    [MOSAICLibraryManager formattedSize:[report[@"aotImageSize"] unsignedLongLongValue]])
+                : MOSAICL(@"library.detail.not_generated"))];
         NSDictionary* dependencySummary = report[@"dependencySummary"];
         if (dependencySummary.count > 0) {
-            [message appendString:@"\n\nDipendenze per categoria:"];
+            [message appendFormat:@"\n\n%@", MOSAICL(@"library.detail.dependencies_by_category")];
             for (NSString* key in [dependencySummary.allKeys sortedArrayUsingSelector:
                                    @selector(localizedCaseInsensitiveCompare:)]) {
                 [message appendFormat:@"\n• %@: %@", key, dependencySummary[key]];
@@ -597,52 +598,52 @@ NS_ASSUME_NONNULL_BEGIN
         }
         NSArray* findings = report[@"findings"];
         if (findings.count > 0) {
-            [message appendString:@"\n\nRisultati:\n"];
+            [message appendFormat:@"\n\n%@\n", MOSAICL(@"library.detail.findings")];
             for (NSString* finding in findings) [message appendFormat:@"• %@\n", finding];
         }
-        [self showAlertWithTitle:@"Compatibilità" message:message];
+        [self showAlertWithTitle:MOSAICL(@"settings.compatibility.title") message:message];
     }];
 }
 
 - (void)planTapped {
-    [self runRuntimeOperationWithTitle:@"Piano di esecuzione"
+    [self runRuntimeOperationWithTitle:MOSAICL(@"library.detail.execution_plan")
                                 worker:^id _Nullable(NSError** error) {
         return MOSAICExecutionPlanForBundle(
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* plan = (NSDictionary*)result;
         NSString* readiness = [plan[@"ready"] boolValue]
-            ? @"Pronto per l'avvio"
+            ? MOSAICL(@"library.detail.ready_to_launch")
             : ([plan[@"requiresPreparation"] boolValue]
-                   ? @"Preparazione richiesta"
-                   : @"Non pronto");
+                   ? MOSAICL(@"library.detail.state.preparation")
+                   : MOSAICL(@"library.detail.not_ready"));
         NSMutableString* message = [NSMutableString stringWithFormat:
-            @"%@\n%@\nPreferenza: %@\n\n%@\n\n%@",
-            plan[@"providerName"] ?: @"Nessun provider",
+            @"%@\n%@\n%@\n\n%@\n\n%@",
+            plan[@"providerName"] ?: MOSAICL(@"library.detail.no_provider"),
             readiness,
-            plan[@"requestedPreference"] ?: @"Auto",
-            plan[@"nextAction"] ?: @"Nessuna azione suggerita.",
-            plan[@"rationale"] ?: @"Nessuna motivazione disponibile"];
-        [message appendFormat:@"\n\nGenerato %@ · JIT %@",
+            MOSAICLF(@"library.detail.preference_format", plan[@"requestedPreference"] ?: MOSAICL(@"library.detail.auto")),
+            plan[@"nextAction"] ?: MOSAICL(@"library.detail.no_suggested_action"),
+            plan[@"rationale"] ?: MOSAICL(@"library.detail.no_reason")];
+        [message appendFormat:@"\n\n%@", MOSAICLF(@"library.detail.generated_jit_format",
             [self formattedGeneratedAt:plan[@"generatedAt"]],
-            [plan[@"usesJIT"] boolValue] ? @"attivo" : @"disattivato"];
+            [plan[@"usesJIT"] boolValue] ? MOSAICL(@"library.detail.active") : MOSAICL(@"library.detail.disabled"))];
         NSDictionary* analysis = plan[@"analysis"];
         if (analysis.count > 0) {
-            [message appendFormat:@"\nCompatibilità: %@ · %@",
+            [message appendFormat:@"\n%@", MOSAICLF(@"library.detail.compatibility_format",
                 [self localizedCompatibilityState:analysis[@"state"]],
-                analysis[@"architecture"] ?: @"architettura sconosciuta"];
+                analysis[@"architecture"] ?: MOSAICL(@"library.detail.unknown_architecture"))];
         }
         NSArray* candidates = plan[@"candidates"];
         if (candidates.count > 0) {
-            [message appendString:@"\n\nProvider disponibili:\n"];
+            [message appendFormat:@"\n\n%@\n", MOSAICL(@"library.detail.available_providers")];
             for (NSDictionary* candidate in candidates) {
                 NSString* availability = [candidate[@"available"] boolValue]
-                    ? ([candidate[@"prepared"] boolValue] ? @"pronto" : @"da preparare")
-                    : @"non disponibile";
+                    ? ([candidate[@"prepared"] boolValue] ? MOSAICL(@"library.detail.provider_ready") : MOSAICL(@"library.detail.provider_needs_preparation"))
+                    : MOSAICL(@"library.detail.provider_unavailable");
                 [message appendFormat:@"• %@ — %@%@%@\n", candidate[@"name"],
                     availability,
-                    [candidate[@"fileBackedExec"] boolValue] ? @" · file-backed" : @"",
-                    [candidate[@"jitEnabled"] boolValue] ? @" · JIT" : @""];
+                    [candidate[@"fileBackedExec"] boolValue] ? MOSAICL(@"library.detail.file_backed_suffix") : @"",
+                    [candidate[@"jitEnabled"] boolValue] ? MOSAICL(@"library.detail.jit_suffix") : @""];
             }
         }
         self.statusValueLabel.text = readiness;
@@ -651,26 +652,26 @@ NS_ASSUME_NONNULL_BEGIN
             : ([plan[@"requiresPreparation"] boolValue]
                    ? UIColor.systemOrangeColor
                    : UIColor.systemRedColor);
-        [self showAlertWithTitle:@"Piano di esecuzione" message:message];
+        [self showAlertWithTitle:MOSAICL(@"library.detail.execution_plan") message:message];
     }];
 }
 
 - (void)dependenciesTapped {
-    [self runRuntimeOperationWithTitle:@"Dipendenze"
+    [self runRuntimeOperationWithTitle:MOSAICL(@"library.detail.dependencies")
                                 worker:^id _Nullable(NSError** error) {
         return MOSAICAnalyzeCompatibility(
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSArray* records = [(NSDictionary*)result objectForKey:@"dependencyRecords"];
         if (records.count == 0) {
-            [self showAlertWithTitle:@"Dipendenze" message:@"Nessuna dipendenza rilevata."];
+            [self showAlertWithTitle:MOSAICL(@"library.detail.dependencies") message:MOSAICL(@"library.detail.no_dependencies_detected")];
             return;
         }
         NSMutableString* message = [NSMutableString string];
         for (NSDictionary* record in records) {
             [message appendFormat:@"%@\n%@\n\n", record[@"installName"], record[@"disposition"]];
         }
-        [self showAlertWithTitle:@"Dipendenze" message:message];
+        [self showAlertWithTitle:MOSAICL(@"library.detail.dependencies") message:message];
     }];
 }
 
@@ -699,8 +700,8 @@ NS_ASSUME_NONNULL_BEGIN
             self.quickActionsStack.userInteractionEnabled = YES;
             self.toolsButton.enabled = YES;
             if (result == nil) {
-                [self showAlertWithTitle:[NSString stringWithFormat:@"%@ non riuscita", title]
-                                 message:error.localizedDescription ?: @"Errore sconosciuto."];
+                [self showAlertWithTitle:MOSAICLF(@"library.detail.operation_failed_format", title)
+                                 message:error.localizedDescription ?: MOSAICL(@"settings.core.unknown_error")];
                 return;
             }
             completion(result);
@@ -718,22 +719,22 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (NSString*)localizedCompatibilityState:(NSString*)state {
-    if ([state isEqualToString:@"Ready"]) return @"Pronta";
-    if ([state isEqualToString:@"Preparation required"]) return @"Preparazione richiesta";
-    if ([state isEqualToString:@"Experimental"]) return @"Sperimentale";
-    if ([state isEqualToString:@"Unsupported"]) return @"Non supportata";
-    return state.length > 0 ? state : @"Sconosciuto";
+    if ([state isEqualToString:@"Ready"]) return MOSAICL(@"library.detail.state.ready");
+    if ([state isEqualToString:@"Preparation required"]) return MOSAICL(@"library.detail.state.preparation");
+    if ([state isEqualToString:@"Experimental"]) return MOSAICL(@"library.detail.state.experimental");
+    if ([state isEqualToString:@"Unsupported"]) return MOSAICL(@"library.detail.state.unsupported");
+    return state.length > 0 ? state : MOSAICL(@"diagnostics.thermal.unknown");
 }
 
 - (NSString*)formattedGeneratedAt:(NSString*)timestamp {
-    if (timestamp.length == 0) return @"aggiornato ora";
+    if (timestamp.length == 0) return MOSAICL(@"library.detail.state.updated_now");
     NSISO8601DateFormatter* isoFormatter = [[NSISO8601DateFormatter alloc] init];
     NSDate* date = [isoFormatter dateFromString:timestamp];
-    if (!date) return [NSString stringWithFormat:@"aggiornato %@", timestamp];
+    if (!date) return MOSAICLF(@"library.detail.updated_format", timestamp);
     NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
     formatter.dateStyle = NSDateFormatterShortStyle;
     formatter.timeStyle = NSDateFormatterShortStyle;
-    return [NSString stringWithFormat:@"aggiornato %@", [formatter stringFromDate:date]];
+    return MOSAICLF(@"library.detail.updated_format", [formatter stringFromDate:date]);
 }
 
 - (void)logsTapped {
@@ -743,17 +744,17 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)dataTapped {
     NSURL* dataURL = [MOSAICLibraryManager.sharedManager appDataDirectoryForEntry:self.entry create:YES];
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Dati app"
-        message:[NSString stringWithFormat:@"Ambiente isolato:\n%@", dataURL.path]
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"library.detail.app_data")
+        message:MOSAICLF(@"library.detail.app_data_path_format", dataURL.path)
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Chiudi" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Resetta dati" style:UIAlertActionStyleDestructive
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.close") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.detail.reset_data") style:UIAlertActionStyleDestructive
         handler:^(UIAlertAction* action) {
             (void)action;
             NSError* error = nil;
             BOOL ok = [MOSAICLibraryManager.sharedManager resetAppDataForEntry:self.entry error:&error];
-            [self showAlertWithTitle:ok ? @"Dati resettati" : @"Reset non riuscito"
-                             message:ok ? @"L'ambiente isolato è stato ricreato vuoto."
+            [self showAlertWithTitle:ok ? MOSAICL(@"settings.library.dialog.data_reset") : MOSAICL(@"settings.library.dialog.reset_failed")
+                             message:ok ? MOSAICL(@"library.detail.data_reset_message")
                                        : error.localizedDescription];
         }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -766,8 +767,8 @@ NS_ASSUME_NONNULL_BEGIN
         NSString* markdown = MOSAICCompatibilityMarkdownForBundle(bundlePath, &error);
         if (markdown == nil) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self showAlertWithTitle:@"Report non disponibile"
-                                 message:error.localizedDescription ?: @"Analisi non riuscita."];
+                [self showAlertWithTitle:MOSAICL(@"library.detail.report_unavailable")
+                                 message:error.localizedDescription ?: MOSAICL(@"library.detail.analysis_failed")];
             });
             return;
         }
@@ -794,8 +795,8 @@ NS_ASSUME_NONNULL_BEGIN
         NSDictionary* plan = MOSAICExecutionPlanForBundle(bundlePath, &error);
         if (report == nil || plan == nil) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self showAlertWithTitle:@"Pacchetto non disponibile"
-                                 message:error.localizedDescription ?: @"Analisi non riuscita."];
+                [self showAlertWithTitle:MOSAICL(@"library.detail.package_unavailable")
+                                 message:error.localizedDescription ?: MOSAICL(@"library.detail.analysis_failed")];
             });
             return;
         }
@@ -850,17 +851,17 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)profileTapped {
-    [self runRuntimeOperationWithTitle:@"Profilo compatibilità"
+    [self runRuntimeOperationWithTitle:MOSAICL(@"library.detail.compatibility_profile")
                                 worker:^id _Nullable(NSError** error) {
         return MOSAICAnalyzeCompatibility(
             [MOSAICLibraryManager.sharedManager bundleURLForEntry:self.entry].path, error);
     } completion:^(id result) {
         NSDictionary* report = (NSDictionary*)result;
         NSString* profile = report[@"profileID"];
-        [self showAlertWithTitle:@"Profilo compatibilità"
+        [self showAlertWithTitle:MOSAICL(@"library.detail.compatibility_profile")
                          message:profile.length > 0
-                             ? [NSString stringWithFormat:@"Profilo applicato: %@", profile]
-                             : @"Nessun profilo dichiarativo corrisponde a questa app. Mosaic usa il percorso generico e segnala lo stato sperimentale."];
+                             ? MOSAICLF(@"library.detail.applied_profile_format", profile)
+                             : MOSAICL(@"library.detail.no_profile_match")];
     }];
 }
 
@@ -868,7 +869,7 @@ NS_ASSUME_NONNULL_BEGIN
     UIAlertController* alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                               style:UIAlertActionStyleDefault
                                             handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -904,16 +905,16 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)deleteTapped {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Elimina app"
+        alertControllerWithTitle:MOSAICL(@"library.detail.delete_app")
                          message:[NSString stringWithFormat:
                              @"Vuoi rimuovere \"%@\" dalla libreria? Il bundle verrà "
                               "cancellato dal dispositivo.",
                              self.entry.name]
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.delete")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;

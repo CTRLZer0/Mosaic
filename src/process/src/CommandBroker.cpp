@@ -15,6 +15,15 @@
 namespace mosaic::process {
 namespace {
 
+bool pathWithin(const std::filesystem::path& root, const std::filesystem::path& child) {
+    auto left = root.begin();
+    auto right = child.begin();
+    for (; left != root.end(); ++left, ++right) {
+        if (right == child.end() || *left != *right) return false;
+    }
+    return true;
+}
+
 bool validEnvKey(std::string_view key) {
     if (key.empty()) return false;
     const auto first = static_cast<unsigned char>(key.front());
@@ -60,6 +69,13 @@ int CommandBroker::runC(void* context, const MosaicBrokerRequest* request) {
     }
 
     CommandEnvironment environment = broker->baseEnvironment_;
+    // Normalize the sandbox root before comparing provider-supplied native
+    // paths. On Darwin `/var` and `/tmp` commonly canonicalize through
+    // `/private`, and comparing mixed spellings would misclassify an in-root
+    // cwd as a guest path and prefix the root twice.
+    std::error_code rootError;
+    const auto canonicalRoot = std::filesystem::weakly_canonical(environment.root, rootError);
+    if (!rootError && !canonicalRoot.empty()) environment.root = canonicalRoot;
     if (request->envp != nullptr) {
         environment.variables.clear();
         for (size_t index = 0; request->envp[index] != nullptr && index < 4096; ++index) {
@@ -71,13 +87,25 @@ int CommandBroker::runC(void* context, const MosaicBrokerRequest* request) {
         }
     }
     if (request->cwd != nullptr && *request->cwd != '\0') {
-        // cwd supplied by a shell/runtime is a guest path; never accept it as
-        // an unchecked native path.
-        const std::string cwd(request->cwd);
-        std::filesystem::path requested(cwd);
-        environment.cwd = requested.is_absolute()
-            ? environment.root / requested.relative_path()
-            : environment.cwd / requested;
+        // Providers normally return a guest cwd (for example `/src`), but some
+        // in-process runtimes must keep a real host cwd so their own filesystem
+        // APIs can validate it. Accept that native spelling only when it is
+        // already contained by the broker root; otherwise treat an absolute
+        // path as guest-root-relative. This prevents double-prefixing the VFS
+        // root while keeping arbitrary native paths sandboxed.
+        const std::filesystem::path requested(request->cwd);
+        std::error_code cwdError;
+        const auto canonicalRequested = requested.is_absolute()
+            ? std::filesystem::weakly_canonical(requested, cwdError)
+            : std::filesystem::path{};
+        if (requested.is_absolute() && !cwdError &&
+            pathWithin(environment.root, canonicalRequested)) {
+            environment.cwd = canonicalRequested;
+        } else if (requested.is_absolute()) {
+            environment.cwd = environment.root / requested.relative_path();
+        } else {
+            environment.cwd = environment.cwd / requested;
+        }
     }
 
     const std::string_view input = request->stdin_bytes == nullptr

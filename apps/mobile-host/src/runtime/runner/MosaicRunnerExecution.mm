@@ -16,6 +16,11 @@
 
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
+#import "MosaicLocalization.h"
+
+extern "C" int32_t mosaic_stikjit_enable_for_process(
+    int32_t targetPID, const char* pairingPath,
+    const char* armedMarkerPath, const char* resultMarkerPath);
 
 #if TARGET_OS_IOS
 
@@ -73,6 +78,15 @@ NSBundle* EmbeddedRunnerBundle(NSString* identifier) {
     return nil;
 }
 
+dispatch_queue_t MosaicStikJITQueue() {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("dev.mosaic.stikjit.serial", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
 BOOL SafeEnvironmentToken(const char* raw, NSString** output) {
     if (raw == nullptr || raw[0] == '\0' || output == nullptr) return NO;
     NSString* value = [NSString stringWithUTF8String:raw];
@@ -84,21 +98,40 @@ BOOL SafeEnvironmentToken(const char* raw, NSString** output) {
     return YES;
 }
 
+void DeliverCompleteOutputLines(NSData* delta,
+                                NSMutableData* carry,
+                                BOOL* sawFatalSignal,
+                                void (^outputHandler)(NSString* line)) {
+    if (delta.length == 0 || carry == nil) return;
+    [carry appendData:delta];
+    const uint8_t* bytes = static_cast<const uint8_t*>(carry.bytes);
+    NSUInteger consumed = 0;
+    for (NSUInteger index = 0; index < carry.length; ++index) {
+        if (bytes[index] != '\n') continue;
+        NSData* lineData = [carry subdataWithRange:NSMakeRange(consumed, index - consumed)];
+        NSString* line = [[NSString alloc] initWithData:lineData encoding:NSUTF8StringEncoding];
+        if ([line hasSuffix:@"\r"]) line = [line substringToIndex:line.length - 1];
+        if (line.length > 0) {
+            if (sawFatalSignal != nullptr &&
+                [line rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
+                *sawFatalSignal = YES;
+            }
+            if (outputHandler != nil) outputHandler(line);
+        }
+        consumed = index + 1;
+    }
+    if (consumed > 0) [carry replaceBytesInRange:NSMakeRange(0, consumed) withBytes:nullptr length:0];
+}
+
 void AppendOutputDelta(NSData* output,
                        NSUInteger* offset,
+                       NSMutableData* carry,
                        BOOL* sawFatalSignal,
                        void (^outputHandler)(NSString* line)) {
     if (offset == nullptr || output.length <= *offset) return;
     NSData* delta = [output subdataWithRange:NSMakeRange(*offset, output.length - *offset)];
     *offset = output.length;
-    NSString* text = [[NSString alloc] initWithData:delta encoding:NSUTF8StringEncoding];
-    if (text.length == 0) return;
-    if (sawFatalSignal != nullptr &&
-        [text rangeOfString:@"[MosaicRunner] guest fatal signal:"].location != NSNotFound) {
-        *sawFatalSignal = YES;
-    }
-    if (outputHandler != nil)
-        outputHandler([text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]);
+    DeliverCompleteOutputLines(delta, carry, sawFatalSignal, outputHandler);
 }
 
 }  // namespace
@@ -146,8 +179,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSURL* groupURL = [fileManager
         containerURLForSecurityApplicationGroupIdentifier:lease.appGroupIdentifier];
     if (groupURL == nil) {
-        result.title = @"Runner AOT non disponibile";
-        result.message = @"Il contenitore della runner slot non è accessibile.";
+        result.title = MOSAICL(@"runtime.runner.aot_runner_unavailable");
+        result.message = @"The runner slot container is not accessible.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
@@ -165,8 +198,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSError* error = nil;
     if (![fileManager createDirectoryAtURL:requestDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
         ![fileManager createDirectoryAtURL:responseDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
-        result.title = @"Preparazione runner fallita";
-        result.message = error.localizedDescription ?: @"Creazione del transport slot fallita.";
+        result.title = MOSAICL(@"runtime.runner.runner_preparation_failed");
+        result.message = error.localizedDescription ?: @"Transport slot creation failed.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
@@ -174,8 +207,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
 
     NSBundle* pluginBundle = EmbeddedRunnerBundle(lease.extensionIdentifier);
     if (pluginBundle == nil || ![pluginBundle.bundleIdentifier isEqualToString:lease.extensionIdentifier]) {
-        result.title = @"Runner AOT non installato";
-        result.message = [NSString stringWithFormat:@"Runner Slot%lu (%@) non presente nel bundle mobile.",
+        result.title = MOSAICL(@"runtime.runner.aot_runner_not_installed");
+        result.message = [NSString stringWithFormat:@"Runner Slot%lu (%@) is not present in the mobile bundle.",
             (unsigned long)lease.slotIndex, lease.extensionIdentifier];
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
@@ -184,8 +217,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
 
     NSExtension* extension = [NSExtension extensionWithIdentifier:lease.extensionIdentifier error:&error];
     if (extension == nil) {
-        result.title = @"Runner AOT non disponibile";
-        result.message = error.localizedDescription ?: @"Impossibile aprire l'estensione della slot.";
+        result.title = MOSAICL(@"runtime.runner.aot_runner_unavailable");
+        result.message = error.localizedDescription ?: @"Unable to open the slot extension.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
@@ -210,12 +243,25 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     if (SafeEnvironmentToken(getenv("MOSAIC_AUTOTEST_QT_STYLE"), &token))
         guestEnvironment[@"QT_STYLE_OVERRIDE"] = token;
     if (guestEnvironment.count > 0) requestInfo[@"guestEnvironment"] = guestEnvironment;
+    // Never request JIT for normal App Extension guest execution. The runner
+    // path is intentionally file-backed/AOT; JIT remains an explicit diagnostic
+    // facility and must be opted into separately by the dedicated test harness.
+    const BOOL jitProbeRequested =
+        getenv("MOSAIC_ENABLE_APPEX_JIT_DIAGNOSTIC") != NULL &&
+        getenv("MOSAIC_AUTOTEST_JIT_PROBE") != NULL;
+    const BOOL jitExternalRelay = jitProbeRequested &&
+        getenv("MOSAIC_AUTOTEST_JIT_EXTERNAL_RELAY") != NULL;
+    if (jitProbeRequested) {
+        requestInfo[@"jitProbe"] = @YES;
+        requestInfo[@"jitDiagnosticAllowed"] = @YES;
+    }
+    if (jitExternalRelay) requestInfo[@"jitRelay"] = @"external";
 
     item.userInfo = requestInfo;
     NSUUID* request = [extension beginExtensionRequestWithInputItems:@[item] error:&error];
     if (request == nil) {
-        result.title = @"Avvio runner fallito";
-        result.message = error.localizedDescription ?: @"La richiesta NSExtension è fallita.";
+        result.title = MOSAICL(@"runtime.runner.runner_launch_failed");
+        result.message = error.localizedDescription ?: @"The NSExtension request failed.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICRecycleRunnerLease(lease, outputHandler);
         return result;
@@ -228,18 +274,20 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSString* lastPhase = nil;
     NSDate* runningSince = nil;
     NSUInteger outputOffset = 0;
+    NSMutableData* outputCarry = [NSMutableData data];
     BOOL sawFatalSignal = NO;
+    BOOL jitActivationStarted = NO;
 
     while ([deadline timeIntervalSinceNow] > 0.0) {
         NSData* output = [NSData dataWithContentsOfURL:outputURL];
-        AppendOutputDelta(output, &outputOffset, &sawFatalSignal, outputHandler);
+        AppendOutputDelta(output, &outputOffset, outputCarry, &sawFatalSignal, outputHandler);
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
 
         if (sawFatalSignal && (response == nil || [response[@"state"] isEqualToString:@"progress"])) {
             result.inputKey = requestID;
             result.ran = NO;
-            result.title = @"Guest crash rilevato";
-            result.message = @"Il runner ha registrato un segnale fatale; l'output è stato acquisito prima della sanitizzazione della slot.";
+            result.title = MOSAICL(@"runtime.runner.guest_crash_detected");
+            result.message = @"The runner recorded a fatal signal; output was captured before slot sanitization.";
             result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
             [fileManager removeItemAtURL:responseURL error:nil];
             [fileManager removeItemAtURL:requestDirectory error:nil];
@@ -252,6 +300,39 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
             if (![state isEqualToString:@"progress"]) break;
             lastProgress = response;
             NSString* phase = response[@"phase"];
+            if (jitProbeRequested && !jitExternalRelay &&
+                [phase isEqualToString:@"jit-wait"] && !jitActivationStarted) {
+                NSNumber* runnerPID = response[@"runnerPID"];
+                if (runnerPID.intValue > 0) {
+                    jitActivationStarted = YES;
+                    NSURL* armedURL = [requestDirectory URLByAppendingPathComponent:@"jit-armed"];
+                    NSURL* jitResultURL = [requestDirectory URLByAppendingPathComponent:@"jit-result"];
+                    [fileManager removeItemAtURL:armedURL error:nil];
+                    [fileManager removeItemAtURL:jitResultURL error:nil];
+                    NSString* pairingPath = [NSHomeDirectory()
+                        stringByAppendingPathComponent:@"Documents/StikJIT/pairingFile.plist"];
+                    if (![fileManager fileExistsAtPath:pairingPath]) {
+                        [@"error: pairing file missing\n" writeToURL:jitResultURL
+                            atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    } else {
+                        const int32_t targetPID = runnerPID.intValue;
+                        if (outputHandler != nil) {
+                            outputHandler([NSString stringWithFormat:
+                                @"[MosaicJIT] attivazione StikJIT per Runner PID %d…", targetPID]);
+                        }
+                        NSString* armedPath = armedURL.path;
+                        NSString* resultPath = jitResultURL.path;
+                        dispatch_async(MosaicStikJITQueue(), ^{
+                            const int32_t status = mosaic_stikjit_enable_for_process(
+                                targetPID, pairingPath.UTF8String, armedPath.UTF8String, resultPath.UTF8String);
+                            if (outputHandler != nil) {
+                                outputHandler([NSString stringWithFormat:
+                                    @"[MosaicJIT] sessione PID %d terminata con stato %d", targetPID, status]);
+                            }
+                        });
+                    }
+                }
+            }
             if (![phase isEqualToString:lastPhase]) {
                 lastPhase = phase;
                 if (![phase isEqualToString:@"running"] && outputHandler != nil &&
@@ -263,7 +344,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                 if (-[runningSince timeIntervalSinceNow] >= preparedBundle.startupGracePeriod) {
                     result.ran = YES;
                     result.remainsRunning = YES;
-                    result.title = @"Guest avviato";
+                    result.title = MOSAICL(@"runtime.runner.guest_launched");
                     result.message = [NSString stringWithFormat:
                         @"Entry point attivo in Runner Slot%lu generation %llu.",
                         (unsigned long)lease.slotIndex,
@@ -295,9 +376,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
                             if (delta.length > 0) {
                                 lastGrowth = [NSDate date];
-                                NSString* text = [[NSString alloc] initWithData:delta encoding:NSUTF8StringEncoding];
-                                if (outputHandler != nil && text.length > 0)
-                                    outputHandler([text stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]);
+                                DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
                             }
 
                             NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
@@ -311,11 +390,12 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                                 MOSAICGuestLaunchResult* terminal = [[MOSAICGuestLaunchResult alloc] init];
                                 terminal.inputKey = requestID;
                                 terminal.ran = identityMatches && [state[@"state"] isEqualToString:@"completed"];
-                                terminal.title = identityMatches ? (state[@"title"] ?: @"Guest terminato")
-                                    : @"Risposta runner scartata";
+                                terminal.title = identityMatches ? (state[@"title"] ?: MOSAICL(@"runtime.guest_terminated"))
+                                    : @"Runner Response Discarded";
                                 terminal.message = identityMatches ? (state[@"message"] ?: @"")
                                     : @"Slot/generation della risposta terminale non corrispondono alla lease.";
                                 terminal.duration = [state[@"duration"] doubleValue];
+                                terminal.exitCode = [state[@"exitCode"] integerValue];
                                 if (outputHandler != nil) {
                                     outputHandler([NSString stringWithFormat:
                                         @"[MosaicRunner] stato finale Slot%lu/g%llu: %@%@",
@@ -338,8 +418,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                                 terminal.inputKey = requestID;
                                 terminal.ran = NO;
                                 terminal.remainsRunning = NO;
-                                terminal.title = @"Supervisione runner persa";
-                                terminal.message = @"Heartbeat assente: la terminazione del processo non è dimostrabile, quindi la slot resta in quarantena.";
+                                terminal.title = MOSAICL(@"runtime.runner.runner_supervision_lost");
+                                terminal.message = @"Heartbeat missing: process termination cannot be proven, so the slot remains quarantined.";
                                 terminal.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
                                 if (outputHandler != nil)
                                     outputHandler(@"[MosaicRunner] heartbeat perso; nessun riuso della sandbox finché la terminazione non è autorevole.");
@@ -359,8 +439,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                             MOSAICGuestLaunchResult* terminal = [[MOSAICGuestLaunchResult alloc] init];
                             terminal.inputKey = requestID;
                             terminal.ran = NO;
-                            terminal.title = @"Supervisione runner scaduta";
-                            terminal.message = @"Il guest non ha prodotto una terminazione autorevole entro la finestra di supervisione.";
+                            terminal.title = MOSAICL(@"runtime.runner.runner_supervision_timed_out");
+                            terminal.message = @"The guest did not produce an authoritative termination within the supervision window.";
                             terminal.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
                             if (terminationHandler != nil) terminationHandler(terminal);
                             MOSAICQuarantineRunnerLease(tailLease, outputHandler,
@@ -375,17 +455,17 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     }
 
     if (response == nil) {
-        result.title = @"Runner AOT in attesa";
-        result.message = @"La richiesta è partita ma non ha prodotto stato autorevole entro 180 secondi; slot in quarantena.";
+        result.title = MOSAICL(@"runtime.runner.aot_runner_waiting");
+        result.message = @"The request started but did not produce an authoritative state within 180 seconds; slot quarantined.";
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         MOSAICQuarantineRunnerLease(lease, outputHandler, @"timeout prima del primo stato runner");
         return result;
     }
 
     if ([response[@"state"] isEqualToString:@"progress"]) {
-        result.title = @"Runner AOT bloccato";
-        NSString* phase = lastProgress[@"phase"] ?: @"sconosciuta";
-        NSString* detail = lastProgress[@"message"] ?: @"Nessun dettaglio.";
+        result.title = MOSAICL(@"runtime.runner.aot_runner_blocked");
+        NSString* phase = lastProgress[@"phase"] ?: @"unknown";
+        NSString* detail = lastProgress[@"message"] ?: @"No details.";
         result.message = [NSString stringWithFormat:
             @"Timeout durante la fase '%@': %@. Slot in quarantena.", phase, detail];
         result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
@@ -408,6 +488,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSNumber* runnerDuration = response[@"duration"];
     result.duration = runnerDuration != nil ? runnerDuration.doubleValue
         : [[NSDate date] timeIntervalSinceDate:startedAt];
+    result.exitCode = [response[@"exitCode"] integerValue];
     [fileManager removeItemAtURL:responseURL error:nil];
     [fileManager removeItemAtURL:requestDirectory error:nil];
     if (identityMatches) MOSAICRecycleRunnerLease(lease, outputHandler);

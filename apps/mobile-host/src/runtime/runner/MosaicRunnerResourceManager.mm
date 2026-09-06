@@ -17,6 +17,7 @@
 #import "MosaicLaunch.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,7 +29,7 @@ static NSString* const kMosaicLegacyFocusOwner = @"process.legacy-focus";
 static NSError* MOSAICRunnerResourceError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runner.resources"
                                code:code
-                           userInfo:@{NSLocalizedDescriptionKey : message ?: @"Runner resource error"}];
+                           userInfo:@{NSLocalizedDescriptionKey : message ?: MOSAICL(@"errors.runner_resource")}];
 }
 
 @interface MOSAICRunnerResourceReservation ()

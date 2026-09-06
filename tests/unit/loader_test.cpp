@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include <mosaic/core/Status.h>
 #include <mosaic/loader/CodeSignature.h>
 #include <mosaic/loader/MachOLoader.h>
+#include <mosaic/loader/MachODependencyGraph.h>
 #include <mosaic/loader/MappedImage.h>
 
 #include "TestSupport.h"
@@ -77,13 +79,16 @@ int main(int argc, char** argv) try {
 
     mosaic::loader::MachOLoader loader;
     mosaic::loader::ImageInfo image;
-    auto status = loader.inspectImage(argv[0], image);
+    mosaic::loader::ImageInspectionStats inspection;
+    auto status = loader.inspectImage(argv[0], image, inspection);
     require(static_cast<bool>(status), status.message);
     require(image.type == mosaic::loader::ImageType::Executable,
             "test executable is recognized as MH_EXECUTE");
     require(!image.segments.empty(), "test executable exposes at least one segment");
     require(image.entryPointOffset.has_value(), "test executable exposes LC_MAIN");
     require(image.sliceSize > 0, "selected Mach-O slice has a size");
+    require(inspection.bytesRead < inspection.fileBytes,
+            "inspection avoids reading executable code and resource payloads");
 
     status = loader.loadImage(argv[0]);
     require(static_cast<bool>(status), status.message);
@@ -155,6 +160,13 @@ int main(int argc, char** argv) try {
     require(universalImage.sliceOffset == 28, "FAT loader selects the ARM64 slice");
     require(universalImage.type == mosaic::loader::ImageType::Executable,
             "selected FAT slice is parsed as an executable");
+    mosaic::loader::MappedImage universalMapping;
+    status = loader.materializeImage(universalFile.path().string(), 0, universalMapping);
+    require(static_cast<bool>(status), status.message);
+    require(universalMapping.bytes().size() == mapped.bytes().size() &&
+            universalMapping.entryPointAddress() == mapped.entryPointAddress() &&
+            universalMapping.info().exports.size() == image.exports.size(),
+            "bounded inspection and full materialization agree for FAT input");
     mosaic::loader::CodeSignatureInfo universalSignature;
     status = signatureVerifier.verify(universalFile.path().string(), universalImage,
                                       universalSignature);
@@ -251,6 +263,106 @@ int main(int argc, char** argv) try {
         require(static_cast<bool>(status), status.message);
         require(x86Image.architecture == mosaic::loader::Architecture::X86_64,
                 "universal x86-64-only image is recognized as X86_64");
+    }
+
+    // A large sparse payload with a distant export trie exercises bounded I/O
+    // without allocating/copying a large fixture or depending on timing.
+    {
+        constexpr uint32_t sliceSize = 128 * 1024 * 1024;
+        std::vector<uint8_t> header;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0U, 6U, 2U, 88U, 0U, 0U})
+            appendLittle32(header, value);
+        appendLittle32(header, 0x19); // LC_SEGMENT_64
+        appendLittle32(header, 72);
+        header.resize(56, 0); // segment name
+        for (auto value : {0U, 0U, sliceSize, 0U, 0U, 0U, sliceSize, 0U, 5U, 5U, 0U, 0U})
+            appendLittle32(header, value);
+        const std::vector<uint8_t> trie{0, 1, '_', 'x', 0, 6, 2, 0, 1, 0};
+        appendLittle32(header, 0x80000033); // LC_DYLD_EXPORTS_TRIE
+        appendLittle32(header, 16);
+        appendLittle32(header, sliceSize - static_cast<uint32_t>(trie.size()));
+        appendLittle32(header, static_cast<uint32_t>(trie.size()));
+        TemporaryFile sparse(header);
+        {
+            std::fstream file(sparse.path(), std::ios::binary | std::ios::in | std::ios::out);
+            file.seekp(sliceSize - trie.size());
+            file.write(reinterpret_cast<const char*>(trie.data()), trie.size());
+        }
+        mosaic::loader::ImageInfo sparseImage;
+        status = loader.inspectImage(sparse.path().string(), sparseImage, inspection);
+        require(static_cast<bool>(status), status.message);
+        require(inspection.fileBytes == sliceSize && inspection.bytesRead < 1024,
+                "128 MiB image inspection reads less than one KiB");
+        require(sparseImage.exports.size() == 1 && sparseImage.exports[0].name == "_x" &&
+                sparseImage.exports[0].imageOffset == 1,
+                "bounded inspection still parses the distant export trie");
+        require(sparseImage.segments[0].fileSize == sliceSize,
+                "segment bounds use full slice size, not header buffer size");
+
+        // FAT64 selection uses full file bounds despite only loading the table.
+        std::vector<uint8_t> fat;
+        for (auto value : {0xcafebabfU, 1U, 0x0100000cU, 0U, 0U, 4096U,
+                           0U, sliceSize, 12U, 0U}) appendBig32(fat, value);
+        TemporaryFile fatFile(fat);
+        {
+            std::fstream file(fatFile.path(), std::ios::binary | std::ios::in | std::ios::out);
+            file.seekp(4096);
+            file.write(reinterpret_cast<const char*>(header.data()), header.size());
+            file.seekp(4096ULL + sliceSize - trie.size());
+            file.write(reinterpret_cast<const char*>(trie.data()), trie.size());
+        }
+        status = loader.inspectImage(fatFile.path().string(), sparseImage, inspection);
+        require(static_cast<bool>(status), status.message);
+        require(sparseImage.sliceOffset == 4096 && sparseImage.exports.size() == 1 &&
+                inspection.bytesRead < 1024, "FAT64 retains slice-relative export offsets");
+        std::filesystem::resize_file(fatFile.path(), 4096 + sliceSize - 1);
+        status = loader.inspectImage(fatFile.path().string(), sparseImage);
+        require(status.code == mosaic::core::StatusCode::InvalidFormat,
+                "a FAT64 slice beyond physical file bounds is rejected");
+        std::filesystem::resize_file(sparse.path(), header.size());
+        status = loader.inspectImage(sparse.path().string(), sparseImage);
+        require(status.code == mosaic::core::StatusCode::InvalidFormat,
+                "thin segment beyond physical file bounds is rejected");
+    }
+
+    // Many root edges force node-vector growth while the importer is in use.
+    {
+        std::vector<uint8_t> leafHeader;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0U, 6U, 0U, 0U, 0U, 0U})
+            appendLittle32(leafHeader, value);
+        std::vector<std::unique_ptr<TemporaryFile>> leaves;
+        std::vector<uint8_t> commands;
+        const auto dependency = [&](uint32_t kind, const std::string& name) {
+            const uint32_t size = static_cast<uint32_t>((24 + name.size() + 1 + 7) & ~size_t{7});
+            const auto start = commands.size();
+            for (auto value : {kind, size, 24U, 0U, 0U, 0U}) appendLittle32(commands, value);
+            commands.insert(commands.end(), name.begin(), name.end());
+            commands.resize(start + size, 0);
+        };
+        for (int index = 0; index < 24; ++index) {
+            leaves.push_back(std::make_unique<TemporaryFile>(leafHeader));
+            dependency(0xc, leaves.back()->path().string());
+        }
+        dependency(0x8000001f, leaves.front()->path().string()); // reused re-export
+        dependency(0x80000018, leaves.front()->path().string() + ".missing"); // weak
+        dependency(0xc, "/System/Library/MosaicMissingTest.framework/MosaicMissingTest");
+        std::vector<uint8_t> rootHeader;
+        for (auto value : {0xfeedfacfU, 0x0100000cU, 0U, 2U, 27U,
+                           static_cast<uint32_t>(commands.size()), 0U, 0U})
+            appendLittle32(rootHeader, value);
+        rootHeader.insert(rootHeader.end(), commands.begin(), commands.end());
+        TemporaryFile root(rootHeader);
+        mosaic::loader::MachODependencyGraphResult graph;
+        mosaic::loader::MachODependencyResolver resolver({root.path().string(), {}, true});
+        status = mosaic::loader::MachODependencyGraph().build(root.path().string(), resolver, graph);
+        require(static_cast<bool>(status), status.message);
+        require(graph.nodes.size() == 25 && graph.edges.size() == 27 &&
+                graph.report.reusedNodes == 1 && graph.report.unresolvedWeakEdges == 1 &&
+                graph.report.externalSystemEdges == 1 && graph.report.unresolvedRequiredEdges == 0,
+                "graph expansion preserves reused, weak and external edges across reallocations");
+        require(graph.edges[24].kind == mosaic::loader::MachODependencyEdgeKind::Reexport &&
+                graph.edges[24].targetIndex == graph.edges[0].targetIndex,
+                "re-export edge retains its canonical target");
     }
 
     mosaic::loader::ImageInfo missing;

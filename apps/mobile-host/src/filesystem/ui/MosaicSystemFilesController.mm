@@ -12,8 +12,10 @@
 
 #import <QuickLook/QuickLook.h>
 
+#import "MosaicDesktopController.h"
 #import "MosaicLibrary.h"
 #import "MosaicVirtualFileSystem.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -21,6 +23,11 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     MosaicFilesViewModeGrid = 0,
     MosaicFilesViewModeList,
 };
+
+static BOOL MosaicNodeIsXcodeProject(MosaicVFSNode* node) {
+    NSString* ext = node.name.pathExtension.lowercaseString;
+    return [ext isEqualToString:@"xcodeproj"] || [ext isEqualToString:@"xcworkspace"];
+}
 
 @interface MosaicFilesCell : UICollectionViewCell
 @property(nonatomic, strong) UIImageView* iconView;
@@ -110,6 +117,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 @property(nonatomic, strong) NSMutableArray<NSString*>* forwardHistory;
 @property(nonatomic, assign) MosaicFilesViewMode viewMode;
 @property(nonatomic, strong, nullable) NSURL* previewURL;
+- (void)openXcodeProjectNode:(MosaicVFSNode*)node;
 @end
 
 @implementation MosaicSystemFilesController
@@ -135,7 +143,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.title = @"Files";
+    self.title = MOSAICL(@"system_app.files");
 
     [self buildToolbar];
     [self buildSidebar];
@@ -177,11 +185,11 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     self.toolbar.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:self.toolbar];
 
-    self.backButton = [self toolbarButton:@"chevron.left" action:@selector(goBack) label:@"Indietro"];
-    self.forwardButton = [self toolbarButton:@"chevron.right" action:@selector(goForward) label:@"Avanti"];
-    self.upButton = [self toolbarButton:@"arrow.up" action:@selector(goUp) label:@"Cartella superiore"];
-    self.viewModeButton = [self toolbarButton:@"list.bullet" action:@selector(toggleViewMode) label:@"Cambia vista"];
-    self.actionButton = [self toolbarButton:@"ellipsis.circle" action:NULL label:@"Azioni"];
+    self.backButton = [self toolbarButton:@"chevron.left" action:@selector(goBack) label:MOSAICL(@"common.back")];
+    self.forwardButton = [self toolbarButton:@"chevron.right" action:@selector(goForward) label:MOSAICL(@"settings.window.forward")];
+    self.upButton = [self toolbarButton:@"arrow.up" action:@selector(goUp) label:MOSAICL(@"files.browser.parent_folder")];
+    self.viewModeButton = [self toolbarButton:@"list.bullet" action:@selector(toggleViewMode) label:MOSAICL(@"files.browser.change_view")];
+    self.actionButton = [self toolbarButton:@"ellipsis.circle" action:NULL label:MOSAICL(@"files.browser.actions")];
     self.actionButton.showsMenuAsPrimaryAction = YES;
 
     UIStackView* navigation = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -273,7 +281,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.obscuresBackgroundDuringPresentation = NO;
     self.searchController.searchResultsUpdater = self;
-    self.searchController.searchBar.placeholder = @"Cerca nella cartella";
+    self.searchController.searchBar.placeholder = MOSAICL(@"files.browser.search_in_folder");
     self.navigationItem.searchController = self.searchController;
     self.definesPresentationContext = YES;
 
@@ -337,7 +345,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         [self.fileSystem childrenAtVirtualPath:self.currentVirtualPath error:&error];
     self.nodes = contents ?: @[];
     self.pathLabel.text = self.currentVirtualPath;
-    self.pathLabel.accessibilityLabel = [NSString stringWithFormat:@"Percorso %@", self.currentVirtualPath];
+    self.pathLabel.accessibilityLabel = MOSAICLF(@"files.browser.path_accessibility_format", self.currentVirtualPath);
     self.backButton.enabled = self.backHistory.count > 0;
     self.forwardButton.enabled = self.forwardHistory.count > 0;
     self.upButton.enabled = ![self.currentVirtualPath isEqualToString:@"/"];
@@ -432,8 +440,13 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 - (void)collectionView:(UICollectionView*)collectionView didSelectItemAtIndexPath:(NSIndexPath*)indexPath {
     (void)collectionView;
     MosaicVFSNode* node = self.filteredNodes[(NSUInteger)indexPath.item];
-    if (node.isDirectory) [self openVirtualPath:node.virtualPath];
-    else [self previewNode:node];
+    if (MosaicNodeIsXcodeProject(node)) {
+        [self openXcodeProjectNode:node];
+    } else if (node.isDirectory) {
+        [self openVirtualPath:node.virtualPath];
+    } else {
+        [self previewNode:node];
+    }
 }
 
 - (UIContextMenuConfiguration* _Nullable)collectionView:(UICollectionView*)collectionView
@@ -446,8 +459,17 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
                                                     actionProvider:^UIMenu* _Nullable(NSArray<UIMenuElement*>* suggested) {
         (void)suggested;
         NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
-        if (node.isDirectory) {
-            [actions addObject:[UIAction actionWithTitle:@"Apri"
+        if (MosaicNodeIsXcodeProject(node)) {
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.open_in_xcode")
+                                                   image:[UIImage systemImageNamed:@"hammer"]
+                                              identifier:nil
+                                                 handler:^(__kindof UIAction* action) {
+                (void)action;
+                [weakSelf openXcodeProjectNode:node];
+            }]];
+        }
+        if (node.isDirectory && !MosaicNodeIsXcodeProject(node)) {
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"common.open")
                                                    image:[UIImage systemImageNamed:@"folder"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -455,7 +477,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
                 [weakSelf openVirtualPath:node.virtualPath];
             }]];
         } else {
-            [actions addObject:[UIAction actionWithTitle:@"Anteprima"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.preview")
                                                    image:[UIImage systemImageNamed:@"eye"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -464,14 +486,14 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
             }]];
         }
         if (!node.isReadOnly && [weakSelf.fileSystem isWritableVirtualPath:node.virtualPath]) {
-            [actions addObject:[UIAction actionWithTitle:@"Rinomina"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.rename")
                                                    image:[UIImage systemImageNamed:@"pencil"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
                 (void)action;
                 [weakSelf promptRenameNode:node];
             }]];
-            UIAction* remove = [UIAction actionWithTitle:@"Elimina"
+            UIAction* remove = [UIAction actionWithTitle:MOSAICL(@"common.delete")
                                                    image:[UIImage systemImageNamed:@"trash"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -525,7 +547,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         return;
     }
 
-    UIAction* folder = [UIAction actionWithTitle:@"Nuova cartella"
+    UIAction* folder = [UIAction actionWithTitle:MOSAICL(@"files.browser.new_folder")
                                            image:[UIImage systemImageNamed:@"folder.badge.plus"]
                                       identifier:nil
                                          handler:^(__kindof UIAction* action) {
@@ -537,16 +559,16 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 
 - (void)promptCreateFolder {
     if (![self.fileSystem isWritableVirtualPath:self.currentVirtualPath]) return;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Nuova cartella"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.new_folder")
                                                                     message:self.currentVirtualPath
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
-        textField.placeholder = @"Nome";
+        textField.placeholder = MOSAICL(@"common.name");
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Crea" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.create") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem createDirectoryNamed:alert.textFields.firstObject.text ?: @""
@@ -559,7 +581,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (void)promptRenameNode:(MosaicVFSNode*)node {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Rinomina"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.rename")
                                                                     message:node.virtualPath
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* textField) {
@@ -568,8 +590,8 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Rinomina" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem renameNodeAtVirtualPath:node.virtualPath
@@ -582,12 +604,12 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (void)confirmRemoveNode:(MosaicVFSNode*)node {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Eliminare l'elemento?"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.delete_this_item")
                                                                     message:node.name
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.delete")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;
@@ -601,11 +623,29 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 
 - (void)presentError:(NSError*)error {
     if (error == nil || self.presentedViewController != nil) return;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Files"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"system_app.files")
                                                                     message:error.localizedDescription
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)openXcodeProjectNode:(MosaicVFSNode*)node {
+    if (node.virtualPath.length == 0) return;
+    UIViewController* owner = self;
+    while (owner != nil && ![owner isKindOfClass:MosaicDesktopController.class]) {
+        owner = owner.parentViewController;
+    }
+    if ([owner isKindOfClass:MosaicDesktopController.class]) {
+        [(MosaicDesktopController*)owner
+            openVirtualDocumentPath:node.virtualPath
+            withApplicationBundleIdentifier:@"com.apple.dt.Xcode"];
+        return;
+    }
+    NSError* error = [NSError errorWithDomain:@"dev.mosaic.files" code:20
+        userInfo:@{NSLocalizedDescriptionKey:
+            @"L'apertura diretta dei progetti Xcode richiede il desktop Mosaic."}];
+    [self presentError:error];
 }
 
 #pragma mark - Preview
@@ -705,7 +745,7 @@ typedef NS_ENUM(NSInteger, MosaicFilesViewMode) {
 }
 
 - (NSString*)detailForNode:(MosaicVFSNode*)node {
-    if (node.isDirectory) return node.isReadOnly ? @"Sola lettura" : @"Cartella";
+    if (node.isDirectory) return node.isReadOnly ? MOSAICL(@"files.browser.read_only") : MOSAICL(@"files.browser.folder");
     return [MOSAICLibraryManager formattedSize:node.size];
 }
 

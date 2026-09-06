@@ -177,11 +177,11 @@ enum LibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .bundleNotFound:
-            return "Il bundle selezionato non esiste o non è accessibile."
+            return L("legacy.library.errors.bundle_not_found")
         case .invalidMacOSBundle:
-            return "Non è un bundle applicazione macOS valido (manca Contents/Info.plist)."
+            return L("legacy.library.errors.invalid_bundle")
         case .missingExecutable:
-            return "Eseguibile principale mancante in Contents/MacOS."
+            return L("legacy.library.errors.missing_executable")
         }
     }
 }

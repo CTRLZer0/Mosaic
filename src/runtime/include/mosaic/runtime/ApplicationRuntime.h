@@ -157,10 +157,12 @@ public:
         std::string_view symbolName) const;
 
 private:
+    core::Status preflightImpl(const std::string& bundlePath, LaunchPlan& out,
+                               bool allowUnverifiedSignatures) const;
     core::Status prepareAtAddresses(
         const std::string& bundlePath, uint64_t loadAddress,
         const std::unordered_map<std::string, uint64_t>& guestLoadAddresses,
-        PreparedApplication& out) const;
+        PreparedApplication& out, bool allowUnverifiedSignatures = false) const;
     core::Status executeMainImpl(const std::string& bundlePath,
                                  const std::vector<std::string>& arguments,
                                  const std::string* aotImagePath,

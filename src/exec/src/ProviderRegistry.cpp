@@ -40,6 +40,7 @@ std::vector<ProviderSnapshot> ProviderRegistry::snapshots() const {
         snapshot.available = provider->isAvailable();
         snapshot.prepared = provider->isPrepared();
         snapshot.capabilities = provider->capabilities();
+        snapshot.capabilitiesPID = provider->capabilitiesProcessID();
         result.push_back(std::move(snapshot));
     }
     return result;

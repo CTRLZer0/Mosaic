@@ -43,6 +43,14 @@ static void MosaicApplyQtDiagnosticsPolicy(void) {
     setenv("QT_LOGGING_RULES", "qt.qpa.*=false", 1);
 }
 
+// Private AppKit SPI used by desktop applications to query whether the host has
+// enabled the legacy enhanced accessibility UI mode. iOS has no equivalent
+// process-wide AppKit state, so the conservative compatibility value is off.
+__attribute__((visibility("default")))
+BOOL NSAccessibilityEnhancedUserInterfaceEnabled(void) {
+    return NO;
+}
+
 void MosaicTraceAppKit(const char* phase, Class objectClass, SEL selector) {
     if (MosaicAppKitTraceCount >= 256) return;
     MosaicAppKitTraceCount += 1;

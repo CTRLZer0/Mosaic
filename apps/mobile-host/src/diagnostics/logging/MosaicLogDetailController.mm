@@ -13,6 +13,7 @@
 #import "MosaicLogDetailController.h"
 
 #import "MosaicLogFiltering.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -52,20 +53,20 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
 - (void)viewDidLoad {
     [super viewDidLoad];
     NSString* run = self.session.runNumber > 0
-        ? [NSString stringWithFormat:@"Run #%ld", (long)self.session.runNumber]
-        : [NSString stringWithFormat:@"Run %@", self.session.shortRunID];
+        ? [NSString stringWithFormat:MOSAICL(@"logs.detail.run"), (long)self.session.runNumber]
+        : [NSString stringWithFormat:MOSAICL(@"logs.detail.run_2"), self.session.shortRunID];
     self.title = [NSString stringWithFormat:@"%@ · %@", self.session.appName, run];
 
     UIBarButtonItem* exportButton = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAction
                              target:self
                              action:@selector(exportTapped)];
-    exportButton.accessibilityLabel = @"Esporta log completo";
+    exportButton.accessibilityLabel = MOSAICL(@"logs.detail.export_full_log");
     self.filterButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"]
                 style:UIBarButtonItemStylePlain
                target:nil action:nil];
-    self.filterButton.accessibilityLabel = @"Filtra verbosità del log";
+    self.filterButton.accessibilityLabel = MOSAICL(@"logs.detail.filter_log_verbosity");
     self.navigationItem.rightBarButtonItems = @[ exportButton, self.filterButton ];
 
     [self reloadPreviewForce:YES];
@@ -132,7 +133,7 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
     self.consoleText = filtered.length > 0
         ? filtered
         : [NSString stringWithFormat:
-            @"[Mosaic] Nessuna riga corrisponde al filtro %@.",
+            MOSAICL(@"logs.detail.mosaic_no_lines_match_the_filter"),
             MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter)];
     [self rebuildVerbosityMenu];
 
@@ -169,7 +170,7 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
             ? UIMenuElementStateOn : UIMenuElementStateOff;
         [actions addObject:action];
     }
-    self.filterButton.menu = [UIMenu menuWithTitle:@"Verbosity visualizzazione"
+    self.filterButton.menu = [UIMenu menuWithTitle:MOSAICL(@"logs.detail.display_verbosity")
                                              children:actions];
 }
 
@@ -183,10 +184,10 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     switch (section) {
-        case 0: return @"App";
-        case 1: return @"Dispositivo";
-        case 2: return @"Run";
-        case 3: return @"Registrazione console";
+        case 0: return MOSAICL(@"logs.detail.app");
+        case 1: return MOSAICL(@"common.device");
+        case 2: return MOSAICL(@"logs.detail.run_3");
+        case 3: return MOSAICL(@"logs.detail.console_recording");
     }
     return nil;
 }
@@ -198,10 +199,10 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
     NSString* size = [NSByteCountFormatter stringFromByteCount:(long long)self.previewFileSize
                                                     countStyle:NSByteCountFormatterCountStyleFile];
     NSString* scope = self.previewTruncated
-        ? @"La vista legge solo l'ultimo 1 MiB del file per non bloccare memoria e layout."
-        : @"La vista contiene l'intero file corrente.";
+        ? MOSAICL(@"logs.detail.the_view_reads_only_the_last_1_mib_of_the_file_to_avoid_bl")
+        : MOSAICL(@"logs.detail.the_view_contains_the_entire_current_file");
     return [NSString stringWithFormat:
-        @"Filtro %@ · %lu/%lu righe visibili · %@. %@ L'esportazione resta sempre completa e non filtrata.",
+        MOSAICL(@"logs.detail.filter_visible_lines_export_always_remains_complete_and_un"),
         MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter),
         (unsigned long)self.visibleLineCount, (unsigned long)self.totalLineCount,
         size.length > 0 ? size : @"0 byte", scope];
@@ -264,50 +265,50 @@ static NSTimeInterval const kActiveRunRefreshInterval = 1.5;
     switch (indexPath.section) {
         case 0:
             switch (indexPath.row) {
-                case 0: title = @"Nome"; value = self.session.appName ?: @"—"; break;
-                case 1: title = @"Versione"; value = self.session.appVersion ?: @"—"; break;
-                case 2: title = @"Bundle ID"; value = self.session.bundleIdentifier ?: @"—"; break;
-                case 3: title = @"Architettura"; value = self.session.architecture ?: @"—"; break;
+                case 0: title = MOSAICL(@"common.name"); value = self.session.appName ?: @"—"; break;
+                case 1: title = MOSAICL(@"common.version"); value = self.session.appVersion ?: @"—"; break;
+                case 2: title = MOSAICL(@"logs.detail.bundle_id"); value = self.session.bundleIdentifier ?: @"—"; break;
+                case 3: title = MOSAICL(@"common.architecture"); value = self.session.architecture ?: @"—"; break;
             }
             break;
         case 1:
             switch (indexPath.row) {
-                case 0: title = @"Modello"; value = self.session.deviceModel ?: @"—"; break;
+                case 0: title = MOSAICL(@"logs.detail.model"); value = self.session.deviceModel ?: @"—"; break;
                 case 1: title = @"iOS"; value = self.session.systemVersion ?: @"—"; break;
-                case 2: title = @"Versione Mosaic"; value = self.session.mosaicVersion ?: @"—"; break;
+                case 2: title = MOSAICL(@"logs.app.mosaic_version"); value = self.session.mosaicVersion ?: @"—"; break;
             }
             break;
         case 2:
             switch (indexPath.row) {
                 case 0:
-                    title = @"Numero";
+                    title = MOSAICL(@"logs.detail.number");
                     value = self.session.runNumber > 0
                         ? [NSString stringWithFormat:@"#%ld", (long)self.session.runNumber] : @"—";
                     break;
-                case 1: title = @"Run ID"; value = self.session.logID ?: @"—"; break;
-                case 2: title = @"Host run"; value = self.session.hostRunID ?: @"legacy"; break;
+                case 1: title = MOSAICL(@"logs.detail.run_id"); value = self.session.logID ?: @"—"; break;
+                case 2: title = MOSAICL(@"diagnostics.host_run"); value = self.session.hostRunID ?: @"legacy"; break;
                 case 3:
-                    title = @"File";
+                    title = MOSAICL(@"logs.detail.file");
                     value = self.session.logFileName ?: [NSString stringWithFormat:@"%@.log", self.session.logID];
                     break;
-                case 4: title = @"Avvio"; value = [self.formatter stringFromDate:self.session.startedAt]; break;
+                case 4: title = MOSAICL(@"logs.detail.launch"); value = [self.formatter stringFromDate:self.session.startedAt]; break;
                 case 5:
-                    title = @"Fine";
-                    value = self.session.endedAt ? [self.formatter stringFromDate:self.session.endedAt] : @"In esecuzione";
+                    title = MOSAICL(@"logs.detail.end");
+                    value = self.session.endedAt ? [self.formatter stringFromDate:self.session.endedAt] : MOSAICL(@"common.running");
                     break;
                 case 6:
-                    title = @"Durata";
+                    title = MOSAICL(@"logs.detail.duration");
                     value = self.session.endedAt ? [NSString stringWithFormat:@"%.2f s", self.session.duration] : @"—";
                     break;
                 case 7:
-                    title = @"Stato";
-                    value = self.session.endedAt == nil ? @"In esecuzione"
-                        : self.session.crashed ? @"Interrotta" : @"Completata";
+                    title = MOSAICL(@"common.status");
+                    value = self.session.endedAt == nil ? MOSAICL(@"common.running")
+                        : self.session.crashed ? MOSAICL(@"common.interrupted") : MOSAICL(@"common.completed");
                     if (self.session.crashed) cell.detailTextLabel.textColor = UIColor.systemRedColor;
                     break;
-                case 8: title = @"Esito"; value = self.session.outcome ?: @"—"; break;
+                case 8: title = MOSAICL(@"logs.detail.result"); value = self.session.outcome ?: @"—"; break;
                 case 9:
-                    title = @"Filtro vista";
+                    title = MOSAICL(@"logs.detail.view_filter");
                     value = MOSAICLogVerbosityFilterShortTitle(self.verbosityFilter);
                     break;
             }

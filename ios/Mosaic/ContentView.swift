@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 
 struct ContentView: View {
@@ -8,6 +9,7 @@ struct ContentView: View {
     @State private var statusMessage = ""
     @State private var pairingInstalled: Bool
     @State private var launchAlert: GuestApp?
+    @State private var localizationRevision = 0
 
     private let pairingTypes: [UTType] = [.propertyList, .data]
     private let appTypes: [UTType] = [.application, .folder]
@@ -19,14 +21,14 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Runtime Mosaic") {
+                Section(L("legacy.home.runtime_section")) {
                     HStack {
                         MosaicStatusBadge(
-                            pairingInstalled ? "Pairing configurato" : "Pairing mancante",
+                            pairingInstalled ? L("legacy.home.pairing_configured") : L("legacy.home.pairing_missing"),
                             status: pairingInstalled ? .ready : .warning
                         )
                         Spacer()
-                        Button("Configura") {
+                        Button(L("legacy.home.configure")) {
                             showingImporter = true
                         }
                         .buttonStyle(.borderless)
@@ -40,7 +42,7 @@ struct ContentView: View {
 
                 Section {
                     if library.apps.isEmpty {
-                        Text("Nessuna applicazione macOS installata.\nUsa + per importare un bundle .app.")
+                        Text(L("legacy.home.no_apps"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -56,7 +58,7 @@ struct ContentView: View {
                         }
                     }
                 } header: {
-                    Text("Applicazioni macOS")
+                    Text(L("legacy.home.applications_title"))
                 }
             }
             .navigationTitle("Mosaic")
@@ -82,16 +84,20 @@ struct ContentView: View {
                 handleAppImport(result)
             }
             .alert(
-                "Lancio non disponibile",
+                L("legacy.home.launch_unavailable"),
                 isPresented: Binding(
                     get: { launchAlert != nil },
                     set: { if !$0 { launchAlert = nil } }
                 )
             ) {
-                Button("OK", role: .cancel) {}
+                Button(L("common.ok"), role: .cancel) {}
             } message: {
-                Text("\(launchAlert?.name ?? ""): il runtime di esecuzione non è ancora collegato. Il bundle è stato importato correttamente.")
+                Text(LF("legacy.home.runtime_unavailable_format", launchAlert?.name ?? ""))
             }
+        }
+        .id(localizationRevision)
+        .onReceive(NotificationCenter.default.publisher(for: MosaicLocalization.languageDidChange)) { _ in
+            localizationRevision = localizationRevision + 1
         }
     }
 
@@ -101,20 +107,20 @@ struct ContentView: View {
             library.markLaunched(app)
             launchAlert = app
         case .launched:
-            statusMessage = "\(app.name) avviata."
+            statusMessage = LF("legacy.home.launched_format", app.name)
         }
     }
 
     private func handleAppImport(_ result: Result<URL, Error>) {
         switch result {
         case .failure(let error):
-            statusMessage = "Selezione non riuscita: \(error.localizedDescription)"
+            statusMessage = LF("legacy.home.selection_failed_format", error.localizedDescription)
         case .success(let url):
             do {
                 let app = try library.importApp(from: url)
-                statusMessage = "\(app.name) \(app.displayVersion) importata in Applications/\(app.relativePath)."
+                statusMessage = LF("legacy.home.imported_format", app.name, app.displayVersion, app.relativePath)
             } catch {
-                statusMessage = "Import non riuscito: \(error.localizedDescription)"
+                statusMessage = LF("legacy.home.import_failed_format", error.localizedDescription)
             }
         }
     }
@@ -122,14 +128,14 @@ struct ContentView: View {
     private func handlePairingImport(_ result: Result<URL, Error>) {
         switch result {
         case .failure(let error):
-            statusMessage = "Selezione non riuscita: \(error.localizedDescription)"
+            statusMessage = LF("legacy.home.selection_failed_format", error.localizedDescription)
         case .success(let url):
             do {
                 try PairingStore.importPairingFile(from: url)
                 pairingInstalled = true
-                statusMessage = "File di pairing aggiornato."
+                statusMessage = L("legacy.home.pairing_updated")
             } catch {
-                statusMessage = "Import pairing non riuscito: \(error.localizedDescription)"
+                statusMessage = LF("legacy.home.pairing_import_failed_format", error.localizedDescription)
             }
         }
     }
@@ -144,17 +150,17 @@ struct AppRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(app.name)
                     .font(.headline)
-                Text("\(app.bundleIdentifier ?? "bundle sconosciuto") • v\(app.displayVersion)")
+                Text("\(app.bundleIdentifier ?? L("legacy.home.unknown_bundle")) • v\(app.displayVersion)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let last = app.lastLaunchAt {
-                    Text("Ultimo avvio: \(last.formatted(date: .abbreviated, time: .shortened))")
+                    Text(LF("legacy.home.last_launch_format", last.formatted(date: .abbreviated, time: .shortened)))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
             Spacer()
-            Button("Avvia", action: onLaunch)
+            Button(L("legacy.home.launch"), action: onLaunch)
                 .buttonStyle(.bordered)
                 .tint(.blue)
         }

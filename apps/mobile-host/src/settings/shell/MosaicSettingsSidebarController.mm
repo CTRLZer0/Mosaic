@@ -296,7 +296,9 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
 @property(nonatomic, strong) NSMutableDictionary<NSString*, UIViewController*>* stackDetails;
 @property(nonatomic, copy, nullable) NSString* selectedRoute;
 @property(nonatomic, strong) UILabel* emptySearchLabel;
+@property(nonatomic, copy) NSString* activeSearchText;
 - (void)applySearchText:(NSString*)searchText;
+- (void)rebuildLocalizedSections;
 - (nullable NSDictionary*)itemForRoute:(NSString*)route;
 @end
 
@@ -327,6 +329,10 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
                                            selector:@selector(settingsIconStyleChanged:)
                                                name:MOSAICSettingsIconStyleDidChangeNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(languageDidChange:)
+                                               name:MOSAICLanguageDidChangeNotification
+                                             object:nil];
     self.collectionView.backgroundColor = UIColor.clearColor;
     self.collectionView.mosaicVisualRole = MosaicVisualRoleSettingsSidebar;
     self.collectionView.alwaysBounceHorizontal = NO;
@@ -353,6 +359,10 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
         [self.emptySearchLabel.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-16.0],
     ]];
 
+    [self rebuildLocalizedSections];
+}
+
+- (void)rebuildLocalizedSections {
     NSArray* account = @[
         MOSAICSettingsProminentItem(MOSAICL(@"settings.account.title"), MOSAICL(@"settings.account.subtitle"),
             @"person.crop.circle.fill", kRouteAccount,
@@ -402,6 +412,15 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
     [categories addObjectsFromArray:tools];
     self.allSections = @[ account, categories ];
     self.visibleSections = self.allSections;
+    [self applySearchText:self.activeSearchText ?: @""];
+}
+
+- (void)languageDidChange:(NSNotification*)notification {
+    (void)notification;
+    self.emptySearchLabel.text = MOSAICL(@"common.no_results");
+    [self.stackDetails removeAllObjects];
+    [self rebuildLocalizedSections];
+    [self.collectionView reloadData];
 }
 
 - (void)dealloc {
@@ -575,6 +594,7 @@ static UIImage* MOSAICSettingsHeroIcon(NSString* symbolName, UIColor* accentColo
 }
 
 - (void)applySearchText:(NSString*)searchText {
+    self.activeSearchText = searchText ?: @"";
     NSString* needle = [searchText
         stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (needle.length == 0) {

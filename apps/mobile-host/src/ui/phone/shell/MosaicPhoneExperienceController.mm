@@ -17,6 +17,7 @@
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicGuestConsoleController.h"
 #import "MosaicPhoneExternalControlController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -139,7 +140,7 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
 
     UILabel* title = [[UILabel alloc] initWithFrame:CGRectZero];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"App aperte";
+    title.text = MOSAICL(@"phone.open_apps");
     title.textColor = UIColor.whiteColor;
     title.font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightBold];
     [blur.contentView addSubview:title];
@@ -293,8 +294,8 @@ static NSString* const kMosaicPhoneExternalSurface = @"external-display";
     if (MosaicExternalDisplayCoordinator.sharedCoordinator.isConnected) {
         [surfaces addObject:@{
             @"id": kMosaicPhoneExternalSurface,
-            @"title": @"Display esterno",
-            @"subtitle": @"Desktop Mosaic sul monitor",
+            @"title": MOSAICL(@"phone.external_display"),
+            @"subtitle": MOSAICL(@"phone.mosaic_desktop_on_monitor"),
             @"symbol": @"display",
         }];
     }

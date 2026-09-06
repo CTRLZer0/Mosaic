@@ -14,9 +14,15 @@ BUILD_LOG="$ARTIFACT_ROOT/build.log"
 REPORT="$ARTIFACT_ROOT/${RUN_ID}-terminal.txt"
 
 echo "Installazione Mosaic sul dispositivo ${DEVICE}…"
-if ! MOSAIC_AUTOTEST_RUN_ID="$RUN_ID" \
-     MOSAIC_AUTOTEST_TERMINAL_COMMAND="$COMMAND" \
-     MOSAIC_SKIP_DEVICE_LAUNCH=0 \
+LAUNCH_ENV=(
+    MOSAIC_AUTOTEST_RUN_ID="$RUN_ID"
+    MOSAIC_AUTOTEST_TERMINAL_COMMAND="$COMMAND"
+    MOSAIC_SKIP_DEVICE_LAUNCH=0
+)
+if [ "${MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR:-0}" = "1" ]; then
+    LAUNCH_ENV+=(MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR=1)
+fi
+if ! env "${LAUNCH_ENV[@]}" \
      bash "$ROOT/scripts/build_mobile_host.sh" "$DEVICE" >"$BUILD_LOG" 2>&1; then
     tail -120 "$BUILD_LOG" >&2
     exit 1

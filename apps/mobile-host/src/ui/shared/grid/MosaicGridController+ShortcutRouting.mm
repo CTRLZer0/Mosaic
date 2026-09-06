@@ -11,6 +11,7 @@
 
 #import "MosaicLibrary.h"
 #import "MosaicShortcutController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -32,7 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(openMosaicShortcutManager)];
-    shortcutButton.accessibilityLabel = @"Scorciatoie schermata Home";
+    shortcutButton.accessibilityLabel = MOSAICL(@"ui.shortcut_routing.home_screen_shortcuts");
     shortcutButton.accessibilityIdentifier = @"dev.mosaic.shortcuts";
 
     NSMutableArray<UIBarButtonItem*>* items =

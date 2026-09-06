@@ -30,6 +30,25 @@
 #define PATH_MAX 4096
 #endif
 
+static int mosaicPathWithinEnvironmentRoot(const char* path, const char* key) {
+    if (path == NULL || path[0] != '/' || key == NULL) return 0;
+    const char* root = getenv(key);
+    if (root == NULL || root[0] != '/') return 0;
+    const size_t length = strlen(root);
+    return strncmp(path, root, length) == 0 &&
+           (path[length] == '\0' || path[length] == '/');
+}
+
+static int mosaicPathIsNativeRuntime(const char* path) {
+    // These roots are native implementation details of the runner. Translating
+    // them through the guest VFS would make the sandbox inspect a different
+    // object than dyld is about to load and would incorrectly reject signed
+    // guest images/providers as being outside their executable boundary.
+    return mosaicPathWithinEnvironmentRoot(path, "MOSAIC_GUEST_BUNDLE_PATH") ||
+           mosaicPathWithinEnvironmentRoot(path, "MOSAIC_RUNNER_FRAMEWORKS_PATH") ||
+           mosaicPathWithinEnvironmentRoot(path, "MOSAIC_SANDBOX_RUNTIME_ROOT");
+}
+
 static int mosaicPathIsNativeSystem(const char* path) {
     if (path == NULL || path[0] != '/') return 0;
     static const char* prefixes[] = {
@@ -79,7 +98,8 @@ static int mosaicNormalizeGuestAbsolute(const char* path,
 static const char* mosaicTranslatePath(const char* path,
                                        char* storage,
                                        size_t storageCapacity) {
-    if (path == NULL || path[0] != '/' || mosaicPathIsNativeSystem(path)) return path;
+    if (path == NULL || path[0] != '/' || mosaicPathIsNativeSystem(path) ||
+        mosaicPathIsNativeRuntime(path)) return path;
     const char* root = getenv("MOSAIC_CLI_ROOT");
     if (root == NULL || root[0] != '/') return path;
     const size_t rootLength = strlen(root);

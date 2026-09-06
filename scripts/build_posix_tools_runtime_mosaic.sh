@@ -74,7 +74,7 @@ export MOSAIC_PACKAGE_VERSION="$VERSION"
 export MOSAIC_PACKAGE_TREE="$TREE"
 export MOSAIC_PACKAGE_OUTPUT_NAME="posix-tools-$VERSION-ios-arm64.zip"
 export MOSAIC_RUNTIME_OUTPUT="$OUT"
-ZIP="$($ROOT/scripts/package_darwin_cli_runtime.sh)"
+ZIP="$(bash "$ROOT/scripts/package_darwin_cli_runtime.sh")"
 
 echo "POSIX tools runtime package: $ZIP"
 echo "Version: $VERSION"

@@ -14,6 +14,7 @@
 #import "MosaicSystemTerminalController.h"
 
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicInstalledExecutableLauncher.h"
 #import "MosaicTerminalPreferences.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
@@ -180,6 +181,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     mosaic::process::CommandLimits _limits;
     std::unique_ptr<mosaic::runtime::UserlandRuntimeHost> _runtimeHost;
     std::unique_ptr<mosaic::process::CommandRuntime> _runtime;
+    std::shared_ptr<mosaic::process::ExecutableLauncher> _executableLauncher;
     mosaic::process::CommandEnvironment _environment;
     std::string _runtimePackageFingerprint;
 }
@@ -199,10 +201,12 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     if (!prepareStatus) {
         if (_runtime == nullptr) {
             _runtimeHost = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+            if (_executableLauncher == nullptr) _executableLauncher = MOSAICCreateInstalledExecutableLauncher();
+            _runtimeHost->setExecutableLauncher(_executableLauncher);
             _runtimeHost->installTool("curl", MOSAICBootstrapCurl,
                                       "temporary HTTPS bootstrap until curl package activation");
             _runtime = std::make_unique<mosaic::process::CommandRuntime>(
-                _limits, _runtimeHost->toolRegistry());
+                _limits, _runtimeHost->toolRegistry(), _executableLauncher);
         }
         NSLog(@"[MosaicTerminal] runtime package store unavailable: %s",
               prepareStatus.message.c_str());
@@ -213,6 +217,8 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     if (_runtime != nullptr && fingerprint == _runtimePackageFingerprint) return;
 
     auto host = std::make_unique<mosaic::runtime::UserlandRuntimeHost>(_limits);
+    if (_executableLauncher == nullptr) _executableLauncher = MOSAICCreateInstalledExecutableLauncher();
+    host->setExecutableLauncher(_executableLauncher);
     const auto bootstrap = mosaic::runtime::bootstrapActiveRuntimePackages(
         store, *host, "ios", "arm64");
     for (const auto& failure : bootstrap.failures) {
@@ -235,7 +241,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _runtimeHost.reset();
     _runtimeHost = std::move(host);
     _runtime = std::make_unique<mosaic::process::CommandRuntime>(
-        _limits, _runtimeHost->toolRegistry());
+        _limits, _runtimeHost->toolRegistry(), _executableLauncher);
 
     // Do not cache a fingerprint when one or more ACTIVE packages failed to
     // load. The next command retries bootstrap instead of permanently hiding a

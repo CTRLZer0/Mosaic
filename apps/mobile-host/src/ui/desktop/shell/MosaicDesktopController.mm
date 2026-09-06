@@ -31,6 +31,7 @@
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsSidebarController.h"
 #import "MosaicWorkspaceCoordinator.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -146,7 +147,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
                                                      userInfo:nil
                                                       repeats:YES];
     [self updateClock];
-    self.activeContextLabel.text = @"Desktop";
+    self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
 }
 
 - (void)dealloc {
@@ -228,7 +229,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     [self.menuBar.contentView addSubview:left];
 
     self.menuTitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.menuTitleLabel.text = @"Mosaic";
+    self.menuTitleLabel.text = MOSAICL(@"phone.mosaic");
     self.menuTitleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
     self.menuTitleLabel.textColor = UIColor.labelColor;
     [left addArrangedSubview:self.menuTitleLabel];
@@ -261,7 +262,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     self.accountButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.accountButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.accountButton.configuration = MOSAICRoundGlassButtonConfiguration(@"person.crop.circle.fill");
-    self.accountButton.accessibilityLabel = @"Account Mosaic";
+    self.accountButton.accessibilityLabel = MOSAICL(@"phone.mosaic_account");
     self.accountButton.accessibilityIdentifier = @"dev.mosaic.desktop.account";
     self.accountButton.layer.cornerRadius = 17.0;
     self.accountButton.clipsToBounds = YES;
@@ -286,7 +287,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)buildLibraryWindow {
     UIImage* libraryIcon = [UIImage systemImageNamed:@"square.grid.2x2.fill"];
-    self.libraryWindow = [[MosaicDesktopWindowView alloc] initWithTitle:@"Applicazioni" icon:libraryIcon];
+    self.libraryWindow = [[MosaicDesktopWindowView alloc] initWithTitle:MOSAICL(@"common.applications") icon:libraryIcon];
     self.libraryWindow.delegate = self;
     self.libraryWindow.windowIdentifier = @"mosaic.library";
     self.libraryWindow.minimumWindowSize = CGSizeMake(520.0, 420.0);
@@ -531,7 +532,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)backgroundTapped:(UITapGestureRecognizer*)gesture {
     if (gesture.state != UIGestureRecognizerStateEnded) return;
-    self.activeContextLabel.text = @"Desktop";
+    self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     if (MOSAICDesktopAppearance.sharedAppearance.dockAutoHide) [self hideDock];
 }
 
@@ -578,16 +579,20 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)showConcurrentGuestUnavailableForEntry:(MOSAICLibraryEntry*)entry {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Isolamento multi-app in preparazione"
+        alertControllerWithTitle:MOSAICL(@"ui.desktop_controller.multi_app_isolation_in_progress")
                          message:[NSString stringWithFormat:
             @"%@ può essere aperta quando il guest attivo viene terminato. Mosaic non avvia due applicazioni attraverso il namespace runner legacy condiviso: il supporto concorrente verrà abilitato solo quando launch, input e frame IPC useranno runner slot isolati.",
             entry.name]
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)launchEntryOnDesktop:(MOSAICLibraryEntry*)entry {
+    [self launchEntryOnDesktop:entry arguments:@[]];
+}
+
+- (void)launchEntryOnDesktop:(MOSAICLibraryEntry*)entry arguments:(NSArray<NSString*>*)arguments {
     if (entry == nil) return;
     MosaicWorkspaceCoordinator* workspace = [self respondsToSelector:@selector(workspaceCoordinator)]
         ? self.workspaceCoordinator : nil;
@@ -624,23 +629,47 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
         return;
     }
 
-    self.activeContextLabel.text = [NSString stringWithFormat:@"Preparazione %@…", entry.name];
+    self.activeContextLabel.text = MOSAICLF(@"ui.desktop_controller.preparing_format", entry.name);
     __weak __typeof__(self) weakSelf = self;
     [coordinator prepareControllerForEntry:entry
-        completion:^(MosaicGuestConsoleController* controller, NSError* error) {
+                                 arguments:arguments ?: @[]
+                                completion:^(MosaicGuestConsoleController* controller, NSError* error) {
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
         if (controller == nil) {
-            self.activeContextLabel.text = @"Desktop";
-            UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Avvio non riuscito"
-                                                                           message:error.localizedDescription ?: @"Errore sconosciuto."
+            self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"phone.launch_failed")
+                                                                           message:error.localizedDescription ?: MOSAICL(@"ui.desktop_controller.unknown_error")
                                                                     preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:alert animated:YES completion:nil];
             return;
         }
         [self createGuestWindowForEntry:entry controller:controller];
     }];
+}
+
+- (void)openVirtualDocumentPath:(NSString*)virtualPath
+  withApplicationBundleIdentifier:(NSString*)bundleIdentifier {
+    if (virtualPath.length == 0 || bundleIdentifier.length == 0) return;
+    MOSAICLibraryEntry* target = nil;
+    for (MOSAICLibraryEntry* entry in MOSAICLibraryManager.sharedManager.apps) {
+        if ([entry.bundleIdentifier isEqualToString:bundleIdentifier]) {
+            target = entry;
+            break;
+        }
+    }
+    if (target == nil) {
+        UIAlertController* alert = [UIAlertController
+            alertControllerWithTitle:MOSAICL(@"ui.desktop_controller.application_unavailable")
+                             message:[NSString stringWithFormat:
+                MOSAICL(@"ui.desktop_controller.import_application_first_format"), bundleIdentifier]
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [self launchEntryOnDesktop:target arguments:@[virtualPath]];
 }
 
 - (void)createGuestWindowForEntry:(MOSAICLibraryEntry*)entry
@@ -662,7 +691,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
     [self addChildViewController:controller];
     [controller loadViewIfNeeded];
-    UIView* duplicateClose = [self findViewWithAccessibilityLabel:@"Chiudi applicazione guest" inView:controller.view];
+    UIView* duplicateClose = [self findViewWithAccessibilityLabel:MOSAICL(@"guest.console.close_guest_application") inView:controller.view];
     [duplicateClose removeFromSuperview];
     controller.view.frame = window.contentView.bounds;
     controller.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -691,7 +720,7 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
         [window removeFromSuperview];
         [self.guestControllers removeObjectForKey:entry.entryID];
         [self.guestWindows removeObjectForKey:entry.entryID];
-        if ([self.activeContextLabel.text isEqualToString:entry.name]) self.activeContextLabel.text = @"Desktop";
+        if ([self.activeContextLabel.text isEqualToString:entry.name]) self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     };
     [self desktopWindowDidRequestFocus:window];
 }
@@ -724,10 +753,10 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 - (void)desktopWindowDidRequestFocus:(MosaicDesktopWindowView*)window {
     [self.view bringSubviewToFront:window];
     [self keepChromeAboveWindows];
-    if (window == self.libraryWindow) self.activeContextLabel.text = @"Libreria";
+    if (window == self.libraryWindow) self.activeContextLabel.text = MOSAICL(@"settings.library.title");
     else if (window.representedEntryID.length > 0) {
         MOSAICLibraryEntry* entry = [self entryForID:window.representedEntryID];
-        self.activeContextLabel.text = entry.name ?: @"Applicazione";
+        self.activeContextLabel.text = entry.name ?: MOSAICL(@"ui.desktop_controller.application_fallback");
     }
 }
 
@@ -735,11 +764,11 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
     [self animateMinimizeWindow:window];
     if (window == self.libraryWindow) {
         self.libraryWindowVisible = NO;
-        self.activeContextLabel.text = @"Desktop";
+        self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     } else if (window.representedEntryID.length > 0) {
         [self.dockView setApplicationState:MOSAICDockApplicationStateMinimized
                                 forEntryID:window.representedEntryID];
-        self.activeContextLabel.text = @"Desktop";
+        self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     }
     [self revealDock];
 }
@@ -859,6 +888,14 @@ static UIButtonConfiguration* MOSAICRoundGlassButtonConfiguration(NSString* symb
 
 - (void)runAutomationForBundleIdentifier:(nullable NSString*)bundleIdentifier
                               importPath:(nullable NSString*)importPath {
+    const char* documentValue = getenv("MOSAIC_AUTOTEST_DOCUMENT_PATH");
+    NSString* documentPath = documentValue != NULL
+        ? [NSString stringWithUTF8String:documentValue] : nil;
+    if (importPath.length == 0 && bundleIdentifier.length > 0 && documentPath.length > 0) {
+        [self openVirtualDocumentPath:documentPath
+          withApplicationBundleIdentifier:bundleIdentifier];
+        return;
+    }
     [self.gridController runAutomationForBundleIdentifier:bundleIdentifier importPath:importPath];
 }
 

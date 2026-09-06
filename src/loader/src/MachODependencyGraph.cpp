@@ -171,10 +171,14 @@ core::Status MachODependencyGraph::build(
         const size_t importerIndex = pending.back();
         pending.pop_back();
         if (!expanded.insert(importerIndex).second) continue;
-        const auto importer = graph.nodes[importerIndex].image;
+        const size_t dependencyCount = graph.nodes[importerIndex].image.dependencies.size();
 
         for (size_t dependencyIndex = 0;
-             dependencyIndex < importer.dependencies.size(); ++dependencyIndex) {
+             dependencyIndex < dependencyCount; ++dependencyIndex) {
+            // addNode may reallocate graph.nodes. Acquire the reference anew
+            // for each edge and stop using it before adding a node, avoiding
+            // a deep copy of every segment and exported symbol per importer.
+            const auto& importer = graph.nodes[importerIndex].image;
             if (graph.edges.size() >= kMaximumDependencyEdges) {
                 return core::Status::error(core::StatusCode::Unsupported,
                                            "Mach-O dependency graph exceeds edge safety limit");
@@ -185,15 +189,14 @@ core::Status MachODependencyGraph::build(
             edge.installName = importer.dependencies[dependencyIndex];
             edge.kind = edgeKind(importer, dependencyIndex);
 
-            if (isMachOSystemInstallName(edge.installName) &&
-                !resolver.resolve(importer, edge.installName).has_value()) {
+            const auto resolved = resolver.resolve(importer, edge.installName);
+            if (isMachOSystemInstallName(edge.installName) && !resolved.has_value()) {
                 edge.targetKind = MachODependencyTargetKind::ExternalSystem;
                 ++graph.report.externalSystemEdges;
                 graph.edges.push_back(std::move(edge));
                 continue;
             }
 
-            const auto resolved = resolver.resolve(importer, edge.installName);
             if (!resolved.has_value()) {
                 edge.targetKind = MachODependencyTargetKind::Unresolved;
                 if (required(edge.kind)) ++graph.report.unresolvedRequiredEdges;

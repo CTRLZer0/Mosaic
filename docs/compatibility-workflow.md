@@ -5,6 +5,53 @@ Static symbol coverage, successful entry, and working UI/input are separate
 acceptance criteria. This workflow prepares evidence; it does not declare apps
 supported or launch them automatically.
 
+## Fast path for a single app
+
+Pass the original app or recovered closure directly; a corpus manifest is only
+needed when prioritizing work across multiple apps:
+
+```bash
+python3 scripts/compatibility_workflow.py /path/to/Editor.app \
+  --dependency-map /path/to/dependency-map.plist \
+  --output /tmp/editor-pass-1 \
+  --shim-root ios/MosaicAOT/.build/sym/Debug-iphoneos \
+  --cache-dir /tmp/mosaic-analysis-cache \
+  --generate
+```
+
+`--runtime-log` attaches a single device run to a direct guest. For corpus JSON
+inputs, keep maps/logs in each app entry; global evidence flags are rejected.
+Omitting the map is useful for initial discovery but leaves graph coverage
+unverified and returns exit 2. Direct inputs retain their source path and bundle
+identity; `manifestSHA256` is null because no source manifest was supplied.
+
+Both the workflow and `audit_guest_compatibility.py` accept `--cache-dir`.
+Within a workflow, in-memory reuse is automatic, including repeated scans of
+an app against each runner. Supplying the directory also reuses extraction
+results between invocations. Keep using a **new report output directory** for
+each pass and reuse only the cache directory.
+
+The cache stores raw import/export/re-export extraction, keyed by binary
+content, architecture/command, tool and launcher content, and developer tool
+selection. File content is hashed again on lookup, so replacing an image while
+preserving its size and timestamp invalidates it. Failed commands are not
+cached; unreadable/corrupt cache entries are recomputed; a rebuild observed
+during extraction fails the scan and requires a retry. Cache writes are atomic.
+The directory is disposable local build data, not a source of trusted artifacts.
+
+Registry export, provider routing, SDK classification, closure inventory,
+runtime evidence, and signatures are evaluated afresh. Each runner still uses
+its own binaries. Cached extraction never declares a generated fallback
+semantically correct or an app supported. SDK AST analysis is currently still
+repeated; the measured speedup concerns the existing workflow as a whole.
+
+Local validation on 2026-09-06: the same MosaicHello guest and built shim tree
+took 9.0 seconds with a cold cache and 4.2 seconds with a warm cache (196 hits,
+zero misses). Audit content matched except for the per-run registry file path.
+Both passes found zero strong gaps and returned exit 2 because no planner map
+was supplied. This is a local tooling measurement, not real-device validation
+or a timing guarantee for other apps.
+
 ## 1. Preserve each guest and its inventory
 
 Keep the original bundle unchanged and record its bundle identifier, version,
@@ -78,7 +125,9 @@ Outputs:
 - `<app>/audit.json`: complete audit of available images, including weak gaps
   and parse errors; `<app>/missing-images.json`: missing graph paths.
 - `<app>/runtime.json`: first diagnostic and later crash evidence, with line
-  numbers. An earlier loader failure remains visible even when an exception
+  numbers. `missingSymbols` and `symbolFailures` connect dyld diagnostics to the
+  existing provider queue or flag coverage/closure discrepancies; ambiguous
+  providers remain explicit and unknown ABIs are never guessed. An earlier loader failure remains visible even when an exception
   masks it. Temporal order alone does not establish causation.
 - `required-symbols.json`: deduplicated strong gaps across the corpus, preserving
   app and importing-binary provenance. Unrouted gaps remain visible.

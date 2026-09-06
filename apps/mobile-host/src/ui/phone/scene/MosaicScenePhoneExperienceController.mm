@@ -14,6 +14,7 @@
 #import "MosaicGuestConsoleController+Lifecycle.h"
 #import "MosaicLibrary.h"
 #import "MosaicRunnerResourceManager.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -87,14 +88,14 @@ static NSString* const kMosaicPhoneGuestPrefix = @"guest.";
     // multi-guest. Never overwrite activeGuestController merely because the
     // desktop runtime supports concurrency.
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Applicazione già attiva"
+        alertControllerWithTitle:MOSAICL(@"ui.scene_phone_experience_controller.application_already_active")
                          message:[NSString stringWithFormat:
             @"Su iPhone Mosaic mantiene una sola applicazione macOS locale alla volta. %@ può continuare a vivere su altre scene o display; per aprire %@ qui puoi terminare il guest locale corrente.",
             activeEntry.name ?: @"Il guest corrente", entry.name ?: @"questa app"]
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Termina e apri"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"ui.scene_phone_experience_controller.terminate_and_open")
                                              style:UIAlertActionStyleDestructive
                                            handler:^(__kindof UIAlertAction* action) {
         (void)action;
@@ -108,10 +109,10 @@ static NSString* const kMosaicPhoneGuestPrefix = @"guest.";
             return;
         }
         UIAlertController* unavailable = [UIAlertController
-            alertControllerWithTitle:@"Guest non ancora terminabile"
-                             message:@"La runner generation non è ancora stata accettata. Riprova appena l'avvio è completato."
+            alertControllerWithTitle:MOSAICL(@"ui.scene_phone_experience_controller.guest_cannot_be_terminated_yet")
+                             message:MOSAICL(@"ui.scene_phone_experience_controller.the_runner_generation_has_not_been_accepted_ye")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [unavailable addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [unavailable addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:unavailable animated:YES completion:nil];
     }]];
     [self presentViewController:alert animated:YES completion:nil];

@@ -10,6 +10,7 @@
 #import "MosaicRuntime.h"
 
 #import "MosaicLaunch.h"
+#import "MosaicLocalization.h"
 
 #include <memory>
 #include <string>
@@ -131,7 +132,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
     auto provider = LoadAndPreflight(bundlePath, plan, status);
     if (!provider) {
         outcome.ran = NO;
-        outcome.title = @"Immagine AOT non valida";
+        outcome.title = MOSAICL(@"runtime.invalid_aot_image");
         outcome.message = [NSString stringWithUTF8String:status.message.c_str()];
         outcome.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
         return outcome;
@@ -145,7 +146,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
     status = runtime.executeAOTImage(path, aotFile, {}, execution);
     if (!status) {
         outcome.ran = NO;
-        outcome.title = @"Esecuzione interrotta";
+        outcome.title = MOSAICL(@"runtime.execution_interrupted");
         outcome.message = [[header stringByAppendingString:@"\n"]
             stringByAppendingString:[NSString stringWithUTF8String:status.message.c_str()]];
         outcome.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
@@ -153,7 +154,7 @@ MOSAICExecutionOutcome* MOSAICRunGuestExecutionLegacy(NSString* bundlePath) {
     }
 
     outcome.ran = YES;
-    outcome.title = @"Guest terminato";
+    outcome.title = MOSAICL(@"runtime.guest_terminated");
     NSMutableString* summary = [NSMutableString stringWithString:header];
     [summary appendFormat:@"\nFixup applicati: %zu\n", execution.fixupCount];
     [summary appendFormat:@"Initializer: %zu • Terminators: %zu\n",
@@ -221,7 +222,7 @@ namespace {
 void SetRuntimeError(NSError** error, NSString* message) {
     if (error == nullptr) return;
     *error = [NSError errorWithDomain:@"dev.mosaic.runtime" code:1 userInfo:@{
-        NSLocalizedDescriptionKey : message ?: @"Operazione runtime non riuscita."
+        NSLocalizedDescriptionKey : message ?: MOSAICL(@"errors.runtime_operation")
     }];
 }
 

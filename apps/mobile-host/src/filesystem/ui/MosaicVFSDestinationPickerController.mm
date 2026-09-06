@@ -10,6 +10,7 @@
 #import "MosaicVFSDestinationPickerController.h"
 
 #import "MosaicVirtualFileSystem.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -37,10 +38,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = [self.currentPath isEqualToString:@"/"]
-        ? @"Sposta in…" : self.currentPath.lastPathComponent;
+        ? MOSAICL(@"files.browser.move_to") : self.currentPath.lastPathComponent;
 
     UIBarButtonItem* choose = [[UIBarButtonItem alloc]
-        initWithTitle:@"Sposta qui"
+        initWithTitle:MOSAICL(@"files.destination.move_here")
                 style:UIBarButtonItemStyleDone
                target:self
                action:@selector(chooseCurrentDirectory)];
@@ -70,10 +71,10 @@ NS_ASSUME_NONNULL_BEGIN
     [self.tableView reloadData];
 
     if (error != nil) {
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Files"
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"system_app.files")
                                                                         message:error.localizedDescription
                                                                  preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
     }
 }

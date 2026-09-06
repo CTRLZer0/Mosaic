@@ -13,6 +13,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicLogDetailController.h"
 #import "MosaicLogManager.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -57,12 +58,12 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = [NSString stringWithFormat:@"Run — %@", self.appName];
+    self.title = MOSAICLF(@"logs.app.run", self.appName);
 
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
     self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.searchController.searchBar.placeholder = @"Run ID, esito, versione…";
+    self.searchController.searchBar.placeholder = MOSAICL(@"logs.app.run_id_result_version");
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = YES;
     self.definesPresentationContext = YES;
@@ -94,12 +95,12 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
 - (NSString*)statusFilterTitle:(MOSAICRunStatusFilter)status {
     switch (status) {
-        case MOSAICRunStatusFilterAll: return @"Tutte";
-        case MOSAICRunStatusFilterActive: return @"In esecuzione";
-        case MOSAICRunStatusFilterCompleted: return @"Completate";
-        case MOSAICRunStatusFilterInterrupted: return @"Interrotte";
+        case MOSAICRunStatusFilterAll: return MOSAICL(@"logs.app.all");
+        case MOSAICRunStatusFilterActive: return MOSAICL(@"common.running");
+        case MOSAICRunStatusFilterCompleted: return MOSAICL(@"common.completed");
+        case MOSAICRunStatusFilterInterrupted: return MOSAICL(@"common.interrupted");
     }
-    return @"Tutte";
+    return MOSAICL(@"logs.app.all");
 }
 
 - (BOOL)session:(MOSAICLogSession*)session matchesSearch:(NSString*)query {
@@ -166,10 +167,10 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 - (void)promptVersionFilter {
     NSArray<NSString*>* versions = [MOSAICLogManager.sharedManager mosaicVersionsForApp:self.appName];
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Versione Mosaic"
-                         message:@"Mostra solo le run generate da questa versione dell'host."
+        alertControllerWithTitle:MOSAICL(@"logs.app.mosaic_version")
+                         message:MOSAICL(@"logs.app.show_only_runs_generated_by_this_host_version")
                   preferredStyle:UIAlertControllerStyleActionSheet];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Tutte le versioni"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"logs.app.all_versions")
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction* action) {
         self.selectedMosaicVersion = nil;
@@ -183,7 +184,7 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
             [self rebuildVisibleSessions];
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel handler:nil]];
     [self configurePopoverForAlert:alert];
     [self presentViewController:alert animated:YES completion:nil];
@@ -191,8 +192,8 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
 - (void)promptStatusFilter {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Stato run"
-                         message:@"Filtra la cronologia senza modificare i log salvati."
+        alertControllerWithTitle:MOSAICL(@"logs.app.run_status")
+                         message:MOSAICL(@"logs.app.filter_history_without_modifying_saved_logs")
                   preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSNumber*>* filters = @[
         @(MOSAICRunStatusFilterAll), @(MOSAICRunStatusFilterActive),
@@ -207,7 +208,7 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
             [self rebuildVisibleSessions];
         }]];
     }
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel handler:nil]];
     [self configurePopoverForAlert:alert];
     [self presentViewController:alert animated:YES completion:nil];
@@ -229,16 +230,16 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return @"Filtri run";
-    return [NSString stringWithFormat:@"%ld run", (long)self.visibleSessions.count];
+    if (section == 0) return MOSAICL(@"logs.app.run_filters");
+    return [NSString stringWithFormat:MOSAICL(@"logs.app.run_2"), (long)self.visibleSessions.count];
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"Data, versione, stato e ricerca sono combinabili. Questi filtri cambiano soltanto la cronologia mostrata.";
+        return MOSAICL(@"logs.app.date_version_status_and_search_filters_can_be_combined_the");
     }
-    return @"Ogni avvio genera un nuovo Run ID e un file di log indipendente: una run non può sovrascrivere quella precedente.";
+    return MOSAICL(@"logs.app.each_launch_creates_a_new_run_id_and_an_independent_log_fi");
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
@@ -254,9 +255,9 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 }
 
 - (NSString*)statusForSession:(MOSAICLogSession*)session {
-    if (session.endedAt == nil) return @"In esecuzione";
-    if (session.crashed) return @"Interrotta";
-    return session.outcome.length > 0 ? session.outcome : @"Completata";
+    if (session.endedAt == nil) return MOSAICL(@"common.running");
+    if (session.crashed) return MOSAICL(@"common.interrupted");
+    return session.outcome.length > 0 ? session.outcome : MOSAICL(@"common.completed");
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -271,14 +272,14 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
         MOSAICLogSession* session = self.visibleSessions[indexPath.row];
         NSString* time = [self.timeFormatter stringFromDate:session.startedAt];
         cell.textLabel.text = session.runNumber > 0
-            ? [NSString stringWithFormat:@"Run #%ld · %@", (long)session.runNumber, time]
-            : [NSString stringWithFormat:@"Run %@ · %@", session.shortRunID, time];
+            ? [NSString stringWithFormat:MOSAICL(@"logs.app.run_3"), (long)session.runNumber, time]
+            : [NSString stringWithFormat:MOSAICL(@"logs.app.run_4"), session.shortRunID, time];
 
         NSString* status = [self statusForSession:session];
         NSString* duration = session.endedAt != nil
-            ? [NSString stringWithFormat:@"%.2fs", session.duration] : @"attiva";
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@ · %@ · Mosaic %@",
-            session.shortRunID, status, duration, session.mosaicVersion ?: @"?"];
+            ? [NSString stringWithFormat:@"%.2fs", session.duration] : MOSAICL(@"logs.app.active");
+        cell.detailTextLabel.text = MOSAICLF(@"logs.app.summary_format",
+            session.shortRunID, status, duration, session.mosaicVersion ?: @"?");
         cell.detailTextLabel.numberOfLines = 1;
 
         BOOL active = session.endedAt == nil;
@@ -329,14 +330,14 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
 
     if (indexPath.row == 0) {
-        cell.textLabel.text = @"Data";
+        cell.textLabel.text = MOSAICL(@"logs.app.date");
         cell.detailTextLabel.text = self.selectedDay
-            ? [self.dayFormatter stringFromDate:self.selectedDay] : @"Tutte";
+            ? [self.dayFormatter stringFromDate:self.selectedDay] : MOSAICL(@"logs.app.all");
         cell.imageView.image = [UIImage systemImageNamed:@"calendar"];
         return cell;
     }
     if (self.showDatePicker && indexPath.row == 2) {
-        cell.textLabel.text = @"Rimuovi filtro data";
+        cell.textLabel.text = MOSAICL(@"logs.app.remove_date_filter");
         cell.detailTextLabel.text = @"";
         cell.textLabel.textColor = UIColor.systemBlueColor;
         cell.imageView.image = [UIImage systemImageNamed:@"calendar.badge.minus"];
@@ -346,14 +347,14 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
     NSInteger versionRow = self.showDatePicker ? 3 : 1;
     if (indexPath.row == versionRow) {
-        cell.textLabel.text = @"Versione Mosaic";
+        cell.textLabel.text = MOSAICL(@"logs.app.mosaic_version");
         cell.detailTextLabel.text = self.selectedMosaicVersion.length > 0
-            ? self.selectedMosaicVersion : @"Tutte";
+            ? self.selectedMosaicVersion : MOSAICL(@"logs.app.all");
         cell.imageView.image = [UIImage systemImageNamed:@"cube"];
         return cell;
     }
 
-    cell.textLabel.text = @"Stato";
+    cell.textLabel.text = MOSAICL(@"common.status");
     cell.detailTextLabel.text = [self statusFilterTitle:self.selectedStatus];
     cell.imageView.image = [UIImage systemImageNamed:@"line.3.horizontal.decrease.circle"];
     return cell;
@@ -393,7 +394,7 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
 
     __weak __typeof__(self) weakSelf = self;
     UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-                                                                         title:@"Elimina"
+                                                                         title:MOSAICL(@"common.delete")
                                                                        handler:^(__unused UIContextualAction* action,
                                                                                  __unused UIView* sourceView,
                                                                                  void (^completionHandler)(BOOL)) {

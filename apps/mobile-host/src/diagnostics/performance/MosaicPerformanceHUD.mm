@@ -13,6 +13,7 @@
 #import "MosaicPerformanceHUD.h"
 
 #import <QuartzCore/QuartzCore.h>
+#import "MosaicLocalization.h"
 
 #include <mach/mach.h>
 #include <mach/task_info.h>
@@ -512,28 +513,28 @@ static NSUInteger MOSAICCurrentProcessRSSMB(void) {
 
     NSMutableArray<NSString*>* metrics = [NSMutableArray array];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowFPSKey])
-        [metrics addObject:[NSString stringWithFormat:@"FPS %.0f", fps]];
+        [metrics addObject:MOSAICLF(@"performance.hud.fps_format", fps)];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowFrameTimeKey])
         [metrics addObject:isfinite(frameMS)
-            ? [NSString stringWithFormat:@"FT %.1f ms", frameMS] : @"FT —"];
+            ? MOSAICLF(@"performance.hud.frame_time_format", frameMS) : MOSAICL(@"performance.hud.frame_time_unavailable")];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowGuestCPUKey])
         [metrics addObject:isfinite(guestCPU)
-            ? [NSString stringWithFormat:@"CPU %.1f%%", guestCPU] : @"CPU —"];
+            ? MOSAICLF(@"performance.hud.cpu_format", guestCPU) : MOSAICL(@"performance.hud.cpu_unavailable")];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowGuestMemoryKey])
         [metrics addObject:guestRSS > 0
-            ? [NSString stringWithFormat:@"RAM %lu MB", (unsigned long)guestRSS] : @"RAM —"];
+            ? MOSAICLF(@"performance.hud.ram_format", (unsigned long)guestRSS) : MOSAICL(@"performance.hud.ram_unavailable")];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowAvailableMemoryKey])
         [metrics addObject:available > 0
-            ? [NSString stringWithFormat:@"FREE %lu MB", (unsigned long)available] : @"FREE —"];
+            ? MOSAICLF(@"performance.hud.free_format", (unsigned long)available) : MOSAICL(@"performance.hud.free_unavailable")];
     if ([defaults boolForKey:MOSAICPerformanceHUDShowRunnerKey]) {
         [metrics addObject:slot >= 0
-            ? [NSString stringWithFormat:@"S%ld · g%llu", (long)slot, generation] : @"RUNNER —"];
+            ? MOSAICLF(@"performance.hud.runner_format", (long)slot, generation) : MOSAICL(@"performance.hud.runner_unavailable")];
     }
 
     NSString* separator = self.style == MOSAICPerformanceHUDStyleAppleGlass ? @"   " : @"  |  ";
     self.titleLabel.text = self.style == MOSAICPerformanceHUDStyleNVIDIA
         ? self.appName.uppercaseString : self.appName;
-    self.metricsLabel.text = metrics.count > 0 ? [metrics componentsJoinedByString:separator] : @"Performance HUD";
+    self.metricsLabel.text = metrics.count > 0 ? [metrics componentsJoinedByString:separator] : MOSAICL(@"performance.hud.title");
 
     BOOL showMosaic = [defaults boolForKey:MOSAICPerformanceHUDShowMosaicKey];
     self.mosaicLabel.hidden = !showMosaic;
@@ -542,7 +543,7 @@ static NSUInteger MOSAICCurrentProcessRSSMB(void) {
             ? [NSString stringWithFormat:@"%.1f%%", self.hostCPUPercent] : @"—";
         NSString* ram = self.hostRSSMB > 0
             ? [NSString stringWithFormat:@"%lu MB", (unsigned long)self.hostRSSMB] : @"—";
-        self.mosaicLabel.text = [NSString stringWithFormat:@"MOSAIC  CPU %@  ·  RAM %@", cpu, ram];
+        self.mosaicLabel.text = MOSAICLF(@"performance.hud.mosaic_format", cpu, ram);
     }
 }
 

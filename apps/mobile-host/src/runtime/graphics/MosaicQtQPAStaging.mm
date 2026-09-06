@@ -6,6 +6,7 @@
  * Module: exact-minor qcocoa substitution using packaged Mosaic QPA facades.
  */
 #import "MosaicQtQPAStaging.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/compatibility/QtPlatformBackend.h>
 
@@ -30,7 +31,7 @@ using mosaic::compatibility::QtVersion;
 static NSError* StagingError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.qt-qpa-staging"
                                code:code
-                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"Qt QPA staging failed"}];
+                           userInfo:@{NSLocalizedDescriptionKey: message ?: MOSAICL(@"errors.qt_qpa_staging")}];
 }
 
 static NSData* ARM64Slice(NSData* file) {

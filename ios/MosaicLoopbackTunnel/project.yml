@@ -1,0 +1,31 @@
+name: MosaicLoopbackTunnel
+options:
+  bundleIdPrefix: dev.mosaic
+  deploymentTarget:
+    iOS: "17.4"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: TEAMID0000
+    CODE_SIGN_STYLE: Automatic
+targets:
+  MosaicLoopbackTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Sources
+    info:
+      path: Sources/Info.plist
+    entitlements:
+      path: MosaicLoopbackTunnel.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.LoopbackTunnel
+        PRODUCT_NAME: MosaicLoopbackTunnel
+        SWIFT_STRICT_CONCURRENCY: minimal
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: NetworkExtension.framework

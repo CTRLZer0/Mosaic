@@ -8,6 +8,7 @@
  * - 2026-08-29: initial implementation.
  */
 #import "MosaicVirtualFileSystem.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -34,7 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
             *error = [NSError errorWithDomain:@"dev.mosaic.vfs"
                                          code:11
                                      userInfo:@{NSLocalizedDescriptionKey:
-                                         @"Esiste già un elemento con questo nome."}];
+                                         MOSAICL(@"filesystem.creation.an_item_with_this_name_already_exists")}];
         }
         return NO;
     }
@@ -47,7 +48,7 @@ NS_ASSUME_NONNULL_BEGIN
             *error = [NSError errorWithDomain:@"dev.mosaic.vfs"
                                          code:12
                                      userInfo:@{NSLocalizedDescriptionKey:
-                                         @"Impossibile creare il file."}];
+                                         MOSAICL(@"filesystem.creation.unable_to_create_the_file")}];
         }
         return NO;
     }

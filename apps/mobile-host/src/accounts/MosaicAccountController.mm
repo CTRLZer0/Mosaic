@@ -11,6 +11,7 @@
 #import "MosaicAccountController.h"
 
 #import "MosaicAccountService.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -32,7 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Account";
+    self.title = MOSAICL(@"settings.account.title");
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"xmark"]
                 style:UIBarButtonItemStylePlain
@@ -76,15 +77,15 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 1 ? @"Provider" : nil;
+    return section == 1 ? MOSAICL(@"common.provider") : nil;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"Gli account esterni sono opzionali e restano separati dal runtime delle applicazioni guest.";
+        return MOSAICL(@"account.external_accounts_are_optional_and_remain_separate_from_th");
     }
-    return @"Ogni servizio è un provider indipendente con autenticazione, credenziali e capability isolate. Nuovi provider possono essere aggiunti senza modificare il desktop.";
+    return MOSAICL(@"account.each_service_is_an_independent_provider_with_isolated_auth");
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
@@ -99,8 +100,11 @@ NS_ASSUME_NONNULL_BEGIN
             cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle.fill"];
             cell.imageView.tintColor = UIColor.secondaryLabelColor;
         }
-        cell.textLabel.text = @"Mosaic Account Hub";
-        cell.detailTextLabel.text = @"Collega solo i servizi che vuoi usare";
+        cell.textLabel.text = MOSAICL(@"settings.account.subtitle");
+        cell.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+        cell.detailTextLabel.text = MOSAICL(@"account.connect_only_the_services_you_want_to_use");
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
         return cell;
     }
 
@@ -122,21 +126,21 @@ NS_ASSUME_NONNULL_BEGIN
 
     switch (snapshot.state) {
         case MOSAICAccountConnectionStateConnecting:
-            cell.detailTextLabel.text = @"Connessione in corso…";
+            cell.detailTextLabel.text = MOSAICL(@"account.connecting");
             break;
         case MOSAICAccountConnectionStateConnected:
             cell.detailTextLabel.text = snapshot.displayName.length > 0
-                ? snapshot.displayName : @"Collegato";
+                ? snapshot.displayName : MOSAICL(@"account.connected");
             break;
         case MOSAICAccountConnectionStateError:
             cell.detailTextLabel.text = descriptor.configurationReady
-                ? (snapshot.lastError ?: @"Errore di connessione")
-                : @"Adapter pronto · autenticazione da configurare";
+                ? (snapshot.lastError ?: MOSAICL(@"account.connection_error"))
+                : MOSAICL(@"account.adapter_ready_authentication_not_configured");
             break;
         case MOSAICAccountConnectionStateDisconnected:
         default:
             cell.detailTextLabel.text = descriptor.configurationReady
-                ? @"Non collegato" : descriptor.summary;
+                ? MOSAICL(@"account.not_connected") : descriptor.summary;
             break;
     }
     return cell;
@@ -156,9 +160,9 @@ NS_ASSUME_NONNULL_BEGIN
     if (!descriptor.configurationReady) {
         UIAlertController* alert = [UIAlertController
             alertControllerWithTitle:descriptor.displayName
-                             message:@"Il provider è già registrato nell'Account Hub, con metadata, capability e credential store isolato. Il relativo adapter di autenticazione verrà configurato quando integriamo il servizio."
+                             message:MOSAICL(@"account.the_provider_is_already_registered_in_account_hub_with_iso")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                  style:UIAlertActionStyleDefault
                                                handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -171,10 +175,10 @@ NS_ASSUME_NONNULL_BEGIN
         (void)result;
         if (error == nil) return;
         UIAlertController* alert = [UIAlertController
-            alertControllerWithTitle:@"Connessione non riuscita"
+            alertControllerWithTitle:MOSAICL(@"account.connection_failed")
                              message:error.localizedDescription
                       preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                  style:UIAlertActionStyleDefault
                                                handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -184,13 +188,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)confirmDisconnectProvider:(NSString*)providerIdentifier
                       displayName:(NSString*)displayName {
     UIAlertController* alert = [UIAlertController
-        alertControllerWithTitle:@"Scollegare account?"
-                         message:[NSString stringWithFormat:@"Mosaic rimuoverà le credenziali locali di %@.", displayName]
+        alertControllerWithTitle:MOSAICL(@"account.disconnect_account")
+                         message:[NSString stringWithFormat:MOSAICL(@"account.mosaic_will_remove_the_local_credentials_for"), displayName]
                   preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Scollega"
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"account.disconnect")
                                               style:UIAlertActionStyleDestructive
                                             handler:^(UIAlertAction* action) {
         (void)action;

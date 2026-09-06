@@ -10,6 +10,7 @@
 
 #import "MosaicLibrary.h"
 #import "MosaicPhoneHomeStore.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -21,7 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Home iPhone";
+    self.title = MOSAICL(@"settings.phone_home.title");
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     [self reloadEntries];
     [NSNotificationCenter.defaultCenter addObserver:self
@@ -57,7 +58,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (cell == nil) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:identifier];
     MOSAICLibraryEntry* entry = self.entries[(NSUInteger)indexPath.row];
     cell.textLabel.text = entry.name;
-    cell.detailTextLabel.text = entry.bundleIdentifier ?: @"Applicazione importata";
+    cell.detailTextLabel.text = entry.bundleIdentifier ?: MOSAICL(@"phone.home_application_imported");
     cell.imageView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
     cell.accessoryType = [MosaicPhoneHomeStore.sharedStore isEntryOnHome:entry]
         ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;

@@ -33,6 +33,10 @@ public:
     virtual std::string_view name() const { return "unknown"; }
     virtual bool isPrepared() const { return false; }
 
+    /// PID to which reported execution capabilities apply. Zero means the
+    /// provider has not supplied process-scoped evidence, not the caller PID.
+    virtual pid_t capabilitiesProcessID() const { return 0; }
+
     virtual bool isAvailable() = 0;
     virtual bool prepare() = 0;
     virtual bool enableForProcess(pid_t targetPID) = 0;

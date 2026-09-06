@@ -92,9 +92,18 @@ struct ImageInfo {
     std::vector<ExportedSymbol> exports;
 };
 
+struct ImageInspectionStats {
+    uint64_t fileBytes = 0;
+    uint64_t bytesRead = 0;
+    uint64_t readOperations = 0;
+};
+
 class MachOLoader {
 public:
     core::Status inspectImage(const std::string& path, ImageInfo& out) const;
+    // Same complete metadata/export contract, with measured inspection I/O.
+    core::Status inspectImage(const std::string& path, ImageInfo& out,
+                              ImageInspectionStats& stats) const;
     core::Status materializeImage(const std::string& path, uint64_t loadAddress,
                                   MappedImage& out) const;
     core::Status loadImage(const std::string& path);

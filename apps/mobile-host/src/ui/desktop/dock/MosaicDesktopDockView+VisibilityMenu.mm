@@ -11,6 +11,7 @@
 #import "MosaicDesktopDockView.h"
 
 #import <objc/runtime.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -36,7 +37,7 @@ static const void* kMosaicDockBackgroundMenuDelegateKey =
         MosaicDesktopDockView* dock = self.dock;
         if (dock == nil) return nil;
 
-        UIAction* hide = [UIAction actionWithTitle:@"Nascondi Dock"
+        UIAction* hide = [UIAction actionWithTitle:MOSAICL(@"ui.desktop_dock_view.hide_dock")
                                              image:[UIImage systemImageNamed:@"dock.rectangle"]
                                         identifier:nil
                                            handler:^(__kindof UIAction* action) {
@@ -48,7 +49,7 @@ static const void* kMosaicDockBackgroundMenuDelegateKey =
         }];
 
         BOOL autoHideEnabled = MOSAICDesktopAppearance.sharedAppearance.dockAutoHide;
-        UIAction* autoHide = [UIAction actionWithTitle:@"Nascondi automaticamente"
+        UIAction* autoHide = [UIAction actionWithTitle:MOSAICL(@"appearance.dock.auto_hide")
                                                  image:[UIImage systemImageNamed:@"rectangle.bottomthird.inset.filled"]
                                             identifier:nil
                                                handler:^(__kindof UIAction* action) {
@@ -58,7 +59,7 @@ static const void* kMosaicDockBackgroundMenuDelegateKey =
         }];
         autoHide.state = autoHideEnabled ? UIMenuElementStateOn : UIMenuElementStateOff;
 
-        return [UIMenu menuWithTitle:@"Dock" children:@[ hide, autoHide ]];
+        return [UIMenu menuWithTitle:MOSAICL(@"desktop.customize.dock") children:@[ hide, autoHide ]];
     }];
 }
 

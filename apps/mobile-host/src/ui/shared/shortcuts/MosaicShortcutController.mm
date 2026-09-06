@@ -14,6 +14,7 @@
 
 #import "MosaicHomeShortcut.h"
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -38,7 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (self) {
         _entry = entry;
         _selectedIcon = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
-        self.title = @"Nuova scorciatoia";
+        self.title = MOSAICL(@"ui.shortcut_controller.new_shortcut");
     }
     return self;
 }
@@ -58,7 +59,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.nameField = [[UITextField alloc] initWithFrame:CGRectZero];
     self.nameField.translatesAutoresizingMaskIntoConstraints = NO;
     self.nameField.borderStyle = UITextBorderStyleRoundedRect;
-    self.nameField.placeholder = @"Nome scorciatoia";
+    self.nameField.placeholder = MOSAICL(@"ui.shortcut_controller.shortcut_name");
     self.nameField.text = self.entry.name;
     self.nameField.clearButtonMode = UITextFieldViewModeWhileEditing;
     self.nameField.returnKeyType = UIReturnKeyDone;
@@ -68,7 +69,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.chooseImageButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.chooseImageButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* chooseConfiguration = [UIButtonConfiguration tintedButtonConfiguration];
-    chooseConfiguration.title = @"Scegli immagine";
+    chooseConfiguration.title = MOSAICL(@"ui.shortcut_controller.choose_image");
     chooseConfiguration.image = [UIImage systemImageNamed:@"photo.on.rectangle"];
     chooseConfiguration.imagePadding = 8;
     chooseConfiguration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
@@ -80,7 +81,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.resetImageButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.resetImageButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* resetConfiguration = [UIButtonConfiguration plainButtonConfiguration];
-    resetConfiguration.title = @"Usa icona app";
+    resetConfiguration.title = MOSAICL(@"ui.shortcut_controller.use_app_icon");
     resetConfiguration.image = [UIImage systemImageNamed:@"arrow.counterclockwise"];
     resetConfiguration.imagePadding = 8;
     self.resetImageButton.configuration = resetConfiguration;
@@ -104,13 +105,13 @@ NS_ASSUME_NONNULL_BEGIN
     explanation.textColor = UIColor.secondaryLabelColor;
     explanation.numberOfLines = 0;
     explanation.textAlignment = NSTextAlignmentCenter;
-    explanation.text = @"Mosaic genera un profilo Web Clip rimovibile. iPadOS richiede sempre la tua conferma prima di aggiungerlo alla schermata Home.";
+    explanation.text = MOSAICL(@"ui.shortcut_controller.mosaic_generates_a_removable_web_clip_profile_");
     [self.view addSubview:explanation];
 
     self.exportButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.exportButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* exportConfiguration = [UIButtonConfiguration filledButtonConfiguration];
-    exportConfiguration.title = @"Crea scorciatoia";
+    exportConfiguration.title = MOSAICL(@"ui.shortcut_controller.create_shortcut");
     exportConfiguration.image = [UIImage systemImageNamed:@"square.and.arrow.up"];
     exportConfiguration.imagePadding = 8;
     exportConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -175,10 +176,10 @@ NS_ASSUME_NONNULL_BEGIN
     UIImage* image = data ? [UIImage imageWithData:data] : nil;
     if (image == nil) {
         UIAlertController* alert = [UIAlertController
-            alertControllerWithTitle:@"Immagine non valida"
-                             message:@"Seleziona un file immagine leggibile da iPadOS."
+            alertControllerWithTitle:MOSAICL(@"ui.shortcut_controller.invalid_image")
+                             message:MOSAICL(@"ui.shortcut_controller.select_an_image_file_readable_by_ipados")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                  style:UIAlertActionStyleDefault
                                                handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -197,10 +198,10 @@ NS_ASSUME_NONNULL_BEGIN
                                                                     error:&error];
     if (profileURL == nil) {
         UIAlertController* alert = [UIAlertController
-            alertControllerWithTitle:@"Scorciatoia non creata"
-                             message:error.localizedDescription ?: @"Errore sconosciuto."
+            alertControllerWithTitle:MOSAICL(@"ui.shortcut_controller.shortcut_not_created")
+                             message:error.localizedDescription ?: MOSAICL(@"settings.core.unknown_error")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
                                                  style:UIAlertActionStyleDefault
                                                handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -226,7 +227,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Scorciatoie";
+    self.title = MOSAICL(@"ui.shortcut_controller.shortcuts");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     [self.tableView registerClass:UITableViewCell.class forCellReuseIdentifier:@"ShortcutApp"];
     [self reloadEntries];

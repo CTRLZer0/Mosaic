@@ -9,6 +9,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/launch/MosaicLaunchValidation.mm
     src/runtime/launch/MosaicGuestPreparation.mm
     src/runtime/launch/MosaicLocalGuestExecution.mm
+    src/runtime/launch/MosaicInstalledExecutableLauncher.mm
 
     src/runtime/runner/MosaicRunnerExecution.mm
     src/runtime/runner/MosaicRunnerTransport.mm
@@ -22,4 +23,8 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/input/MosaicGuestInputView.mm
     src/runtime/input/MosaicInputTransport.mm
     src/runtime/input/MosaicRemoteInputRouter.mm
+)
+
+list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
+    src/runtime/jit/MosaicStikJITBridge.swift
 )

@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "MosaicSandboxFastPath.h"
 
@@ -92,13 +94,17 @@ static void MosaicResolveNativeLoader(void) {
 
 static int MosaicRequestGuestImageFaultIn(const char* path) {
     if (path == NULL || path[0] == '\0') return 0;
-    dlerror();
+    // Internal symbol probes must never consume Mosaic's guest-visible
+    // synthetic dlerror slot. Work directly with dyld's native error state.
+    if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
     MosaicGuestFaultIn faultIn = (MosaicGuestFaultIn)dlsym(
         RTLD_DEFAULT, "mosaic_runner_request_guest_image_fault_in");
-    const char* lookupError = dlerror();
+    const char* lookupError = MosaicNativeDlerrorImpl != NULL
+        ? MosaicNativeDlerrorImpl()
+        : NULL;
     if (faultIn == NULL || lookupError != NULL) return 0;
     int repaired = faultIn(path);
-    dlerror();
+    if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
     return repaired;
 }
 
@@ -115,6 +121,117 @@ static void MosaicSetLoaderErrorText(const char* reason) {
     snprintf(MosaicSyntheticDlerror, sizeof(MosaicSyntheticDlerror), "%s",
              reason != NULL ? reason : "dynamic loader failed without diagnostic");
     MosaicSyntheticDlerrorPending = 1;
+}
+
+static void MosaicCaptureNativeLoaderError(char* output, size_t outputSize) {
+    if (output == NULL || outputSize == 0) return;
+    output[0] = '\0';
+    if (MosaicNativeDlerrorImpl == NULL) return;
+    const char* reason = MosaicNativeDlerrorImpl();
+    if (reason == NULL || reason[0] == '\0') return;
+    snprintf(output, outputSize, "%s", reason);
+}
+
+static int MosaicSafeRPathSuffix(const char* suffix) {
+    if (suffix == NULL || suffix[0] == '\0' || suffix[0] == '/') return 0;
+    const char* segment = suffix;
+    for (const char* cursor = suffix;; ++cursor) {
+        const unsigned char value = (unsigned char)*cursor;
+        if (value != '\0' && value != '/') {
+            if (value < 0x20 || value == 0x7f) return 0;
+            continue;
+        }
+        const size_t length = (size_t)(cursor - segment);
+        if (length == 0 ||
+            (length == 1 && segment[0] == '.') ||
+            (length == 2 && segment[0] == '.' && segment[1] == '.')) return 0;
+        if (value == '\0') break;
+        segment = cursor + 1;
+    }
+    return 1;
+}
+
+static int MosaicExtractMissingRPath(const char* reason,
+                                     char* suffix,
+                                     size_t suffixSize) {
+    static const char marker[] = "Library not loaded: @rpath/";
+    if (reason == NULL || suffix == NULL || suffixSize == 0) return 0;
+    const char* start = strstr(reason, marker);
+    if (start == NULL) return 0;
+    start += sizeof(marker) - 1;
+    const size_t length = strcspn(start, "\r\n");
+    if (length == 0 || length >= suffixSize) return 0;
+    memcpy(suffix, start, length);
+    suffix[length] = '\0';
+    return MosaicSafeRPathSuffix(suffix);
+}
+
+static int MosaicTryGuestRPathFaultIn(const char* reason,
+                                      int mode,
+                                      unsigned depth) {
+    if (depth >= 12 || MosaicNativeDlopenImpl == NULL) return 0;
+    char suffix[PATH_MAX];
+    if (!MosaicExtractMissingRPath(reason, suffix, sizeof(suffix))) return 0;
+
+    const char* guestRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (guestRoot == NULL || guestRoot[0] != '/') return 0;
+    const char* runnerFrameworks = getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH");
+    static const char* guestRoots[] = {
+        "Contents/SharedFrameworks",
+        "Contents/Frameworks",
+    };
+
+    // Candidate roots are deliberately bounded: the prepared guest closure and
+    // Mosaic's immutable, signed provider directory. Never search arbitrary
+    // filesystem locations for a dyld-requested install name.
+    for (size_t index = 0;
+         index < sizeof(guestRoots) / sizeof(guestRoots[0]) + 1;
+         ++index) {
+        char candidate[PATH_MAX];
+        int written = -1;
+        if (index < sizeof(guestRoots) / sizeof(guestRoots[0])) {
+            written = snprintf(candidate, sizeof(candidate), "%s/%s/%s",
+                               guestRoot, guestRoots[index], suffix);
+        } else if (runnerFrameworks != NULL && runnerFrameworks[0] == '/') {
+            written = snprintf(candidate, sizeof(candidate), "%s/%s",
+                               runnerFrameworks, suffix);
+        }
+        if (written <= 0 || (size_t)written >= sizeof(candidate) ||
+            !mosaicSandboxFastPathAllowsDynamicLoad(candidate)) continue;
+
+        struct stat info;
+        if (stat(candidate, &info) != 0 || !S_ISREG(info.st_mode)) continue;
+        if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
+        void* dependency = MosaicNativeDlopenImpl(candidate, RTLD_NOW | RTLD_GLOBAL);
+        if (dependency != NULL) {
+            char requested[PATH_MAX];
+            snprintf(requested, sizeof(requested), "@rpath/%s", suffix);
+            MosaicLogDynamicLoad("fault-in", requested, candidate, mode);
+            return 1;
+        }
+
+        char nestedError[sizeof(MosaicSyntheticDlerror)];
+        MosaicCaptureNativeLoaderError(nestedError, sizeof(nestedError));
+        if (nestedError[0] != '\0' &&
+            MosaicTryGuestRPathFaultIn(nestedError, mode, depth + 1)) {
+            if (MosaicNativeDlerrorImpl != NULL) (void)MosaicNativeDlerrorImpl();
+            dependency = MosaicNativeDlopenImpl(candidate, RTLD_NOW | RTLD_GLOBAL);
+            if (dependency != NULL) {
+                char requested[PATH_MAX];
+                snprintf(requested, sizeof(requested), "@rpath/%s", suffix);
+                MosaicLogDynamicLoad("fault-in", requested, candidate, mode);
+                return 1;
+            }
+            MosaicCaptureNativeLoaderError(nestedError, sizeof(nestedError));
+        }
+        if (nestedError[0] != '\0') {
+            fprintf(stderr,
+                    "[MosaicSys] @rpath candidate failed depth=%u path=%s reason=%s\n",
+                    depth, candidate, nestedError);
+            fflush(stderr);
+        }
+    }
+    return 0;
 }
 
 static void MosaicSetPolicyLoaderError(const char* path) {
@@ -196,24 +313,56 @@ void* dlopen(const char* path, int mode) {
     const int pluginMode = isQtPlugin
         ? (mode | RTLD_NOW | RTLD_GLOBAL)
         : mode;
+    char firstNativeError[sizeof(MosaicSyntheticDlerror)] = {0};
+    char finalNativeError[sizeof(MosaicSyntheticDlerror)] = {0};
     void* handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+    if (handle == NULL) {
+        // Capture this before fault-in: its dlsym/fault-in bookkeeping changes
+        // dyld's thread-local error state. Xcode and other guests expect the
+        // original dlopen diagnostic to remain available through dlerror().
+        MosaicCaptureNativeLoaderError(firstNativeError, sizeof(firstNativeError));
+    }
+    if (handle == NULL && firstNativeError[0] != '\0') {
+        char repairReason[sizeof(MosaicSyntheticDlerror)];
+        snprintf(repairReason, sizeof(repairReason), "%s", firstNativeError);
+        for (unsigned attempt = 0; attempt < 24 && handle == NULL; ++attempt) {
+            if (!MosaicTryGuestRPathFaultIn(repairReason, pluginMode, 0)) break;
+            fprintf(stderr, "[MosaicSys] guest @rpath fault-in resolved -> retry %s\n",
+                    loadPath != NULL ? loadPath : "(null)");
+            fflush(stderr);
+            if (path != NULL) MosaicLogDynamicLoad("fault-in", path, loadPath, pluginMode);
+            handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+            if (handle != NULL) break;
+            MosaicCaptureNativeLoaderError(finalNativeError, sizeof(finalNativeError));
+            if (finalNativeError[0] == '\0' || strcmp(finalNativeError, repairReason) == 0) break;
+            snprintf(repairReason, sizeof(repairReason), "%s", finalNativeError);
+        }
+    }
     if (handle == NULL && loadPath != NULL && MosaicRequestGuestImageFaultIn(loadPath)) {
-        fprintf(stderr, "[MosaicSys] dlopen fault-in resolved -> retry %s\n", loadPath);
+        fprintf(stderr, "[MosaicSys] dlopen runner fault-in resolved -> retry %s\n", loadPath);
         fflush(stderr);
         if (path != NULL) MosaicLogDynamicLoad("fault-in", path, loadPath, pluginMode);
         handle = MosaicNativeDlopenImpl(loadPath, pluginMode);
+        if (handle == NULL) {
+            MosaicCaptureNativeLoaderError(finalNativeError, sizeof(finalNativeError));
+        }
     }
-    if (handle == NULL && loadPath != NULL &&
-        (strstr(loadPath, "/plugins/") != NULL ||
-         strstr(loadPath, "libQt6") != NULL ||
-         strstr(loadPath, "/lib-dynload/") != NULL)) {
-        const char* reason = MosaicNativeDlerrorImpl != NULL ? MosaicNativeDlerrorImpl() : NULL;
-        fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
-                loadPath, reason != NULL ? reason : "unknown");
-        fflush(stderr);
-        // Logging consumed the native thread-local error. Copy it into Mosaic's
-        // own one-shot slot so the guest observes the same dlerror() result.
+    if (handle == NULL) {
+        const char* reason = finalNativeError[0] != '\0'
+            ? finalNativeError
+            : (firstNativeError[0] != '\0' ? firstNativeError : NULL);
+        // Always preserve a one-shot diagnostic for the guest. Without this,
+        // Xcode's load_ide_application_loader_fatal path receives NULL from
+        // dlerror() and crashes while trying to construct its error string.
         MosaicSetLoaderErrorText(reason);
+        if (loadPath != NULL &&
+            (strstr(loadPath, "/plugins/") != NULL ||
+             strstr(loadPath, "libQt6") != NULL ||
+             strstr(loadPath, "/lib-dynload/") != NULL)) {
+            fprintf(stderr, "[MosaicSys] dlopen failed path=%s reason=%s\n",
+                    loadPath, reason != NULL ? reason : "unknown");
+            fflush(stderr);
+        }
     }
     if (path != NULL) {
         MosaicLogDynamicLoad(handle != NULL ? "loaded" : "failed", path, loadPath, pluginMode);

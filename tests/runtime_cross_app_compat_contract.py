@@ -53,8 +53,28 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
         self.assertIn("static _Thread_local char MosaicSyntheticDlerror", facade)
         self.assertIn("char* dlerror(void)", facade)
-        self.assertIn("MosaicSetPolicyLoaderError(path)", facade)
+        self.assertIn("MosaicSetPolicyLoaderError(loadPath)", facade)
         self.assertIn("MosaicSetLoaderErrorText(reason)", facade)
+
+    def test_guest_platform_rewrite_covers_every_load_command(self) -> None:
+        macho = source("apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
+        self.assertIn("RewriteGuestPlatforms", macho)
+        body = macho[macho.index("static BOOL RewriteGuestPlatforms"):macho.index("static NSString* CompatibilityReplacement")]
+        self.assertIn("header->ncmds", body)
+        self.assertIn("command->cmd == kLCBuildVersion", body)
+        self.assertIn("->platform = kPlatformIOS", body)
+        self.assertIn("LC_VERSION_MIN_MACOSX", body)
+
+    def test_dlopen_repairs_guest_rpath_from_bundle_closure(self) -> None:
+        facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
+        self.assertIn("MosaicExtractMissingRPath", facade)
+        self.assertIn("MosaicTryGuestRPathFaultIn", facade)
+        self.assertIn('"Contents/SharedFrameworks"', facade)
+        self.assertIn('"Contents/Frameworks"', facade)
+        self.assertIn('getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH")', facade)
+        self.assertIn("mosaicSandboxFastPathAllowsDynamicLoad(candidate)", facade)
+        self.assertIn("RTLD_NOW | RTLD_GLOBAL", facade)
+        self.assertNotIn("libXCTestSwiftSupport", facade)
 
     def test_converted_executable_preserves_embedded_framework_anchor(self) -> None:
         macho = source("apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
@@ -66,7 +86,14 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
 
         preparation = source("apps/mobile-host/src/runtime/launch/MosaicGuestPreparation.mm")
         self.assertIn('kDylibCacheVersion = @"22"', preparation)
-        self.assertIn('kGuestBundleCacheVersion = @"43"', preparation)
+        self.assertIn('kGuestBundleCacheVersion = @"48"', preparation)
+
+    def test_patch_semantic_cache_versions_never_promote_old_patched_closures(self) -> None:
+        preparation = source("apps/mobile-host/src/runtime/launch/MosaicGuestPreparation.mm")
+        self.assertNotIn("ReusableGuestBundleCacheRoot", preparation)
+        self.assertIn("Never use an already-patched closure as the source for a new version", preparation)
+        self.assertIn("copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle", preparation)
+        self.assertIn('kGuestBundleCacheVersion = @"48"', preparation)
 
     def test_nsevent_local_monitors_cover_fallback_and_fast_input(self) -> None:
         appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitInput.m")

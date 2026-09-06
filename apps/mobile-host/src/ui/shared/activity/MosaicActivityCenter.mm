@@ -12,6 +12,7 @@
 
 #import "MosaicCompatibilityDoctorPickerController.h"
 #import "MosaicPerformanceCenterController.h"
+#import "MosaicLocalization.h"
 
 NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicActivityCenterDidChangeNotification";
 
@@ -53,7 +54,7 @@ NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicAct
 - (NSString*)beginActivityWithTitle:(NSString*)title detail:(NSString*)detail {
     MosaicActivityItem* item = [[MosaicActivityItem alloc] init];
     item.identifier = NSUUID.UUID.UUIDString;
-    item.title = title.length > 0 ? title : @"Operazione Mosaic";
+    item.title = title.length > 0 ? title : MOSAICL(@"activity.mosaic_operation");
     item.detail = detail ?: @"";
     item.startedAt = NSDate.date;
     item.progress = -1.0;
@@ -135,25 +136,25 @@ NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicAct
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Attività e strumenti";
+    self.title = MOSAICL(@"activity.activity_and_tools");
     UIBarButtonItem* clear = [[UIBarButtonItem alloc]
-        initWithTitle:@"Pulisci" style:UIBarButtonItemStylePlain target:self action:@selector(clearFinished)];
+        initWithTitle:MOSAICL(@"common.clear") style:UIBarButtonItemStylePlain target:self action:@selector(clearFinished)];
     UIBarButtonItem* tools = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"wrench.and.screwdriver"]
                 style:UIBarButtonItemStylePlain target:self action:nil];
-    UIAction* doctor = [UIAction actionWithTitle:@"Compatibility Doctor"
+    UIAction* doctor = [UIAction actionWithTitle:MOSAICL(@"activity.compatibility_doctor")
         image:[UIImage systemImageNamed:@"stethoscope"] identifier:nil handler:^(__kindof UIAction* action) {
         (void)action;
         MosaicCompatibilityDoctorPickerController* picker = [[MosaicCompatibilityDoctorPickerController alloc] init];
         [self.navigationController pushViewController:picker animated:YES];
     }];
-    UIAction* performance = [UIAction actionWithTitle:@"Performance Center"
+    UIAction* performance = [UIAction actionWithTitle:MOSAICL(@"activity.performance_center")
         image:[UIImage systemImageNamed:@"gauge.with.dots.needle.50percent"] identifier:nil handler:^(__kindof UIAction* action) {
         (void)action;
         MosaicPerformanceCenterController* center = [[MosaicPerformanceCenterController alloc] init];
         [self.navigationController pushViewController:center animated:YES];
     }];
-    tools.menu = [UIMenu menuWithTitle:@"Strumenti Mosaic" children:@[ doctor, performance ]];
+    tools.menu = [UIMenu menuWithTitle:MOSAICL(@"activity.mosaic_tools") children:@[ doctor, performance ]];
     self.navigationItem.rightBarButtonItems = @[ clear, tools ];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(centerDidChange:)
                                                name:MosaicActivityCenterDidChangeNotification object:nil];
@@ -180,8 +181,8 @@ NSNotificationName const MosaicActivityCenterDidChangeNotification = @"MosaicAct
                                                       reuseIdentifier:identifier];
     NSArray<MosaicActivityItem*>* items = MosaicActivityCenter.sharedCenter.items;
     if (items.count == 0) {
-        cell.textLabel.text = @"Nessuna attività recente";
-        cell.detailTextLabel.text = @"Avvii e preparazioni AOT compariranno qui senza interrompere il desktop.";
+        cell.textLabel.text = MOSAICL(@"activity.no_recent_activity");
+        cell.detailTextLabel.text = MOSAICL(@"activity.launches_and_aot_preparations_will_appear_here_without_int");
         cell.imageView.image = [UIImage systemImageNamed:@"checkmark.circle"];
         cell.progressView.hidden = YES;
         return cell;

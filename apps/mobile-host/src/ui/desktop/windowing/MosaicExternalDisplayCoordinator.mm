@@ -26,6 +26,7 @@
 #import "MosaicPhoneExternalControlController.h"
 #import "MosaicRemoteInputRouter.h"
 #import "MosaicSceneDesktopExperienceController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -99,12 +100,12 @@ NSNotificationName const MOSAICExternalDisplayDidDisconnectNotification =
     button.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration* configuration = [UIButtonConfiguration tintedButtonConfiguration];
     configuration.image = [UIImage systemImageNamed:@"display"];
-    configuration.title = @"Display";
+    configuration.title = MOSAICL(@"phone.external_display");
     configuration.imagePadding = 5.0;
     configuration.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     configuration.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
     button.configuration = configuration;
-    button.accessibilityLabel = @"Controlla display esterno Mosaic";
+    button.accessibilityLabel = MOSAICL(@"ui.external_display_coordinator.check_mosaic_external_display");
     button.hidden = !self.isConnected;
     [button addTarget:self action:@selector(controllerButtonTapped)
      forControlEvents:UIControlEventPrimaryActionTriggered];

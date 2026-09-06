@@ -15,6 +15,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicVFSDestinationPickerController.h"
 #import "MosaicVirtualFileSystem.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -76,7 +77,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
     pathButton.configuration = configuration;
     pathButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
     pathButton.showsMenuAsPrimaryAction = YES;
-    pathButton.accessibilityLabel = @"Percorso e cronologia";
+    pathButton.accessibilityLabel = MOSAICL(@"files.browser.path_and_history");
     [self.toolbar.contentView addSubview:pathButton];
     [NSLayoutConstraint activateConstraints:@[
         [pathButton.leadingAnchor constraintEqualToAnchor:self.pathLabel.leadingAnchor],
@@ -123,7 +124,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
     for (NSString* path in [self.forwardHistory reverseObjectEnumerator]) {
         [items addObject:[self mosaic_historyActionForPath:path]];
     }
-    button.menu = [UIMenu menuWithTitle:@"Cronologia percorsi" children:items];
+    button.menu = [UIMenu menuWithTitle:MOSAICL(@"files.browser.path_history") children:items];
 }
 
 - (UIAction*)mosaic_historyActionForPath:(NSString*)path {
@@ -193,7 +194,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
     if (![self.fileSystem isWritableVirtualPath:self.currentVirtualPath]) return;
 
     __weak __typeof__(self) weakSelf = self;
-    UIAction* file = [UIAction actionWithTitle:@"Nuovo file"
+    UIAction* file = [UIAction actionWithTitle:MOSAICL(@"files.browser.new_file")
                                          image:[UIImage systemImageNamed:@"doc.badge.plus"]
                                     identifier:nil
                                        handler:^(__kindof UIAction* action) {
@@ -207,21 +208,21 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
 
 - (void)mosaic_promptCreateFileInDirectory:(NSString*)directory {
     if (![self.fileSystem isWritableVirtualPath:directory]) return;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Nuovo file"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.new_file")
                                                                     message:directory
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
-        field.placeholder = @"Nome";
+        field.placeholder = MOSAICL(@"common.name");
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
-        field.placeholder = @"Estensione (es. txt, json, md)";
+        field.placeholder = MOSAICL(@"files.browser.extension_e_g_txt_json_md");
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Crea" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.create") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSString* name = [alert.textFields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
         NSString* ext = [alert.textFields[1].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
@@ -237,16 +238,16 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
 
 - (void)mosaic_promptCreateFolderInDirectory:(NSString*)directory {
     if (![self.fileSystem isWritableVirtualPath:directory]) return;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Nuova cartella"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.new_folder")
                                                                     message:directory
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
-        field.placeholder = @"Nome";
+        field.placeholder = MOSAICL(@"common.name");
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Crea" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.create") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem createDirectoryNamed:alert.textFields.firstObject.text ?: @""
@@ -274,7 +275,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
         (void)suggested;
         NSMutableArray<UIMenuElement*>* actions = [NSMutableArray array];
         if (node.isDirectory) {
-            [actions addObject:[UIAction actionWithTitle:@"Apri"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"common.open")
                                                    image:[UIImage systemImageNamed:@"folder"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -282,17 +283,17 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
                 [weakSelf openVirtualPath:node.virtualPath];
             }]];
             if ([weakSelf.fileSystem isWritableVirtualPath:node.virtualPath]) {
-                UIMenu* create = [UIMenu menuWithTitle:@"Crea in questa cartella"
+                UIMenu* create = [UIMenu menuWithTitle:MOSAICL(@"files.browser.create_here")
                                                  image:[UIImage systemImageNamed:@"plus"]
                                             identifier:nil
                                                options:0
                                               children:@[
-                    [UIAction actionWithTitle:@"Nuovo file" image:[UIImage systemImageNamed:@"doc.badge.plus"]
+                    [UIAction actionWithTitle:MOSAICL(@"files.browser.new_file") image:[UIImage systemImageNamed:@"doc.badge.plus"]
                                    identifier:nil handler:^(__kindof UIAction* action) {
                         (void)action;
                         [weakSelf mosaic_promptCreateFileInDirectory:node.virtualPath];
                     }],
-                    [UIAction actionWithTitle:@"Nuova cartella" image:[UIImage systemImageNamed:@"folder.badge.plus"]
+                    [UIAction actionWithTitle:MOSAICL(@"files.browser.new_folder") image:[UIImage systemImageNamed:@"folder.badge.plus"]
                                    identifier:nil handler:^(__kindof UIAction* action) {
                         (void)action;
                         [weakSelf mosaic_promptCreateFolderInDirectory:node.virtualPath];
@@ -301,7 +302,7 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
                 [actions addObject:create];
             }
         } else {
-            [actions addObject:[UIAction actionWithTitle:@"Anteprima"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.preview")
                                                    image:[UIImage systemImageNamed:@"eye"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -311,21 +312,21 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
         }
 
         if (!node.isReadOnly && [weakSelf.fileSystem isWritableVirtualPath:node.virtualPath]) {
-            [actions addObject:[UIAction actionWithTitle:@"Sposta…"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.move")
                                                    image:[UIImage systemImageNamed:@"folder.badge.arrow.forward"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
                 (void)action;
                 [weakSelf mosaic_presentMovePickerForNode:node];
             }]];
-            [actions addObject:[UIAction actionWithTitle:@"Rinomina"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"files.browser.rename")
                                                    image:[UIImage systemImageNamed:@"pencil"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
                 (void)action;
                 [weakSelf promptRenameNode:node];
             }]];
-            UIAction* remove = [UIAction actionWithTitle:@"Elimina"
+            UIAction* remove = [UIAction actionWithTitle:MOSAICL(@"common.delete")
                                                    image:[UIImage systemImageNamed:@"trash"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {
@@ -372,14 +373,14 @@ static const void* kMosaicFilesPathButtonKey = &kMosaicFilesPathButtonKey;
                                                    previewProvider:nil
                                                     actionProvider:^UIMenu* _Nullable(NSArray<UIMenuElement*>* suggested) {
         (void)suggested;
-        UIAction* file = [UIAction actionWithTitle:@"Nuovo file"
+        UIAction* file = [UIAction actionWithTitle:MOSAICL(@"files.browser.new_file")
                                              image:[UIImage systemImageNamed:@"doc.badge.plus"]
                                         identifier:nil
                                            handler:^(__kindof UIAction* action) {
             (void)action;
             [weakSelf mosaic_promptCreateFileInDirectory:weakSelf.currentVirtualPath];
         }];
-        UIAction* folder = [UIAction actionWithTitle:@"Nuova cartella"
+        UIAction* folder = [UIAction actionWithTitle:MOSAICL(@"files.browser.new_folder")
                                                image:[UIImage systemImageNamed:@"folder.badge.plus"]
                                           identifier:nil
                                              handler:^(__kindof UIAction* action) {

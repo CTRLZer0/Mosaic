@@ -1,6 +1,7 @@
 #import "MosaicCertificate.h"
 
 #import <Security/Security.h>
+#import "MosaicLocalization.h"
 
 static NSString* const kCertificateService = @"dev.mosaic.signing";
 static NSString* const kP12Account = @"imported-p12";
@@ -76,7 +77,7 @@ static MOSAICSigningIdentity* LoadImportedIdentity(NSError** error) {
     if (p12 == nil || password == nil) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.certificate" code:1 userInfo:@{
-                NSLocalizedDescriptionKey : @"Nessun certificato importato."
+                NSLocalizedDescriptionKey : MOSAICL(@"certificate.no_imported_certificate")
             }];
         }
         return nil;
@@ -91,8 +92,7 @@ static MOSAICSigningIdentity* LoadEmbeddedIdentity(NSError** error) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.certificate" code:2 userInfo:@{
                 NSLocalizedDescriptionKey :
-                    @"Nessun certificato integrato: reinstalla l'app con "
-                    @"scripts/build_mobile_host.sh oppure importa un certificato."
+                    MOSAICL(@"certificate.no_bundled_certificate_reinstall_the_app_with")
             }];
         }
         return nil;
@@ -101,7 +101,7 @@ static MOSAICSigningIdentity* LoadEmbeddedIdentity(NSError** error) {
     if (p12 == nil) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.certificate" code:3 userInfo:@{
-                NSLocalizedDescriptionKey : @"Certificato integrato illeggibile."
+                NSLocalizedDescriptionKey : MOSAICL(@"certificate.bundled_certificate_is_unreadable")
             }];
         }
         return nil;
@@ -162,8 +162,7 @@ BOOL MOSAICImportCertificate(NSData* p12Data, NSString* password, NSError** erro
                            kPasswordAccount)) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.certificate" code:4 userInfo:@{
-                NSLocalizedDescriptionKey : @"Impossibile salvare il certificato "
-                                            @"nel Keychain."
+                NSLocalizedDescriptionKey : MOSAICL(@"certificate.unable_to_save_the_certificate")
             }];
         }
         return NO;

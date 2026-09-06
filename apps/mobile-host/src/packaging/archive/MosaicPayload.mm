@@ -13,7 +13,7 @@
 
 #import "MosaicPayload.h"
 
-#import <Compression/Compression.h>
+#include <compression.h>
 
 #include <zlib.h>
 

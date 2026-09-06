@@ -104,9 +104,9 @@ core::Status invalid(std::string_view message) {
 }
 
 core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
-                         uint64_t& sliceSize) {
+                         uint64_t& sliceSize, uint64_t fileSize) {
     sliceOffset = 0;
-    sliceSize = bytes.size();
+    sliceSize = fileSize;
     if (bytes.size() < 8) {
         return invalid("file is too small to contain a Mach-O header");
     }
@@ -133,7 +133,7 @@ core::Status selectSlice(std::span<const uint8_t> bytes, uint64_t& sliceOffset,
                                                      : readBig32(bytes, entryOffset + 8);
         const uint64_t size = magic == kFatMagic64 ? readBig64(bytes, entryOffset + 16)
                                                    : readBig32(bytes, entryOffset + 12);
-        if (!rangeFits(offset, size, bytes.size()) || size == 0) {
+        if (!rangeFits(offset, size, fileSize) || size == 0) {
             return invalid("FAT architecture slice exceeds file bounds");
         }
         if (cpuType == kCpuTypeArm64) {
@@ -303,9 +303,14 @@ core::Status parseExportsTrie(std::span<const uint8_t> slice,
 }
 
 core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset,
-                            uint64_t sliceSize, const std::string& path, ImageInfo& out) {
-    if (!rangeFits(sliceOffset, sliceSize, bytes.size()) || sliceSize < kMachHeader64Size) return invalid("Mach-O slice is truncated");
-    const auto slice = bytes.subspan(sliceOffset, sliceSize);
+                            uint64_t sliceSize, const std::string& path, ImageInfo& out,
+                            bool includeExports = true) {
+    // bytes starts at the selected slice and may contain only its load commands.
+    // Validate file-backed ranges against the full on-disk slice, never against
+    // the smaller header buffer used by inspection.
+    const auto slice = bytes;
+    if (slice.size() < kMachHeader64Size || sliceSize < kMachHeader64Size)
+        return invalid("Mach-O slice is truncated");
     if (readLittle32(slice, 0) != kMachMagic64) {
         return core::Status::error(core::StatusCode::Unsupported,
                                    "only little-endian 64-bit Mach-O images are supported");
@@ -318,7 +323,8 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     }
     const uint32_t commandCount = readLittle32(slice, 16);
     const uint32_t commandsSize = readLittle32(slice, 20);
-    if (!rangeFits(kMachHeader64Size, commandsSize, slice.size())) return invalid("Mach-O load commands exceed slice bounds");
+    if (!rangeFits(kMachHeader64Size, commandsSize, sliceSize) ||
+        !rangeFits(kMachHeader64Size, commandsSize, slice.size())) return invalid("Mach-O load commands exceed slice bounds");
 
     ImageInfo parsed;
     parsed.path = path;
@@ -348,7 +354,7 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             segment.fileSize = readLittle64(slice, commandOffset + 48);
             segment.maximumProtection = static_cast<int32_t>(readLittle32(slice, commandOffset + 56));
             segment.initialProtection = static_cast<int32_t>(readLittle32(slice, commandOffset + 60));
-            if (!rangeFits(segment.fileOffset, segment.fileSize, slice.size())) return invalid("Mach-O segment file range exceeds slice bounds");
+            if (!rangeFits(segment.fileOffset, segment.fileSize, sliceSize)) return invalid("Mach-O segment file range exceeds slice bounds");
             segment.sections.reserve(sectionCount);
             for (uint32_t sectionIndex = 0; sectionIndex < sectionCount; ++sectionIndex) {
                 const uint64_t sectionOffset = commandOffset + kSegmentCommand64Size + static_cast<uint64_t>(sectionIndex) * kSection64Size;
@@ -366,21 +372,21 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 }
                 const uint32_t sectionType = section.flags & kSectionTypeMask;
                 const bool zeroFill = sectionType == kZeroFillSection || sectionType == kGbZeroFillSection || sectionType == kThreadLocalZeroFillSection;
-                if (!zeroFill && !rangeFits(section.fileOffset, section.size, slice.size())) return invalid("Mach-O section file range exceeds slice bounds");
+                if (!zeroFill && !rangeFits(section.fileOffset, section.size, sliceSize)) return invalid("Mach-O section file range exceeds slice bounds");
                 segment.sections.push_back(std::move(section));
             }
             parsed.segments.push_back(std::move(segment));
         } else if (command == kMain) {
             if (commandSize < kEntryPointCommandSize) return invalid("LC_MAIN command is truncated");
             const uint64_t entryPoint = readLittle64(slice, commandOffset + 8);
-            if (entryPoint >= slice.size()) return invalid("Mach-O entry point exceeds slice bounds");
+            if (entryPoint >= sliceSize) return invalid("Mach-O entry point exceeds slice bounds");
             parsed.entryPointOffset = entryPoint;
         } else if (command == kCodeSignature || command == kDyldExportsTrie || command == kDyldChainedFixups) {
             if (commandSize < kLinkeditDataCommandSize) return invalid("linkedit data command is truncated");
             LinkeditDataInfo data;
             data.fileOffset = readLittle32(slice, commandOffset + 8);
             data.size = readLittle32(slice, commandOffset + 12);
-            if (!rangeFits(data.fileOffset, data.size, slice.size())) return invalid("linkedit data range exceeds slice bounds");
+            if (!rangeFits(data.fileOffset, data.size, sliceSize)) return invalid("linkedit data range exceeds slice bounds");
             if (command == kCodeSignature) parsed.codeSignature = data;
             else if (command == kDyldExportsTrie) parsed.exportsTrie = data;
             else parsed.chainedFixups = data;
@@ -393,7 +399,7 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
                 const uint64_t fieldOffset = commandOffset + 8 + rangeIndex * 8;
                 range.fileOffset = readLittle32(slice, fieldOffset);
                 range.size = readLittle32(slice, fieldOffset + 4);
-                if (!rangeFits(range.fileOffset, range.size, slice.size())) return invalid("LC_DYLD_INFO data range exceeds slice bounds");
+                if (!rangeFits(range.fileOffset, range.size, sliceSize)) return invalid("LC_DYLD_INFO data range exceeds slice bounds");
             }
             parsed.dyldInfo = dyldInfo;
         } else if (command == kIdDylib || isDependencyCommand(command)) {
@@ -417,7 +423,7 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
 
     if (commandOffset != commandsEnd) return invalid("Mach-O load command count does not match declared size");
     if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() && parsed.dyldInfo->exports.size != 0) parsed.exportsTrie = parsed.dyldInfo->exports;
-    if (parsed.exportsTrie.has_value()) {
+    if (includeExports && parsed.exportsTrie.has_value()) {
         auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);
         if (!status) return status;
     }
@@ -443,18 +449,78 @@ core::Status inspectImageBytes(const std::string& path, std::span<const uint8_t>
                                ImageInfo& out) {
     uint64_t sliceOffset = 0;
     uint64_t sliceSize = 0;
-    auto status = selectSlice(bytes, sliceOffset, sliceSize);
+    auto status = selectSlice(bytes, sliceOffset, sliceSize, bytes.size());
     if (!status) return status;
-    return parseThinSlice(bytes, sliceOffset, sliceSize, path, out);
+    return parseThinSlice(bytes.subspan(sliceOffset, sliceSize), sliceOffset, sliceSize, path, out);
 }
 
 }  // namespace
 
 core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out) const {
-    std::vector<uint8_t> bytes;
-    auto status = readImageBytes(path, bytes);
+    ImageInspectionStats stats;
+    return inspectImage(path, out, stats);
+}
+
+core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out,
+                                      ImageInspectionStats& stats) const {
+    stats = {};
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if (!stream) return core::Status::error(core::StatusCode::NotFound,
+                                            "unable to open Mach-O image: " + path);
+    const auto end = stream.tellg();
+    if (end < 0) return invalid("unable to determine Mach-O image size");
+    const uint64_t fileSize = static_cast<uint64_t>(end);
+    stats.fileBytes = fileSize;
+    const auto read = [&](uint64_t offset, uint64_t size,
+                          std::vector<uint8_t>& buffer) -> core::Status {
+        if (!rangeFits(offset, size, fileSize) || size > std::numeric_limits<size_t>::max() ||
+            size > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
+            return invalid("Mach-O inspection range exceeds file bounds");
+        buffer.resize(static_cast<size_t>(size));
+        if (size == 0) return core::Status::ok();
+        stream.seekg(static_cast<std::streamoff>(offset));
+        if (!stream.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(size)))
+            return invalid("unable to read complete Mach-O inspection range");
+        stats.bytesRead += size;
+        ++stats.readOperations;
+        return core::Status::ok();
+    };
+
+    std::vector<uint8_t> buffer;
+    auto status = read(0, 8, buffer);
     if (!status) return status;
-    return inspectImageBytes(path, bytes, out);
+    const auto magic = readBig32(buffer, 0);
+    if (magic == kFatMagic || magic == kFatMagic64) {
+        const uint64_t entrySize = magic == kFatMagic64 ? 32 : 20;
+        const uint64_t tableSize = 8 + static_cast<uint64_t>(readBig32(buffer, 4)) * entrySize;
+        status = read(0, tableSize, buffer);
+        if (!status) return status;
+    }
+    uint64_t sliceOffset = 0, sliceSize = 0;
+    status = selectSlice(buffer, sliceOffset, sliceSize, fileSize);
+    if (!status) return status;
+    if (sliceSize < kMachHeader64Size) return invalid("Mach-O slice is truncated");
+    status = read(sliceOffset, kMachHeader64Size, buffer);
+    if (!status) return status;
+    if (readLittle32(buffer, 0) != kMachMagic64)
+        return core::Status::error(core::StatusCode::Unsupported,
+                                   "only little-endian 64-bit Mach-O images are supported");
+    const uint64_t headerSize = kMachHeader64Size + static_cast<uint64_t>(readLittle32(buffer, 20));
+    if (headerSize > sliceSize) return invalid("Mach-O load commands exceed slice bounds");
+    status = read(sliceOffset, headerSize, buffer);
+    if (!status) return status;
+    ImageInfo parsed;
+    status = parseThinSlice(buffer, sliceOffset, sliceSize, path, parsed, false);
+    if (!status) return status;
+    if (parsed.exportsTrie.has_value() && parsed.exportsTrie->size != 0) {
+        const auto& exports = *parsed.exportsTrie;
+        status = read(sliceOffset + exports.fileOffset, exports.size, buffer);
+        if (!status) return status;
+        status = parseExportsTrie(buffer, {0, exports.size}, parsed.exports);
+        if (!status) return status;
+    }
+    out = std::move(parsed);
+    return core::Status::ok();
 }
 
 core::Status MachOLoader::materializeImage(const std::string& path, uint64_t loadAddress,

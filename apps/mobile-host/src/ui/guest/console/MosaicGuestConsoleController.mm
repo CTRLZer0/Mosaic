@@ -5,11 +5,56 @@
 #import "MosaicLaunch.h"
 #import "MosaicLogManager.h"
 #import "MosaicMetalSurfaceView.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/runtime/InputGeometry.h>
 #include <stdlib.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+static NSURL* MOSAICAutomationGuestLogURL(void) {
+    const char* rawRunID = getenv("MOSAIC_AUTOTEST_RUN_ID");
+    if (rawRunID == NULL || rawRunID[0] == '\0') return nil;
+    NSString* runID = [NSString stringWithUTF8String:rawRunID];
+    if (runID.length == 0) return nil;
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    NSMutableString* safe = [NSMutableString string];
+    for (NSUInteger index = 0; index < runID.length; ++index) {
+        unichar character = [runID characterAtIndex:index];
+        if ([allowed characterIsMember:character]) [safe appendFormat:@"%C", character];
+    }
+    if (safe.length == 0) return nil;
+    NSURL* documents = [NSFileManager.defaultManager
+        URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL* directory = [documents URLByAppendingPathComponent:@"Automation" isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:directory
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    return [directory URLByAppendingPathComponent:
+        [safe stringByAppendingString:@"-guest.log"]];
+}
+
+static void MOSAICAppendAutomationGuestLog(NSString* text) {
+    if (text.length == 0) return;
+    NSURL* url = MOSAICAutomationGuestLogURL();
+    if (url == nil) return;
+    @synchronized (MosaicGuestConsoleController.class) {
+        if (![NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+            [NSFileManager.defaultManager createFileAtPath:url.path contents:nil attributes:nil];
+        }
+        NSFileHandle* handle = [NSFileHandle fileHandleForWritingToURL:url error:nil];
+        if (handle == nil) return;
+        @try {
+            [handle seekToEndOfFile];
+            NSString* record = [text hasSuffix:@"\n"] ? text : [text stringByAppendingString:@"\n"];
+            [handle writeData:[record dataUsingEncoding:NSUTF8StringEncoding]];
+            [handle synchronizeFile];
+            [handle closeFile];
+        } @catch (__unused NSException* exception) {
+            [handle closeFile];
+        }
+    }
+}
 
 @interface MosaicGuestConsoleController ()
 @property(nonatomic, copy) NSString* bundlePath;
@@ -73,6 +118,7 @@ NS_ASSUME_NONNULL_BEGIN
         _appName = [appName copy];
         _appVersion = [appVersion copy];
         _bundleIdentifier = [bundleIdentifier copy];
+        _launchArguments = @[];
         _guestLogicalSize = CGSizeMake(1400.0, 900.0);
     }
     return self;
@@ -81,7 +127,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
-    self.title = self.appName.length > 0 ? self.appName : @"Guest";
+    self.title = self.appName.length > 0 ? self.appName : MOSAICL(@"ui.guest_console.guest");
 
     UIBarButtonItem* close = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closeTapped)];
@@ -157,13 +203,13 @@ NS_ASSUME_NONNULL_BEGIN
     if (@available(iOS 13.0, *)) {
         [self.guestCloseButton setImage:[UIImage systemImageNamed:@"xmark"] forState:UIControlStateNormal];
     } else {
-        [self.guestCloseButton setTitle:@"×" forState:UIControlStateNormal];
+        [self.guestCloseButton setTitle:MOSAICL(@"guest.console.text") forState:UIControlStateNormal];
     }
     self.guestCloseButton.tintColor = UIColor.whiteColor;
     self.guestCloseButton.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
     self.guestCloseButton.layer.cornerRadius = 22.0;
     self.guestCloseButton.layer.masksToBounds = YES;
-    self.guestCloseButton.accessibilityLabel = @"Chiudi applicazione guest";
+    self.guestCloseButton.accessibilityLabel = MOSAICL(@"guest.console.close_guest_application");
     [self.guestCloseButton addTarget:self action:@selector(closeTapped)
                     forControlEvents:UIControlEventPrimaryActionTriggered];
     self.guestCloseButton.hidden = YES;
@@ -210,11 +256,19 @@ NS_ASSUME_NONNULL_BEGIN
     if (self.launched) return;
     self.launched = YES;
     [self.activityView startAnimating];
+    NSURL* automationLogURL = MOSAICAutomationGuestLogURL();
+    if (automationLogURL != nil) {
+        [NSFileManager.defaultManager removeItemAtURL:automationLogURL error:nil];
+        MOSAICAppendAutomationGuestLog([NSString stringWithFormat:
+            @"[MosaicAutomation] guest=%@ bundle=%@",
+            self.appName ?: @"", self.bundleIdentifier ?: @""]);
+    }
 
     self.logSessionID = [MOSAICLogManager.sharedManager beginSessionForApp:self.appName
                                                                 appVersion:self.appVersion
                                                           bundleIdentifier:self.bundleIdentifier];
     NSString* bundlePath = self.bundlePath;
+    NSArray<NSString*>* launchArguments = [self.launchArguments copy] ?: @[];
     NSString* logSessionID = self.logSessionID;
     __weak __typeof__(self) weakSelf = self;
     MOSAICGuestTerminationHandler runnerTerminationHandler = ^(MOSAICGuestLaunchResult* terminal) {
@@ -224,6 +278,7 @@ NS_ASSUME_NONNULL_BEGIN
             ? [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n%@\n", terminal.title, terminal.duration, terminal.message]
             : [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n", terminal.title, terminal.duration];
         [logManager appendLine:footer toSession:logSessionID];
+        MOSAICAppendAutomationGuestLog(footer);
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
@@ -234,7 +289,8 @@ NS_ASSUME_NONNULL_BEGIN
         });
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        MOSAICGuestLaunchResult* result = MOSAICLaunchGuest(bundlePath, @[], ^(NSString* line) {
+        MOSAICGuestLaunchResult* result = MOSAICLaunchGuest(bundlePath, launchArguments, ^(NSString* line) {
+            MOSAICAppendAutomationGuestLog(line);
             __strong __typeof__(self) strongSelf = weakSelf;
             if (strongSelf != nil) [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
             else [MOSAICLogManager.sharedManager appendLine:line toSession:logSessionID];
@@ -246,10 +302,12 @@ NS_ASSUME_NONNULL_BEGIN
             if (!result.remainsRunning) {
                 [MOSAICLogManager.sharedManager endSession:logSessionID outcome:result.title];
                 [MOSAICLogManager.sharedManager appendLine:footer toSession:logSessionID];
+                MOSAICAppendAutomationGuestLog(footer);
             } else {
-                [MOSAICLogManager.sharedManager appendLine:
-                    @"[MosaicRunner] sessione mantenuta attiva; il risultato finale verrà registrato alla terminazione del guest."
-                                                  toSession:logSessionID];
+                NSString* activeMarker =
+                    @"[MosaicRunner] sessione mantenuta attiva; il risultato finale verrà registrato alla terminazione del guest.";
+                [MOSAICLogManager.sharedManager appendLine:activeMarker toSession:logSessionID];
+                MOSAICAppendAutomationGuestLog(activeMarker);
             }
             __strong __typeof__(self) strongSelf = weakSelf;
             if (strongSelf == nil) return;
@@ -339,7 +397,7 @@ NS_ASSUME_NONNULL_BEGIN
         } else if ([type isEqualToString:@"button"]) {
             UIButton* button = [UIButton buttonWithType:UIButtonTypeSystem];
             UIButtonConfiguration* configuration = [UIButtonConfiguration filledButtonConfiguration];
-            configuration.title = description[@"text"] ?: @"Azione";
+            configuration.title = description[@"text"] ?: MOSAICL(@"ui.guest_console.action");
             configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
             button.configuration = configuration;
             [button addTarget:self action:@selector(guestButtonTapped:)

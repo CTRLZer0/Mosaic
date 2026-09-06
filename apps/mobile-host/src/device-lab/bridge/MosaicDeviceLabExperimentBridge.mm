@@ -12,6 +12,7 @@
 
 #import "MosaicLaunch.h"
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -29,8 +30,8 @@ static BOOL gExperimentActive = NO;
 NSDictionary<NSString*, id>* ExperimentFailure(NSString* title, NSString* message) {
     return @{
         @"succeeded" : @NO,
-        @"title" : title ?: @"Esperimento fallito",
-        @"message" : message ?: @"Errore sconosciuto.",
+        @"title" : title ?: MOSAICL(@"device_lab.experiment.failed"),
+        @"message" : message ?: MOSAICL(@"settings.core.unknown_error"),
         @"duration" : @0,
         @"runtimeLog" : @"",
         @"logTruncated" : @NO,
@@ -39,28 +40,28 @@ NSDictionary<NSString*, id>* ExperimentFailure(NSString* title, NSString* messag
 
 BOOL ValidateArguments(NSArray<NSString*>* arguments, NSString** reason) {
     if (arguments.count > kMaximumArguments) {
-        if (reason != NULL) *reason = @"L'esperimento supera il limite di 64 argomenti.";
+        if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.too_many_arguments");
         return NO;
     }
     NSUInteger total = 0;
     for (id value in arguments) {
         if (![value isKindOfClass:NSString.class]) {
-            if (reason != NULL) *reason = @"Gli argomenti dell'esperimento devono essere stringhe.";
+            if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.arguments_must_be_strings");
             return NO;
         }
         NSString* argument = (NSString*)value;
         if ([argument rangeOfString:@"\0"].location != NSNotFound) {
-            if (reason != NULL) *reason = @"Un argomento contiene un byte NUL non valido.";
+            if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.invalid_nul");
             return NO;
         }
         const NSUInteger bytes = [argument lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
         if (bytes > kMaximumArgumentBytes || total > kMaximumArgumentBytesTotal - MIN(bytes, kMaximumArgumentBytesTotal)) {
-            if (reason != NULL) *reason = @"Gli argomenti dell'esperimento superano i limiti dimensionali.";
+            if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.argument_too_large");
             return NO;
         }
         total += bytes;
         if (total > kMaximumArgumentBytesTotal) {
-            if (reason != NULL) *reason = @"Gli argomenti dell'esperimento superano 64 KiB complessivi.";
+            if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.arguments_total_too_large");
             return NO;
         }
     }
@@ -69,7 +70,7 @@ BOOL ValidateArguments(NSArray<NSString*>* arguments, NSString** reason) {
 
 MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
     if (identifier.length == 0 || identifier.lengthOfBytesUsingEncoding:NSUTF8StringEncoding > 512) {
-        if (reason != NULL) *reason = @"Identificatore applicazione non valido.";
+        if (reason != NULL) *reason = MOSAICL(@"device_lab.experiment.invalid_application_id");
         return nil;
     }
     NSArray<MOSAICLibraryEntry*>* apps = MOSAICLibraryManager.sharedManager.apps;
@@ -83,8 +84,8 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
     if (matches.count == 1) return matches.firstObject;
     if (reason != NULL) {
         *reason = matches.count == 0
-            ? @"Nessuna applicazione installata corrisponde all'identificatore richiesto."
-            : @"Più applicazioni condividono il bundle identifier; usare l'entry ID della libreria.";
+            ? MOSAICL(@"device_lab.experiment.application_not_found")
+            : MOSAICL(@"device_lab.experiment.ambiguous_application");
     }
     return nil;
 }
@@ -142,8 +143,8 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
     @synchronized(self) {
         if (gExperimentActive) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(ExperimentFailure(@"Esperimento già in corso",
-                    @"Device Lab consente una sola esecuzione remota alla volta."));
+                completion(ExperimentFailure(MOSAICL(@"device_lab.experiment.already_running"),
+                    MOSAICL(@"device_lab.experiment.already_running_message")));
             });
             return;
         }
@@ -154,7 +155,7 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
     if (!ValidateArguments(arguments ?: @[], &argumentError)) {
         @synchronized(self) { gExperimentActive = NO; }
         dispatch_async(dispatch_get_main_queue(), ^{
-            completion(ExperimentFailure(@"Argomenti non validi", argumentError));
+            completion(ExperimentFailure(MOSAICL(@"device_lab.experiment.invalid_arguments"), argumentError));
         });
         return;
     }
@@ -166,7 +167,7 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
         if (entry == nil) {
             @synchronized(self) { gExperimentActive = NO; }
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(ExperimentFailure(@"Applicazione non trovata", lookupError));
+                completion(ExperimentFailure(MOSAICL(@"device_lab.experiment.application_not_found_title"), lookupError));
             });
             return;
         }
@@ -174,8 +175,8 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
         if (bundleURL.path.length == 0) {
             @synchronized(self) { gExperimentActive = NO; }
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(ExperimentFailure(@"Bundle non disponibile",
-                    @"Il bundle dell'applicazione non è accessibile nella libreria Mosaic."));
+                completion(ExperimentFailure(MOSAICL(@"device_lab.experiment.bundle_unavailable"),
+                    MOSAICL(@"device_lab.experiment.bundle_unavailable_message")));
             });
             return;
         }
@@ -196,10 +197,10 @@ MOSAICLibraryEntry* FindApplication(NSString* identifier, NSString** reason) {
             BOOL launchAccepted = initialResult != nil && (initialResult.remainsRunning || initialResult.ran);
             BOOL succeeded = !supervisionTimedOut && launchAccepted && chosen != nil &&
                 (chosen.ran || initialResult.remainsRunning);
-            NSString* title = chosen.title ?: (supervisionTimedOut ? @"Supervisione scaduta" : @"Esperimento terminato");
-            NSString* message = chosen.message ?: @"Nessun dettaglio disponibile.";
+            NSString* title = chosen.title ?: (supervisionTimedOut ? MOSAICL(@"device_lab.experiment.supervision_timeout") : MOSAICL(@"device_lab.experiment.finished"));
+            NSString* message = chosen.message ?: MOSAICL(@"diagnostics.no_details_available");
             if (supervisionTimedOut) {
-                message = @"La richiesta di terminazione non ha prodotto uno stato autorevole entro la finestra Device Lab; il launcher manterrà la propria supervisione/quarantena.";
+                message = MOSAICL(@"device_lab.experiment.supervision_timeout_message");
             }
             NSDictionary* result = @{
                 @"succeeded" : @(succeeded),

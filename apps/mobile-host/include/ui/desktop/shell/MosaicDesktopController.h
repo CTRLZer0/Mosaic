@@ -17,6 +17,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// Primary iPadOS surface. The controller is intentionally a presenter: guest
 /// lifecycle/window state remains owned by the runtime and WorkspaceManager.
 @interface MosaicDesktopController : UIViewController <MosaicMobileHostController>
+
+/// Opens one persistent Mosaic VFS document with an imported guest application.
+/// The path remains virtual (for example /Files/App/MyApp.xcodeproj); the runner
+/// maps it to the shared VFS backing store and AppKit receives a document-open
+/// request after application launch.
+- (void)openVirtualDocumentPath:(NSString*)virtualPath
+  withApplicationBundleIdentifier:(NSString*)bundleIdentifier;
 @end
 
 NS_ASSUME_NONNULL_END

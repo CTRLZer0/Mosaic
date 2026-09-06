@@ -31,6 +31,7 @@ static char kItemImageKey;
 static char kItemToolTipKey;
 static char kItemAlternateKey;
 static char kItemSeparatorKey;
+static char kItemSectionHeaderKey;
 
 static void MosaicMenuSetObject(id object, const void* key, id value, objc_AssociationPolicy policy) {
     objc_setAssociatedObject(object, key, value, policy);
@@ -229,6 +230,16 @@ static id MenuItemSeparator(id self, SEL _cmd) {
     return item;
 }
 
+static id MenuItemSectionHeader(id self, SEL _cmd, NSString* title) {
+    (void)_cmd;
+    id item = ((id (*)(id, SEL, NSString*, SEL, NSString*))objc_msgSend)(
+        [self alloc], sel_registerName("initWithTitle:action:keyEquivalent:"),
+        title ?: @"", NULL, @"");
+    MosaicMenuSetNumber(item, &kItemSectionHeaderKey, @YES);
+    MosaicMenuSetNumber(item, &kItemEnabledKey, @NO);
+    return item;
+}
+
 #define MOSAIC_MENU_OBJECT_PROPERTY(Name, key, CopyValue) \
 static void Set##Name(id self, SEL _cmd, id value) { \
     (void)_cmd; \
@@ -274,6 +285,7 @@ MOSAIC_MENU_BOOL_PROPERTY(ItemEnabled, kItemEnabledKey, YES)
 MOSAIC_MENU_BOOL_PROPERTY(ItemHidden, kItemHiddenKey, NO)
 MOSAIC_MENU_BOOL_PROPERTY(ItemAlternate, kItemAlternateKey, NO)
 MOSAIC_MENU_BOOL_PROPERTY(ItemIsSeparator, kItemSeparatorKey, NO)
+MOSAIC_MENU_BOOL_PROPERTY(ItemIsSectionHeader, kItemSectionHeaderKey, NO)
 #undef MOSAIC_MENU_BOOL_PROPERTY
 
 #define MOSAIC_MENU_INTEGER_PROPERTY(Name, key, Default) \
@@ -340,6 +352,8 @@ static void ItemPerformAction(id self, SEL _cmd) {
     MosaicInstallMenuMethod(item, "initWithTitle:action:keyEquivalent:",
                             (IMP)MenuItemInit, "@@:@:@");
     MosaicInstallMenuClassMethod(item, "separatorItem", (IMP)MenuItemSeparator, "@@:");
+    MosaicInstallMenuClassMethod(item, "sectionHeaderWithTitle:",
+                                 (IMP)MenuItemSectionHeader, "@@:@");
     MosaicInstallMenuMethod(item, "setTitle:", (IMP)SetItemTitle, "v@:@");
     MosaicInstallMenuMethod(item, "title", (IMP)ItemTitle, "@@:");
     MosaicInstallMenuMethod(item, "setAction:", (IMP)ItemSetAction, "v@::");
@@ -368,6 +382,7 @@ static void ItemPerformAction(id self, SEL _cmd) {
     MosaicInstallMenuMethod(item, "toolTip", (IMP)ItemToolTip, "@@:");
     MosaicInstallMenuMethod(item, "setAlternate:", (IMP)SetItemAlternate, "v@:B");
     MosaicInstallMenuMethod(item, "isAlternate", (IMP)ItemAlternate, "B@:");
+    MosaicInstallMenuMethod(item, "isSectionHeader", (IMP)ItemIsSectionHeader, "B@:");
     MosaicInstallMenuMethod(item, "isSeparatorItem", (IMP)ItemIsSeparator, "B@:");
     MosaicInstallMenuMethod(item, "performAction", (IMP)ItemPerformAction, "v@:");
 }

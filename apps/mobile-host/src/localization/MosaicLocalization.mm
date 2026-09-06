@@ -10,6 +10,8 @@
 
 NSString* const MOSAICLanguageDefaultsKey = @"MOSAICLanguage";
 NSNotificationName const MOSAICLanguageDidChangeNotification = @"MOSAICLanguageDidChangeNotification";
+NSString* const MOSAICLanguagePreviousCodeUserInfoKey = @"previousLanguageCode";
+NSString* const MOSAICLanguageCurrentCodeUserInfoKey = @"languageCode";
 
 static NSDictionary* MOSAICReadJSON(NSURL* url) {
     if (url == nil) return nil;
@@ -143,14 +145,62 @@ NSArray<NSDictionary<NSString*, id>*>* MOSAICAvailableLanguages(void) {
 }
 
 BOOL MOSAICSetLanguageCode(NSString* code) {
+    NSString* previousLanguageCode = MOSAICCurrentLanguageCode();
     if (code.length == 0 || [code isEqualToString:@"system"]) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:MOSAICLanguageDefaultsKey];
     } else {
         if (MOSAICLanguageRecord(code) == nil) return NO;
         [NSUserDefaults.standardUserDefaults setObject:code forKey:MOSAICLanguageDefaultsKey];
     }
-    [NSNotificationCenter.defaultCenter postNotificationName:MOSAICLanguageDidChangeNotification object:nil];
+    NSString* currentLanguageCode = MOSAICCurrentLanguageCode();
+    [NSNotificationCenter.defaultCenter postNotificationName:MOSAICLanguageDidChangeNotification
+                                                      object:nil
+                                                    userInfo:@{
+        MOSAICLanguagePreviousCodeUserInfoKey: previousLanguageCode ?: @"",
+        MOSAICLanguageCurrentCodeUserInfoKey: currentLanguageCode ?: @"",
+    }];
     return YES;
+}
+
+
+static void MOSAICFlattenCatalogStrings(id node, NSString* prefix, NSMutableDictionary<NSString*, NSString*>* output) {
+    if (![node isKindOfClass:NSDictionary.class]) return;
+    [(NSDictionary*)node enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL* stop) {
+        (void)stop;
+        if (![key isKindOfClass:NSString.class]) return;
+        if (prefix.length == 0 && [key isEqualToString:@"_meta"]) return;
+        NSString* path = prefix.length > 0 ? [prefix stringByAppendingFormat:@".%@", key] : key;
+        if ([value isKindOfClass:NSString.class]) {
+            output[path] = value;
+        } else if ([value isKindOfClass:NSDictionary.class]) {
+            MOSAICFlattenCatalogStrings(value, path, output);
+        }
+    }];
+}
+
+NSDictionary<NSString*, NSString*>* MOSAICLocalizationReplacementMap(
+    NSString* previousLanguageCode, NSString* currentLanguageCode) {
+    if (previousLanguageCode.length == 0 || currentLanguageCode.length == 0 ||
+        [previousLanguageCode isEqualToString:currentLanguageCode]) return @{};
+    NSMutableDictionary<NSString*, NSString*>* previous = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString*, NSString*>* current = [NSMutableDictionary dictionary];
+    MOSAICFlattenCatalogStrings(MOSAICCatalogForLanguage(previousLanguageCode), @"", previous);
+    MOSAICFlattenCatalogStrings(MOSAICCatalogForLanguage(currentLanguageCode), @"", current);
+    NSMutableDictionary<NSString*, NSString*>* replacements = [NSMutableDictionary dictionary];
+    NSMutableSet<NSString*>* ambiguous = [NSMutableSet set];
+    [previous enumerateKeysAndObjectsUsingBlock:^(NSString* key, NSString* oldText, BOOL* stop) {
+        (void)stop;
+        NSString* newText = current[key];
+        if (oldText.length == 0 || newText.length == 0 || [oldText isEqualToString:newText]) return;
+        NSString* existing = replacements[oldText];
+        if (existing != nil && ![existing isEqualToString:newText]) {
+            [ambiguous addObject:oldText];
+            [replacements removeObjectForKey:oldText];
+        } else if (![ambiguous containsObject:oldText]) {
+            replacements[oldText] = newText;
+        }
+    }];
+    return [replacements copy];
 }
 
 static id MOSAICLocalizedValue(NSString* key) {

@@ -315,6 +315,35 @@ static BOOL RewriteConvertedExecutableAnchors(struct mach_header_64* header,
     return YES;
 }
 
+static BOOL RewriteGuestPlatforms(struct mach_header_64* header, NSError** error) {
+    if (header == nullptr) return NO;
+    uint8_t* cursor = (uint8_t*)header + sizeof(*header);
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        struct load_command* command = (struct load_command*)cursor;
+        if (command->cmdsize < sizeof(struct load_command)) {
+            if (error != nullptr) *error = MachOError(@"Load command piattaforma troncato.");
+            return NO;
+        }
+        if (command->cmd == kLCBuildVersion) {
+            if (command->cmdsize < sizeof(struct build_version_command)) {
+                if (error != nullptr) *error = MachOError(@"LC_BUILD_VERSION troncato.");
+                return NO;
+            }
+            ((struct build_version_command*)command)->platform = kPlatformIOS;
+        } else if (command->cmd == LC_VERSION_MIN_MACOSX ||
+                   command->cmd == LC_VERSION_MIN_TVOS ||
+                   command->cmd == LC_VERSION_MIN_WATCHOS) {
+            if (command->cmdsize < sizeof(struct version_min_command)) {
+                if (error != nullptr) *error = MachOError(@"LC_VERSION_MIN troncato.");
+                return NO;
+            }
+            ((struct version_min_command*)command)->cmd = kLCVersionMinIPhoneOS;
+        }
+        cursor += command->cmdsize;
+    }
+    return YES;
+}
+
 static NSString* CompatibilityReplacement(NSString* path) {
     if (path.length == 0) {
         return nil;
@@ -333,25 +362,36 @@ static NSString* CompatibilityReplacement(NSString* path) {
 }
 
 static NSString* CanonicalNativeFrameworkPath(NSString* path) {
-    if (![path hasPrefix:@"/System/Library/Frameworks/"] ||
+    const BOOL systemFramework = [path hasPrefix:@"/System/Library/Frameworks/"];
+    const BOOL privateFramework = [path hasPrefix:@"/System/Library/PrivateFrameworks/"];
+    if ((!systemFramework && !privateFramework) ||
         ![path containsString:@".framework/Versions/"]) {
         return nil;
     }
 
-    // Public macOS frameworks may carry a `Versions/A` component that does not
-    // exist in the iOS dyld shared cache. This operation is mechanical rather
-    // than policy: compatibility redirects are resolved by ShimRegistry first.
-    const NSRange frameworkRange = [path rangeOfString:@".framework/"];
-    if (frameworkRange.location == NSNotFound) {
-        return nil;
+    // macOS public and private frameworks may carry one or more
+    // `Versions/<revision>` components that do not exist in iOS' dyld shared
+    // cache. Strip only those framework-version components and preserve every
+    // other path component, including nested subframeworks. Compatibility
+    // redirects are still resolved by ShimRegistry before this mechanical step.
+    NSMutableString* rewritten = [path mutableCopy];
+    BOOL changed = NO;
+    while (YES) {
+        NSRange marker = [rewritten rangeOfString:@".framework/Versions/"];
+        if (marker.location == NSNotFound) break;
+        const NSUInteger versionStart = NSMaxRange(marker);
+        if (versionStart >= rewritten.length) return nil;
+        NSRange nextSlash = [rewritten rangeOfString:@"/" options:0
+            range:NSMakeRange(versionStart, rewritten.length - versionStart)];
+        if (nextSlash.location == NSNotFound || nextSlash.location == versionStart) return nil;
+        const NSUInteger keepThroughFrameworkSlash =
+            marker.location + @".framework/".length;
+        [rewritten deleteCharactersInRange:NSMakeRange(
+            keepThroughFrameworkSlash,
+            NSMaxRange(nextSlash) - keepThroughFrameworkSlash)];
+        changed = YES;
     }
-    NSString* frameworkRoot = [path substringToIndex:
-        frameworkRange.location + @".framework".length];
-    NSString* frameworkName = frameworkRoot.lastPathComponent.stringByDeletingPathExtension;
-    if (frameworkName.length == 0) {
-        return nil;
-    }
-    return [frameworkRoot stringByAppendingPathComponent:frameworkName];
+    return changed ? rewritten : nil;
 }
 
 static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
@@ -626,16 +666,13 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
         cursor += command->cmdsize;
     }
 
-    // 3. Rewrite the platform to iOS so dyld4 accepts the image.
-    if (info.platform != 0 && info.platform != kPlatformIOS &&
-        info.buildVersionCommandOffset != 0) {
-        struct build_version_command* build = (struct build_version_command*)
-            (bytes + info.buildVersionCommandOffset);
-        build->platform = kPlatformIOS;
-    } else if (info.versionMinCommandOffset != 0) {
-        struct version_min_command* versionMin =
-            (struct version_min_command*)(bytes + info.versionMinCommandOffset);
-        versionMin->cmd = kLCVersionMinIPhoneOS;
+    // 3. Rewrite every platform declaration to iOS so dyld4 accepts
+    // multi-platform desktop images as well. Some Apple dylibs contain more
+    // than one LC_BUILD_VERSION (for example macOS + Mac Catalyst); updating
+    // only the last parsed command leaves a mixed macOS/iOS image that dyld
+    // rejects as an incompatible platform.
+    if (!RewriteGuestPlatforms(header, error)) {
+        return nil;
     }
 
     // Guest applications use Mosaic's compatibility frameworks. Command-line

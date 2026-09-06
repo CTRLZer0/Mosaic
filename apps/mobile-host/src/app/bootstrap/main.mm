@@ -38,6 +38,7 @@
 #import "MosaicEmbeddedExit.h"
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLogManager.h"
+#import "MosaicLocalizationUI.h"
 #import "MosaicMobileHostController.h"
 #import "MosaicBuiltinPresentationThemes.h"
 #import "MosaicPresentationThemeRegistry.h"
@@ -87,6 +88,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id>*)launchOptions {
     (void)application;
     (void)launchOptions;
+    MOSAICInstallLiveLocalizationRefresh();
     MosaicRegisterBuiltinPresentationThemes();
     [MosaicToolchainRefreshScheduler registerScheduler];
     mosaic_embedded_exit_install();

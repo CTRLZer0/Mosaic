@@ -14,6 +14,7 @@
 
 #import <mach/machine.h>
 #import <mach-o/loader.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -206,7 +207,7 @@ static MosaicCompatibilityFinding* MosaicFinding(MosaicCompatibilityFindingSever
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Compatibility Doctor";
+    self.title = MOSAICL(@"activity.compatibility_doctor");
     self.report = [MosaicCompatibilityDoctor.sharedDoctor analyzeEntry:self.entry];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 }
@@ -229,10 +230,10 @@ static MosaicCompatibilityFinding* MosaicFinding(MosaicCompatibilityFindingSever
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     cell.detailTextLabel.numberOfLines = 0;
     if (indexPath.section == 0) {
-        cell.textLabel.text = [NSString stringWithFormat:@"%ld / 100 — %@", (long)self.report.score, self.report.summary];
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %lu framework · %lu plugin",
+        cell.textLabel.text = MOSAICLF(@"compatibility.doctor.score_summary_format", (long)self.report.score, self.report.summary);
+        cell.detailTextLabel.text = MOSAICLF(@"compatibility.doctor.architecture_counts_format",
             [MOSAICLibraryManager formattedSize:self.report.bundleSize],
-            (unsigned long)self.report.frameworkCount, (unsigned long)self.report.pluginCount];
+            (unsigned long)self.report.frameworkCount, (unsigned long)self.report.pluginCount);
         cell.imageView.image = [UIImage systemImageNamed:@"stethoscope"];
         return cell;
     }

@@ -15,6 +15,7 @@
 #import "MosaicLibrary.h"
 #import "MosaicRunnerResourceManager.h"
 #import "MosaicRunnerSlotCoordinator.h"
+#import "MosaicLocalization.h"
 
 #include <math.h>
 
@@ -33,7 +34,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Performance Center";
+    self.title = MOSAICL(@"activity.performance_center");
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"] style:UIBarButtonItemStylePlain
                target:self action:@selector(reloadMetrics)];
@@ -72,14 +73,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) return @"Runner AOT";
+    if (section == 0) return MOSAICL(@"performance.center.runner_aot");
     return self.entries[(NSUInteger)section - 1].name;
 }
 
 - (NSString* _Nullable)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section != 0) return nil;
-    return @"Le appex non occupano RAM quando sono cold. Mosaic avvia un runner solo per un guest reale e ricicla la slot dopo terminazione autorevole + sanitizzazione.";
+    return MOSAICL(@"performance.center.runner_footer");
 }
 
 - (UITableViewCell*)metricCell:(UITableView*)tableView title:(NSString*)title value:(NSString*)value symbol:(NSString*)symbol {
@@ -110,21 +111,21 @@ NS_ASSUME_NONNULL_BEGIN
     NSUInteger cold = capacity > active ? capacity - active : 0;
 
     if (row == 0) {
-        return [self metricCell:tableView title:@"Admission"
-                          value:[NSString stringWithFormat:@"%lu attivi · %lu riservati · limite %lu",
-                                 (unsigned long)active, (unsigned long)reserved, (unsigned long)limit]
+        return [self metricCell:tableView title:MOSAICL(@"performance.center.admission")
+                          value:MOSAICLF(@"performance.center.admission_format",
+                                 (unsigned long)active, (unsigned long)reserved, (unsigned long)limit)
                          symbol:@"square.stack.3d.up"];
     }
     if (row == 1) {
-        return [self metricCell:tableView title:@"Pressione memoria"
+        return [self metricCell:tableView title:MOSAICL(@"diagnostics.runtime.memory_pressure")
                           value:[self pressureLabel]
                          symbol:resources.memoryPressureState == MOSAICRunnerMemoryPressureStateCritical
                             ? @"exclamationmark.triangle.fill" : @"memorychip"];
     }
     if (row == 2) {
-        return [self metricCell:tableView title:@"Runner cold"
-                          value:[NSString stringWithFormat:@"%lu / %lu",
-                                 (unsigned long)cold, (unsigned long)capacity]
+        return [self metricCell:tableView title:MOSAICL(@"performance.center.cold_runners")
+                          value:MOSAICLF(@"performance.center.capacity_format",
+                                 (unsigned long)cold, (unsigned long)capacity)
                          symbol:@"snowflake"];
     }
 
@@ -136,16 +137,16 @@ NS_ASSUME_NONNULL_BEGIN
     BOOL focused = [session[@"focused"] boolValue];
     BOOL evicting = [session[@"evictionRequested"] boolValue];
     NSString* title = slot >= 0
-        ? [NSString stringWithFormat:@"Slot%ld · g%llu", (long)slot, generation]
-        : @"Runner in avvio";
-    NSString* state = evicting ? @"terminazione LRU" : (focused ? @"focus" : @"background");
+        ? MOSAICLF(@"performance.center.runner_slot_format", (long)slot, generation)
+        : MOSAICL(@"performance.center.runner_starting");
+    NSString* state = evicting ? MOSAICL(@"performance.center.state_eviction") : (focused ? MOSAICL(@"performance.center.state_focus") : MOSAICL(@"performance.center.state_background"));
     NSString* memory = rss > 0
-        ? [NSString stringWithFormat:@"%lu MB RSS", (unsigned long)rss] : @"RSS in attesa";
+        ? MOSAICLF(@"performance.center.rss_format", (unsigned long)rss) : MOSAICL(@"performance.center.rss_pending");
     if (available > 0) {
-        memory = [memory stringByAppendingFormat:@" · %lu MB liberi", (unsigned long)available];
+        memory = [memory stringByAppendingString:MOSAICLF(@"performance.center.free_memory_suffix_format", (unsigned long)available)];
     }
     return [self metricCell:tableView title:title
-                      value:[NSString stringWithFormat:@"%@ · %@", memory, state]
+                      value:MOSAICLF(@"performance.center.memory_state_format", memory, state)
                      symbol:evicting ? @"xmark.circle" : (focused ? @"scope" : @"app.dashed")];
 }
 
@@ -156,27 +157,27 @@ NS_ASSUME_NONNULL_BEGIN
     MOSAICLibraryManager* library = MOSAICLibraryManager.sharedManager;
     switch (indexPath.row) {
         case 0:
-            return [self metricCell:tableView title:@"Avvii"
+            return [self metricCell:tableView title:MOSAICL(@"performance.center.launches")
                               value:[NSString stringWithFormat:@"%ld", (long)entry.launchCount]
                              symbol:@"play.circle"];
         case 1:
-            return [self metricCell:tableView title:@"Tempo esecuzione registrato"
+            return [self metricCell:tableView title:MOSAICL(@"performance.center.recorded_runtime")
                               value:[self formattedDuration:entry.totalExecutionTime]
                              symbol:@"timer"];
         case 2:
-            return [self metricCell:tableView title:@"Durata media sessione"
+            return [self metricCell:tableView title:MOSAICL(@"performance.center.average_session_duration")
                               value:[self formattedDuration:entry.averageExecutionTime]
                              symbol:@"gauge.with.dots.needle.50percent"];
         case 3:
-            return [self metricCell:tableView title:@"Dimensione bundle"
+            return [self metricCell:tableView title:MOSAICL(@"performance.center.bundle_size")
                               value:[MOSAICLibraryManager formattedSize:[library bundleSizeForEntry:entry]]
                              symbol:@"internaldrive"];
         default: {
             BOOL ready = [library isAOTReady:entry];
             MosaicCompatibilityReport* report = [MosaicCompatibilityDoctor.sharedDoctor analyzeEntry:entry];
-            return [self metricCell:tableView title:@"AOT / compatibilità"
-                              value:[NSString stringWithFormat:@"%@ · %ld/100",
-                                     ready ? @"pronto" : @"da preparare", (long)report.score]
+            return [self metricCell:tableView title:MOSAICL(@"performance.center.aot_compatibility")
+                              value:MOSAICLF(@"performance.center.aot_score_format",
+                                     ready ? MOSAICL(@"library.detail.provider_ready") : MOSAICL(@"library.detail.provider_needs_preparation"), (long)report.score)
                              symbol:ready ? @"bolt.fill" : @"hammer"];
         }
     }
@@ -184,11 +185,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (NSString*)formattedDuration:(NSTimeInterval)duration {
     if (duration <= 0.0) return @"—";
-    if (duration < 1.0) return [NSString stringWithFormat:@"%.0f ms", duration * 1000.0];
-    if (duration < 60.0) return [NSString stringWithFormat:@"%.2f s", duration];
+    if (duration < 1.0) return MOSAICLF(@"performance.center.duration_ms_format", duration * 1000.0);
+    if (duration < 60.0) return MOSAICLF(@"performance.center.duration_seconds_format", duration);
     NSInteger minutes = (NSInteger)floor(duration / 60.0);
     NSInteger seconds = (NSInteger)llround(fmod(duration, 60.0));
-    return [NSString stringWithFormat:@"%ldm %lds", (long)minutes, (long)seconds];
+    return MOSAICLF(@"performance.center.duration_minutes_format", (long)minutes, (long)seconds);
 }
 
 @end

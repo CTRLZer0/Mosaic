@@ -27,6 +27,7 @@
 #import "MosaicPhoneHomeStore.h"
 #import "MosaicSettingsSidebarController.h"
 #import "MosaicSystemTerminalController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -130,7 +131,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 
     UILabel* heading = [[UILabel alloc] initWithFrame:CGRectZero];
     heading.translatesAutoresizingMaskIntoConstraints = NO;
-    heading.text = @"Mosaic";
+    heading.text = MOSAICL(@"phone.mosaic");
     heading.textColor = UIColor.whiteColor;
     heading.font = [UIFont systemFontOfSize:28.0 weight:UIFontWeightBold];
     [blur.contentView addSubview:heading];
@@ -305,8 +306,8 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 
     UIButton* settings = [self chromeButton:@"gearshape.fill" action:@selector(settingsTapped)];
     UIButton* account = [self chromeButton:@"person.crop.circle.fill" action:@selector(accountTapped)];
-    settings.accessibilityLabel = @"Impostazioni Mosaic";
-    account.accessibilityLabel = @"Account Mosaic";
+    settings.accessibilityLabel = MOSAICL(@"phone.mosaic_settings");
+    account.accessibilityLabel = MOSAICL(@"phone.mosaic_account");
     [self.headerView.contentView addSubview:settings];
     [self.headerView.contentView addSubview:account];
 
@@ -412,8 +413,8 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 
     UIButton* home = [self chromeButton:@"circle.grid.2x2.fill" action:@selector(homeTapped)];
     UIButton* switcher = [self chromeButton:@"rectangle.stack.fill" action:@selector(switcherTapped)];
-    home.accessibilityLabel = @"Home Mosaic";
-    switcher.accessibilityLabel = @"App Switcher Mosaic";
+    home.accessibilityLabel = MOSAICL(@"phone.mosaic_home");
+    switcher.accessibilityLabel = MOSAICL(@"phone.app_switcher_mosaic");
     [self.navigationPill.contentView addSubview:home];
     [self.navigationPill.contentView addSubview:switcher];
 
@@ -454,9 +455,9 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
         [self.dockStack removeArrangedSubview:view];
         [view removeFromSuperview];
     }
-    [self.dockStack addArrangedSubview:[self dockButton:@"square.grid.2x2.fill" label:@"Libreria" action:@selector(libraryTapped)]];
-    [self.dockStack addArrangedSubview:[self dockButton:@"folder.fill" label:@"Files" action:@selector(filesTapped)]];
-    [self.dockStack addArrangedSubview:[self dockButton:@"terminal.fill" label:@"Terminale" action:@selector(terminalTapped)]];
+    [self.dockStack addArrangedSubview:[self dockButton:@"square.grid.2x2.fill" label:MOSAICL(@"settings.library.title") action:@selector(libraryTapped)]];
+    [self.dockStack addArrangedSubview:[self dockButton:@"folder.fill" label:MOSAICL(@"system_app.files") action:@selector(filesTapped)]];
+    [self.dockStack addArrangedSubview:[self dockButton:@"terminal.fill" label:MOSAICL(@"system_app.terminal") action:@selector(terminalTapped)]];
 
     MOSAICLibraryEntry* pinned = MOSAICDesktopLayoutStore.sharedStore.pinnedDockEntries.firstObject;
     if (pinned == nil) return;
@@ -500,10 +501,10 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
         MOSAICDesktopLayoutStore* dockStore = MOSAICDesktopLayoutStore.sharedStore;
         MosaicPhoneHomeStore* homeStore = MosaicPhoneHomeStore.sharedStore;
         BOOL pinned = [dockStore isEntryPinnedToDock:entry];
-        UIAction* pin = [UIAction actionWithTitle:pinned ? @"Rimuovi dal Dock" : @"Aggiungi al Dock"
+        UIAction* pin = [UIAction actionWithTitle:pinned ? MOSAICL(@"desktop.customize.remove_from_dock") : MOSAICL(@"desktop.customize.add_to_dock")
             image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"] identifier:nil
             handler:^(__kindof UIAction* action) { (void)action; [dockStore setEntry:entry pinnedToDock:!pinned]; }];
-        UIAction* removeHome = [UIAction actionWithTitle:@"Rimuovi dalla Home"
+        UIAction* removeHome = [UIAction actionWithTitle:MOSAICL(@"phone.remove_from_home")
             image:[UIImage systemImageNamed:@"minus.circle"] identifier:nil
             handler:^(__kindof UIAction* action) { (void)action; [homeStore setEntry:entry onHome:NO]; }];
         return [UIMenu menuWithChildren:@[pin, removeHome]];
@@ -559,7 +560,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 }
 - (void)showLibrary {
     [self ensureLibraryController];
-    [self displayController:self.surfaceControllers[kPhoneLibrary] identifier:kPhoneLibrary title:@"Libreria"];
+    [self displayController:self.surfaceControllers[kPhoneLibrary] identifier:kPhoneLibrary title:MOSAICL(@"settings.library.title")];
 }
 - (void)showFiles {
     UIViewController* controller = self.surfaceControllers[kPhoneFiles];
@@ -568,7 +569,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
             [[MosaicPhoneFilesController alloc] initWithVirtualPath:@"/Files"]];
         self.surfaceControllers[kPhoneFiles] = controller;
     }
-    [self displayController:controller identifier:kPhoneFiles title:@"Files"];
+    [self displayController:controller identifier:kPhoneFiles title:MOSAICL(@"system_app.files")];
 }
 - (void)showTerminal {
     UIViewController* controller = self.surfaceControllers[kPhoneTerminal];
@@ -576,7 +577,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
         controller = [[MosaicSystemTerminalController alloc] init];
         self.surfaceControllers[kPhoneTerminal] = controller;
     }
-    [self displayController:controller identifier:kPhoneTerminal title:@"Terminale"];
+    [self displayController:controller identifier:kPhoneTerminal title:MOSAICL(@"system_app.terminal")];
 }
 
 - (nullable UIView*)findViewWithAccessibilityLabel:(NSString*)label inView:(UIView*)view {
@@ -597,27 +598,27 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     }
     if (self.activeGuestController != nil &&
         !MosaicDesktopGuestLaunchCoordinator.sharedCoordinator.supportsConcurrentIsolatedGuests) {
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Guest già attivo"
-            message:@"Mosaic mantiene il guest corrente isolato. Un secondo guest sarà disponibile solo dopo il completamento del transport runner multi-slot. Le app di sistema Mosaic restano utilizzabili."
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"phone.guest_already_active")
+            message:MOSAICL(@"phone.mosaic_keeps_the_current_guest_isolated_a_seco")
             preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
 
     self.guestPreparing = YES;
-    self.headerTitle.text = [NSString stringWithFormat:@"Preparazione %@…", entry.name];
+    self.headerTitle.text = MOSAICLF(@"phone.preparing_format", entry.name);
     __weak __typeof__(self) weakSelf = self;
     [MosaicDesktopGuestLaunchCoordinator.sharedCoordinator prepareControllerForEntry:entry
         completion:^(MosaicGuestConsoleController* controller, NSError* error) {
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
         self.guestPreparing = NO;
-        self.headerTitle.text = @"Mosaic";
+        self.headerTitle.text = MOSAICL(@"phone.mosaic");
         if (controller == nil) {
-            UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Avvio non riuscito"
-                message:error.localizedDescription ?: @"Errore sconosciuto." preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"phone.launch_failed")
+                message:error.localizedDescription ?: MOSAICL(@"settings.core.unknown_error") preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
             [self presentViewController:alert animated:YES completion:nil];
             return;
         }
@@ -626,7 +627,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
         self.activeGuestEntry = entry;
         self.surfaceControllers[identifier] = controller;
         [controller loadViewIfNeeded];
-        [[self findViewWithAccessibilityLabel:@"Chiudi applicazione guest" inView:controller.view] removeFromSuperview];
+        [[self findViewWithAccessibilityLabel:MOSAICL(@"guest.console.close_guest_application") inView:controller.view] removeFromSuperview];
 
         __weak MosaicGuestConsoleController* weakController = controller;
         controller.completionHandler = ^(MOSAICGuestLaunchResult* result) {
@@ -663,19 +664,19 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
 
 - (NSArray<NSDictionary*>*)switcherSurfaces {
     NSMutableArray<NSDictionary*>* result = [NSMutableArray arrayWithObject:@{
-        @"id": kPhoneHome, @"title": @"Home", @"subtitle": @"Mosaic", @"symbol": @"circle.grid.2x2.fill"
+        @"id": kPhoneHome, @"title": MOSAICL(@"phone.home"), @"subtitle": MOSAICL(@"phone.mosaic"), @"symbol": @"circle.grid.2x2.fill"
     }];
     if (self.activeGuestEntry != nil) {
         [result addObject:@{
             @"id": [kPhoneGuestPrefix stringByAppendingString:self.activeGuestEntry.entryID],
-            @"title": self.activeGuestEntry.name ?: @"Guest",
-            @"subtitle": @"Applicazione macOS attiva", @"symbol": @"macwindow"
+            @"title": self.activeGuestEntry.name ?: MOSAICL(@"ui.guest_console.guest"),
+            @"subtitle": MOSAICL(@"phone.active_macos_application"), @"symbol": @"macwindow"
         }];
     }
     [result addObjectsFromArray:@[
-        @{@"id": kPhoneLibrary, @"title": @"Libreria", @"subtitle": @"Applicazioni importate", @"symbol": @"square.grid.2x2.fill"},
-        @{@"id": kPhoneFiles, @"title": @"Files", @"subtitle": @"Virtual filesystem Mosaic", @"symbol": @"folder.fill"},
-        @{@"id": kPhoneTerminal, @"title": @"Terminale", @"subtitle": @"CommandRuntime nativo", @"symbol": @"terminal.fill"},
+        @{@"id": kPhoneLibrary, @"title": MOSAICL(@"settings.library.title"), @"subtitle": MOSAICL(@"phone.imported_applications"), @"symbol": @"square.grid.2x2.fill"},
+        @{@"id": kPhoneFiles, @"title": MOSAICL(@"system_app.files"), @"subtitle": MOSAICL(@"phone.virtual_filesystem_mosaic"), @"symbol": @"folder.fill"},
+        @{@"id": kPhoneTerminal, @"title": MOSAICL(@"system_app.terminal"), @"subtitle": MOSAICL(@"phone.native_commandruntime"), @"symbol": @"terminal.fill"},
     ]];
     return result;
 }
@@ -686,7 +687,7 @@ static UIVisualEffect* MosaicPhoneMaterial(void) {
     if ([identifier isEqualToString:kPhoneFiles]) { [self showFiles]; return; }
     if ([identifier isEqualToString:kPhoneTerminal]) { [self showTerminal]; return; }
     if ([identifier hasPrefix:kPhoneGuestPrefix] && self.activeGuestController != nil) {
-        [self displayController:self.activeGuestController identifier:identifier title:self.activeGuestEntry.name ?: @"Guest"];
+        [self displayController:self.activeGuestController identifier:identifier title:self.activeGuestEntry.name ?: MOSAICL(@"ui.guest_console.guest")];
     }
 }
 

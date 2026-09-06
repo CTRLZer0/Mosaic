@@ -19,6 +19,13 @@ if(APPLE AND MOSAIC_ENABLE_EXPERIMENTAL_JIT)
 endif()
 
 if(MOSAIC_BUILD_TESTS)
+    add_executable(mosaic_execution_capability_service_test
+        tests/execution_capability_service_test.cpp)
+    target_link_libraries(mosaic_execution_capability_service_test PRIVATE mosaic::exec)
+    mosaic_enable_warnings(mosaic_execution_capability_service_test)
+    add_test(NAME execution_capability_service_contracts
+             COMMAND mosaic_execution_capability_service_test)
+
     add_executable(mosaic_guest_address_space_test
         tests/guest_address_space_test.cpp)
     target_link_libraries(mosaic_guest_address_space_test PRIVATE mosaic::exec)

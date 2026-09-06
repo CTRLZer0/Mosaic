@@ -10,6 +10,7 @@
 #import "MosaicCommandPaletteController.h"
 
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -67,7 +68,7 @@ NS_ASSUME_NONNULL_BEGIN
     self.searchBar = [[UISearchBar alloc] initWithFrame:CGRectZero];
     self.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
     self.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.searchBar.placeholder = @"Applicazioni, finestre e comandi";
+    self.searchBar.placeholder = MOSAICL(@"ui.command_palette_controller.applications_windows_and_commands");
     self.searchBar.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.searchBar.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchBar.delegate = self;
@@ -194,7 +195,7 @@ NS_ASSUME_NONNULL_BEGIN
     if ([item isKindOfClass:MOSAICLibraryEntry.class]) {
         MOSAICLibraryEntry* entry = item;
         cell.textLabel.text = entry.name;
-        cell.detailTextLabel.text = entry.bundleIdentifier ?: @"Applicazione macOS";
+        cell.detailTextLabel.text = entry.bundleIdentifier ?: MOSAICL(@"ui.command_palette_controller.macos_application");
         cell.imageView.image = [MOSAICLibraryManager.sharedManager iconForEntry:entry];
     } else {
         MosaicCommandPaletteAction* action = item;

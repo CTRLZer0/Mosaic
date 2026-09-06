@@ -151,7 +151,7 @@ bool attachOutput(NSDictionary* context, NSString* key, NSString* root,
 }
 
 bool applyContext(NSDictionary* context, NSString* bundlePath) {
-    if (![applyEnvironment(context)]) return false;
+    if (!applyEnvironment(context)) return false;
 
     NSString* root = [context[@"root"] isKindOfClass:NSString.class] ? context[@"root"] : nil;
     NSString* cwd = [context[@"workingDirectory"] isKindOfClass:NSString.class]
@@ -190,8 +190,18 @@ int main(int argc, char** argv) {
             return 126;
         }
         NSString* bundlePath = [NSString stringWithUTF8String:rawBundle];
-        NSString* contextPath = [bundlePath
-            stringByAppendingPathComponent:@"Contents/Resources/Mosaic/cli-context.plist"];
+        if (argc < 2 || argv[1] == nullptr) {
+            writeDiagnostic(@"missing invocation context path");
+            return 126;
+        }
+        NSString* contextPath = [NSString stringWithUTF8String:argv[1]];
+        NSURL* vfsContainer = [NSFileManager.defaultManager
+            containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.vfs"];
+        NSString* vfsRoot = [[vfsContainer URLByAppendingPathComponent:@"MosaicVFS" isDirectory:YES] path];
+        if (vfsRoot.length == 0 || contextPath.length == 0 || !pathWithin(vfsRoot, contextPath)) {
+            writeDiagnostic(@"invocation context escapes Mosaic VFS");
+            return 126;
+        }
         NSDictionary* context = [NSDictionary dictionaryWithContentsOfFile:contextPath];
         if (![context isKindOfClass:NSDictionary.class] || !applyContext(context, bundlePath)) return 126;
 
@@ -212,16 +222,16 @@ int main(int argc, char** argv) {
         }
 
         int status = 126;
-        // Runner argv is [trampoline, original-command, arg1, ...]. The target
-        // must see the original command as argv[0], exactly as CommandRuntime
-        // resolved it before entering the isolated generation.
-        if (argc <= 1) {
+        // Runner argv is [trampoline, context-path, original-command, arg1, ...].
+        // Strip the private context argument before transferring control so the
+        // payload observes exactly the argv that CommandRuntime resolved.
+        if (argc <= 2) {
             NSString* identity = context[@"executableIdentity"];
             std::string argvZero(identity.UTF8String ?: "mosaic-cli");
             char* targetArgv[] = {argvZero.data(), nullptr};
             status = entry(1, targetArgv);
         } else {
-            status = entry(argc - 1, argv + 1);
+            status = entry(argc - 2, argv + 2);
         }
         // The runner calls this main as a function; returning from the target
         // does not invoke libc exit(), so flush process stdio explicitly before

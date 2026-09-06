@@ -1,4 +1,5 @@
 #import "MosaicOptionPickerController.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -22,6 +23,31 @@ NS_ASSUME_NONNULL_BEGIN
         _onSelect = onSelect;
     }
     return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(languageDidChange:)
+                                               name:MOSAICLanguageDidChangeNotification
+                                             object:nil];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)languageDidChange:(NSNotification*)notification {
+    NSString* previous = notification.userInfo[MOSAICLanguagePreviousCodeUserInfoKey];
+    NSString* current = notification.userInfo[MOSAICLanguageCurrentCodeUserInfoKey];
+    NSDictionary<NSString*, NSString*>* replacements =
+        MOSAICLocalizationReplacementMap(previous ?: @"", current ?: MOSAICCurrentLanguageCode());
+    if (replacements.count == 0) return;
+    self.title = replacements[self.title] ?: self.title;
+    NSMutableArray<NSString*>* options = [NSMutableArray arrayWithCapacity:self.options.count];
+    for (NSString* option in self.options) [options addObject:replacements[option] ?: option];
+    self.options = options;
+    [self.tableView reloadData];
 }
 
 #pragma mark - Table view

@@ -10,6 +10,7 @@
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicDesktopAppearance.h"
+#import "MosaicLocalization.h"
 
 #include <cmath>
 
@@ -171,7 +172,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 }
 
 - (NSString*)wallpaperDisplayName {
-    return self.hasCustomWallpaper ? @"Immagine personalizzata" : @"Mosaic predefinito";
+    return self.hasCustomWallpaper ? MOSAICL(@"appearance.wallpaper.custom_image") : MOSAICL(@"appearance.wallpaper.default_mosaic");
 }
 
 - (nullable NSData*)normalizedJPEGForImage:(UIImage*)image error:(NSError**)error {
@@ -180,7 +181,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     CGFloat height = cgImage != NULL ? (CGFloat)CGImageGetHeight(cgImage) : image.size.height;
     if (width <= 0.0 || height <= 0.0 || !std::isfinite(width) || !std::isfinite(height)) {
         if (error != NULL) *error = MOSAICAppearanceError(
-            3, @"L'immagine selezionata non ha dimensioni valide.");
+            3, MOSAICL(@"appearance.wallpaper.error_invalid_dimensions"));
         return nil;
     }
 
@@ -199,7 +200,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     }];
     NSData* jpeg = UIImageJPEGRepresentation(normalized, 0.92);
     if (jpeg.length == 0 && error != NULL) {
-        *error = MOSAICAppearanceError(4, @"Mosaic non è riuscito a normalizzare lo sfondo.");
+        *error = MOSAICAppearanceError(4, MOSAICL(@"appearance.wallpaper.error_normalize"));
     }
     return jpeg;
 }
@@ -207,7 +208,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
 - (BOOL)installWallpaperFromURL:(NSURL*)sourceURL error:(NSError**)error {
     if (sourceURL == nil || !sourceURL.isFileURL) {
         if (error != NULL) *error = MOSAICAppearanceError(
-            1, @"Seleziona un file immagine locale valido.");
+            1, MOSAICL(@"appearance.wallpaper.error_select_local"));
         return NO;
     }
 
@@ -229,19 +230,19 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     if (importedData.length == 0) {
         if (error != NULL) {
             *error = readError ?: coordinationError ?:
-                MOSAICAppearanceError(2, @"Impossibile leggere lo sfondo selezionato.");
+                MOSAICAppearanceError(2, MOSAICL(@"appearance.wallpaper.error_read"));
         }
         return NO;
     }
     if (importedData.length > kMaximumImportedWallpaperBytes) {
-        if (error != NULL) *error = MOSAICAppearanceError(5, @"Lo sfondo selezionato è troppo grande.");
+        if (error != NULL) *error = MOSAICAppearanceError(5, MOSAICL(@"appearance.wallpaper.error_too_large"));
         return NO;
     }
 
     UIImage* image = [UIImage imageWithData:importedData];
     if (image == nil) {
         if (error != NULL) *error = MOSAICAppearanceError(
-            6, @"Il file selezionato non contiene un'immagine supportata.");
+            6, MOSAICL(@"appearance.wallpaper.error_unsupported_image"));
         return NO;
     }
 
@@ -250,7 +251,7 @@ static CGFloat MOSAICClamp(CGFloat value, CGFloat minimum, CGFloat maximum) {
     NSError* writeError = nil;
     if (![normalized writeToURL:self.wallpaperURL options:NSDataWritingAtomic error:&writeError]) {
         if (error != NULL) {
-            *error = writeError ?: MOSAICAppearanceError(7, @"Impossibile salvare lo sfondo.");
+            *error = writeError ?: MOSAICAppearanceError(7, MOSAICL(@"appearance.wallpaper.error_save"));
         }
         return NO;
     }

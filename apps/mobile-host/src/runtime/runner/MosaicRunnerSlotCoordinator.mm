@@ -14,6 +14,7 @@
 #import "MosaicRunnerSlotCoordinator.h"
 
 #import "MosaicCompatibilityResourceSync.h"
+#import "MosaicLocalization.h"
 
 #include <memory>
 
@@ -24,7 +25,7 @@ NS_ASSUME_NONNULL_BEGIN
 static NSError* MOSAICRunnerSlotError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.runner.slots"
                                code:code
-                           userInfo:@{NSLocalizedDescriptionKey : message ?: @"Runner slot error"}];
+                           userInfo:@{NSLocalizedDescriptionKey : message ?: MOSAICL(@"errors.runner_slot")}];
 }
 
 static NSString* MOSAICRunnerSlotStateName(mosaic::process::RunnerSlotState state) {

@@ -15,6 +15,7 @@
 
 #import "MosaicStoreAppDetailController.h"
 #import "MosaicStoreClient.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/store/StoreProvider.h>
 
@@ -179,7 +180,7 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-    self.title = @"Store";
+    self.title = MOSAICL(@"system_app.store");
     self.homeSections = @[];
     self.searchResults = @[];
     self.discoveryTasks = [NSMutableArray array];
@@ -205,13 +206,13 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     UIBarButtonItem* accountButton = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"person.crop.circle"]
                 style:UIBarButtonItemStylePlain target:self action:@selector(accountTapped)];
-    accountButton.accessibilityLabel = @"Account Apple";
+    accountButton.accessibilityLabel = MOSAICL(@"store.home.apple_account");
     self.navigationItem.rightBarButtonItem = accountButton;
 
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
     self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.searchController.searchBar.placeholder = @"Cerca app e giochi per Mac";
+    self.searchController.searchBar.placeholder = MOSAICL(@"store.home.search_mac_apps_and_games");
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
@@ -298,13 +299,13 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     [self.discoveryTasks removeAllObjects];
 
     NSArray<NSDictionary<NSString*, id>*>* definitions = @[
-        @{ @"title": @"In tendenza", @"subtitle": @"Le app Mac più scaricate nel tuo Store", @"chart": @(MOSAICStoreChartTrending) },
-        @{ @"title": @"Giochi popolari", @"subtitle": @"I giochi gratuiti più scaricati su Mac", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6014 },
-        @{ @"title": @"Produttività", @"subtitle": @"Le app per lavorare più popolari", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6007 },
-        @{ @"title": @"Utility", @"subtitle": @"Strumenti utili per il tuo Mac", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6002 },
-        @{ @"title": @"Foto e video", @"subtitle": @"Le app creative più scaricate", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6008 },
-        @{ @"title": @"Sviluppatori", @"subtitle": @"Strumenti per sviluppo e debugging", @"chart": @(MOSAICStoreChartTopFree), @"genre": @6026 },
-        @{ @"title": @"Top a pagamento", @"subtitle": @"Le app a pagamento più scaricate", @"chart": @(MOSAICStoreChartTopPaid) },
+        @{ @"title": MOSAICL(@"store.home.trending"), @"subtitle": MOSAICL(@"store.home.top_mac_apps_in_your_store"), @"chart": @(MOSAICStoreChartTrending) },
+        @{ @"title": MOSAICL(@"store.home.popular_games"), @"subtitle": MOSAICL(@"store.home.top_free_mac_games"), @"chart": @(MOSAICStoreChartTopFree), @"genre": @6014 },
+        @{ @"title": MOSAICL(@"store.home.productivity"), @"subtitle": MOSAICL(@"store.home.most_popular_productivity_apps"), @"chart": @(MOSAICStoreChartTopFree), @"genre": @6007 },
+        @{ @"title": MOSAICL(@"store.home.utilities"), @"subtitle": MOSAICL(@"store.home.useful_tools_for_your_mac"), @"chart": @(MOSAICStoreChartTopFree), @"genre": @6002 },
+        @{ @"title": MOSAICL(@"store.home.photo_video"), @"subtitle": MOSAICL(@"store.home.top_creative_apps"), @"chart": @(MOSAICStoreChartTopFree), @"genre": @6008 },
+        @{ @"title": MOSAICL(@"store.home.developers"), @"subtitle": MOSAICL(@"store.home.development_and_debugging_tools"), @"chart": @(MOSAICStoreChartTopFree), @"genre": @6026 },
+        @{ @"title": MOSAICL(@"store.home.top_paid"), @"subtitle": MOSAICL(@"store.home.top_paid_apps"), @"chart": @(MOSAICStoreChartTopPaid) },
     ];
 
     NSMutableArray* slots = [NSMutableArray arrayWithCapacity:definitions.count];
@@ -407,11 +408,11 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
 
 - (void)accountTapped {
     const mosaic::store::StoreCapabilities capabilities = mosaic::store::catalogOnlyCapabilities();
-    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()] ?: @"Backend Store autenticato non disponibile.";
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Account Apple"
-        message:[NSString stringWithFormat:@"%@\n\nMosaic non richiede né conserva la password del tuo Account Apple. Gli acquisti e i download verranno abilitati soltanto quando un provider autenticato può completare l'intero flusso Apple.", diagnostic]
+    NSString* diagnostic = [NSString stringWithUTF8String:capabilities.diagnostic.c_str()] ?: MOSAICL(@"store.home.auth_backend_unavailable");
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"store.home.apple_account")
+        message:MOSAICLF(@"store.home.account_diagnostic_format", diagnostic)
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -451,10 +452,10 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     NSNumber* rank = [app[@"rank"] isKindOfClass:NSNumber.class] ? app[@"rank"] : nil;
     cell.rankLabel.text = rank.stringValue ?: @"";
     cell.rankLabel.hidden = rank == nil;
-    cell.nameLabel.text = [app[@"name"] isKindOfClass:NSString.class] ? app[@"name"] : @"App";
+    cell.nameLabel.text = [app[@"name"] isKindOfClass:NSString.class] ? app[@"name"] : MOSAICL(@"store.detail.app");
     cell.sellerLabel.text = [app[@"seller"] isKindOfClass:NSString.class] ? app[@"seller"] : @"";
     NSString* price = [app[@"price"] isKindOfClass:NSString.class] ? app[@"price"] : nil;
-    cell.priceLabel.text = price.length > 0 ? price : @"Vedi";
+    cell.priceLabel.text = price.length > 0 ? price : MOSAICL(@"store.home.view");
     cell.iconView.image = [UIImage systemImageNamed:@"macwindow"];
     NSString* artwork = [app[@"artwork"] isKindOfClass:NSString.class] ? app[@"artwork"] : nil;
     __weak MosaicStoreAppCell* weakCell = cell;
@@ -487,8 +488,8 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     if (self.modeControl.selectedSegmentIndex == 1) {
         UIContentUnavailableConfiguration* c = [UIContentUnavailableConfiguration emptyConfiguration];
         c.image = [UIImage systemImageNamed:@"person.crop.circle.badge.exclamationmark"];
-        c.text = @"Acquisti non disponibili";
-        c.secondaryText = @"Il catalogo pubblico è disponibile, ma cronologia acquisti e download richiedono ancora un provider Apple autenticato.";
+        c.text = MOSAICL(@"store.home.purchases_unavailable");
+        c.secondaryText = MOSAICL(@"store.home.public_catalog_purchase_note");
         self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
         return;
     }
@@ -497,8 +498,8 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
         UIContentUnavailableConfiguration* c = self.loadingSearch ? [UIContentUnavailableConfiguration loadingConfiguration] : [UIContentUnavailableConfiguration emptyConfiguration];
         if (!self.loadingSearch) {
             c.image = [UIImage systemImageNamed:self.lastErrorMessage.length > 0 ? @"wifi.exclamationmark" : @"magnifyingglass"];
-            c.text = self.lastErrorMessage.length > 0 ? @"Ricerca non disponibile" : @"Nessun risultato";
-            c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : @"Prova con un nome o una parola chiave diversa.";
+            c.text = self.lastErrorMessage.length > 0 ? MOSAICL(@"store.home.search_unavailable") : MOSAICL(@"common.no_results");
+            c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : MOSAICL(@"store.home.try_different_query");
         }
         self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
         return;
@@ -507,8 +508,8 @@ static NSString* const kMOSAICStoreSectionHeaderKind = @"MosaicStoreSectionHeade
     UIContentUnavailableConfiguration* c = self.loadingDiscovery ? [UIContentUnavailableConfiguration loadingConfiguration] : [UIContentUnavailableConfiguration emptyConfiguration];
     if (!self.loadingDiscovery) {
         c.image = [UIImage systemImageNamed:@"bag"];
-        c.text = @"Mac App Store";
-        c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : @"Le classifiche non sono disponibili in questo momento.";
+        c.text = MOSAICL(@"store.home.mac_app_store");
+        c.secondaryText = self.lastErrorMessage.length > 0 ? self.lastErrorMessage : MOSAICL(@"store.home.charts_unavailable");
     }
     self.collectionView.backgroundView = [[UIContentUnavailableView alloc] initWithConfiguration:c];
 }

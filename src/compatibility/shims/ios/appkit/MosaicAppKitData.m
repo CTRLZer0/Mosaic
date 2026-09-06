@@ -10,6 +10,9 @@
 
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <stdint.h>
 
@@ -37,18 +40,54 @@ NSString* const NSIndexedColorSpace = @"NSIndexedColorSpace";
 
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameAccessibilityHighContrastAqua =
-    @"NSAccessibilityHighContrastAqua";
+    @"NSAppearanceNameAccessibilityAqua";
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameAccessibilityHighContrastDarkAqua =
-    @"NSAccessibilityHighContrastDarkAqua";
+    @"NSAppearanceNameAccessibilityDarkAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAccessibilityHighContrastSystem =
+    @"NSAppearanceNameAccessibilitySystem";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAccessibilityHighContrastVibrantDark =
+    @"NSAppearanceNameAccessibilityVibrantDark";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameAccessibilityHighContrastVibrantLight =
+    @"NSAppearanceNameAccessibilityVibrantLight";
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameAqua = @"NSAppearanceNameAqua";
 __attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameControlStrip = @"NSAppearanceNameControlStrip";
+__attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameDarkAqua = @"NSAppearanceNameDarkAqua";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameLightContent = @"NSAppearanceNameLightContent";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameSystem = @"NSAppearanceNameSystem";
+__attribute__((used, visibility("default")))
+NSString* const NSAppearanceNameTouchBar = @"NSAppearanceNameFunctionRow";
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameVibrantDark = @"NSAppearanceNameVibrantDark";
 __attribute__((used, visibility("default")))
 NSString* const NSAppearanceNameVibrantLight = @"NSAppearanceNameVibrantLight";
+
+// Private AppKit accessibility key used by IDEKit. The ABI is an Objective-C
+// object pointer and the runtime value was verified against macOS AppKit via
+// dlsym: NSAccessibilityContentIdentifier == @"AXContent".
+__attribute__((used, visibility("default")))
+NSString* const NSAccessibilityContentIdentifier = @"AXContent";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilitySectionObjectKey = @"SectionObject";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilitySectionUniqueIDKey = @"SectionUniqueID";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityUIElementsKey = @"AXUIElementsKey";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityProxyAttribute = @"AXProxy";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityActivationPointAttribute = @"AXActivationPoint";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityCloseButtonAttribute = @"AXCloseButton";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityFocusedUIElementAttribute = @"AXFocusedUIElement";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityMinimizeButtonAttribute = @"AXMinimizeButton";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityZoomButtonAttribute = @"AXZoomButton";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityBusyIndicatorRole = @"AXBusyIndicator";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityLayoutAreaRole = @"AXLayoutArea";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityUnknownSubrole = @"AXUnknown";
+__attribute__((used, visibility("default"))) NSString* const NSAccessibilityOpenAction = @"AXOpen";
 
 // FlutterMacOS binds these desktop notification/text-input names directly from
 // AppKit. Preserve Apple's string values while the actual lifecycle/text input
@@ -62,6 +101,155 @@ __attribute__((used, visibility("default")))
 NSString* const NSTextContentTypePassword = @"password";
 __attribute__((used, visibility("default")))
 NSString* const NSTextContentTypeUsername = @"username";
+
+// Cocoa Bindings names (AppKit NSKeyValueBinding.h). Xcode and many desktop
+// Cocoa applications bind these NSString globals directly. Values were
+// verified against the macOS AppKit runtime.
+typedef NSString* NSBindingName;
+__attribute__((used, visibility("default"))) NSBindingName const NSContentArrayBinding = @"contentArray";
+__attribute__((used, visibility("default"))) NSBindingName const NSContentArrayForMultipleSelectionBinding = @"contentArrayForMultipleSelection";
+__attribute__((used, visibility("default"))) NSBindingName const NSContentBinding = @"content";
+__attribute__((used, visibility("default"))) NSBindingName const NSContentObjectsBinding = @"contentObjects";
+__attribute__((used, visibility("default"))) NSBindingName const NSContentSetBinding = @"contentSet";
+__attribute__((used, visibility("default"))) NSBindingName const NSContentValuesBinding = @"contentValues";
+__attribute__((used, visibility("default"))) NSBindingName const NSEditableBinding = @"editable";
+__attribute__((used, visibility("default"))) NSBindingName const NSEnabledBinding = @"enabled";
+__attribute__((used, visibility("default"))) NSBindingName const NSHiddenBinding = @"hidden";
+__attribute__((used, visibility("default"))) NSBindingName const NSImageBinding = @"image";
+__attribute__((used, visibility("default"))) NSBindingName const NSSelectedIndexBinding = @"selectedIndex";
+__attribute__((used, visibility("default"))) NSBindingName const NSSelectedObjectBinding = @"selectedObject";
+__attribute__((used, visibility("default"))) NSBindingName const NSSelectedObjectsBinding = @"selectedObjects";
+__attribute__((used, visibility("default"))) NSBindingName const NSSelectedTagBinding = @"selectedTag";
+__attribute__((used, visibility("default"))) NSBindingName const NSSelectionIndexesBinding = @"selectionIndexes";
+__attribute__((used, visibility("default"))) NSBindingName const NSTextColorBinding = @"textColor";
+__attribute__((used, visibility("default"))) NSBindingName const NSTitleBinding = @"title";
+__attribute__((used, visibility("default"))) NSBindingName const NSToolTipBinding = @"toolTip";
+__attribute__((used, visibility("default"))) NSBindingName const NSValueBinding = @"value";
+__attribute__((used, visibility("default"))) NSBindingName const NSVisibleBinding = @"visible";
+
+// Additional public AppKit data contracts used by developer tools. Values are
+// verified from the macOS AppKit runtime rather than inferred from symbol names.
+__attribute__((used, visibility("default"))) NSString* const NSAttachmentAttributeName = @"NSAttachment";
+__attribute__((used, visibility("default"))) NSString* const NSBaselineOffsetAttributeName = @"NSBaselineOffset";
+__attribute__((used, visibility("default"))) NSString* const NSFontDescriptorSystemDesignRounded = @"NSCTFontUIFontDesignRounded";
+__attribute__((used, visibility("default"))) NSString* const NSFontFaceAttribute = @"NSFontFaceAttribute";
+__attribute__((used, visibility("default"))) NSString* const NSFontFamilyAttribute = @"NSFontFamilyAttribute";
+__attribute__((used, visibility("default"))) NSString* const NSFontFeatureSelectorIdentifierKey = @"CTFeatureSelectorIdentifier";
+__attribute__((used, visibility("default"))) NSString* const NSFontFeatureSettingsAttribute = @"NSCTFontFeatureSettingsAttribute";
+__attribute__((used, visibility("default"))) NSString* const NSFontFeatureTypeIdentifierKey = @"CTFeatureTypeIdentifier";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleBody = @"UICTFontTextStyleBody";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleCallout = @"UICTFontTextStyleCallout";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleCaption1 = @"UICTFontTextStyleCaption1";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleCaption2 = @"UICTFontTextStyleCaption2";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleFootnote = @"UICTFontTextStyleFootnote";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleHeadline = @"UICTFontTextStyleHeadline";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleLargeTitle = @"UICTFontTextStyleTitle0";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleSubheadline = @"UICTFontTextStyleSubhead";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleTitle1 = @"UICTFontTextStyleTitle1";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleTitle2 = @"UICTFontTextStyleTitle2";
+__attribute__((used, visibility("default"))) NSString* const NSFontTextStyleTitle3 = @"UICTFontTextStyleTitle3";
+__attribute__((used, visibility("default"))) NSString* const NSFontSlantTrait = @"NSCTFontSlantTrait";
+__attribute__((used, visibility("default"))) NSString* const NSFontWidthTrait = @"NSCTFontProportionTrait";
+__attribute__((used, visibility("default"))) NSString* const NSFontWeightTrait = @"NSCTFontWeightTrait";
+__attribute__((used, visibility("default"))) NSString* const NSImageNameGoLeftTemplate = @"NSGoLeftTemplate";
+__attribute__((used, visibility("default"))) NSString* const NSImageNameGoRightTemplate = @"NSGoRightTemplate";
+__attribute__((used, visibility("default"))) NSString* const NSKernAttributeName = @"NSKern";
+__attribute__((used, visibility("default"))) NSString* const NSMultipleValuesPlaceholderBindingOption = @"NSMultipleValuesPlaceholder";
+__attribute__((used, visibility("default"))) NSString* const NSNoSelectionPlaceholderBindingOption = @"NSNoSelectionPlaceholder";
+__attribute__((used, visibility("default"))) NSString* const NSNotApplicablePlaceholderBindingOption = @"NSNotApplicablePlaceholder";
+__attribute__((used, visibility("default"))) NSString* const NSNullPlaceholderBindingOption = @"NSNullPlaceholder";
+__attribute__((used, visibility("default"))) NSString* const NSObservedKeyPathKey = @"NSObservedKeyPath";
+__attribute__((used, visibility("default"))) NSString* const NSObservedObjectKey = @"NSObservedObject";
+__attribute__((used, visibility("default"))) NSString* const NSOptionsKey = @"NSOptions";
+__attribute__((used, visibility("default"))) NSString* const NSPopoverDidCloseNotification = @"NSPopoverDidCloseNotification";
+__attribute__((used, visibility("default"))) NSString* const NSPopoverDidShowNotification = @"NSPopoverDidShowNotification";
+__attribute__((used, visibility("default"))) NSString* const NSPopoverWillCloseNotification = @"NSPopoverWillCloseNotification";
+__attribute__((used, visibility("default"))) NSString* const NSValueTransformerBindingOption = @"NSValueTransformer";
+__attribute__((used, visibility("default"))) NSString* const NSValueTransformerNameBindingOption = @"NSValueTransformerName";
+__attribute__((used, visibility("default"))) NSString* const NSViewAnimationEffectKey = @"NSViewAnimationEffectKey";
+__attribute__((used, visibility("default"))) NSString* const NSViewAnimationEndFrameKey = @"NSViewAnimationEndFrameKey";
+__attribute__((used, visibility("default"))) NSString* const NSViewAnimationFadeInEffect = @"NSViewAnimationFadeInEffect";
+__attribute__((used, visibility("default"))) NSString* const NSViewAnimationFadeOutEffect = @"NSViewAnimationFadeOutEffect";
+__attribute__((used, visibility("default"))) NSString* const NSViewAnimationTargetKey = @"NSViewAnimationTargetKey";
+__attribute__((used, visibility("default"))) const CGFloat NSViewNoIntrinsicMetric = -1.0;
+
+// Public NSGraphics entry points. Mosaic draws only when the current UIKit
+// thread owns a CoreGraphics context; startup/layout probes without one are safe no-ops.
+void NSRectFillUsingOperation(CGRect rect, NSInteger operation) {
+    (void)operation;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context != NULL) CGContextFillRect(context, rect);
+}
+
+void NSFrameRect(CGRect rect) {
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context != NULL) CGContextStrokeRect(context, rect);
+}
+
+void NSFrameRectWithWidthUsingOperation(CGRect rect, CGFloat frameWidth, NSInteger operation) {
+    (void)operation;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context == NULL) return;
+    CGContextSaveGState(context);
+    CGContextSetLineWidth(context, frameWidth);
+    CGContextStrokeRect(context, rect);
+    CGContextRestoreGState(context);
+}
+
+__attribute__((used, visibility("default")))
+void NSFrameRectWithWidth(CGRect rect, CGFloat frameWidth) {
+    NSFrameRectWithWidthUsingOperation(rect, frameWidth, 2);
+}
+
+__attribute__((used, visibility("default")))
+void NSRectClip(CGRect rect) {
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context != NULL) CGContextClipToRect(context, rect);
+}
+
+__attribute__((used, visibility("default")))
+void NSRectFillListWithColors(const CGRect* rects, id const* colors, NSInteger count) {
+    if (rects == NULL || colors == NULL || count <= 0) return;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (context == NULL) return;
+    const SEL cgColorSelector = sel_registerName("CGColor");
+    for (NSInteger index = 0; index < count; ++index) {
+        id color = colors[index];
+        if (color != nil && [color respondsToSelector:cgColorSelector]) {
+            CGColorRef cgColor = ((CGColorRef (*)(id, SEL))objc_msgSend)(color, cgColorSelector);
+            if (cgColor != NULL) CGContextSetFillColorWithColor(context, cgColor);
+        }
+        CGContextFillRect(context, rects[index]);
+    }
+}
+
+__attribute__((used, visibility("default"))) void NSDisableScreenUpdates(void) {}
+__attribute__((used, visibility("default"))) void NSEnableScreenUpdates(void) {}
+
+__attribute__((used, visibility("default")))
+void NSShowAnimationEffect(NSUInteger animationEffect, CGPoint centerLocation, CGSize size,
+                           id animationDelegate, SEL didEndSelector, void* contextInfo) {
+    (void)animationEffect;
+    (void)centerLocation;
+    (void)size;
+    if (animationDelegate != nil && didEndSelector != NULL &&
+        [animationDelegate respondsToSelector:didEndSelector]) {
+        ((void (*)(id, SEL, void*))objc_msgSend)(animationDelegate, didEndSelector, contextInfo);
+    }
+}
+
+__attribute__((used, visibility("default"))) void NSUpdateDynamicServices(void) {}
+
+__attribute__((used, visibility("default")))
+NSString* _NSNameFromKeyEquivalentString(NSString* keyEquivalent) {
+    if (keyEquivalent.length == 0) return @"";
+    if ([keyEquivalent isEqualToString:@"\t"]) return @"⇥";
+    if ([keyEquivalent isEqualToString:@"\r"] || [keyEquivalent isEqualToString:@"\n"]) return @"↩";
+    if ([keyEquivalent isEqualToString:@" "]) return @"Space";
+    return keyEquivalent.length == 1 ? keyEquivalent.uppercaseString : keyEquivalent;
+}
+
+void NSSetFocusRingStyle(NSInteger placement) { (void)placement; }
 
 // NSBitmapImageRepPropertyKey constants used by image encoders.
 NSString* const NSImageCompressionFactor = @"NSImageCompressionFactor";
@@ -125,6 +313,9 @@ NSString* const NSColorPanelColorDidChangeNotification =
     @"NSColorPanelColorDidChangeNotification";
 NSString* const NSTextInputContextKeyboardSelectionDidChangeNotification =
     @"NSTextInputContextKeyboardSelectionDidChangeNotification";
+__attribute__((used, visibility("default")))
+NSString* const _NSTextInputContextKeyboardTypeDidChangeNotification =
+    @"NSTextInputContextKeyboardTypeDidChangeNotification";
 NSString* const NSApplicationDidBecomeActiveNotification =
     @"NSApplicationDidBecomeActiveNotification";
 NSString* const NSApplicationDidResignActiveNotification =
@@ -291,6 +482,53 @@ __attribute__((visibility("default")))
 id NSAccessibilityUnignoredChildrenForOnlyChild(id originalChild) {
     (void)originalChild;
     return nil;
+}
+
+__attribute__((used, visibility("default")))
+CGRect NSAccessibilityFrameInView(id parentView, CGRect frame) {
+    if (parentView == nil) return frame;
+    const SEL convertRect = sel_registerName("convertRect:toView:");
+    if ([parentView respondsToSelector:convertRect]) {
+        frame = ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend)(parentView, convertRect, frame, nil);
+    }
+    const SEL windowSelector = sel_registerName("window");
+    id window = [parentView respondsToSelector:windowSelector]
+        ? ((id (*)(id, SEL))objc_msgSend)(parentView, windowSelector) : nil;
+    const SEL toScreen = sel_registerName("convertRectToScreen:");
+    if (window != nil && [window respondsToSelector:toScreen]) {
+        frame = ((CGRect (*)(id, SEL, CGRect))objc_msgSend)(window, toScreen, frame);
+    }
+    return frame;
+}
+
+__attribute__((used, visibility("default")))
+CGPoint NSAccessibilityPointInView(id parentView, CGPoint point) {
+    if (parentView == nil) return point;
+    const SEL convertPoint = sel_registerName("convertPoint:toView:");
+    if ([parentView respondsToSelector:convertPoint]) {
+        point = ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(parentView, convertPoint, point, nil);
+    }
+    const SEL windowSelector = sel_registerName("window");
+    id window = [parentView respondsToSelector:windowSelector]
+        ? ((id (*)(id, SEL))objc_msgSend)(parentView, windowSelector) : nil;
+    const SEL toScreen = sel_registerName("convertPointToScreen:");
+    if (window != nil && [window respondsToSelector:toScreen]) {
+        point = ((CGPoint (*)(id, SEL, CGPoint))objc_msgSend)(window, toScreen, point);
+    }
+    return point;
+}
+
+__attribute__((used, visibility("default")))
+NSString* NSAccessibilityRoleDescriptionForUIElement(id element) {
+    if (element == nil) return nil;
+    for (NSString* selectorName in @[@"accessibilityRoleDescription", @"accessibilityRole"]) {
+        SEL selector = NSSelectorFromString(selectorName);
+        if ([element respondsToSelector:selector]) {
+            id value = ((id (*)(id, SEL))objc_msgSend)(element, selector);
+            if ([value isKindOfClass:NSString.class] && [value length] > 0) return value;
+        }
+    }
+    return NSStringFromClass([element class]);
 }
 
 

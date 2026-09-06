@@ -22,6 +22,9 @@ BUILD=1
 TIMEOUT=180
 QT_PLATFORM=""
 QT_STYLE=""
+JIT_PROBE=0
+JIT_RELAY="mac"
+GUEST_DOCUMENT=""
 REQUESTED_APPS=()
 
 usage() {
@@ -37,6 +40,9 @@ Options:
   --timeout SECONDS   Per-app result timeout (default: 180)
   --qt-platform NAME  Override Qt QPA backend for diagnostics (e.g. offscreen)
   --qt-style NAME     Override Qt widget style for diagnostics (e.g. Fusion)
+  --jit-probe         Bless and execute a generated ARM64 function in the runner
+  --jit-relay MODE    JIT probe transport: mac (default) or embedded StikJIT
+  --document PATH     Open this Mosaic VFS path with the selected guest (e.g. /Files/App.xcodeproj)
 
 FreeCAD is intentionally stricter than the generic GUI smoke test. A PASS for
 org.freecad.FreeCAD requires the native Mosaic QPA, at least one non-zero Qt
@@ -81,6 +87,18 @@ while (($# > 0)); do
             QT_STYLE="${2:?missing Qt style}"
             shift 2
             ;;
+        --jit-probe)
+            JIT_PROBE=1
+            shift
+            ;;
+        --jit-relay)
+            JIT_RELAY="${2:?missing JIT relay mode}"
+            shift 2
+            ;;
+        --document)
+            GUEST_DOCUMENT="${2:?missing VFS document path}"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -92,6 +110,11 @@ while (($# > 0)); do
             ;;
     esac
 done
+
+if [[ "$JIT_RELAY" != "mac" && "$JIT_RELAY" != "embedded" ]]; then
+    echo "unsupported JIT relay mode: $JIT_RELAY (expected mac or embedded)" >&2
+    exit 2
+fi
 
 for command_name in xcrun python3; do
     command -v "$command_name" >/dev/null || {
@@ -128,6 +151,20 @@ copy_from_device() {
     return 1
 }
 
+copy_vfs_from_device() {
+    local source="$1"
+    local destination="$2"
+    mkdir -p "$(dirname "$destination")"
+    xcrun devicectl device copy from \
+        --device "$DEVICE" \
+        --domain-type appGroupDataContainer \
+        --domain-identifier group.dev.mosaic.vfs \
+        --source "$source" \
+        --destination "$destination" \
+        --timeout 300 \
+        --quiet
+}
+
 pull_snapshot() {
     local destination="$1"
     mkdir -p "$destination"
@@ -150,7 +187,10 @@ with open(sys.argv[1], "wb") as stream:
 PY
 }
 
-copy_from_device Documents/Applications/.library.json "$ARTIFACT_ROOT/initial-library.json"
+if ! copy_vfs_from_device MosaicVFS/Applications/.library.json "$ARTIFACT_ROOT/initial-library.json"; then
+    # Backward-compatible fallback for pre-shared-VFS builds.
+    copy_from_device Documents/Applications/.library.json "$ARTIFACT_ROOT/initial-library.json"
+fi
 copy_from_device Documents/Logs/sessions.plist "$ARTIFACT_ROOT/baseline-sessions.plist" \
     || write_empty_sessions "$ARTIFACT_ROOT/baseline-sessions.plist"
 
@@ -208,7 +248,7 @@ launch_host() {
     local run_id="$3"
     local launch_directory="$4"
     local environment
-    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" "$QT_PLATFORM" "$QT_STYLE" <<'PY'
+    environment=$(python3 - "$bundle_identifier" "$import_path" "$run_id" "$QT_PLATFORM" "$QT_STYLE" "$GUEST_DOCUMENT" <<'PY'
 import json
 import sys
 
@@ -221,11 +261,30 @@ if sys.argv[4]:
     values["MOSAIC_AUTOTEST_QT_PLATFORM"] = sys.argv[4]
 if sys.argv[5]:
     values["MOSAIC_AUTOTEST_QT_STYLE"] = sys.argv[5]
+if sys.argv[6]:
+    values["MOSAIC_AUTOTEST_DOCUMENT_PATH"] = sys.argv[6]
 print(json.dumps(values, separators=(",", ":")))
 PY
     )
+    if [[ "$JIT_PROBE" == "1" ]]; then
+        environment=$(python3 - "$environment" "$JIT_RELAY" <<'PY'
+import json, sys
+values = json.loads(sys.argv[1])
+values["MOSAIC_ENABLE_APPEX_JIT_DIAGNOSTIC"] = "1"
+values["MOSAIC_AUTOTEST_JIT_PROBE"] = "1"
+if sys.argv[2] == "mac":
+    values["MOSAIC_AUTOTEST_JIT_EXTERNAL_RELAY"] = "1"
+print(json.dumps(values, separators=(",", ":")))
+PY
+        )
+    fi
     local process_snapshot="$launch_directory/processes-before-launch.json"
     terminate_existing_mosaic_processes "$process_snapshot"
+    if [[ "$JIT_PROBE" == "1" && "$JIT_RELAY" == "mac" ]]; then
+        "$ROOT/scripts/jit-runner-relay.sh" "$DEVICE" 45 \
+            >"$launch_directory/jit-relay.log" 2>&1 &
+        echo $! >"$launch_directory/jit-relay.pid"
+    fi
     xcrun devicectl device process launch \
         --device "$DEVICE" \
         --environment-variables "$environment" \
@@ -253,7 +312,8 @@ except (OSError, ValueError):
     processes = {}
 for process in processes.get("result", {}).get("runningProcesses", []):
     executable = process.get("executable", "")
-    if executable.endswith("/MosaicMobile") or executable.endswith("/MosaicAOT"):
+    leaf = executable.rsplit("/", 1)[-1]
+    if executable.endswith("/MosaicMobile") or leaf.startswith("MosaicAOTSlot"):
         print(process.get("processIdentifier", ""))
 PY
         )
@@ -293,13 +353,15 @@ current_paths = sorted(
     key=lambda path: path.stat().st_mtime,
     reverse=True,
 )
+trusted_single_log = len(current_paths) == 1
 for path in current_paths:
     if path.name in baseline:
         continue
     text = path.read_text(encoding="utf-8", errors="replace")
-    if target and target not in text:
+    if target and target not in text and not trusted_single_log:
         continue
-    if not target and "[Mosaic] sessione avviata" not in text:
+    if not target and not trusted_single_log and \
+       "[Mosaic] sessione avviata" not in text and "[Mosaic] Run #" not in text:
         continue
     selected = path
     selected_text = text
@@ -337,11 +399,23 @@ failure_markers = (
     "Preparazione guest fallita",
     "Preparazione bundle guest fallita",
     "Avvio runner fallito",
+    "Avvio guest fallito",
+    "[MosaicRunner] runner error:",
     "Esecuzione interrotta",
 )
 if any(marker in selected_text for marker in failure_markers):
     result["state"] = "failed"
     result["reason"] = "guest/runtime failure marker"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(1)
+
+if "[MosaicJITProbe] PASS" in selected_text:
+    result["state"] = "jit-ready"
+    print(json.dumps(result, ensure_ascii=False))
+    raise SystemExit(0)
+if "[MosaicJITProbe] FAIL" in selected_text:
+    result["state"] = "failed"
+    result["reason"] = "dynamic-code probe failed in runner appex"
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(1)
 
@@ -398,20 +472,67 @@ raise SystemExit(2)
 PY
 }
 
+new_session_log_name() {
+    local baseline_sessions="$1"
+    local current_sessions="$2"
+    local bundle_identifier="$3"
+    python3 - "$baseline_sessions" "$current_sessions" "$bundle_identifier" <<'PYSINGLE'
+import plistlib
+import sys
+
+def load(path):
+    try:
+        with open(path, "rb") as stream:
+            value = plistlib.load(stream)
+            return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return {}
+
+baseline = load(sys.argv[1])
+current = load(sys.argv[2])
+target = sys.argv[3]
+known = {
+    item.get("logID") for item in baseline.get("sessions", [])
+    if isinstance(item, dict) and item.get("logID")
+}
+for item in current.get("sessions", []):
+    if not isinstance(item, dict):
+        continue
+    log_id = item.get("logID")
+    if not log_id or log_id in known:
+        continue
+    if target and item.get("bundleIdentifier") != target:
+        continue
+    name = item.get("logFileName")
+    if isinstance(name, str) and name:
+        print(name)
+        raise SystemExit(0)
+    print(f"{log_id}.log")
+    raise SystemExit(0)
+raise SystemExit(2)
+PYSINGLE
+}
+
 wait_for_result() {
     local run_directory="$1"
-    local baseline="$2"
+    local baseline_sessions="$2"
     local bundle_identifier="$3"
+    local run_id="$4"
     local deadline=$((SECONDS + TIMEOUT))
     local attempt=0
+    mkdir -p "$run_directory/baseline-logs"
     while ((SECONDS < deadline)); do
         local snapshot="$run_directory/snapshots/$attempt"
-        mkdir -p "$snapshot"
-        if pull_snapshot "$snapshot"; then
+        mkdir -p "$snapshot/Logs"
+
+        # Current builds mirror the live guest stream to a deterministic
+        # automation artifact. This avoids copying the entire historical Logs
+        # directory on every poll while preserving the normal user log store.
+        if copy_from_device "Documents/Automation/$run_id-guest.log" "$snapshot/Logs/guest.log"; then
             local state
             local code
             set +e
-            state=$(session_state "$baseline" "$snapshot" "$bundle_identifier")
+            state=$(session_state "$run_directory/baseline-logs" "$snapshot" "$bundle_identifier")
             code=$?
             set -e
             if [[ "$code" == "0" || "$code" == "1" ]]; then
@@ -419,6 +540,33 @@ wait_for_result() {
                 printf '%s\n' "$state" | python3 -c \
                     'import json,sys; value=json.load(sys.stdin); print(value.get("state","unknown"))'
                 return "$code"
+            fi
+        fi
+
+        # Compatibility fallback for an older installed host that does not yet
+        # emit the deterministic automation stream.
+        if copy_from_device Documents/Logs/sessions.plist "$snapshot/sessions.plist"; then
+            local log_name=""
+            set +e
+            log_name=$(new_session_log_name "$baseline_sessions" "$snapshot/sessions.plist" "$bundle_identifier")
+            local name_code=$?
+            set -e
+            if [[ "$name_code" == "0" && -n "$log_name" ]]; then
+                rm -f "$snapshot/Logs/guest.log"
+                if copy_from_device "Documents/Logs/$log_name" "$snapshot/Logs/$log_name"; then
+                    local fallback_state
+                    local fallback_code
+                    set +e
+                    fallback_state=$(session_state "$run_directory/baseline-logs" "$snapshot" "$bundle_identifier")
+                    fallback_code=$?
+                    set -e
+                    if [[ "$fallback_code" == "0" || "$fallback_code" == "1" ]]; then
+                        printf '%s\n' "$fallback_state" >"$run_directory/result.json"
+                        printf '%s\n' "$fallback_state" | python3 -c \
+                            'import json,sys; value=json.load(sys.stdin); print(value.get("state","unknown"))'
+                        return "$fallback_code"
+                    fi
+                fi
             fi
         fi
         attempt=$((attempt + 1))
@@ -490,15 +638,23 @@ test_one_app() {
     local run_id="$(date +%Y%m%d-%H%M%S)-${index}-${bundle_identifier:-new-app}"
     local run_directory="$ARTIFACT_ROOT/$index-${bundle_identifier:-new-app}"
     mkdir -p "$run_directory"
-    if ! copy_from_device Documents/Logs "$run_directory/baseline-logs"; then
-        echo "unable to capture the pre-run log baseline" >&2
-        return 1
+    if ! copy_from_device Documents/Logs/sessions.plist "$run_directory/baseline-sessions.plist"; then
+        write_empty_sessions "$run_directory/baseline-sessions.plist"
     fi
     echo "[$index] launching $label${bundle_identifier:+ ($bundle_identifier)}"
     launch_host "$bundle_identifier" "$import_path" "$run_id" "$run_directory"
     local result_code=0
-    wait_for_result "$run_directory" "$run_directory/baseline-logs" \
-        "$bundle_identifier" || result_code=$?
+    wait_for_result "$run_directory" "$run_directory/baseline-sessions.plist" \
+        "$bundle_identifier" "$run_id" || result_code=$?
+
+    if [[ -f "$run_directory/jit-relay.pid" ]]; then
+        local relay_pid
+        relay_pid="$(cat "$run_directory/jit-relay.pid")"
+        if ! wait "$relay_pid"; then
+            echo "[$index] JIT relay failed (see $run_directory/jit-relay.log)" >&2
+            result_code=1
+        fi
+    fi
 
     local screenshot_code=0
     wait_for_screenshot "$run_directory" "$run_id" || screenshot_code=$?

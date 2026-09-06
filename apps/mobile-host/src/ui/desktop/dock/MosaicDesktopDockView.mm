@@ -18,6 +18,7 @@
 #import <objc/message.h>
 
 #import "MosaicDesktopLayoutStore.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -158,25 +159,25 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
     [self.materialView.contentView addSubview:self.stackView];
 
     self.libraryButton = [self chromeButtonWithImage:@"square.grid.2x2.fill"
-                                        accessibility:@"Libreria applicazioni"
+                                        accessibility:MOSAICL(@"ui.desktop_experience_controller.application_library")
                                                action:@selector(libraryTapped)];
     self.filesButton = [self chromeButtonWithImage:@"folder.fill"
-                                      accessibility:@"Files Mosaic"
+                                      accessibility:MOSAICL(@"desktop.dock.files")
                                              action:@selector(filesTapped)];
     self.terminalButton = [self chromeButtonWithImage:@"terminal.fill"
-                                         accessibility:@"Terminale Mosaic"
+                                         accessibility:MOSAICL(@"desktop.dock.terminal")
                                                 action:@selector(terminalTapped)];
     self.storeButton = [self chromeButtonWithImage:@"bag.fill"
-                                      accessibility:@"Store Mosaic"
+                                      accessibility:MOSAICL(@"desktop.dock.store")
                                              action:@selector(storeTapped)];
     self.spacesButton = [self chromeButtonWithImage:@"rectangle.3.group.fill"
-                                       accessibility:@"Desktop Mosaic"
+                                       accessibility:MOSAICL(@"desktop.dock.desktop")
                                               action:@selector(spacesTapped)];
     self.settingsButton = [self chromeButtonWithImage:@"gearshape.fill"
-                                         accessibility:@"Impostazioni Mosaic"
+                                         accessibility:MOSAICL(@"desktop.dock.settings")
                                                 action:@selector(settingsTapped)];
     self.edgeButton = [self chromeButtonWithImage:@"arrow.left.and.right"
-                                      accessibility:@"Sposta dock"
+                                      accessibility:MOSAICL(@"desktop.dock.move")
                                              action:@selector(edgeTapped)];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -384,7 +385,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
         if (button.applicationState != MOSAICDockApplicationStateIdle) {
             if (button.applicationState != MOSAICDockApplicationStateMinimized &&
                 [self.delegate respondsToSelector:@selector(desktopDock:didRequestMinimizeEntry:)]) {
-                [actions addObject:[UIAction actionWithTitle:@"Nascondi"
+                [actions addObject:[UIAction actionWithTitle:MOSAICL(@"ui.desktop_dock_view.hide")
                                                        image:[UIImage systemImageNamed:@"minus.rectangle"]
                                                   identifier:nil
                                                      handler:^(__kindof UIAction* action) {
@@ -394,7 +395,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
             }
 
             if ([self.delegate respondsToSelector:@selector(desktopDock:didRequestTerminateEntry:)]) {
-                UIAction* terminate = [UIAction actionWithTitle:@"Termina"
+                UIAction* terminate = [UIAction actionWithTitle:MOSAICL(@"guest.console.terminate")
                                                          image:[UIImage systemImageNamed:@"xmark.circle"]
                                                     identifier:nil
                                                        handler:^(__kindof UIAction* action) {
@@ -408,7 +409,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
 
         MOSAICDesktopLayoutStore* layout = MOSAICDesktopLayoutStore.sharedStore;
         BOOL pinned = [layout isEntryPinnedToDock:entry];
-        [actions addObject:[UIAction actionWithTitle:pinned ? @"Rimuovi dal Dock" : @"Fissa nel Dock"
+        [actions addObject:[UIAction actionWithTitle:pinned ? MOSAICL(@"desktop.customize.remove_from_dock") : MOSAICL(@"desktop.customize.pin_to_dock")
                                                image:[UIImage systemImageNamed:pinned ? @"pin.slash" : @"pin"]
                                           identifier:nil
                                              handler:^(__kindof UIAction* action) {
@@ -417,7 +418,7 @@ static UIVisualEffect* MOSAICDockMaterialEffect(void) {
         }]];
 
         if ([self.delegate respondsToSelector:@selector(desktopDockDidRequestHide:)]) {
-            [actions addObject:[UIAction actionWithTitle:@"Nascondi Dock"
+            [actions addObject:[UIAction actionWithTitle:MOSAICL(@"ui.desktop_dock_view.hide_dock")
                                                    image:[UIImage systemImageNamed:@"dock.rectangle"]
                                               identifier:nil
                                                  handler:^(__kindof UIAction* action) {

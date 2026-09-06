@@ -12,6 +12,7 @@
 #import "MosaicLogFiltering.h"
 
 #import "MosaicLogManager.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -148,24 +149,24 @@ void MOSAICStoreLogVerbosityFilter(MOSAICLogVerbosityFilter filter) {
 
 NSString* MOSAICLogVerbosityFilterTitle(MOSAICLogVerbosityFilter filter) {
     switch (filter) {
-        case MOSAICLogVerbosityFilterAll: return @"Tutto (Trace+)";
-        case MOSAICLogVerbosityFilterDebug: return @"Debug e superiore";
-        case MOSAICLogVerbosityFilterInfo: return @"Informazioni e superiore";
-        case MOSAICLogVerbosityFilterWarning: return @"Avvisi ed errori";
-        case MOSAICLogVerbosityFilterError: return @"Solo errori";
+        case MOSAICLogVerbosityFilterAll: return MOSAICL(@"logs.filter.all");
+        case MOSAICLogVerbosityFilterDebug: return MOSAICL(@"logs.filter.debug");
+        case MOSAICLogVerbosityFilterInfo: return MOSAICL(@"logs.filter.info");
+        case MOSAICLogVerbosityFilterWarning: return MOSAICL(@"logs.filter.warning");
+        case MOSAICLogVerbosityFilterError: return MOSAICL(@"logs.filter.error");
     }
-    return @"Informazioni e superiore";
+    return MOSAICL(@"logs.filter.info");
 }
 
 NSString* MOSAICLogVerbosityFilterShortTitle(MOSAICLogVerbosityFilter filter) {
     switch (filter) {
-        case MOSAICLogVerbosityFilterAll: return @"Tutto";
-        case MOSAICLogVerbosityFilterDebug: return @"Debug+";
-        case MOSAICLogVerbosityFilterInfo: return @"Info+";
-        case MOSAICLogVerbosityFilterWarning: return @"Avvisi+";
-        case MOSAICLogVerbosityFilterError: return @"Errori";
+        case MOSAICLogVerbosityFilterAll: return MOSAICL(@"logs.filter.all_short");
+        case MOSAICLogVerbosityFilterDebug: return MOSAICL(@"logs.filter.debug_short");
+        case MOSAICLogVerbosityFilterInfo: return MOSAICL(@"logs.filter.info_short");
+        case MOSAICLogVerbosityFilterWarning: return MOSAICL(@"logs.filter.warning_short");
+        case MOSAICLogVerbosityFilterError: return MOSAICL(@"logs.filter.error_short");
     }
-    return @"Info+";
+    return MOSAICL(@"logs.filter.info_short");
 }
 
 MOSAICLogSeverity MOSAICLogSeverityForLine(NSString* line) {

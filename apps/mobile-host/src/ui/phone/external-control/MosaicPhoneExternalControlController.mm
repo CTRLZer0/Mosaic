@@ -16,6 +16,7 @@
 #import "MosaicExternalDisplayCoordinator.h"
 #import "MosaicLibrary.h"
 #import "MosaicRemoteInputRouter.h"
+#import "MosaicLocalization.h"
 
 #include <mosaic/runtime/TrackpadInputEngine.h>
 
@@ -57,7 +58,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.title = @"Display";
+    self.title = MOSAICL(@"logs.overview.display");
     self.normalizedCursor = CGPointMake(0.5, 0.5);
     _trackpadEngine.reset({0.5, 0.5});
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
@@ -83,7 +84,7 @@ NS_ASSUME_NONNULL_BEGIN
 
     UILabel* appsTitle = [[UILabel alloc] initWithFrame:CGRectZero];
     appsTitle.translatesAutoresizingMaskIntoConstraints = NO;
-    appsTitle.text = @"Applicazioni";
+    appsTitle.text = MOSAICL(@"common.applications");
     appsTitle.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     [self.view addSubview:appsTitle];
 
@@ -282,10 +283,10 @@ NS_ASSUME_NONNULL_BEGIN
     }
     if (target == nil) return;
     if (![MosaicExternalDisplayCoordinator.sharedCoordinator launchEntryOnExternalDisplay:target]) {
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Runner occupato"
-            message:@"Un guest è già attivo su un'altra superficie Mosaic, oppure il display non è disponibile. Chiudi il guest corrente prima di avviarne uno sul monitor."
+        UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"phone.external.runner_busy")
+            message:MOSAICL(@"phone.external.a_guest_is_already_active_on_another_mosaic_su")
             preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
@@ -411,10 +412,10 @@ NS_ASSUME_NONNULL_BEGIN
     MosaicExternalDisplayCoordinator* display = MosaicExternalDisplayCoordinator.sharedCoordinator;
     BOOL externalTarget = display.hasExternalGuestInputTarget;
     BOOL anyGuest = MosaicRemoteInputRouter.sharedRouter.hasActiveGuest;
-    if (!display.isConnected) self.statusLabel.text = @"Monitor disconnesso";
-    else if (externalTarget) self.statusLabel.text = @"Monitor connesso · controllo guest attivo";
-    else if (anyGuest) self.statusLabel.text = @"Monitor connesso · guest attivo sull'iPhone";
-    else self.statusLabel.text = @"Monitor connesso · scegli un'app da avviare";
+    if (!display.isConnected) self.statusLabel.text = MOSAICL(@"phone.external.monitor_disconnected");
+    else if (externalTarget) self.statusLabel.text = MOSAICL(@"phone.external.monitor_connected_guest_control_active");
+    else if (anyGuest) self.statusLabel.text = MOSAICL(@"phone.external.monitor_connected_guest_active_on_iphone");
+    else self.statusLabel.text = MOSAICL(@"phone.external.monitor_connected_choose_an_app_to_launch");
     self.trackpadView.userInteractionEnabled = display.isConnected && externalTarget;
     self.trackpadView.alpha = externalTarget ? 1.0 : 0.45;
 }

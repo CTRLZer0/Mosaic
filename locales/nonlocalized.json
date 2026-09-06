@@ -1,0 +1,30 @@
+{
+  "_meta": {
+    "schema": 1,
+    "note": "Explicit user-visible literals that are identifiers, brands, handles, or examples and must not be translated."
+  },
+  "exact": {
+    "Mosaic": "Product name",
+    "@seregonwar": "Creator handle",
+    "admin": "Default terminal account name",
+    "https://example.com/catalog.txt": "Example catalog URL",
+    "arm64": "Architecture identifier",
+    "x86_64": "Architecture identifier",
+    "unplugged": "Device Lab protocol enum",
+    "charging": "Device Lab protocol enum",
+    "full": "Device Lab protocol enum",
+    "nominal": "Device Lab protocol enum",
+    "fair": "Device Lab protocol enum",
+    "serious": "Device Lab protocol enum",
+    "critical": "Device Lab protocol enum",
+    "unknown": "Device Lab protocol enum",
+    "dev.mosaic.Mobile": "Bundle identifier",
+    "LLVM / Clang": "Toolchain brand/name",
+    "Node.js": "Runtime/tool brand",
+    "Python": "Runtime/tool brand",
+    "Bun": "Runtime/tool brand",
+    "curl": "Runtime/tool name",
+    "Rust": "Runtime/tool brand",
+    "FreeCAD": "Third-party application name used in the HUD preview"
+  }
+}

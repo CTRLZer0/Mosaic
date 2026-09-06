@@ -10,6 +10,7 @@
 #import "MosaicBuiltInAccountProviders.h"
 
 #import "MosaicAccountService.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -46,7 +47,7 @@ NS_ASSUME_NONNULL_BEGIN
     NSError* error = [NSError errorWithDomain:@"dev.mosaic.account.provider"
                                          code:1
                                      userInfo:@{
-        NSLocalizedDescriptionKey : @"Questo provider non è ancora configurato per l'autenticazione."
+        NSLocalizedDescriptionKey : MOSAICL(@"account.providers.this_provider_is_not_yet_configured_for_authenti")
     }];
     completion(nil, error);
 }

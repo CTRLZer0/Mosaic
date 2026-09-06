@@ -18,6 +18,7 @@
 #import "MosaicMachO.h"
 #import "MosaicQtQPAStaging.h"
 #import "MosaicSigner.h"
+#import "MosaicLocalization.h"
 
 #include <cstring>
 
@@ -28,9 +29,10 @@ static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dyl
 // Version 22 preserves guest @executable_path semantics after MH_EXECUTE ->
 // MH_DYLIB conversion by rewriting converted-image anchors to @loader_path.
 static NSString* const kDylibCacheVersion = @"22";
-// Bump whenever dependency staging/patch semantics change. Version 42 forces
-// existing runner bundles through the converted-image anchor rewrite.
-static NSString* const kGuestBundleCacheVersion = @"43";
+// Bump whenever dependency staging/patch semantics change. Version 48 adds
+// registry-driven routing for native-augmented Swift overlays and invalidates
+// older prepared closures instead of promoting already-patched Mach-O images.
+static NSString* const kGuestBundleCacheVersion = @"48";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
@@ -50,7 +52,7 @@ static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
     if (file.length < sizeof(uint32_t)) {
         if (error != nullptr && *error == nil) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:3 userInfo:@{
-                NSLocalizedDescriptionKey : @"Eseguibile guest mancante o troncato."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.guest_executable_is_missing_or_truncated")
             }];
         }
         return nil;
@@ -63,7 +65,7 @@ static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
         magic != FAT_MAGIC_64 && magic != FAT_CIGAM_64) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:4 userInfo:@{
-                NSLocalizedDescriptionKey : @"L'eseguibile guest non è un Mach-O ARM64."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.the_guest_executable_is_not_an_arm64_mach_o")
             }];
         }
         return nil;
@@ -78,7 +80,7 @@ static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
     if (count == 0 || count > 64 || tableSize > file.length) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:5 userInfo:@{
-                NSLocalizedDescriptionKey : @"Tabella universal Mach-O non valida."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.invalid_universal_mach_o_table")
             }];
         }
         return nil;
@@ -107,7 +109,7 @@ static NSData* GuestExecutableSlice(NSString* bundlePath, NSError** error) {
 
     if (error != nullptr) {
         *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:6 userInfo:@{
-            NSLocalizedDescriptionKey : @"Il bundle non contiene una slice ARM64."
+            NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.the_bundle_does_not_contain_an_arm64_slice")
         }];
     }
     return nil;
@@ -256,23 +258,6 @@ static void EvictStaleGuestBundleCaches(NSURL* bundlesRoot, NSString* cacheKey) 
     }
 }
 
-static NSURL* ReusableGuestBundleCacheRoot(NSURL* bundlesRoot, NSString* cacheKey) {
-    if (bundlesRoot == nil || cacheKey.length == 0) return nil;
-    NSString* family = GuestBundleCacheFamilyPrefix(cacheKey);
-    if (family.length == 0) return nil;
-    NSFileManager* fileManager = NSFileManager.defaultManager;
-    NSArray<NSURL*>* items = [fileManager contentsOfDirectoryAtURL:bundlesRoot
-        includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
-    for (NSURL* item in items) {
-        NSString* name = item.lastPathComponent;
-        if ([name isEqualToString:cacheKey] || ![name hasPrefix:family]) continue;
-        if ([fileManager fileExistsAtPath:
-                [item.path stringByAppendingPathComponent:@"Guest.app"]])
-            return item;
-    }
-    return nil;
-}
-
 static BOOL ReplaceFileAtomically(NSData* data,
                                   NSString* path,
                                   NSNumber* permissions,
@@ -351,7 +336,7 @@ NSString* MOSAICPrepareSignedGuestDylib(NSString* bundlePath,
     if (![signedImage writeToFile:temporaryPath atomically:YES]) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:2 userInfo:@{
-                NSLocalizedDescriptionKey : @"Impossibile scrivere il guest firmato."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.unable_to_write_the_signed_guest")
             }];
         }
         return nil;
@@ -385,15 +370,25 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     if (groupURL == nil) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:20 userInfo:@{
-                NSLocalizedDescriptionKey : @"Il contenitore della runner slot non è accessibile."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.preparation.the_runner_slot_container_is_not_accessible")
             }];
         }
         return nil;
     }
 
     NSString* cacheKey = GuestBundleCacheKey(bundlePath);
-    NSURL* cacheRoot = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/bundles" isDirectory:YES]
-        URLByAppendingPathComponent:cacheKey isDirectory:YES];
+    // Slot app-group containers can be recreated when the host/appex bundle is
+    // reinstalled during development. Keep the expensive prepared closure in
+    // Mosaic's persistent VFS app group instead, namespaced by runner identity
+    // because every slot signs guest images with a distinct extension ID.
+    NSURL* persistentGroupURL = [fileManager
+        containerURLForSecurityApplicationGroupIdentifier:@"group.dev.mosaic.vfs"];
+    NSURL* cacheBaseURL = persistentGroupURL != nil
+        ? [[[persistentGroupURL URLByAppendingPathComponent:@"MosaicRunner/PreparedBundles" isDirectory:YES]
+            URLByAppendingPathComponent:SafeCacheComponent(runnerExtensionIdentifier) isDirectory:YES]
+            URLByAppendingPathComponent:@"bundles" isDirectory:YES]
+        : [groupURL URLByAppendingPathComponent:@"MosaicRunner/bundles" isDirectory:YES];
+    NSURL* cacheRoot = [cacheBaseURL URLByAppendingPathComponent:cacheKey isDirectory:YES];
     NSURL* cachedBundle = [cacheRoot URLByAppendingPathComponent:@"Guest.app" isDirectory:YES];
     NSURL* marker = [cacheRoot URLByAppendingPathComponent:@"ready.version"];
     NSString* readyVersion = [NSString stringWithContentsOfURL:marker encoding:NSUTF8StringEncoding error:nil];
@@ -416,27 +411,22 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     if (![fileManager createDirectoryAtURL:bundlesRoot withIntermediateDirectories:YES
                                 attributes:nil error:error]) return nil;
     EvictLeftoverGuestBundleTemps(bundlesRoot);
-    NSURL* reusableRoot = ReusableGuestBundleCacheRoot(bundlesRoot, cacheKey);
     NSURL* temporaryRoot = [bundlesRoot URLByAppendingPathComponent:
         [NSString stringWithFormat:@".%@.%@.tmp", cacheKey, NSUUID.UUID.UUIDString] isDirectory:YES];
     NSURL* temporaryBundle = [temporaryRoot URLByAppendingPathComponent:@"Guest.app" isDirectory:YES];
     [fileManager removeItemAtURL:temporaryRoot error:nil];
-    BOOL reusedPreparedBundle = NO;
-    if (reusableRoot != nil &&
-        [fileManager moveItemAtURL:reusableRoot toURL:temporaryRoot error:nil] &&
-        [fileManager fileExistsAtPath:temporaryBundle.path]) {
-        reusedPreparedBundle = YES;
-        if (outputHandler != nil)
-            outputHandler(@"Aggiornamento QPA sul bundle già preparato, senza ricopiare FreeCAD…");
-    } else if (outputHandler != nil) {
+
+    // A cache-version change means dependency-routing or patch semantics changed.
+    // Never use an already-patched closure as the source for a new version: an
+    // old Mosaic install name may have lost the original provider identity, so
+    // a second patch pass cannot be generally correct. Copy the canonical guest
+    // once, patch/sign the full closure, then keep that result persistently warm.
+    if (outputHandler != nil)
         outputHandler(@"Prima preparazione del bundle completo nella runner slot…");
-    }
-    if (!reusedPreparedBundle) {
-        if (![fileManager createDirectoryAtURL:temporaryRoot withIntermediateDirectories:YES attributes:nil error:error] ||
-            ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle error:error]) {
-            [fileManager removeItemAtURL:temporaryRoot error:nil];
-            return nil;
-        }
+    if (![fileManager createDirectoryAtURL:temporaryRoot withIntermediateDirectories:YES attributes:nil error:error] ||
+        ![fileManager copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle error:error]) {
+        [fileManager removeItemAtURL:temporaryRoot error:nil];
+        return nil;
     }
 
     NSString* stagedMain = [temporaryBundle.path stringByAppendingPathComponent:executableRelative];
@@ -453,22 +443,6 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     MOSAICSigningIdentity* identity = MOSAICLoadIdentityForGuests(&identityError);
     if (identity == nil) {
         if (error != nullptr) *error = identityError;
-        [fileManager removeItemAtURL:temporaryRoot error:nil];
-        return nil;
-    }
-
-    NSString* reusedQPAGiagnostic = nil;
-    NSData* reusedQPAReplacement = reusedPreparedBundle
-        ? MOSAICQtQPAReplacementForGuestBundle(temporaryBundle, &reusedQPAGiagnostic)
-        : nil;
-    if (reusedPreparedBundle && reusedQPAReplacement == nil) {
-        if (error != nullptr) {
-            *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                NSLocalizedDescriptionKey : [NSString stringWithFormat:
-                    @"Aggiornamento della facade Qt QPA fallito: %@",
-                    reusedQPAGiagnostic ?: @"facade exact-minor non disponibile"]
-            }];
-        }
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }
@@ -497,10 +471,6 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             // MSys is Mosaic-provided and must always track the current host
             // build: shim fixes (e.g. stitched oversized reservations) ship in
             // this binary, so it is refreshed even on reused prepared bundles.
-            if (reusedPreparedBundle && !isMSysImage &&
-                ![relative.lastPathComponent isEqualToString:@"libqcocoa.dylib"] &&
-                ![relative.lastPathComponent isEqualToString:@"qcocoa.dylib"]) continue;
-
             NSNumber* regular = nil;
             NSNumber* symbolic = nil;
             [fileURL getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
@@ -517,13 +487,8 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             NSString* qpaDiagnostic = nil;
             NSData* qpaReplacement = nil;
             if (!executableHandoffImage) {
-                if (reusedPreparedBundle) {
-                    qpaReplacement = reusedQPAReplacement;
-                    qpaDiagnostic = reusedQPAGiagnostic;
-                } else {
-                    qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
-                        image, relative, &qpaDiagnostic);
-                }
+                qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
+                    image, relative, &qpaDiagnostic);
                 if (qpaReplacement != nil) {
                     image = qpaReplacement;
                     info = MOSAICParseMachO(image, nil);
@@ -598,8 +563,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             }
             ++signedDependencyCount;
             if (outputHandler != nil &&
-                (reusedPreparedBundle || signedDependencyCount == 1 ||
-                 signedDependencyCount % 200 == 0)) {
+                (signedDependencyCount == 1 || signedDependencyCount % 200 == 0)) {
                 outputHandler([NSString stringWithFormat:@"SDK/AOT: preparato %@ (%lu)",
                     relative.lastPathComponent, (unsigned long)signedDependencyCount]);
             }
@@ -610,6 +574,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }
+
     if (![kGuestBundleCacheVersion writeToURL:[temporaryRoot URLByAppendingPathComponent:@"ready.version"]
                                       atomically:YES encoding:NSUTF8StringEncoding error:error]) {
         [fileManager removeItemAtURL:temporaryRoot error:nil];

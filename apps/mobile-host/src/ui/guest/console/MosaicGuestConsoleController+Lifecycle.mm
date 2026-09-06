@@ -91,12 +91,12 @@ static BOOL MosaicSwiftUIValidateLifecycleEvent(
         ? state[@"generation"] : nil;
     if (declaredSlot.length > 0 &&
         (!MosaicDecimalString(declaredSlot) ||
-         declaredSlot.unsignedIntegerValue != parsedSlot)) {
+         (NSUInteger)declaredSlot.longLongValue != parsedSlot)) {
         return NO;
     }
     if (declaredGeneration.length > 0 &&
         (!MosaicDecimalString(declaredGeneration) ||
-         declaredGeneration.unsignedLongLongValue != parsedGeneration)) {
+         (uint64_t)declaredGeneration.longLongValue != parsedGeneration)) {
         return NO;
     }
 
@@ -137,7 +137,7 @@ static NSMutableSet<NSString*>* MosaicSwiftUISceneInstances(
 static NSString* MosaicSwiftUIValidatedSceneInstanceID(NSDictionary* state) {
     NSString* instanceID = [state[@"instanceID"] isKindOfClass:NSString.class]
         ? state[@"instanceID"] : nil;
-    if (!MosaicDecimalString(instanceID) || instanceID.unsignedLongLongValue == 0) {
+    if (!MosaicDecimalString(instanceID) || instanceID.longLongValue <= 0) {
         return nil;
     }
     return instanceID;

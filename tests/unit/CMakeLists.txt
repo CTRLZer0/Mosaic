@@ -32,6 +32,10 @@ add_executable(mosaic_command_runtime_test command_runtime_test.cpp)
 target_link_libraries(mosaic_command_runtime_test PRIVATE mosaic::process)
 add_test(NAME command_runtime_contracts COMMAND mosaic_command_runtime_test)
 
+add_executable(mosaic_command_broker_test command_broker_test.cpp)
+target_link_libraries(mosaic_command_broker_test PRIVATE mosaic::process)
+add_test(NAME command_broker_contracts COMMAND mosaic_command_broker_test)
+
 add_executable(mosaic_installer_compatibility_test installer_compatibility_test.cpp)
 target_link_libraries(mosaic_installer_compatibility_test PRIVATE mosaic::process)
 add_test(NAME installer_compatibility_contracts COMMAND mosaic_installer_compatibility_test)

@@ -182,6 +182,10 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(languageDidChange:)
+                                               name:MOSAICLanguageDidChangeNotification
+                                             object:nil];
     self.title = [self titleForMode];
     self.tableView.backgroundColor = UIColor.clearColor;
     self.tableView.separatorColor = [UIColor.separatorColor colorWithAlphaComponent:0.42];
@@ -192,6 +196,16 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(closeSettings)];
+    [self rebuildLocalModel];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)languageDidChange:(NSNotification*)notification {
+    (void)notification;
+    self.title = [self titleForMode];
     [self rebuildLocalModel];
 }
 

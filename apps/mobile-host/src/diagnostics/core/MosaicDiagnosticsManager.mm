@@ -16,6 +16,7 @@
 
 #import <UIKit/UIKit.h>
 #import <mach/mach.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -33,12 +34,12 @@ static void MOSAICDiagnosticsUncaughtExceptionHandler(NSException* exception);
 
 static NSString* MOSAICThermalStateName(NSProcessInfoThermalState state) {
     switch (state) {
-        case NSProcessInfoThermalStateNominal: return @"Nominale";
-        case NSProcessInfoThermalStateFair: return @"Moderato";
-        case NSProcessInfoThermalStateSerious: return @"Serio";
-        case NSProcessInfoThermalStateCritical: return @"Critico";
+        case NSProcessInfoThermalStateNominal: return MOSAICL(@"diagnostics.thermal.nominal");
+        case NSProcessInfoThermalStateFair: return MOSAICL(@"diagnostics.thermal.fair");
+        case NSProcessInfoThermalStateSerious: return MOSAICL(@"diagnostics.thermal.serious");
+        case NSProcessInfoThermalStateCritical: return MOSAICL(@"diagnostics.thermal.critical");
     }
-    return @"Sconosciuto";
+    return MOSAICL(@"diagnostics.thermal.unknown");
 }
 
 static uint64_t MOSAICResidentMemoryBytes(void) {
@@ -143,7 +144,7 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
             event.kind = [dictionary[@"kind"] isKindOfClass:NSString.class]
                 ? dictionary[@"kind"] : @"diagnostic";
             event.title = [dictionary[@"title"] isKindOfClass:NSString.class]
-                ? dictionary[@"title"] : @"Evento diagnostico";
+                ? dictionary[@"title"] : MOSAICL(@"diagnostics.event_fallback");
             event.detail = [dictionary[@"detail"] isKindOfClass:NSString.class]
                 ? dictionary[@"detail"] : @"";
             event.detectedAt = [dictionary[@"detectedAt"] isKindOfClass:NSDate.class]
@@ -163,7 +164,7 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
         [stored addObject:@{
             @"eventID" : event.eventID ?: @"",
             @"kind" : event.kind ?: @"diagnostic",
-            @"title" : event.title ?: @"Evento diagnostico",
+            @"title" : event.title ?: MOSAICL(@"diagnostics.event_fallback"),
             @"detail" : event.detail ?: @"",
             @"detectedAt" : event.detectedAt ?: [NSDate date],
             @"duration" : @(event.duration),
@@ -326,7 +327,7 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
          "Possibili cause: attesa sincrona, deadlock, I/O bloccante o lavoro eccessivo sulla main thread. "
          "Il processo era ancora vivo abbastanza da permettere al watchdog separato di registrare l'evento.", age];
     [self recordEventKind:@"main-thread-stall"
-                   title:@"Mosaic non rispondeva"
+                   title:MOSAICL(@"diagnostics.runtime.mosaic_was_not_responding")
                   detail:detail
                 severity:MOSAICDiagnosticSeverityCritical
                 duration:age];
@@ -428,7 +429,7 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
         @"iOS ha inviato un memory warning. RSS Mosaic al momento della notifica: %.1f MiB.",
         (double)resident / (1024.0 * 1024.0)];
     [self recordBreadcrumb:detail];
-    [self recordEventKind:@"memory-pressure" title:@"Pressione memoria"
+    [self recordEventKind:@"memory-pressure" title:MOSAICL(@"diagnostics.runtime.memory_pressure")
                    detail:detail severity:MOSAICDiagnosticSeverityWarning duration:0.0];
 }
 
@@ -438,8 +439,8 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
     [self recordBreadcrumb:[NSString stringWithFormat:@"Stato termico: %@", state]];
     if (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
         [self recordEventKind:@"thermal-pressure"
-                       title:@"Pressione termica"
-                      detail:[NSString stringWithFormat:@"Lo stato termico del dispositivo è %@.", state]
+                       title:MOSAICL(@"diagnostics.runtime.thermal_pressure")
+                      detail:[NSString stringWithFormat:@"The device thermal state is %@.", state]
                     severity:MOSAICDiagnosticSeverityWarning duration:0.0];
     }
 }
@@ -467,7 +468,7 @@ static UIViewController* _Nullable MOSAICTopViewController(UIViewController* _Nu
                         exception.name ?: @"NSException",
                         exception.reason ?: @"Nessuna reason disponibile",
                         stack];
-    [self recordEventKind:@"uncaught-exception" title:@"Eccezione non gestita"
+    [self recordEventKind:@"uncaught-exception" title:MOSAICL(@"diagnostics.runtime.unhandled_exception")
                    detail:detail severity:MOSAICDiagnosticSeverityCritical duration:0.0];
 }
 

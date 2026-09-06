@@ -13,6 +13,7 @@
 
 #import "MosaicLibrary.h"
 #import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -80,7 +81,7 @@ static NSString* const kVFSSharedName = @"Shared";
 
 - (NSError*)errorWithCode:(NSInteger)code description:(NSString*)description {
     return [NSError errorWithDomain:@"dev.mosaic.vfs" code:code
-                           userInfo:@{ NSLocalizedDescriptionKey: description ?: @"VFS error" }];
+                           userInfo:@{ NSLocalizedDescriptionKey: description ?: MOSAICL(@"errors.vfs") }];
 }
 
 - (NSString*)normalizedVirtualPath:(NSString*)path {

@@ -367,19 +367,113 @@ OSStatus PasteboardCopyName(PasteboardRef pasteboard, CFStringRef *nameOut)
     return kMosaicNoErr;
 }
 
-// Carbon is not present on iOS. The implementation is shared with MC so the
-// compatibility surface remains centralized, while this facade preserves the
-// distinct @rpath/M2.framework/M2 install name expected by patched guests.
-__attribute__((used, visibility("default")))
-CFStringRef kTISPropertyLocalizedName = CFSTR("kTISPropertyLocalizedName");
+// Carbon is not present on iOS. TIS is represented by a small CF-backed
+// keyboard source so desktop clients can enumerate/query a stable current input
+// source instead of receiving NULL. Constant values below were verified against
+// macOS HIToolbox at runtime; several intentionally differ from their C names.
+typedef CFTypeRef TISInputSourceRef;
 
 __attribute__((used, visibility("default")))
-CFStringRef kTISPropertyInputSourceLanguages =
-    CFSTR("kTISPropertyInputSourceLanguages");
-
+CFStringRef kTISCategoryKeyboardInputSource = CFSTR("TISCategoryKeyboardInputSource");
+__attribute__((used, visibility("default")))
+CFStringRef kTISNotifyEnabledKeyboardInputSourcesChanged =
+    CFSTR("com.apple.Carbon.TISNotifyEnabledKeyboardInputSourcesChanged");
 __attribute__((used, visibility("default")))
 CFStringRef kTISNotifySelectedKeyboardInputSourceChanged =
     CFSTR("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceCategory = CFSTR("TISPropertyInputSourceCategory");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceID = CFSTR("TISPropertyInputSourceID");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceIsEnabled = CFSTR("TSMInputSourcePropertyIsEnabled");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceIsInvisible = CFSTR("TSMInputSourcePropertyIsInvisible");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceLanguages = CFSTR("TISPropertyInputSourceLanguages");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyInputSourceType = CFSTR("TISPropertyInputSourceType");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyLocalizedName = CFSTR("TSMInputSourcePropertyLocalizedName");
+__attribute__((used, visibility("default")))
+CFStringRef kTISPropertyUnicodeKeyLayoutData = CFSTR("TISPropertyUnicodeKeyLayoutData");
+__attribute__((used, visibility("default")))
+CFStringRef kTISTypeKeyboardInputMethodModeEnabled =
+    CFSTR("TISTypeKeyboardInputMethodModeEnabled");
+__attribute__((used, visibility("default")))
+CFStringRef kTISTypeKeyboardInputMode = CFSTR("TISTypeKeyboardInputMode");
+
+static CFStringRef const kMosaicTISTypeKeyboardLayout = CFSTR("TISTypeKeyboardLayout");
+static CFDictionaryRef MosaicTISKeyboardSource(void)
+{
+    static CFDictionaryRef source = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const void *keys[] = {
+            kTISPropertyInputSourceCategory, kTISPropertyInputSourceID,
+            kTISPropertyInputSourceIsEnabled, kTISPropertyInputSourceIsInvisible,
+            kTISPropertyInputSourceLanguages, kTISPropertyInputSourceType,
+            kTISPropertyLocalizedName,
+        };
+        const void *languages[] = { CFSTR("en") };
+        CFArrayRef languageList = CFArrayCreate(kCFAllocatorDefault, languages, 1,
+                                                &kCFTypeArrayCallBacks);
+        const void *values[] = {
+            kTISCategoryKeyboardInputSource, CFSTR("com.apple.keylayout.US"),
+            kCFBooleanTrue, kCFBooleanFalse, languageList,
+            kMosaicTISTypeKeyboardLayout, CFSTR("U.S."),
+        };
+        source = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 7,
+                                    &kCFTypeDictionaryKeyCallBacks,
+                                    &kCFTypeDictionaryValueCallBacks);
+        CFRelease(languageList);
+    });
+    return source;
+}
+
+__attribute__((used, visibility("default")))
+TISInputSourceRef TISCopyCurrentKeyboardInputSource(void)
+{
+    CFDictionaryRef source = MosaicTISKeyboardSource();
+    return source ? CFRetain(source) : NULL;
+}
+
+__attribute__((used, visibility("default")))
+CFTypeRef TISGetInputSourceProperty(TISInputSourceRef inputSource, CFStringRef propertyKey)
+{
+    if (!inputSource || !propertyKey || CFGetTypeID(inputSource) != CFDictionaryGetTypeID())
+        return NULL;
+    return CFDictionaryGetValue((CFDictionaryRef)inputSource, propertyKey);
+}
+
+static Boolean MosaicTISSourceMatches(CFDictionaryRef source, CFDictionaryRef properties)
+{
+    if (!properties || CFDictionaryGetCount(properties) == 0) return true;
+    CFIndex count = CFDictionaryGetCount(properties);
+    const void **keys = calloc((size_t)count, sizeof(void *));
+    const void **values = calloc((size_t)count, sizeof(void *));
+    if (!keys || !values) { free(keys); free(values); return false; }
+    CFDictionaryGetKeysAndValues(properties, keys, values);
+    Boolean matches = true;
+    for (CFIndex i = 0; i < count; ++i) {
+        CFTypeRef actual = CFDictionaryGetValue(source, keys[i]);
+        if (!actual || !CFEqual(actual, values[i])) { matches = false; break; }
+    }
+    free(keys); free(values);
+    return matches;
+}
+
+__attribute__((used, visibility("default")))
+CFArrayRef TISCreateInputSourceList(CFDictionaryRef properties,
+                                    Boolean includeAllInstalled)
+{
+    (void)includeAllInstalled;
+    CFDictionaryRef source = MosaicTISKeyboardSource();
+    if (!source || !MosaicTISSourceMatches(source, properties))
+        return CFArrayCreate(kCFAllocatorDefault, NULL, 0, &kCFTypeArrayCallBacks);
+    const void *values[] = { source };
+    return CFArrayCreate(kCFAllocatorDefault, values, 1, &kCFTypeArrayCallBacks);
+}
 
 __attribute__((used, visibility("default")))
 const char MosaicCarbonCompatAnchor = 0;

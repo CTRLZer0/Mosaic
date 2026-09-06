@@ -21,6 +21,7 @@
 #import "MosaicRunnerResourceManager.h"
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -32,7 +33,7 @@ NSNotificationName const MOSAICGuestDidTerminateNotification =
 static NSError* MOSAICDesktopLaunchError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.desktop.launch"
                                code:code
-                           userInfo:@{NSLocalizedDescriptionKey : message ?: @"Launch error"}];
+                           userInfo:@{NSLocalizedDescriptionKey : message ?: MOSAICL(@"common.launch_error")}];
 }
 
 static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
@@ -148,6 +149,13 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
 - (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
                        completion:(void (^)(MosaicGuestConsoleController* _Nullable,
                                             NSError* _Nullable))completion {
+    [self prepareControllerForEntry:entry arguments:@[] completion:completion];
+}
+
+- (void)prepareControllerForEntry:(MOSAICLibraryEntry*)entry
+                         arguments:(NSArray<NSString*>*)arguments
+                        completion:(void (^)(MosaicGuestConsoleController* _Nullable,
+                                             NSError* _Nullable))completion {
     if (entry == nil) {
         MOSAICFinishGuestPreparation(nil, nil,
             MOSAICDesktopLaunchError(1, @"Applicazione non valida."), completion);
@@ -218,6 +226,7 @@ static void MOSAICFinishGuestPreparation(MOSAICLibraryEntry* _Nullable entry,
                            appName:entry.name
                         appVersion:entry.version
                   bundleIdentifier:entry.bundleIdentifier];
+            controller.launchArguments = [arguments copy] ?: @[];
             [self.preparedControllers addObject:controller];
             [resources attachReservation:reservation toController:controller];
             MOSAICFinishGuestPreparation(entry, controller, nil, completion);

@@ -18,9 +18,31 @@
 // aliases (MU…NX) so each guest load command has a unique dyld path.
 
 
-// Compatibility identities that are not provided by the iOS SDK.
-@interface NSAffineTransform : NSObject @end
-@implementation NSAffineTransform @end
+// Compatibility identities that are not provided as public iOS SDK surface.
+// Preserve the documented Foundation NSAffineTransform value contract because
+// the Swift Foundation.AffineTransform bridge stores/loads this struct.
+typedef struct {
+    CGFloat m11, m12, m21, m22;
+    CGFloat tX, tY;
+} NSAffineTransformStruct;
+@interface NSAffineTransform : NSObject {
+    NSAffineTransformStruct _mosaicTransformStruct;
+}
++ (instancetype)transform;
+@property(nonatomic) NSAffineTransformStruct transformStruct;
+@end
+@implementation NSAffineTransform
++ (instancetype)transform { return [[self alloc] init]; }
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _mosaicTransformStruct = (NSAffineTransformStruct){1, 0, 0, 1, 0, 0};
+    }
+    return self;
+}
+- (NSAffineTransformStruct)transformStruct { return _mosaicTransformStruct; }
+- (void)setTransformStruct:(NSAffineTransformStruct)value { _mosaicTransformStruct = value; }
+@end
 @interface ASWebAuthenticationSessionWebBrowserSessionManager : NSObject @end
 @implementation ASWebAuthenticationSessionWebBrowserSessionManager @end
 @interface LAAuthenticationView : NSObject @end

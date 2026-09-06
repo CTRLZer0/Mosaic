@@ -26,6 +26,11 @@ NS_ASSUME_NONNULL_BEGIN
                        appVersion:(nullable NSString*)appVersion
                  bundleIdentifier:(nullable NSString*)bundleIdentifier;
 
+/// Optional guest argv appended after argv[0]. Absolute VFS paths are also
+/// exposed to AppKit as launch-document requests so document-based apps can
+/// open projects/files directly from Mosaic storage.
+@property(nonatomic, copy) NSArray<NSString*>* launchArguments;
+
 /// Called on the main queue with each ordinary guest output line.
 @property(nonatomic, copy, nullable) void (^outputHandler)(NSString* line);
 

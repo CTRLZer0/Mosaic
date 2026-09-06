@@ -11,25 +11,26 @@
 #import "MosaicSourceManagementController.h"
 
 #import "MosaicRuntimeUpdateService.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 static NSString* MOSAICSourceIntervalText(NSTimeInterval interval) {
     NSInteger hours = MAX(1, (NSInteger)llround(interval / 3600.0));
-    if (hours >= 168) return @"Ogni settimana";
+    if (hours >= 168) return MOSAICL(@"library.sources.interval.weekly");
     if (hours >= 24 && hours % 24 == 0) {
         NSInteger days = hours / 24;
-        return days == 1 ? @"Ogni giorno" : [NSString stringWithFormat:@"Ogni %ld giorni", (long)days];
+        return days == 1 ? MOSAICL(@"library.sources.interval.daily") : MOSAICLF(@"library.sources.interval.every_days", (long)days);
     }
-    return hours == 1 ? @"Ogni ora" : [NSString stringWithFormat:@"Ogni %ld ore", (long)hours];
+    return hours == 1 ? MOSAICL(@"library.sources.interval.hourly") : MOSAICLF(@"library.sources.interval.every_hours", (long)hours);
 }
 
 static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
-    if (source.lastCheckedAt == nil) return @"Mai controllata";
+    if (source.lastCheckedAt == nil) return MOSAICL(@"library.sources.interval.never_checked");
     NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
     formatter.dateStyle = NSDateFormatterShortStyle;
     formatter.timeStyle = NSDateFormatterShortStyle;
-    return [NSString stringWithFormat:@"Ultimo controllo %@", [formatter stringFromDate:source.lastCheckedAt]];
+    return MOSAICLF(@"library.sources.last_checked_format", [formatter stringFromDate:source.lastCheckedAt]);
 }
 
 @interface MosaicSourceToggle : UISwitch
@@ -150,12 +151,12 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
     if (source.isBuiltIn) {
         self.badgeLabel.hidden = NO;
-        self.badgeLabel.text = @" UFFICIALE ";
+        self.badgeLabel.text = MOSAICL(@"library.sources.official");
         self.badgeLabel.textColor = UIColor.systemBlueColor;
         self.badgeLabel.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.12];
     } else if (!source.isEnabled) {
         self.badgeLabel.hidden = NO;
-        self.badgeLabel.text = @" DISATTIVA ";
+        self.badgeLabel.text = MOSAICL(@"library.sources.disable");
         self.badgeLabel.textColor = UIColor.secondaryLabelColor;
         self.badgeLabel.backgroundColor = [UIColor.secondaryLabelColor colorWithAlphaComponent:0.10];
     } else {
@@ -190,7 +191,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Nuova sorgente";
+    self.title = MOSAICL(@"library.sources.new_source");
     self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
@@ -229,19 +230,19 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     ]];
 
     UILabel* title = [[UILabel alloc] init];
-    title.text = @"Aggiungi un catalogo";
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    title.text = MOSAICL(@"library.sources.add_a_catalog");
+    title.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
     title.adjustsFontForContentSizeCategory = YES;
 
     UILabel* detail = [[UILabel alloc] init];
-    detail.text = @"Collega una sorgente Mosaic compatibile. Il catalogo deve essere pubblicato via HTTPS e resta separato dalla sorgente ufficiale.";
-    detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    detail.text = MOSAICL(@"library.sources.connect_a_compatible_mosaic_source_the_catalog");
+    detail.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
     detail.textColor = UIColor.secondaryLabelColor;
     detail.numberOfLines = 0;
     detail.adjustsFontForContentSizeCategory = YES;
 
     self.nameField = [[UITextField alloc] init];
-    self.nameField.placeholder = @"Nome della sorgente";
+    self.nameField.placeholder = MOSAICL(@"library.sources.source_name");
     self.nameField.autocapitalizationType = UITextAutocapitalizationTypeWords;
     self.nameField.returnKeyType = UIReturnKeyNext;
     self.nameField.delegate = self;
@@ -276,7 +277,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     security.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     security.textColor = UIColor.secondaryLabelColor;
     security.numberOfLines = 0;
-    security.text = @"La sorgente ufficiale mantiene la precedenza sui propri package ID. Una sorgente di terze parti non può sostituire silenziosamente i package riservati a Mosaic.";
+    security.text = MOSAICL(@"library.sources.the_official_source_keeps_priority_over_its_pa");
 
     self.validationLabel = [[UILabel alloc] init];
     self.validationLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
@@ -286,7 +287,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
     self.addButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration* addConfiguration = [UIButtonConfiguration filledButtonConfiguration];
-    addConfiguration.title = @"Aggiungi sorgente";
+    addConfiguration.title = MOSAICL(@"library.sources.add_source");
     addConfiguration.image = [UIImage systemImageNamed:@"plus"];
     addConfiguration.imagePadding = 8.0;
     addConfiguration.cornerStyle = UIButtonConfigurationCornerStyleLarge;
@@ -362,7 +363,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)addSource {
     if (!self.addButton.enabled) {
-        self.validationLabel.text = @"Inserisci un nome e un URL HTTPS valido.";
+        self.validationLabel.text = MOSAICL(@"library.sources.enter_a_name_and_a_valid_https_url");
         self.validationLabel.hidden = NO;
         return;
     }
@@ -378,7 +379,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
                      error:&error];
     [self setBusy:NO];
     if (source == nil) {
-        self.validationLabel.text = error.localizedDescription ?: @"Impossibile aggiungere questa sorgente.";
+        self.validationLabel.text = error.localizedDescription ?: MOSAICL(@"library.sources.unable_to_add_source");
         self.validationLabel.hidden = NO;
         return;
     }
@@ -408,7 +409,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Sorgenti";
+    self.title = MOSAICL(@"library.sources.sources");
     self.tableView.backgroundColor = UIColor.systemGroupedBackgroundColor;
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 86.0;
@@ -446,8 +447,8 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
     UILabel* title = [[UILabel alloc] init];
     title.translatesAutoresizingMaskIntoConstraints = NO;
-    title.text = @"Cataloghi di runtime e strumenti";
-    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    title.text = MOSAICL(@"library.sources.runtime_and_tool_catalogs");
+    title.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightSemibold];
     title.adjustsFontForContentSizeCategory = YES;
 
     UILabel* detail = [[UILabel alloc] init];
@@ -505,15 +506,15 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? @"Sorgenti configurate" : @"Azioni";
+    return section == 0 ? MOSAICL(@"library.sources.configured_sources") : MOSAICL(@"files.browser.actions");
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) {
-        return @"Tocca una sorgente per cambiarne la frequenza. Le sorgenti aggiunte possono essere disattivate o rimosse; quella ufficiale resta sempre disponibile e mantiene la priorità sui package riservati.";
+        return MOSAICL(@"library.sources.footer");
     }
-    return self.checking ? @"Controllo dei cataloghi in corso…" : @"Il controllo manuale ignora temporaneamente gli intervalli configurati.";
+    return self.checking ? MOSAICL(@"library.sources.checking_catalogs") : MOSAICL(@"library.sources.manual_check_note");
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
@@ -537,16 +538,16 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
     if (indexPath.row == 0) {
         cell.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill"];
         cell.imageView.tintColor = UIColor.systemBlueColor;
-        cell.textLabel.text = @"Aggiungi sorgente";
+        cell.textLabel.text = MOSAICL(@"library.sources.add_source");
         cell.textLabel.textColor = UIColor.systemBlueColor;
-        cell.detailTextLabel.text = @"Collega un catalogo HTTPS compatibile con Mosaic";
+        cell.detailTextLabel.text = MOSAICL(@"library.sources.connect_a_mosaic_compatible_https_catalog");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         cell.imageView.image = [UIImage systemImageNamed:@"arrow.clockwise.circle.fill"];
         cell.imageView.tintColor = UIColor.systemBlueColor;
-        cell.textLabel.text = @"Controlla tutte le sorgenti";
+        cell.textLabel.text = MOSAICL(@"library.sources.check_all_sources");
         cell.textLabel.textColor = self.checking ? UIColor.secondaryLabelColor : UIColor.labelColor;
-        cell.detailTextLabel.text = @"Aggiorna disponibilità, versioni e stato dei cataloghi";
+        cell.detailTextLabel.text = MOSAICL(@"library.sources.refresh_catalog_availability_versions_and_stat");
         if (self.checking) {
             UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
             [spinner startAnimating];
@@ -577,7 +578,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
     __weak __typeof__(self) weakSelf = self;
     UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-        title:@"Rimuovi" handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
+        title:MOSAICL(@"library.sources.remove") handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
         (void)action;
         (void)sourceView;
         __typeof__(self) self = weakSelf;
@@ -608,14 +609,14 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)presentFrequencyForSource:(MOSAICRuntimeSource*)source sourceView:(UIView*)sourceView {
     UIAlertController* sheet = [UIAlertController alertControllerWithTitle:source.displayName
-        message:@"Scegli l'intervallo minimo tra i controlli automatici. iOS può posticipare l'esecuzione quando Mosaic è in background."
+        message:MOSAICL(@"library.sources.choose_the_minimum_interval_between_automatic_")
         preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSDictionary*>* choices = @[
-        @{ @"title": @"Ogni ora", @"seconds": @(3600.0) },
-        @{ @"title": @"Ogni 6 ore", @"seconds": @(6.0 * 3600.0) },
-        @{ @"title": @"Ogni 12 ore", @"seconds": @(12.0 * 3600.0) },
-        @{ @"title": @"Ogni giorno", @"seconds": @(24.0 * 3600.0) },
-        @{ @"title": @"Ogni settimana", @"seconds": @(7.0 * 24.0 * 3600.0) },
+        @{ @"title": MOSAICL(@"library.sources.hourly"), @"seconds": @(3600.0) },
+        @{ @"title": MOSAICL(@"library.sources.every_6_hours"), @"seconds": @(6.0 * 3600.0) },
+        @{ @"title": MOSAICL(@"library.sources.every_12_hours"), @"seconds": @(12.0 * 3600.0) },
+        @{ @"title": MOSAICL(@"library.sources.daily"), @"seconds": @(24.0 * 3600.0) },
+        @{ @"title": MOSAICL(@"library.sources.weekly"), @"seconds": @(7.0 * 24.0 * 3600.0) },
     ];
     __weak __typeof__(self) weakSelf = self;
     for (NSDictionary* choice in choices) {
@@ -636,7 +637,7 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
             [self.tableView reloadData];
         }]];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    [sheet addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
     UIPopoverPresentationController* popover = sheet.popoverPresentationController;
     if (popover != nil) {
         popover.sourceView = sourceView;
@@ -666,15 +667,15 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 }
 
 - (void)confirmRemovalOfSource:(MOSAICRuntimeSource*)source completion:(void (^)(BOOL))completion {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Rimuovere la sorgente?"
-        message:@"I package già installati restano disponibili, ma questa sorgente non verrà più consultata per gli aggiornamenti."
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"library.sources.remove_the_source")
+        message:MOSAICL(@"library.sources.already_installed_packages_remain_available_bu")
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
         (void)action;
         completion(NO);
     }]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Rimuovi" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"library.sources.remove") style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
         (void)action;
         __typeof__(self) self = weakSelf;
         if (self == nil) {
@@ -708,9 +709,9 @@ static NSString* MOSAICSourceLastCheckText(MOSAICRuntimeSource* source) {
 
 - (void)presentError:(nullable NSError*)error fallback:(NSString*)fallback {
     NSString* message = error.localizedDescription ?: fallback;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Sorgenti"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"library.sources.sources")
         message:message preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 

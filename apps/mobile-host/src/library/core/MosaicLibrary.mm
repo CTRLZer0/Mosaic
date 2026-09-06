@@ -18,6 +18,7 @@
 #import "MosaicXIP.h"
 #import "MosaicZip.h"
 #import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -462,7 +463,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             [failures addObject:error ?: [NSError errorWithDomain:@"dev.mosaic.library"
                                                              code:1
                                                          userInfo:@{
-                NSLocalizedDescriptionKey : @"Errore sconosciuto durante l'import."
+                NSLocalizedDescriptionKey : MOSAICL(@"library.core.unknown_error_during_import")
             }]];
         }
         itemIndex += 1;
@@ -501,7 +502,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                                     code:6
                                                                 userInfo:@{
                     NSLocalizedDescriptionKey :
-                        @"Il provider File non ha consentito la lettura del bundle .app."
+                        MOSAICL(@"library.core.the_files_provider_did_not_allow_reading_the_app")
                 }];
             }
             return nil;
@@ -514,8 +515,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:2 userInfo:@{
                     NSLocalizedDescriptionKey :
-                        @"Non è un bundle macOS valido (manca Contents/Info.plist o "
-                         "CFBundleExecutable)."
+                        MOSAICL(@"library.core.not_a_valid_macos_bundle_missing_contents_info_p")
                 }];
             }
             return nil;
@@ -527,7 +527,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (![NSFileManager.defaultManager fileExistsAtPath:executableAbsolute]) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:3 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Eseguibile principale mancante in Contents/MacOS."
+                    NSLocalizedDescriptionKey : MOSAICL(@"legacy.library.errors.missing_executable")
                 }];
             }
             return nil;
@@ -545,7 +545,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
                                                                    code:7
                                                                userInfo:@{
                     NSLocalizedDescriptionKey :
-                        @"La directory di archiviazione delle applicazioni non è scrivibile."
+                        MOSAICL(@"library.core.the_application_storage_directory_is_not_writabl")
                 }];
             }
             return nil;
@@ -632,7 +632,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:4 userInfo:@{
                     NSLocalizedDescriptionKey :
-                        @"L'archivio non contiene alcun bundle .app macOS."
+                        MOSAICL(@"library.core.the_archive_contains_no_macos_app_bundle")
                 }];
             }
             return nil;
@@ -672,7 +672,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (bundles.count == 0) {
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:5 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Il DMG non contiene alcun bundle .app macOS."
+                    NSLocalizedDescriptionKey : MOSAICL(@"library.core.the_dmg_contains_no_macos_app_bundle")
                 }];
             }
             return nil;
@@ -700,7 +700,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (bundles.count == 0) {
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:8 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Il PKG non contiene alcun bundle .app macOS."
+                    NSLocalizedDescriptionKey : MOSAICL(@"library.core.the_pkg_contains_no_macos_app_bundle")
                 }];
             }
             return nil;
@@ -728,7 +728,7 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
         if (bundles.count == 0) {
             if (error != nullptr && *error == nil) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.library" code:9 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Il XIP non contiene alcun bundle .app macOS."
+                    NSLocalizedDescriptionKey : MOSAICL(@"library.core.the_xip_contains_no_macos_app_bundle")
                 }];
             }
             return nil;

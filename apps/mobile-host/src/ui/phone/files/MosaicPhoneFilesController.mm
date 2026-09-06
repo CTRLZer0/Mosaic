@@ -13,6 +13,7 @@
 #import <QuickLook/QuickLook.h>
 
 #import "MosaicVirtualFileSystem.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -47,13 +48,13 @@ NS_ASSUME_NONNULL_BEGIN
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
     self.searchController.obscuresBackgroundDuringPresentation = NO;
-    self.searchController.searchBar.placeholder = @"Cerca";
+    self.searchController.searchBar.placeholder = MOSAICL(@"common.search");
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = YES;
 
     UIBarButtonItem* locations = [[UIBarButtonItem alloc]
         initWithImage:[UIImage systemImageNamed:@"sidebar.left"] menu:[self locationsMenu]];
-    locations.accessibilityLabel = @"Posizioni Mosaic";
+    locations.accessibilityLabel = MOSAICL(@"ui.phone_files_controller.mosaic_locations");
     self.navigationItem.leftItemsSupplementBackButton = YES;
     self.navigationItem.leftBarButtonItem = locations;
 
@@ -63,7 +64,7 @@ NS_ASSUME_NONNULL_BEGIN
                     style:UIBarButtonItemStylePlain
                    target:self
                    action:@selector(createFolderTapped)];
-        self.navigationItem.rightBarButtonItem.accessibilityLabel = @"Nuova cartella";
+        self.navigationItem.rightBarButtonItem.accessibilityLabel = MOSAICL(@"files.browser.new_folder");
     }
 
     [NSNotificationCenter.defaultCenter addObserver:self
@@ -148,12 +149,12 @@ NS_ASSUME_NONNULL_BEGIN
     if (node.isReadOnly || ![self.fileSystem isWritableVirtualPath:node.virtualPath]) return nil;
     __weak __typeof__(self) weakSelf = self;
     UIContextualAction* rename = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
-        title:@"Rinomina" handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
+        title:MOSAICL(@"files.browser.rename") handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
         (void)action; (void)sourceView;
         [weakSelf promptRenameNode:node completion:completionHandler];
     }];
     UIContextualAction* remove = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-        title:@"Elimina" handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
+        title:MOSAICL(@"common.delete") handler:^(UIContextualAction* action, UIView* sourceView, void (^completionHandler)(BOOL)) {
         (void)action; (void)sourceView;
         [weakSelf confirmRemoveNode:node completion:completionHandler];
     }];
@@ -181,13 +182,13 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)createFolderTapped {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Nuova cartella"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.new_folder")
                                                                     message:self.currentVirtualPath
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) { field.placeholder = @"Nome"; }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField* field) { field.placeholder = MOSAICL(@"common.name"); }];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Crea" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.create") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         if (![weakSelf.fileSystem createDirectoryNamed:alert.textFields.firstObject.text ?: @""
@@ -199,15 +200,15 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)promptRenameNode:(MosaicVFSNode*)node completion:(void (^)(BOOL))completion {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Rinomina"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.rename")
                                                                     message:node.virtualPath
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField* field) { field.text = node.name; }];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
         (void)action; completion(NO);
     }]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Rinomina" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"files.browser.rename") style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         BOOL ok = [weakSelf.fileSystem renameNodeAtVirtualPath:node.virtualPath
@@ -219,14 +220,14 @@ NS_ASSUME_NONNULL_BEGIN
 }
 
 - (void)confirmRemoveNode:(MosaicVFSNode*)node completion:(void (^)(BOOL))completion {
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Eliminare l'elemento?"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"files.browser.delete_this_item")
                                                                     message:node.name
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Annulla" style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction* action) {
         (void)action; completion(NO);
     }]];
     __weak __typeof__(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Elimina" style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.delete") style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action) {
         (void)action;
         NSError* error = nil;
         BOOL ok = [weakSelf.fileSystem removeNodeAtVirtualPath:node.virtualPath error:&error];
@@ -256,10 +257,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)presentError:(NSError*)error {
     if (error == nil || self.presentedViewController != nil) return;
-    UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"Files"
+    UIAlertController* alert = [UIAlertController alertControllerWithTitle:MOSAICL(@"system_app.files")
                                                                     message:error.localizedDescription
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 

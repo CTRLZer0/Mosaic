@@ -116,15 +116,38 @@ private func mosaicCanonicalPath(_ path: String) -> String {
     return resolved ?? URL(fileURLWithPath: path).standardizedFileURL.path
 }
 
+private func mosaicRuntimeAliasNormalizedPath(_ path: String) -> String {
+    let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
+    if standardized == "/private/var" { return "/var" }
+    if standardized.hasPrefix("/private/var/") {
+        return String(standardized.dropFirst("/private".count))
+    }
+    if standardized == "/private/tmp" { return "/tmp" }
+    if standardized.hasPrefix("/private/tmp/") {
+        return String(standardized.dropFirst("/private".count))
+    }
+    return standardized
+}
+
 private func mosaicLCMainEntryPoint(
-    from imageHeader: UnsafePointer<mach_header>
+    from imageHeader: UnsafePointer<mach_header>,
+    slide: Int
 ) -> UnsafeMutableRawPointer? {
     guard imageHeader.pointee.magic == MH_MAGIC_64 else { return nil }
+
+    struct Segment {
+        let vmaddr: UInt64
+        let fileoff: UInt64
+        let filesize: UInt64
+    }
 
     let rawHeader = UnsafeRawPointer(imageHeader)
     let header64 = rawHeader.assumingMemoryBound(to: mach_header_64.self)
     var cursor = rawHeader.advanced(by: MemoryLayout<mach_header_64>.size)
     var remaining = Int(header64.pointee.sizeofcmds)
+    var entryOffset: UInt64?
+    var segments: [Segment] = []
+    segments.reserveCapacity(8)
 
     for _ in 0..<Int(header64.pointee.ncmds) {
         guard remaining >= MemoryLayout<load_command>.size else { return nil }
@@ -137,26 +160,53 @@ private func mosaicLCMainEntryPoint(
         if command.cmd == LC_MAIN {
             guard commandSize >= MemoryLayout<entry_point_command>.size else { return nil }
             let entry = cursor.assumingMemoryBound(to: entry_point_command.self).pointee
-            guard entry.entryoff > 0, entry.entryoff <= UInt64(Int.max) else { return nil }
-            return UnsafeMutableRawPointer(
-                mutating: rawHeader.advanced(by: Int(entry.entryoff))
-            )
+            if entry.entryoff > 0 { entryOffset = entry.entryoff }
+        } else if command.cmd == LC_SEGMENT_64 {
+            guard commandSize >= MemoryLayout<segment_command_64>.size else { return nil }
+            let segment = cursor.assumingMemoryBound(to: segment_command_64.self).pointee
+            if segment.filesize > 0 {
+                segments.append(Segment(
+                    vmaddr: segment.vmaddr,
+                    fileoff: segment.fileoff,
+                    filesize: segment.filesize
+                ))
+            }
         }
 
         cursor = cursor.advanced(by: commandSize)
         remaining -= commandSize
+    }
+
+    guard let entryOffset else { return nil }
+    for segment in segments {
+        guard entryOffset >= segment.fileoff else { continue }
+        let delta = entryOffset - segment.fileoff
+        guard delta < segment.filesize,
+              segment.vmaddr <= UInt64(Int64.max) - delta
+        else { continue }
+        let preferredAddress = segment.vmaddr + delta
+        let runtimeAddress = Int64(preferredAddress) + Int64(slide)
+        guard runtimeAddress > 0 else { return nil }
+        return UnsafeMutableRawPointer(bitPattern: UInt(runtimeAddress))
     }
     return nil
 }
 
 private func mosaicLoadedGuestLCMain(executablePath: String) -> UnsafeMutableRawPointer? {
     let canonicalTarget = mosaicCanonicalPath(executablePath)
+    let normalizedTarget = mosaicRuntimeAliasNormalizedPath(executablePath)
     for index in 0..<_dyld_image_count() {
         guard let imageName = _dyld_get_image_name(index),
-              let imageHeader = _dyld_get_image_header(index),
-              mosaicCanonicalPath(String(cString: imageName)) == canonicalTarget
+              let imageHeader = _dyld_get_image_header(index)
         else { continue }
-        return mosaicLCMainEntryPoint(from: imageHeader)
+        let loadedPath = String(cString: imageName)
+        let sameImage = mosaicCanonicalPath(loadedPath) == canonicalTarget ||
+            mosaicRuntimeAliasNormalizedPath(loadedPath) == normalizedTarget
+        guard sameImage else { continue }
+        return mosaicLCMainEntryPoint(
+            from: imageHeader,
+            slide: _dyld_get_image_vmaddr_slide(index)
+        )
     }
     return nil
 }
@@ -243,6 +293,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 to: responseURL
             )
             let runGuest: () throws -> Int32 = {
+                var effectiveGuestArguments = guestArguments
                 if let guestEnvironment = request["guestEnvironment"] as? [String: String] {
                     for (key, value) in guestEnvironment {
                         setenv(key, value, 1)
@@ -259,6 +310,57 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     .deletingLastPathComponent()
                 setenv("MOSAIC_GUEST_BUNDLE_PATH", guestBundleURL.path, 1)
                 setenv("MOSAIC_GUEST_FRAME_KEY", requestID, 1)
+
+                // Give graphical macOS guests the same stable Mosaic VFS namespace
+                // already used by the terminal. The runner has the VFS app-group
+                // entitlement, so /Files, /Shared and /AppData resolve directly to
+                // persistent storage instead of its generation-private container.
+                if let vfsContainer = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: "group.dev.mosaic.vfs"
+                ) {
+                    let vfsRoot = vfsContainer.appendingPathComponent("MosaicVFS", isDirectory: true)
+                    let guestHome = vfsRoot.appendingPathComponent("AppData/Home", isDirectory: true)
+                    let guestTmp = vfsRoot.appendingPathComponent("tmp", isDirectory: true)
+                    try FileManager.default.createDirectory(
+                        at: guestHome, withIntermediateDirectories: true
+                    )
+                    try FileManager.default.createDirectory(
+                        at: guestTmp, withIntermediateDirectories: true
+                    )
+                    setenv("MOSAIC_CLI_ROOT", vfsRoot.path, 1)
+                    setenv("MOSAIC_VFS", "1", 1)
+                    setenv("MOSAIC_VFS_MOUNT", "/Files", 1)
+                    // Foundation and SourceKit live in the native iOS process and
+                    // do not necessarily call through Mosaic's interposed POSIX
+                    // symbols. Give them real app-group paths while Mosaic still
+                    // round-trips POSIX paths through MOSAIC_CLI_ROOT.
+                    setenv("HOME", guestHome.path, 1)
+                    setenv("TMPDIR", guestTmp.path + "/", 1)
+
+                    func nativeVFSPath(for argument: String) -> String? {
+                        let isVFSPath =
+                            argument == "/Files" || argument.hasPrefix("/Files/") ||
+                            argument == "/Shared" || argument.hasPrefix("/Shared/") ||
+                            argument == "/AppData" || argument.hasPrefix("/AppData/")
+                        guard isVFSPath else { return nil }
+                        return vfsRoot.appendingPathComponent(
+                            String(argument.dropFirst()), isDirectory: false
+                        ).path
+                    }
+                    effectiveGuestArguments = guestArguments.map { argument in
+                        nativeVFSPath(for: argument) ?? argument
+                    }
+                    let launchDocuments = guestArguments.compactMap(nativeVFSPath(for:))
+                    if !launchDocuments.isEmpty {
+                        setenv(
+                            "MOSAIC_GUEST_OPEN_DOCUMENTS",
+                            launchDocuments.joined(separator: "\n"),
+                            1
+                        )
+                    } else {
+                        unsetenv("MOSAIC_GUEST_OPEN_DOCUMENTS")
+                    }
+                }
 
                 if getenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM") == nil {
                     setenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1", 1)
@@ -289,17 +391,92 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 }
 
                 return try self.captureOutput(to: outputURL) {
+                    // JIT is diagnostic-only for the App Extension runner. A stale or
+                    // accidental `jitProbe` request must never block normal guest startup.
+                    let jitProbeRequested =
+                        request["jitProbe"] as? Bool == true &&
+                        request["jitDiagnosticAllowed"] as? Bool == true
+                    let jitExternalRelay = jitProbeRequested &&
+                        request["jitRelay"] as? String == "external"
                     try? self.writeProgress(
-                        phase: "running",
-                        message: "Runner isolato; caricamento del guest…",
+                        phase: jitProbeRequested ? "jit-wait" : "running",
+                        message: jitProbeRequested
+                            ? (jitExternalRelay
+                                ? "Runner isolato; attesa relay LLDB esterno…"
+                                : "Runner isolato; attesa sessione StikJIT…")
+                            : "Runner isolato; caricamento del guest…",
                         startedAt: startedAt,
-                        to: responseURL
+                        to: responseURL,
+                        extra: jitProbeRequested ? ["runnerPID": Int(getpid())] : [:]
                     )
 
                     let loadedShims = self.installCompatibilityShims()
                     let prelude = "[MosaicRunner] slot=\(identity.slotIndex) generation=\(generation) cwd=\(guestWorkingDirectory) shim=\(loadedShims.joined(separator: ","))\n"
                     prelude.withCString { bytes in
                         _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                    }
+
+                    if jitProbeRequested {
+                        let controlDirectory = groupURL
+                            .appendingPathComponent("MosaicRunner/requests", isDirectory: true)
+                            .appendingPathComponent(requestID, isDirectory: true)
+                        let armedURL = controlDirectory.appendingPathComponent("jit-armed")
+                        let resultURL = controlDirectory.appendingPathComponent("jit-result")
+                        let waiting = "[MosaicJITProbe] WAIT pid=\(getpid()) protocol=stikjit-universal\n"
+                        waiting.withCString { bytes in
+                            _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                        }
+                        _ = fsync(STDOUT_FILENO)
+
+                        let jitDeadline = Date().addingTimeInterval(45.0)
+                        if jitExternalRelay {
+                            while mosaicGuestDebuggerAttached() == 0 {
+                                guard Date() < jitDeadline else {
+                                    throw self.runnerError("Timeout durante l'attach LLDB alla runner.")
+                                }
+                                usleep(100_000)
+                            }
+                            let attached = "[MosaicJITProbe] DEBUGGER attached pid=\(getpid()) relay=external\n"
+                            attached.withCString { bytes in
+                                _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                            }
+                            _ = fsync(STDOUT_FILENO)
+                        } else {
+                            while !FileManager.default.fileExists(atPath: armedURL.path) {
+                                if let result = try? String(contentsOf: resultURL, encoding: .utf8),
+                                   result.hasPrefix("error:") {
+                                    throw self.runnerError("StikJIT: \(result.trimmingCharacters(in: .whitespacesAndNewlines))")
+                                }
+                                guard Date() < jitDeadline else {
+                                    throw self.runnerError("Timeout durante l'attach StikJIT alla runner.")
+                                }
+                                usleep(100_000)
+                            }
+                        }
+
+                        var stage: Int32 = 0
+                        var systemError: Int32 = 0
+                        let probeResult = jitExternalRelay
+                            ? mosaicGuestProbeDebuggerAllocatedCode(&stage, &systemError)
+                            : mosaicGuestProbeDynamicCode(&stage, &systemError)
+                        mosaicGuestJIT26Detach()
+                        let outcome = probeResult == 42 ? "PASS" : "FAIL"
+                        let probe = "[MosaicJITProbe] \(outcome) result=\(probeResult) stage=\(stage) errno=\(systemError)\n"
+                        probe.withCString { bytes in
+                            _ = write(STDOUT_FILENO, bytes, strlen(bytes))
+                        }
+                        _ = fsync(STDOUT_FILENO)
+                        if probeResult != 42 {
+                            throw self.runnerError(
+                                "Sonda JIT fallita allo stage \(stage), errno \(systemError)."
+                            )
+                        }
+                        try? self.writeProgress(
+                            phase: "running",
+                            message: "JIT TXM verificato; caricamento del guest…",
+                            startedAt: startedAt,
+                            to: responseURL
+                        )
                     }
 
                     guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
@@ -355,7 +532,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     // first dlerror() deterministic and independent of the runner.
                     _ = dlerror()
 
-                    let argumentStrings = [executableURL.path] + guestArguments
+                    let argumentStrings = [executableURL.path] + effectiveGuestArguments
                     var arguments: [UnsafeMutablePointer<CChar>?] = []
                     arguments.reserveCapacity(argumentStrings.count + 1)
                     for value in argumentStrings {
@@ -574,15 +751,18 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         phase: String,
         message: String,
         startedAt: Date,
-        to url: URL
+        to url: URL,
+        extra: [String: Any] = [:]
     ) throws {
-        try writeResponse([
+        var response: [String: Any] = [
             "state": "progress",
             "phase": phase,
             "title": "Avvio guest",
             "message": message,
             "duration": Date().timeIntervalSince(startedAt),
-        ], to: url)
+        ]
+        for (key, value) in extra { response[key] = value }
+        try writeResponse(response, to: url)
     }
 
     private func stageBundle(
@@ -603,11 +783,24 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
         let sourceBundle = URL(fileURLWithPath: sourceBundlePath, isDirectory: true)
             .standardizedFileURL
-        let allowedSourceRoot = groupURL
-            .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
-            .standardizedFileURL.path + "/"
-        guard sourceBundle.path.hasPrefix(allowedSourceRoot) else {
-            throw runnerError("Il bundle guest non proviene dal contenitore della runner slot.")
+        var allowedSourceRoots = [
+            groupURL
+                .appendingPathComponent("MosaicRunner/bundles", isDirectory: true)
+                .standardizedFileURL.path + "/"
+        ]
+        if let persistentGroup = fileManager.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.dev.mosaic.vfs"
+        ), let runnerIdentifier = Bundle.main.bundleIdentifier, !runnerIdentifier.isEmpty {
+            allowedSourceRoots.append(
+                persistentGroup
+                    .appendingPathComponent("MosaicRunner/PreparedBundles", isDirectory: true)
+                    .appendingPathComponent(runnerIdentifier, isDirectory: true)
+                    .appendingPathComponent("bundles", isDirectory: true)
+                    .standardizedFileURL.path + "/"
+            )
+        }
+        guard allowedSourceRoots.contains(where: { sourceBundle.path.hasPrefix($0) }) else {
+            throw runnerError("Il bundle guest non proviene da una cache Mosaic autorizzata.")
         }
 
         let bundlesRoot = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)

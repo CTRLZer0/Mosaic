@@ -6,6 +6,7 @@
  * Module: argv bounds and stable application identity used by runner leasing.
  */
 #import "MosaicLaunchInternal.h"
+#import "MosaicLocalization.h"
 
 #include <cstring>
 
@@ -21,7 +22,7 @@ NSArray<NSString*>* MOSAICValidateGuestArguments(NSArray<NSString*>* arguments,
     if (![supplied isKindOfClass:NSArray.class] || supplied.count > kMaxGuestArgumentCount) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                NSLocalizedDescriptionKey : @"Lista argomenti guest non valida o troppo lunga."
+                NSLocalizedDescriptionKey : MOSAICL(@"runtime.launch.guest_argument_list_is_invalid_or_too_long")
             }];
         }
         return nil;
@@ -33,7 +34,7 @@ NSArray<NSString*>* MOSAICValidateGuestArguments(NSArray<NSString*>* arguments,
         if (![value isKindOfClass:NSString.class]) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Gli argomenti guest devono essere stringhe."
+                    NSLocalizedDescriptionKey : MOSAICL(@"runtime.launch.guest_arguments_must_be_strings")
                 }];
             }
             return nil;
@@ -46,7 +47,7 @@ NSArray<NSString*>* MOSAICValidateGuestArguments(NSArray<NSString*>* arguments,
             totalBytes > kMaxGuestArgumentBytes - MIN(utf8.length, kMaxGuestArgumentBytes)) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Un argomento guest è invalido o supera i limiti di trasporto."
+                    NSLocalizedDescriptionKey : MOSAICL(@"runtime.launch.a_guest_argument_is_invalid_or_exceeds_transport")
                 }];
             }
             return nil;
@@ -56,7 +57,7 @@ NSArray<NSString*>* MOSAICValidateGuestArguments(NSArray<NSString*>* arguments,
         if (totalBytes > kMaxGuestArgumentBytes) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Gli argomenti guest superano il limite complessivo di trasporto."
+                    NSLocalizedDescriptionKey : MOSAICL(@"runtime.launch.guest_arguments_exceed_the_total_transport_limit")
                 }];
             }
             return nil;

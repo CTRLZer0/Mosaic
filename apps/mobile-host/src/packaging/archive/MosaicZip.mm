@@ -10,6 +10,7 @@
 #import "MosaicZip.h"
 
 #import <zlib.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -59,7 +60,7 @@ static const uint16_t MosaicZipMethodDeflate = 8;
     if (eocdOffset < 0) {
         if (error != nullptr) {
             *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:1 userInfo:@{
-                NSLocalizedDescriptionKey : @"Archivio ZIP non valido (EOCD non trovato)."
+                NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.invalid_zip_archive_eocd_not_found")
             }];
         }
         return nil;
@@ -80,7 +81,7 @@ static const uint16_t MosaicZipMethodDeflate = 8;
         if (signature != MosaicZipCentralDirSignature) {
             if (error != nullptr) {
                 *error = [NSError errorWithDomain:@"dev.mosaic.zip" code:2 userInfo:@{
-                    NSLocalizedDescriptionKey : @"Archivio ZIP corrotto (voce directory non valida)."
+                    NSLocalizedDescriptionKey : MOSAICL(@"archive.zip.corrupted_zip_archive_invalid_directory_entry")
                 }];
             }
             return nil;

@@ -164,6 +164,9 @@ if(MOSAIC_BUILD_TESTS)
         add_test(NAME compatibility_audit_contracts
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_audit_guest_compatibility.py")
+        add_test(NAME guest_stack_contracts
+            COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_guest_stack.py")
         add_test(NAME compatibility_workflow_contracts
             COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_compatibility_workflow.py")

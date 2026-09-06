@@ -19,6 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, copy) NSString* message;
 @property(nonatomic, assign) NSTimeInterval duration;
+/// Process exit code for authoritative terminal results.
+@property(nonatomic, assign) NSInteger exitCode;
 /// Generation-bound input/transport key consumed by the isolated runner while
 /// this guest is alive. It is nil when preparation fails before the extension starts.
 @property(nonatomic, copy, nullable) NSString* inputKey;

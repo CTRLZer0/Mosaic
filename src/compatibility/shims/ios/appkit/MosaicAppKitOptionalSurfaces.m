@@ -155,6 +155,76 @@ MOSAIC_APPKIT_STUB(NSAnimationContext)
 - (BOOL)allowsVibrancy { return NO; }
 @end
 
+@interface NSBindingSelectionMarker : NSObject <NSCopying>
++ (instancetype)multipleValuesSelectionMarker;
++ (instancetype)noSelectionMarker;
++ (instancetype)notApplicableSelectionMarker;
++ (void)setDefaultPlaceholder:(id)placeholder
+                    forMarker:(NSBindingSelectionMarker*)marker
+                      onClass:(Class)objectClass
+                  withBinding:(NSString*)binding;
++ (id)defaultPlaceholderForMarker:(NSBindingSelectionMarker*)marker
+                           onClass:(Class)objectClass
+                       withBinding:(NSString*)binding;
+@end
+
+id NSMultipleValuesMarker = nil;
+id NSNoSelectionMarker = nil;
+id NSNotApplicableMarker = nil;
+
+@implementation NSBindingSelectionMarker
++ (instancetype)mosaic_markerAtIndex:(NSUInteger)index {
+    static NSArray<NSBindingSelectionMarker*>* markers;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        markers = @[[[self alloc] init], [[self alloc] init], [[self alloc] init]];
+        NSMultipleValuesMarker = markers[0];
+        NSNoSelectionMarker = markers[1];
+        NSNotApplicableMarker = markers[2];
+    });
+    return markers[MIN(index, (NSUInteger)2)];
+}
++ (instancetype)multipleValuesSelectionMarker { return [self mosaic_markerAtIndex:0]; }
++ (instancetype)noSelectionMarker { return [self mosaic_markerAtIndex:1]; }
++ (instancetype)notApplicableSelectionMarker { return [self mosaic_markerAtIndex:2]; }
++ (void)load { (void)[self multipleValuesSelectionMarker]; }
+- (id)copyWithZone:(NSZone*)zone { (void)zone; return self; }
+
++ (NSMutableDictionary*)mosaic_placeholderStore {
+    static NSMutableDictionary* store;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ store = [NSMutableDictionary dictionary]; });
+    return store;
+}
++ (NSString*)mosaic_placeholderKeyForMarker:(NSBindingSelectionMarker*)marker
+                                    onClass:(Class)objectClass
+                                withBinding:(NSString*)binding {
+    return [NSString stringWithFormat:@"%p|%@|%@", marker,
+            objectClass != Nil ? NSStringFromClass(objectClass) : @"",
+            binding ?: @""];
+}
++ (void)setDefaultPlaceholder:(id)placeholder
+                    forMarker:(NSBindingSelectionMarker*)marker
+                      onClass:(Class)objectClass
+                  withBinding:(NSString*)binding {
+    NSString* key = [self mosaic_placeholderKeyForMarker:marker onClass:objectClass withBinding:binding];
+    @synchronized(self) {
+        if (placeholder != nil) [self mosaic_placeholderStore][key] = placeholder;
+        else [[self mosaic_placeholderStore] removeObjectForKey:key];
+    }
+}
++ (id)defaultPlaceholderForMarker:(NSBindingSelectionMarker*)marker
+                           onClass:(Class)objectClass
+                       withBinding:(NSString*)binding {
+    NSString* key = [self mosaic_placeholderKeyForMarker:marker onClass:objectClass withBinding:binding];
+    @synchronized(self) { return [self mosaic_placeholderStore][key]; }
+}
+@end
+
+BOOL NSIsControllerMarker(id object) {
+    return object != nil && [object isKindOfClass:NSBindingSelectionMarker.class];
+}
+
 MOSAIC_APPKIT_STUB(NSBezierPath)
 MOSAIC_APPKIT_STUB(NSBitmapImageRep)
 MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
@@ -233,6 +303,10 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
 - (void)set;
 - (void)setFill;
 - (void)setStroke;
+- (instancetype)initWithMosaicRed:(CGFloat)red
+                            green:(CGFloat)green
+                             blue:(CGFloat)blue
+                            alpha:(CGFloat)alpha;
 @end
 
 @implementation NSColor
@@ -242,16 +316,25 @@ MOSAIC_APPKIT_STUB(NSCandidateListTouchBarItem)
     fflush(stderr);
 }
 
+- (instancetype)initWithMosaicRed:(CGFloat)red
+                            green:(CGFloat)green
+                             blue:(CGFloat)blue
+                            alpha:(CGFloat)alpha {
+    self = [super init];
+    if (self != nil) {
+        _red = fmax(0.0, fmin(1.0, red));
+        _green = fmax(0.0, fmin(1.0, green));
+        _blue = fmax(0.0, fmin(1.0, blue));
+        _alpha = fmax(0.0, fmin(1.0, alpha));
+    }
+    return self;
+}
+
 + (instancetype)colorWithCalibratedRed:(CGFloat)red
                                   green:(CGFloat)green
                                    blue:(CGFloat)blue
                                   alpha:(CGFloat)alpha {
-    NSColor* color = [[self alloc] init];
-    color->_red = fmax(0.0, fmin(1.0, red));
-    color->_green = fmax(0.0, fmin(1.0, green));
-    color->_blue = fmax(0.0, fmin(1.0, blue));
-    color->_alpha = fmax(0.0, fmin(1.0, alpha));
-    return color;
+    return [[self alloc] initWithMosaicRed:red green:green blue:blue alpha:alpha];
 }
 
 + (instancetype)colorWithDeviceCyan:(CGFloat)cyan
@@ -440,7 +523,9 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
 // methods preserve its symbol-image path without requiring AppKit itself;
 // the UI bridge does not render SF Symbols, but returning a valid NSImage
 // keeps the optional decoration path non-fatal.
-@interface NSImage : MOSAICAppKitStub
+@interface NSImage : MOSAICAppKitStub {
+    id _mosaicUIImage;
+}
 + (instancetype)imageWithSystemSymbolName:(NSString*)name
                     accessibilityDescription:(NSString*)description;
 + (instancetype)imageWithSize:(CGSize)size
@@ -448,6 +533,8 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
                 drawingHandler:(id)handler;
 - (instancetype)imageWithSymbolConfiguration:(id)configuration;
 - (instancetype)initWithISIcon:(id)icon;
+- (instancetype)initWithMosaicUIImage:(id)image;
+- (id)mosaicUIImage;
 @end
 
 @implementation NSImage
@@ -480,6 +567,14 @@ MOSAIC_APPKIT_STUB(NSGroupTouchBarItem)
     (void)icon;
     return [self init];
 }
+
+- (instancetype)initWithMosaicUIImage:(id)image {
+    self = [super init];
+    if (self != nil) _mosaicUIImage = image;
+    return self;
+}
+
+- (id)mosaicUIImage { return _mosaicUIImage; }
 @end
 
 @interface NSImageSymbolConfiguration : MOSAICAppKitStub
@@ -530,7 +625,10 @@ MOSAIC_APPKIT_VIEW_STUB(NSProgressIndicator)
 MOSAIC_APPKIT_VIEW_STUB(NSSlider)
 MOSAIC_APPKIT_VIEW_STUB(NSSplitView)
 MOSAIC_APPKIT_STUB(NSCell)
-@interface NSTextFieldCell : NSCell @end
+// Keep the real AppKit cell inheritance chain. NSActionCell itself is
+// implemented in the developer-tools class surface.
+@interface NSActionCell : NSCell @end
+@interface NSTextFieldCell : NSActionCell @end
 @implementation NSTextFieldCell @end
 @interface NSButtonCell : NSCell @end
 @implementation NSButtonCell @end

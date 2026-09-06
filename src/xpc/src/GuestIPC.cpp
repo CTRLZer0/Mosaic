@@ -13,12 +13,38 @@
 #include <mosaic/xpc/BootstrapCompat.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <iostream>
+#include <string_view>
 
 namespace mosaic::xpc {
 namespace {
 
 std::atomic<ServiceBroker*> gActiveBroker{nullptr};
+
+bool environmentFlagEnabled(const char* name) {
+    const char* value = std::getenv(name);
+    if (value == nullptr || value[0] == '\0') return false;
+    const std::string_view text(value);
+    return text != "0" && text != "false" && text != "FALSE" &&
+           text != "no" && text != "NO";
+}
+
+ServiceBrokerConfig defaultBrokerConfig() {
+    ServiceBrokerConfig config;
+    config.logConnections = environmentFlagEnabled("MOSAIC_XPC_TRACE");
+    return config;
+}
+
+void traceLookupFailure(ServiceBroker& broker, const char* kind,
+                        const char* serviceName, const char* reason) {
+    if (!broker.logConnections() || serviceName == nullptr) return;
+    const auto resolved = broker.resolveName(serviceName);
+    std::cerr << "[MosaicXPC] lookup kind=" << kind
+              << " service=" << serviceName
+              << " resolved=" << (resolved.has_value() ? *resolved : "-")
+              << " result=missing reason=" << reason << '\n';
+}
 
 xpc_connection_t connectionFromVirtualEndpoint(ServiceBroker& broker,
                                                 const char* serviceName,
@@ -48,7 +74,7 @@ ScopedGuestIPCBridge::~ScopedGuestIPCBridge() {
 }
 
 ServiceBroker& defaultGuestIPCBridge() {
-    static ServiceBroker broker;
+    static ServiceBroker broker(defaultBrokerConfig());
     return broker;
 }
 
@@ -69,7 +95,12 @@ extern "C" kern_return_t mosaic_bootstrap_look_up(
         return BOOTSTRAP_UNKNOWN_SERVICE;
     }
 
-    return broker->copyMachServiceSendRight(serviceName, *servicePort);
+    const kern_return_t status = broker->copyMachServiceSendRight(serviceName, *servicePort);
+    if (status != KERN_SUCCESS) {
+        traceLookupFailure(*broker, "bootstrap", serviceName,
+                           status == BOOTSTRAP_NOT_PRIVILEGED ? "policy-denied" : "unavailable");
+    }
+    return status;
 }
 
 extern "C" xpc_connection_t mosaic_xpc_connection_create(
@@ -87,7 +118,13 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create(
     }
 
     const auto resolvedName = broker->resolveName(serviceName);
-    if (!resolvedName.has_value() || !broker->hostLookupAllowed(serviceName)) {
+    if (!resolvedName.has_value()) {
+        traceLookupFailure(*broker, "xpc-create", serviceName, "unresolved-name");
+        return nullptr;
+    }
+    if (!broker->hostLookupAllowed(serviceName)) {
+        traceLookupFailure(*broker, "xpc-create", serviceName,
+                           "no-virtual-endpoint-or-host-contract");
         return nullptr;
     }
     return xpc_connection_create(resolvedName->c_str(), targetQueue);
@@ -101,7 +138,10 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create_mach_service(
     if (broker == nullptr) return nullptr;
 
     const auto resolvedName = broker->resolveName(serviceName);
-    if (!resolvedName.has_value()) return nullptr;
+    if (!resolvedName.has_value()) {
+        traceLookupFailure(*broker, "xpc-mach-service", serviceName, "unresolved-name");
+        return nullptr;
+    }
 
     if ((flags & XPC_CONNECTION_MACH_SERVICE_LISTENER) != 0) {
         // Native libxpc supports anonymous listeners and endpoints. Mosaic
@@ -129,7 +169,11 @@ extern "C" xpc_connection_t mosaic_xpc_connection_create_mach_service(
         return connection;
     }
 
-    if (!broker->hostLookupAllowed(serviceName)) return nullptr;
+    if (!broker->hostLookupAllowed(serviceName)) {
+        traceLookupFailure(*broker, "xpc-mach-service", serviceName,
+                           "no-virtual-endpoint-or-host-contract");
+        return nullptr;
+    }
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
     // iOS exposes XPC endpoints but marks the named Mach-service constructor
     // unavailable. Virtual listeners/endpoints above remain the supported path.

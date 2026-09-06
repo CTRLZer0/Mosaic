@@ -10,6 +10,7 @@
 
 #import "MosaicDesktopLayoutStore.h"
 #import "MosaicLibrary.h"
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -17,7 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Personalizza desktop";
+    self.title = MOSAICL(@"ui.desktop_customize_controller.customize_desktop");
     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero
                                                   style:UITableViewStyleInsetGrouped];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
@@ -57,13 +58,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString* _Nullable)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
     (void)section;
-    return @"Applicazioni";
+    return MOSAICL(@"desktop.customize.applications");
 }
 
 - (NSString* _Nullable)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     (void)section;
-    return @"Desktop e Dock sono indipendenti: un'app può essere visibile sul desktop, fissata nel Dock, in entrambi o in nessuno dei due.";
+    return MOSAICL(@"desktop.customize.footer");
 }
 
 - (UITableViewCell*)tableView:(UITableView*)tableView
@@ -89,7 +90,7 @@ NS_ASSUME_NONNULL_BEGIN
     if (desktop) [locations addObject:@"Desktop"];
     if (dock) [locations addObject:@"Dock"];
     cell.detailTextLabel.text = locations.count > 0
-        ? [locations componentsJoinedByString:@" · "] : @"Non fissata";
+        ? [locations componentsJoinedByString:@" · "] : MOSAICL(@"desktop.customize.not_pinned");
     return cell;
 }
 
@@ -102,21 +103,21 @@ NS_ASSUME_NONNULL_BEGIN
 
     UIAlertController* actions = [UIAlertController
         alertControllerWithTitle:entry.name
-                         message:@"Scegli dove mostrare questa applicazione."
+                         message:MOSAICL(@"ui.desktop_customize_controller.choose_where_to_show_this_application")
                   preferredStyle:UIAlertControllerStyleActionSheet];
-    [actions addAction:[UIAlertAction actionWithTitle:desktop ? @"Rimuovi dal desktop" : @"Aggiungi al desktop"
+    [actions addAction:[UIAlertAction actionWithTitle:desktop ? MOSAICL(@"desktop.customize.remove_from_desktop") : MOSAICL(@"desktop.customize.add_to_desktop")
                                                  style:UIAlertActionStyleDefault
                                                handler:^(UIAlertAction* action) {
         (void)action;
         [store setEntry:entry onDesktop:!desktop];
     }]];
-    [actions addAction:[UIAlertAction actionWithTitle:dock ? @"Rimuovi dal Dock" : @"Fissa nel Dock"
+    [actions addAction:[UIAlertAction actionWithTitle:dock ? MOSAICL(@"desktop.customize.remove_from_dock") : MOSAICL(@"desktop.customize.pin_to_dock")
                                                  style:UIAlertActionStyleDefault
                                                handler:^(UIAlertAction* action) {
         (void)action;
         [store setEntry:entry pinnedToDock:!dock];
     }]];
-    [actions addAction:[UIAlertAction actionWithTitle:@"Annulla"
+    [actions addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.cancel")
                                                  style:UIAlertActionStyleCancel
                                                handler:nil]];
     if (actions.popoverPresentationController != nil) {

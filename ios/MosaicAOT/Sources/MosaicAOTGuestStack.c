@@ -15,6 +15,8 @@
 #include "MosaicAOTGuestStack.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <libkern/OSCacheControl.h>
 #include <mach/mach.h>
 #include <pthread.h>
 #include <signal.h>
@@ -23,11 +25,121 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
 
 #define MOSAIC_GUEST_STACK_USABLE_BYTES ((size_t)64 << 20)
 #define MOSAIC_GUEST_STACK_GUARD_PAGES 2
+
+#if defined(__aarch64__)
+__attribute__((noinline, optnone, naked))
+void* mosaicGuestJIT26PrepareRegion(void* address, size_t length) {
+    __asm__ volatile(
+        "mov x16, #1\n"
+        "brk #0xf00d\n"
+        "ret\n"
+    );
+}
+
+__attribute__((noinline, optnone, naked))
+void mosaicGuestJIT26Detach(void) {
+    __asm__ volatile(
+        "mov x16, #0\n"
+        "brk #0xf00d\n"
+        "ret\n"
+    );
+}
+#else
+void* mosaicGuestJIT26PrepareRegion(void* address, size_t length) {
+    (void)length;
+    return address;
+}
+
+void mosaicGuestJIT26Detach(void) {}
+#endif
+
+int mosaicGuestDebuggerAttached(void) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    memset(&info, 0, sizeof(info));
+    if (sysctl(mib, 4, &info, &size, NULL, 0) != 0 || size < sizeof(info)) {
+        return 0;
+    }
+    return (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+int mosaicGuestProbeDynamicCode(int* stage, int* systemError) {
+    if (stage != NULL) *stage = 1;
+    if (systemError != NULL) *systemError = 0;
+#if !defined(__aarch64__)
+    if (systemError != NULL) *systemError = ENOTSUP;
+    return -1;
+#else
+    const long rawPageSize = sysconf(_SC_PAGESIZE);
+    const size_t pageSize = rawPageSize > 0 ? (size_t)rawPageSize : 16384U;
+    void* code = mmap(NULL, pageSize, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (code == MAP_FAILED) {
+        if (systemError != NULL) *systemError = errno;
+        return -1;
+    }
+
+    /* The TXM prepare packet writes 0x69 to the first byte of each page.
+     * Keep that byte semantically stable in this probe: mov w9,#43 starts
+     * with 0x69, followed by the actual mov w0,#42 and ret. A production
+     * JIT allocator uses a writable alias after preparing its RX mapping. */
+    const uint32_t instructions[] = {0x52800569U, 0x52800540U, 0xd65f03c0U};
+    memcpy(code, instructions, sizeof(instructions));
+    sys_icache_invalidate(code, sizeof(instructions));
+
+    if (stage != NULL) *stage = 2;
+    if (mprotect(code, pageSize, PROT_READ | PROT_EXEC) != 0) {
+        if (systemError != NULL) *systemError = errno;
+        (void)munmap(code, pageSize);
+        return -1;
+    }
+
+    if (stage != NULL) *stage = 3;
+    if (mosaicGuestJIT26PrepareRegion(code, pageSize) != code) {
+        if (systemError != NULL) *systemError = EACCES;
+        (void)munmap(code, pageSize);
+        return -1;
+    }
+    sys_icache_invalidate(code, sizeof(instructions));
+
+    if (stage != NULL) *stage = 4;
+    int (*function)(void) = (int (*)(void))code;
+    const int result = function();
+    (void)munmap(code, pageSize);
+    return result;
+#endif
+}
+
+int mosaicGuestProbeDebuggerAllocatedCode(int* stage, int* systemError) {
+    if (stage != NULL) *stage = 1;
+    if (systemError != NULL) *systemError = 0;
+#if !defined(__aarch64__)
+    if (systemError != NULL) *systemError = ENOTSUP;
+    return -1;
+#else
+    const long rawPageSize = sysconf(_SC_PAGESIZE);
+    const size_t pageSize = rawPageSize > 0 ? (size_t)rawPageSize : 16384U;
+    if (stage != NULL) *stage = 2;
+    void* code = mosaicGuestJIT26PrepareRegion(NULL, pageSize);
+    if (code == NULL) {
+        if (systemError != NULL) *systemError = EACCES;
+        return -1;
+    }
+    if (stage != NULL) *stage = 3;
+    sys_icache_invalidate(code, 12U);
+    if (stage != NULL) *stage = 4;
+    int (*function)(void) = (int (*)(void))code;
+    return function();
+#endif
+}
 
 size_t mosaicGuestLargeStackBytes(void) {
     return MOSAIC_GUEST_STACK_USABLE_BYTES;
@@ -84,43 +196,30 @@ int mosaicGuestSigactionRestore(int signalNumber, void* previousHandler) {
 }
 
 #if defined(__aarch64__)
-__attribute__((noinline))
+/* Use the function ABI directly. Extended-asm operands can alias x19 (the
+ * saved host SP), both for newStack and the result, and the compiler cannot
+ * model an embedded call's register clobbers. A naked trampoline has no
+ * compiler-generated prologue/epilogue or operand register allocation. */
+__attribute__((noinline, naked))
 static int mosaicGuestEnter(void* stackTop,
                             int (*guestMain)(int, char**, char**),
                             int argc, char** argv, char** envp) {
-    int result;
     __asm__ volatile(
-        "stp x29, x30, [sp, #-96]!\n"
-        "mov x29, sp\n"
+        "stp x29, x30, [sp, #-32]!\n"
         "stp x19, x20, [sp, #16]\n"
-        "stp x21, x22, [sp, #32]\n"
-        "stp x23, x24, [sp, #48]\n"
-        "stp x25, x26, [sp, #64]\n"
-        "stp x27, x28, [sp, #80]\n"
+        "mov x29, sp\n"
         "mov x19, sp\n"
-        "mov sp, %[newStack]\n"
-        "mov w0, %w[argc]\n"
-        "mov x1, %[argv]\n"
-        "mov x2, %[envp]\n"
-        "blr %[guestMain]\n"
-        "mov %w[out], w0\n"
+        "mov x9, x1\n"
+        "mov sp, x0\n"
+        "mov w0, w2\n"
+        "mov x1, x3\n"
+        "mov x2, x4\n"
+        "blr x9\n"
         "mov sp, x19\n"
-        "ldp x27, x28, [sp, #80]\n"
-        "ldp x25, x26, [sp, #64]\n"
-        "ldp x23, x24, [sp, #48]\n"
-        "ldp x21, x22, [sp, #32]\n"
         "ldp x19, x20, [sp, #16]\n"
-        "ldp x29, x30, [sp], #96\n"
-        : [out] "=r"(result)
-        : [newStack] "r"(stackTop),
-          [guestMain] "r"(guestMain),
-          [argc] "r"(argc),
-          [argv] "r"(argv),
-          [envp] "r"(envp)
-        : "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10",
-          "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "memory"
+        "ldp x29, x30, [sp], #32\n"
+        "ret\n"
     );
-    return result;
 }
 #elif defined(__x86_64__)
 __attribute__((noinline))

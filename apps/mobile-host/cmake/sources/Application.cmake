@@ -4,6 +4,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/app/bootstrap/MosaicStartupSetupController.mm
     ../../src/platform/ios/MosaicSharedVFSStorage.m
     src/localization/MosaicLocalization.mm
+    src/localization/MosaicLocalizationUI.mm
 
     src/toolchain/MosaicToolchainManager.mm
     src/toolchain/MosaicToolchainRefreshScheduler.mm

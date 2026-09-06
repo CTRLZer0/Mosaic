@@ -28,6 +28,8 @@ extern "C" int mosaic_embedded_exit_run(int (*fn)(void* context), void* context)
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -277,22 +279,28 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
         return core::Status::error(core::StatusCode::IntegrityFailure, "provider entry escapes package root");
     }
     void* handle = dlopen(libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    RuntimePackageManifest effectiveManifest = manifest;
+    bool usedEmbeddedFallback = false;
+    std::filesystem::path embeddedRoot;
     // iOS AMFI does not permit loading a newly downloaded native dylib from
     // Application Support, even when its CMS is signed with the app's team
     // certificate. The mobile host embeds the trusted baseline providers in
-    // its signed bundle; use that copy as the execution path while retaining
-    // the package store for manifests, versions and hashes.
+    // its signed bundle. If an ACTIVE package advances beyond that baseline,
+    // the signed embedded manifest is authoritative for the executable runtime
+    // actually being loaded; otherwise a metadata update could disable every
+    // command in the older, still-valid provider via a version mismatch.
     if (handle == nullptr) {
         const char* bundleRoot = std::getenv("MOSAIC_RUNTIME_PROVIDER_BUNDLE_ROOT");
         if (bundleRoot != nullptr && bundleRoot[0] != '\0') {
             std::error_code bundleEc;
-            const auto embeddedRoot = std::filesystem::weakly_canonical(
+            embeddedRoot = std::filesystem::weakly_canonical(
                 std::filesystem::path(bundleRoot) / manifest.packageID, bundleEc);
             const auto embeddedPath = std::filesystem::weakly_canonical(
                 embeddedRoot / artifact.entryLibrary, bundleEc);
             if (!bundleEc && !embeddedPath.empty() &&
                 std::filesystem::exists(embeddedPath, bundleEc) && !bundleEc) {
                 handle = dlopen(embeddedPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+                usedEmbeddedFallback = handle != nullptr;
             }
         }
     }
@@ -311,14 +319,35 @@ core::Status DynamicRuntimeAdapter::load(const RuntimePackageManifest& manifest,
         dlclose(handle);
         return core::Status::error(core::StatusCode::Unsupported, "runtime provider ABI mismatch");
     }
-    if (manifest.packageID != provider->provider_id || manifest.version != provider->runtime_version) {
+    if (usedEmbeddedFallback) {
+        const auto embeddedManifestPath = embeddedRoot / "manifest.txt";
+        std::ifstream manifestStream(embeddedManifestPath, std::ios::binary);
+        std::ostringstream manifestBuffer;
+        if (!manifestStream || !(manifestBuffer << manifestStream.rdbuf())) {
+            dlclose(handle);
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "embedded runtime manifest missing");
+        }
+        RuntimePackageManifest embeddedManifest;
+        const auto embeddedStatus = parseRuntimePackageManifest(manifestBuffer.str(), embeddedManifest);
+        if (!embeddedStatus || embeddedManifest.packageID != manifest.packageID) {
+            dlclose(handle);
+            return core::Status::error(core::StatusCode::IntegrityFailure,
+                                       "embedded runtime manifest identity mismatch");
+        }
+        effectiveManifest = std::move(embeddedManifest);
+    }
+    if (effectiveManifest.packageID != provider->provider_id ||
+        effectiveManifest.version != provider->runtime_version) {
         dlclose(handle);
-        return core::Status::error(core::StatusCode::IntegrityFailure, "runtime provider identity/version mismatch");
+        return core::Status::error(core::StatusCode::IntegrityFailure,
+                                   "runtime provider identity/version mismatch");
     }
     auto library = std::make_shared<ProviderLibrary>();
     library->handle = handle;
     library->provider = provider;
-    out = std::shared_ptr<DynamicRuntimeAdapter>(new DynamicRuntimeAdapter(manifest, std::move(library)));
+    out = std::shared_ptr<DynamicRuntimeAdapter>(
+        new DynamicRuntimeAdapter(std::move(effectiveManifest), std::move(library)));
     return core::Status::ok();
 }
 

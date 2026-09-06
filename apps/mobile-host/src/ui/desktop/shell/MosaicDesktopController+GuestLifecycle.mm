@@ -21,6 +21,7 @@
 #import "MosaicWorkspaceCoordinator.h"
 
 #import <objc/runtime.h>
+#import "MosaicLocalization.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -74,7 +75,7 @@ static const void* kMosaicDesktopWindowClosingKey = &kMosaicDesktopWindowClosing
     self.layer.shadowRadius = focused ? 28.0 : 18.0;
     self.layer.shadowOffset = focused ? CGSizeMake(0.0, 15.0) : CGSizeMake(0.0, 9.0);
     self.titleLabel.textColor = focused ? UIColor.labelColor : UIColor.secondaryLabelColor;
-    self.accessibilityValue = focused ? @"Finestra attiva" : nil;
+    self.accessibilityValue = focused ? MOSAICL(@"desktop.window.active") : nil;
 }
 
 - (void)mosaic_lifecyclePrepareForRemoval {
@@ -185,7 +186,7 @@ static NSString* MOSAICWindowDiagnosticName(MosaicDesktopWindowView* window) {
     MosaicDesktopWindowView* previous = MOSAICFocusedDesktopWindow(self);
     if (previous != nil) [previous mosaic_lifecycleSetFocused:NO];
     MOSAICSetFocusedDesktopWindow(self, nil);
-    self.activeContextLabel.text = @"Desktop";
+    self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     [self mosaic_lifecyclePropagateNoGuestFocus];
 
     if (previous != nil) {
@@ -342,7 +343,7 @@ static NSString* MOSAICWindowDiagnosticName(MosaicDesktopWindowView* window) {
         MOSAICSetFocusedDesktopWindow(self, nil);
         [self mosaic_lifecycleFocusFrontmostWindowExcluding:window];
     } else if (MOSAICFocusedDesktopWindow(self) == nil) {
-        self.activeContextLabel.text = @"Desktop";
+        self.activeContextLabel.text = MOSAICL(@"appearance.section.desktop");
     }
 
     // Experience subclasses persist both the live-window journal and the list
