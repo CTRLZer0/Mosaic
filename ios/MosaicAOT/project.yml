@@ -46,6 +46,18 @@ targetTemplates:
         embed: true
       - target: MosaicMacOSCompat
         embed: true
+      - target: MosaicApplicationServicesCompat
+        embed: true
+      - target: MosaicCoreWLANCompat
+        embed: true
+      - target: MosaicOpenDirectoryCompat
+        embed: true
+      - target: MosaicScreenCaptureKitCompat
+        embed: true
+      - target: MosaicSecurityInterfaceCompat
+        embed: true
+      - target: MosaicServiceManagementCompat
+        embed: true
       - target: MosaicDiskArbitrationCompat
         embed: true
       - target: MosaicForceFeedbackCompat
@@ -439,6 +451,104 @@ targets:
         SKIP_INSTALL: YES
         CODE_SIGNING_ALLOWED: NO
         OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,Foundation -Wl,-reexport_framework,QuartzCore -Wl,-reexport_framework,MosaicAppKitCompat
+  MosaicApplicationServicesCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/appkit/MosaicApplicationServicesCompat.c
+      - path: .build/generated-shims/M1.generated.m
+    dependencies:
+      - target: MosaicCarbonCompat
+    settings:
+      base:
+        PRODUCT_NAME: M1
+        LD_DYLIB_INSTALL_NAME: "@rpath/M1.framework/M1"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicApplicationServicesCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -Wl,-reexport_framework,M2 -framework M2 -framework CoreFoundation
+
+  MosaicCoreWLANCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/network/MosaicCoreWLANCompat.m
+      - path: .build/generated-shims/M3.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: M3
+        LD_DYLIB_INSTALL_NAME: "@rpath/M3.framework/M3"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicCoreWLANCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicOpenDirectoryCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/directory/MosaicOpenDirectoryCompat.m
+      - path: .build/generated-shims/M7.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: M7
+        LD_DYLIB_INSTALL_NAME: "@rpath/M7.framework/M7"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicOpenDirectoryCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicScreenCaptureKitCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/media/MosaicScreenCaptureKitCompat.m
+      - path: .build/generated-shims/MA.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MA
+        LD_DYLIB_INSTALL_NAME: "@rpath/MA.framework/MA"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicScreenCaptureKitCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicSecurityInterfaceCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/security/MosaicSecurityInterfaceCompat.m
+      - path: .build/generated-shims/MB.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MB
+        LD_DYLIB_INSTALL_NAME: "@rpath/MB.framework/MB"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicSecurityInterfaceCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
+  MosaicServiceManagementCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/system/MosaicServiceManagementCompat.c
+      - path: .build/generated-shims/MD.generated.m
+    settings:
+      base:
+        PRODUCT_NAME: MD
+        LD_DYLIB_INSTALL_NAME: "@rpath/MD.framework/MD"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.mosaic.Mobile.MosaicServiceManagementCompat
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        OTHER_LDFLAGS: $(inherited) -framework Foundation
+
   MosaicDiskArbitrationCompat:
     type: framework
     platform: iOS

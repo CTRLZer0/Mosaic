@@ -1,0 +1,10 @@
+/*
+ * Mosaic — dedicated macOS compatibility provider.
+ * Copyright (C) 2026 Mosaic contributors.
+ * License: GNU Affero General Public License v3.0
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+#import <Foundation/Foundation.h>
+@interface SFCertificatePanel : NSObject @end
+@implementation SFCertificatePanel @end

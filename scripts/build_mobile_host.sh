@@ -412,10 +412,6 @@ xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -o /tmp/mosaic_universal_access_compat.o
 xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
     -miphoneos-version-min=17.4 \
-    "$ROOT/src/compatibility/shims/ios/appkit/MosaicApplicationServicesCompat.c" \
-    -o /tmp/mosaic_application_services_compat.o
-xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
-    -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/appkit/MosaicAppleSystemInfoCompat.c" \
     -o /tmp/mosaic_apple_system_info_compat.o
 xcrun clang -x c -c -isysroot "$SDK_PATH" -arch arm64 \
@@ -645,9 +641,23 @@ prepare_runner_aliases() {
             # MVB is an authoritative ViewBridge provider target.
             continue
         elif [ "$alias" = M1 ]; then
-            make_reexport_alias "$alias" M2 "dev.mosaic.Mobile.Alias.$alias" \
-                "@rpath/$alias.framework/$alias" \
-                /tmp/mosaic_application_services_compat.o
+            # M1 now owns the ApplicationServices fallback ABI as an Xcode target.
+            continue
+        elif [ "$alias" = M3 ]; then
+            # M3 owns CoreWLAN directly.
+            continue
+        elif [ "$alias" = M7 ]; then
+            # M7 owns OpenDirectory directly.
+            continue
+        elif [ "$alias" = MA ]; then
+            # MA owns ScreenCaptureKit directly.
+            continue
+        elif [ "$alias" = MB ]; then
+            # MB owns SecurityInterface directly.
+            continue
+        elif [ "$alias" = MD ]; then
+            # MD owns ServiceManagement directly.
+            continue
         elif [ "$alias" = MJ ]; then
             make_reexport_alias "$alias" CoreServices "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \

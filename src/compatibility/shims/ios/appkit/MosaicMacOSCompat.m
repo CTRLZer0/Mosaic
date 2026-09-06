@@ -47,125 +47,10 @@ int MosaicSwiftNSApplicationMain(int argc, const char* argv[]) {
     @interface name : NSObject @end \
     @implementation name @end
 
-MOSAIC_STUB_CLASS(CWWiFiClient)
-MOSAIC_STUB_CLASS(ODNode)
-MOSAIC_STUB_CLASS(ODQuery)
-MOSAIC_STUB_CLASS(ODRecord)
-MOSAIC_STUB_CLASS(ODSession)
-MOSAIC_STUB_CLASS(SCContentFilter)
-MOSAIC_STUB_CLASS(SCContentSharingPicker)
-MOSAIC_STUB_CLASS(SCScreenshotManager)
-MOSAIC_STUB_CLASS(SCShareableContent)
-MOSAIC_STUB_CLASS(SCStream)
-MOSAIC_STUB_CLASS(SCStreamConfiguration)
-MOSAIC_STUB_CLASS(SFCertificatePanel)
 
 #define MOSAIC_STUB_FUNCTION(name) \
     __attribute__((visibility("default"))) uintptr_t name(void) { return 0; }
 
-// iOS guests cannot obtain macOS Accessibility trust. Returning false keeps
-// the desktop feature disabled without presenting a permission prompt while
-// preserving the exact C ABI expected by the guest framework.
-__attribute__((used, visibility("default")))
-Boolean AXIsProcessTrustedWithOptions(CFDictionaryRef options) {
-    (void)options;
-    return 0;
-}
-
-__attribute__((used, visibility("default")))
-CFStringRef kAXTrustedCheckOptionPrompt = CFSTR("AXTrustedCheckOptionPrompt");
-
-typedef struct MosaicIconRefOpaque* MosaicIconRef;
-
-__attribute__((used, visibility("default")))
-int32_t GetIconRef(int16_t volumeReference, uint32_t creator, uint32_t iconType,
-                   MosaicIconRef* iconRef) {
-    (void)volumeReference;
-    (void)creator;
-    (void)iconType;
-    if (iconRef != NULL) {
-        *iconRef = NULL;
-    }
-    return -43; // fnfErr: the optional macOS icon service is unavailable on iOS.
-}
-
-__attribute__((used, visibility("default")))
-int32_t ReleaseIconRef(MosaicIconRef iconRef) {
-    (void)iconRef;
-    return 0;
-}
-
-MOSAIC_STUB_FUNCTION(AXObserverAddNotification)
-MOSAIC_STUB_FUNCTION(AXObserverCreateWithInfoCallback)
-MOSAIC_STUB_FUNCTION(AXObserverGetRunLoopSource)
-MOSAIC_STUB_FUNCTION(AXTextMarkerCreate)
-MOSAIC_STUB_FUNCTION(AXTextMarkerGetBytePtr)
-MOSAIC_STUB_FUNCTION(AXTextMarkerGetLength)
-MOSAIC_STUB_FUNCTION(AXTextMarkerGetTypeID)
-MOSAIC_STUB_FUNCTION(AXTextMarkerRangeCopyEndMarker)
-MOSAIC_STUB_FUNCTION(AXTextMarkerRangeCopyStartMarker)
-MOSAIC_STUB_FUNCTION(AXTextMarkerRangeCreate)
-MOSAIC_STUB_FUNCTION(AXTextMarkerRangeGetTypeID)
-MOSAIC_STUB_FUNCTION(AXUIElementCopyActionNames)
-MOSAIC_STUB_FUNCTION(AXUIElementCopyAttributeNames)
-MOSAIC_STUB_FUNCTION(AXUIElementCopyAttributeValue)
-MOSAIC_STUB_FUNCTION(AXUIElementCopyParameterizedAttributeNames)
-MOSAIC_STUB_FUNCTION(AXUIElementCopyParameterizedAttributeValue)
-MOSAIC_STUB_FUNCTION(AXUIElementCreateApplication)
-MOSAIC_STUB_FUNCTION(AXUIElementGetTypeID)
-MOSAIC_STUB_FUNCTION(AXUIElementPerformAction)
-MOSAIC_STUB_FUNCTION(AXUIElementSetAttributeValue)
-MOSAIC_STUB_FUNCTION(AXValueCreate)
-MOSAIC_STUB_FUNCTION(AXValueGetType)
-MOSAIC_STUB_FUNCTION(AXValueGetTypeID)
-MOSAIC_STUB_FUNCTION(AXValueGetValue)
-MOSAIC_STUB_FUNCTION(GetProcessInformation)
-MOSAIC_STUB_FUNCTION(PMCopyPageFormat)
-MOSAIC_STUB_FUNCTION(PMCopyPrintSettings)
-MOSAIC_STUB_FUNCTION(PMCreatePageFormatWithPMPaper)
-MOSAIC_STUB_FUNCTION(PMGetAdjustedPageRect)
-MOSAIC_STUB_FUNCTION(PMGetAdjustedPaperRect)
-MOSAIC_STUB_FUNCTION(PMGetOrientation)
-MOSAIC_STUB_FUNCTION(PMGetPageFormatPaper)
-MOSAIC_STUB_FUNCTION(PMPageFormatCreateDataRepresentation)
-MOSAIC_STUB_FUNCTION(PMPageFormatCreateWithDataRepresentation)
-MOSAIC_STUB_FUNCTION(PMPaperCreateCustom)
-MOSAIC_STUB_FUNCTION(PMPaperGetHeight)
-MOSAIC_STUB_FUNCTION(PMPaperGetMargins)
-MOSAIC_STUB_FUNCTION(PMPaperGetPPDPaperName)
-MOSAIC_STUB_FUNCTION(PMPaperGetWidth)
-MOSAIC_STUB_FUNCTION(PMPrintSettingsCreateDataRepresentation)
-MOSAIC_STUB_FUNCTION(PMPrintSettingsCreateWithDataRepresentation)
-MOSAIC_STUB_FUNCTION(PMPrintSettingsSetJobName)
-MOSAIC_STUB_FUNCTION(PMPrintSettingsSetValue)
-MOSAIC_STUB_FUNCTION(PMPrinterCreateFromPrinterID)
-MOSAIC_STUB_FUNCTION(PMPrinterGetID)
-MOSAIC_STUB_FUNCTION(PMPrinterGetIndexedPrinterResolution)
-MOSAIC_STUB_FUNCTION(PMPrinterGetPaperList)
-MOSAIC_STUB_FUNCTION(PMPrinterGetPrinterResolutionCount)
-MOSAIC_STUB_FUNCTION(PMPrinterSetOutputResolution)
-MOSAIC_STUB_FUNCTION(PMRelease)
-MOSAIC_STUB_FUNCTION(PMSessionBeginCGDocumentNoDialog)
-MOSAIC_STUB_FUNCTION(PMSessionBeginPageNoDialog)
-MOSAIC_STUB_FUNCTION(PMSessionCopyDestinationFormat)
-MOSAIC_STUB_FUNCTION(PMSessionCopyDestinationLocation)
-MOSAIC_STUB_FUNCTION(PMSessionEndDocumentNoDialog)
-MOSAIC_STUB_FUNCTION(PMSessionEndPageNoDialog)
-MOSAIC_STUB_FUNCTION(PMSessionGetCGGraphicsContext)
-MOSAIC_STUB_FUNCTION(PMSessionGetCurrentPrinter)
-MOSAIC_STUB_FUNCTION(PMSessionGetDestinationType)
-MOSAIC_STUB_FUNCTION(PMSessionSetCurrentPMPrinter)
-MOSAIC_STUB_FUNCTION(PMSessionSetDestination)
-MOSAIC_STUB_FUNCTION(PMSessionValidtePageFormat)
-MOSAIC_STUB_FUNCTION(PMSessionValidtePrintSettings)
-MOSAIC_STUB_FUNCTION(PMSetCollate)
-MOSAIC_STUB_FUNCTION(PMSetCopies)
-MOSAIC_STUB_FUNCTION(PMSetDuplex)
-MOSAIC_STUB_FUNCTION(PMSetOrientation)
-MOSAIC_STUB_FUNCTION(SetApplicationIsDaemon)
-MOSAIC_STUB_FUNCTION(TransformProcessType)
-MOSAIC_STUB_FUNCTION(UAZoomChangeFocus)
-MOSAIC_STUB_FUNCTION(UAZoomEnabled)
 
 MOSAIC_STUB_FUNCTION(AEProcessEvent)
 MOSAIC_STUB_FUNCTION(CallNextEventHandler)
@@ -193,7 +78,6 @@ MOSAIC_STUB_FUNCTION(TSMSetDocumentProperty)
 MOSAIC_STUB_FUNCTION(UnregisterEventHotKey)
 
 
-MOSAIC_STUB_FUNCTION(SMJobBless)
 
 
 #define MOSAIC_STUB_CONSTANT(name) \
@@ -201,22 +85,6 @@ MOSAIC_STUB_FUNCTION(SMJobBless)
 
 MOSAIC_STUB_CONSTANT(kTISPropertyInputSourceID);
 MOSAIC_STUB_CONSTANT(kTISPropertyUnicodeKeyLayoutData);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeAllAttributes);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeAltSecurityIdentities);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeMetaRecordName);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeRecordName);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeStandardOnly);
-MOSAIC_STUB_CONSTANT(kODAttributeTypeUniqueID);
-MOSAIC_STUB_CONSTANT(kODRecordTypeGroups);
-MOSAIC_STUB_CONSTANT(kODRecordTypeUsers);
-MOSAIC_STUB_CONSTANT(kSMDomainSystemLaunchd);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoBoundingRect);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoContentRect);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoContentScale);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoDirtyRects);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoPresenterOverlayContentRect);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoScaleFactor);
-MOSAIC_STUB_CONSTANT(SCStreamFrameInfoStatus);
 
 
 // FSEvents is unavailable to an iOS-hosted macOS guest. Flutter only requires

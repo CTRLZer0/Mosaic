@@ -52,6 +52,12 @@ class DesktopProviderContracts(unittest.TestCase):
 
     def test_typed_desktop_services_have_dedicated_providers(self) -> None:
         providers = (
+            ("MosaicApplicationServicesCompat", "M1", "appkit/MosaicApplicationServicesCompat.c", "AXObserverAddNotification", "ApplicationServices"),
+            ("MosaicCoreWLANCompat", "M3", "network/MosaicCoreWLANCompat.m", "CWWiFiClient", "CoreWLAN"),
+            ("MosaicOpenDirectoryCompat", "M7", "directory/MosaicOpenDirectoryCompat.m", "ODNode", "OpenDirectory"),
+            ("MosaicScreenCaptureKitCompat", "MA", "media/MosaicScreenCaptureKitCompat.m", "SCStream", "ScreenCaptureKit"),
+            ("MosaicSecurityInterfaceCompat", "MB", "security/MosaicSecurityInterfaceCompat.m", "SFCertificatePanel", "SecurityInterface"),
+            ("MosaicServiceManagementCompat", "MD", "system/MosaicServiceManagementCompat.c", "SMJobBless", "ServiceManagement"),
             ("MosaicDiskManagementCompat", "MDM", "storage/MosaicDiskManagementCompat.m", "DMManager", "DiskManagement"),
             ("MosaicIconServicesCompat", "MIS", "icons/MosaicIconServicesCompat.m", "ISIcon", "IconServices"),
             ("MosaicOSAnalyticsCompat", "MOA", "diagnostics/MosaicOSAnalyticsCompat.m", "OSALegacyXform", "OSAnalytics"),
@@ -119,12 +125,18 @@ class DesktopProviderContracts(unittest.TestCase):
         self.assertIn('"IOBluetooth": "M6"', audit)
         self.assertIn('"OpenGL": "M8"', audit)
         self.assertIn('"libcups": "ME"', audit)
-        for provider in ("M4", "M5", "M6", "M8", "ME"):
+        for component, provider in (
+            ("ApplicationServices", "M1"), ("Carbon", "M2"), ("CoreWLAN", "M3"),
+            ("DiskArbitration", "M4"), ("ForceFeedback", "M5"), ("IOBluetooth", "M6"),
+            ("OpenDirectory", "M7"), ("OpenGL", "M8"), ("ScreenCaptureKit", "MA"),
+            ("SecurityInterface", "MB"), ("ServiceManagement", "MD"), ("libcups", "ME"),
+        ):
+            self.assertIn(f'"{component}": "{provider}"', audit)
             self.assertNotIn(f'"{provider}": "MC"', audit)
 
         shimgen = (ROOT / "tools/shimgen/shimgen.py").read_text()
         known_shims = shimgen.split("KNOWN_SHIMS = (", 1)[1].split(")", 1)[0]
-        for provider in ("M4", "M5", "M6", "M8", "ME"):
+        for provider in ("M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "MA", "MB", "MD", "ME"):
             self.assertIn(f'"{provider}"', known_shims)
 
 
