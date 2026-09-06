@@ -606,7 +606,9 @@ prepare_runner_aliases() {
             continue
         fi
         if [ "$alias" = M8 ]; then
-            make_reexport_alias "$alias" MC com.apple.opengl
+            # M8 is an authoritative Xcode target, not an MC alias. Its GL/CGL
+            # exports must stay scoped to the canonical OpenGL.framework facade.
+            continue
         elif [ "$alias" = M1 ]; then
             make_reexport_alias "$alias" M2 "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \

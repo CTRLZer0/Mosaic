@@ -38,6 +38,8 @@ targetTemplates:
         embed: true
       - target: MosaicAppKitCompat
         embed: true
+      - target: MosaicOpenGLCompat
+        embed: true
       - target: MosaicVulkanCompat
         embed: true
       - target: MosaicWebGPUCompat
@@ -343,6 +345,25 @@ targets:
           -framework Metal
           -framework IOSurface
           -framework QuartzCore
+  MosaicOpenGLCompat:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../../src/compatibility/shims/ios/graphics/MosaicOpenGLCompat.m
+      - path: .build/generated-shims/M8.generated.m
+        optional: true
+    dependencies:
+      - target: MosaicAppKitCompat
+    settings:
+      base:
+        PRODUCT_NAME: M8
+        LD_DYLIB_INSTALL_NAME: "@rpath/M8.framework/M8"
+        PRODUCT_BUNDLE_IDENTIFIER: com.apple.opengl
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES
+        CODE_SIGNING_ALLOWED: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+
   MosaicVulkanCompat:
     type: framework
     platform: iOS

@@ -189,6 +189,8 @@ if(MOSAIC_BUILD_TESTS)
             tests/runtime_provider_staging_contract.py LABELS runtime packaging)
         mosaic_add_python_contract(qt_qpa_bundle_staging_contracts
             tests/qt_qpa_bundle_staging_contract.py LABELS compatibility graphics qt)
+        mosaic_add_python_contract(opengl_provider_contracts
+            tests/opengl_provider_contract.py LABELS compatibility graphics packaging source-audit)
     else()
         message(WARNING "python3 cannot import Mosaic's required standard-library modules; Python contracts are skipped")
     endif()
