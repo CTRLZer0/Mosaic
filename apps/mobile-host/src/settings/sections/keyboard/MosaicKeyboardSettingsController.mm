@@ -23,7 +23,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = MOSAICL(@"settings.keyboard.title");
-    self.groups = [MOSAICKeyboardGroupOrder() mutableCopy];
+    self.groups = [NSMutableArray arrayWithObject:MOSAICKeyboardGroupModifiers];
+    for (NSString* group in MOSAICKeyboardGroupOrder()) {
+        if (![group isEqualToString:MOSAICKeyboardGroupModifiers]) [self.groups addObject:group];
+    }
     self.navigationItem.rightBarButtonItem = self.editButtonItem;
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(languageDidChange:)
@@ -95,7 +98,7 @@ NS_ASSUME_NONNULL_BEGIN
     cell.detailTextLabel.text = [self detailForGroup:group];
     toggle.on = MOSAICKeyboardGroupEnabled(group);
     toggle.accessibilityIdentifier = group;
-    cell.showsReorderControl = YES;
+    cell.showsReorderControl = ![group isEqualToString:MOSAICKeyboardGroupModifiers];
     return cell;
 }
 
@@ -110,7 +113,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (BOOL)tableView:(UITableView*)tableView canMoveRowAtIndexPath:(NSIndexPath*)indexPath {
     (void)tableView;
-    return indexPath.section == 1;
+    if (indexPath.section != 1) return NO;
+    NSString* group = self.groups[(NSUInteger)indexPath.row];
+    return ![group isEqualToString:MOSAICKeyboardGroupModifiers];
+}
+
+- (NSIndexPath*)tableView:(UITableView*)tableView
+ targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath*)sourceIndexPath
+       toProposedIndexPath:(NSIndexPath*)proposedDestinationIndexPath {
+    (void)tableView;
+    (void)sourceIndexPath;
+    if (proposedDestinationIndexPath.section != 1 || proposedDestinationIndexPath.row == 0) {
+        return [NSIndexPath indexPathForRow:1 inSection:1];
+    }
+    return proposedDestinationIndexPath;
 }
 
 - (void)tableView:(UITableView*)tableView
