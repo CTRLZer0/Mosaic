@@ -15,6 +15,8 @@
 
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicInstalledExecutableLauncher.h"
+#import "MosaicKeyboardAccessoryView.h"
+#import "MosaicKeyboardPreferences.h"
 #import "MosaicTerminalPreferences.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
@@ -186,6 +188,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     std::string _runtimePackageFingerprint;
 }
 @property(nonatomic, strong) UITextView* terminalView;
+@property(nonatomic, strong, nullable) MosaicKeyboardAccessoryView* keyboardAccessory;
 @property(nonatomic, strong) dispatch_queue_t executionQueue;
 @property(nonatomic, strong) NSMutableArray<NSString*>* history;
 @property(nonatomic, assign) NSInteger historyIndex;
@@ -317,6 +320,11 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         NSForegroundColorAttributeName: UIColor.whiteColor,
     };
     [self.view addSubview:self.terminalView];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(keyboardPreferencesChanged:)
+                                               name:MOSAICKeyboardPreferencesDidChangeNotification
+                                             object:nil];
+    [self refreshKeyboardAccessory];
 
     NSLayoutConstraint* bottomConstraint = nil;
     if (@available(iOS 15.0, *)) {
@@ -341,6 +349,35 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self focusInput];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)keyboardPreferencesChanged:(NSNotification*)notification {
+    (void)notification;
+    [self refreshKeyboardAccessory];
+}
+
+- (void)refreshKeyboardAccessory {
+    if (!MOSAICKeyboardAccessoryEnabled()) {
+        self.keyboardAccessory = nil;
+        self.terminalView.inputAccessoryView = nil;
+        [self.terminalView reloadInputViews];
+        return;
+    }
+    if (self.keyboardAccessory == nil) {
+        __weak __typeof__(self) weakSelf = self;
+        self.keyboardAccessory = [[MosaicKeyboardAccessoryView alloc]
+            initWithKeyHandler:^(NSString* identifier, NSUInteger keyCode,
+                                 NSString* characters, NSUInteger modifiers) {
+            [weakSelf handleKeyboardAccessoryIdentifier:identifier keyCode:keyCode
+                                             characters:characters modifiers:modifiers];
+        }];
+    }
+    self.terminalView.inputAccessoryView = self.keyboardAccessory;
+    [self.terminalView reloadInputViews];
 }
 
 - (void)runCommandForAutomation:(NSString*)command
@@ -396,6 +433,78 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         [UIKeyCommand keyCommandWithInput:UIKeyInputDownArrow modifierFlags:0 action:@selector(historyNext)],
         [UIKeyCommand keyCommandWithInput:@"l" modifierFlags:UIKeyModifierCommand action:@selector(focusInput)],
     ];
+}
+
+- (void)insertKeyboardAccessoryText:(NSString*)text {
+    if (self.commandRunning || text.length == 0) return;
+    NSRange selection = self.terminalView.selectedRange;
+    NSUInteger length = self.terminalView.text.length;
+    if (selection.location < self.currentInputStart || NSMaxRange(selection) > length) {
+        selection = NSMakeRange(length, 0);
+    }
+    [self.terminalView.textStorage replaceCharactersInRange:selection withString:text];
+    self.terminalView.selectedRange = NSMakeRange(selection.location + text.length, 0);
+    [self scrollToBottom];
+}
+
+- (void)handleKeyboardAccessoryIdentifier:(NSString*)identifier
+                                  keyCode:(NSUInteger)keyCode
+                               characters:(NSString*)characters
+                                 modifiers:(NSUInteger)modifiers {
+    (void)keyCode;
+    if (self.commandRunning) return;
+    if ([identifier isEqualToString:@"up"]) { [self historyPrevious]; return; }
+    if ([identifier isEqualToString:@"down"]) { [self historyNext]; return; }
+    if ([identifier isEqualToString:@"control.l"]) { [self clearTranscript]; return; }
+    if ([identifier isEqualToString:@"control.c"]) {
+        [self replaceCurrentCommand:@""];
+        [self appendRawText:@"^C\n"];
+        [self appendPrompt];
+        return;
+    }
+
+    NSUInteger length = self.terminalView.text.length;
+    NSRange selection = self.terminalView.selectedRange;
+    if ([identifier isEqualToString:@"home"] ||
+        ([identifier isEqualToString:@"left"] && (modifiers & (1UL << 20)) != 0)) {
+        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"end"] ||
+        ([identifier isEqualToString:@"right"] && (modifiers & (1UL << 20)) != 0)) {
+        self.terminalView.selectedRange = NSMakeRange(length, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"left"]) {
+        NSUInteger position = selection.length > 0 ? selection.location
+            : MAX(self.currentInputStart, selection.location > 0 ? selection.location - 1 : 0);
+        self.terminalView.selectedRange = NSMakeRange(position, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"right"]) {
+        NSUInteger position = selection.length > 0 ? NSMaxRange(selection)
+            : MIN(length, selection.location + 1);
+        self.terminalView.selectedRange = NSMakeRange(position, 0);
+        return;
+    }
+    if ([identifier isEqualToString:@"pageUp"] || [identifier isEqualToString:@"pageDown"]) {
+        CGFloat direction = [identifier isEqualToString:@"pageUp"] ? -1.0 : 1.0;
+        CGPoint offset = self.terminalView.contentOffset;
+        CGFloat maximum = MAX(-self.terminalView.adjustedContentInset.top,
+            self.terminalView.contentSize.height - self.terminalView.bounds.size.height
+                + self.terminalView.adjustedContentInset.bottom);
+        offset.y = MIN(maximum, MAX(-self.terminalView.adjustedContentInset.top,
+            offset.y + direction * self.terminalView.bounds.size.height * 0.8));
+        [self.terminalView setContentOffset:offset animated:YES];
+        return;
+    }
+
+    // The native Mosaic shell is currently command/result based rather than a
+    // PTY stream. Function keys and job-control events are therefore forwarded
+    // only by guest input paths; do not inject fake ANSI bytes into commands.
+    if ([identifier hasPrefix:@"f"] || [identifier isEqualToString:@"escape"] ||
+        [identifier isEqualToString:@"control.d"] || [identifier isEqualToString:@"control.z"]) return;
+    [self insertKeyboardAccessoryText:characters];
 }
 
 - (BOOL)canBecomeFirstResponder { return YES; }

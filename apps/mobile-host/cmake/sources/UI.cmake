@@ -15,6 +15,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/ui/guest/console/MosaicGuestConsoleController+QtWindows.mm
 
     src/ui/shared/controls/MosaicOptionPickerController.mm
+    src/ui/shared/controls/MosaicKeyboardAccessoryView.mm
     src/ui/shared/commands/MosaicCommandPaletteController.mm
     src/ui/shared/activity/MosaicActivityCenter.mm
     src/ui/shared/appearance/MosaicAppleDesignTokens.mm

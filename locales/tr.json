@@ -406,7 +406,8 @@
       "language": "Dil",
       "language_system": "Sistem",
       "language_system_format": "Sistem (%@)",
-      "language_summary": "Mosaic'nin arayüz dilini seçin. Sistem cihazın dilini takip eder."
+      "language_summary": "Mosaic'nin arayüz dilini seçin. Sistem cihazın dilini takip eder.",
+      "keyboard": "Keyboard"
     },
     "icon_style": {
       "colorful": "Renkli",
@@ -633,6 +634,20 @@
     },
     "window": {
       "forward": "İlet"
+    },
+    "keyboard": {
+      "title": "Keyboard",
+      "summary": "Extended keys for terminal and guest apps.",
+      "section_accessory": "Extended Keyboard",
+      "section_layout": "Layout",
+      "footer_accessory": "Mosaic keeps the Apple software keyboard and adds only a system-style accessory row.",
+      "footer_layout": "Turn groups on or off. Tap Edit to drag them into the order you want.",
+      "extended_row": "Extended Keys Row",
+      "extended_row_detail": "Show terminal, navigation, and function keys above the Apple keyboard.",
+      "group_modifiers": "Modifiers",
+      "group_navigation": "Navigation",
+      "group_functions": "Function Keys",
+      "group_terminal": "Terminal"
     }
   },
   "system_app": {

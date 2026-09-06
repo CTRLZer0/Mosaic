@@ -15,6 +15,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/settings/shell/MosaicSettingsSidebarController.mm
     src/settings/shell/MosaicSettingsIconStyle.mm
     src/settings/shell/MosaicResponsiveSettingsController.mm
+    src/settings/sections/keyboard/MosaicKeyboardSettingsController.mm
     src/settings/sections/runtime/MosaicRuntimeSettingsController.mm
     src/settings/sections/storage/MosaicStorageSettingsController.mm
     src/settings/sections/library/MosaicLibrarySettingsController.mm

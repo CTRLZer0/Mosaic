@@ -406,7 +406,8 @@
       "language": "語言",
       "language_system": "系統",
       "language_system_format": "系統 (%@)",
-      "language_summary": "選擇 Mosaic 的介面語言。 系統遵循裝置語言。"
+      "language_summary": "選擇 Mosaic 的介面語言。 系統遵循裝置語言。",
+      "keyboard": "Keyboard"
     },
     "icon_style": {
       "colorful": "多彩",
@@ -633,6 +634,20 @@
     },
     "window": {
       "forward": "轉發"
+    },
+    "keyboard": {
+      "title": "Keyboard",
+      "summary": "Extended keys for terminal and guest apps.",
+      "section_accessory": "Extended Keyboard",
+      "section_layout": "Layout",
+      "footer_accessory": "Mosaic keeps the Apple software keyboard and adds only a system-style accessory row.",
+      "footer_layout": "Turn groups on or off. Tap Edit to drag them into the order you want.",
+      "extended_row": "Extended Keys Row",
+      "extended_row_detail": "Show terminal, navigation, and function keys above the Apple keyboard.",
+      "group_modifiers": "Modifiers",
+      "group_navigation": "Navigation",
+      "group_functions": "Function Keys",
+      "group_terminal": "Terminal"
     }
   },
   "system_app": {

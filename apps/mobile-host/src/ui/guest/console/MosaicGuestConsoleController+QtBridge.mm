@@ -11,6 +11,8 @@
 
 #import "MosaicGuestInputView.h"
 #import "MosaicInputTransport.h"
+#import "MosaicKeyboardAccessoryView.h"
+#import "MosaicKeyboardPreferences.h"
 #import "MosaicRunnerTransport.h"
 
 #import <objc/runtime.h>
@@ -21,7 +23,9 @@ NS_ASSUME_NONNULL_BEGIN
 static const void* kMosaicQtNotificationLeaseKey = &kMosaicQtNotificationLeaseKey;
 static const void* kMosaicQtSoftwareKeyboardEnabledKey = &kMosaicQtSoftwareKeyboardEnabledKey;
 static const void* kMosaicQtInputKeyKey = &kMosaicQtInputKeyKey;
+static const void* kMosaicQtKeyboardAccessoryKey = &kMosaicQtKeyboardAccessoryKey;
 static IMP MosaicOriginalGuestInputViewInputView = NULL;
+static IMP MosaicOriginalGuestInputViewInputAccessoryView = NULL;
 static IMP MosaicOriginalGuestInputViewInsertText = NULL;
 
 @interface MosaicQtNotificationLease : NSObject
@@ -56,6 +60,41 @@ static UIView* MosaicQtGuestInputViewInputView(id self, SEL selector) {
     return MosaicOriginalGuestInputViewInputView != NULL
         ? ((UIView* (*)(id, SEL))MosaicOriginalGuestInputViewInputView)(self, selector)
         : [[UIView alloc] initWithFrame:CGRectZero];
+}
+
+static void MosaicQtSendAccessoryKey(id view, NSUInteger keyCode,
+                                     NSString* characters, NSUInteger modifiers) {
+    NSString* inputKey = objc_getAssociatedObject(view, kMosaicQtInputKeyKey);
+    if (inputKey.length == 0) return;
+    MOSAICGuestInputEvent event = {};
+    event.kind = MOSAICGuestInputKindKeyDown;
+    event.keyCode = (uint32_t)keyCode;
+    event.modifiers = (uint32_t)modifiers;
+    (void)MOSAICSendGuestTypedInputEvent(inputKey, &event, characters ?: @"");
+    event.kind = MOSAICGuestInputKindKeyUp;
+    (void)MOSAICSendGuestTypedInputEvent(inputKey, &event, characters ?: @"");
+}
+
+static UIView* MosaicQtGuestInputViewInputAccessoryView(id self, SEL selector) {
+    NSNumber* enabled = objc_getAssociatedObject(self, kMosaicQtSoftwareKeyboardEnabledKey);
+    if (!enabled.boolValue || !MOSAICKeyboardAccessoryEnabled()) {
+        return MosaicOriginalGuestInputViewInputAccessoryView != NULL
+            ? ((UIView* (*)(id, SEL))MosaicOriginalGuestInputViewInputAccessoryView)(self, selector)
+            : nil;
+    }
+    MosaicKeyboardAccessoryView* accessory = objc_getAssociatedObject(self, kMosaicQtKeyboardAccessoryKey);
+    if (accessory == nil) {
+        __weak id weakView = self;
+        accessory = [[MosaicKeyboardAccessoryView alloc] initWithKeyHandler:^(
+            NSString* identifier, NSUInteger keyCode, NSString* characters, NSUInteger modifiers) {
+            (void)identifier;
+            id strongView = weakView;
+            if (strongView != nil) MosaicQtSendAccessoryKey(strongView, keyCode, characters, modifiers);
+        }];
+        objc_setAssociatedObject(self, kMosaicQtKeyboardAccessoryKey, accessory,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return accessory;
 }
 
 static void MosaicQtSendCommittedText(id view, NSString* text) {
@@ -208,6 +247,11 @@ static void MosaicQtConfigureNotifications(MosaicGuestConsoleController* control
     if (inputViewMethod != NULL) {
         MosaicOriginalGuestInputViewInputView = method_getImplementation(inputViewMethod);
         method_setImplementation(inputViewMethod, (IMP)MosaicQtGuestInputViewInputView);
+    }
+    Method inputAccessoryViewMethod = class_getInstanceMethod(inputViewClass, @selector(inputAccessoryView));
+    if (inputAccessoryViewMethod != NULL) {
+        MosaicOriginalGuestInputViewInputAccessoryView = method_getImplementation(inputAccessoryViewMethod);
+        method_setImplementation(inputAccessoryViewMethod, (IMP)MosaicQtGuestInputViewInputAccessoryView);
     }
     Method insertTextMethod = class_getInstanceMethod(inputViewClass, @selector(insertText:));
     if (insertTextMethod != NULL) {

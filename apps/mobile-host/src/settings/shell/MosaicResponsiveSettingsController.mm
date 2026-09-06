@@ -15,6 +15,7 @@
 #import "MosaicAppleDesignTokens.h"
 #import "MosaicCertificate.h"
 #import "MosaicLibrary.h"
+#import "MosaicKeyboardSettingsController.h"
 #import "MosaicOptionPickerController.h"
 #import "MosaicSettingsController.h"
 #import "MosaicSettingsIconStyle.h"
@@ -129,6 +130,7 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
             @"settings.general.long_press_menu" : @[ @"hand.point.up.left.fill", UIColor.systemOrangeColor ],
             @"settings.general.edit_desktop" : @[ @"rectangle.3.group.fill", UIColor.systemPurpleColor ],
             @"settings.general.terminal_username" : @[ @"terminal.fill", UIColor.systemGrayColor ],
+            @"settings.general.keyboard" : @[ @"keyboard", UIColor.systemGrayColor ],
             @"settings.general.signing_certificate" : @[ @"checkmark.seal.fill", UIColor.systemGreenColor ],
             @"settings.runtime.title" : @[ @"cpu.fill", UIColor.systemOrangeColor ],
             @"settings.general.preference" : @[ @"slider.horizontal.3", UIColor.systemBlueColor ],
@@ -252,6 +254,8 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
                 @[
                     @{ @"titleKey": @"settings.general.terminal_username", @"value": terminalUsername,
                        @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"terminalUsername" },
+                    @{ @"titleKey": @"settings.general.keyboard", @"valueKey": @"settings.keyboard.summary",
+                       @"kind": @(MOSAICResponsiveRowKindPicker), @"action": @"keyboard" },
                 ],
                 @[
                     @{ @"titleKey": @"settings.general.signing_certificate", @"value": certificate,
@@ -484,6 +488,9 @@ static UIImage* MOSAICResponsiveSettingsRowIcon(NSString* rowKey) {
                            values:@[ @0, @1 ] key:kTapActionKey boolSecond:NO];
     } else if ([action isEqualToString:@"terminalUsername"]) {
         [self presentTerminalUsernameEditor];
+    } else if ([action isEqualToString:@"keyboard"]) {
+        MosaicKeyboardSettingsController* keyboard = [[MosaicKeyboardSettingsController alloc] init];
+        [self.navigationController pushViewController:keyboard animated:YES];
     } else if ([action isEqualToString:@"preference"]) {
         [self pushPickerWithTitle:MOSAICL(@"settings.general.preference")
                           options:@[ MOSAICL(@"settings.general.performance"), MOSAICL(@"settings.general.compatibility") ]

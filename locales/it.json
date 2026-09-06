@@ -406,7 +406,8 @@
       "language": "Lingua",
       "language_system": "Sistema",
       "language_system_format": "Sistema (%@)",
-      "language_summary": "Scegli la lingua dell'interfaccia di Mosaic. Il sistema segue la lingua del dispositivo."
+      "language_summary": "Scegli la lingua dell'interfaccia di Mosaic. Il sistema segue la lingua del dispositivo.",
+      "keyboard": "Tastiera"
     },
     "icon_style": {
       "colorful": "Colorato",
@@ -633,6 +634,20 @@
     },
     "window": {
       "forward": "Avanti"
+    },
+    "keyboard": {
+      "title": "Tastiera",
+      "summary": "Tasti estesi per terminale e app guest.",
+      "section_accessory": "Tastiera estesa",
+      "section_layout": "Layout",
+      "footer_accessory": "Mosaic mantiene la tastiera software Apple e aggiunge solo una barra accessoria in stile sistema.",
+      "footer_layout": "Attiva o disattiva i gruppi. Tocca Modifica per trascinarli nell’ordine desiderato.",
+      "extended_row": "Riga tasti estesi",
+      "extended_row_detail": "Mostra tasti terminale, navigazione e funzione sopra la tastiera Apple.",
+      "group_modifiers": "Modificatori",
+      "group_navigation": "Navigazione",
+      "group_functions": "Tasti funzione",
+      "group_terminal": "Terminale"
     }
   },
   "system_app": {

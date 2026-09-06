@@ -298,7 +298,8 @@ static NSUInteger MosaicMacKeyCodeForHIDUsage(NSUInteger usage) {
         case 0x3A: return 122; case 0x3B: return 120; case 0x3C: return 99;
         case 0x3D: return 118; case 0x3E: return 96; case 0x3F: return 97;
         case 0x40: return 98; case 0x41: return 100; case 0x42: return 101;
-        case 0x43: return 109; case 0x44: return 103; case 0x4A: return 115;
+        case 0x43: return 109; case 0x44: return 103; case 0x45: return 111;
+        case 0x4A: return 115;
         case 0x4D: return 121; case 0x4E: return 119; case 0x4F: return 124;
         case 0x50: return 123; case 0x51: return 125; case 0x52: return 126;
         case 0x53: return 71; case 0x54: return 75; case 0x55: return 67;
