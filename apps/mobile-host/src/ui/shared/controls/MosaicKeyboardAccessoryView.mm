@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 #import "MosaicKeyboardAccessoryView.h"
+#import "MosaicClipboardHistory.h"
 #import "MosaicKeyboardPreferences.h"
 #import "MosaicLocalization.h"
 
@@ -17,6 +18,7 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
 @property(nonatomic, copy) MOSAICKeyboardAccessoryKeyHandler keyHandler;
 @property(nonatomic, strong) UIStackView* quickStackView;
 @property(nonatomic, strong) UIButton* groupButton;
+@property(nonatomic, strong) UIButton* clipboardButton;
 @property(nonatomic, strong) UIScrollView* scrollView;
 @property(nonatomic, strong) UIStackView* stackView;
 @property(nonatomic, copy, nullable) NSString* activeGroup;
@@ -55,6 +57,20 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     [_groupButton.heightAnchor constraintEqualToConstant:44.0].active = YES;
     [self addSubview:_groupButton];
 
+    _clipboardButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _clipboardButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _clipboardButton.showsMenuAsPrimaryAction = YES;
+    _clipboardButton.accessibilityIdentifier = @"MosaicKeyboard.clipboardHistory";
+    _clipboardButton.accessibilityLabel = MOSAICL(@"clipboard.history");
+    _clipboardButton.configuration = [UIButtonConfiguration plainButtonConfiguration];
+    _clipboardButton.configuration.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    _clipboardButton.configuration.image = [UIImage systemImageNamed:@"doc.on.clipboard"];
+    _clipboardButton.configuration.contentInsets = NSDirectionalEdgeInsetsMake(5, 8, 5, 8);
+    [_clipboardButton.heightAnchor constraintEqualToConstant:44.0].active = YES;
+    [_clipboardButton.widthAnchor constraintEqualToConstant:44.0].active = YES;
+    [self addSubview:_clipboardButton];
+    [self rebuildClipboardMenu];
+
     _scrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
     _scrollView.translatesAutoresizingMaskIntoConstraints = NO;
     _scrollView.showsHorizontalScrollIndicator = NO;
@@ -76,7 +92,9 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
         [_quickStackView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
         [_groupButton.leadingAnchor constraintEqualToAnchor:_quickStackView.trailingAnchor constant:5.0],
         [_groupButton.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-        [_scrollView.leadingAnchor constraintEqualToAnchor:_groupButton.trailingAnchor constant:2.0],
+        [_clipboardButton.leadingAnchor constraintEqualToAnchor:_groupButton.trailingAnchor constant:2.0],
+        [_clipboardButton.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_scrollView.leadingAnchor constraintEqualToAnchor:_clipboardButton.trailingAnchor constant:2.0],
         [_scrollView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
         [_scrollView.topAnchor constraintEqualToAnchor:self.topAnchor],
         [_scrollView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
@@ -300,6 +318,92 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     }];
 }
 
+- (NSString*)clipboardPreviewForText:(NSString*)text {
+    NSString* preview = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@" ↵ "];
+    preview = [preview stringByReplacingOccurrencesOfString:@"\n" withString:@" ↵ "];
+    preview = [preview stringByReplacingOccurrencesOfString:@"\r" withString:@" ↵ "];
+    preview = [preview stringByReplacingOccurrencesOfString:@"\t" withString:@" ⇥ "];
+    if ([[preview stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] length] == 0) {
+        preview = MOSAICL(@"clipboard.whitespace");
+    }
+    static constexpr NSUInteger kPreviewLimit = 54;
+    if (preview.length > kPreviewLimit) {
+        preview = [[preview substringToIndex:kPreviewLimit - 1] stringByAppendingString:@"…"];
+    }
+    return preview;
+}
+
+- (UIAction*)clipboardActionForText:(NSString*)text {
+    __weak __typeof__(self) weakSelf = self;
+    return [UIAction actionWithTitle:[self clipboardPreviewForText:text]
+                              image:[UIImage systemImageNamed:@"doc.text"]
+                         identifier:nil
+                            handler:^(__kindof UIAction* action) {
+        (void)action;
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil || text.length == 0) return;
+        [MosaicClipboardHistory.sharedHistory useText:text];
+        if (self.keyHandler != nil) {
+            self.keyHandler(@"clipboard.paste", UINT32_MAX, text, 0);
+        }
+        self.activeModifiers = 0;
+        [self updateModifierButtons];
+        [self.selectionFeedback selectionChanged];
+        [self.selectionFeedback prepare];
+    }];
+}
+
+- (NSArray<UIMenuElement*>*)clipboardMenuElements {
+    MosaicClipboardHistory* history = MosaicClipboardHistory.sharedHistory;
+    [history captureCurrentPasteboard];
+    NSArray<NSString*>* items = history.items;
+    NSMutableArray<UIMenuElement*>* elements = [NSMutableArray array];
+    NSUInteger primaryCount = MIN((NSUInteger)8, items.count);
+    for (NSUInteger index = 0; index < primaryCount; ++index) {
+        [elements addObject:[self clipboardActionForText:items[index]]];
+    }
+    if (items.count > primaryCount) {
+        NSMutableArray<UIMenuElement*>* older = [NSMutableArray array];
+        for (NSUInteger index = primaryCount; index < items.count; ++index) {
+            [older addObject:[self clipboardActionForText:items[index]]];
+        }
+        [elements addObject:[UIMenu menuWithTitle:MOSAICL(@"clipboard.older_items")
+                                            image:[UIImage systemImageNamed:@"clock"]
+                                       identifier:nil options:0 children:older]];
+    }
+    if (items.count == 0) {
+        UIAction* empty = [UIAction actionWithTitle:MOSAICL(@"clipboard.empty_history")
+                                             image:[UIImage systemImageNamed:@"clipboard"]
+                                        identifier:nil handler:^(__kindof UIAction* action) { (void)action; }];
+        empty.attributes = UIMenuElementAttributesDisabled;
+        [elements addObject:empty];
+    } else {
+        [elements addObject:[UIMenu menuWithTitle:@"" image:nil identifier:nil
+                                        options:UIMenuOptionsDisplayInline children:@[
+            [UIAction actionWithTitle:MOSAICL(@"clipboard.clear_history")
+                                image:[UIImage systemImageNamed:@"trash"]
+                           identifier:nil
+                              handler:^(__kindof UIAction* action) {
+                (void)action;
+                [MosaicClipboardHistory.sharedHistory clearHistory];
+            }]
+        ]]];
+        ((UIAction*)((UIMenu*)elements.lastObject).children.firstObject).attributes = UIMenuElementAttributesDestructive;
+    }
+    return elements;
+}
+
+- (void)rebuildClipboardMenu {
+    __weak __typeof__(self) weakSelf = self;
+    UIDeferredMenuElement* deferred = [UIDeferredMenuElement elementWithProvider:^(
+        void (^completion)(NSArray<UIMenuElement*>* elements)) {
+        __strong __typeof__(weakSelf) self = weakSelf;
+        completion(self != nil ? [self clipboardMenuElements] : @[]);
+    }];
+    self.clipboardButton.menu = [UIMenu menuWithTitle:MOSAICL(@"clipboard.history")
+                                               image:nil identifier:nil options:0 children:@[deferred]];
+}
+
 - (NSString*)menuTitleForGroup:(NSString*)group {
     if ([group isEqualToString:MOSAICKeyboardGroupNavigation]) return MOSAICL(@"settings.keyboard.group_navigation");
     if ([group isEqualToString:MOSAICKeyboardGroupFunctions]) return MOSAICL(@"settings.keyboard.group_functions");
@@ -409,6 +513,8 @@ static constexpr NSUInteger kMosaicModifierCommand = (1UL << 20);
     }
     [self reloadActiveGroup];
     [self rebuildGroupMenu];
+    self.clipboardButton.accessibilityLabel = MOSAICL(@"clipboard.history");
+    [self rebuildClipboardMenu];
     [self updateModifierButtons];
     [self invalidateIntrinsicContentSize];
 }

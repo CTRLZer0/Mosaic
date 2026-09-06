@@ -93,6 +93,13 @@
       "error_save": "壁紙を保存できません。"
     }
   },
+  "clipboard": {
+    "history": "クリップボード履歴",
+    "empty_history": "クリップボード履歴は空です",
+    "older_items": "古い項目",
+    "clear_history": "履歴を消去",
+    "whitespace": "空白のみ"
+  },
   "common": {
     "application": "アプリケーション",
     "applications": "アプリケーション",

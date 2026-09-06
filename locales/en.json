@@ -93,6 +93,13 @@
       "error_save": "Unable to save the wallpaper."
     }
   },
+  "clipboard": {
+    "history": "Clipboard History",
+    "empty_history": "Clipboard history is empty",
+    "older_items": "Older Items",
+    "clear_history": "Clear History",
+    "whitespace": "Whitespace only"
+  },
   "common": {
     "application": "Application",
     "applications": "Applications",

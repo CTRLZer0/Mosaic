@@ -93,6 +93,13 @@
       "error_save": "Impossible d'enregistrer le fond d'écran."
     }
   },
+  "clipboard": {
+    "history": "Historique du presse-papiers",
+    "empty_history": "L’historique du presse-papiers est vide",
+    "older_items": "Éléments plus anciens",
+    "clear_history": "Effacer l’historique",
+    "whitespace": "Espaces uniquement"
+  },
   "common": {
     "application": "Application",
     "applications": "Applications",

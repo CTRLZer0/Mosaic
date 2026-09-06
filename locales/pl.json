@@ -93,6 +93,13 @@
       "error_save": "Nie można zapisać tapety."
     }
   },
+  "clipboard": {
+    "history": "Historia schowka",
+    "empty_history": "Historia schowka jest pusta",
+    "older_items": "Starsze elementy",
+    "clear_history": "Wyczyść historię",
+    "whitespace": "Tylko białe znaki"
+  },
   "common": {
     "application": "Aplikacja",
     "applications": "Aplikacje",

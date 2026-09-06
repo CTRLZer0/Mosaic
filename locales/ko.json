@@ -93,6 +93,13 @@
       "error_save": "배경화면을 저장할 수 없습니다."
     }
   },
+  "clipboard": {
+    "history": "클립보드 기록",
+    "empty_history": "클립보드 기록이 비어 있습니다",
+    "older_items": "이전 항목",
+    "clear_history": "기록 지우기",
+    "whitespace": "공백만"
+  },
   "common": {
     "application": "신청서",
     "applications": "애플리케이션",

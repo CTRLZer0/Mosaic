@@ -93,6 +93,13 @@
       "error_save": "No se puede guardar el fondo de pantalla."
     }
   },
+  "clipboard": {
+    "history": "Historial del portapapeles",
+    "empty_history": "El historial del portapapeles está vacío",
+    "older_items": "Elementos anteriores",
+    "clear_history": "Borrar historial",
+    "whitespace": "Solo espacios"
+  },
   "common": {
     "application": "Solicitud",
     "applications": "Aplicaciones",

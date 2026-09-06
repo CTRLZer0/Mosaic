@@ -93,6 +93,13 @@
       "error_save": "Das Hintergrundbild konnte nicht gespeichert werden."
     }
   },
+  "clipboard": {
+    "history": "Zwischenablageverlauf",
+    "empty_history": "Der Zwischenablageverlauf ist leer",
+    "older_items": "Ältere Einträge",
+    "clear_history": "Verlauf löschen",
+    "whitespace": "Nur Leerzeichen"
+  },
   "common": {
     "application": "Anwendung",
     "applications": "Anwendungen",

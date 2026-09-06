@@ -93,6 +93,13 @@
       "error_save": "غير قادر على حفظ خلفية الشاشة."
     }
   },
+  "clipboard": {
+    "history": "سجل الحافظة",
+    "empty_history": "سجل الحافظة فارغ",
+    "older_items": "عناصر أقدم",
+    "clear_history": "مسح السجل",
+    "whitespace": "مسافات فقط"
+  },
   "common": {
     "application": "التطبيق",
     "applications": "التطبيقات",

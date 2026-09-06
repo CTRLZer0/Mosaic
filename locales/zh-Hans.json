@@ -93,6 +93,13 @@
       "error_save": "# 无法保存壁纸。"
     }
   },
+  "clipboard": {
+    "history": "剪贴板历史",
+    "empty_history": "剪贴板历史为空",
+    "older_items": "更早的项目",
+    "clear_history": "清除历史记录",
+    "whitespace": "仅空白字符"
+  },
   "common": {
     "application": "应用程序",
     "applications": "应用",

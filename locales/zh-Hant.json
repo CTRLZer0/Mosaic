@@ -93,6 +93,13 @@
       "error_save": "# 無法儲存桌布。"
     }
   },
+  "clipboard": {
+    "history": "剪貼簿記錄",
+    "empty_history": "剪貼簿記錄為空",
+    "older_items": "較舊的項目",
+    "clear_history": "清除記錄",
+    "whitespace": "僅空白字元"
+  },
   "common": {
     "application": "應用程式",
     "applications": "應用",

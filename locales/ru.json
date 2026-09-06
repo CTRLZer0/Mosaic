@@ -93,6 +93,13 @@
       "error_save": "Невозможно сохранить обои."
     }
   },
+  "clipboard": {
+    "history": "История буфера обмена",
+    "empty_history": "История буфера обмена пуста",
+    "older_items": "Более старые элементы",
+    "clear_history": "Очистить историю",
+    "whitespace": "Только пробелы"
+  },
   "common": {
     "application": "Приложение",
     "applications": "Приложения",

@@ -93,6 +93,13 @@
       "error_save": "Impossibile salvare lo sfondo."
     }
   },
+  "clipboard": {
+    "history": "Cronologia appunti",
+    "empty_history": "La cronologia degli appunti è vuota",
+    "older_items": "Elementi precedenti",
+    "clear_history": "Cancella cronologia",
+    "whitespace": "Solo spazi"
+  },
   "common": {
     "application": "Applicazione",
     "applications": "Applicazioni",

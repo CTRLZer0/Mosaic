@@ -93,6 +93,13 @@
       "error_save": "Duvar kağıdı kaydedilemiyor."
     }
   },
+  "clipboard": {
+    "history": "Pano geçmişi",
+    "empty_history": "Pano geçmişi boş",
+    "older_items": "Daha eski öğeler",
+    "clear_history": "Geçmişi temizle",
+    "whitespace": "Yalnızca boşluk"
+  },
   "common": {
     "application": "Uygulama",
     "applications": "Uygulamalar",

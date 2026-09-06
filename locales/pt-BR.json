@@ -93,6 +93,13 @@
       "error_save": "Não foi possível salvar o papel de parede."
     }
   },
+  "clipboard": {
+    "history": "Histórico da área de transferência",
+    "empty_history": "O histórico da área de transferência está vazio",
+    "older_items": "Itens mais antigos",
+    "clear_history": "Limpar histórico",
+    "whitespace": "Apenas espaços"
+  },
   "common": {
     "application": "Aplicação",
     "applications": "Aplicativos",

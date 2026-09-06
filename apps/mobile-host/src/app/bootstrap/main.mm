@@ -33,6 +33,7 @@
 #include <stdlib.h>
 
 #import "MosaicBuiltInAccountProviders.h"
+#import "MosaicClipboardHistory.h"
 #import "MosaicCompatibilityResourceSync.h"
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicEmbeddedExit.h"
@@ -89,6 +90,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     (void)application;
     (void)launchOptions;
     MOSAICInstallLiveLocalizationRefresh();
+    (void)MosaicClipboardHistory.sharedHistory;
     MosaicRegisterBuiltinPresentationThemes();
     [MosaicToolchainRefreshScheduler registerScheduler];
     mosaic_embedded_exit_install();

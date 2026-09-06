@@ -93,6 +93,13 @@
       "error_save": "Kan de achtergrond niet opslaan."
     }
   },
+  "clipboard": {
+    "history": "Klembordgeschiedenis",
+    "empty_history": "De klembordgeschiedenis is leeg",
+    "older_items": "Oudere items",
+    "clear_history": "Geschiedenis wissen",
+    "whitespace": "Alleen witruimte"
+  },
   "common": {
     "application": "Toepassing",
     "applications": "Applicaties",
