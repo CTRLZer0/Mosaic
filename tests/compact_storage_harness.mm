@@ -1,0 +1,80 @@
+#import <Foundation/Foundation.h>
+#import <sys/stat.h>
+#import <unistd.h>
+
+#import "MosaicCompactStorage.h"
+
+static BOOL WritePattern(NSURL* url, NSUInteger bytes, uint8_t seed) {
+    NSMutableData* data = [NSMutableData dataWithLength:bytes];
+    uint8_t* out = static_cast<uint8_t*>(data.mutableBytes);
+    for (NSUInteger i = 0; i < bytes; ++i) out[i] = static_cast<uint8_t>(seed + (i * 131u));
+    return [data writeToURL:url atomically:YES];
+}
+
+static int Fail(NSString* message) {
+    fprintf(stderr, "%s\n", message.UTF8String ?: "compact storage test failure");
+    return 1;
+}
+
+int main(void) {
+    @autoreleasepool {
+        NSFileManager* fm = NSFileManager.defaultManager;
+        NSURL* root = [NSURL fileURLWithPath:[NSTemporaryDirectory()
+            stringByAppendingPathComponent:[@"MosaicCompactHarness-" stringByAppendingString:NSUUID.UUID.UUIDString]]
+                                     isDirectory:YES];
+        NSURL* apps = [root URLByAppendingPathComponent:@"Applications" isDirectory:YES];
+        NSURL* appA = [apps URLByAppendingPathComponent:@"Alpha.app" isDirectory:YES];
+        NSURL* appB = [apps URLByAppendingPathComponent:@"Beta.app" isDirectory:YES];
+        [fm createDirectoryAtURL:appA withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSURL* alpha = [appA URLByAppendingPathComponent:@"payload.bin"];
+        if (!WritePattern(alpha, 1024 * 1024, 17)) return Fail(@"unable to create first fixture payload");
+        chmod(alpha.fileSystemRepresentation, 0755);
+
+        MOSAICCompactStorage* storage = MOSAICCompactStorage.sharedStorage;
+        NSError* error = nil;
+        MOSAICCompactStorageResult* first = [storage compactBundleAtURL:appA applicationsRoot:apps error:&error];
+        if (error != nil) return Fail([@"first compaction failed: " stringByAppendingString:error.description]);
+        if (first.clonedFiles != 0) return Fail(@"first unique payload unexpectedly cloned");
+
+        [fm createDirectoryAtURL:appB withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* beta = [appB URLByAppendingPathComponent:@"payload.bin"];
+        if (!WritePattern(beta, 1024 * 1024, 17)) return Fail(@"unable to create duplicate fixture payload");
+        chmod(beta.fileSystemRepresentation, 0600);
+        NSURL* outside = [root URLByAppendingPathComponent:@"outside.bin"];
+        if (!WritePattern(outside, 8192, 9)) return Fail(@"unable to create outside fixture");
+        NSURL* link = [appB URLByAppendingPathComponent:@"outside-link"];
+        if (symlink(outside.fileSystemRepresentation, link.fileSystemRepresentation) != 0)
+            return Fail(@"unable to create symlink fixture");
+
+        error = nil;
+        MOSAICCompactStorageResult* second = [storage compactBundleAtURL:appB applicationsRoot:apps error:&error];
+        if (error != nil) return Fail([@"second compaction failed: " stringByAppendingString:error.description]);
+        if (second.clonedFiles != 1 || second.estimatedSavedBytes < 1024 * 1024)
+            return Fail(@"duplicate payload was not APFS-cloned");
+
+        struct stat betaStat{};
+        if (lstat(beta.fileSystemRepresentation, &betaStat) != 0 || (betaStat.st_mode & 0777) != 0600)
+            return Fail(@"destination metadata was not preserved");
+        struct stat linkStat{};
+        if (lstat(link.fileSystemRepresentation, &linkStat) != 0 || !S_ISLNK(linkStat.st_mode))
+            return Fail(@"symlink was modified by compact storage");
+
+        int fd = open(beta.fileSystemRepresentation, O_WRONLY);
+        if (fd < 0) return Fail(@"unable to open cloned destination for CoW check");
+        const uint8_t changed = 0xee;
+        if (pwrite(fd, &changed, 1, 0) != 1) { close(fd); return Fail(@"CoW write failed"); }
+        close(fd);
+        NSData* alphaData = [NSData dataWithContentsOfURL:alpha options:NSDataReadingMappedIfSafe error:nil];
+        if (alphaData.length == 0 || static_cast<const uint8_t*>(alphaData.bytes)[0] == changed)
+            return Fail(@"clone mutation leaked into the source file");
+
+        NSURL* index = [[apps URLByAppendingPathComponent:@".mosaic-compact" isDirectory:YES]
+            URLByAppendingPathComponent:@"index-v1.plist"];
+        if (![fm fileExistsAtPath:index.path]) return Fail(@"rebuildable compact index was not written");
+
+        [fm removeItemAtURL:root error:nil];
+        puts("mosaic compact storage harness passed");
+        return 0;
+    }
+}

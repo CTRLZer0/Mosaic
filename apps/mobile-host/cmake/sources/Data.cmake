@@ -12,6 +12,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/packaging/signing/MosaicCertificate.mm
 
     src/library/core/MosaicLibrary.mm
+    src/library/storage/MosaicCompactStorage.mm
     src/library/sources/MosaicSourceManagementController.mm
     src/library/ui/MosaicAppDetailSheet.mm
 

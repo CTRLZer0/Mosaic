@@ -1,0 +1,46 @@
+/*
+ * Mosaic — compact application storage.
+ * Copyright (C) 2026 Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Keeps .app bundles as ordinary directories and regular files while using
+ * APFS copy-on-write clones to share identical file payloads transparently.
+ */
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
+
+@interface MOSAICCompactStorageResult : NSObject
+@property(nonatomic, readonly) NSUInteger filesScanned;
+@property(nonatomic, readonly) NSUInteger eligibleFiles;
+@property(nonatomic, readonly) NSUInteger clonedFiles;
+@property(nonatomic, readonly) NSUInteger hashFailures;
+@property(nonatomic, readonly) NSUInteger cloneFailures;
+@property(nonatomic, readonly) uint64_t logicalBytesScanned;
+@property(nonatomic, readonly) uint64_t eligibleBytes;
+/// Logical payload bytes now backed by APFS clones. This is an estimate of
+/// physical savings because APFS does not expose exclusive-block accounting.
+@property(nonatomic, readonly) uint64_t estimatedSavedBytes;
+@end
+
+@interface MOSAICCompactStorage : NSObject
++ (instancetype)sharedStorage;
+
+/// Deduplicates regular files inside `bundleURL` using APFS clones of verified
+/// SHA-256-identical files already under `applicationsRoot`. The bundle keeps
+/// its original directory/file representation and remains directly mmap-able.
+/// Per-file optimization failures are non-fatal and reported in the result.
+- (MOSAICCompactStorageResult*)compactBundleAtURL:(NSURL*)bundleURL
+                                applicationsRoot:(NSURL*)applicationsRoot
+                                           error:(NSError* _Nullable * _Nullable)error;
+
+/// Removes cache references owned by a deleted bundle. The on-disk index is a
+/// rebuildable optimization cache; deleting it never affects installed apps.
+- (void)forgetBundleAtURL:(NSURL*)bundleURL
+         applicationsRoot:(NSURL*)applicationsRoot;
+
+@end
+
+NS_ASSUME_NONNULL_END
