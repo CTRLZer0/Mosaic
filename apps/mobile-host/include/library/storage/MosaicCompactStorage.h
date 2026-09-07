@@ -16,6 +16,8 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 @property(nonatomic, readonly) NSUInteger filesScanned;
 @property(nonatomic, readonly) NSUInteger eligibleFiles;
 @property(nonatomic, readonly) NSUInteger clonedFiles;
+@property(nonatomic, readonly) NSUInteger exactClonedFiles;
+@property(nonatomic, readonly) NSUInteger deltaClonedFiles;
 @property(nonatomic, readonly) NSUInteger hashFailures;
 @property(nonatomic, readonly) NSUInteger cloneFailures;
 @property(nonatomic, readonly) uint64_t logicalBytesScanned;
@@ -23,6 +25,9 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 /// Logical payload bytes now backed by APFS clones. This is an estimate of
 /// physical savings because APFS does not expose exclusive-block accounting.
 @property(nonatomic, readonly) uint64_t estimatedSavedBytes;
+/// Bytes kept shared specifically by delta clones after changed ranges were
+/// rewritten copy-on-write. Included in `estimatedSavedBytes`.
+@property(nonatomic, readonly) uint64_t deltaSharedBytes;
 @end
 
 @interface MOSAICCompactStorage : NSObject

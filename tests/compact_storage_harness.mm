@@ -87,8 +87,28 @@ int main(void) {
         [storage forgetBundleAtURL:backup applicationsRoot:apps];
         [fm removeItemAtURL:backup error:nil];
 
+        NSURL* appC = [apps URLByAppendingPathComponent:@"Gamma.app" isDirectory:YES];
+        [fm createDirectoryAtURL:appC withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* gamma = [appC URLByAppendingPathComponent:@"payload.bin"];
+        if (!WritePattern(gamma, 1024 * 1024, 17)) return Fail(@"unable to create delta fixture");
+        int gammaFD = open(gamma.fileSystemRepresentation, O_WRONLY | O_CLOEXEC);
+        if (gammaFD < 0) return Fail(@"unable to open delta fixture");
+        uint8_t patch[16 * 1024];
+        memset(patch, 0xa5, sizeof(patch));
+        if (pwrite(gammaFD, patch, sizeof(patch), 512 * 1024) != sizeof(patch)) {
+            close(gammaFD);
+            return Fail(@"unable to patch delta fixture");
+        }
+        close(gammaFD);
+        NSData* gammaBefore = [NSData dataWithContentsOfURL:gamma];
+        MOSAICCompactStorageResult* delta = [storage compactBundleAtURL:appC applicationsRoot:apps error:&error];
+        if (error != nil || delta.deltaClonedFiles != 1 || delta.exactClonedFiles != 0 ||
+            delta.deltaSharedBytes < 900 * 1024) return Fail(@"similar payload did not delta-clone");
+        NSData* gammaAfter = [NSData dataWithContentsOfURL:gamma];
+        if (![gammaBefore isEqualToData:gammaAfter]) return Fail(@"delta clone changed file contents");
+
         NSURL* index = [[apps URLByAppendingPathComponent:@".mosaic-compact" isDirectory:YES]
-            URLByAppendingPathComponent:@"index-v1.plist"];
+            URLByAppendingPathComponent:@"index.plist"];
         if (![fm fileExistsAtPath:index.path]) return Fail(@"rebuildable compact index was not written");
 
         [fm removeItemAtURL:root error:nil];

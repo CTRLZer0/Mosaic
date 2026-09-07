@@ -12,17 +12,26 @@
 #import <fcntl.h>
 #import <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstring>
 
 NSErrorDomain const MOSAICCompactStorageErrorDomain = @"dev.mosaic.compact-storage";
 
 namespace {
 constexpr uint64_t kMinimumCloneBytes = 4096;
+constexpr uint64_t kMinimumDeltaCloneBytes = 256 * 1024;
 constexpr NSUInteger kMaximumAnchorsPerDigest = 4;
+constexpr NSUInteger kDeltaSampleCount = 8;
+constexpr size_t kDeltaSampleBytes = 4096;
+constexpr size_t kDeltaWindowBytes = 256 * 1024;
+constexpr size_t kDeltaGranuleBytes = 16 * 1024;
+constexpr double kMinimumDeltaSimilarity = 0.50;
 NSString* const kIndexDirectoryName = @".mosaic-compact";
-NSString* const kIndexFileName = @"index-v1.plist";
-constexpr NSInteger kIndexVersion = 1;
+NSString* const kIndexFileName = @"index.plist";
+NSString* const kLegacyIndexFileName = @"index-v1.plist";
+constexpr NSInteger kIndexVersion = 2;
 
 enum MOSAICCompactStorageErrorCode : NSInteger {
     MOSAICCompactStorageErrorInvalidRoot = 1,
@@ -132,17 +141,30 @@ NSURL* IndexURL(NSURL* root) {
     return [IndexDirectoryURL(root) URLByAppendingPathComponent:kIndexFileName];
 }
 
-NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(NSURL* root,
-                                                                        BOOL* bootstrapped) {
+NSURL* LegacyIndexURL(NSURL* root) {
+    return [IndexDirectoryURL(root) URLByAppendingPathComponent:kLegacyIndexFileName];
+}
+
+NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
+    NSURL* root, BOOL* bootstrapped,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>** familiesOut) {
     if (bootstrapped != nullptr) *bootstrapped = NO;
+    if (familiesOut != nullptr) *familiesOut = [NSMutableDictionary dictionary];
     NSDictionary* plist = [NSDictionary dictionaryWithContentsOfURL:IndexURL(root)];
+    BOOL legacy = NO;
+    if (![plist isKindOfClass:NSDictionary.class]) {
+        plist = [NSDictionary dictionaryWithContentsOfURL:LegacyIndexURL(root)];
+        legacy = [plist isKindOfClass:NSDictionary.class];
+    }
     if (![plist isKindOfClass:NSDictionary.class] ||
         ![plist[@"version"] isKindOfClass:NSNumber.class] ||
-        [plist[@"version"] integerValue] != kIndexVersion ||
         ![plist[@"anchors"] isKindOfClass:NSDictionary.class]) {
         return [NSMutableDictionary dictionary];
     }
-    if (bootstrapped != nullptr) *bootstrapped = [plist[@"bootstrapped"] boolValue];
+    const NSInteger version = [plist[@"version"] integerValue];
+    if ((!legacy && version != kIndexVersion) || (legacy && version != 1))
+        return [NSMutableDictionary dictionary];
+    if (bootstrapped != nullptr) *bootstrapped = !legacy && [plist[@"bootstrapped"] boolValue];
 
     NSMutableDictionary* result = [NSMutableDictionary dictionary];
     [(NSDictionary*)plist[@"anchors"] enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL* stop) {
@@ -157,10 +179,28 @@ NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(NSURL* r
         }
         if (paths.count > 0) result[key] = paths;
     }];
+
+    if (familiesOut != nullptr && [plist[@"families"] isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary* families = [NSMutableDictionary dictionary];
+        [(NSDictionary*)plist[@"families"] enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL* stop) {
+            (void)stop;
+            if (![key isKindOfClass:NSString.class] || !SafeRelativePath(key) ||
+                ![value isKindOfClass:NSArray.class]) return;
+            NSMutableArray* paths = [NSMutableArray arrayWithCapacity:kMaximumAnchorsPerDigest];
+            for (id rawPath in (NSArray*)value) {
+                if (paths.count >= kMaximumAnchorsPerDigest) break;
+                if ([rawPath isKindOfClass:NSString.class] && SafeRelativePath(rawPath) &&
+                    ![paths containsObject:rawPath]) [paths addObject:rawPath];
+            }
+            if (paths.count > 0) families[key] = paths;
+        }];
+        *familiesOut = families;
+    }
     return result;
 }
 
 BOOL SaveAnchors(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+                 NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
                  NSURL* root, NSError** error) {
     NSError* directoryError = nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:IndexDirectoryURL(root)
@@ -174,6 +214,7 @@ BOOL SaveAnchors(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anc
         @"version": @(kIndexVersion),
         @"bootstrapped": @YES,
         @"anchors": anchors,
+        @"families": families ?: @{},
     };
     NSError* serializationError = nil;
     NSData* data = [NSPropertyListSerialization dataWithPropertyList:plist
@@ -189,6 +230,7 @@ BOOL SaveAnchors(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anc
         if (error != nullptr) *error = writeError;
         return NO;
     }
+    [NSFileManager.defaultManager removeItemAtURL:LegacyIndexURL(root) error:nil];
     return YES;
 }
 
@@ -199,6 +241,30 @@ void AddAnchor(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* ancho
     if (paths == nil) {
         paths = [NSMutableArray array];
         anchors[digest] = paths;
+    }
+    [paths removeObject:relative];
+    [paths insertObject:relative atIndex:0];
+    while (paths.count > kMaximumAnchorsPerDigest) [paths removeLastObject];
+}
+
+NSString* FamilyKeyForRelativePath(NSString* relative) {
+    if (!SafeRelativePath(relative)) return nil;
+    NSArray<NSString*>* components = relative.pathComponents;
+    if (components.count < 2) return nil;
+    NSString* key = [[components subarrayWithRange:NSMakeRange(1, components.count - 1)]
+        componentsJoinedByString:@"/"];
+    return SafeRelativePath(key) ? key : nil;
+}
+
+void AddFamilyAnchor(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+                     NSString* relative, uint64_t size) {
+    if (size < kMinimumDeltaCloneBytes) return;
+    NSString* family = FamilyKeyForRelativePath(relative);
+    if (family == nil) return;
+    NSMutableArray<NSString*>* paths = families[family];
+    if (paths == nil) {
+        paths = [NSMutableArray array];
+        families[family] = paths;
     }
     [paths removeObject:relative];
     [paths insertObject:relative atIndex:0];
@@ -234,6 +300,212 @@ NSURL* VerifiedCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*
     if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
     if (paths.count == 0) [anchors removeObjectForKey:digest];
     return nil;
+}
+
+BOOL ReadExactAt(int fd, void* buffer, size_t length, off_t offset) {
+    auto* bytes = static_cast<unsigned char*>(buffer);
+    size_t done = 0;
+    while (done < length) {
+        ssize_t count = pread(fd, bytes + done, length - done, offset + static_cast<off_t>(done));
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return NO;
+        done += static_cast<size_t>(count);
+    }
+    return YES;
+}
+
+BOOL WriteExactAt(int fd, const void* buffer, size_t length, off_t offset) {
+    const auto* bytes = static_cast<const unsigned char*>(buffer);
+    size_t done = 0;
+    while (done < length) {
+        ssize_t count = pwrite(fd, bytes + done, length - done, offset + static_cast<off_t>(done));
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return NO;
+        done += static_cast<size_t>(count);
+    }
+    return YES;
+}
+
+BOOL RegularFileSize(NSURL* url, uint64_t* sizeOut) {
+    if (sizeOut != nullptr) *sizeOut = 0;
+    struct stat st{};
+    if (lstat(url.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0)
+        return NO;
+    if (sizeOut != nullptr) *sizeOut = static_cast<uint64_t>(st.st_size);
+    return YES;
+}
+
+double SampleSimilarity(NSURL* candidate, NSURL* original,
+                        uint64_t candidateSize, uint64_t originalSize) {
+    const uint64_t commonSize = std::min(candidateSize, originalSize);
+    const uint64_t largerSize = std::max(candidateSize, originalSize);
+    if (commonSize < kMinimumDeltaCloneBytes || largerSize == 0 ||
+        static_cast<double>(commonSize) / static_cast<double>(largerSize) < 0.75) return 0.0;
+
+    int candidateFD = open(candidate.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int originalFD = open(original.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (candidateFD < 0 || originalFD < 0) {
+        if (candidateFD >= 0) close(candidateFD);
+        if (originalFD >= 0) close(originalFD);
+        return 0.0;
+    }
+
+    std::array<unsigned char, kDeltaSampleBytes> left{};
+    std::array<unsigned char, kDeltaSampleBytes> right{};
+    const uint64_t sampleSpan = commonSize > kDeltaSampleBytes ? commonSize - kDeltaSampleBytes : 0;
+    NSUInteger matching = 0;
+    NSUInteger attempted = 0;
+    for (NSUInteger i = 0; i < kDeltaSampleCount; ++i) {
+        uint64_t offset = kDeltaSampleCount > 1 ? (sampleSpan * i) / (kDeltaSampleCount - 1) : 0;
+        offset &= ~static_cast<uint64_t>(kDeltaSampleBytes - 1);
+        const size_t length = static_cast<size_t>(std::min<uint64_t>(kDeltaSampleBytes, commonSize - offset));
+        if (length == 0) continue;
+        if (!ReadExactAt(candidateFD, left.data(), length, static_cast<off_t>(offset)) ||
+            !ReadExactAt(originalFD, right.data(), length, static_cast<off_t>(offset))) continue;
+        attempted += 1;
+        if (std::memcmp(left.data(), right.data(), length) == 0) matching += 1;
+    }
+    close(candidateFD);
+    close(originalFD);
+    return attempted > 0 ? static_cast<double>(matching) / static_cast<double>(attempted) : 0.0;
+}
+
+NSURL* SimilarCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+                        NSString* currentRelative, uint64_t currentSize,
+                        NSURL* root, NSURL* original) {
+    NSString* family = FamilyKeyForRelativePath(currentRelative);
+    NSMutableArray<NSString*>* paths = family != nil ? families[family] : nil;
+    if (paths.count == 0) return nil;
+    NSMutableIndexSet* stale = [NSMutableIndexSet indexSet];
+    for (NSUInteger index = 0; index < paths.count; ++index) {
+        NSString* relative = paths[index];
+        if ([relative isEqualToString:currentRelative]) continue;
+        NSURL* candidate = URLForRelativePath(relative, root);
+        uint64_t candidateSize = 0;
+        if (candidate == nil || !RegularFileSize(candidate, &candidateSize)) {
+            [stale addIndex:index];
+            continue;
+        }
+        if (candidateSize < kMinimumDeltaCloneBytes) continue;
+        if (SampleSimilarity(candidate, original, candidateSize, currentSize) >= kMinimumDeltaSimilarity) {
+            if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
+            return candidate;
+        }
+    }
+    if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
+    if (paths.count == 0 && family != nil) [families removeObjectForKey:family];
+    return nil;
+}
+
+BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
+                               NSString* expectedDigest, uint64_t* sharedBytesOut) {
+    if (sharedBytesOut != nullptr) *sharedBytesOut = 0;
+    uint64_t candidateSize = 0;
+    uint64_t originalSize = 0;
+    if (!RegularFileSize(candidate, &candidateSize) || !RegularFileSize(original, &originalSize) ||
+        originalSize < kMinimumDeltaCloneBytes) return NO;
+
+    NSURL* parent = original.URLByDeletingLastPathComponent;
+    NSString* temporaryName = [NSString stringWithFormat:@".%@.mosaic-delta-%@",
+        original.lastPathComponent, NSUUID.UUID.UUIDString];
+    NSURL* temporary = [parent URLByAppendingPathComponent:temporaryName];
+    const char* candidatePath = candidate.fileSystemRepresentation;
+    const char* originalPath = original.fileSystemRepresentation;
+    const char* temporaryPath = temporary.fileSystemRepresentation;
+    if (clonefile(candidatePath, temporaryPath, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) != 0) return NO;
+
+    // The candidate may intentionally be read-only. Metadata is restored from
+    // `original` only after all CoW writes complete.
+    if (chmod(temporaryPath, S_IRUSR | S_IWUSR) != 0 ||
+        truncate(temporaryPath, static_cast<off_t>(originalSize)) != 0) {
+        unlink(temporaryPath);
+        return NO;
+    }
+
+    int originalFD = open(originalPath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int temporaryFD = open(temporaryPath, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (originalFD < 0 || temporaryFD < 0) {
+        if (originalFD >= 0) close(originalFD);
+        if (temporaryFD >= 0) close(temporaryFD);
+        unlink(temporaryPath);
+        return NO;
+    }
+    struct stat before{};
+    if (fstat(originalFD, &before) != 0) {
+        close(originalFD); close(temporaryFD); unlink(temporaryPath); return NO;
+    }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA256_CTX sourceDigest{};
+    CC_SHA256_Init(&sourceDigest);
+#pragma clang diagnostic pop
+    std::array<unsigned char, kDeltaWindowBytes> sourceBuffer{};
+    std::array<unsigned char, kDeltaWindowBytes> cloneBuffer{};
+    uint64_t sharedBytes = 0;
+    BOOL ioOK = YES;
+    for (uint64_t offset = 0; offset < originalSize && ioOK; offset += kDeltaWindowBytes) {
+        const size_t length = static_cast<size_t>(std::min<uint64_t>(kDeltaWindowBytes, originalSize - offset));
+        if (!ReadExactAt(originalFD, sourceBuffer.data(), length, static_cast<off_t>(offset)) ||
+            !ReadExactAt(temporaryFD, cloneBuffer.data(), length, static_cast<off_t>(offset))) {
+            ioOK = NO;
+            break;
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        CC_SHA256_Update(&sourceDigest, sourceBuffer.data(), static_cast<CC_LONG>(length));
+#pragma clang diagnostic pop
+
+        for (size_t local = 0; local < length; local += kDeltaGranuleBytes) {
+            const size_t granule = std::min(kDeltaGranuleBytes, length - local);
+            const uint64_t absolute = offset + local;
+            const size_t commonGranule = absolute < candidateSize
+                ? static_cast<size_t>(std::min<uint64_t>(granule, candidateSize - absolute)) : 0;
+            const BOOL equal = std::memcmp(sourceBuffer.data() + local,
+                                           cloneBuffer.data() + local, granule) == 0;
+            if (equal) {
+                sharedBytes += commonGranule;
+                continue;
+            }
+            if (!WriteExactAt(temporaryFD, sourceBuffer.data() + local, granule,
+                              static_cast<off_t>(absolute))) {
+                ioOK = NO;
+                break;
+            }
+        }
+    }
+
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH]{};
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_SHA256_Final(digest, &sourceDigest);
+#pragma clang diagnostic pop
+    struct stat after{};
+    const BOOL sourceStable = fstat(originalFD, &after) == 0 && before.st_dev == after.st_dev &&
+        before.st_ino == after.st_ino && before.st_size == after.st_size &&
+        before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
+        before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec;
+    if (ioOK) ioOK = fsync(temporaryFD) == 0;
+    close(originalFD);
+    close(temporaryFD);
+
+    const NSString* observedDigest = HexDigest(digest, sizeof(digest));
+    const double sharedFraction = originalSize > 0
+        ? static_cast<double>(sharedBytes) / static_cast<double>(originalSize) : 0.0;
+    if (!ioOK || !sourceStable || ![observedDigest isEqualToString:expectedDigest] ||
+        sharedFraction < kMinimumDeltaSimilarity) {
+        unlink(temporaryPath);
+        return NO;
+    }
+
+    const copyfile_flags_t metadataFlags = COPYFILE_METADATA | COPYFILE_NOFOLLOW;
+    if (copyfile(originalPath, temporaryPath, nullptr, metadataFlags) != 0 ||
+        rename(temporaryPath, originalPath) != 0) {
+        unlink(temporaryPath);
+        return NO;
+    }
+    if (sharedBytesOut != nullptr) *sharedBytesOut = sharedBytes;
+    return YES;
 }
 
 BOOL ReplaceFileWithClone(NSURL* candidate, NSURL* original) {
@@ -283,20 +555,24 @@ NSArray<NSURL*>* RegularFilesInBundle(NSURL* bundleURL) {
 }
 
 void RegisterBundle(NSURL* bundleURL, NSURL* root,
-                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors) {
+                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families) {
     for (NSURL* file in RegularFilesInBundle(bundleURL)) {
         @autoreleasepool {
             uint64_t size = 0;
             NSString* digest = SHA256ForRegularFile(file, &size);
             if (digest == nil || size < kMinimumCloneBytes) continue;
             NSString* relative = RelativePathForURL(file, root);
-            if (relative != nil) AddAnchor(anchors, digest, relative);
+            if (relative == nil) continue;
+            AddAnchor(anchors, digest, relative);
+            AddFamilyAnchor(families, relative, size);
         }
     }
 }
 
 void BootstrapExistingApplications(NSURL* root,
-                                   NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors) {
+                                   NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+                                   NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families) {
     NSArray* keys = @[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey];
     NSArray<NSURL*>* children = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root
         includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
@@ -304,7 +580,7 @@ void BootstrapExistingApplications(NSURL* root,
         NSDictionary* values = [child resourceValuesForKeys:keys error:nil];
         if (![values[NSURLIsDirectoryKey] boolValue] || [values[NSURLIsSymbolicLinkKey] boolValue] ||
             ![child.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
-        RegisterBundle(child, root, anchors);
+        RegisterBundle(child, root, anchors, families);
     }
 }
 }  // namespace
@@ -313,11 +589,14 @@ void BootstrapExistingApplications(NSURL* root,
 @property(nonatomic, readwrite) NSUInteger filesScanned;
 @property(nonatomic, readwrite) NSUInteger eligibleFiles;
 @property(nonatomic, readwrite) NSUInteger clonedFiles;
+@property(nonatomic, readwrite) NSUInteger exactClonedFiles;
+@property(nonatomic, readwrite) NSUInteger deltaClonedFiles;
 @property(nonatomic, readwrite) NSUInteger hashFailures;
 @property(nonatomic, readwrite) NSUInteger cloneFailures;
 @property(nonatomic, readwrite) uint64_t logicalBytesScanned;
 @property(nonatomic, readwrite) uint64_t eligibleBytes;
 @property(nonatomic, readwrite) uint64_t estimatedSavedBytes;
+@property(nonatomic, readwrite) uint64_t deltaSharedBytes;
 @end
 
 @implementation MOSAICCompactStorageResult
@@ -362,8 +641,10 @@ void BootstrapExistingApplications(NSURL* root,
     __block NSError* operationError = nil;
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped);
-        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors);
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        if (families == nil) families = [NSMutableDictionary dictionary];
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families);
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
 
         for (NSURL* file in RegularFilesInBundle(bundleURL)) {
@@ -392,23 +673,42 @@ void BootstrapExistingApplications(NSURL* root,
                     continue;
                 }
 
+                BOOL compacted = NO;
                 NSURL* candidate = VerifiedCandidate(anchors, digest, size, relative,
                                                      applicationsRoot, verified);
                 if (candidate != nil) {
                     if (ReplaceFileWithClone(candidate, file)) {
                         result.clonedFiles += 1;
+                        result.exactClonedFiles += 1;
                         result.estimatedSavedBytes += size;
                         verified[relative] = digest;
+                        compacted = YES;
                     } else {
                         result.cloneFailures += 1;
                     }
                 }
+                if (!compacted && size >= kMinimumDeltaCloneBytes) {
+                    NSURL* similar = SimilarCandidate(families, relative, size, applicationsRoot, file);
+                    if (similar != nil) {
+                        uint64_t sharedBytes = 0;
+                        if (ReplaceFileWithDeltaClone(similar, file, digest, &sharedBytes)) {
+                            result.clonedFiles += 1;
+                            result.deltaClonedFiles += 1;
+                            result.deltaSharedBytes += sharedBytes;
+                            result.estimatedSavedBytes += sharedBytes;
+                            verified[relative] = digest;
+                        } else {
+                            result.cloneFailures += 1;
+                        }
+                    }
+                }
                 AddAnchor(anchors, digest, relative);
+                AddFamilyAnchor(families, relative, size);
             }
         }
 
         NSError* indexError = nil;
-        if (!SaveAnchors(anchors, applicationsRoot, &indexError)) {
+        if (!SaveAnchors(anchors, families, applicationsRoot, &indexError)) {
             operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
                 [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
                                            indexError.localizedDescription ?: @"unknown error"]);
@@ -436,11 +736,13 @@ void BootstrapExistingApplications(NSURL* root,
     __block NSError* operationError = nil;
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped);
-        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors);
-        RegisterBundle(bundleURL, applicationsRoot, anchors);
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        if (families == nil) families = [NSMutableDictionary dictionary];
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families);
+        RegisterBundle(bundleURL, applicationsRoot, anchors, families);
         NSError* indexError = nil;
-        saved = SaveAnchors(anchors, applicationsRoot, &indexError);
+        saved = SaveAnchors(anchors, families, applicationsRoot, &indexError);
         if (!saved) operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
             [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
                                        indexError.localizedDescription ?: @"unknown error"]);
@@ -457,7 +759,9 @@ void BootstrapExistingApplications(NSURL* root,
 
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped);
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        if (families == nil) families = [NSMutableDictionary dictionary];
         NSArray<NSString*>* digests = anchors.allKeys.copy;
         for (NSString* digest in digests) {
             NSMutableArray<NSString*>* paths = anchors[digest];
@@ -471,8 +775,21 @@ void BootstrapExistingApplications(NSURL* root,
             if (owned.count > 0) [paths removeObjectsAtIndexes:owned];
             if (paths.count == 0) [anchors removeObjectForKey:digest];
         }
+        NSArray<NSString*>* familyKeys = families.allKeys.copy;
+        for (NSString* family in familyKeys) {
+            NSMutableArray<NSString*>* paths = families[family];
+            NSIndexSet* owned = [paths indexesOfObjectsPassingTest:^BOOL(NSString* path,
+                                                                         NSUInteger index,
+                                                                         BOOL* stop) {
+                (void)index;
+                (void)stop;
+                return [path isEqualToString:bundleRelative] || [path hasPrefix:prefix];
+            }];
+            if (owned.count > 0) [paths removeObjectsAtIndexes:owned];
+            if (paths.count == 0) [families removeObjectForKey:family];
+        }
         NSError* ignored = nil;
-        SaveAnchors(anchors, applicationsRoot, &ignored);
+        SaveAnchors(anchors, families, applicationsRoot, &ignored);
     });
 }
 

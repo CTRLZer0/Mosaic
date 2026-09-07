@@ -617,8 +617,10 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             NSLog(@"[MosaicCompactStorage] %@ imported without full compaction: %@",
                   bundleName, compactError.localizedDescription);
         } else if (compactResult.clonedFiles > 0) {
-            NSLog(@"[MosaicCompactStorage] %@: cloned %lu files, ~%llu payload bytes shared",
+            NSLog(@"[MosaicCompactStorage] %@: cloned %lu files (%lu exact, %lu delta), ~%llu payload bytes shared",
                   bundleName, (unsigned long)compactResult.clonedFiles,
+                  (unsigned long)compactResult.exactClonedFiles,
+                  (unsigned long)compactResult.deltaClonedFiles,
                   (unsigned long long)compactResult.estimatedSavedBytes);
         }
         if (backup != nil) {
