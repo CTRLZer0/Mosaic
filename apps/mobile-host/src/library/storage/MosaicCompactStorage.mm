@@ -818,6 +818,17 @@ void CompactBundleWithCatalog(
             result.eligibleFiles += 1;
             result.eligibleBytes += size;
 
+            // A hard-link set already shares physical storage. Replacing just
+            // one pathname with an APFS clone would silently break inode/link
+            // semantics, so keep it intact while still allowing it to seed
+            // future clones for ordinary files.
+            if (st.st_nlink > 1) {
+                AddAnchor(anchors, digest, relative);
+                AddFamilyAnchor(families, relative, size);
+                verified[relative] = digest;
+                continue;
+            }
+
             NSDictionary* sharing = cacheHit ? CurrentSharingRecord(file, relative, records) : nil;
             if (sharing != nil) {
                 CountSharingRecord(sharing, result);

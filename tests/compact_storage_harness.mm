@@ -30,6 +30,8 @@ int main(void) {
         NSURL* alpha = [appA URLByAppendingPathComponent:@"payload.bin"];
         if (!WritePattern(alpha, 1024 * 1024, 17)) return Fail(@"unable to create first fixture payload");
         chmod(alpha.fileSystemRepresentation, 0755);
+        NSURL* hardSeed = [appA URLByAppendingPathComponent:@"hardlink-seed.bin"];
+        if (!WritePattern(hardSeed, 256 * 1024, 29)) return Fail(@"unable to create hard-link seed");
 
         MOSAICCompactStorage* storage = MOSAICCompactStorage.sharedStorage;
         NSError* error = nil;
@@ -46,6 +48,14 @@ int main(void) {
         NSURL* link = [appB URLByAppendingPathComponent:@"outside-link"];
         if (symlink(outside.fileSystemRepresentation, link.fileSystemRepresentation) != 0)
             return Fail(@"unable to create symlink fixture");
+        NSURL* hardA = [appB URLByAppendingPathComponent:@"hard-a.bin"];
+        NSURL* hardB = [appB URLByAppendingPathComponent:@"hard-b.bin"];
+        if (!WritePattern(hardA, 256 * 1024, 29) ||
+            ::link(hardA.fileSystemRepresentation, hardB.fileSystemRepresentation) != 0)
+            return Fail(@"unable to create hard-link fixture");
+        struct stat hardBefore{};
+        if (lstat(hardA.fileSystemRepresentation, &hardBefore) != 0 || hardBefore.st_nlink < 2)
+            return Fail(@"hard-link fixture did not share an inode");
 
         error = nil;
         MOSAICCompactStorageResult* second = [storage compactBundleAtURL:appB applicationsRoot:apps error:&error];
@@ -59,6 +69,13 @@ int main(void) {
         struct stat linkStat{};
         if (lstat(link.fileSystemRepresentation, &linkStat) != 0 || !S_ISLNK(linkStat.st_mode))
             return Fail(@"symlink was modified by compact storage");
+        struct stat hardAAfter{};
+        struct stat hardBAfter{};
+        if (lstat(hardA.fileSystemRepresentation, &hardAAfter) != 0 ||
+            lstat(hardB.fileSystemRepresentation, &hardBAfter) != 0 ||
+            hardAAfter.st_ino != hardBAfter.st_ino || hardAAfter.st_ino != hardBefore.st_ino ||
+            hardAAfter.st_nlink < 2 || hardBAfter.st_nlink < 2)
+            return Fail(@"compact storage broke hard-link topology");
 
         int fd = open(beta.fileSystemRepresentation, O_WRONLY);
         if (fd < 0) return Fail(@"unable to open cloned destination for CoW check");
