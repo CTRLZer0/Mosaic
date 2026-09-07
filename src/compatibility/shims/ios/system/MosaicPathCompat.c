@@ -130,11 +130,88 @@ static const char* mosaicGuestRoot(void) {
     return root;
 }
 
+static int mosaicTranslatePrivateAlias(const char* path,
+                                       const char* guestKey,
+                                       const char* nativeKey,
+                                       char* storage,
+                                       size_t storageCapacity,
+                                       const char** translatedOut) {
+    if (path == NULL || guestKey == NULL || nativeKey == NULL || translatedOut == NULL) return 0;
+    const char* guest = mosaicSandboxConfigValue(guestKey);
+    const char* native = mosaicSandboxConfigValue(nativeKey);
+    if (guest == NULL || native == NULL || guest[0] != '/' || native[0] != '/') return 0;
+    if (mosaicSandboxFastPathWithin(path, native)) {
+        *translatedOut = path;
+        return 1;
+    }
+    char normalized[PATH_MAX];
+    if (!mosaicNormalizeGuestAbsolute(path, normalized, sizeof(normalized))) {
+        errno = ENAMETOOLONG;
+        *translatedOut = NULL;
+        return 1;
+    }
+    if (!mosaicSandboxFastPathWithin(normalized, guest)) return 0;
+    const size_t guestLength = strlen(guest);
+    const char* suffix = normalized + guestLength;
+    const size_t nativeLength = strlen(native);
+    const size_t suffixLength = strlen(suffix);
+    if (nativeLength + suffixLength + 1 > storageCapacity) {
+        errno = ENAMETOOLONG;
+        *translatedOut = NULL;
+        return 1;
+    }
+    memcpy(storage, native, nativeLength);
+    memcpy(storage + nativeLength, suffix, suffixLength + 1);
+    *translatedOut = storage;
+    return 1;
+}
+
+static const char* mosaicGuestAliasFromNative(const char* nativePath,
+                                               const char* guestKey,
+                                               const char* nativeKey,
+                                               char* storage,
+                                               size_t storageCapacity) {
+    const char* guest = mosaicSandboxConfigValue(guestKey);
+    const char* native = mosaicSandboxConfigValue(nativeKey);
+    if (nativePath == NULL || guest == NULL || native == NULL ||
+        guest[0] != '/' || native[0] != '/' || !mosaicSandboxFastPathWithin(nativePath, native)) return NULL;
+    const size_t nativeLength = strlen(native);
+    const char* suffix = nativePath + nativeLength;
+    const size_t guestLength = strlen(guest);
+    const size_t suffixLength = strlen(suffix);
+    if (guestLength + suffixLength + 1 > storageCapacity) return NULL;
+    memcpy(storage, guest, guestLength);
+    memcpy(storage + guestLength, suffix, suffixLength + 1);
+    return storage;
+}
+
 static const char* mosaicTranslatePath(const char* path,
                                        char* storage,
                                        size_t storageCapacity) {
-    if (path == NULL || path[0] != '/' || mosaicPathIsNativeSystem(path) ||
-        mosaicPathIsNativeRuntime(path)) return path;
+    if (path == NULL || path[0] != '/') return path;
+    const char* privatePath = NULL;
+    if (mosaicSandboxFastPathWithin(path, "/private/tmp")) {
+        const char* nativeTmp = mosaicSandboxConfigValue("MOSAIC_SANDBOX_TEMP_ROOT");
+        if (nativeTmp != NULL && nativeTmp[0] == '/') {
+            const char* suffix = path + strlen("/private/tmp");
+            const size_t nativeLength = strlen(nativeTmp);
+            const size_t suffixLength = strlen(suffix);
+            if (nativeLength + suffixLength + 1 > storageCapacity) {
+                errno = ENAMETOOLONG;
+                return NULL;
+            }
+            memcpy(storage, nativeTmp, nativeLength);
+            memcpy(storage + nativeLength, suffix, suffixLength + 1);
+            return storage;
+        }
+    }
+    if (mosaicTranslatePrivateAlias(path, "MOSAIC_GUEST_CACHE", "MOSAIC_GUEST_CACHE_NATIVE",
+                                    storage, storageCapacity, &privatePath) ||
+        mosaicTranslatePrivateAlias(path, "MOSAIC_GUEST_HOME", "MOSAIC_GUEST_HOME_NATIVE",
+                                    storage, storageCapacity, &privatePath) ||
+        mosaicTranslatePrivateAlias(path, "MOSAIC_GUEST_TMPDIR", "MOSAIC_SANDBOX_TEMP_ROOT",
+                                    storage, storageCapacity, &privatePath)) return privatePath;
+    if (mosaicPathIsNativeSystem(path) || mosaicPathIsNativeRuntime(path)) return path;
     const char* root = mosaicGuestRoot();
     if (root == NULL || root[0] != '/') return path;
     const size_t rootLength = strlen(root);
@@ -158,6 +235,14 @@ static const char* mosaicTranslatePath(const char* path,
 
 static const char* mosaicGuestPathFromNative(const char* nativePath) {
     if (nativePath == NULL) return NULL;
+    static _Thread_local char privateGuestPath[PATH_MAX];
+    const char* alias = mosaicGuestAliasFromNative(nativePath, "MOSAIC_GUEST_CACHE",
+        "MOSAIC_GUEST_CACHE_NATIVE", privateGuestPath, sizeof(privateGuestPath));
+    if (alias == NULL) alias = mosaicGuestAliasFromNative(nativePath, "MOSAIC_GUEST_HOME",
+        "MOSAIC_GUEST_HOME_NATIVE", privateGuestPath, sizeof(privateGuestPath));
+    if (alias == NULL) alias = mosaicGuestAliasFromNative(nativePath, "MOSAIC_GUEST_TMPDIR",
+        "MOSAIC_SANDBOX_TEMP_ROOT", privateGuestPath, sizeof(privateGuestPath));
+    if (alias != NULL) return alias;
     const char* root = mosaicGuestRoot();
     if (root == NULL || root[0] != '/') return nativePath;
     const size_t rootLength = strlen(root);

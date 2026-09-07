@@ -100,6 +100,45 @@ BOOL SafeEnvironmentToken(const char* raw, NSString** output) {
     return YES;
 }
 
+BOOL SafeSandboxEntryID(id raw, NSString** output) {
+    if (![raw isKindOfClass:NSString.class] || output == nullptr) return NO;
+    NSString* value = (NSString*)raw;
+    if (value.length == 0 || value.length > 160) return NO;
+    NSCharacterSet* allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
+    if ([value rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return NO;
+    *output = value;
+    return YES;
+}
+
+NSArray<NSDictionary<NSString*, NSString*>*>* PrecompiledSandboxCapabilities(
+    MOSAICSandboxPermissionStore* store, NSString* bundleIdentifier) {
+    if (store == nil || bundleIdentifier.length == 0) return @[];
+    static NSSet<NSString*>* operations;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Executable-code permissions intentionally remain brokered one operation
+        // at a time. Writable storage must never acquire ambient W+X authority.
+        operations = [NSSet setWithArray:@[
+            @"read", @"metadata", @"write", @"create", @"mkdir", @"chmod"
+        ]];
+    });
+    NSMutableArray* result = [NSMutableArray array];
+    for (MOSAICSandboxPermissionRule* rule in
+         [store persistentRulesForBundleIdentifier:bundleIdentifier]) {
+        if (!rule.allowed || ![operations containsObject:rule.operation] ||
+            rule.resource.length == 0 || rule.resource.length > 4096 ||
+            ![rule.resource hasPrefix:@"/"]) continue;
+        [result addObject:@{
+            @"operation": rule.operation,
+            @"resource": rule.resource,
+            @"scope": MOSAICSandboxResourceScopeName(rule.resourceScope),
+        }];
+        if (result.count >= 128) break; // overflow safely falls back to the broker.
+    }
+    return result;
+}
+
 void ProcessSandboxPermissions(NSURL* directory,
                                NSString* bundleIdentifier,
                                NSString* applicationName,
@@ -264,6 +303,12 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     MOSAICSandboxViolationAction sandboxViolationAction = sandboxStore.violationAction;
     const BOOL sandboxBrokerActive = sandboxMode == MOSAICSandboxEnforcementModeCompatible ||
         sandboxMode == MOSAICSandboxEnforcementModeStrict;
+    NSString* sandboxEntryID = nil;
+    (void)SafeSandboxEntryID(launchOptions[@"sandboxEntryID"], &sandboxEntryID);
+    NSString* sandboxPermissionIdentity = sandboxEntryID.length > 0
+        ? sandboxEntryID : guestBundleIdentifier;
+    NSArray<NSDictionary<NSString*, NSString*>*>* precompiledCapabilities =
+        PrecompiledSandboxCapabilities(sandboxStore, sandboxPermissionIdentity);
 
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
     NSMutableDictionary* requestInfo = [@{
@@ -278,6 +323,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         @"sandboxViolationAction" : MOSAICSandboxViolationActionName(sandboxViolationAction),
         @"sandboxBundleIdentifier" : guestBundleIdentifier,
     } mutableCopy];
+    if (sandboxEntryID.length > 0) requestInfo[@"sandboxEntryID"] = sandboxEntryID;
+    requestInfo[@"sandboxPermissionIdentity"] = sandboxPermissionIdentity;
+    if (precompiledCapabilities.count > 0)
+        requestInfo[@"sandboxCapabilities"] = precompiledCapabilities;
     NSDictionary* terminal = [launchOptions[@"terminal"] isKindOfClass:NSDictionary.class]
         ? launchOptions[@"terminal"] : nil;
     if (terminal != nil) {
@@ -335,7 +384,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
 
     while ([deadline timeIntervalSinceNow] > 0.0) {
         if (sandboxBrokerActive) {
-            ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+            ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                 guestApplicationName, requestID, lease.slotIndex, lease.generation);
         }
         NSData* output = [NSData dataWithContentsOfURL:outputURL];
@@ -418,7 +467,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                     BOOL finalized = NO;
                     while ([streamDeadline timeIntervalSinceNow] > 0.0) {
                         if (sandboxBrokerActive) {
-                            ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+                            ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                                 guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
                         }
                         NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
@@ -496,7 +545,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         BOOL finalized = NO;
                         while ([streamDeadline timeIntervalSinceNow] > 0.0) {
                             if (sandboxBrokerActive) {
-                                ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+                                ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                                     guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
                             }
 #if TARGET_OS_IOS

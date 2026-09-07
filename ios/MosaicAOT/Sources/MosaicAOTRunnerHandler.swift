@@ -132,6 +132,108 @@ private func mosaicRuntimeAliasNormalizedPath(_ path: String) -> String {
     return standardized
 }
 
+private func mosaicSandboxError(_ message: String) -> NSError {
+    NSError(domain: "MosaicAOTSandbox", code: 1,
+            userInfo: [NSLocalizedDescriptionKey: message])
+}
+
+private func mosaicSafeSandboxEntryID(_ value: Any?) -> String? {
+    guard let value = value as? String, !value.isEmpty, value.utf8.count <= 160 else { return nil }
+    let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    guard value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+    return value
+}
+
+private func mosaicPath(_ path: String, isWithin root: String) -> Bool {
+    path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+}
+
+private func mosaicCreateAnchoredDirectory(_ url: URL, parent: URL) throws -> URL {
+    var parentInfo = stat()
+    guard lstat(parent.path, &parentInfo) == 0,
+          (parentInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
+    else { throw mosaicSandboxError("Sandbox parent is not a real directory: \(parent.path)") }
+    let canonicalParent = mosaicCanonicalPath(parent.path)
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+        guard errno == ENOENT else {
+            throw mosaicSandboxError("Cannot inspect sandbox root: \(url.path)")
+        }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+    }
+    guard lstat(url.path, &info) == 0,
+          (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR)
+    else { throw mosaicSandboxError("Sandbox root is not a real directory: \(url.path)") }
+    let canonicalChild = mosaicCanonicalPath(url.path)
+    guard mosaicPath(canonicalChild, isWithin: canonicalParent), canonicalChild != canonicalParent else {
+        throw mosaicSandboxError("Sandbox root escaped its parent: \(url.path)")
+    }
+    return URL(fileURLWithPath: canonicalChild, isDirectory: true)
+}
+
+private func mosaicHexPath(_ path: String) -> String {
+    path.utf8.map { String(format: "%02x", $0) }.joined()
+}
+
+private func mosaicResolveSandboxCapabilityResource(
+    _ logical: String, vfsRoot: URL,
+    guestHome: String, dataRoot: URL,
+    guestCache: String, cacheRoot: URL,
+    guestTemp: String, tempRoot: URL
+) -> (String, Bool)? {
+    let logicalComponents = (logical as NSString).pathComponents
+    guard logical.hasPrefix("/"), logical.utf8.count <= 4096,
+          !logicalComponents.contains(".."), !logicalComponents.contains(".")
+    else { return nil }
+    func alias(_ guest: String, _ native: URL) -> String? {
+        guard mosaicPath(logical, isWithin: guest) else { return nil }
+        let suffix = String(logical.dropFirst(guest.count))
+        return native.path + suffix
+    }
+    if let value = alias(guestCache, cacheRoot) { return (value, false) }
+    if let value = alias(guestHome, dataRoot) { return (value, false) }
+    if let value = alias(guestTemp, tempRoot) { return (value, false) }
+    for nativePrefix in ["/System", "/usr/lib", "/dev", "/private/etc"] {
+        if mosaicPath(logical, isWithin: nativePrefix) { return (logical, false) }
+    }
+    return (vfsRoot.appendingPathComponent(String(logical.dropFirst())).path, true)
+}
+
+private func mosaicCompileSandboxCapabilities(
+    _ raw: Any?, vfsRoot: URL,
+    guestHome: String, dataRoot: URL,
+    guestCache: String, cacheRoot: URL,
+    guestTemp: String, tempRoot: URL
+) -> String {
+    guard let entries = raw as? [[String: String]], entries.count <= 128 else { return "" }
+    let allowedOperations: Set<String> = ["read", "metadata", "write", "create", "mkdir", "chmod"]
+    let canonicalVFS = mosaicCanonicalPath(vfsRoot.path)
+    var records: [String] = []
+    for entry in entries {
+        guard let operation = entry["operation"], allowedOperations.contains(operation),
+              let resource = entry["resource"],
+              let scope = entry["scope"], scope == "exact" || scope == "subtree",
+              let resolved = mosaicResolveSandboxCapabilityResource(
+                resource, vfsRoot: vfsRoot,
+                guestHome: guestHome, dataRoot: dataRoot,
+                guestCache: guestCache, cacheRoot: cacheRoot,
+                guestTemp: guestTemp, tempRoot: tempRoot)
+        else { continue }
+        var lexicalInfo = stat()
+        guard lstat(resolved.0, &lexicalInfo) == 0,
+              (lexicalInfo.st_mode & mode_t(S_IFMT)) != mode_t(S_IFLNK)
+        else { continue } // non-existing/symlink resources remain brokered.
+        let canonical = mosaicCanonicalPath(resolved.0)
+        if resolved.1 && !mosaicPath(canonical, isWithin: canonicalVFS) { continue }
+        var anchor = stat()
+        guard lstat(canonical, &anchor) == 0 else { continue }
+        if scope == "subtree" && (anchor.st_mode & mode_t(S_IFMT)) != mode_t(S_IFDIR) { continue }
+        let scopeCode = scope == "subtree" ? "t" : "e"
+        records.append("\(operation),\(scopeCode),\(UInt64(anchor.st_dev)),\(UInt64(anchor.st_ino)),\(mosaicHexPath(canonical))")
+    }
+    return records.joined(separator: ";")
+}
+
 private func mosaicLCMainEntryPoint(
     from imageHeader: UnsafePointer<mach_header>,
     slide: Int
@@ -298,28 +400,114 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     forSecurityApplicationGroupIdentifier: "group.dev.mosaic.vfs"
                 ) {
                     let vfsRoot = vfsContainer.appendingPathComponent("MosaicVFS", isDirectory: true)
-                    let guestHome = vfsRoot.appendingPathComponent("AppData/Home", isDirectory: true)
-                    let guestTmp = vfsRoot.appendingPathComponent("tmp", isDirectory: true)
-                    try FileManager.default.createDirectory(
-                        at: guestHome, withIntermediateDirectories: true
-                    )
-                    try FileManager.default.createDirectory(
-                        at: guestTmp, withIntermediateDirectories: true
-                    )
+                    // Disabled and Audit preserve the pre-sandbox filesystem layout exactly.
+                    // Compatible/Strict opt into Mosaic's per-entry VFS tenancy boundary.
+                    let sandboxActive = sandboxMode == "compatible" || sandboxMode == "strict"
+                    let managedEntryID = mosaicSafeSandboxEntryID(request["sandboxEntryID"])
+                    if request["sandboxEntryID"] != nil && managedEntryID == nil {
+                        throw mosaicSandboxError("Invalid sandbox library entry identity.")
+                    }
+
+                    let guestHome: URL
+                    let guestTmp: URL
+                    var guestCacheNative: URL? = nil
+                    var guestHomePath: String? = nil
+                    var guestCachePath: String? = nil
+                    let guestTmpPath = "/tmp"
+
+                    if sandboxActive {
+                        let appDataRoot = try mosaicCreateAnchoredDirectory(
+                            vfsRoot.appendingPathComponent("AppData", isDirectory: true),
+                            parent: vfsRoot
+                        )
+                        setenv("MOSAIC_SANDBOX_APPDATA_ROOT", appDataRoot.path, 1)
+                        let privateRoot: URL
+                        if let managedEntryID {
+                            privateRoot = try mosaicCreateAnchoredDirectory(
+                                appDataRoot.appendingPathComponent(managedEntryID, isDirectory: true),
+                                parent: appDataRoot
+                            )
+                            setenv("MOSAIC_SANDBOX_OWN_APPDATA_ROOT", privateRoot.path, 1)
+                        } else {
+                            unsetenv("MOSAIC_SANDBOX_OWN_APPDATA_ROOT")
+                            guard let safeRequestID = mosaicSafeSandboxEntryID(requestID) else {
+                                throw mosaicSandboxError("Invalid generation transport identity.")
+                            }
+                            let runnerRoot = try mosaicCreateAnchoredDirectory(
+                                groupURL.appendingPathComponent("MosaicRunner", isDirectory: true),
+                                parent: groupURL
+                            )
+                            let ephemeralRoot = try mosaicCreateAnchoredDirectory(
+                                runnerRoot.appendingPathComponent("EphemeralAppData", isDirectory: true),
+                                parent: runnerRoot
+                            )
+                            privateRoot = try mosaicCreateAnchoredDirectory(
+                                ephemeralRoot.appendingPathComponent(safeRequestID, isDirectory: true),
+                                parent: ephemeralRoot
+                            )
+                        }
+
+                        guestHome = try mosaicCreateAnchoredDirectory(
+                            privateRoot.appendingPathComponent("Data", isDirectory: true),
+                            parent: privateRoot
+                        )
+                        let cacheRoot = try mosaicCreateAnchoredDirectory(
+                            privateRoot.appendingPathComponent("Cache", isDirectory: true),
+                            parent: privateRoot
+                        )
+                        guestTmp = try mosaicCreateAnchoredDirectory(
+                            privateRoot.appendingPathComponent("Temp", isDirectory: true),
+                            parent: privateRoot
+                        )
+                        try FileManager.default.createDirectory(
+                            at: guestHome.appendingPathComponent("Library", isDirectory: true),
+                            withIntermediateDirectories: true
+                        )
+
+                        let logicalHome = "/Users/admin"
+                        let logicalCache = logicalHome + "/Library/Caches"
+                        guestHomePath = logicalHome
+                        guestCachePath = logicalCache
+                        guestCacheNative = cacheRoot
+                        setenv("MOSAIC_GUEST_ROOT", vfsRoot.path, 1)
+                        setenv("MOSAIC_GUEST_HOME", logicalHome, 1)
+                        setenv("MOSAIC_GUEST_HOME_NATIVE", guestHome.path, 1)
+                        setenv("MOSAIC_GUEST_CACHE", logicalCache, 1)
+                        setenv("MOSAIC_GUEST_CACHE_NATIVE", cacheRoot.path, 1)
+                        setenv("MOSAIC_GUEST_TMPDIR", guestTmpPath, 1)
+                        setenv("MOSAIC_SANDBOX_DATA_ROOT", guestHome.path, 1)
+                        setenv("MOSAIC_SANDBOX_CACHE_ROOT", cacheRoot.path, 1)
+                        setenv("MOSAIC_SANDBOX_TEMP_ROOT", guestTmp.path, 1)
+                        let compiledCapabilities = mosaicCompileSandboxCapabilities(
+                            request["sandboxCapabilities"], vfsRoot: vfsRoot,
+                            guestHome: logicalHome, dataRoot: guestHome,
+                            guestCache: logicalCache, cacheRoot: cacheRoot,
+                            guestTemp: guestTmpPath, tempRoot: guestTmp
+                        )
+                        setenv("MOSAIC_SANDBOX_CAPABILITIES_V1", compiledCapabilities, 1)
+                    } else {
+                        // Preserve the exact pre-sandbox backing used by Disabled/Audit.
+                        guestHome = vfsRoot.appendingPathComponent("AppData/Home", isDirectory: true)
+                        guestTmp = vfsRoot.appendingPathComponent("tmp", isDirectory: true)
+                        try FileManager.default.createDirectory(at: guestHome, withIntermediateDirectories: true)
+                        try FileManager.default.createDirectory(at: guestTmp, withIntermediateDirectories: true)
+                        for key in [
+                            "MOSAIC_GUEST_ROOT", "MOSAIC_GUEST_HOME", "MOSAIC_GUEST_HOME_NATIVE",
+                            "MOSAIC_GUEST_CACHE", "MOSAIC_GUEST_CACHE_NATIVE", "MOSAIC_GUEST_TMPDIR",
+                            "MOSAIC_SANDBOX_DATA_ROOT", "MOSAIC_SANDBOX_CACHE_ROOT",
+                            "MOSAIC_SANDBOX_TEMP_ROOT", "MOSAIC_SANDBOX_APPDATA_ROOT",
+                            "MOSAIC_SANDBOX_OWN_APPDATA_ROOT", "MOSAIC_SANDBOX_CAPABILITIES_V1"
+                        ] { unsetenv(key) }
+                    }
+
                     setenv("MOSAIC_CLI_ROOT", vfsRoot.path, 1)
                     setenv("MOSAIC_VFS", "1", 1)
                     setenv("MOSAIC_VFS_MOUNT", "/Files", 1)
-                    // Foundation and SourceKit live in the native iOS process and
-                    // do not necessarily call through Mosaic's interposed POSIX
-                    // symbols. Give them real app-group paths while Mosaic still
-                    // round-trips POSIX paths through MOSAIC_CLI_ROOT.
                     setenv("HOME", guestHome.path, 1)
                     setenv("TMPDIR", guestTmp.path + "/", 1)
 
                     // Non-Apple TLS stacks cannot enumerate iPadOS trust anchors.
                     // The host publishes its signed PEM snapshot under /Files.
-                    // Preserve an explicit guest override, otherwise expose the
-                    // stable VFS path understood by common Rust/Node/Python tools.
                     let guestCABundle = "/Files/.mosaic/ssl/ca-bundle.pem"
                     for key in [
                         "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE", "NODE_EXTRA_CA_CERTS",
@@ -329,6 +517,20 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
 
                     func nativeVFSPath(for argument: String) -> String? {
+                        if sandboxActive {
+                            func privateAlias(_ guestPrefix: String, _ nativeRoot: URL) -> String? {
+                                guard mosaicPath(argument, isWithin: guestPrefix) else { return nil }
+                                return nativeRoot.path + String(argument.dropFirst(guestPrefix.count))
+                            }
+                            if let logicalCache = guestCachePath, let cacheRoot = guestCacheNative,
+                               let value = privateAlias(logicalCache, cacheRoot) { return value }
+                            if let logicalHome = guestHomePath,
+                               let value = privateAlias(logicalHome, guestHome) { return value }
+                            if let value = privateAlias(guestTmpPath, guestTmp) { return value }
+                            if mosaicPath(argument, isWithin: "/private/tmp") {
+                                return guestTmp.path + String(argument.dropFirst("/private/tmp".count))
+                            }
+                        }
                         let isVFSPath =
                             argument == "/Files" || argument.hasPrefix("/Files/") ||
                             argument == "/Shared" || argument.hasPrefix("/Shared/") ||

@@ -17,6 +17,8 @@
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRuntime.h"
 #import "MosaicLocalization.h"
+#import "MosaicLibrary.h"
+#import "MosaicSandboxPermissions.h"
 
 #include <mosaic/compatibility/CompatibilityAnalyzer.h>
 #include <mosaic/compatibility/ShimRegistry.h>
@@ -168,11 +170,20 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
         return result;
     }
 
+    NSMutableDictionary<NSString*, id>* trustedOptions =
+        launchOptions != nil ? [launchOptions mutableCopy] : [NSMutableDictionary dictionary];
+    // Security identity is derived from the Library, never accepted from a caller-supplied
+    // launch option. This prevents a non-library/internal launch from selecting another
+    // application's AppData capability root.
+    [trustedOptions removeObjectForKey:@"sandboxEntryID"];
+    MOSAICLibraryEntry* libraryEntry = [MOSAICLibraryManager.sharedManager entryForBundlePath:bundlePath];
+    if (libraryEntry.entryID.length > 0) trustedOptions[@"sandboxEntryID"] = libraryEntry.entryID;
+
     return MOSAICLaunchPreparedGuestInRunner(
         preparedBundle,
         lease,
         validatedArguments,
-        launchOptions ?: @{},
+        trustedOptions,
         startedAt,
         outputHandler,
         terminationHandler);
