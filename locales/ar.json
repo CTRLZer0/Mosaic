@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "ستتم إزالة الصور المعدة لجميع التطبيقات في الخلفية. لا يتم تعديل الحزم الأصلية وبيانات التطبيق.",
       "footer": {
         "usage": "يتم حساب استخدام التخزين من لقطة مكتبة مستقرة خارج الموضوع الرئيسي.",
+        "compact_storage": "يحافظ Compact Storage على حزم .app كملفات عادية بينما يشارك APFS الكتل المتطابقة والمتشابهة بشفافية. تعمل عملية التحسين خارج الخيط الرئيسي ولا تغيّر مسارات التطبيقات مطلقًا.",
         "overall": "تدير هذه الصفحة مساحة التخزين الإجمالية. بالنسبة إلى خيارات AOT وذاكرة التخزين المؤقت والبيانات وإلغاء التثبيت لكل تطبيق، استخدم الإعدادات > المكتبة."
       },
       "section": {
         "usage": "استخدام التخزين",
+        "compact_storage": "Compact Storage",
         "maintenance": "الصيانة العالمية"
       },
       "installed_applications": "التطبيقات المثبتة",
       "application_bundles": "حزم التطبيقات",
       "calculating": "جارٍ الحساب...",
+      "compact_saved_space": "المساحة المقدّر توفيرها",
+      "exact_clone_savings": "التوفير من النسخ المطابقة",
+      "delta_clone_savings": "التوفير من نسخ دلتا",
+      "optimize_library": "تحسين المكتبة",
+      "optimizing_library": "جارٍ تحسين المكتبة…",
+      "last_optimized_format": "آخر تحسين: %@",
+      "optimization_complete": "تم تحسين المكتبة",
+      "optimization_failed": "فشل التحسين",
+      "optimization_complete_format": "تم فحص %lu تطبيقات، وإنشاء %lu علاقات نسخ جديدة، وإعادة استخدام %lu سجلات Compact Storage موثقة. التوفير الحالي المقدّر: %@.",
       "aot_cache": "AOT ذاكرة التخزين المؤقت",
       "distributed_in_bundles": "موزعة في حزم",
       "cache_cleared": "AOT ذاكرة التخزين المؤقت مسح",

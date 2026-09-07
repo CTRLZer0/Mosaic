@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "모든 애플리케이션에 대해 준비된 이미지는 백그라운드에서 제거됩니다. 원본 번들과 앱 데이터는 수정되지 않습니다.",
       "footer": {
         "usage": "스토리지 사용량은 메인 스레드의 안정적인 라이브러리 스냅샷에서 계산됩니다.",
+        "compact_storage": "Compact Storage는 .app 번들을 일반 파일로 유지하면서 APFS가 동일하거나 유사한 블록을 투명하게 공유하도록 합니다. 최적화는 메인 스레드 밖에서 실행되며 애플리케이션 경로를 변경하지 않습니다.",
         "overall": "이 페이지에서는 전반적인 저장 공간을 관리합니다. AOT, 캐시, 데이터, 앱별 제거 옵션의 경우 설정 > 라이브러리를 사용하세요."
       },
       "section": {
         "usage": "스토리지 사용량",
+        "compact_storage": "Compact Storage",
         "maintenance": "글로벌 유지 관리"
       },
       "installed_applications": "설치된 애플리케이션",
       "application_bundles": "애플리케이션 번들",
       "calculating": "계산 중…",
+      "compact_saved_space": "예상 절약 공간",
+      "exact_clone_savings": "정확한 클론 절약량",
+      "delta_clone_savings": "델타 클론 절약량",
+      "optimize_library": "라이브러리 최적화",
+      "optimizing_library": "라이브러리 최적화 중…",
+      "last_optimized_format": "마지막 최적화: %@",
+      "optimization_complete": "라이브러리 최적화 완료",
+      "optimization_failed": "최적화 실패",
+      "optimization_complete_format": "%lu개의 애플리케이션을 검사하고 %lu개의 새 클론 관계를 만들었으며 %lu개의 검증된 Compact Storage 레코드를 재사용했습니다. 현재 예상 절약 공간: %@.",
       "aot_cache": "AOT 캐시",
       "distributed_in_bundles": "번들로 분산",
       "cache_cleared": "AOT 캐시 삭제됨",

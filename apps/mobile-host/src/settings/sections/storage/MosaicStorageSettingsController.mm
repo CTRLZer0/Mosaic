@@ -16,6 +16,7 @@
 #import "MosaicSettingsIconStyle.h"
 
 #import "MosaicLibrary.h"
+#import "MosaicCompactStorage.h"
 #import "MosaicLibrarySettingsController.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -29,6 +30,8 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
 @property(nonatomic, assign) MOSAICStorageSettingsMode mode;
 @property(nonatomic, assign) BOOL loadingSize;
 @property(nonatomic, assign) uint64_t measuredSize;
+@property(nonatomic, strong, nullable) MOSAICCompactStorageStatistics* compactStatistics;
+@property(nonatomic, assign) BOOL optimizingCompactStorage;
 @property(nonatomic, assign) NSUInteger measurementGeneration;
 @end
 
@@ -105,9 +108,13 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
         for (MOSAICLibraryEntry* entry in entries) {
             size += [manager bundleSizeForEntry:entry];
         }
+        MOSAICCompactStorageStatistics* compactStatistics =
+            [MOSAICCompactStorage.sharedStorage statisticsForApplicationsRoot:manager.applicationsDirectory
+                                                                  error:nil];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != self.measurementGeneration) return;
             self.measuredSize = size;
+            self.compactStatistics = compactStatistics;
             self.loadingSize = NO;
             [self.refreshControl endRefreshing];
             [self.tableView reloadData];
@@ -117,23 +124,32 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
     (void)tableView;
-    return 2;
+    return 3;
 }
 
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)tableView; (void)section;
+    (void)tableView;
+    if (section == 1) return 4;
     return 2;
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
     (void)tableView;
-    return section == 0 ? MOSAICL(@"settings.storage.section.usage") : MOSAICL(@"settings.storage.section.maintenance");
+    if (section == 0) return MOSAICL(@"settings.storage.section.usage");
+    if (section == 1) return MOSAICL(@"settings.storage.section.compact_storage");
+    return MOSAICL(@"settings.storage.section.maintenance");
 }
 
 - (nullable NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    if (section == 0) {
-        return MOSAICL(@"settings.storage.footer.usage");
+    if (section == 0) return MOSAICL(@"settings.storage.footer.usage");
+    if (section == 1) {
+        NSString* base = MOSAICL(@"settings.storage.footer.compact_storage");
+        NSDate* last = self.compactStatistics.lastMaintenanceAt;
+        if (last == nil) return base;
+        return [base stringByAppendingFormat:@"  %@",
+            MOSAICLF(@"settings.storage.last_optimized_format",
+                     [MOSAICLibraryManager formattedDate:last])];
     }
     return MOSAICL(@"settings.storage.footer.overall");
 }
@@ -150,6 +166,12 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
         cell.imageView.image = MOSAICStorageRowIcon(@"square.grid.2x2.fill", UIColor.systemBlueColor);
     } else if ([title isEqualToString:MOSAICL(@"settings.storage.application_bundles")]) {
         cell.imageView.image = MOSAICStorageRowIcon(@"internaldrive.fill", UIColor.systemIndigoColor);
+    } else if ([title isEqualToString:MOSAICL(@"settings.storage.compact_saved_space")]) {
+        cell.imageView.image = MOSAICStorageRowIcon(@"internaldrive.fill", UIColor.systemGreenColor);
+    } else if ([title isEqualToString:MOSAICL(@"settings.storage.exact_clone_savings")]) {
+        cell.imageView.image = MOSAICStorageRowIcon(@"doc.on.doc.fill", UIColor.systemTealColor);
+    } else if ([title isEqualToString:MOSAICL(@"settings.storage.delta_clone_savings")]) {
+        cell.imageView.image = MOSAICStorageRowIcon(@"square.stack.3d.up.fill", UIColor.systemCyanColor);
     } else {
         cell.imageView.image = MOSAICStorageRowIcon(@"bolt.horizontal.circle.fill", UIColor.systemOrangeColor);
     }
@@ -179,6 +201,50 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
         return cell;
     }
 
+    if (indexPath.section == 1) {
+        MOSAICCompactStorageStatistics* stats = self.compactStatistics;
+        NSString* pending = self.loadingSize ? MOSAICL(@"settings.storage.calculating") :
+            [MOSAICLibraryManager formattedSize:0];
+        if (indexPath.row == 0) {
+            return [self valueCellWithTitle:MOSAICL(@"settings.storage.compact_saved_space")
+                                      value:stats != nil
+                                          ? [MOSAICLibraryManager formattedSize:stats.estimatedSavedBytes]
+                                          : pending];
+        }
+        if (indexPath.row == 1) {
+            return [self valueCellWithTitle:MOSAICL(@"settings.storage.exact_clone_savings")
+                                      value:stats != nil
+                                          ? [MOSAICLibraryManager formattedSize:stats.exactSavedBytes]
+                                          : pending];
+        }
+        if (indexPath.row == 2) {
+            return [self valueCellWithTitle:MOSAICL(@"settings.storage.delta_clone_savings")
+                                      value:stats != nil
+                                          ? [MOSAICLibraryManager formattedSize:stats.deltaSavedBytes]
+                                          : pending];
+        }
+        UITableViewCell* optimize = [[UITableViewCell alloc]
+            initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        optimize.textLabel.text = self.optimizingCompactStorage
+            ? MOSAICL(@"settings.storage.optimizing_library")
+            : MOSAICL(@"settings.storage.optimize_library");
+        optimize.textLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+        optimize.textLabel.textColor = self.optimizingCompactStorage
+            ? UIColor.secondaryLabelColor : UIColor.systemBlueColor;
+        optimize.imageView.image = MOSAICStorageRowIcon(@"wand.and.stars", UIColor.systemBlueColor);
+        if (self.optimizingCompactStorage) {
+            UIActivityIndicatorView* spinner = [[UIActivityIndicatorView alloc]
+                initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [spinner startAnimating];
+            optimize.accessoryView = spinner;
+            optimize.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else {
+            optimize.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            optimize.selectionStyle = UITableViewCellSelectionStyleDefault;
+        }
+        return optimize;
+    }
+
     if (indexPath.row == 0) {
         return [self valueCellWithTitle:MOSAICL(@"settings.storage.aot_cache")
                                   value:MOSAICL(@"settings.storage.distributed_in_bundles")];
@@ -195,9 +261,61 @@ static UIImage* MOSAICStorageRowIcon(NSString* symbol, UIColor* color) {
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1 && indexPath.row == 1) {
+    if (indexPath.section == 1 && indexPath.row == 3 && !self.optimizingCompactStorage) {
+        [self optimizeCompactStorageInBackground];
+    } else if (indexPath.section == 2 && indexPath.row == 1) {
         [self confirmClearAOTCache];
     }
+}
+
+- (void)optimizeCompactStorageInBackground {
+    if (self.optimizingCompactStorage) return;
+    self.optimizingCompactStorage = YES;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
+                  withRowAnimation:UITableViewRowAnimationNone];
+
+    MOSAICLibraryManager* manager = MOSAICLibraryManager.sharedManager;
+    NSURL* applicationsRoot = manager.applicationsDirectory;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError* error = nil;
+        MOSAICCompactStorageResult* result =
+            [MOSAICCompactStorage.sharedStorage compactApplicationsRoot:applicationsRoot error:&error];
+        MOSAICCompactStorageStatistics* statistics = error == nil
+            ? [MOSAICCompactStorage.sharedStorage statisticsForApplicationsRoot:applicationsRoot error:nil]
+            : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            strongSelf.optimizingCompactStorage = NO;
+            if (statistics != nil) strongSelf.compactStatistics = statistics;
+            [strongSelf.tableView reloadSections:[NSIndexSet indexSetWithIndex:1]
+                                withRowAnimation:UITableViewRowAnimationAutomatic];
+            if (error != nil) {
+                UIAlertController* failed = [UIAlertController
+                    alertControllerWithTitle:MOSAICL(@"settings.storage.optimization_failed")
+                                     message:error.localizedDescription
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [failed addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
+                                                        style:UIAlertActionStyleDefault handler:nil]];
+                [strongSelf presentViewController:failed animated:YES completion:nil];
+                return;
+            }
+            NSString* saved = [MOSAICLibraryManager formattedSize:statistics.estimatedSavedBytes];
+            NSString* message = MOSAICLF(@"settings.storage.optimization_complete_format",
+                (unsigned long)result.bundlesScanned,
+                (unsigned long)result.clonedFiles,
+                (unsigned long)result.reusedCompactedFiles,
+                saved);
+            UIAlertController* done = [UIAlertController
+                alertControllerWithTitle:MOSAICL(@"settings.storage.optimization_complete")
+                                 message:message
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [done addAction:[UIAlertAction actionWithTitle:MOSAICL(@"common.ok")
+                                                   style:UIAlertActionStyleDefault handler:nil]];
+            [strongSelf presentViewController:done animated:YES completion:nil];
+        });
+    });
 }
 
 - (void)confirmClearAOTCache {

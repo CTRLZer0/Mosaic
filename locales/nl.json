@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "Voorbereide afbeeldingen voor alle toepassingen worden op de achtergrond verwijderd. Originele bundels en app-gegevens worden niet gewijzigd.",
       "footer": {
         "usage": "Het opslaggebruik wordt berekend op basis van een stabiele bibliotheekmomentopname buiten de hoofdthread.",
+        "compact_storage": "Compact Storage houdt .app-bundels als normale bestanden terwijl APFS identieke en vergelijkbare blokken transparant deelt. Optimalisatie draait buiten de hoofdthread en wijzigt nooit applicatiepaden.",
         "overall": "Deze pagina beheert de algehele opslag. Gebruik Instellingen > Bibliotheek voor opties voor AOT, cache, gegevens en verwijdering per app."
       },
       "section": {
         "usage": "Opslaggebruik",
+        "compact_storage": "Compact Storage",
         "maintenance": "Globaal onderhoud"
       },
       "installed_applications": "Geïnstalleerde applicaties",
       "application_bundles": "Applicatiebundels",
       "calculating": "Bezig met berekenen...",
+      "compact_saved_space": "Geschatte ruimtebesparing",
+      "exact_clone_savings": "Besparing door exacte clones",
+      "delta_clone_savings": "Besparing door delta-clones",
+      "optimize_library": "Bibliotheek optimaliseren",
+      "optimizing_library": "Bibliotheek optimaliseren…",
+      "last_optimized_format": "Laatst geoptimaliseerd: %@",
+      "optimization_complete": "Bibliotheek geoptimaliseerd",
+      "optimization_failed": "Optimalisatie mislukt",
+      "optimization_complete_format": "%lu applicaties gescand, %lu nieuwe clone-relaties gemaakt en %lu gevalideerde Compact Storage-records hergebruikt. Geschatte huidige besparing: %@.",
       "aot_cache": "AOT Cache",
       "distributed_in_bundles": "Gedistribueerd in bundels",
       "cache_cleared": "AOT Cache gewist",

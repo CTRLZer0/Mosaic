@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "すべてのアプリケーション用に準備された画像はバックグラウンドで削除されます。 元のバンドルとアプリのデータは変更されません。",
       "footer": {
         "usage": "ストレージ使用量は、メインスレッドからの安定したライブラリのスナップショットから計算されます。",
+        "compact_storage": "Compact Storage は .app バンドルを通常のファイルのまま保持し、APFS が同一または類似するブロックを透過的に共有します。最適化はメインスレッド外で実行され、アプリケーションのパスは変更されません。",
         "overall": "このページはストレージ全体を管理します。 AOT、キャッシュ、データ、アプリごとのアンインストール オプションについては、[設定] > [ライブラリ] を使用します。"
       },
       "section": {
         "usage": "ストレージ使用量",
+        "compact_storage": "Compact Storage",
         "maintenance": "グローバル メンテナンス"
       },
       "installed_applications": "インストールされたアプリケーション",
       "application_bundles": "アプリケーション バンドル",
       "calculating": "計算中…",
+      "compact_saved_space": "推定節約容量",
+      "exact_clone_savings": "完全一致クローンの節約量",
+      "delta_clone_savings": "デルタクローンの節約量",
+      "optimize_library": "ライブラリを最適化",
+      "optimizing_library": "ライブラリを最適化中…",
+      "last_optimized_format": "最終最適化: %@",
+      "optimization_complete": "ライブラリを最適化しました",
+      "optimization_failed": "最適化に失敗しました",
+      "optimization_complete_format": "%lu 個のアプリケーションを解析し、%lu 個の新しいクローン関係を作成、%lu 個の検証済み Compact Storage レコードを再利用しました。現在の推定節約量: %@。",
       "aot_cache": "AOT キャッシュ",
       "distributed_in_bundles": "バンドルで配布",
       "cache_cleared": "AOT キャッシュのクリア",

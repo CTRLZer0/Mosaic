@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "Przygotowane obrazy dla wszystkich aplikacji zostaną usunięte w tle. Oryginalne pakiety i dane aplikacji nie są modyfikowane.",
       "footer": {
         "usage": "Użycie pamięci jest obliczane na podstawie stabilnej migawki biblioteki z głównego wątku.",
+        "compact_storage": "Compact Storage pozostawia pakiety .app jako zwykłe pliki, a APFS przezroczysto współdzieli identyczne i podobne bloki. Optymalizacja działa poza głównym wątkiem i nigdy nie zmienia ścieżek aplikacji.",
         "overall": "Ta strona zarządza ogólną pamięcią masową. W przypadku AOT, opcji dezinstalacji pamięci podręcznej, danych i poszczególnych aplikacji użyj opcji Ustawienia > Biblioteka."
       },
       "section": {
         "usage": "Użycie pamięci masowej",
+        "compact_storage": "Compact Storage",
         "maintenance": "Globalna konserwacja"
       },
       "installed_applications": "Zainstalowane aplikacje",
       "application_bundles": "Pakiety aplikacji",
       "calculating": "Obliczanie…",
+      "compact_saved_space": "Szacowana oszczędność miejsca",
+      "exact_clone_savings": "Oszczędność z klonów dokładnych",
+      "delta_clone_savings": "Oszczędność z klonów delta",
+      "optimize_library": "Optymalizuj bibliotekę",
+      "optimizing_library": "Optymalizowanie biblioteki…",
+      "last_optimized_format": "Ostatnia optymalizacja: %@",
+      "optimization_complete": "Biblioteka zoptymalizowana",
+      "optimization_failed": "Optymalizacja nie powiodła się",
+      "optimization_complete_format": "Przeskanowano %lu aplikacji, utworzono %lu nowych relacji klonowania i ponownie użyto %lu zweryfikowanych rekordów Compact Storage. Szacowana bieżąca oszczędność: %@.",
       "aot_cache": "AOT Pamięć podręczna",
       "distributed_in_bundles": "Rozprowadzona w pakietach",
       "cache_cleared": "AOT Pamięć podręczna wyczyszczona",

@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "為所有應用程式準備的影象將在後臺刪除。 原始捆綁包和應用程式資料不會被修改。",
       "footer": {
         "usage": "儲存使用量是根據主執行緒外的穩定庫快照計算的。",
+        "compact_storage": "Compact Storage 會讓 .app 套件繼續保持為一般檔案，同時由 APFS 透明共享相同與相似的資料區塊。最佳化在主執行緒之外執行，絕不會更改應用程式路徑。",
         "overall": "此頁面管理整體儲存。 對於 AOT、快取、資料和每個應用程式解除安裝選項，請使用“設定”>“庫”。"
       },
       "section": {
         "usage": "# 儲存使用情況",
+        "compact_storage": "Compact Storage",
         "maintenance": "全域性維護"
       },
       "installed_applications": "已安裝的應用程式",
       "application_bundles": "應用程式捆綁包",
       "calculating": "正在計算...",
+      "compact_saved_space": "預估節省空間",
+      "exact_clone_savings": "精確複製節省",
+      "delta_clone_savings": "差異複製節省",
+      "optimize_library": "最佳化資料庫",
+      "optimizing_library": "正在最佳化資料庫…",
+      "last_optimized_format": "上次最佳化：%@",
+      "optimization_complete": "資料庫已最佳化",
+      "optimization_failed": "最佳化失敗",
+      "optimization_complete_format": "已掃描 %lu 個應用程式，建立 %lu 個新的複製關係，並重複使用 %lu 筆已驗證的 Compact Storage 記錄。目前預估節省：%@。",
       "aot_cache": "AOT 快取",
       "distributed_in_bundles": "以捆綁包形式分發",
       "cache_cleared": "__MOSAICSEP### 已清除快取",

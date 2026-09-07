@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "Tüm uygulamalar için hazırlanan görseller arka planda kaldırılacaktır. Orijinal paketler ve uygulama verileri değiştirilmez.",
       "footer": {
         "usage": "Depolama kullanımı, ana iş parçacığından alınan kararlı kitaplık anlık görüntüsünden hesaplanır.",
+        "compact_storage": "Compact Storage, .app paketlerini normal dosyalar olarak tutarken APFS aynı ve benzer blokları şeffaf biçimde paylaşır. Optimizasyon ana iş parçacığının dışında çalışır ve uygulama yollarını hiçbir zaman değiştirmez.",
         "overall": "Bu sayfa genel depolamayı yönetir. AOT, önbellek, veri ve uygulama başına kaldırma seçenekleri için Ayarlar > Kitaplık'ı kullanın."
       },
       "section": {
         "usage": "Depolama Kullanımı",
+        "compact_storage": "Compact Storage",
         "maintenance": "Genel Bakım"
       },
       "installed_applications": "Yüklü Uygulamalar",
       "application_bundles": "Uygulama Paketleri",
       "calculating": "Hesaplanıyor…",
+      "compact_saved_space": "Tahmini kazanılan alan",
+      "exact_clone_savings": "Tam klon tasarrufu",
+      "delta_clone_savings": "Delta klon tasarrufu",
+      "optimize_library": "Kitaplığı optimize et",
+      "optimizing_library": "Kitaplık optimize ediliyor…",
+      "last_optimized_format": "Son optimizasyon: %@",
+      "optimization_complete": "Kitaplık optimize edildi",
+      "optimization_failed": "Optimizasyon başarısız",
+      "optimization_complete_format": "%lu uygulama tarandı, %lu yeni klon ilişkisi oluşturuldu ve %lu doğrulanmış Compact Storage kaydı yeniden kullanıldı. Tahmini mevcut tasarruf: %@.",
       "aot_cache": "AOT Önbellek",
       "distributed_in_bundles": "Paketler halinde Dağıtılmıştır",
       "cache_cleared": "AOT Önbellek Temizlendi",

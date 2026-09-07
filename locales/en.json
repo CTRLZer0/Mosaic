@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "Prepared images for all applications will be removed in the background. Original bundles and app data are not modified.",
       "footer": {
         "usage": "Storage usage is calculated from a stable library snapshot off the main thread.",
+        "compact_storage": "Compact Storage keeps .app bundles as normal files while APFS transparently shares identical and similar blocks. Optimization runs off the main thread and never changes application paths.",
         "overall": "This page manages overall storage. For AOT, cache, data, and per-app uninstall options, use Settings > Library."
       },
       "section": {
         "usage": "Storage Usage",
+        "compact_storage": "Compact Storage",
         "maintenance": "Global Maintenance"
       },
       "installed_applications": "Installed Applications",
       "application_bundles": "Application Bundles",
       "calculating": "Calculating…",
+      "compact_saved_space": "Estimated Space Saved",
+      "exact_clone_savings": "Exact Clone Savings",
+      "delta_clone_savings": "Delta Clone Savings",
+      "optimize_library": "Optimize Library",
+      "optimizing_library": "Optimizing Library…",
+      "last_optimized_format": "Last optimized: %@",
+      "optimization_complete": "Library Optimized",
+      "optimization_failed": "Optimization Failed",
+      "optimization_complete_format": "Scanned %lu applications, created %lu new clone relationships, and reused %lu validated compact records. Estimated current savings: %@.",
       "aot_cache": "AOT Cache",
       "distributed_in_bundles": "Distributed in Bundles",
       "cache_cleared": "AOT Cache Cleared",

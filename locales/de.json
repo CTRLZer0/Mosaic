@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "Vorbereitete Bilder für alle Anwendungen werden im Hintergrund entfernt. Originalpakete und App-Daten werden nicht geändert.",
       "footer": {
         "usage": "Die Speichernutzung wird anhand eines stabilen Bibliotheks-Snapshots vom Hauptthread berechnet.",
+        "compact_storage": "Compact Storage belässt .app-Bundles als normale Dateien, während APFS identische und ähnliche Blöcke transparent gemeinsam nutzt. Die Optimierung läuft außerhalb des Hauptthreads und verändert niemals Anwendungspfade.",
         "overall": "Diese Seite verwaltet den Gesamtspeicher. Für AOT, Cache, Daten und Deinstallationsoptionen pro App verwenden Sie Einstellungen > Bibliothek."
       },
       "section": {
         "usage": "Speichernutzung",
+        "compact_storage": "Compact Storage",
         "maintenance": "Globale Wartung"
       },
       "installed_applications": "Installierte Anwendungen",
       "application_bundles": "Anwendungspakete",
       "calculating": "Berechnet…",
+      "compact_saved_space": "Geschätzte Speicherersparnis",
+      "exact_clone_savings": "Ersparnis durch exakte Klone",
+      "delta_clone_savings": "Ersparnis durch Delta-Klone",
+      "optimize_library": "Bibliothek optimieren",
+      "optimizing_library": "Bibliothek wird optimiert…",
+      "last_optimized_format": "Zuletzt optimiert: %@",
+      "optimization_complete": "Bibliothek optimiert",
+      "optimization_failed": "Optimierung fehlgeschlagen",
+      "optimization_complete_format": "%lu Anwendungen geprüft, %lu neue Klonbeziehungen erstellt und %lu validierte Compact-Storage-Einträge wiederverwendet. Geschätzte aktuelle Ersparnis: %@.",
       "aot_cache": "AOT Cache",
       "distributed_in_bundles": "In Bundles verteilt",
       "cache_cleared": "AOT Cache gelöscht",

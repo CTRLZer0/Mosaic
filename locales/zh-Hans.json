@@ -587,15 +587,26 @@
       "prepared_images_for_all_applications_will_be_r": "为所有应用程序准备的图像将在后台删除。 原始捆绑包和应用程序数据不会被修改。",
       "footer": {
         "usage": "存储使用量是根据主线程外的稳定库快照计算的。",
+        "compact_storage": "Compact Storage 会让 .app 包继续保持为普通文件，同时由 APFS 透明共享相同和相似的数据块。优化在主线程之外运行，绝不会更改应用路径。",
         "overall": "此页面管理整体存储。 对于 AOT、缓存、数据和每个应用程序卸载选项，请使用“设置”>“库”。"
       },
       "section": {
         "usage": "# 存储使用情况",
+        "compact_storage": "Compact Storage",
         "maintenance": "全局维护"
       },
       "installed_applications": "已安装的应用程序",
       "application_bundles": "应用程序捆绑包",
       "calculating": "正在计算...",
+      "compact_saved_space": "预计节省空间",
+      "exact_clone_savings": "精确克隆节省",
+      "delta_clone_savings": "增量克隆节省",
+      "optimize_library": "优化资料库",
+      "optimizing_library": "正在优化资料库…",
+      "last_optimized_format": "上次优化：%@",
+      "optimization_complete": "资料库已优化",
+      "optimization_failed": "优化失败",
+      "optimization_complete_format": "已扫描 %lu 个应用，创建 %lu 个新的克隆关系，并复用 %lu 条已验证的 Compact Storage 记录。当前预计节省：%@。",
       "aot_cache": "AOT 缓存",
       "distributed_in_bundles": "以捆绑包形式分发",
       "cache_cleared": "__MOSAICSEP### 已清除缓存",
