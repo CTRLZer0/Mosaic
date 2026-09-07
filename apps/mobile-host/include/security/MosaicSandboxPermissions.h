@@ -27,11 +27,17 @@ typedef NS_ENUM(NSInteger, MOSAICSandboxRiskLevel) {
     MOSAICSandboxRiskLevelCritical,
 };
 
+typedef NS_ENUM(NSInteger, MOSAICSandboxResourceScope) {
+    MOSAICSandboxResourceScopeExact = 0,
+    MOSAICSandboxResourceScopeSubtree,
+};
+
 @interface MOSAICSandboxPermissionRule : NSObject
 @property(nonatomic, copy) NSString* operation;
 @property(nonatomic, copy) NSString* resource;
 @property(nonatomic, assign) BOOL allowed;
 @property(nonatomic, assign) MOSAICSandboxRiskLevel risk;
+@property(nonatomic, assign) MOSAICSandboxResourceScope resourceScope;
 @property(nonatomic, strong) NSDate* createdAt;
 @end
 
@@ -54,6 +60,7 @@ typedef NS_ENUM(NSInteger, MOSAICSandboxRiskLevel) {
 - (void)setPersistentDecision:(BOOL)allowed
                     operation:(NSString*)operation
                      resource:(NSString*)resource
+                resourceScope:(MOSAICSandboxResourceScope)resourceScope
                          risk:(MOSAICSandboxRiskLevel)risk
           forBundleIdentifier:(NSString*)bundleIdentifier;
 - (void)removePersistentRuleAtIndex:(NSUInteger)index
@@ -64,6 +71,7 @@ typedef NS_ENUM(NSInteger, MOSAICSandboxRiskLevel) {
 FOUNDATION_EXPORT NSString* MOSAICSandboxModeName(MOSAICSandboxEnforcementMode mode);
 FOUNDATION_EXPORT NSString* MOSAICSandboxViolationActionName(MOSAICSandboxViolationAction action);
 FOUNDATION_EXPORT NSString* MOSAICSandboxRiskName(MOSAICSandboxRiskLevel risk);
+FOUNDATION_EXPORT NSString* MOSAICSandboxResourceScopeName(MOSAICSandboxResourceScope scope);
 FOUNDATION_EXPORT MOSAICSandboxRiskLevel MOSAICSandboxRiskForRequest(NSDictionary* request);
 FOUNDATION_EXPORT NSString* MOSAICSandboxHumanExplanationForRequest(NSDictionary* request);
 

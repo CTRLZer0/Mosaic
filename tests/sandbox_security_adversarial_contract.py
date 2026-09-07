@@ -49,7 +49,10 @@ def build_harness(directory: Path) -> Path:
             emit("strict-mode", mosaicSandboxFastPathMode() == MOSAIC_SANDBOX_MODE_STRICT);
             emit("inside-exec", mosaicSandboxFastPathWouldAllowExec(insideLib));
             emit("outside-exec", mosaicSandboxFastPathWouldAllowExec(outside));
-            emit("data-write", mosaicSandboxFastPathWouldAllowFilesystem(data, "write"));
+            char dataChild[PATH_MAX];
+            snprintf(dataChild, sizeof(dataChild), "%s/child", data);
+            emit("data-child-create", mosaicSandboxFastPathWouldAllowFilesystem(dataChild, "create"));
+            emit("data-anchor-write-denied", !mosaicSandboxFastPathWouldAllowFilesystem(data, "write"));
             setenv("MOSAIC_SANDBOX_ENABLED", "0", 1);
             setenv("MOSAIC_SANDBOX_MODE", "disabled", 1);
             setenv("MOSAIC_GUEST_BUNDLE_PATH", outside, 1);
@@ -115,7 +118,8 @@ def main() -> int:
         ], check=True, text=True, capture_output=True)
         values = dict(line.split("=", 1) for line in result.stdout.splitlines())
         required_true = {
-            "frozen", "strict-mode", "inside-exec", "data-write",
+            "frozen", "strict-mode", "inside-exec", "data-child-create",
+            "data-anchor-write-denied",
             "tamper-mode-still-strict", "tamper-outside-exec-denied",
             "tamper-outside-write-denied", "tamper-action-frozen",
             "tamper-generation-frozen", "private-var-alias",

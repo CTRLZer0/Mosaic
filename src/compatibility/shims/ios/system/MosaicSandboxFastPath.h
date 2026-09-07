@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "MosaicSandboxRuntimeConfig.h"
 
@@ -113,10 +114,17 @@ static inline int mosaicSandboxFastPathWithin(const char* path, const char* root
 }
 
 typedef char* (*MosaicSandboxNativeRealpathFn)(const char*, char*);
+typedef int (*MosaicSandboxNativeLstatFn)(const char*, struct stat*);
 
 static inline MosaicSandboxNativeRealpathFn mosaicSandboxFastPathNativeRealpath(void) {
     static MosaicSandboxNativeRealpathFn fn;
     if (fn == NULL) fn = (MosaicSandboxNativeRealpathFn)dlsym(RTLD_NEXT, "realpath");
+    return fn;
+}
+
+static inline MosaicSandboxNativeLstatFn mosaicSandboxFastPathNativeLstat(void) {
+    static MosaicSandboxNativeLstatFn fn;
+    if (fn == NULL) fn = (MosaicSandboxNativeLstatFn)dlsym(RTLD_NEXT, "lstat");
     return fn;
 }
 
@@ -416,6 +424,168 @@ static inline int mosaicSandboxFastPathWouldAllowDynamicLoad(const char* path) {
     return 0;
 }
 
+static inline int mosaicSandboxFastPathHexNibble(char value) {
+    if (value >= '0' && value <= '9') return value - '0';
+    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+    return -1;
+}
+
+static inline int mosaicSandboxFastPathDecodeHex(const char* input, size_t length,
+                                                 char* output, size_t capacity) {
+    if (input == NULL || output == NULL || (length & 1u) != 0 || length / 2u + 1u > capacity) return 0;
+    for (size_t index = 0; index < length; index += 2) {
+        const int high = mosaicSandboxFastPathHexNibble(input[index]);
+        const int low = mosaicSandboxFastPathHexNibble(input[index + 1]);
+        if (high < 0 || low < 0) return 0;
+        output[index / 2u] = (char)((high << 4) | low);
+        if (output[index / 2u] == '\0') return 0;
+    }
+    output[length / 2u] = '\0';
+    return output[0] == '/';
+}
+
+static inline int mosaicSandboxFastPathParseUnsigned(const char* input, size_t length,
+                                                      unsigned long long* output) {
+    if (input == NULL || output == NULL || length == 0 || length >= 32) return 0;
+    char buffer[32];
+    memcpy(buffer, input, length);
+    buffer[length] = '\0';
+    char* end = NULL;
+    const unsigned long long value = strtoull(buffer, &end, 10);
+    if (end == buffer || *end != '\0') return 0;
+    *output = value;
+    return 1;
+}
+
+static inline int mosaicSandboxFastPathCapabilityAllows(const char* path,
+                                                         const char* operation,
+                                                         int mayCreate) {
+    const char* records = mosaicSandboxConfigValue("MOSAIC_SANDBOX_CAPABILITIES_V1");
+    if (records == NULL || records[0] == '\0' || path == NULL || operation == NULL) return 0;
+    const size_t operationLength = strlen(operation);
+    const char* cursor = records;
+    MosaicSandboxNativeLstatFn lstatFn = mosaicSandboxFastPathNativeLstat();
+    MosaicSandboxNativeRealpathFn realpathFn = mosaicSandboxFastPathNativeRealpath();
+    if (lstatFn == NULL || realpathFn == NULL) return 0;
+
+    while (*cursor != '\0') {
+        const char* endRecord = strchr(cursor, ';');
+        if (endRecord == NULL) endRecord = cursor + strlen(cursor);
+        const char* c1 = memchr(cursor, ',', (size_t)(endRecord - cursor));
+        const char* c2 = c1 != NULL ? memchr(c1 + 1, ',', (size_t)(endRecord - (c1 + 1))) : NULL;
+        const char* c3 = c2 != NULL ? memchr(c2 + 1, ',', (size_t)(endRecord - (c2 + 1))) : NULL;
+        const char* c4 = c3 != NULL ? memchr(c3 + 1, ',', (size_t)(endRecord - (c3 + 1))) : NULL;
+        if (c1 != NULL && c2 != NULL && c3 != NULL && c4 != NULL &&
+            (size_t)(c1 - cursor) == operationLength &&
+            memcmp(cursor, operation, operationLength) == 0 && c2 == c1 + 2 &&
+            (c1[1] == 'e' || c1[1] == 't')) {
+            unsigned long long expectedDevice = 0, expectedInode = 0;
+            char root[PATH_MAX];
+            if (mosaicSandboxFastPathParseUnsigned(c2 + 1, (size_t)(c3 - (c2 + 1)), &expectedDevice) &&
+                mosaicSandboxFastPathParseUnsigned(c3 + 1, (size_t)(c4 - (c3 + 1)), &expectedInode) &&
+                mosaicSandboxFastPathDecodeHex(c4 + 1, (size_t)(endRecord - (c4 + 1)), root, sizeof(root))) {
+                struct stat anchor;
+                if (lstatFn(root, &anchor) == 0 &&
+                    (unsigned long long)anchor.st_dev == expectedDevice &&
+                    (unsigned long long)anchor.st_ino == expectedInode) {
+                    if (c1[1] == 't') {
+                        if (mosaicSandboxFastPathFilesystemWithin(path, root, mayCreate)) return 1;
+                    } else {
+                        char canonicalPath[PATH_MAX], canonicalRoot[PATH_MAX];
+                        if (realpathFn(path, canonicalPath) != NULL && realpathFn(root, canonicalRoot) != NULL &&
+                            strcmp(canonicalPath, canonicalRoot) == 0) return 1;
+                    }
+                }
+            }
+        }
+        if (*endRecord == '\0') break;
+        cursor = endRecord + 1;
+    }
+    return 0;
+}
+
+static inline int mosaicSandboxFastPathResolvedWithin(const char* path,
+                                                       const char* root,
+                                                       int mayCreate) {
+    if (path == NULL || root == NULL || path[0] != '/' || root[0] != '/') return 0;
+    MosaicSandboxNativeRealpathFn realpathFn = mosaicSandboxFastPathNativeRealpath();
+    if (realpathFn == NULL) return 0;
+    char canonicalRoot[PATH_MAX];
+    if (realpathFn(root, canonicalRoot) == NULL) return 0;
+    char canonicalPath[PATH_MAX];
+    if (realpathFn(path, canonicalPath) != NULL)
+        return mosaicSandboxFastPathWithin(canonicalPath, canonicalRoot);
+    if (!mayCreate) return 0;
+    char parent[PATH_MAX];
+    const size_t length = strnlen(path, sizeof(parent));
+    if (length == 0 || length >= sizeof(parent)) return 0;
+    memcpy(parent, path, length + 1);
+    char* slash = strrchr(parent, '/');
+    if (slash == NULL) return 0;
+    if (slash == parent) slash[1] = '\0'; else *slash = '\0';
+    if (realpathFn(parent, canonicalPath) == NULL) return 0;
+    return mosaicSandboxFastPathWithin(canonicalPath, canonicalRoot);
+}
+
+static inline int mosaicSandboxFastPathResolvedExactly(const char* path, const char* root) {
+    if (path == NULL || root == NULL || path[0] != '/' || root[0] != '/') return 0;
+    MosaicSandboxNativeRealpathFn realpathFn = mosaicSandboxFastPathNativeRealpath();
+    if (realpathFn == NULL) return 0;
+    char canonicalPath[PATH_MAX], canonicalRoot[PATH_MAX];
+    return realpathFn(path, canonicalPath) != NULL && realpathFn(root, canonicalRoot) != NULL &&
+           strcmp(canonicalPath, canonicalRoot) == 0;
+}
+
+static inline int mosaicSandboxFastPathAnchorMutation(const char* path, const char* operation) {
+    if (path == NULL || operation == NULL) return 0;
+    const int mutatesAnchor = strcmp(operation, "write") == 0 ||
+        strcmp(operation, "chmod") == 0 || strcmp(operation, "remove") == 0 ||
+        strcmp(operation, "rename") == 0 || strcmp(operation, "symlink") == 0 ||
+        strcmp(operation, "link") == 0;
+    if (!mutatesAnchor) return 0;
+    const char* roots[] = {
+        mosaicSandboxConfigValue("MOSAIC_SANDBOX_DATA_ROOT"),
+        mosaicSandboxConfigValue("MOSAIC_SANDBOX_CACHE_ROOT"),
+        mosaicSandboxConfigValue("MOSAIC_SANDBOX_TEMP_ROOT"),
+        mosaicSandboxConfigValue("MOSAIC_SANDBOX_OWN_APPDATA_ROOT"),
+    };
+    for (size_t index = 0; index < sizeof(roots) / sizeof(roots[0]); ++index) {
+        const char* root = roots[index];
+        if (root != NULL && root[0] == '/' &&
+            (mosaicSandboxFastPathResolvedExactly(path, root) ||
+             (mosaicSandboxFastPathWithin(path, root) && mosaicSandboxFastPathWithin(root, path))))
+            return 1;
+    }
+    return 0;
+}
+
+static inline int mosaicSandboxFastPathForeignAppData(const char* path, int mayCreate) {
+    const char* appDataRoot = mosaicSandboxConfigValue("MOSAIC_SANDBOX_APPDATA_ROOT");
+    if (appDataRoot == NULL || appDataRoot[0] != '/' ||
+        !mosaicSandboxFastPathResolvedWithin(path, appDataRoot, mayCreate)) return 0;
+    const char* ownRoot = mosaicSandboxConfigValue("MOSAIC_SANDBOX_OWN_APPDATA_ROOT");
+    if (ownRoot != NULL && ownRoot[0] == '/' &&
+        mosaicSandboxFastPathResolvedWithin(path, ownRoot, mayCreate)) return 0;
+    return 1;
+}
+
+static inline int mosaicSandboxFastPathPrivateRootAllows(const char* path,
+                                                         const char* root,
+                                                         const char* operation,
+                                                         int mayCreate) {
+    if (path == NULL || root == NULL || operation == NULL) return 0;
+    const int exactRoot = mosaicSandboxFastPathWithin(path, root) &&
+                          mosaicSandboxFastPathWithin(root, path);
+    if (exactRoot && (strcmp(operation, "write") == 0 ||
+                      strcmp(operation, "chmod") == 0 ||
+                      strcmp(operation, "remove") == 0 ||
+                      strcmp(operation, "rename") == 0 ||
+                      strcmp(operation, "symlink") == 0 ||
+                      strcmp(operation, "link") == 0)) return 0;
+    return mosaicSandboxFastPathFilesystemWithin(path, root, mayCreate);
+}
+
 static inline int mosaicSandboxFastPathFilesystemOperationWrites(const char* operation) {
     if (operation == NULL) return 0;
     return strcmp(operation, "write") == 0 || strcmp(operation, "create") == 0 ||
@@ -435,11 +605,21 @@ static inline int mosaicSandboxFastPathWouldAllowFilesystem(const char* path,
     const char* vfsRoot = mosaicSandboxConfigValue("MOSAIC_GUEST_ROOT");
     if (vfsRoot == NULL || vfsRoot[0] != '/') vfsRoot = mosaicSandboxConfigValue("MOSAIC_CLI_ROOT");
 
+    // AppData tenancy is a hard Mosaic boundary in both Compatible and Strict.
+    // Check the resolved target too, so a symlink from /Files or /Shared cannot
+    // become an alias into another application's AppData. Persisted grants never
+    // override this boundary.
+    if (mosaicSandboxFastPathForeignAppData(path, mayCreate)) return 0;
+    // The app-private directory identities are capability anchors. Their contents
+    // are writable, but the roots themselves cannot be retargeted.
+    if (mosaicSandboxFastPathAnchorMutation(path, operation)) return 0;
+
     // Strict mode gets only app-private writable capabilities by default. The
     // complete shared VFS is intentionally ambient only in compatible/audit.
-    if (mosaicSandboxFastPathFilesystemWithin(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_DATA_ROOT"), mayCreate) ||
-        mosaicSandboxFastPathFilesystemWithin(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_CACHE_ROOT"), mayCreate) ||
-        mosaicSandboxFastPathFilesystemWithin(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_TEMP_ROOT"), mayCreate)) return 1;
+    if (mosaicSandboxFastPathPrivateRootAllows(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_DATA_ROOT"), operation, mayCreate) ||
+        mosaicSandboxFastPathPrivateRootAllows(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_CACHE_ROOT"), operation, mayCreate) ||
+        mosaicSandboxFastPathPrivateRootAllows(path, mosaicSandboxConfigValue("MOSAIC_SANDBOX_TEMP_ROOT"), operation, mayCreate)) return 1;
+    if (mosaicSandboxFastPathCapabilityAllows(path, operation, mayCreate)) return 1;
     if (mosaicSandboxFastPathFilesystemWithinRootList(path,
             mosaicSandboxConfigValue("MOSAIC_SANDBOX_USER_WRITE_ROOTS"), mayCreate)) return 1;
     if (compatible && mosaicSandboxFastPathFilesystemWithin(path, vfsRoot, mayCreate)) return 1;

@@ -97,6 +97,51 @@ static void replace_parent(const char* resource) {
     (void)mkdir(parent, 0700);
 }
 
+
+static void replace_symlink_target(const char* resource) {
+    char target[PATH_MAX], oldPath[PATH_MAX];
+    ssize_t count = readlink(resource, target, sizeof(target) - 1);
+    if (count <= 0 || (size_t)count >= sizeof(target)) return;
+    target[count] = '\0';
+    if (target[0] != '/') return;
+    snprintf(oldPath, sizeof(oldPath), "%s.old", target);
+    unlink(oldPath);
+    if (rename(target, oldPath) != 0) return;
+    int fd = open(target, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    if (fd >= 0) {
+        (void)write(fd, "attacker", 8);
+        close(fd);
+    }
+}
+
+static int write_confused_response(const char* directory, const char* requestID) {
+    char path[PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/permission.%s.response", directory, requestID) <= 0)
+        return 0;
+    FILE* file = fopen(path, "w");
+    if (file == NULL) return 0;
+    const int result = fprintf(file,
+        "version=1\njunk=request_id=%s\ntransport_id=security-test\n"
+        "runner_slot=0\nrunner_generation=7\ndecision=allow\nscope=once\n",
+        requestID);
+    return result > 0 && fclose(file) == 0;
+}
+
+static int write_symlink_response(const char* directory, const char* requestID) {
+    char response[PATH_MAX], payload[PATH_MAX];
+    if (snprintf(response, sizeof(response), "%s/permission.%s.response", directory, requestID) <= 0 ||
+        snprintf(payload, sizeof(payload), "%s/forged-%s.txt", directory, requestID) <= 0) return 0;
+    FILE* file = fopen(payload, "w");
+    if (file == NULL) return 0;
+    const int result = fprintf(file,
+        "version=1\nrequest_id=%s\ntransport_id=security-test\n"
+        "runner_slot=0\nrunner_generation=7\ndecision=allow\nscope=once\n",
+        requestID);
+    if (fclose(file) != 0 || result <= 0) return 0;
+    unlink(response);
+    return symlink(payload, response) == 0;
+}
+
 static void* host_thread(void* opaque) {
     HostState* state = (HostState*)opaque;
     int handled = 0;
@@ -123,6 +168,28 @@ static void* host_thread(void* opaque) {
             replace_existing_resource(state->resource);
         } else if (strcmp(state->scenario, "parent-swap") == 0) {
             replace_parent(state->resource);
+        } else if (strcmp(state->scenario, "symlink-target-swap") == 0) {
+            replace_symlink_target(state->resource);
+        } else if (strcmp(state->scenario, "response-confusion") == 0) {
+            if (!write_confused_response(state->directory, requestID)) state->failure = 1;
+            usleep(100000);
+            if (!write_response(state->directory, requestID, requestID, "7", "deny"))
+                state->failure = 1;
+            handled += 1;
+            while (access(requestPath, F_OK) == 0) usleep(1000);
+            continue;
+        } else if (strcmp(state->scenario, "response-symlink") == 0) {
+            if (!write_symlink_response(state->directory, requestID)) state->failure = 1;
+            usleep(100000);
+            char responsePath[PATH_MAX];
+            snprintf(responsePath, sizeof(responsePath), "%s/permission.%s.response",
+                     state->directory, requestID);
+            unlink(responsePath);
+            if (!write_response(state->directory, requestID, requestID, "7", "deny"))
+                state->failure = 1;
+            handled += 1;
+            while (access(requestPath, F_OK) == 0) usleep(1000);
+            continue;
         }
 
         const char* decision = strcmp(state->scenario, "deny") == 0 ? "deny" : "allow";
@@ -163,8 +230,12 @@ int main(int argc, char** argv) {
     if (state.failure) return 67;
 
     if (strcmp(state.scenario, "deny") == 0) return first == EPERM ? 0 : 70;
-    if (strcmp(state.scenario, "file-swap") == 0 || strcmp(state.scenario, "parent-swap") == 0)
+    if (strcmp(state.scenario, "file-swap") == 0 || strcmp(state.scenario, "parent-swap") == 0 ||
+        strcmp(state.scenario, "symlink-target-swap") == 0)
         return first == ESTALE ? 0 : 71;
+    if (strcmp(state.scenario, "response-confusion") == 0 ||
+        strcmp(state.scenario, "response-symlink") == 0)
+        return first == EPERM ? 0 : 74;
     if (strcmp(state.scenario, "replay") == 0) return first == 0 && second == 0 ? 0 : 72;
     return first == 0 ? 0 : 73;
 }

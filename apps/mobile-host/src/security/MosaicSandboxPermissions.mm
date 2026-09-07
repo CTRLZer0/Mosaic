@@ -23,13 +23,14 @@ static NSString* MOSAICNormalizedResource(NSString* resource) {
     return standardized;
 }
 
-static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
+static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted,
+                                  MOSAICSandboxResourceScope scope) {
     requested = MOSAICNormalizedResource(requested);
     granted = MOSAICNormalizedResource(granted);
     if ([requested isEqualToString:granted]) return YES;
-    if (![requested hasPrefix:granted]) return NO;
-    return [granted hasSuffix:@"/"] || requested.length == granted.length ||
-        [requested characterAtIndex:granted.length] == '/';
+    if (scope != MOSAICSandboxResourceScopeSubtree || ![requested hasPrefix:granted] ||
+        requested.length <= granted.length) return NO;
+    return [granted hasSuffix:@"/"] || [requested characterAtIndex:granted.length] == '/';
 }
 
 @implementation MOSAICSandboxPermissionStore
@@ -127,6 +128,13 @@ static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
         rule.resource = resource;
         rule.allowed = [dictionary[@"allowed"] boolValue];
         rule.risk = (MOSAICSandboxRiskLevel)[dictionary[@"risk"] integerValue];
+        // Legacy v1 rules had prefix semantics implicitly. Treating them as exact
+        // on migration is deliberately fail-closed: a historical grant to one file
+        // must not silently become authority over a future directory at that path.
+        NSString* scope = [dictionary[@"resourceScope"] isKindOfClass:NSString.class]
+            ? dictionary[@"resourceScope"] : @"exact";
+        rule.resourceScope = [scope isEqualToString:@"subtree"]
+            ? MOSAICSandboxResourceScopeSubtree : MOSAICSandboxResourceScopeExact;
         NSTimeInterval timestamp = [dictionary[@"createdAt"] doubleValue];
         rule.createdAt = timestamp > 0 ? [NSDate dateWithTimeIntervalSince1970:timestamp] : [NSDate date];
         [result addObject:rule];
@@ -138,7 +146,8 @@ static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
                                                                           operation:(NSString*)operation
                                                                            resource:(NSString*)resource {
     for (MOSAICSandboxPermissionRule* rule in [self persistentRulesForBundleIdentifier:bundleIdentifier]) {
-        if ([rule.operation isEqualToString:operation] && MOSAICResourceMatches(resource, rule.resource)) return rule;
+        if ([rule.operation isEqualToString:operation] &&
+            MOSAICResourceMatches(resource, rule.resource, rule.resourceScope)) return rule;
     }
     return nil;
 }
@@ -146,6 +155,7 @@ static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
 - (void)setPersistentDecision:(BOOL)allowed
                     operation:(NSString*)operation
                      resource:(NSString*)resource
+                resourceScope:(MOSAICSandboxResourceScope)resourceScope
                          risk:(MOSAICSandboxRiskLevel)risk
           forBundleIdentifier:(NSString*)bundleIdentifier {
     if (bundleIdentifier.length == 0 || operation.length == 0 || resource.length == 0) return;
@@ -154,7 +164,10 @@ static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
     NSString* normalized = MOSAICNormalizedResource(resource);
     NSIndexSet* duplicates = [rules indexesOfObjectsPassingTest:^BOOL(NSDictionary* object, NSUInteger idx, BOOL* stop) {
         (void)idx; (void)stop;
+        NSString* existingScope = [object[@"resourceScope"] isKindOfClass:NSString.class]
+            ? object[@"resourceScope"] : @"exact";
         return [object[@"operation"] isEqualToString:operation] &&
+               [existingScope isEqualToString:MOSAICSandboxResourceScopeName(resourceScope)] &&
                [MOSAICNormalizedResource(object[@"resource"] ?: @"") isEqualToString:normalized];
     }];
     if (duplicates.count > 0) [rules removeObjectsAtIndexes:duplicates];
@@ -163,6 +176,7 @@ static BOOL MOSAICResourceMatches(NSString* requested, NSString* granted) {
         @"resource": normalized,
         @"allowed": @(allowed),
         @"risk": @(risk),
+        @"resourceScope": MOSAICSandboxResourceScopeName(resourceScope),
         @"createdAt": @([NSDate date].timeIntervalSince1970),
     }];
     all[bundleIdentifier] = rules;
@@ -217,6 +231,10 @@ NSString* MOSAICSandboxRiskName(MOSAICSandboxRiskLevel risk) {
         case MOSAICSandboxRiskLevelCritical: return @"critical";
     }
     return @"medium";
+}
+
+NSString* MOSAICSandboxResourceScopeName(MOSAICSandboxResourceScope scope) {
+    return scope == MOSAICSandboxResourceScopeSubtree ? @"subtree" : @"exact";
 }
 
 static BOOL MOSAICSensitiveSystemResource(NSString* resource) {

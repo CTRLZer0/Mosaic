@@ -267,6 +267,16 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
     return [self.applicationsDirectory URLByAppendingPathComponent:entry.relativePath];
 }
 
+- (nullable MOSAICLibraryEntry*)entryForBundlePath:(NSString*)bundlePath {
+    if (bundlePath.length == 0) return nil;
+    NSString* target = [NSURL fileURLWithPath:bundlePath].URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+    for (MOSAICLibraryEntry* entry in self.apps) {
+        NSString* candidate = [self bundleURLForEntry:entry].URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+        if ([candidate isEqualToString:target]) return entry;
+    }
+    return nil;
+}
+
 - (NSURL*)appDataDirectoryForEntry:(MOSAICLibraryEntry*)entry create:(BOOL)create {
     NSURL* root = nil;
     if (MOSAICEnsureSharedVFSLayout(nil)) root = MOSAICSharedVFSAppDataURL();

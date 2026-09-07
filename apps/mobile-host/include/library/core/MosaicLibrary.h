@@ -68,6 +68,7 @@ typedef void (^MOSAICLibraryImportProgressHandler)(NSUInteger completedItems,
 
 - (NSURL*)applicationsDirectory;
 - (NSURL*)bundleURLForEntry:(MOSAICLibraryEntry*)entry;
+- (nullable MOSAICLibraryEntry*)entryForBundlePath:(NSString*)bundlePath;
 - (NSURL*)appDataDirectoryForEntry:(MOSAICLibraryEntry*)entry create:(BOOL)create;
 - (BOOL)resetAppDataForEntry:(MOSAICLibraryEntry*)entry error:(NSError** _Nullable)error;
 - (BOOL)isAOTReady:(MOSAICLibraryEntry*)entry;

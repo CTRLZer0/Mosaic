@@ -32,7 +32,11 @@ def run_case(executable: Path, root: Path, scenario: str) -> None:
     control.mkdir()
     workspace.mkdir()
     resource = workspace / "target.txt"
-    if scenario != "parent-swap":
+    if scenario == "symlink-target-swap":
+        target = workspace / "symlink-target.txt"
+        target.write_text("trusted", encoding="utf-8")
+        resource.symlink_to(target)
+    elif scenario != "parent-swap":
         resource.write_text("trusted", encoding="utf-8")
     result = subprocess.run([
         str(executable), scenario, str(control), str(resource)
@@ -55,6 +59,9 @@ def main() -> int:
             "replay",
             "file-swap",
             "parent-swap",
+            "symlink-target-swap",
+            "response-confusion",
+            "response-symlink",
         ]:
             run_case(executable, root, scenario)
     print("mosaic sandbox permission-gate security contract passed")

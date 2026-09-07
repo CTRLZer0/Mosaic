@@ -5,6 +5,7 @@
  */
 #import "MosaicSandboxPermissionBroker.h"
 #import "MosaicSandboxPermissions.h"
+#import "MosaicVirtualFileSystem.h"
 
 #import <UIKit/UIKit.h>
 
@@ -147,12 +148,42 @@
         @"permission.%@.response", request[@"requestID"]]];
 }
 
-- (BOOL)resource:(NSString*)resource matchesRoot:(NSString*)root {
+- (BOOL)resource:(NSString*)resource
+        matchesRuleResource:(NSString*)root
+                      scope:(MOSAICSandboxResourceScope)scope {
     NSString* requested = resource.stringByStandardizingPath;
     NSString* granted = root.stringByStandardizingPath;
     if ([requested isEqualToString:granted]) return YES;
-    if (![requested hasPrefix:granted] || requested.length <= granted.length) return NO;
+    if (scope != MOSAICSandboxResourceScopeSubtree || ![requested hasPrefix:granted] ||
+        requested.length <= granted.length) return NO;
     return [granted hasSuffix:@"/"] || [requested characterAtIndex:granted.length] == '/';
+}
+
+- (MOSAICSandboxResourceScope)resourceScopeForRequest:(NSDictionary*)request {
+    NSString* resource = request[@"resource"];
+    if (resource.length == 0) return MOSAICSandboxResourceScopeExact;
+
+    // Only resolve paths in Mosaic-owned namespaces through the VFS. Native
+    // system paths such as /System must not be accidentally reinterpreted as a
+    // similarly named guest VFS directory.
+    static NSArray<NSString*>* ownedPrefixes;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        ownedPrefixes = @[@"/Applications", @"/Files", @"/AppData", @"/Shared", @"/Users"];
+    });
+    NSString* inspectionPath = resource;
+    for (NSString* prefix in ownedPrefixes) {
+        if ([resource isEqualToString:prefix] || [resource hasPrefix:[prefix stringByAppendingString:@"/"]]) {
+            NSURL* backing = [MosaicVirtualFileSystem.sharedFileSystem
+                backingURLForVirtualPath:resource error:nil];
+            if (backing.path.length > 0) inspectionPath = backing.path;
+            break;
+        }
+    }
+    BOOL isDirectory = NO;
+    if ([NSFileManager.defaultManager fileExistsAtPath:inspectionPath isDirectory:&isDirectory] &&
+        isDirectory) return MOSAICSandboxResourceScopeSubtree;
+    return MOSAICSandboxResourceScopeExact;
 }
 
 - (nullable NSDictionary*)sessionRuleForRequest:(NSDictionary*)request
@@ -161,7 +192,9 @@
     dispatch_sync(self.stateQueue, ^{
         for (NSDictionary* rule in self.sessionRules[transportID] ?: @[]) {
             if (![rule[@"operation"] isEqualToString:request[@"operation"]]) continue;
-            if ([self resource:request[@"resource"] matchesRoot:rule[@"resource"]]) {
+            MOSAICSandboxResourceScope scope = [rule[@"resourceScope"] isEqualToString:@"subtree"]
+                ? MOSAICSandboxResourceScopeSubtree : MOSAICSandboxResourceScopeExact;
+            if ([self resource:request[@"resource"] matchesRuleResource:rule[@"resource"] scope:scope]) {
                 match = rule;
                 break;
             }
@@ -178,8 +211,11 @@
             rules = [NSMutableArray array];
             self.sessionRules[transportID] = rules;
         }
+        MOSAICSandboxResourceScope scope = [self resourceScopeForRequest:request];
         [rules addObject:@{ @"operation": request[@"operation"],
-                            @"resource": request[@"resource"], @"allowed": @YES }];
+                            @"resource": request[@"resource"],
+                            @"resourceScope": MOSAICSandboxResourceScopeName(scope),
+                            @"allowed": @YES }];
     });
 }
 
@@ -229,8 +265,9 @@
         return;
     }
     MOSAICSandboxRiskLevel risk = MOSAICSandboxRiskForRequest(request);
+    MOSAICSandboxResourceScope scope = [self resourceScopeForRequest:request];
     [MOSAICSandboxPermissionStore.sharedStore setPersistentDecision:YES
-        operation:request[@"operation"] resource:request[@"resource"] risk:risk
+        operation:request[@"operation"] resource:request[@"resource"] resourceScope:scope risk:risk
         forBundleIdentifier:bundleIdentifier];
     [self writeDecision:YES scope:@"persistent" request:request directory:directory];
     [self finishInteractivePromptForRequest:request];

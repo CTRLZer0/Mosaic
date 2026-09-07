@@ -31,12 +31,16 @@ typedef ssize_t (*MosaicGateWriteFn)(int, const void*, size_t);
 typedef int (*MosaicGateRenameFn)(const char*, const char*);
 typedef int (*MosaicGateUnlinkFn)(const char*);
 typedef int (*MosaicGateLstatFn)(const char*, struct stat*);
+typedef int (*MosaicGateStatFn)(const char*, struct stat*);
 typedef char* (*MosaicGateRealpathFn)(const char*, char*);
 
 typedef struct {
     int kind; // 1 = existing object, 2 = non-existing leaf anchored to parent
-    dev_t device;
-    ino_t inode;
+    dev_t pathDevice;
+    ino_t pathInode;
+    dev_t resolvedDevice;
+    ino_t resolvedInode;
+    mode_t resolvedMode;
     char canonical[PATH_MAX];
 } MosaicGateFingerprint;
 
@@ -73,6 +77,11 @@ static MosaicGateUnlinkFn mosaicGateUnlink(void) {
 static MosaicGateLstatFn mosaicGateLstat(void) {
     static MosaicGateLstatFn fn;
     if (fn == NULL) fn = (MosaicGateLstatFn)dlsym(RTLD_NEXT, "lstat");
+    return fn;
+}
+static MosaicGateStatFn mosaicGateStat(void) {
+    static MosaicGateStatFn fn;
+    if (fn == NULL) fn = (MosaicGateStatFn)dlsym(RTLD_NEXT, "stat");
     return fn;
 }
 static MosaicGateRealpathFn mosaicGateRealpath(void) {
@@ -139,15 +148,24 @@ static int mosaicGateAnchoredCanonicalPath(const char* path, char* output, size_
 
 static int mosaicGateFingerprint(const char* path, MosaicGateFingerprint* fingerprint) {
     MosaicGateLstatFn lstatFn = mosaicGateLstat();
-    if (path == NULL || fingerprint == NULL || lstatFn == NULL) return 0;
+    MosaicGateStatFn statFn = mosaicGateStat();
+    MosaicGateRealpathFn realpathFn = mosaicGateRealpath();
+    if (path == NULL || fingerprint == NULL || lstatFn == NULL ||
+        statFn == NULL || realpathFn == NULL) return 0;
     memset(fingerprint, 0, sizeof(*fingerprint));
-    struct stat status;
-    if (lstatFn(path, &status) == 0) {
+
+    struct stat lexicalStatus;
+    if (lstatFn(path, &lexicalStatus) == 0) {
         fingerprint->kind = 1;
-        fingerprint->device = status.st_dev;
-        fingerprint->inode = status.st_ino;
-        return mosaicGateAnchoredCanonicalPath(path, fingerprint->canonical,
-                                               sizeof(fingerprint->canonical));
+        fingerprint->pathDevice = lexicalStatus.st_dev;
+        fingerprint->pathInode = lexicalStatus.st_ino;
+        if (realpathFn(path, fingerprint->canonical) == NULL) return 0;
+        struct stat resolvedStatus;
+        if (statFn(fingerprint->canonical, &resolvedStatus) != 0) return 0;
+        fingerprint->resolvedDevice = resolvedStatus.st_dev;
+        fingerprint->resolvedInode = resolvedStatus.st_ino;
+        fingerprint->resolvedMode = resolvedStatus.st_mode;
+        return 1;
     }
     if (errno != ENOENT) return 0;
 
@@ -158,10 +176,18 @@ static int mosaicGateFingerprint(const char* path, MosaicGateFingerprint* finger
     char* slash = strrchr(parent, '/');
     if (slash == NULL || slash[1] == '\0') return 0;
     if (slash == parent) slash[1] = '\0'; else *slash = '\0';
-    if (lstatFn(parent, &status) != 0) return 0;
+    if (lstatFn(parent, &lexicalStatus) != 0) return 0;
     fingerprint->kind = 2;
-    fingerprint->device = status.st_dev;
-    fingerprint->inode = status.st_ino;
+    fingerprint->pathDevice = lexicalStatus.st_dev;
+    fingerprint->pathInode = lexicalStatus.st_ino;
+
+    char canonicalParent[PATH_MAX];
+    if (realpathFn(parent, canonicalParent) == NULL) return 0;
+    struct stat resolvedParent;
+    if (statFn(canonicalParent, &resolvedParent) != 0) return 0;
+    fingerprint->resolvedDevice = resolvedParent.st_dev;
+    fingerprint->resolvedInode = resolvedParent.st_ino;
+    fingerprint->resolvedMode = resolvedParent.st_mode;
     return mosaicGateAnchoredCanonicalPath(path, fingerprint->canonical,
                                            sizeof(fingerprint->canonical));
 }
@@ -170,13 +196,43 @@ static int mosaicGateFingerprintMatches(const MosaicGateFingerprint* before,
                                         const char* path) {
     MosaicGateFingerprint after;
     if (before == NULL || !mosaicGateFingerprint(path, &after)) return 0;
-    return before->kind == after.kind && before->device == after.device &&
-           before->inode == after.inode && strcmp(before->canonical, after.canonical) == 0;
+    return before->kind == after.kind &&
+           before->pathDevice == after.pathDevice && before->pathInode == after.pathInode &&
+           before->resolvedDevice == after.resolvedDevice &&
+           before->resolvedInode == after.resolvedInode &&
+           strcmp(before->canonical, after.canonical) == 0;
+}
+
+static const char* mosaicGateLogicalAlias(const char* nativeResource,
+                                          const char* guestKey,
+                                          const char* nativeKey,
+                                          char* storage, size_t capacity) {
+    const char* guest = mosaicSandboxConfigValue(guestKey);
+    const char* native = mosaicSandboxConfigValue(nativeKey);
+    if (nativeResource == NULL || guest == NULL || native == NULL ||
+        guest[0] != '/' || native[0] != '/') return NULL;
+    const size_t nativeLength = strlen(native);
+    if (strncmp(nativeResource, native, nativeLength) != 0 ||
+        (nativeResource[nativeLength] != '\0' && nativeResource[nativeLength] != '/')) return NULL;
+    const char* suffix = nativeResource + nativeLength;
+    const size_t guestLength = strlen(guest);
+    const size_t suffixLength = strlen(suffix);
+    if (guestLength + suffixLength + 1 > capacity) return NULL;
+    memcpy(storage, guest, guestLength);
+    memcpy(storage + guestLength, suffix, suffixLength + 1);
+    return storage;
 }
 
 static const char* mosaicGateLogicalResource(const char* nativeResource,
                                              char* storage, size_t capacity) {
     if (nativeResource == NULL || storage == NULL || capacity < 2) return nativeResource;
+    const char* alias = mosaicGateLogicalAlias(nativeResource, "MOSAIC_GUEST_CACHE",
+        "MOSAIC_GUEST_CACHE_NATIVE", storage, capacity);
+    if (alias == NULL) alias = mosaicGateLogicalAlias(nativeResource, "MOSAIC_GUEST_HOME",
+        "MOSAIC_GUEST_HOME_NATIVE", storage, capacity);
+    if (alias == NULL) alias = mosaicGateLogicalAlias(nativeResource, "MOSAIC_GUEST_TMPDIR",
+        "MOSAIC_SANDBOX_TEMP_ROOT", storage, capacity);
+    if (alias != NULL) return alias;
     const char* vfsRoot = mosaicSandboxConfigValue("MOSAIC_CLI_ROOT");
     if (vfsRoot == NULL || vfsRoot[0] != '/') return nativeResource;
     const size_t rootLength = strlen(vfsRoot);
@@ -264,39 +320,80 @@ static int mosaicGatePublishRequest(const char* requestPath, const char* tempora
     return 1;
 }
 
+static int mosaicGateResponseField(const char* body, const char* key,
+                                   char* output, size_t capacity) {
+    if (body == NULL || key == NULL || output == NULL || capacity == 0) return 0;
+    const size_t keyLength = strlen(key);
+    int matches = 0;
+    const char* cursor = body;
+    while (*cursor != '\0') {
+        const char* end = strchr(cursor, '\n');
+        if (end == NULL) end = cursor + strlen(cursor);
+        const char* equals = memchr(cursor, '=', (size_t)(end - cursor));
+        if (equals != NULL && (size_t)(equals - cursor) == keyLength &&
+            memcmp(cursor, key, keyLength) == 0) {
+            if (++matches != 1) return 0;
+            const char* value = equals + 1;
+            size_t length = (size_t)(end - value);
+            if (length > 0 && value[length - 1] == '\r') --length;
+            if (length + 1 > capacity) return 0;
+            memcpy(output, value, length);
+            output[length] = '\0';
+        }
+        if (*end == '\0') break;
+        cursor = end + 1;
+    }
+    return matches == 1;
+}
+
 static int mosaicGateReadDecision(const char* responsePath, const char* requestID,
                                   int* allowedOut) {
     MosaicGateOpenFn openFn = mosaicGateOpen();
     MosaicGateCloseFn closeFn = mosaicGateClose();
     MosaicGateReadFn readFn = mosaicGateRead();
     if (openFn == NULL || closeFn == NULL || readFn == NULL || allowedOut == NULL) return 0;
-    int fd = openFn(responsePath, O_RDONLY | O_CLOEXEC);
+    int flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = openFn(responsePath, flags);
     if (fd < 0) return 0;
+    struct stat status;
+    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) ||
+        status.st_size <= 0 || status.st_size >= 2048) {
+        (void)closeFn(fd);
+        return 0;
+    }
     char body[2048];
-    ssize_t count;
-    do { count = readFn(fd, body, sizeof(body) - 1); } while (count < 0 && errno == EINTR);
+    size_t used = 0;
+    while (used < (size_t)status.st_size) {
+        ssize_t count = readFn(fd, body + used, (size_t)status.st_size - used);
+        if (count > 0) { used += (size_t)count; continue; }
+        if (count < 0 && errno == EINTR) continue;
+        (void)closeFn(fd);
+        return 0;
+    }
     (void)closeFn(fd);
-    if (count <= 0) return 0;
-    body[count] = '\0';
+    body[used] = '\0';
 
     const char* transportID = mosaicSandboxConfigValue("MOSAIC_SANDBOX_TRANSPORT_ID");
     const char* runnerSlot = mosaicSandboxConfigValue("MOSAIC_RUNNER_SLOT");
     const char* runnerGeneration = mosaicSandboxConfigValue("MOSAIC_RUNNER_GENERATION");
     if (transportID == NULL || runnerSlot == NULL || runnerGeneration == NULL) return 0;
-    char expected[512];
-    const int expectedLength = snprintf(expected, sizeof(expected),
-        "request_id=%s\ntransport_id=%s\nrunner_slot=%s\nrunner_generation=%s\n",
-        requestID, transportID, runnerSlot, runnerGeneration);
-    if (expectedLength <= 0 || (size_t)expectedLength >= sizeof(expected) ||
-        strstr(body, expected) == NULL) return 0;
-    if (strstr(body, "decision=allow\n") != NULL) {
-        *allowedOut = 1;
-        return 1;
-    }
-    if (strstr(body, "decision=deny\n") != NULL) {
-        *allowedOut = 0;
-        return 1;
-    }
+
+    char version[16], bodyRequestID[160], bodyTransport[160];
+    char bodySlot[32], bodyGeneration[32], decision[16];
+    if (!mosaicGateResponseField(body, "version", version, sizeof(version)) ||
+        !mosaicGateResponseField(body, "request_id", bodyRequestID, sizeof(bodyRequestID)) ||
+        !mosaicGateResponseField(body, "transport_id", bodyTransport, sizeof(bodyTransport)) ||
+        !mosaicGateResponseField(body, "runner_slot", bodySlot, sizeof(bodySlot)) ||
+        !mosaicGateResponseField(body, "runner_generation", bodyGeneration, sizeof(bodyGeneration)) ||
+        !mosaicGateResponseField(body, "decision", decision, sizeof(decision))) return 0;
+    if (strcmp(version, "1") != 0 || strcmp(bodyRequestID, requestID) != 0 ||
+        strcmp(bodyTransport, transportID) != 0 || strcmp(bodySlot, runnerSlot) != 0 ||
+        strcmp(bodyGeneration, runnerGeneration) != 0) return 0;
+    if (strcmp(decision, "allow") == 0) { *allowedOut = 1; return 1; }
+    if (strcmp(decision, "deny") == 0) { *allowedOut = 0; return 1; }
     return 0;
 }
 
