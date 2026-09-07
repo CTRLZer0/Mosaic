@@ -878,6 +878,82 @@ void PruneCatalog(NSURL* root,
     }
 }
 
+BOOL RecordIsCurrentAtRelativePath(NSString* relative,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                                   NSURL* root);
+
+BOOL RecordIsCurrentAtRelativePath(NSString* relative,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                                   NSURL* root);
+
+void ClearSharingMetadata(NSMutableDictionary* record, BOOL clearExactGroup) {
+    if (record == nil) return;
+    [record removeObjectForKey:@"sharingMode"];
+    [record removeObjectForKey:@"sharedBytes"];
+    [record removeObjectForKey:@"source"];
+    if (clearExactGroup) [record removeObjectForKey:@"exactGroup"];
+}
+
+void ReconcileCatalogRelationships(
+    NSURL* root,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    // First discard records whose inode/size/timestamps no longer identify the
+    // file they were computed from. This also removes stale lookup anchors.
+    PruneCatalog(root, anchors, families, records);
+
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* exactGroups =
+        [NSMutableDictionary dictionary];
+    for (NSString* relative in records) {
+        NSString* group = [records[relative][@"exactGroup"] isKindOfClass:NSString.class]
+            ? records[relative][@"exactGroup"] : nil;
+        if (group.length == 0) continue;
+        NSMutableArray<NSString*>* members = exactGroups[group];
+        if (members == nil) {
+            members = [NSMutableArray array];
+            exactGroups[group] = members;
+        }
+        [members addObject:relative];
+    }
+
+    for (NSString* group in exactGroups) {
+        NSArray<NSString*>* members = exactGroups[group];
+        if (members.count >= 2) continue;
+        // A singleton clone lineage no longer saves physical storage. Make it
+        // eligible for a future exact/delta relationship instead of pinning a
+        // stale "already compacted" role forever.
+        NSMutableDictionary* record = members.count == 1 ? records[members.firstObject] : nil;
+        NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class]
+            ? record[@"sharingMode"] : nil;
+        if ([mode isEqualToString:@"exact"]) ClearSharingMetadata(record, YES);
+        else [record removeObjectForKey:@"exactGroup"];
+    }
+
+    NSMutableSet<NSString*>* liveDeltaSources = [NSMutableSet set];
+    for (NSString* relative in records.allKeys.copy) {
+        NSMutableDictionary* record = records[relative];
+        NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class]
+            ? record[@"sharingMode"] : nil;
+        if (![mode isEqualToString:@"delta"]) continue;
+        NSString* source = [record[@"source"] isKindOfClass:NSString.class]
+            ? record[@"source"] : nil;
+        const BOOL validSource = source.length > 0 && ![source isEqualToString:relative] &&
+            RecordIsCurrentAtRelativePath(source, records, root);
+        if (!validSource) {
+            ClearSharingMetadata(record, NO);
+            continue;
+        }
+        [liveDeltaSources addObject:source];
+    }
+
+    for (NSString* relative in records) {
+        NSMutableDictionary* record = records[relative];
+        if ([liveDeltaSources containsObject:relative]) record[@"deltaAnchor"] = @YES;
+        else [record removeObjectForKey:@"deltaAnchor"];
+    }
+}
+
 NSArray<NSURL*>* InstalledApplicationBundles(NSURL* root) {
     NSArray* keys = @[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey];
     NSArray<NSURL*>* children = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root
@@ -953,6 +1029,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         if (families == nil) families = [NSMutableDictionary dictionary];
         if (records == nil) records = [NSMutableDictionary dictionary];
         if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+        ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
         CompactBundleWithCatalog(bundleURL, applicationsRoot, anchors, families, records, verified, result);
 
@@ -993,6 +1070,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         if (families == nil) families = [NSMutableDictionary dictionary];
         if (records == nil) records = [NSMutableDictionary dictionary];
         if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+        ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
         RegisterBundle(bundleURL, applicationsRoot, anchors, families, records);
         NSError* indexError = nil;
         saved = SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &indexError);
@@ -1050,6 +1128,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
             if ([path isEqualToString:bundleRelative] || [path hasPrefix:prefix])
                 [records removeObjectForKey:path];
         }
+        ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
         NSError* ignored = nil;
         SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &ignored);
     });
@@ -1079,6 +1158,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
         if (families == nil) families = [NSMutableDictionary dictionary];
         if (records == nil) records = [NSMutableDictionary dictionary];
         if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+        ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
 
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
         for (NSURL* bundle in InstalledApplicationBundles(applicationsRoot)) {
@@ -1086,7 +1166,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
                                      verified, result);
         }
 
-        PruneCatalog(applicationsRoot, anchors, families, records);
+        ReconcileCatalogRelationships(applicationsRoot, anchors, families, records);
         NSError* indexError = nil;
         if (!SaveAnchors(anchors, families, records, [NSDate date], applicationsRoot, &indexError)) {
             operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,

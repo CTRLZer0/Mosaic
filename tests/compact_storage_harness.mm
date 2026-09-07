@@ -217,6 +217,64 @@ int main(void) {
             return Fail(@"pure delta maintenance was not idempotent");
         }
 
+        // Relationship metadata must heal if an app disappears without going
+        // through MosaicLibrary (filesystem restore, interrupted update, etc.).
+        // A surviving singleton must become eligible for compaction again.
+        NSURL* repairApps = [root URLByAppendingPathComponent:@"RepairApplications" isDirectory:YES];
+        NSURL* exactSourceApp = [repairApps URLByAppendingPathComponent:@"ExactSource.app" isDirectory:YES];
+        NSURL* exactPeerApp = [repairApps URLByAppendingPathComponent:@"ExactPeer.app" isDirectory:YES];
+        [fm createDirectoryAtURL:exactSourceApp withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* exactSource = [exactSourceApp URLByAppendingPathComponent:@"Contents/exact.bin"];
+        [fm createDirectoryAtURL:exactSource.URLByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(exactSource, 1024 * 1024, 101)) return Fail(@"unable to create exact repair source");
+        [storage compactBundleAtURL:exactSourceApp applicationsRoot:repairApps error:&error];
+        [fm createDirectoryAtURL:exactPeerApp withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* exactPeer = [exactPeerApp URLByAppendingPathComponent:@"Contents/exact.bin"];
+        [fm createDirectoryAtURL:exactPeer.URLByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(exactPeer, 1024 * 1024, 101)) return Fail(@"unable to create exact repair peer");
+        MOSAICCompactStorageResult* exactRepair =
+            [storage compactBundleAtURL:exactPeerApp applicationsRoot:repairApps error:&error];
+        if (error != nil || exactRepair.exactClonedFiles != 1)
+            return Fail(@"unable to establish exact repair relationship");
+
+        NSURL* deltaSourceApp = [repairApps URLByAppendingPathComponent:@"DeltaSource.app" isDirectory:YES];
+        NSURL* deltaPeerApp = [repairApps URLByAppendingPathComponent:@"DeltaPeer.app" isDirectory:YES];
+        [fm createDirectoryAtURL:deltaSourceApp withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* deltaRepairSource = [deltaSourceApp URLByAppendingPathComponent:@"Contents/delta.bin"];
+        [fm createDirectoryAtURL:deltaRepairSource.URLByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(deltaRepairSource, 1024 * 1024, 131)) return Fail(@"unable to create delta repair source");
+        [storage compactBundleAtURL:deltaSourceApp applicationsRoot:repairApps error:&error];
+        [fm createDirectoryAtURL:deltaPeerApp withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* deltaRepairPeer = [deltaPeerApp URLByAppendingPathComponent:@"Contents/delta.bin"];
+        [fm createDirectoryAtURL:deltaRepairPeer.URLByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(deltaRepairPeer, 1024 * 1024, 131)) return Fail(@"unable to create delta repair peer");
+        int repairFD = open(deltaRepairPeer.fileSystemRepresentation, O_WRONLY | O_CLOEXEC);
+        if (repairFD < 0) return Fail(@"unable to open delta repair peer");
+        memset(patch, 0x71, sizeof(patch));
+        if (pwrite(repairFD, patch, sizeof(patch), 640 * 1024) != sizeof(patch)) {
+            close(repairFD); return Fail(@"unable to patch delta repair peer");
+        }
+        close(repairFD);
+        MOSAICCompactStorageResult* deltaRepair =
+            [storage compactBundleAtURL:deltaPeerApp applicationsRoot:repairApps error:&error];
+        if (error != nil || deltaRepair.deltaClonedFiles != 1)
+            return Fail(@"unable to establish delta repair relationship");
+
+        // Simulate out-of-band removal: no forgetBundleAtURL call is made.
+        [fm removeItemAtURL:exactSourceApp error:nil];
+        [fm removeItemAtURL:deltaSourceApp error:nil];
+        MOSAICCompactStorageResult* healed =
+            [storage compactApplicationsRoot:repairApps error:&error];
+        MOSAICCompactStorageStatistics* healedStats =
+            [storage statisticsForApplicationsRoot:repairApps error:&error];
+        if (error != nil || healed.reusedCompactedFiles != 0 || healed.clonedFiles != 0 ||
+            healedStats.exactSharedFiles != 0 || healedStats.deltaSharedFiles != 0)
+            return Fail(@"stale compact relationships were not repaired");
+
         NSURL* migrationApps = [root URLByAppendingPathComponent:@"MigrationApplications" isDirectory:YES];
         NSURL* migrationBundle = [migrationApps URLByAppendingPathComponent:@"Legacy.app" isDirectory:YES];
         [fm createDirectoryAtURL:migrationBundle withIntermediateDirectories:YES attributes:nil error:nil];
