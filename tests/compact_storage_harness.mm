@@ -111,6 +111,21 @@ int main(void) {
             URLByAppendingPathComponent:@"index.plist"];
         if (![fm fileExistsAtPath:index.path]) return Fail(@"rebuildable compact index was not written");
 
+        NSURL* migrationApps = [root URLByAppendingPathComponent:@"MigrationApplications" isDirectory:YES];
+        NSURL* migrationBundle = [migrationApps URLByAppendingPathComponent:@"Legacy.app" isDirectory:YES];
+        [fm createDirectoryAtURL:migrationBundle withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern([migrationBundle URLByAppendingPathComponent:@"payload.bin"], 512 * 1024, 31))
+            return Fail(@"unable to create migration fixture");
+        NSURL* migrationIndexDir = [migrationApps URLByAppendingPathComponent:@".mosaic-compact" isDirectory:YES];
+        [fm createDirectoryAtURL:migrationIndexDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* legacyIndex = [migrationIndexDir URLByAppendingPathComponent:@"index-v1.plist"];
+        NSDictionary* legacy = @{ @"version": @1, @"bootstrapped": @YES, @"anchors": @{} };
+        if (![legacy writeToURL:legacyIndex atomically:YES]) return Fail(@"unable to write legacy index fixture");
+        [storage compactBundleAtURL:migrationBundle applicationsRoot:migrationApps error:&error];
+        NSURL* migratedIndex = [migrationIndexDir URLByAppendingPathComponent:@"index.plist"];
+        if (error != nil || ![fm fileExistsAtPath:migratedIndex.path] || [fm fileExistsAtPath:legacyIndex.path])
+            return Fail(@"legacy compact index did not migrate cleanly");
+
         [fm removeItemAtURL:root error:nil];
         puts("mosaic compact storage harness passed");
         return 0;
