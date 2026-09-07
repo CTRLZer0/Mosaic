@@ -364,6 +364,16 @@ BOOL RegularFileSize(NSURL* url, uint64_t* sizeOut) {
     return YES;
 }
 
+BOOL StableFileIdentityEqual(const struct stat& left, const struct stat& right) {
+    return S_ISREG(left.st_mode) && S_ISREG(right.st_mode) &&
+        left.st_dev == right.st_dev && left.st_ino == right.st_ino &&
+        left.st_size == right.st_size &&
+        left.st_mtimespec.tv_sec == right.st_mtimespec.tv_sec &&
+        left.st_mtimespec.tv_nsec == right.st_mtimespec.tv_nsec &&
+        left.st_ctimespec.tv_sec == right.st_ctimespec.tv_sec &&
+        left.st_ctimespec.tv_nsec == right.st_ctimespec.tv_nsec;
+}
+
 
 BOOL RecordMatchesStat(NSDictionary* record, const struct stat& st) {
     if (![record isKindOfClass:NSDictionary.class] || !S_ISREG(st.st_mode) || st.st_size < 0) return NO;
@@ -527,8 +537,10 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
     if (sharedBytesOut != nullptr) *sharedBytesOut = 0;
     uint64_t candidateSize = 0;
     uint64_t originalSize = 0;
+    struct stat candidateBefore{};
     if (!RegularFileSize(candidate, &candidateSize) || !RegularFileSize(original, &originalSize) ||
-        originalSize < kMinimumDeltaCloneBytes) return NO;
+        lstat(candidate.fileSystemRepresentation, &candidateBefore) != 0 ||
+        !S_ISREG(candidateBefore.st_mode) || originalSize < kMinimumDeltaCloneBytes) return NO;
 
     NSURL* parent = original.URLByDeletingLastPathComponent;
     NSString* temporaryName = [NSString stringWithFormat:@".%@.mosaic-delta-%@",
@@ -606,10 +618,7 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
     CC_SHA256_Final(digest, &sourceDigest);
 #pragma clang diagnostic pop
     struct stat after{};
-    const BOOL sourceStable = fstat(originalFD, &after) == 0 && before.st_dev == after.st_dev &&
-        before.st_ino == after.st_ino && before.st_size == after.st_size &&
-        before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
-        before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec;
+    const BOOL sourceStable = fstat(originalFD, &after) == 0 && StableFileIdentityEqual(before, after);
     if (ioOK) ioOK = fsync(temporaryFD) == 0;
     close(originalFD);
     close(temporaryFD);
@@ -624,7 +633,10 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
     }
 
     const copyfile_flags_t metadataFlags = COPYFILE_METADATA | COPYFILE_NOFOLLOW;
+    struct stat candidateAfter{};
     if (copyfile(originalPath, temporaryPath, nullptr, metadataFlags) != 0 ||
+        lstat(candidatePath, &candidateAfter) != 0 ||
+        !StableFileIdentityEqual(candidateBefore, candidateAfter) ||
         rename(temporaryPath, originalPath) != 0) {
         unlink(temporaryPath);
         return NO;
@@ -633,7 +645,16 @@ BOOL ReplaceFileWithDeltaClone(NSURL* candidate, NSURL* original,
     return YES;
 }
 
-BOOL ReplaceFileWithClone(NSURL* candidate, NSURL* original) {
+BOOL ReplaceFileWithClone(NSURL* candidate, NSURL* original,
+                          NSDictionary* expectedCandidateRecord,
+                          NSDictionary* expectedOriginalRecord) {
+    struct stat candidateBefore{};
+    struct stat originalBefore{};
+    if (lstat(candidate.fileSystemRepresentation, &candidateBefore) != 0 ||
+        lstat(original.fileSystemRepresentation, &originalBefore) != 0 ||
+        !RecordMatchesStat(expectedCandidateRecord, candidateBefore) ||
+        !RecordMatchesStat(expectedOriginalRecord, originalBefore)) return NO;
+
     NSURL* parent = original.URLByDeletingLastPathComponent;
     NSString* temporaryName = [NSString stringWithFormat:@".%@.mosaic-clone-%@",
         original.lastPathComponent, NSUUID.UUID.UUIDString];
@@ -642,15 +663,19 @@ BOOL ReplaceFileWithClone(NSURL* candidate, NSURL* original) {
     const char* originalPath = original.fileSystemRepresentation;
     const char* temporaryPath = temporary.fileSystemRepresentation;
 
-    if (clonefile(candidatePath, temporaryPath, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) != 0) {
-        return NO;
-    }
+    if (clonefile(candidatePath, temporaryPath, CLONE_NOFOLLOW | CLONE_NOOWNERCOPY) != 0) return NO;
     const copyfile_flags_t metadataFlags = COPYFILE_METADATA | COPYFILE_NOFOLLOW;
     if (copyfile(originalPath, temporaryPath, nullptr, metadataFlags) != 0) {
         unlink(temporaryPath);
         return NO;
     }
-    if (rename(temporaryPath, originalPath) != 0) {
+
+    struct stat candidateAfter{};
+    struct stat originalAfter{};
+    if (lstat(candidatePath, &candidateAfter) != 0 || lstat(originalPath, &originalAfter) != 0 ||
+        !StableFileIdentityEqual(candidateBefore, candidateAfter) ||
+        !StableFileIdentityEqual(originalBefore, originalAfter) ||
+        rename(temporaryPath, originalPath) != 0) {
         unlink(temporaryPath);
         return NO;
     }
@@ -807,7 +832,7 @@ void CompactBundleWithCatalog(
                                                   root, verified, records);
             if (candidate != nil) {
                 NSString* sourceRelative = RelativePathForURL(candidate, root);
-                if (ReplaceFileWithClone(candidate, file)) {
+                if (ReplaceFileWithClone(candidate, file, records[sourceRelative], records[relative])) {
                     result.clonedFiles += 1;
                     result.exactClonedFiles += 1;
                     result.estimatedSavedBytes += size;
