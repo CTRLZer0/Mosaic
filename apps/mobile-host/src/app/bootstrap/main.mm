@@ -35,6 +35,7 @@
 #import "MosaicBuiltInAccountProviders.h"
 #import "MosaicClipboardHistory.h"
 #import "MosaicCompatibilityResourceSync.h"
+#import "MosaicCompactStorageDeviceProbe.h"
 #import "MosaicDiagnosticsManager.h"
 #import "MosaicEmbeddedExit.h"
 #import "MosaicExternalDisplayCoordinator.h"
@@ -350,6 +351,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
 
 int main(int argc, char* argv[]) {
     @autoreleasepool {
+        MOSAICRunCompactStorageDeviceProbeIfRequested();
         MosaicConfigurePackagedGraphicsEnvironment();
         MosaicConfigureCompatibilityPackEnvironment();
         [MOSAICLogManager.sharedManager reconcileIncompleteSessions];
