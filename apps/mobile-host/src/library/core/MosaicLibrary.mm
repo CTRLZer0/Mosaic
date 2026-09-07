@@ -11,6 +11,7 @@
  * - 2026-08-28: classify unsupported executable architectures before grouping apps.
  */
 #import "MosaicLibrary.h"
+#import "MosaicCompactStorage.h"
 
 #import "MosaicDiskImage.h"
 #import "MosaicPackage.h"
@@ -578,11 +579,23 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             }
         }
 
+        MOSAICCompactStorage* compactStorage = MOSAICCompactStorage.sharedStorage;
+        if (backup != nil) {
+            NSError* indexError = nil;
+            if (![compactStorage indexBundleAtURL:backup
+                                  applicationsRoot:applicationsDirectory
+                                             error:&indexError]) {
+                NSLog(@"[MosaicCompactStorage] replacement seed unavailable for %@: %@",
+                      bundleName, indexError.localizedDescription ?: @"unknown error");
+            }
+        }
+
         NSError* moveError = nil;
         if (![NSFileManager.defaultManager moveItemAtURL:stagedBundle
                                                     toURL:destination
                                                     error:&moveError]) {
             if (backup != nil) {
+                [compactStorage forgetBundleAtURL:backup applicationsRoot:applicationsDirectory];
                 [NSFileManager.defaultManager moveItemAtURL:backup
                                                      toURL:destination
                                                      error:nil];
@@ -592,7 +605,24 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
             }
             return nil;
         }
+
+        NSError* compactError = nil;
+        MOSAICCompactStorageResult* compactResult =
+            [compactStorage compactBundleAtURL:destination
+                              applicationsRoot:applicationsDirectory
+                                         error:&compactError];
+        if (compactError != nil) {
+            // Compact storage is strictly an optimization. A healthy, ordinary
+            // .app must remain installed even when cloning/indexing is unavailable.
+            NSLog(@"[MosaicCompactStorage] %@ imported without full compaction: %@",
+                  bundleName, compactError.localizedDescription);
+        } else if (compactResult.clonedFiles > 0) {
+            NSLog(@"[MosaicCompactStorage] %@: cloned %lu files, ~%llu payload bytes shared",
+                  bundleName, (unsigned long)compactResult.clonedFiles,
+                  (unsigned long long)compactResult.estimatedSavedBytes);
+        }
         if (backup != nil) {
+            [compactStorage forgetBundleAtURL:backup applicationsRoot:applicationsDirectory];
             [NSFileManager.defaultManager removeItemAtURL:backup error:nil];
         }
 
@@ -778,6 +808,8 @@ static BOOL MOSAICMaterializeProviderItem(NSURL* sourceURL,
 
 - (void)removeEntry:(MOSAICLibraryEntry*)entry {
     NSURL* bundleURL = [self bundleURLForEntry:entry];
+    [MOSAICCompactStorage.sharedStorage forgetBundleAtURL:bundleURL
+                                          applicationsRoot:self.applicationsDirectory];
     [NSFileManager.defaultManager removeItemAtURL:bundleURL error:nil];
     [_apps removeObject:entry];
     [_iconCache removeObjectForKey:entry.entryID];

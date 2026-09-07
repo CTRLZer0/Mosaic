@@ -36,6 +36,13 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
                                 applicationsRoot:(NSURL*)applicationsRoot
                                            error:(NSError* _Nullable * _Nullable)error;
 
+/// Adds a bundle to the content index without changing any of its files. This
+/// is used to make a transactional backup available as a clone source while a
+/// replacement bundle is installed.
+- (BOOL)indexBundleAtURL:(NSURL*)bundleURL
+        applicationsRoot:(NSURL*)applicationsRoot
+                   error:(NSError* _Nullable * _Nullable)error;
+
 /// Removes cache references owned by a deleted bundle. The on-disk index is a
 /// rebuildable optimization cache; deleting it never affects installed apps.
 - (void)forgetBundleAtURL:(NSURL*)bundleURL

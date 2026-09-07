@@ -418,6 +418,37 @@ void BootstrapExistingApplications(NSURL* root,
     return result;
 }
 
+- (BOOL)indexBundleAtURL:(NSURL*)bundleURL
+        applicationsRoot:(NSURL*)applicationsRoot
+                   error:(NSError**)error {
+    if (bundleURL == nil || applicationsRoot == nil || ResolvedPath(applicationsRoot).length == 0) {
+        if (error != nullptr) *error = StorageError(MOSAICCompactStorageErrorInvalidRoot,
+            @"Compact storage requires a valid Applications root.");
+        return NO;
+    }
+    if (!PathIsContained(ResolvedPath(bundleURL), ResolvedPath(applicationsRoot))) {
+        if (error != nullptr) *error = StorageError(MOSAICCompactStorageErrorBundleOutsideRoot,
+            @"Compact storage refuses to index a bundle outside /Applications.");
+        return NO;
+    }
+
+    __block BOOL saved = NO;
+    __block NSError* operationError = nil;
+    dispatch_sync(_queue, ^{
+        BOOL bootstrapped = NO;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped);
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors);
+        RegisterBundle(bundleURL, applicationsRoot, anchors);
+        NSError* indexError = nil;
+        saved = SaveAnchors(anchors, applicationsRoot, &indexError);
+        if (!saved) operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
+            [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
+                                       indexError.localizedDescription ?: @"unknown error"]);
+    });
+    if (error != nullptr) *error = operationError;
+    return saved;
+}
+
 - (void)forgetBundleAtURL:(NSURL*)bundleURL applicationsRoot:(NSURL*)applicationsRoot {
     if (bundleURL == nil || applicationsRoot == nil) return;
     NSString* bundleRelative = RelativePathForURL(bundleURL, applicationsRoot);

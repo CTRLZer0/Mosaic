@@ -69,6 +69,24 @@ int main(void) {
         if (alphaData.length == 0 || static_cast<const uint8_t*>(alphaData.bytes)[0] == changed)
             return Fail(@"clone mutation leaked into the source file");
 
+        // Exercise the replacement path used by MosaicLibrary: the previous
+        // app version temporarily lives under a hidden backup name and must
+        // remain usable as a clone source until the replacement is compacted.
+        if (!WritePattern(beta, 1024 * 1024, 17)) return Fail(@"unable to restore update fixture");
+        [storage forgetBundleAtURL:appA applicationsRoot:apps];
+        [fm removeItemAtURL:appA error:nil];
+        NSURL* backup = [apps URLByAppendingPathComponent:@".Beta.app.update-backup" isDirectory:YES];
+        if (![fm moveItemAtURL:appB toURL:backup error:nil]) return Fail(@"unable to stage update backup");
+        if (![storage indexBundleAtURL:backup applicationsRoot:apps error:&error])
+            return Fail(@"unable to index transactional update backup");
+        [fm createDirectoryAtURL:appB withIntermediateDirectories:YES attributes:nil error:nil];
+        beta = [appB URLByAppendingPathComponent:@"payload.bin"];
+        if (!WritePattern(beta, 1024 * 1024, 17)) return Fail(@"unable to create replacement payload");
+        MOSAICCompactStorageResult* update = [storage compactBundleAtURL:appB applicationsRoot:apps error:&error];
+        if (error != nil || update.clonedFiles != 1) return Fail(@"replacement did not reuse transactional backup");
+        [storage forgetBundleAtURL:backup applicationsRoot:apps];
+        [fm removeItemAtURL:backup error:nil];
+
         NSURL* index = [[apps URLByAppendingPathComponent:@".mosaic-compact" isDirectory:YES]
             URLByAppendingPathComponent:@"index-v1.plist"];
         if (![fm fileExistsAtPath:index.path]) return Fail(@"rebuildable compact index was not written");
