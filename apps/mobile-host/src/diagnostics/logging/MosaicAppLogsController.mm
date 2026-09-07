@@ -68,7 +68,28 @@ typedef NS_ENUM(NSInteger, MOSAICRunStatusFilter) {
     self.navigationItem.hidesSearchBarWhenScrolling = YES;
     self.definesPresentationContext = YES;
 
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(logSessionsChanged:)
+                                               name:MOSAICLogSessionDidBeginNotification
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(logSessionsChanged:)
+                                               name:MOSAICLogSessionDidEndNotification
+                                             object:nil];
     [self reloadSessions];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)logSessionsChanged:(NSNotification*)notification {
+    MOSAICLogSession* session = [notification.object isKindOfClass:MOSAICLogSession.class]
+        ? notification.object : nil;
+    if (session != nil && ![session.appName isEqualToString:self.appName]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isViewLoaded) [self reloadSessions];
+    });
 }
 
 - (void)viewWillAppear:(BOOL)animated {

@@ -17,6 +17,7 @@ Matrix (keep this up to date; the `Status` column uses `verified` / `to-verify`)
 | ANGLE | https://github.com/google/angle | BSD-3-Clause (see `third_party/licenses/ANGLE-LICENSE`) | submodule `third_party/ANGLE`, pinned to `8076064` (main, 2026-08-22) | verified |
 | MoltenVK | https://github.com/KhronosGroup/MoltenVK | Apache-2.0 (see `third_party/licenses/MoltenVK-LICENSE`) | submodule `third_party/MoltenVK`, pinned to `1484e7f` (main, 2026-08-22) | verified |
 | StikJIT (StikDebug) | https://github.com/StikDebug/StikJIT | MPL-2.0 (see `third_party/licenses/StikJIT-LICENSE`) | submodule `third_party/StikJIT`, pinned to `3623e72` (main, 2026-08-25); XCFramework generated through `scripts/build_stikjit.sh` and not committed (`third_party/staged/`) | verified* |
+| SwiftTerm | https://github.com/migueldeicaza/SwiftTerm | MIT (see `third_party/licenses/SwiftTerm-LICENSE`) | submodule `third_party/SwiftTerm`, pinned to `11f173c91ff6dff7c8365798ac7d8e79a9e5e810`; terminal emulation/rendering frontend integrated through Mosaic-owned adapters while PTY/process transport remains Mosaic-owned | verified |
 | Python tooling (`tools/*`) | developed in-repo | AGPL-3.0-only | in-repo source | verified |
 
 \* The framework's MPL-2.0 license has been verified. Bundled components (jkcoxson's idevice FFI, `universal.js`, and `legacy.js`) retain their original licenses and must be documented individually before the first binary distribution.

@@ -133,63 +133,9 @@ private func mosaicLCMainEntryPoint(
     from imageHeader: UnsafePointer<mach_header>,
     slide: Int
 ) -> UnsafeMutableRawPointer? {
-    guard imageHeader.pointee.magic == MH_MAGIC_64 else { return nil }
-
-    struct Segment {
-        let vmaddr: UInt64
-        let fileoff: UInt64
-        let filesize: UInt64
-    }
-
-    let rawHeader = UnsafeRawPointer(imageHeader)
-    let header64 = rawHeader.assumingMemoryBound(to: mach_header_64.self)
-    var cursor = rawHeader.advanced(by: MemoryLayout<mach_header_64>.size)
-    var remaining = Int(header64.pointee.sizeofcmds)
-    var entryOffset: UInt64?
-    var segments: [Segment] = []
-    segments.reserveCapacity(8)
-
-    for _ in 0..<Int(header64.pointee.ncmds) {
-        guard remaining >= MemoryLayout<load_command>.size else { return nil }
-        let command = cursor.assumingMemoryBound(to: load_command.self).pointee
-        let commandSize = Int(command.cmdsize)
-        guard commandSize >= MemoryLayout<load_command>.size,
-              commandSize <= remaining
-        else { return nil }
-
-        if command.cmd == LC_MAIN {
-            guard commandSize >= MemoryLayout<entry_point_command>.size else { return nil }
-            let entry = cursor.assumingMemoryBound(to: entry_point_command.self).pointee
-            if entry.entryoff > 0 { entryOffset = entry.entryoff }
-        } else if command.cmd == LC_SEGMENT_64 {
-            guard commandSize >= MemoryLayout<segment_command_64>.size else { return nil }
-            let segment = cursor.assumingMemoryBound(to: segment_command_64.self).pointee
-            if segment.filesize > 0 {
-                segments.append(Segment(
-                    vmaddr: segment.vmaddr,
-                    fileoff: segment.fileoff,
-                    filesize: segment.filesize
-                ))
-            }
-        }
-
-        cursor = cursor.advanced(by: commandSize)
-        remaining -= commandSize
-    }
-
-    guard let entryOffset else { return nil }
-    for segment in segments {
-        guard entryOffset >= segment.fileoff else { continue }
-        let delta = entryOffset - segment.fileoff
-        guard delta < segment.filesize,
-              segment.vmaddr <= UInt64(Int64.max) - delta
-        else { continue }
-        let preferredAddress = segment.vmaddr + delta
-        let runtimeAddress = Int64(preferredAddress) + Int64(slide)
-        guard runtimeAddress > 0 else { return nil }
-        return UnsafeMutableRawPointer(bitPattern: UInt(runtimeAddress))
-    }
-    return nil
+    var resolved: UnsafeMutableRawPointer?
+    let status = mosaicGuestResolveLCMain(imageHeader, slide, &resolved, nil)
+    return status == 0 ? resolved : nil
 }
 
 private func mosaicLoadedGuestLCMain(executablePath: String) -> UnsafeMutableRawPointer? {
@@ -268,6 +214,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
         do {
             let guestArguments = try validatedGuestArguments(request: request)
+            let terminalRequest = request["terminal"] as? [String: NSNumber]
+            let terminalColumns = terminalRequest?["columns"]?.uint32Value ?? 0
+            let terminalRows = terminalRequest?["rows"]?.uint32Value ?? 0
+            let terminalEnabled = terminalColumns > 0 && terminalColumns <= 1000 &&
+                terminalRows > 0 && terminalRows <= 1000
             // The app-group is host-sanitized after confirmed termination, but
             // the extension also has a private container invisible to the host.
             // Purge it before every accepted generation so cached guest images,
@@ -300,9 +251,18 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                 }
 
+                // Compatibility experiment: disable Mosaic's additional guest
+                // sandbox for every runner lease. This does not and cannot
+                // disable the iPadOS App Extension sandbox enforced by the OS.
+                // Keep this assignment after guestEnvironment so individual
+                // apps cannot accidentally re-enable the Mosaic policy while
+                // we compare startup behaviour globally.
+                setenv("MOSAIC_SANDBOX_ENABLED", "0", 1)
+
                 setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)
                 setenv("MOSAIC_RUNNER_SLOT", String(identity.slotIndex), 1)
                 setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
+                setenv("MOSAIC_RUNNER_RESPONSE_PATH", responseURL.path, 1)
                 setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
                 let guestBundleURL = executableURL
                     .deletingLastPathComponent()
@@ -336,6 +296,18 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     // round-trips POSIX paths through MOSAIC_CLI_ROOT.
                     setenv("HOME", guestHome.path, 1)
                     setenv("TMPDIR", guestTmp.path + "/", 1)
+
+                    // Non-Apple TLS stacks cannot enumerate iPadOS trust anchors.
+                    // The host publishes its signed PEM snapshot under /Files.
+                    // Preserve an explicit guest override, otherwise expose the
+                    // stable VFS path understood by common Rust/Node/Python tools.
+                    let guestCABundle = "/Files/.mosaic/ssl/ca-bundle.pem"
+                    for key in [
+                        "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE", "NODE_EXTRA_CA_CERTS",
+                        "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"
+                    ] where getenv(key) == nil {
+                        setenv(key, guestCABundle, 1)
+                    }
 
                     func nativeVFSPath(for argument: String) -> String? {
                         let isVFSPath =
@@ -390,7 +362,24 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     _ = FileManager.default.changeCurrentDirectoryPath(previousWorkingDirectory)
                 }
 
-                return try self.captureOutput(to: outputURL) {
+                let argumentStrings = [executableURL.path] + effectiveGuestArguments
+                var arguments: [UnsafeMutablePointer<CChar>?] = []
+                arguments.reserveCapacity(argumentStrings.count + 1)
+                for value in argumentStrings {
+                    guard let duplicated = strdup(value) else {
+                        for argument in arguments { free(argument) }
+                        throw self.runnerError("Memoria insufficiente durante la preparazione di argv.")
+                    }
+                    arguments.append(duplicated)
+                }
+                defer {
+                    for argument in arguments { free(argument) }
+                }
+                arguments.append(nil)
+                let argc = Int32(argumentStrings.count)
+
+                return try arguments.withUnsafeMutableBufferPointer { argumentBuffer in
+                    try self.captureOutput(to: outputURL) {
                     // JIT is diagnostic-only for the App Extension runner. A stale or
                     // accidental `jitProbe` request must never block normal guest startup.
                     let jitProbeRequested =
@@ -479,6 +468,17 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         )
                     }
 
+                    // Match Darwin startup ordering: dyld executes the guest's
+                    // initializers during dlopen, before LC_MAIN. Install the guest
+                    // process globals first so constructors observe the same argv,
+                    // envp and progname as the eventual entry point.
+                    guard let processGlobals = mosaicGuestPushProcessGlobals(
+                        argc, argumentBuffer.baseAddress, environ
+                    ) else {
+                        throw self.runnerError("Memoria insufficiente per il contesto processo Darwin.")
+                    }
+                    defer { mosaicGuestPopProcessGlobals(processGlobals) }
+
                     guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
                         let reason = dlerror().map { String(cString: $0) }
                             ?? "dyld non ha fornito dettagli."
@@ -493,30 +493,30 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
                     var usedLCMain = false
                     let symbol: UnsafeMutableRawPointer
-                    if let exportedMain = dlsym(handle, "main") {
-                        symbol = exportedMain
-                    } else {
-                        // Clear the failed dlsym diagnostic before falling back.
-                        // A guest must never inherit loader state produced by a
-                        // runner-side optional symbol probe.
-                        _ = dlerror()
-                        guard let lcMain = mosaicLoadedGuestLCMain(executablePath: executableURL.path) else {
-                            throw self.runnerError(
-                                "Il guest non espone main né un LC_MAIN valido."
-                            )
-                        }
+                    if let lcMain = mosaicLoadedGuestLCMain(executablePath: executableURL.path) {
+                        // LC_MAIN is the authoritative process entry for Darwin
+                        // executables. Prefer it over dlsym("main"), which can
+                        // otherwise resolve a same-named symbol from a dependency.
                         symbol = lcMain
                         usedLCMain = true
+                    } else if let exportedMain = dlsym(handle, "main") {
+                        symbol = exportedMain
+                    } else {
+                        _ = dlerror()
+                        throw self.runnerError(
+                            "Il guest non espone un LC_MAIN valido né un main esportato."
+                        )
                     }
-                    if usedLCMain {
-                        let diagnostic = "[MosaicRunner] main non esportato; entry point risolto da LC_MAIN\n"
-                        diagnostic.withCString { bytes in
-                            _ = write(STDERR_FILENO, bytes, strlen(bytes))
-                        }
+                    let entryDiagnostic = usedLCMain
+                        ? "[MosaicRunner] entry source=LC_MAIN abi=argc,argv,envp,apple\n"
+                        : "[MosaicRunner] entry source=exported-main fallback\n"
+                    entryDiagnostic.withCString { bytes in
+                        _ = write(STDERR_FILENO, bytes, strlen(bytes))
                     }
 
                     typealias GuestMain = @convention(c) (
                         Int32,
+                        UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
                         UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
                         UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
                     ) -> Int32
@@ -532,27 +532,29 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     // first dlerror() deterministic and independent of the runner.
                     _ = dlerror()
 
-                    let argumentStrings = [executableURL.path] + effectiveGuestArguments
-                    var arguments: [UnsafeMutablePointer<CChar>?] = []
-                    arguments.reserveCapacity(argumentStrings.count + 1)
-                    for value in argumentStrings {
-                        guard let duplicated = strdup(value) else {
-                            for argument in arguments { free(argument) }
-                            throw self.runnerError("Memoria insufficiente durante la preparazione di argv.")
-                        }
-                        arguments.append(duplicated)
+                    // Darwin's LC_MAIN contract is four arguments: argc, argv,
+                    // envp and the kernel/dyld "apple" vector. Supplying only
+                    // two or three leaves x2/x3 undefined on arm64 and breaks
+                    // runtimes which inspect process metadata during startup.
+                    var appleArguments: [UnsafeMutablePointer<CChar>?] = []
+                    let appleExecutablePath = "executable_path=\(executableURL.path)"
+                    guard let duplicatedApplePath = strdup(appleExecutablePath) else {
+                        throw self.runnerError("Memoria insufficiente durante la preparazione di apple[].")
                     }
+                    appleArguments.append(duplicatedApplePath)
+                    appleArguments.append(nil)
                     defer {
-                        for argument in arguments { free(argument) }
+                        for argument in appleArguments { free(argument) }
                     }
-                    arguments.append(nil)
+
                     try self.writeProgress(
-                        phase: "running",
-                        message: "Entry point avviato nel runner AOT (main thread).",
+                        phase: terminalEnabled ? "terminal-preparing" : "running",
+                        message: terminalEnabled
+                            ? "Preparazione PTY interattivo del guest…"
+                            : "Entry point avviato nel runner AOT (main thread).",
                         startedAt: startedAt,
                         to: responseURL
                     )
-                    let argc = Int32(argumentStrings.count)
                     // The extension main thread stack is far smaller than
                     // what desktop Chromium expects for its browser main
                     // thread. Enter the guest on a dedicated 64 MB guarded
@@ -565,8 +567,74 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         _ = write(STDERR_FILENO, bytes, strlen(bytes))
                     }
                     mosaicGuestLogAddressSpaceLimit()
-                    let exitCode = arguments.withUnsafeMutableBufferPointer { buffer in
-                        mosaicGuestRunOnLargeStack(entry, argc, buffer.baseAddress, environ)
+                    let exitCode: Int32
+                    if terminalEnabled {
+                        let controlDirectory = groupURL
+                            .appendingPathComponent("MosaicRunner/requests", isDirectory: true)
+                            .appendingPathComponent(requestID, isDirectory: true)
+                        try FileManager.default.createDirectory(
+                            at: controlDirectory,
+                            withIntermediateDirectories: true
+                        )
+                        let attachedURL = controlDirectory.appendingPathComponent("terminal-attached")
+                        try? FileManager.default.removeItem(at: attachedURL)
+
+                        let terminalInputURL = controlDirectory.appendingPathComponent("terminal.input")
+                        let terminalOutputURL = controlDirectory.appendingPathComponent("terminal.output")
+                        let terminalResizeURL = controlDirectory.appendingPathComponent("terminal.resize")
+                        for url in [terminalInputURL, terminalOutputURL, terminalResizeURL] {
+                            try? FileManager.default.removeItem(at: url)
+                            guard FileManager.default.createFile(
+                                atPath: url.path, contents: Data(),
+                                attributes: [.posixPermissions: 0o600]
+                            ) else {
+                                throw self.runnerError("Impossibile preparare il transport VTTY del guest.")
+                            }
+                        }
+
+                        let outputHandle = try FileHandle(forWritingTo: terminalOutputURL)
+                        let inputHandle = try FileHandle(forReadingFrom: terminalInputURL)
+                        let resizeHandle = try FileHandle(forReadingFrom: terminalResizeURL)
+                        defer {
+                            try? outputHandle.close()
+                            try? inputHandle.close()
+                            try? resizeHandle.close()
+                        }
+                        let pty = mosaicRunnerPTYCreateWithTransportFDs(
+                            outputHandle.fileDescriptor, inputHandle.fileDescriptor,
+                            resizeHandle.fileDescriptor, terminalColumns, terminalRows
+                        )
+                        guard let pty else {
+                            throw self.runnerError("Impossibile creare il terminale virtuale del guest.")
+                        }
+                        defer { mosaicRunnerPTYRestoreAndDestroy(pty) }
+                        try self.writeProgress(
+                            phase: "terminal-ready",
+                            message: "PTY pronto; attesa del frontend terminale…",
+                            startedAt: startedAt,
+                            to: responseURL
+                        )
+                        let attachDeadline = Date().addingTimeInterval(15.0)
+                        while !FileManager.default.fileExists(atPath: attachedURL.path) {
+                            guard Date() < attachDeadline else {
+                                throw self.runnerError("Timeout durante il collegamento del frontend PTY.")
+                            }
+                            usleep(10_000)
+                        }
+                        guard mosaicRunnerPTYAttach(pty) == 0 else {
+                            throw self.runnerError("Impossibile collegare stdio al PTY del guest.")
+                        }
+                        exitCode = appleArguments.withUnsafeMutableBufferPointer { appleBuffer in
+                            mosaicGuestRunOnLargeStack(
+                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress
+                            )
+                        }
+                    } else {
+                        exitCode = appleArguments.withUnsafeMutableBufferPointer { appleBuffer in
+                            mosaicGuestRunOnLargeStack(
+                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress
+                            )
+                        }
                     }
                     if exitCode != 0, let glfwGetError {
                         var description: UnsafePointer<CChar>?
@@ -583,6 +651,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         }
                     }
                     return exitCode
+                    }
                 }
             }
             let exitCode: Int32
@@ -927,7 +996,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
         }
         // The siginfo logger overwrites the handlers above and chains back
         // into mosaicCrashHandler, adding the exact faulting PC to the log.
-        mosaicGuestInstallFaultInfoLogger(mosaicCrashHandler)
+        mosaicGuestInstallFaultInfoLogger(mosaicCrashHandler, fd)
     }
 
     private func restoreCrashLogging() {

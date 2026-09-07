@@ -178,7 +178,11 @@ int main(int argc, char** argv) {
     RuntimeGuestContext context;
     context.outputFD = dup(STDOUT_FILENO);
     context.errorFD = dup(STDERR_FILENO);
-    if (context.outputFD < 0 || context.errorFD < 0 ||
+    const bool outputNoSigPipe = context.outputFD >= 0 &&
+        fcntl(context.outputFD, F_SETNOSIGPIPE, 1) == 0;
+    const bool errorNoSigPipe = context.errorFD >= 0 &&
+        fcntl(context.errorFD, F_SETNOSIGPIPE, 1) == 0;
+    if (!outputNoSigPipe || !errorNoSigPipe ||
         !mapRuntimeRing(context, appGroupPath, requestKey)) {
         std::fprintf(stderr, "[MosaicRuntimeGuest] runtime I/O transport unavailable\n");
         cleanup(context);

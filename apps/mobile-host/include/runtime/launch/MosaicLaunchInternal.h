@@ -64,6 +64,7 @@ FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     MOSAICPreparedGuestBundle* preparedBundle,
     MOSAICRunnerLease* lease,
     NSArray<NSString*>* guestArguments,
+    NSDictionary<NSString*, id>* launchOptions,
     NSDate* startedAt,
     void (^_Nullable outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler _Nullable terminationHandler);

@@ -12,7 +12,7 @@ A commercial agreement may grant proprietary rights only to Mosaic-owned materia
 
 ## Currently tracked components
 
-See `docs/LICENSING.md` for the current verified list, including the integration model and pinned upstream revision where applicable. The repository currently tracks components and references such as ANGLE, MoltenVK, StikJIT, libxpc-derived transport material, Apple open-source references, and other platform/dependency material documented there.
+See `docs/LICENSING.md` for the current verified list, including the integration model and pinned upstream revision where applicable. The repository currently tracks components and references such as ANGLE, MoltenVK, StikJIT, SwiftTerm, libxpc-derived transport material, Apple open-source references, and other platform/dependency material documented there.
 
 This summary is intentionally not a substitute for the component-specific license text.
 

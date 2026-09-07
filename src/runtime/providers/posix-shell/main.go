@@ -44,11 +44,12 @@ typedef struct MosaicCommandBrokerV1 {
     MosaicBrokerRunFunction run;
 } MosaicCommandBrokerV1;
 
-extern int mosaicShellWrite(uintptr_t handle, int stream, const void* bytes, size_t length);
+extern int mosaicShellWrite(uintptr_t handle, int stream, void* bytes, size_t length);
+extern int mosaic_posix_shell_take_signal(void* invocation);
 
 static int mosaic_shell_write_bridge(void* context, MosaicBrokerStream stream,
                                      const void* bytes, size_t length) {
-    return mosaicShellWrite((uintptr_t)context, (int)stream, bytes, length);
+    return mosaicShellWrite((uintptr_t)context, (int)stream, (void*)bytes, length);
 }
 
 static int mosaic_shell_broker_run(MosaicCommandBrokerV1* broker,
@@ -205,14 +206,24 @@ func stdinBytes(reader io.Reader) ([]byte, error) {
 // than the host PATH. Rewrite only the lookup form into a private external
 // command; the execution middleware below translates it back to Mosaic's
 // reserved `command -v` builtin through CommandBroker.
-func mosaicCallHandler(_ context.Context, args []string) ([]string, error) {
-    if len(args) >= 3 && args[0] == "command" && args[1] == "-v" {
-        rewritten := make([]string, 1, len(args)-1)
-        rewritten[0] = mosaicCommandVMarker
-        rewritten = append(rewritten, args[2:]...)
-        return rewritten, nil
+func mosaicCallHandler(bashCompatibility bool) interp.CallHandlerFunc {
+    return func(_ context.Context, args []string) ([]string, error) {
+        if len(args) >= 3 && args[0] == "command" && args[1] == "-v" {
+            rewritten := make([]string, 1, len(args)-1)
+            rewritten[0] = mosaicCommandVMarker
+            rewritten = append(rewritten, args[2:]...)
+            return rewritten, nil
+        }
+        // mvdan/sh deliberately does not implement Bash's pseudo-signal RETURN.
+        // Installers commonly use it only for function-local cleanup. Treat
+        // registering/clearing that pseudo-trap as a successful no-op in Bash
+        // mode rather than aborting the entire script with exit status 2.
+        if bashCompatibility && len(args) >= 2 && args[0] == "trap" &&
+            args[len(args)-1] == "RETURN" {
+            return []string{":"}, nil
+        }
+        return args, nil
     }
-    return args, nil
 }
 
 func brokerMiddleware(broker *C.MosaicCommandBrokerV1) func(interp.ExecHandlerFunc) interp.ExecHandlerFunc {
@@ -353,9 +364,9 @@ func mosaicShellWrite(handle C.uintptr_t, stream C.int, bytes unsafe.Pointer, le
 }
 
 //export mosaic_posix_shell_run
-func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char,
+func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char, dialect C.int,
     argc C.int, argv **C.char, envc C.int, envp **C.char,
-    broker *C.MosaicCommandBrokerV1) C.int {
+    broker *C.MosaicCommandBrokerV1, invocation unsafe.Pointer) C.int {
     if source == nil {
         return 2
     }
@@ -386,7 +397,12 @@ func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char,
         }
     }
 
-    parser := syntax.NewParser(syntax.Variant(syntax.LangPOSIX))
+    language := syntax.LangPOSIX
+    bashCompatibility := dialect == 1
+    if bashCompatibility {
+        language = syntax.LangBash
+    }
+    parser := syntax.NewParser(syntax.Variant(language))
     program, err := parser.Parse(strings.NewReader(script), name)
     if err != nil {
         _, _ = os.Stderr.WriteString(err.Error() + "\n")
@@ -398,7 +414,7 @@ func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char,
         interp.Env(expand.ListEnviron(envValues...)),
         interp.StdIO(os.Stdin, os.Stdout, os.Stderr),
         interp.Params(append([]string{"--"}, params...)...),
-        interp.CallHandler(mosaicCallHandler),
+        interp.CallHandler(mosaicCallHandler(bashCompatibility)),
         interp.ExecHandlers(brokerMiddleware(broker)),
         interp.OpenHandler(openHandler),
         interp.ReadDirHandler2(readDirHandler),
@@ -410,6 +426,7 @@ func mosaic_posix_shell_run(source *C.char, sourceName *C.char, dir *C.char,
         _, _ = os.Stderr.WriteString(err.Error() + "\n")
         return 2
     }
+    runner.SignalPoll = func() int { return int(C.mosaic_posix_shell_take_signal(invocation)) }
     if err = runner.Run(context.Background(), program); err != nil {
         var status interp.ExitStatus
         if errors.As(err, &status) {

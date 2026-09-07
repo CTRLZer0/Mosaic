@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <fcntl.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,6 +35,28 @@ namespace {
 using namespace mosaic::runtime::provider;
 namespace fs = std::filesystem;
 std::atomic<InvocationState*> activeInvocation{nullptr};
+
+fs::path invocationPath(const fs::path& path) {
+    const char* rootValue = getenv("MOSAIC_CLI_ROOT");
+    if (!path.is_absolute() || rootValue == nullptr || *rootValue == '\0') return path;
+    const fs::path root = fs::path(rootValue).lexically_normal();
+    const fs::path normalized = path.lexically_normal();
+    const auto relative = normalized.lexically_relative(root);
+    if (!relative.empty() && *relative.begin() != "..") return normalized;
+    return root / normalized.relative_path();
+}
+
+class ExtractionDirectory {
+public:
+    explicit ExtractionDirectory(const fs::path& destination) {
+        saved_ = open(".", O_RDONLY | O_DIRECTORY);
+        if (saved_ >= 0) ready = chdir(destination.c_str()) == 0;
+    }
+    ~ExtractionDirectory() { if (saved_ >= 0) { fchdir(saved_); close(saved_); } }
+    bool ready = false;
+private:
+    int saved_ = -1;
+};
 
 bool safeArchivePath(std::string_view path) {
     if (path.empty() || path.front() == '/') return false;
@@ -64,8 +87,18 @@ int extractArchive(const std::string& archivePath,
     if (input == nullptr) return 2;
     archive_read_support_filter_all(input);
     archive_read_support_format_all(input);
-    if (archive_read_open_filename(input, archivePath.c_str(), 64 * 1024) != ARCHIVE_OK) {
+    const fs::path sourcePath = invocationPath(archivePath);
+    if (archive_read_open_filename(input, sourcePath.c_str(), 64 * 1024) != ARCHIVE_OK) {
         std::fprintf(stderr, "archive: %s\n", archive_error_string(input));
+        archive_read_free(input);
+        return 2;
+    }
+
+    // libarchive's secure writer expects relative entry names. Select the
+    // destination directory without weakening its absolute/traversal checks.
+    ExtractionDirectory directory(listOnly ? fs::path(".") : invocationPath(destination));
+    if (!directory.ready) {
+        std::fprintf(stderr, "archive: cannot open destination directory\n");
         archive_read_free(input);
         return 2;
     }
@@ -82,11 +115,21 @@ int extractArchive(const std::string& archivePath,
 
     int result = 0;
     struct archive_entry* entry = nullptr;
-    while (archive_read_next_header(input, &entry) == ARCHIVE_OK) {
+    int readStatus = ARCHIVE_OK;
+    while ((readStatus = archive_read_next_header(input, &entry)) == ARCHIVE_OK) {
         const char* rawPath = archive_entry_pathname(entry);
         if (rawPath == nullptr || !safeArchivePath(rawPath)) {
             std::fprintf(stderr, "archive: unsafe entry rejected: %s\n",
                          rawPath != nullptr ? rawPath : "<null>");
+            result = 2;
+            break;
+        }
+        const char* symbolic = archive_entry_symlink(entry);
+        const char* hard = archive_entry_hardlink(entry);
+        if ((symbolic != nullptr && (fs::path(symbolic).is_absolute() ||
+                !safeArchivePath((fs::path(rawPath).parent_path() / symbolic).lexically_normal().string()))) ||
+            (hard != nullptr && !safeArchivePath(hard))) {
+            std::fprintf(stderr, "archive: unsafe link rejected\n");
             result = 2;
             break;
         }
@@ -96,7 +139,7 @@ int extractArchive(const std::string& archivePath,
             continue;
         }
 
-        const fs::path outputPath = destination / fs::path(rawPath);
+        const fs::path outputPath(rawPath);
         const std::string outputString = outputPath.lexically_normal().string();
         archive_entry_set_pathname(entry, outputString.c_str());
         int status = archive_write_header(output, entry);
@@ -114,6 +157,11 @@ int extractArchive(const std::string& archivePath,
             }
         }
         archive_write_finish_entry(output);
+    }
+
+    if (readStatus != ARCHIVE_EOF && result == 0) {
+        std::fprintf(stderr, "archive: invalid or truncated input\n");
+        result = 2;
     }
 
     if (output != nullptr) archive_write_free(output);
@@ -186,6 +234,7 @@ int runGzip(const std::vector<std::string>& argv, bool forceDecompress) {
         else path = argv[index];
     }
     if (path.empty()) return 2;
+    path = invocationPath(path).string();
 
     if (decompress) {
         gzFile input = gzopen(path.c_str(), "rb");

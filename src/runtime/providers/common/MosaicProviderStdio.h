@@ -16,11 +16,14 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
+#include <fcntl.h>
 #include <csignal>
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
 #include <thread>
+#include <pthread.h>
 #include <unistd.h>
 #include <vector>
 
@@ -28,16 +31,25 @@ namespace mosaic::runtime::provider {
 
 struct InvocationState {
     std::atomic<bool> stopRequested{false};
+    std::atomic<unsigned> pendingSignals{0};
 };
 
 class StdioBridge {
 public:
-    explicit StdioBridge(const MosaicRuntimeHostV1* host) : host_(host) {}
+    explicit StdioBridge(const MosaicRuntimeHostV1* host, bool deferSignals = false)
+        : host_(host), deferSignals_(deferSignals) {}
     ~StdioBridge() { stop(); }
 
     bool start(InvocationState* state) {
         if (host_ == nullptr || state == nullptr || pipe(stdinPipe_) != 0 ||
             pipe(stdoutPipe_) != 0 || pipe(stderrPipe_) != 0) return false;
+#ifdef F_SETNOSIGPIPE
+        // Suppress SIGPIPE only on bridge-owned descriptors. Do not change the
+        // process-wide disposition inherited by other guest sessions.
+        for (int fd : {stdinPipe_[1], stdoutPipe_[1], stderrPipe_[1]}) {
+            if (fcntl(fd, F_SETNOSIGPIPE, 1) != 0) return false;
+        }
+#endif
         saved_[0] = dup(STDIN_FILENO);
         saved_[1] = dup(STDOUT_FILENO);
         saved_[2] = dup(STDERR_FILENO);
@@ -45,6 +57,17 @@ public:
         if (dup2(stdinPipe_[0], STDIN_FILENO) < 0 ||
             dup2(stdoutPipe_[1], STDOUT_FILENO) < 0 ||
             dup2(stderrPipe_[1], STDERR_FILENO) < 0) return false;
+        // dup2 replaces the descriptor, not libc's FILE state. A previous
+        // command can leave stdin at EOF or stdout in an error state; those
+        // indicators must not leak into the next invocation.
+#ifdef __APPLE__
+        // A short-lived consumer (awk with early exit, head, etc.) can also
+        // leave read-ahead bytes in FILE's buffer. Those belong to the old pipe.
+        fpurge(stdin);
+#endif
+        clearerr(stdin);
+        clearerr(stdout);
+        clearerr(stderr);
         close(stdinPipe_[0]); stdinPipe_[0] = -1;
         close(stdoutPipe_[1]); stdoutPipe_[1] = -1;
         close(stderrPipe_[1]); stderrPipe_[1] = -1;
@@ -59,14 +82,23 @@ public:
 
     void stop() {
         if (stopped_.exchange(true)) return;
-        if (stdinPipe_[1] >= 0) { close(stdinPipe_[1]); stdinPipe_[1] = -1; }
+        // Restoring stdin closes the bridge reader and wakes a writer blocked
+        // on a full pipe. Only the input thread owns/closes its write end; do
+        // not close and recycle that descriptor underneath a concurrent write.
         fflush(nullptr);
         if (saved_[0] >= 0) { dup2(saved_[0], STDIN_FILENO); close(saved_[0]); saved_[0] = -1; }
         if (saved_[1] >= 0) { dup2(saved_[1], STDOUT_FILENO); close(saved_[1]); saved_[1] = -1; }
         if (saved_[2] >= 0) { dup2(saved_[2], STDERR_FILENO); close(saved_[2]); saved_[2] = -1; }
-        if (stdoutPipe_[0] >= 0) { close(stdoutPipe_[0]); stdoutPipe_[0] = -1; }
-        if (stderrPipe_[0] >= 0) { close(stderrPipe_[0]); stderrPipe_[0] = -1; }
+        // dup2 above closes the provider-side stdout/stderr write ends. Drain
+        // their read ends to EOF before closing them so short-lived tools do
+        // not lose their final output.
         join(inputThread_); join(stdoutThread_); join(stderrThread_); join(controlThread_);
+        for (auto* descriptors : {stdinPipe_, stdoutPipe_, stderrPipe_}) {
+            for (int index = 0; index < 2; ++index) {
+                if (descriptors[index] >= 0) close(descriptors[index]);
+                descriptors[index] = -1;
+            }
+        }
         restoreCommandBroker();
     }
 
@@ -90,6 +122,18 @@ private:
     }
 
     void pumpInput() {
+        // A provider may stop consuming stdin before the host finishes
+        // forwarding it. POSIX write(2) would otherwise deliver SIGPIPE and
+        // terminate the entire Mosaic host. Block SIGPIPE on this pump thread
+        // so the failed write is reported as EPIPE and remains invocation-local.
+        sigset_t blockedSignals;
+        sigemptyset(&blockedSignals);
+        sigaddset(&blockedSignals, SIGPIPE);
+        (void)pthread_sigmask(SIG_BLOCK, &blockedSignals, nullptr);
+        struct InputOwner {
+            int& fd;
+            ~InputOwner() { if (fd >= 0) close(fd); fd = -1; }
+        } owner{stdinPipe_[1]};
         std::vector<unsigned char> buffer(16 * 1024);
         while (!stopped_.load()) {
             const size_t count = host_->read_stdin(host_->context, buffer.data(), buffer.size());
@@ -97,31 +141,36 @@ private:
                 size_t offset = 0;
                 while (offset < count && !stopped_.load()) {
                     const ssize_t written = write(stdinPipe_[1], buffer.data() + offset, count - offset);
+                    if (written < 0 && errno == EINTR) continue;
                     if (written <= 0) return;
                     offset += static_cast<size_t>(written);
                 }
                 continue;
             }
             if (host_->stdin_closed(host_->context)) {
-                close(stdinPipe_[1]); stdinPipe_[1] = -1;
                 return;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     }
 
-    void pumpOutput(int fd, MosaicProviderStreamV1 stream) {
+    void pumpOutput(int& fd, MosaicProviderStreamV1 stream) {
+        struct OutputOwner {
+            int& fd;
+            ~OutputOwner() { if (fd >= 0) close(fd); fd = -1; }
+        } owner{fd};
         std::vector<unsigned char> buffer(16 * 1024);
-        while (!stopped_.load()) {
+        while (true) {
             const ssize_t count = read(fd, buffer.data(), buffer.size());
+            if (count < 0 && errno == EINTR) continue;
             if (count <= 0) return;
             size_t offset = 0;
-            while (offset < static_cast<size_t>(count) && !stopped_.load()) {
+            while (offset < static_cast<size_t>(count)) {
                 const int status = host_->write_output(
                     host_->context, stream, buffer.data() + offset,
                     static_cast<size_t>(count) - offset);
                 if (status == 0) { offset = static_cast<size_t>(count); continue; }
-                if (status < 0) return;
+                if (status < 0 || stopped_.load()) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
@@ -132,6 +181,17 @@ private:
         while (!stopped_.load()) {
             const size_t count = host_->take_signals(host_->context, signals, 8);
             for (size_t index = 0; index < count; ++index) {
+                if (deferSignals_) {
+                    int signal = 0;
+                    switch (signals[index]) {
+                        case MOSAIC_PROVIDER_INTERRUPT_V1: signal = SIGINT; break;
+                        case MOSAIC_PROVIDER_TERMINATE_V1: signal = SIGTERM; break;
+                        case MOSAIC_PROVIDER_QUIT_V1: signal = SIGQUIT; break;
+                        case MOSAIC_PROVIDER_HANGUP_V1: signal = SIGHUP; break;
+                    }
+                    if (signal != 0) state_->pendingSignals.fetch_or(1u << signal);
+                    continue;
+                }
                 switch (signals[index]) {
                     case MOSAIC_PROVIDER_INTERRUPT_V1: raise(SIGINT); break;
                     case MOSAIC_PROVIDER_TERMINATE_V1: state_->stopRequested.store(true); raise(SIGTERM); break;
@@ -144,6 +204,7 @@ private:
     }
 
     const MosaicRuntimeHostV1* host_ = nullptr;
+    bool deferSignals_ = false;
     InvocationState* state_ = nullptr;
     std::atomic<bool> stopped_{false};
     int stdinPipe_[2]{-1, -1};

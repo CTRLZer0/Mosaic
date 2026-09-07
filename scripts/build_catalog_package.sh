@@ -80,9 +80,9 @@ case "$PACKAGE" in
     COMMANDS="mosaic-posix-sh"; ENTRY="lib/PosixShellProvider.dylib"
     DEPENDS="org.mosaic.runtime.posix-tools"; BOOTSTRAP=1; AUTO=1 ;;
   archive-tools)
-    ID="org.mosaic.tool.archive-tools"; NAME="Archive Tools"; SUMMARY="tar, unzip, gzip and gunzip for archives and downloaded packages."
+    ID="org.mosaic.runtime.archive-tools"; NAME="Archive Tools"; SUMMARY="tar, unzip, gzip and gunzip for archives and downloaded packages."
     KIND="tool"; CATEGORY="utility"; AUDIENCE="all"; CHANNEL="stable"
-    COMMANDS="tar,unzip,gzip,gunzip"; ENTRY="lib/ArchiveToolsProvider.dylib"; DEPENDS=""; BOOTSTRAP=0; AUTO=0 ;;
+    COMMANDS="tar,unzip,gzip,gunzip"; ENTRY="lib/ArchiveToolsProvider.dylib"; DEPENDS=""; BOOTSTRAP=1; AUTO=1 ;;
   node)
     ID="org.mosaic.runtime.node"; NAME="Node.js"; SUMMARY="JavaScript runtime with npm and npx for development tools and CLI applications."
     KIND="node"; CATEGORY="runtime"; AUDIENCE="developer"; CHANNEL="lts"

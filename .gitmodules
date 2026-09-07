@@ -16,3 +16,6 @@
 	path = third_party/MosaicAndroid
 	url = https://github.com/CTRLZer0/MosaicAndroid.git
 	shallow = true
+[submodule "third_party/SwiftTerm"]
+	path = third_party/SwiftTerm
+	url = https://github.com/migueldeicaza/SwiftTerm.git

@@ -105,7 +105,7 @@ CommandEnvironment childEnvironment() {
 
     environment.variables["HOME"] = "/";
     environment.variables["PWD"] = virtualPath(environment.root, environment.cwd);
-    environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    environment.variables["PATH"] = "/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     environment.variables["SHELL"] = "/bin/sh";
     return environment;
 }

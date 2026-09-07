@@ -16,47 +16,60 @@
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <unistd.h>
+#include <crt_externs.h>
+#include <mosaic/runtime/DarwinMainABI.h>
+#include <mosaic/runtime/DarwinProcessContext.h>
 #import "MosaicLocalization.h"
 
 namespace {
 
-uint64_t GuestEntryOffset(void* imageHeader) {
-    const auto* header = static_cast<const mach_header_64*>(imageHeader);
-    if (header == nullptr || header->magic != MH_MAGIC_64) return 0;
-    const uint8_t* cursor = static_cast<const uint8_t*>(imageHeader) + sizeof(mach_header_64);
-    for (uint32_t index = 0; index < header->ncmds; ++index) {
-        const auto* command = reinterpret_cast<const load_command*>(cursor);
-        if (command->cmd == LC_MAIN) {
-            const auto* entry = reinterpret_cast<const entry_point_command*>(cursor);
-            return entry->entryoff;
-        }
-        cursor += command->cmdsize;
+struct ProcessGlobalsScope {
+    MosaicDarwinProcessGlobals globals{};
+    bool active = false;
+
+    void install(int argc, char** argv, char** envp) {
+        mosaicDarwinInstallProcessGlobals(&globals, argc, argv, envp);
+        active = true;
     }
-    return 0;
-}
 
-int (*LoadEntrySymbol(void* handle, NSString* dylibPath))(int, char**) {
-    auto symbolEntry = reinterpret_cast<int (*)(int, char**)>(dlsym(handle, "main"));
-    if (symbolEntry != nullptr) return symbolEntry;
+    ~ProcessGlobalsScope() {
+        if (active) mosaicDarwinRestoreProcessGlobals(&globals);
+    }
+};
 
-    NSString* canonicalTarget = dylibPath.stringByStandardizingPath;
+MosaicDarwinMainFunc LoadEntrySymbol(void* handle, NSString* dylibPath) {
+    NSString* canonicalTarget = dylibPath.stringByStandardizingPath.stringByResolvingSymlinksInPath;
     for (uint32_t index = 0; index < _dyld_image_count(); ++index) {
         const char* imageName = _dyld_get_image_name(index);
         if (imageName == nullptr) continue;
-        NSString* candidate = [[NSString stringWithUTF8String:imageName] stringByStandardizingPath];
+        NSString* candidate = [[[NSString alloc] initWithUTF8String:imageName]
+            stringByStandardizingPath].stringByResolvingSymlinksInPath;
         if (![candidate isEqualToString:canonicalTarget]) continue;
-        const mach_header* header = _dyld_get_image_header(index);
-        const uint64_t entryOffset = GuestEntryOffset((void*)header);
-        if (entryOffset != 0)
-            return reinterpret_cast<int (*)(int, char**)>((const uint8_t*)header + entryOffset);
+        const auto* header = reinterpret_cast<const mach_header_64*>(_dyld_get_image_header(index));
+        MosaicDarwinEntryInfo info{};
+        if (mosaicDarwinResolveLCMain(header, _dyld_get_image_vmaddr_slide(index), &info) ==
+            MOSAIC_DARWIN_ENTRY_OK) {
+            return reinterpret_cast<MosaicDarwinMainFunc>(info.runtimeAddress);
+        }
+        break;
     }
-    return nullptr;
+
+    void* symbol = dlsym(handle, "main");
+    if (symbol == nullptr) return nullptr;
+    Dl_info info{};
+    if (dladdr(symbol, &info) == 0) return nullptr;
+    NSString* owner = info.dli_fname != nullptr
+        ? [[[NSString alloc] initWithUTF8String:info.dli_fname]
+            stringByStandardizingPath].stringByResolvingSymlinksInPath : nil;
+    return [owner isEqualToString:canonicalTarget]
+        ? reinterpret_cast<MosaicDarwinMainFunc>(symbol) : nullptr;
 }
 
-int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv,
+int RunWithOutputCapture(MosaicDarwinMainFunc entry, int argc, char** argv,
+                         char** envp, char** apple,
                          void (^outputHandler)(NSString* line)) {
     int fds[2];
-    if (pipe(fds) != 0) return entry(argc, argv);
+    if (pipe(fds) != 0) return entry(argc, argv, envp, apple);
     const int readFD = fds[0];
     const int writeFD = fds[1];
     const int savedStdout = dup(STDOUT_FILENO);
@@ -92,7 +105,7 @@ int RunWithOutputCapture(int (*entry)(int, char**), int argc, char** argv,
         close(readFD);
     });
 
-    const int exitCode = entry(argc, argv);
+    const int exitCode = entry(argc, argv, envp, apple);
     dup2(savedStdout, STDOUT_FILENO);
     dup2(savedStderr, STDERR_FILENO);
     close(savedStdout);
@@ -127,6 +140,28 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
     fprintf(stderr, "[MOSAIC] home=%s container=%s\n", NSHomeDirectory().UTF8String,
             appSupport.UTF8String);
 
+    NSMutableArray<NSString*>* fullArguments = [NSMutableArray arrayWithObject:dylibPath];
+    [fullArguments addObjectsFromArray:validatedArguments ?: @[]];
+    const int argc = static_cast<int>(fullArguments.count);
+    std::vector<std::string> ownedArguments;
+    ownedArguments.reserve(fullArguments.count);
+    for (NSString* argument in fullArguments)
+        ownedArguments.emplace_back(argument.fileSystemRepresentation ?: "");
+    std::vector<char*> argv;
+    argv.reserve(ownedArguments.size() + 1);
+    for (auto& argument : ownedArguments) argv.push_back(argument.data());
+    argv.push_back(nullptr);
+
+    char** envp = mosaicDarwinEffectiveEnvironment(nullptr);
+    ProcessGlobalsScope processGlobals;
+    processGlobals.install(argc, argv.data(), envp);
+
+    std::string appleExecutable = "executable_path=";
+    appleExecutable += dylibPath.fileSystemRepresentation ?: "";
+    char* apple[] = {appleExecutable.data(), nullptr};
+
+    // Match Darwin process startup ordering: image initializers run after the
+    // process globals exist but before LC_MAIN is invoked.
     void* handle = dlopen(dylibPath.fileSystemRepresentation, RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST);
     if (handle == nullptr) {
         result.ran = NO;
@@ -138,7 +173,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
         return result;
     }
 
-    int (*entry)(int, char**) = LoadEntrySymbol(handle, dylibPath);
+    MosaicDarwinMainFunc entry = LoadEntrySymbol(handle, dylibPath);
     if (entry == nullptr) {
         result.ran = NO;
         result.title = MOSAICL(@"runtime.launch.guest_has_no_entry_point");
@@ -147,23 +182,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchSignedGuestLocally(
         return result;
     }
 
-    NSMutableArray<NSString*>* fullArguments = [NSMutableArray arrayWithObject:dylibPath];
-    [fullArguments addObjectsFromArray:validatedArguments ?: @[]];
-    const int argc = static_cast<int>(fullArguments.count);
-    char** argv = static_cast<char**>(calloc(static_cast<size_t>(argc) + 1u, sizeof(char*)));
-    if (argv == nullptr) {
-        result.ran = NO;
-        result.title = MOSAICL(@"runtime.launch.guest_launch_failed");
-        result.message = @"Insufficient memory while preparing argv.";
-        result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
-        return result;
-    }
-
-    for (int index = 0; index < argc; ++index)
-        argv[index] = const_cast<char*>(fullArguments[index].fileSystemRepresentation);
-    argv[argc] = nullptr;
-    const int exitCode = RunWithOutputCapture(entry, argc, argv, outputHandler);
-    free(argv);
+    const int exitCode = RunWithOutputCapture(
+        entry, argc, argv.data(), envp, apple, outputHandler);
 
     result.ran = YES;
     result.title = MOSAICL(@"runtime.guest_terminated");

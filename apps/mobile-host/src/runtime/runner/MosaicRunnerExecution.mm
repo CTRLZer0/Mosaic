@@ -168,6 +168,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     MOSAICPreparedGuestBundle* preparedBundle,
     MOSAICRunnerLease* lease,
     NSArray<NSString*>* guestArguments,
+    NSDictionary<NSString*, id>* launchOptions,
     NSDate* startedAt,
     void (^outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler terminationHandler) {
@@ -234,6 +235,17 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         @"executableRelativePath" : preparedBundle.executableRelativePath,
         @"guestArguments" : guestArguments ?: @[],
     } mutableCopy];
+    NSDictionary* terminal = [launchOptions[@"terminal"] isKindOfClass:NSDictionary.class]
+        ? launchOptions[@"terminal"] : nil;
+    if (terminal != nil) {
+        NSNumber* columns = [terminal[@"columns"] isKindOfClass:NSNumber.class] ? terminal[@"columns"] : nil;
+        NSNumber* rows = [terminal[@"rows"] isKindOfClass:NSNumber.class] ? terminal[@"rows"] : nil;
+        const NSInteger cols = columns.integerValue;
+        const NSInteger lines = rows.integerValue;
+        if (cols >= 1 && cols <= 1000 && lines >= 1 && lines <= 1000) {
+            requestInfo[@"terminal"] = @{ @"columns": @(cols), @"rows": @(lines) };
+        }
+    }
 
     NSMutableDictionary* guestEnvironment = [NSMutableDictionary dictionary];
     NSString* token = nil;
@@ -337,6 +349,70 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                 lastPhase = phase;
                 if (![phase isEqualToString:@"running"] && outputHandler != nil &&
                     [response[@"message"] length] > 0) outputHandler(response[@"message"]);
+            }
+
+            if (terminal != nil && [phase isEqualToString:@"terminal-ready"]) {
+                result.ran = YES;
+                result.remainsRunning = YES;
+                result.title = @"Terminale guest pronto";
+                result.message = @"PTY generation-bound pronto per il collegamento frontend.";
+                result.duration = [response[@"duration"] doubleValue];
+
+                MOSAICRunnerLease* tailLease = [lease copy];
+                const NSUInteger initialOutputOffset = outputOffset;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                    NSFileHandle* tail = [NSFileHandle fileHandleForReadingFromURL:outputURL error:nil];
+                    if (tail != nil && initialOutputOffset > 0) {
+                        @try { [tail seekToFileOffset:initialOutputOffset]; }
+                        @catch (__unused NSException* exception) { [tail closeFile]; tail = nil; }
+                    }
+                    NSDate* streamDeadline = [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
+                    BOOL finalized = NO;
+                    while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                        NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
+                        if (delta.length > 0) DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
+                        NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
+                        if (state != nil && ![state[@"state"] isEqualToString:@"progress"]) {
+                            NSNumber* terminalSlot = state[@"runnerSlot"];
+                            NSNumber* terminalGeneration = state[@"runnerGeneration"];
+                            BOOL identityMatches = terminalSlot != nil && terminalGeneration != nil &&
+                                terminalSlot.unsignedIntegerValue == tailLease.slotIndex &&
+                                terminalGeneration.unsignedLongLongValue == tailLease.generation;
+                            MOSAICGuestLaunchResult* terminalResult = [[MOSAICGuestLaunchResult alloc] init];
+                            terminalResult.inputKey = requestID;
+                            terminalResult.ran = identityMatches && [state[@"state"] isEqualToString:@"completed"];
+                            terminalResult.title = identityMatches ? (state[@"title"] ?: @"Guest terminato") : @"Runner Response Discarded";
+                            terminalResult.message = identityMatches ? (state[@"message"] ?: @"") : @"Identità terminale non valida.";
+                            terminalResult.duration = [state[@"duration"] doubleValue];
+                            terminalResult.exitCode = [state[@"exitCode"] integerValue];
+                            if (terminationHandler != nil) terminationHandler(terminalResult);
+                            finalized = YES;
+                            NSURL* consumedURL = [requestDirectory URLByAppendingPathComponent:@"terminal-consumed"];
+                            NSDate* consumeDeadline = [NSDate dateWithTimeIntervalSinceNow:2.0];
+                            while (![fileManager fileExistsAtPath:consumedURL.path] &&
+                                   [consumeDeadline timeIntervalSinceNow] > 0.0) {
+                                [NSThread sleepForTimeInterval:0.01];
+                            }
+                            if (identityMatches) MOSAICRecycleRunnerLease(tailLease, outputHandler);
+                            else MOSAICQuarantineRunnerLease(tailLease, outputHandler, @"risposta terminale con identità non valida");
+                            break;
+                        }
+                        [NSThread sleepForTimeInterval:0.05];
+                    }
+                    [tail closeFile];
+                    [fileManager removeItemAtURL:responseURL error:nil];
+                    [fileManager removeItemAtURL:requestDirectory error:nil];
+                    if (!finalized) {
+                        MOSAICGuestLaunchResult* terminalResult = [[MOSAICGuestLaunchResult alloc] init];
+                        terminalResult.inputKey = requestID;
+                        terminalResult.ran = NO;
+                        terminalResult.title = MOSAICL(@"runtime.runner.runner_supervision_timed_out");
+                        terminalResult.message = @"Il terminale guest non ha prodotto una terminazione autorevole.";
+                        if (terminationHandler != nil) terminationHandler(terminalResult);
+                        MOSAICQuarantineRunnerLease(tailLease, outputHandler, @"finestra terminale scaduta");
+                    }
+                });
+                return result;
             }
 
             if ([phase isEqualToString:@"running"]) {

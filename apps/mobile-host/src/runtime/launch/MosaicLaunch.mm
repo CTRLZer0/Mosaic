@@ -73,6 +73,14 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
                                            NSArray<NSString*>* arguments,
                                            void (^outputHandler)(NSString* line),
                                            MOSAICGuestTerminationHandler terminationHandler) {
+    return MOSAICLaunchGuestWithOptions(bundlePath, arguments, nil, outputHandler, terminationHandler);
+}
+
+MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(NSString* bundlePath,
+                                                      NSArray<NSString*>* arguments,
+                                                      NSDictionary<NSString*, id>* launchOptions,
+                                                      void (^outputHandler)(NSString* line),
+                                                      MOSAICGuestTerminationHandler terminationHandler) {
     MOSAICGuestLaunchResult* result = [[MOSAICGuestLaunchResult alloc] init];
     NSDate* startedAt = [NSDate date];
 
@@ -164,6 +172,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchGuest(NSString* bundlePath,
         preparedBundle,
         lease,
         validatedArguments,
+        launchOptions ?: @{},
         startedAt,
         outputHandler,
         terminationHandler);

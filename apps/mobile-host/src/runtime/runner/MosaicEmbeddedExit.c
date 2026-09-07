@@ -15,6 +15,8 @@
 
 #include "MosaicEmbeddedExit.h"
 
+#include <mosaic/process/CommandRuntimeC.h>
+
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -26,6 +28,8 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -265,6 +269,35 @@ static void mosaicRebindSlot(void** slot, int kind) {
     *slot = mosaicSignPointer(replacement, slot);
 }
 
+static void mosaicRebindRawSlot(void** slot, void* replacement) {
+    if (slot == NULL || replacement == NULL) return;
+    if (!mosaicMakeWritable(slot, sizeof(*slot))) return;
+    *slot = mosaicSignPointer(replacement, slot);
+}
+
+static void* mosaicProcessReplacement(const char* name) {
+    if (name == NULL) return NULL;
+    if (strcmp(name, "_posix_spawn") == 0) return (void*)(uintptr_t)&posix_spawn;
+    if (strcmp(name, "_posix_spawnp") == 0) return (void*)(uintptr_t)&posix_spawnp;
+    if (strcmp(name, "_posix_spawn_file_actions_init") == 0)
+        return (void*)(uintptr_t)&posix_spawn_file_actions_init;
+    if (strcmp(name, "_posix_spawn_file_actions_destroy") == 0)
+        return (void*)(uintptr_t)&posix_spawn_file_actions_destroy;
+    if (strcmp(name, "_posix_spawn_file_actions_addclose") == 0)
+        return (void*)(uintptr_t)&posix_spawn_file_actions_addclose;
+    if (strcmp(name, "_posix_spawn_file_actions_adddup2") == 0)
+        return (void*)(uintptr_t)&posix_spawn_file_actions_adddup2;
+    if (strcmp(name, "_posix_spawn_file_actions_addopen") == 0)
+        return (void*)(uintptr_t)&posix_spawn_file_actions_addopen;
+    if (strcmp(name, "_waitpid") == 0) return (void*)(uintptr_t)&waitpid;
+    if (strcmp(name, "_wait") == 0) return (void*)(uintptr_t)&wait;
+    if (strcmp(name, "_wait4") == 0) return (void*)(uintptr_t)&wait4;
+    if (strcmp(name, "_system") == 0) return (void*)(uintptr_t)&mosaic_command_system;
+    if (strcmp(name, "_popen") == 0) return (void*)(uintptr_t)&mosaic_command_popen;
+    if (strcmp(name, "_pclose") == 0) return (void*)(uintptr_t)&mosaic_command_pclose;
+    return NULL;
+}
+
 static void mosaicRebindBindTable(const struct section_64* section, intptr_t slide) {
     if (section->size < sizeof(void*)) return;
     void** slots = (void**)((uintptr_t)slide + section->addr);
@@ -340,7 +373,9 @@ static void mosaicRebindIndirectSymbols(const struct mach_header_64* header, int
                     } else if (strcmp(name, "_abort") == 0) {
                         mosaicRebindSlot(&slots[slot], 3);
                     } else {
-                        continue;
+                        void* processReplacement = mosaicProcessReplacement(name);
+                        if (processReplacement == NULL) continue;
+                        mosaicRebindRawSlot(&slots[slot], processReplacement);
                     }
                     if (getenv("MOSAIC_EXIT_DEBUG") != NULL) {
                         fprintf(stderr, "[MosaicCommandFault] rebound %s slot=%p\n",

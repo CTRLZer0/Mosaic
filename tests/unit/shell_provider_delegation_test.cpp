@@ -57,12 +57,16 @@ int main() {
             "pipeline stdout becomes fallback sh stdin script");
 
     auto tools = std::make_shared<ToolRegistry>();
+    bool sawBashDialect = false;
     require(tools->registerTool(
         "mosaic-posix-sh",
-        [](const std::vector<std::string>& arguments,
+        [&sawBashDialect](const std::vector<std::string>& arguments,
            CommandEnvironment&,
            std::string_view standardInput) {
             CommandResult delegated;
+            if (arguments.size() > 1 && arguments[1] == "--mosaic-dialect=bash") {
+                sawBashDialect = true;
+            }
             delegated.stdoutText = "provider:";
             delegated.stdoutText += arguments.empty() ? "missing" : arguments[0];
             delegated.stdoutText += ":";
@@ -92,6 +96,11 @@ int main() {
     result = providerRuntime.run("sh -c 'echo full-shell'", providerEnvironment);
     require(result.exitCode == 0 && result.stdoutText == "provider:mosaic-posix-sh:",
             "sh -c delegates to full POSIX provider before bounded parser");
+
+    result = providerRuntime.run("printf payload | bash", providerEnvironment);
+    require(result.exitCode == 0 && result.stdoutText == "provider:mosaic-posix-sh:payload",
+            "bash delegates pipeline stdin to the shell provider");
+    require(sawBashDialect, "bash delegation carries explicit Bash dialect marker");
 
     fs::remove_all(root, error);
     return 0;

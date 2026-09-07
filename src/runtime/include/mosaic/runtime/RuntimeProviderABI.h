@@ -16,6 +16,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32)
+#define MOSAIC_RUNTIME_PROVIDER_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__) || defined(__clang__)
+#define MOSAIC_RUNTIME_PROVIDER_EXPORT __attribute__((visibility("default")))
+#else
+#define MOSAIC_RUNTIME_PROVIDER_EXPORT
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -76,6 +84,9 @@ typedef struct MosaicRuntimeProviderV1 {
 } MosaicRuntimeProviderV1;
 
 typedef const MosaicRuntimeProviderV1* (*MosaicRuntimeProviderQueryV1)(void);
+
+MOSAIC_RUNTIME_PROVIDER_EXPORT const MosaicRuntimeProviderV1*
+mosaic_runtime_provider_v1(void);
 
 #ifdef __cplusplus
 }

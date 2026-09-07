@@ -12,8 +12,10 @@
  * - 2026-08-27 — moved into shared compatibility layer; added virtual CLI process bridge.
  */
 
+#include <libkern/OSCacheControl.h>
 #include <mach-o/dyld.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -21,19 +23,23 @@
 #include <syslog.h>
 
 #include <stdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <mosaic/process/CommandRuntimeC.h>
+#include "MosaicVirtualTTY.h"
 
 typedef void (*MosaicExitFunction)(int);
 
 static MosaicExitFunction mosaicNativeExit(const char* symbol) {
-    static MosaicExitFunction nativeExit;
-    if (nativeExit == NULL) {
-        nativeExit = (MosaicExitFunction)dlsym(RTLD_NEXT, symbol);
+    void* libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    if (libSystem == NULL) libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY);
+    if (libSystem != NULL) {
+        MosaicExitFunction resolved = (MosaicExitFunction)dlsym(libSystem, symbol);
+        if (resolved != NULL) return resolved;
     }
-    return nativeExit;
+    return (MosaicExitFunction)dlsym(RTLD_NEXT, symbol);
 }
 
 static void mosaicLogProcessExit(const char* symbol, int status) {
@@ -46,20 +52,96 @@ static void mosaicLogProcessExit(const char* symbol, int status) {
     }
 }
 
-__attribute__((used, visibility("default"), noreturn))
-void _exit(int status) {
-    mosaicLogProcessExit("_exit", status);
+static int mosaicParseUnsignedEnvironment(const char* name, unsigned long long* valueOut) {
+    const char* raw = getenv(name);
+    if (raw == NULL || raw[0] == '\0' || valueOut == NULL) return 0;
+    unsigned long long value = 0;
+    for (const unsigned char* cursor = (const unsigned char*)raw; *cursor != '\0'; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return 0;
+        const unsigned digit = (unsigned)(*cursor - '0');
+        if (value > (ULLONG_MAX - digit) / 10ULL) return 0;
+        value = value * 10ULL + digit;
+    }
+    *valueOut = value;
+    return 1;
+}
+
+static int mosaicPublishHostedProcessExit(int status) {
+    const char* responsePath = getenv("MOSAIC_RUNNER_RESPONSE_PATH");
+    unsigned long long slot = 0;
+    unsigned long long generation = 0;
+    if (responsePath == NULL || responsePath[0] != '/' ||
+        strstr(responsePath, "/MosaicRunner/responses/") == NULL ||
+        !mosaicParseUnsignedEnvironment("MOSAIC_RUNNER_SLOT", &slot) ||
+        !mosaicParseUnsignedEnvironment("MOSAIC_RUNNER_GENERATION", &generation)) {
+        return 0;
+    }
+
+    char temporaryPath[PATH_MAX];
+    int temporaryLength = snprintf(temporaryPath, sizeof(temporaryPath),
+                                   "%s.exit.%ld.tmp", responsePath, (long)getpid());
+    if (temporaryLength <= 0 || (size_t)temporaryLength >= sizeof(temporaryPath)) return 0;
+
+    char plist[2048];
+    int plistLength = snprintf(
+        plist, sizeof(plist),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\"><dict>"
+        "<key>state</key><string>completed</string>"
+        "<key>title</key><string>Guest terminato</string>"
+        "<key>message</key><string>Exit code %d</string>"
+        "<key>exitCode</key><integer>%d</integer>"
+        "<key>runnerSlot</key><integer>%llu</integer>"
+        "<key>runnerGeneration</key><integer>%llu</integer>"
+        "</dict></plist>\n",
+        status, status, slot, generation);
+    if (plistLength <= 0 || (size_t)plistLength >= sizeof(plist)) return 0;
+
+    int fd = open(temporaryPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return 0;
+    size_t offset = 0;
+    while (offset < (size_t)plistLength) {
+        ssize_t written = write(fd, plist + offset, (size_t)plistLength - offset);
+        if (written <= 0) {
+            close(fd);
+            unlink(temporaryPath);
+            return 0;
+        }
+        offset += (size_t)written;
+    }
+    (void)fsync(fd);
+    if (close(fd) != 0 || rename(temporaryPath, responsePath) != 0) {
+        unlink(temporaryPath);
+        return 0;
+    }
+    return 1;
+}
+
+static void mosaicTerminateHostedProcess(const char* symbol, int status, int flushStreams)
+    __attribute__((noreturn));
+static void mosaicTerminateHostedProcess(const char* symbol, int status, int flushStreams) {
+    mosaicLogProcessExit(symbol, status);
+    if (flushStreams) fflush(NULL);
+    mosaic_vtty_prepare_process_exit();
+    (void)fsync(STDOUT_FILENO);
+    (void)fsync(STDERR_FILENO);
+    int published = mosaicPublishHostedProcessExit(status);
+
     MosaicExitFunction nativeExit = mosaicNativeExit("_exit");
-    if (nativeExit != NULL) nativeExit(status);
+    if (nativeExit != NULL) nativeExit(published ? status : 126);
     __builtin_trap();
 }
 
 __attribute__((used, visibility("default"), noreturn))
+void _exit(int status) {
+    mosaicTerminateHostedProcess("_exit", status, 0);
+}
+
+__attribute__((used, visibility("default"), noreturn))
 void exit(int status) {
-    mosaicLogProcessExit("exit", status);
-    MosaicExitFunction nativeExit = mosaicNativeExit("exit");
-    if (nativeExit != NULL) nativeExit(status);
-    __builtin_trap();
+    mosaicTerminateHostedProcess("exit", status, 1);
 }
 
 int _NSGetExecutablePath(char* buffer, uint32_t* bufferSize) {
@@ -131,3 +213,13 @@ void mosaic_syslog_darwin_extsn(int priority, const char* format, ...) {
 #include "MosaicPathCompat.c"
 #include "MosaicNetworkCompat.c"
 #include "MosaicSpawnCompat.c"
+#include "MosaicVirtualTTYCompat.c"
+
+// GCC/Clang compiler-rt compatibility. Desktop CLI binaries may import
+// `__clear_cache(start, end)` when they generate or patch executable stubs.
+// iOS exposes the equivalent cache maintenance primitive through libkern.
+__attribute__((used, visibility("default")))
+void __clear_cache(void* start, void* end) {
+    if (start == NULL || end == NULL || end <= start) return;
+    sys_icache_invalidate(start, (size_t)((char*)end - (char*)start));
+}

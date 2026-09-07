@@ -12,9 +12,12 @@
 #include <mosaic/process/CommandRuntime.h>
 #include "CommandRuntimeInternal.h"
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <sys/stat.h>
 
 namespace mosaic::process::detail {
 namespace {
@@ -60,6 +63,69 @@ std::optional<std::filesystem::perms> parseMode(std::string_view text) {
     return result;
 }
 
+std::optional<std::filesystem::perms> applySymbolicMode(
+    std::string_view text, std::filesystem::perms current, bool isDirectory) {
+    using perms = std::filesystem::perms;
+    if (text.empty()) return std::nullopt;
+    size_t cursor = 0;
+    while (cursor < text.size()) {
+        bool owner = false, group = false, others = false;
+        bool explicitWho = false;
+        while (cursor < text.size()) {
+            const char c = text[cursor];
+            if (c == 'u') { owner = true; explicitWho = true; }
+            else if (c == 'g') { group = true; explicitWho = true; }
+            else if (c == 'o') { others = true; explicitWho = true; }
+            else if (c == 'a') { owner = group = others = true; explicitWho = true; }
+            else break;
+            ++cursor;
+        }
+        if (!explicitWho) owner = group = others = true;
+        if (cursor >= text.size() || (text[cursor] != '+' && text[cursor] != '-' && text[cursor] != '='))
+            return std::nullopt;
+        const char op = text[cursor++];
+        perms bits = perms::none;
+        bool sawPermission = false;
+        while (cursor < text.size() && text[cursor] != ',') {
+            const char c = text[cursor++];
+            sawPermission = true;
+            const bool anyExec = (current & (perms::owner_exec | perms::group_exec | perms::others_exec)) != perms::none;
+            if (c == 'r') {
+                if (owner) bits |= perms::owner_read;
+                if (group) bits |= perms::group_read;
+                if (others) bits |= perms::others_read;
+            } else if (c == 'w') {
+                if (owner) bits |= perms::owner_write;
+                if (group) bits |= perms::group_write;
+                if (others) bits |= perms::others_write;
+            } else if (c == 'x' || (c == 'X' && (isDirectory || anyExec))) {
+                if (owner) bits |= perms::owner_exec;
+                if (group) bits |= perms::group_exec;
+                if (others) bits |= perms::others_exec;
+            } else if (c == 'X') {
+                // Conditional execute with a false condition adds no bits.
+            } else if (c == 's') {
+                if (owner) bits |= perms::set_uid;
+                if (group) bits |= perms::set_gid;
+            } else if (c == 't') {
+                bits |= perms::sticky_bit;
+            } else {
+                return std::nullopt;
+            }
+        }
+        if (!sawPermission && op != '=') return std::nullopt;
+        perms selected = perms::none;
+        if (owner) selected |= perms::owner_read | perms::owner_write | perms::owner_exec | perms::set_uid;
+        if (group) selected |= perms::group_read | perms::group_write | perms::group_exec | perms::set_gid;
+        if (others) selected |= perms::others_read | perms::others_write | perms::others_exec | perms::sticky_bit;
+        if (op == '+') current |= bits;
+        else if (op == '-') current &= ~bits;
+        else current = (current & ~selected) | bits;
+        if (cursor < text.size()) ++cursor;  // comma
+    }
+    return current;
+}
+
 std::string randomToken() {
     static constexpr char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
     std::random_device source;
@@ -80,8 +146,7 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
 
     if (name == "chmod") {
         if (argv.size() < 3) return failure(kUsageError, "chmod: expected mode and operand");
-        const auto mode = parseMode(argv[1]);
-        if (!mode.has_value()) return failure(kUsageError, "chmod: only numeric modes are supported");
+        const auto numericMode = parseMode(argv[1]);
         CommandResult result;
         for (size_t index = 2; index < argv.size(); ++index) {
             std::string error;
@@ -92,6 +157,17 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
                 continue;
             }
             std::error_code ec;
+            auto mode = numericMode;
+            if (!mode.has_value()) {
+                const auto status = std::filesystem::status(*path, ec);
+                if (!ec) mode = applySymbolicMode(argv[1], status.permissions(),
+                                                   std::filesystem::is_directory(status));
+                if (ec || !mode.has_value()) {
+                    result.exitCode = 1;
+                    result.stderrText += "chmod: invalid mode: " + argv[1] + "\n";
+                    continue;
+                }
+            }
             std::filesystem::permissions(*path, *mode, std::filesystem::perm_options::replace, ec);
             if (ec) {
                 result.exitCode = 1;
@@ -120,9 +196,24 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
         if (force) std::filesystem::remove(*linkPath, ec);
         ec.clear();
         if (symbolic) {
-            // Keep the guest target string. Any later dereference still passes
-            // through resolvePath and cannot escape the sandbox root.
-            std::filesystem::create_symlink(operands[0], *linkPath, ec);
+            // Native absolute symlink targets are interpreted against the iOS
+            // filesystem root, not Mosaic's guest root. Resolve the POSIX guest
+            // target first, then store a relative host-side target so kernel
+            // symlink traversal remains confined to the movable VFS tree.
+            const std::filesystem::path requestedTarget(operands[0]);
+            std::filesystem::path guestLink = std::filesystem::path(operands[1]);
+            if (!guestLink.is_absolute()) {
+                guestLink = std::filesystem::path(guestPathFor(environment, environment.cwd)) / guestLink;
+            }
+            guestLink = guestLink.lexically_normal();
+            std::filesystem::path guestTarget = requestedTarget.is_absolute()
+                ? requestedTarget
+                : (guestLink.parent_path() / requestedTarget).lexically_normal();
+            const auto target = resolvePath(environment, guestTarget.generic_string(), true, error);
+            if (!target.has_value()) return failure(1, "ln: " + error);
+            const auto nativeRelativeTarget = target->lexically_relative(linkPath->parent_path());
+            if (nativeRelativeTarget.empty()) return failure(1, "ln: cannot represent target inside VFS");
+            std::filesystem::create_symlink(nativeRelativeTarget, *linkPath, ec);
         } else {
             const auto target = resolvePath(environment, operands[0], false, error);
             if (!target.has_value()) return failure(1, "ln: " + error);
@@ -224,6 +315,30 @@ std::optional<CommandResult> runWriteBuiltin(const CommandRuntime& runtime,
             if (parents) std::filesystem::create_directories(*path, ec);
             else std::filesystem::create_directory(*path, ec);
             if (ec) { result.exitCode = 1; result.stderrText += "mkdir: " + operand + ": " + ec.message() + "\n"; }
+        }
+        return result;
+    }
+
+    if (name == "mkfifo") {
+        if (argv.size() < 2) return failure(kUsageError, "mkfifo: missing operand");
+        CommandResult result;
+        for (size_t index = 1; index < argv.size(); ++index) {
+            if (!argv[index].empty() && argv[index][0] == '-') {
+                return failure(kUsageError, "mkfifo: unsupported option");
+            }
+            std::string error;
+            const auto path = resolvePath(environment, argv[index], true, error);
+            if (!path.has_value()) {
+                result.exitCode = 1;
+                result.stderrText += "mkfifo: " + error + "\n";
+                continue;
+            }
+            errno = 0;
+            if (::mkfifo(path->c_str(), 0666) != 0) {
+                result.exitCode = 1;
+                result.stderrText += "mkfifo: " + argv[index] + ": " +
+                    std::string(std::strerror(errno)) + "\n";
+            }
         }
         return result;
     }

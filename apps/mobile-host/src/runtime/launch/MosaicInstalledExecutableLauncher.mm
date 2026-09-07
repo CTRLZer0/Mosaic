@@ -16,8 +16,15 @@
 #import "MosaicLaunch.h"
 #import "MosaicLocalization.h"
 #import "MosaicMachO.h"
+#import "MosaicRunnerTransport.h"
 
+#include <atomic>
+#include <chrono>
+#include <fcntl.h>
 #include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -65,19 +72,145 @@ NSDictionary<NSString*, NSString*>* EnvironmentDictionary(const CommandEnvironme
     return values;
 }
 
+class TerminalTransportPump final : public std::enable_shared_from_this<TerminalTransportPump> {
+public:
+    TerminalTransportPump(std::string requestRoot,
+                          std::shared_ptr<mosaic::process::InteractiveTerminalSession> session,
+                          std::string initialInput)
+        : root_(std::move(requestRoot)), session_(std::move(session)),
+          initialInput_(std::move(initialInput)) {}
+
+    ~TerminalTransportPump() { stop(); }
+
+    bool start() {
+        if (!session_ || root_.empty()) return false;
+        inputPath_ = root_ + "/terminal.input";
+        outputPath_ = root_ + "/terminal.output";
+        resizePath_ = root_ + "/terminal.resize";
+        attachedPath_ = root_ + "/terminal-attached";
+        consumedPath_ = root_ + "/terminal-consumed";
+        alive_.store(true);
+        thread_ = std::thread([self = shared_from_this()] { self->pump(); });
+
+        std::weak_ptr<TerminalTransportPump> weakSelf = shared_from_this();
+        if (session_->connectedHandler) {
+            session_->connectedHandler(
+                [weakSelf](std::string_view bytes) {
+                    auto self = weakSelf.lock();
+                    return self && self->append(self->inputPath_, bytes.data(), bytes.size());
+                },
+                [weakSelf](size_t columns, size_t rows) {
+                    auto self = weakSelf.lock();
+                    if (!self || columns < 1 || rows < 1 || columns > 1000 || rows > 1000) return false;
+                    uint32_t record[2] = { (uint32_t)columns, (uint32_t)rows };
+                    return self->append(self->resizePath_, record, sizeof(record));
+                });
+        }
+        if (!initialInput_.empty() && !append(inputPath_, initialInput_.data(), initialInput_.size())) return false;
+        return touch(attachedPath_);
+    }
+
+    void stop() {
+        bool expected = true;
+        if (!alive_.compare_exchange_strong(expected, false) && !thread_.joinable()) return;
+        if (thread_.joinable()) thread_.join();
+        drainOnce();
+        if (session_ && session_->disconnectedHandler) session_->disconnectedHandler();
+        (void)touch(consumedPath_);
+    }
+
+private:
+    bool append(const std::string& path, const void* bytes, size_t length) {
+        std::lock_guard<std::mutex> lock(writeMutex_);
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (fd < 0) return false;
+        const unsigned char* cursor = static_cast<const unsigned char*>(bytes);
+        size_t remaining = length;
+        while (remaining != 0) {
+            ssize_t count = write(fd, cursor, remaining);
+            if (count > 0) { cursor += count; remaining -= (size_t)count; continue; }
+            if (count < 0 && errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        close(fd);
+        return true;
+    }
+
+    bool touch(const std::string& path) {
+        int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        if (fd < 0) return false;
+        close(fd);
+        return true;
+    }
+
+    void drainOnce() {
+        int fd = open(outputPath_.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        unsigned char buffer[8192];
+        for (;;) {
+            ssize_t count = pread(fd, buffer, sizeof(buffer), outputOffset_);
+            if (count > 0) {
+                outputOffset_ += count;
+                if (session_ && session_->outputHandler)
+                    session_->outputHandler(std::string_view((const char*)buffer, (size_t)count));
+                continue;
+            }
+            if (count < 0 && errno == EINTR) continue;
+            break;
+        }
+        close(fd);
+    }
+
+    void pump() {
+        while (alive_.load()) {
+            drainOnce();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    std::string root_, inputPath_, outputPath_, resizePath_, attachedPath_, consumedPath_;
+    std::shared_ptr<mosaic::process::InteractiveTerminalSession> session_;
+    std::string initialInput_;
+    std::atomic_bool alive_{false};
+    std::mutex writeMutex_;
+    std::thread thread_;
+    off_t outputOffset_ = 0;
+};
+
+std::string TerminalRequestRoot(NSString* inputKey) {
+    NSString* groupIdentifier = MOSAICRunnerAppGroupForInputKey(inputKey);
+    if (groupIdentifier.length == 0) return {};
+    NSURL* groupURL = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:groupIdentifier];
+    if (groupURL == nil) return {};
+    NSString* root = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests" isDirectory:YES]
+        URLByAppendingPathComponent:inputKey isDirectory:YES] path];
+    return std::string(root.fileSystemRepresentation ?: "");
+}
+
 NSString* EmbeddedTrampolinePath(void) {
     return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Mosaic/CLI/MosaicCLITrampoline"];
 }
 
 NSString* PrepareSyntheticBundle(const std::filesystem::path& hostPath, NSData* rawImage,
                                  NSError** error) {
+    NSString* trampoline = EmbeddedTrampolinePath();
+    NSData* trampolineImage = [NSData dataWithContentsOfFile:trampoline
+        options:NSDataReadingMappedIfSafe error:error];
+    if (trampolineImage == nil) return nil;
+
     NSString* digest = SHA256Hex(rawImage);
+    NSString* trampolineDigest = SHA256Hex(trampolineImage);
     NSString* shortDigest = [digest substringToIndex:MIN((NSUInteger)24, digest.length)];
+    NSString* shortTrampolineDigest = [trampolineDigest
+        substringToIndex:MIN((NSUInteger)12, trampolineDigest.length)];
     NSURL* caches = [NSFileManager.defaultManager URLForDirectory:NSCachesDirectory
         inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:error];
     if (caches == nil) return nil;
     NSURL* root = [[caches URLByAppendingPathComponent:@"MosaicCLI" isDirectory:YES]
-        URLByAppendingPathComponent:[NSString stringWithFormat:@"v%@-%@", kCLIBundleVersion, shortDigest]
+        URLByAppendingPathComponent:[NSString stringWithFormat:@"v%@-%@-%@",
+            kCLIBundleVersion, shortDigest, shortTrampolineDigest]
         isDirectory:YES];
     NSURL* bundle = [root URLByAppendingPathComponent:@"CLI.app" isDirectory:YES];
     NSString* mainPath = [bundle.path stringByAppendingPathComponent:@"Contents/MacOS/MosaicCLITrampoline"];
@@ -99,7 +232,6 @@ NSString* PrepareSyntheticBundle(const std::filesystem::path& hostPath, NSData* 
         return nil;
     }
 
-    NSString* trampoline = EmbeddedTrampolinePath();
     if (![fm fileExistsAtPath:trampoline] ||
         ![fm copyItemAtPath:trampoline
                      toPath:[macOS.path stringByAppendingPathComponent:@"MosaicCLITrampoline"] error:error]) {
@@ -190,37 +322,124 @@ public:
                 }
             }
 
+            NSMutableArray<NSString*>* serializedArguments = [NSMutableArray arrayWithCapacity:arguments.size()];
+            for (const auto& argument : arguments) {
+                NSString* value = [NSString stringWithUTF8String:argument.c_str()];
+                if (value == nil) {
+                    [fm removeItemAtPath:invocationRoot error:nil];
+                    return Failure(64, @"invalid UTF-8 in CLI argv");
+                }
+                [serializedArguments addObject:value];
+            }
+
+            const bool interactiveTerminal = environment.terminalSession != nullptr;
+            // Installed CLI tools are an explicitly trusted user execution surface.
+            // Disable only Mosaic's extra guest sandbox here; the iOS/App Extension
+            // sandbox remains fully enforced by the OS. GUI guests keep strict mode.
+            NSMutableDictionary<NSString*, NSString*>* cliEnvironment =
+                [EnvironmentDictionary(environment) mutableCopy];
+            cliEnvironment[@"MOSAIC_SANDBOX_ENABLED"] = @"0";
+            cliEnvironment[@"MOSAIC_CLI_TRUSTED"] = @"1";
             NSDictionary* context = @{
-                @"environment": EnvironmentDictionary(environment),
+                @"environment": cliEnvironment,
                 @"root": root,
                 @"workingDirectory": cwd,
                 @"executableIdentity": GuestPath(environment.root, hostPath),
-                @"stdin": standardInput.empty() ? @"" : stdinPath,
-                @"stdout": stdoutPath,
-                @"stderr": stderrPath,
+                @"arguments": serializedArguments,
+                @"ioLayout": interactiveTerminal ? @"pty-v1" : @"context-relative-v1",
+                @"stdin": interactiveTerminal ? @"" : (standardInput.empty() ? @"" : @"stdin"),
+                @"stdout": interactiveTerminal ? @"" : @"stdout",
+                @"stderr": interactiveTerminal ? @"" : @"stderr",
             };
             if (![context writeToFile:contextPath atomically:YES]) {
                 [fm removeItemAtPath:invocationRoot error:nil];
                 return Failure(74, @"cannot write CLI invocation context");
             }
 
-            NSMutableArray<NSString*>* guestArguments = [NSMutableArray arrayWithObject:contextPath];
-            for (const auto& argument : arguments) {
-                NSString* value = [NSString stringWithUTF8String:argument.c_str()];
-                if (value != nil) [guestArguments addObject:value];
-            }
+            // Only the private context path crosses the runner transport. The original
+            // argv is serialized inside the context so runner/framework arguments can
+            // never leak into the guest command line.
+            NSArray<NSString*>* guestArguments = @[contextPath];
 
             __block MOSAICGuestLaunchResult* terminal = nil;
+            NSMutableArray<NSString*>* runnerDiagnostics = [NSMutableArray array];
+            NSObject* diagnosticsLock = [[NSObject alloc] init];
+            auto progressHandler = environment.progressHandler;
             dispatch_semaphore_t completion = dispatch_semaphore_create(0);
-            MOSAICGuestLaunchResult* launch = MOSAICLaunchGuest(
-                bundlePath, guestArguments, nil, ^(MOSAICGuestLaunchResult* result) {
+            NSDictionary* launchOptions = interactiveTerminal
+                ? @{ @"terminal": @{
+                    @"columns": @(MAX((size_t)1, MIN((size_t)1000, environment.terminalSession->columns))),
+                    @"rows": @(MAX((size_t)1, MIN((size_t)1000, environment.terminalSession->rows))),
+                }} : @{};
+            MOSAICGuestLaunchResult* launch = MOSAICLaunchGuestWithOptions(
+                bundlePath, guestArguments, launchOptions, ^(NSString* line) {
+                    if (line.length == 0) return;
+                    @synchronized (diagnosticsLock) {
+                        if (runnerDiagnostics.count < 128) [runnerDiagnostics addObject:line];
+                    }
+                    // Keep the user-facing terminal useful without flooding it
+                    // with per-image dyld diagnostics. Detailed lines are still
+                    // retained above and included on failures.
+                    if (progressHandler &&
+                        ![line hasPrefix:@"[MosaicDynamicLoad]"] &&
+                        ![line hasPrefix:@"[MosaicSys]"]) {
+                        const char* utf8 = line.UTF8String;
+                        if (utf8 != nullptr) progressHandler(std::string_view(utf8));
+                    }
+                }, ^(MOSAICGuestLaunchResult* result) {
                     terminal = result;
                     dispatch_semaphore_signal(completion);
                 });
             if (!launch.ran) {
+                // A runner can die after the guest has already redirected stdio
+                // and emitted useful diagnostics. Preserve those bytes before
+                // deleting the invocation directory; otherwise fatal signals
+                // collapse into a generic runner error and hide the guest fault.
+                NSData* partialOutput = interactiveTerminal ? nil
+                    : [NSData dataWithContentsOfFile:stdoutPath];
+                NSData* partialDiagnostic = interactiveTerminal ? nil
+                    : [NSData dataWithContentsOfFile:stderrPath];
+                NSArray<NSString*>* diagnostics = nil;
+                @synchronized (diagnosticsLock) { diagnostics = [runnerDiagnostics copy]; }
+                NSString* message = launch.message ?: launch.title;
+                if (diagnostics.count > 0) {
+                    NSString* joined = [diagnostics componentsJoinedByString:@"\n"];
+                    message = message.length > 0
+                        ? [NSString stringWithFormat:@"%@\n%@", message, joined]
+                        : joined;
+                }
+                if (partialOutput.length != 0 || partialDiagnostic.length != 0) {
+                    CommandResult result;
+                    result.exitCode = launch.exitCode != 0 ? (int)launch.exitCode : 126;
+                    if (partialOutput.length != 0)
+                        result.stdoutText.assign((const char*)partialOutput.bytes, partialOutput.length);
+                    if (partialDiagnostic.length != 0)
+                        result.stderrText.assign((const char*)partialDiagnostic.bytes, partialDiagnostic.length);
+                    if (message.length > 0) {
+                        if (!result.stderrText.empty() && result.stderrText.back() != '\n')
+                            result.stderrText.push_back('\n');
+                        result.stderrText += std::string("mosaic-cli runner: ") +
+                            (message.UTF8String ?: "runner failed") + "\n";
+                    }
+                    [fm removeItemAtPath:invocationRoot error:nil];
+                    return result;
+                }
                 [fm removeItemAtPath:invocationRoot error:nil];
-                return Failure(126, launch.message ?: launch.title);
+                return Failure(126, message);
             }
+            std::shared_ptr<TerminalTransportPump> terminalPump;
+            if (interactiveTerminal && launch.ran && launch.remainsRunning) {
+                std::string requestRoot = TerminalRequestRoot(launch.inputKey);
+                terminalPump = std::make_shared<TerminalTransportPump>(
+                    std::move(requestRoot), environment.terminalSession, std::string(standardInput));
+                if (!terminalPump->start()) {
+                    if (launch.inputKey.length > 0)
+                        (void)MOSAICRequestGuestTermination(launch.inputKey, @"PTY transport setup failed");
+                    [fm removeItemAtPath:invocationRoot error:nil];
+                    return Failure(74, @"cannot connect interactive PTY transport");
+                }
+            }
+
             MOSAICGuestLaunchResult* finalResult = launch;
             if (launch.remainsRunning) {
                 const dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW,
@@ -228,20 +447,34 @@ public:
                 if (dispatch_semaphore_wait(completion, deadline) != 0) {
                     if (launch.inputKey.length > 0)
                         (void)MOSAICRequestGuestTermination(launch.inputKey, @"CLI timeout");
+                    if (terminalPump) terminalPump->stop();
                     [fm removeItemAtPath:invocationRoot error:nil];
                     return Failure(124, @"command timed out in isolated runner");
                 }
                 if (terminal != nil) finalResult = terminal;
             }
+            if (terminalPump) terminalPump->stop();
 
             CommandResult result;
             result.exitCode = (int)finalResult.exitCode;
-            NSData* output = [NSData dataWithContentsOfFile:stdoutPath];
-            NSData* diagnostic = [NSData dataWithContentsOfFile:stderrPath];
+            NSData* output = interactiveTerminal ? nil : [NSData dataWithContentsOfFile:stdoutPath];
+            NSData* diagnostic = interactiveTerminal ? nil : [NSData dataWithContentsOfFile:stderrPath];
             if (output.length != 0)
                 result.stdoutText.assign((const char*)output.bytes, output.length);
             if (diagnostic.length != 0)
                 result.stderrText.assign((const char*)diagnostic.bytes, diagnostic.length);
+            if (result.exitCode != 0 && result.stderrText.empty()) {
+                NSArray<NSString*>* diagnostics = nil;
+                @synchronized (diagnosticsLock) { diagnostics = [runnerDiagnostics copy]; }
+                if (diagnostics.count > 0) {
+                    NSString* joined = [diagnostics componentsJoinedByString:@"\n"];
+                    result.stderrText = std::string("mosaic-cli runner: ") +
+                        (joined.UTF8String ?: "runner failed without diagnostics") + "\n";
+                } else if (finalResult.message.length > 0) {
+                    result.stderrText = std::string("mosaic-cli runner: ") +
+                        (finalResult.message.UTF8String ?: "runner failed") + "\n";
+                }
+            }
             if (!finalResult.ran && result.exitCode == 0) result.exitCode = 126;
             [fm removeItemAtPath:invocationRoot error:nil];
             return result;

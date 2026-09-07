@@ -76,6 +76,27 @@ static NSString* const kVFSSharedName = @"Shared";
         [NSFileManager.defaultManager createDirectoryAtURL:directory
                                withIntermediateDirectories:YES attributes:nil error:nil];
     }
+
+    // CLI runtimes such as rustls cannot enumerate iPadOS system trust roots.
+    // The signed host bundle carries a PEM snapshot exported from the Apple
+    // system root keychain at build time. Publish it into /Files so both the
+    // terminal command root and graphical guest runners can address it through
+    // their normal VFS namespace. Never download or weaken TLS here.
+    NSURL* bundledTrust = [NSBundle.mainBundle.bundleURL
+        URLByAppendingPathComponent:@"Mosaic/Trust/apple-system-roots.pem" isDirectory:NO];
+    NSURL* trustDirectory = [_filesURL URLByAppendingPathComponent:@".mosaic/ssl" isDirectory:YES];
+    NSURL* guestTrust = [trustDirectory URLByAppendingPathComponent:@"ca-bundle.pem" isDirectory:NO];
+    if ([NSFileManager.defaultManager fileExistsAtPath:bundledTrust.path]) {
+        NSError* trustError = nil;
+        [NSFileManager.defaultManager createDirectoryAtURL:trustDirectory
+                               withIntermediateDirectories:YES attributes:nil error:&trustError];
+        NSData* trustData = trustError == nil ? [NSData dataWithContentsOfURL:bundledTrust] : nil;
+        if (trustData.length == 0 ||
+            ![trustData writeToURL:guestTrust options:NSDataWritingAtomic error:&trustError]) {
+            NSLog(@"[MosaicVFS] impossibile pubblicare il trust store CLI: %@",
+                  trustError.localizedDescription ?: @"bundle CA vuoto");
+        }
+    }
     return self;
 }
 

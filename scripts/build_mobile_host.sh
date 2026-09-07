@@ -339,6 +339,26 @@ if [ ! -d "$HOST_APP_SOURCE" ]; then
     exit 1
 fi
 cp -R "$HOST_APP_SOURCE" "$OUT_APP"
+
+# Rust/OpenSSL-style CLI runtimes cannot enumerate iPadOS system trust anchors:
+# Security.framework explicitly does not expose SecTrustCopyAnchorCertificates
+# on iOS. Export the Apple system roots from the macOS build host into the
+# signed app bundle so Mosaic can expose a normal PEM trust store to guests.
+TRUST_BUNDLE_DIR="$OUT_APP/Mosaic/Trust"
+TRUST_BUNDLE="$TRUST_BUNDLE_DIR/apple-system-roots.pem"
+mkdir -p "$TRUST_BUNDLE_DIR"
+if ! security find-certificate -a -p \
+    /System/Library/Keychains/SystemRootCertificates.keychain > "$TRUST_BUNDLE"; then
+    echo "Impossibile esportare il trust store Apple per le CLI." >&2
+    exit 1
+fi
+TRUST_ROOT_COUNT="$(grep -c 'BEGIN CERTIFICATE' "$TRUST_BUNDLE" || true)"
+if ! [[ "$TRUST_ROOT_COUNT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Trust store Apple vuoto o non valido: $TRUST_BUNDLE" >&2
+    exit 1
+fi
+echo "Trust store CLI incorporato: $TRUST_ROOT_COUNT root certificate"
+
 mkdir -p "$OUT_APP/Frameworks"
 rm -rf "$OUT_APP/Frameworks/StikJIT.framework"
 cp -R "$ROOT/third_party/staged/StikJIT.framework" "$OUT_APP/Frameworks/StikJIT.framework"
@@ -407,6 +427,8 @@ CLI_TRAMPOLINE="$CLI_TRAMPOLINE_DIR/MosaicCLITrampoline"
 mkdir -p "$CLI_TRAMPOLINE_DIR"
 xcrun --sdk iphoneos clang++ -std=c++20 -fobjc-arc -arch arm64 \
     -isysroot "$SDK_PATH" -miphoneos-version-min=17.4 \
+    -I "$ROOT/src/compatibility/shims/ios/system" \
+    -I "$ROOT/src/runtime/include" \
     "$ROOT/apps/mobile-host/src/terminal/system/MosaicCLITrampoline.mm" \
     -framework Foundation -o "$CLI_TRAMPOLINE"
 if [ ! -f "$CLI_TRAMPOLINE" ]; then
@@ -687,7 +709,7 @@ prepare_runner_aliases() {
             make_reexport_alias "$alias" CoreServices "dev.mosaic.Mobile.Alias.$alias" \
                 "@rpath/$alias.framework/$alias" \
                 /tmp/mosaic_core_services_icon_compat.o CoreFoundation \
-                -reexport_framework MC -lobjc
+                -reexport_framework MC -reexport-lSystem -lobjc
         else
             make_reexport_alias "$alias" MC
         fi
@@ -970,7 +992,8 @@ if [ -n "$DEVICE" ]; then
            [ -n "${MOSAIC_AUTOTEST_RUN_ID:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" ] ||
            [ -n "${MOSAIC_AUTOTEST_TERMINAL_COMMAND:-}" ] ||
-           [ -n "${MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR:-}" ]; then
+           [ -n "${MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR:-}" ] ||
+   [ -n "${MOSAIC_AUTOTEST_TERMINAL_PTY:-}" ]; then
             autotest_environment=$(python3 - "${MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER:-}" \
                 "${MOSAIC_AUTOTEST_IMPORT_PATH:-}" "${MOSAIC_AUTOTEST_RUN_ID:-}" \
                 "${MOSAIC_AUTOTEST_PRESENTATION_THEME:-}" <<'PY'
@@ -991,6 +1014,8 @@ if os.environ.get("MOSAIC_AUTOTEST_TERMINAL_COMMAND"):
     values["MOSAIC_AUTOTEST_TERMINAL_COMMAND"] = os.environ["MOSAIC_AUTOTEST_TERMINAL_COMMAND"]
 if os.environ.get("MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR"):
     values["MOSAIC_AUTOTEST_SKIP_BOOTSTRAP_REPAIR"] = "1"
+if os.environ.get("MOSAIC_AUTOTEST_TERMINAL_PTY"):
+    values["MOSAIC_AUTOTEST_TERMINAL_PTY"] = "1"
 if os.environ.get("MOSAIC_XPC_TRACE"):
     values["MOSAIC_XPC_TRACE"] = os.environ["MOSAIC_XPC_TRACE"]
 if os.environ.get("MOSAIC_AUTOTEST_XEC_BENCHMARK"):

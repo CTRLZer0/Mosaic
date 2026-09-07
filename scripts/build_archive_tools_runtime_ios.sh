@@ -47,7 +47,7 @@ cmake -S "$WORK/libarchive" -B "$WORK/build" \
   -DENABLE_LIBXML2=OFF \
   -DENABLE_EXPAT=OFF \
   -DENABLE_PCREPOSIX=OFF
-cmake --build "$WORK/build" --config Release --parallel
+cmake --build "$WORK/build" --config Release --target archive_static --parallel
 
 ARCHIVE_LIB="$(find "$WORK/build" -name 'libarchive.a' -type f -print -quit)"
 if [[ -z "$ARCHIVE_LIB" ]]; then
@@ -65,7 +65,7 @@ mkdir -p "$PACKAGE/lib"
   -I"$WORK/libarchive/libarchive" \
   -I"$WORK/build" \
   -dynamiclib "$ROOT/src/runtime/providers/archive-tools/ArchiveToolsProvider.cpp" \
-  "$ARCHIVE_LIB" -lz \
+  "$ARCHIVE_LIB" -lz -liconv \
   -Wl,-install_name,@rpath/ArchiveToolsProvider.dylib \
   -DMOSAIC_ARCHIVE_TOOLS_VERSION=\"$VERSION\" \
   -o "$PACKAGE/lib/ArchiveToolsProvider.dylib"

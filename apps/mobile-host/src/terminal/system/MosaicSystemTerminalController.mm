@@ -12,12 +12,16 @@
  * - 2026-08-28: initial implementation.
  */
 #import "MosaicSystemTerminalController.h"
+#import "MosaicMobile-Swift.h"
 
 #import "MosaicRuntimeUpdateService.h"
 #import "MosaicClipboardHistory.h"
+#import "MosaicBrowserService.h"
 #import "MosaicInstalledExecutableLauncher.h"
 #import "MosaicKeyboardAccessoryView.h"
 #import "MosaicKeyboardPreferences.h"
+#import "MosaicLogManager.h"
+#import "MosaicLocalization.h"
 #import "MosaicTerminalPreferences.h"
 #import "MosaicToolchainManager.h"
 #import "MosaicVirtualFileSystem.h"
@@ -30,30 +34,54 @@
 #include <algorithm>
 #include <chrono>
 #include <memory>
+#include <mutex>
 #include <string>
 
 NS_ASSUME_NONNULL_BEGIN
 
-static constexpr NSUInteger kTerminalSoftLimitBytes = 2 * 1024 * 1024;
-static constexpr NSUInteger kTerminalRetainedBytes = 1024 * 1024;
 static constexpr NSUInteger kBootstrapCurlMaximumBytes = 16 * 1024 * 1024;
 
-typedef void (^MosaicTerminalPasteHandler)(NSString* text);
-
-@interface MosaicTerminalTextView : UITextView
-@property(nonatomic, copy, nullable) MosaicTerminalPasteHandler mosaicPasteHandler;
-@end
-
-@implementation MosaicTerminalTextView
-- (void)paste:(id _Nullable)sender {
-    NSString* text = [MosaicClipboardHistory.sharedHistory currentTextUserInitiated];
-    if (text.length > 0 && self.mosaicPasteHandler != nil) {
-        self.mosaicPasteHandler(text);
-        return;
-    }
-    [super paste:sender];
+static NSString* MOSAICTerminalLogAppName(void) {
+    NSString* localized = MOSAICL(@"system_app.terminal");
+    return localized.length > 0 ? localized : @"Mosaic Terminal";
 }
-@end
+
+static NSString* MOSAICBeginTerminalLogSession(NSString* command, NSString* cwd, NSString* source) {
+    MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
+    NSString* logID = [manager beginSessionForApp:MOSAICTerminalLogAppName()
+                                        appVersion:nil
+                                  bundleIdentifier:@"dev.mosaic.terminal"];
+    [manager appendLine:[NSString stringWithFormat:@"[info] [cli] source=%@ cwd=%@",
+                         source.length > 0 ? source : @"interactive",
+                         cwd.length > 0 ? cwd : @"/"]
+              toSession:logID];
+    [manager appendLine:[NSString stringWithFormat:@"[info] [cli] command=%@", command ?: @""]
+              toSession:logID];
+    return logID;
+}
+
+static void MOSAICAppendTerminalLogText(NSString* text, NSString* channel, NSString* logID) {
+    if (text.length == 0 || logID.length == 0) return;
+    MOSAICLogManager* manager = MOSAICLogManager.sharedManager;
+    NSArray<NSString*>* lines = [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+    for (NSString* line in lines) {
+        if (line.length == 0) continue;
+        [manager appendLine:[NSString stringWithFormat:@"[%@] %@", channel, line] toSession:logID];
+    }
+}
+
+static void MOSAICFinishTerminalLogSession(NSString* logID, NSString* stdoutText,
+                                           NSString* stderrText, NSInteger exitCode) {
+    if (logID.length == 0) return;
+    MOSAICAppendTerminalLogText(stdoutText, @"stdout", logID);
+    MOSAICAppendTerminalLogText(stderrText, @"stderr", logID);
+    NSString* statusLine = exitCode == 0
+        ? @"[info] [cli] exit=0"
+        : [NSString stringWithFormat:@"[error] [cli] exit=%ld", (long)exitCode];
+    [MOSAICLogManager.sharedManager appendLine:statusLine toSession:logID];
+    [MOSAICLogManager.sharedManager endSession:logID
+                                         outcome:[NSString stringWithFormat:@"Exit %ld", (long)exitCode]];
+}
 
 static std::filesystem::path MOSAICTerminalRuntimeStoreRoot(void) {
     NSURL* root = MOSAICRuntimePackageStoreRootURL();
@@ -197,20 +225,148 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     return result;
 }
 
-@interface MosaicSystemTerminalController () <UITextViewDelegate> {
+
+static mosaic::process::CommandResult MOSAICOpenBrowserTool(
+    const std::vector<std::string>& arguments,
+    mosaic::process::CommandEnvironment& environment,
+    std::string_view standardInput) {
+    (void)environment;
+    (void)standardInput;
+    mosaic::process::CommandResult result;
+    NSMutableArray<NSURL*>* urls = [NSMutableArray array];
+    BOOL optionMode = YES;
+    for (size_t index = 1; index < arguments.size(); ++index) {
+        const std::string& argument = arguments[index];
+        if (optionMode && argument == "--") { optionMode = NO; continue; }
+        if (optionMode && (argument == "-g" || argument == "-n" || argument == "-j")) continue;
+        if (optionMode && (argument == "-a" || argument == "-b")) {
+            if (index + 1 < arguments.size()) ++index;  // Browser selection is owned by Mosaic.
+            continue;
+        }
+        NSString* value = [NSString stringWithUTF8String:argument.c_str()];
+        NSURL* url = value.length > 0 ? [NSURL URLWithString:value] : nil;
+        NSString* scheme = url.scheme.lowercaseString;
+        if (url == nil || (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]))) {
+            result.exitCode = 1;
+            result.stderrText = "open: Mosaic browser currently accepts HTTP(S) URLs\n";
+            return result;
+        }
+        [urls addObject:url];
+    }
+    if (urls.count == 0) {
+        result.exitCode = 2;
+        result.stderrText = "usage: open [options] <http(s) URL>\n";
+        return result;
+    }
+    for (NSURL* url in urls) {
+        if (![MosaicBrowserService.sharedService openURL:url]) {
+            result.exitCode = 1;
+            result.stderrText = "open: unable to present Mosaic browser\n";
+            return result;
+        }
+    }
+    return result;
+}
+
+static void MOSAICInstallTerminalHostTools(mosaic::runtime::UserlandRuntimeHost& host) {
+    if (!host.toolRegistry()->supports("open")) {
+        host.installTool("open", MOSAICOpenBrowserTool,
+                         "open HTTP(S) URLs using the selected Mosaic browser backend");
+    }
+}
+
+class MOSAICTerminalDisplayFilter final {
+public:
+    std::string consume(std::string_view bytes) {
+        std::string visible;
+        visible.reserve(bytes.size());
+        for (char c : bytes) {
+            if (!candidate_.empty()) {
+                candidate_.push_back(c);
+                if (c == '\n') {
+                    if (!hide(candidate_)) visible += candidate_;
+                    candidate_.clear();
+                    lineStart_ = true;
+                } else if (!couldBeDiagnostic(candidate_)) {
+                    visible += candidate_;
+                    candidate_.clear();
+                    lineStart_ = false;
+                }
+                continue;
+            }
+            if (lineStart_ && c == '[') {
+                candidate_.assign(1, c);
+                continue;
+            }
+            visible.push_back(c);
+            lineStart_ = c == '\n';
+        }
+        return visible;
+    }
+
+    std::string flush() {
+        std::string visible;
+        if (!candidate_.empty() && !hide(candidate_)) visible.swap(candidate_);
+        candidate_.clear();
+        return visible;
+    }
+
+private:
+    static bool starts(std::string_view value, std::string_view prefix) {
+        return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
+    }
+    static bool prefixOf(std::string_view partial, std::string_view full) {
+        return partial.size() <= full.size() && full.substr(0, partial.size()) == partial;
+    }
+    static bool contains(std::string_view value, std::string_view token) {
+        return value.find(token) != std::string_view::npos;
+    }
+    static bool couldBeDiagnostic(std::string_view line) {
+        static constexpr std::string_view prefixes[] = {
+            "[MosaicDynamicLoad]", "[MosaicSys]", "[MosaicRunner]", "[MosaicSandbox]", "[MosaicPTY]"
+        };
+        for (auto prefix : prefixes) if (prefixOf(line, prefix) || starts(line, prefix)) return true;
+        return false;
+    }
+    static bool hide(std::string_view line) {
+        if (starts(line, "[MosaicDynamicLoad]")) return true;
+        if (starts(line, "[MosaicSandbox]")) return false;
+        if (starts(line, "[MosaicPTY]")) return !contains(line, "fail") && !contains(line, "error");
+        if (starts(line, "[MosaicRunner]")) {
+            return !contains(line, "fatal") && !contains(line, "runner error") && !contains(line, "guest fault");
+        }
+        if (starts(line, "[MosaicSys]")) {
+            return !contains(line, "target load failed") && !contains(line, "has no main") &&
+                   !contains(line, "rejected") && !contains(line, "fatal");
+        }
+        return false;
+    }
+    bool lineStart_ = true;
+    std::string candidate_;
+};
+
+@interface MosaicSystemTerminalController () <MosaicTerminalSurfaceHost> {
     mosaic::process::CommandLimits _limits;
     std::unique_ptr<mosaic::runtime::UserlandRuntimeHost> _runtimeHost;
     std::unique_ptr<mosaic::process::CommandRuntime> _runtime;
     std::shared_ptr<mosaic::process::ExecutableLauncher> _executableLauncher;
     mosaic::process::CommandEnvironment _environment;
     std::string _runtimePackageFingerprint;
+    std::mutex _terminalTransportMutex;
+    mosaic::process::InteractiveTerminalSession::InputWriter _terminalInputWriter;
+    mosaic::process::InteractiveTerminalSession::ResizeWriter _terminalResizeWriter;
 }
-@property(nonatomic, strong) UITextView* terminalView;
+@property(nonatomic, strong) MosaicTerminalSurface* terminalSurface;
+@property(nonatomic, strong) UIView* terminalView;
 @property(nonatomic, strong, nullable) MosaicKeyboardAccessoryView* keyboardAccessory;
 @property(nonatomic, strong) dispatch_queue_t executionQueue;
 @property(nonatomic, strong) NSMutableArray<NSString*>* history;
 @property(nonatomic, assign) NSInteger historyIndex;
-@property(nonatomic, assign) NSUInteger currentInputStart;
+@property(nonatomic, strong) NSMutableString* commandBuffer;
+@property(nonatomic, assign) NSUInteger commandCursor;
+@property(nonatomic, copy) NSString* promptText;
+@property(nonatomic, assign) NSInteger terminalColumns;
+@property(nonatomic, assign) NSInteger terminalRows;
 @property(nonatomic, assign) BOOL commandRunning;
 - (void)insertKeyboardAccessoryText:(NSString*)text;
 @end
@@ -227,6 +383,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
             _runtimeHost->setExecutableLauncher(_executableLauncher);
             _runtimeHost->installTool("curl", MOSAICBootstrapCurl,
                                       "temporary HTTPS bootstrap until curl package activation");
+            MOSAICInstallTerminalHostTools(*_runtimeHost);
             _runtime = std::make_unique<mosaic::process::CommandRuntime>(
                 _limits, _runtimeHost->toolRegistry(), _executableLauncher);
         }
@@ -255,6 +412,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         host->installTool("curl", MOSAICBootstrapCurl,
                           "temporary HTTPS bootstrap until curl package activation");
     }
+    MOSAICInstallTerminalHostTools(*host);
 
     // Destroy CommandRuntime first because it retains the registry owned by the
     // old host. Replacing the pair atomically on the serial terminal queue also
@@ -277,7 +435,11 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     self.executionQueue = dispatch_queue_create("dev.mosaic.system-terminal", DISPATCH_QUEUE_SERIAL);
     self.history = [NSMutableArray array];
     self.historyIndex = -1;
-    self.currentInputStart = 0;
+    self.commandBuffer = [NSMutableString string];
+    self.commandCursor = 0;
+    self.promptText = @"";
+    self.terminalColumns = 80;
+    self.terminalRows = 24;
     self.commandRunning = NO;
 
     _limits.maxCommandBytes = 64 * 1024;
@@ -296,12 +458,29 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     _environment.cwd = _environment.root;
     _environment.variables["HOME"] = "/";
     _environment.variables["PWD"] = "/";
-    _environment.variables["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+    // Cover the conventional per-user binary roots used by standalone CLI
+    // installers. This avoids tool-specific shell-profile hacks while keeping
+    // normal POSIX command discovery semantics.
+    _environment.variables["PATH"] =
+        "/.local/bin:/.opencode/bin:/.deno/bin:/.bun/bin:/.cargo/bin:/go/bin:"
+        "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
     _environment.variables["SHELL"] = "/bin/mosaic-sh";
     _environment.variables["TMPDIR"] = "/tmp";
     _environment.variables["TERM"] = "xterm-256color";
     _environment.variables["MOSAIC_VFS"] = "1";
     _environment.variables["MOSAIC_VFS_MOUNT"] = "/Files";
+
+    // iPadOS does not let third-party runtimes enumerate the system root
+    // certificates as PEM. Mosaic publishes the signed build-time Apple root
+    // snapshot at this stable guest path. Standard TLS stacks and popular CLI
+    // runtimes honor one or more of these variables.
+    const std::string guestCABundle = "/.mosaic/ssl/ca-bundle.pem";
+    _environment.variables["SSL_CERT_FILE"] = guestCABundle;
+    _environment.variables["CODEX_CA_CERTIFICATE"] = guestCABundle;
+    _environment.variables["NODE_EXTRA_CA_CERTS"] = guestCABundle;
+    _environment.variables["REQUESTS_CA_BUNDLE"] = guestCABundle;
+    _environment.variables["CURL_CA_BUNDLE"] = guestCABundle;
+    _environment.variables["GIT_SSL_CAINFO"] = guestCABundle;
 
     // The terminal uses the writable VFS mount as its command root instead of
     // UserlandEnvironmentProfile. Provision the POSIX temporary directory here
@@ -313,41 +492,30 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
               temporaryError.message().c_str());
     }
 
-    MosaicTerminalTextView* terminalView = [[MosaicTerminalTextView alloc] initWithFrame:CGRectZero];
-    __weak __typeof__(self) weakSelf = self;
-    terminalView.mosaicPasteHandler = ^(NSString* text) {
-        [weakSelf insertKeyboardAccessoryText:text];
-    };
-    self.terminalView = terminalView;
+    // `$HOME/.local/bin` is the conventional per-user install location used by
+    // modern Unix CLI installers. Keep it available in every Mosaic terminal
+    // without depending on shell-specific profile startup semantics.
+    std::error_code userBinError;
+    std::filesystem::create_directories(_environment.root / ".local/bin", userBinError);
+    if (userBinError) {
+        NSLog(@"[MosaicTerminal] impossibile preparare /.local/bin: %s",
+              userBinError.message().c_str());
+    }
+
+    self.terminalSurface = [[MosaicTerminalSurface alloc] initWithFrame:CGRectZero];
+    self.terminalSurface.host = self;
+    self.terminalView = self.terminalSurface.view;
     self.terminalView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.terminalView.backgroundColor = [UIColor colorWithWhite:0.075 alpha:1.0];
-    self.terminalView.textColor = UIColor.whiteColor;
-    self.terminalView.tintColor = UIColor.whiteColor;
-    self.terminalView.font = [UIFont monospacedSystemFontOfSize:15.0
-                                                        weight:UIFontWeightRegular];
-    self.terminalView.editable = YES;
-    self.terminalView.selectable = YES;
-    self.terminalView.alwaysBounceVertical = YES;
-    self.terminalView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
-    self.terminalView.textContainerInset = UIEdgeInsetsMake(18.0, 20.0, 18.0, 20.0);
-    self.terminalView.textContainer.lineFragmentPadding = 0.0;
-    self.terminalView.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    self.terminalView.autocorrectionType = UITextAutocorrectionTypeNo;
-    self.terminalView.spellCheckingType = UITextSpellCheckingTypeNo;
-    self.terminalView.smartQuotesType = UITextSmartQuotesTypeNo;
-    self.terminalView.smartDashesType = UITextSmartDashesTypeNo;
-    self.terminalView.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
-    self.terminalView.returnKeyType = UIReturnKeyDefault;
-    self.terminalView.delegate = self;
-    self.terminalView.typingAttributes = @{
-        NSFontAttributeName: self.terminalView.font,
-        NSForegroundColorAttributeName: UIColor.whiteColor,
-    };
+    self.terminalView.backgroundColor = UIColor.blackColor;
     [self.view addSubview:self.terminalView];
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(keyboardPreferencesChanged:)
                                                name:MOSAICKeyboardPreferencesDidChangeNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(browserDidDismiss:)
+                                               name:MosaicBrowserDidDismissNotification
+                                             object:MosaicBrowserService.sharedService];
     [self refreshKeyboardAccessory];
 
     NSLayoutConstraint* bottomConstraint = nil;
@@ -355,19 +523,27 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
         UIKeyboardLayoutGuide* keyboardGuide = self.view.keyboardLayoutGuide;
         keyboardGuide.followsUndockedKeyboard = YES;
         bottomConstraint = [self.terminalView.bottomAnchor
-            constraintEqualToAnchor:keyboardGuide.topAnchor];
+            constraintEqualToAnchor:keyboardGuide.topAnchor constant:-6.0];
     } else {
-        bottomConstraint = [self.terminalView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor];
+        bottomConstraint = [self.terminalView.bottomAnchor
+            constraintEqualToAnchor:self.view.bottomAnchor constant:-6.0];
     }
     [NSLayoutConstraint activateConstraints:@[
-        [self.terminalView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-        [self.terminalView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.terminalView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.terminalView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:6.0],
+        [self.terminalView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8.0],
+        [self.terminalView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8.0],
         bottomConstraint,
     ]];
 
-    [self appendRawText:@"Mosaic Terminal\n\n"];
     [self appendPrompt];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // Custom Mosaic windows can be resized without recreating the controller.
+    // Force SwiftTerm to recompute its cell grid from the actual content area;
+    // its sizeChanged delegate then propagates cols/rows to the active VTTY.
+    [self.terminalSurface synchronizeViewport];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -384,11 +560,27 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     [self refreshKeyboardAccessory];
 }
 
+- (void)browserDidDismiss:(NSNotification*)notification {
+    UIViewController* presenter = notification.userInfo[@"presenter"];
+    if (presenter != nil && presenter != self) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self focusInput];
+        if (self.commandRunning) {
+            mosaic::process::InteractiveTerminalSession::ResizeWriter writer;
+            {
+                std::lock_guard<std::mutex> lock(self->_terminalTransportMutex);
+                writer = self->_terminalResizeWriter;
+            }
+            if (writer) writer((size_t)MAX(1, self.terminalColumns),
+                               (size_t)MAX(1, self.terminalRows));
+        }
+    });
+}
+
 - (void)refreshKeyboardAccessory {
     if (!MOSAICKeyboardAccessoryEnabled()) {
         self.keyboardAccessory = nil;
-        self.terminalView.inputAccessoryView = nil;
-        [self.terminalView reloadInputViews];
+        [self.terminalSurface setInputAccessoryView:nil];
         return;
     }
     if (self.keyboardAccessory == nil) {
@@ -400,8 +592,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
                                              characters:characters modifiers:modifiers];
         }];
     }
-    self.terminalView.inputAccessoryView = self.keyboardAccessory;
-    [self.terminalView reloadInputViews];
+    [self.terminalSurface setInputAccessoryView:self.keyboardAccessory];
 }
 
 - (void)runCommandForAutomation:(NSString*)command
@@ -412,13 +603,43 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     NSString* requestedCommand = [command copy];
     void (^runCommand)(void) = ^{
         [self reloadInstalledRuntimePackagesIfNeeded];
+        NSString* logID = MOSAICBeginTerminalLogSession(
+            requestedCommand, @"/", @"automation");
         mosaic::process::CommandResult result;
+        auto previousProgressHandler = self->_environment.progressHandler;
+        self->_environment.progressHandler = [logID](std::string_view line) {
+            if (line.empty()) return;
+            NSString* message = [[NSString alloc] initWithBytes:line.data()
+                                                         length:line.size()
+                                                       encoding:NSUTF8StringEncoding];
+            MOSAICAppendTerminalLogText(message, @"runner", logID);
+        };
+        auto previousTerminalSession = self->_environment.terminalSession;
+        const bool ptyAutomation = getenv("MOSAIC_AUTOTEST_TERMINAL_PTY") != NULL;
+        auto ptyOutput = std::make_shared<std::string>();
+        auto ptyOutputMutex = std::make_shared<std::mutex>();
+        if (ptyAutomation) {
+            auto terminalSession = std::make_shared<mosaic::process::InteractiveTerminalSession>();
+            terminalSession->columns = 100;
+            terminalSession->rows = 30;
+            terminalSession->outputHandler = [ptyOutput, ptyOutputMutex](std::string_view bytes) {
+                std::lock_guard<std::mutex> lock(*ptyOutputMutex);
+                ptyOutput->append(bytes.data(), bytes.size());
+            };
+            self->_environment.terminalSession = std::move(terminalSession);
+        }
         if (self->_runtime == nullptr) {
             result.exitCode = 74;
             result.stderrText = "terminal runtime unavailable";
         } else {
             result = self->_runtime->run(
                 std::string(requestedCommand.UTF8String ?: ""), self->_environment);
+        }
+        self->_environment.progressHandler = std::move(previousProgressHandler);
+        self->_environment.terminalSession = std::move(previousTerminalSession);
+        if (ptyAutomation) {
+            std::lock_guard<std::mutex> lock(*ptyOutputMutex);
+            if (!ptyOutput->empty()) result.stdoutText = *ptyOutput;
         }
 
         NSString* stdoutText = result.stdoutText.empty()
@@ -428,6 +649,7 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
             ? @""
             : [NSString stringWithUTF8String:result.stderrText.c_str()] ?: @"";
         NSInteger exitCode = result.exitCode;
+        MOSAICFinishTerminalLogSession(logID, stdoutText, stderrText, exitCode);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion != nil) completion(stdoutText, stderrText, exitCode);
         });
@@ -459,28 +681,34 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     ];
 }
 
+- (void)redrawCurrentCommand {
+    if (self.commandRunning) return;
+    NSString* prompt = self.promptText ?: @"";
+    NSString* buffer = self.commandBuffer ?: @"";
+    NSString* line = [NSString stringWithFormat:@"\r\x1b[2K%@%@", prompt, buffer];
+    [self.terminalSurface feedText:line];
+    NSUInteger tail = buffer.length > self.commandCursor ? buffer.length - self.commandCursor : 0;
+    if (tail > 0) {
+        [self.terminalSurface feedText:[NSString stringWithFormat:@"\x1b[%luD", (unsigned long)tail]];
+    }
+}
+
 - (void)insertKeyboardAccessoryText:(NSString*)text {
     if (self.commandRunning || text.length == 0) return;
-    NSRange selection = self.terminalView.selectedRange;
-    NSUInteger length = self.terminalView.text.length;
-    if (selection.location < self.currentInputStart || NSMaxRange(selection) > length) {
-        selection = NSMakeRange(length, 0);
-    }
-    [self.terminalView.textStorage replaceCharactersInRange:selection withString:text];
-    self.terminalView.selectedRange = NSMakeRange(selection.location + text.length, 0);
-    [self scrollToBottom];
+    NSUInteger cursor = MIN(self.commandCursor, self.commandBuffer.length);
+    [self.commandBuffer insertString:text atIndex:cursor];
+    self.commandCursor = cursor + text.length;
+    [self redrawCurrentCommand];
 }
 
 - (NSUInteger)shellWordBoundaryFromPosition:(NSUInteger)position backward:(BOOL)backward {
-    NSString* text = self.terminalView.text ?: @"";
+    NSString* text = self.commandBuffer ?: @"";
     NSUInteger length = text.length;
-    position = MIN(length, MAX(self.currentInputStart, position));
+    position = MIN(length, position);
     NSCharacterSet* whitespace = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     if (backward) {
-        while (position > self.currentInputStart &&
-               [whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
-        while (position > self.currentInputStart &&
-               ![whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
+        while (position > 0 && [whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
+        while (position > 0 && ![whitespace characterIsMember:[text characterAtIndex:position - 1]]) position -= 1;
         return position;
     }
     while (position < length && ![whitespace characterIsMember:[text characterAtIndex:position]]) position += 1;
@@ -488,138 +716,240 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     return position;
 }
 
+- (void)deleteCommandBackward {
+    if (self.commandRunning || self.commandCursor == 0 || self.commandBuffer.length == 0) return;
+    NSRange range = [self.commandBuffer rangeOfComposedCharacterSequenceAtIndex:self.commandCursor - 1];
+    [self.commandBuffer deleteCharactersInRange:range];
+    self.commandCursor = range.location;
+    [self redrawCurrentCommand];
+}
+
+- (void)deleteCommandForward {
+    if (self.commandRunning || self.commandCursor >= self.commandBuffer.length) return;
+    NSRange range = [self.commandBuffer rangeOfComposedCharacterSequenceAtIndex:self.commandCursor];
+    [self.commandBuffer deleteCharactersInRange:range];
+    [self redrawCurrentCommand];
+}
+
+- (BOOL)sendActivePTYData:(NSData*)data {
+    if (data.length == 0) return NO;
+    mosaic::process::InteractiveTerminalSession::InputWriter writer;
+    {
+        std::lock_guard<std::mutex> lock(_terminalTransportMutex);
+        writer = _terminalInputWriter;
+    }
+    if (!writer) return NO;
+    return writer(std::string_view((const char*)data.bytes, data.length));
+}
+
+- (BOOL)sendActivePTYText:(NSString*)text {
+    NSData* data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    return data.length > 0 && [self sendActivePTYData:data];
+}
+
 - (void)handleKeyboardAccessoryIdentifier:(NSString*)identifier
                                   keyCode:(NSUInteger)keyCode
                                characters:(NSString*)characters
                                  modifiers:(NSUInteger)modifiers {
     (void)keyCode;
-    if (self.commandRunning) return;
+    if (self.commandRunning) {
+        NSDictionary<NSString*, NSString*>* sequences = @{
+            @"up": @"\x1b[A", @"down": @"\x1b[B", @"right": @"\x1b[C", @"left": @"\x1b[D",
+            @"home": @"\x1b[H", @"end": @"\x1b[F", @"pageUp": @"\x1b[5~", @"pageDown": @"\x1b[6~",
+            @"forwardDelete": @"\x1b[3~", @"escape": @"\x1b",
+            @"control.c": @"\x03", @"control.d": @"\x04", @"control.z": @"\x1a", @"control.l": @"\x0c",
+            @"control.a": @"\x01", @"control.e": @"\x05", @"control.k": @"\x0b", @"control.u": @"\x15", @"control.w": @"\x17",
+            @"f1": @"\x1bOP", @"f2": @"\x1bOQ", @"f3": @"\x1bOR", @"f4": @"\x1bOS",
+            @"f5": @"\x1b[15~", @"f6": @"\x1b[17~", @"f7": @"\x1b[18~", @"f8": @"\x1b[19~",
+            @"f9": @"\x1b[20~", @"f10": @"\x1b[21~", @"f11": @"\x1b[23~", @"f12": @"\x1b[24~",
+        };
+        NSString* sequence = sequences[identifier];
+        if (sequence.length > 0) { (void)[self sendActivePTYText:sequence]; return; }
+        if (characters.length > 0) (void)[self sendActivePTYText:characters];
+        return;
+    }
     if ([identifier isEqualToString:@"up"]) { [self historyPrevious]; return; }
     if ([identifier isEqualToString:@"down"]) { [self historyNext]; return; }
     if ([identifier isEqualToString:@"control.l"]) { [self clearTranscript]; return; }
     if ([identifier isEqualToString:@"control.c"]) {
-        [self replaceCurrentCommand:@""];
-        [self appendRawText:@"^C\n"];
+        [self.commandBuffer setString:@""];
+        self.commandCursor = 0;
+        [self.terminalSurface feedText:@"^C\r\n"];
         [self appendPrompt];
         return;
     }
-
-    NSUInteger length = self.terminalView.text.length;
-    NSRange selection = self.terminalView.selectedRange;
-    if (selection.location < self.currentInputStart || NSMaxRange(selection) > length) {
-        selection = NSMakeRange(length, 0);
-    }
-    if ([identifier isEqualToString:@"control.a"]) {
-        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+    if ([identifier isEqualToString:@"control.a"] || [identifier isEqualToString:@"home"]) {
+        self.commandCursor = 0;
+        [self redrawCurrentCommand];
         return;
     }
-    if ([identifier isEqualToString:@"control.e"]) {
-        self.terminalView.selectedRange = NSMakeRange(length, 0);
+    if ([identifier isEqualToString:@"control.e"] || [identifier isEqualToString:@"end"]) {
+        self.commandCursor = self.commandBuffer.length;
+        [self redrawCurrentCommand];
         return;
     }
     if ([identifier isEqualToString:@"control.u"]) {
-        NSRange range = NSMakeRange(self.currentInputStart, selection.location - self.currentInputStart);
-        [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
-        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+        if (self.commandCursor > 0) {
+            [self.commandBuffer deleteCharactersInRange:NSMakeRange(0, self.commandCursor)];
+            self.commandCursor = 0;
+            [self redrawCurrentCommand];
+        }
         return;
     }
     if ([identifier isEqualToString:@"control.k"]) {
-        NSRange range = NSMakeRange(selection.location, length - selection.location);
-        [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
-        self.terminalView.selectedRange = NSMakeRange(selection.location, 0);
+        if (self.commandCursor < self.commandBuffer.length) {
+            [self.commandBuffer deleteCharactersInRange:NSMakeRange(
+                self.commandCursor, self.commandBuffer.length - self.commandCursor)];
+            [self redrawCurrentCommand];
+        }
         return;
     }
     if ([identifier isEqualToString:@"control.w"]) {
-        NSRange range = selection;
-        if (range.length == 0) {
-            NSUInteger start = [self shellWordBoundaryFromPosition:selection.location backward:YES];
-            range = NSMakeRange(start, selection.location - start);
-        }
-        if (range.location >= self.currentInputStart && NSMaxRange(range) <= length) {
-            [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
-            self.terminalView.selectedRange = NSMakeRange(range.location, 0);
+        NSUInteger start = [self shellWordBoundaryFromPosition:self.commandCursor backward:YES];
+        if (start < self.commandCursor) {
+            [self.commandBuffer deleteCharactersInRange:NSMakeRange(start, self.commandCursor - start)];
+            self.commandCursor = start;
+            [self redrawCurrentCommand];
         }
         return;
     }
-    if ([identifier isEqualToString:@"forwardDelete"]) {
-        NSRange range = selection;
-        if (range.length == 0 && range.location < length) {
-            range = [self.terminalView.text rangeOfComposedCharacterSequenceAtIndex:range.location];
-        }
-        if (range.length > 0 && range.location >= self.currentInputStart && NSMaxRange(range) <= length) {
-            [self.terminalView.textStorage replaceCharactersInRange:range withString:@""];
-            self.terminalView.selectedRange = NSMakeRange(range.location, 0);
-        }
-        return;
-    }
-    if ([identifier isEqualToString:@"home"] ||
-        ([identifier isEqualToString:@"left"] && (modifiers & (1UL << 20)) != 0)) {
-        self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
-        return;
-    }
-    if ([identifier isEqualToString:@"end"] ||
-        ([identifier isEqualToString:@"right"] && (modifiers & (1UL << 20)) != 0)) {
-        self.terminalView.selectedRange = NSMakeRange(length, 0);
-        return;
-    }
+    if ([identifier isEqualToString:@"forwardDelete"]) { [self deleteCommandForward]; return; }
     if ([identifier isEqualToString:@"left"]) {
-        NSUInteger position = selection.length > 0 ? selection.location
-            : ((modifiers & (1UL << 19)) != 0
-                ? [self shellWordBoundaryFromPosition:selection.location backward:YES]
-                : MAX(self.currentInputStart, selection.location > 0 ? selection.location - 1 : 0));
-        self.terminalView.selectedRange = NSMakeRange(position, 0);
+        if ((modifiers & (1UL << 19)) != 0) self.commandCursor = [self shellWordBoundaryFromPosition:self.commandCursor backward:YES];
+        else if (self.commandCursor > 0) self.commandCursor -= 1;
+        [self redrawCurrentCommand];
         return;
     }
     if ([identifier isEqualToString:@"right"]) {
-        NSUInteger position = selection.length > 0 ? NSMaxRange(selection)
-            : ((modifiers & (1UL << 19)) != 0
-                ? [self shellWordBoundaryFromPosition:selection.location backward:NO]
-                : MIN(length, selection.location + 1));
-        self.terminalView.selectedRange = NSMakeRange(position, 0);
+        if ((modifiers & (1UL << 19)) != 0) self.commandCursor = [self shellWordBoundaryFromPosition:self.commandCursor backward:NO];
+        else self.commandCursor = MIN(self.commandBuffer.length, self.commandCursor + 1);
+        [self redrawCurrentCommand];
         return;
     }
     if ([identifier isEqualToString:@"pageUp"] || [identifier isEqualToString:@"pageDown"]) {
         CGFloat direction = [identifier isEqualToString:@"pageUp"] ? -1.0 : 1.0;
-        CGPoint offset = self.terminalView.contentOffset;
-        CGFloat maximum = MAX(-self.terminalView.adjustedContentInset.top,
-            self.terminalView.contentSize.height - self.terminalView.bounds.size.height
-                + self.terminalView.adjustedContentInset.bottom);
-        offset.y = MIN(maximum, MAX(-self.terminalView.adjustedContentInset.top,
-            offset.y + direction * self.terminalView.bounds.size.height * 0.8));
-        [self.terminalView setContentOffset:offset animated:YES];
+        [self.terminalSurface scrollPage:direction];
         return;
     }
 
-    // The native Mosaic shell is currently command/result based rather than a
-    // PTY stream. Function keys and job-control events are therefore forwarded
-    // only by guest input paths; do not inject fake ANSI bytes into commands.
+    // Function/job-control keys become raw PTY input once an interactive
+    // terminal session is attached. In shell-line mode, avoid inserting their
+    // escape sequences into the command string.
     if ([identifier hasPrefix:@"f"] || [identifier isEqualToString:@"escape"] ||
         [identifier isEqualToString:@"control.d"] || [identifier isEqualToString:@"control.z"]) return;
     [self insertKeyboardAccessoryText:characters];
 }
 
+- (void)handleSwiftTermInputData:(NSData*)data {
+    if (data.length == 0) return;
+    if (self.commandRunning) {
+        // Only an attached TTY owns keyboard input. Batch commands keep the
+        // shell line frozen until completion instead of silently mutating it.
+        (void)[self sendActivePTYData:data];
+        return;
+    }
+
+    NSString* sequence = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if ([sequence isEqualToString:@"\x1b[A"]) { [self historyPrevious]; return; }
+    if ([sequence isEqualToString:@"\x1b[B"]) { [self historyNext]; return; }
+    if ([sequence isEqualToString:@"\x1b[C"]) {
+        self.commandCursor = MIN(self.commandBuffer.length, self.commandCursor + 1);
+        [self redrawCurrentCommand]; return;
+    }
+    if ([sequence isEqualToString:@"\x1b[D"]) {
+        if (self.commandCursor > 0) self.commandCursor -= 1;
+        [self redrawCurrentCommand]; return;
+    }
+    if ([sequence isEqualToString:@"\x1b[H"] || [sequence isEqualToString:@"\x1bOH"]) {
+        self.commandCursor = 0; [self redrawCurrentCommand]; return;
+    }
+    if ([sequence isEqualToString:@"\x1b[F"] || [sequence isEqualToString:@"\x1bOF"]) {
+        self.commandCursor = self.commandBuffer.length; [self redrawCurrentCommand]; return;
+    }
+    if ([sequence isEqualToString:@"\x1b[3~"]) { [self deleteCommandForward]; return; }
+
+    const uint8_t* bytes = (const uint8_t*)data.bytes;
+    if (data.length == 1) {
+        switch (bytes[0]) {
+            case '\r': case '\n': [self submitCurrentCommand]; return;
+            case 0x7f: case 0x08: [self deleteCommandBackward]; return;
+            case 0x03:
+                [self.commandBuffer setString:@""];
+                self.commandCursor = 0;
+                [self.terminalSurface feedText:@"^C\r\n"];
+                [self appendPrompt];
+                return;
+            case 0x01: self.commandCursor = 0; [self redrawCurrentCommand]; return;
+            case 0x05: self.commandCursor = self.commandBuffer.length; [self redrawCurrentCommand]; return;
+            case 0x0c: [self clearTranscript]; return;
+            default: break;
+        }
+    }
+
+    if (sequence.length > 0 && [sequence rangeOfString:@"\x1b"].location == NSNotFound &&
+        [sequence rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location == NSNotFound) {
+        [self insertKeyboardAccessoryText:sequence];
+    }
+}
+
+#pragma mark - SwiftTerm host
+
+- (void)mosaicTerminalSurface:(MosaicTerminalSurface*)terminal send:(NSData*)data {
+    (void)terminal;
+    [self handleSwiftTermInputData:data];
+}
+
+- (void)mosaicTerminalSurface:(MosaicTerminalSurface*)terminal
+         resizedColumns:(NSInteger)columns rows:(NSInteger)rows {
+    (void)terminal;
+    self.terminalColumns = MAX(1, columns);
+    self.terminalRows = MAX(1, rows);
+    mosaic::process::InteractiveTerminalSession::ResizeWriter writer;
+    {
+        std::lock_guard<std::mutex> lock(_terminalTransportMutex);
+        writer = _terminalResizeWriter;
+    }
+    if (self.commandRunning && writer) writer((size_t)self.terminalColumns, (size_t)self.terminalRows);
+}
+
+- (void)mosaicTerminalSurface:(MosaicTerminalSurface*)terminal setTitle:(NSString*)title {
+    (void)terminal;
+    if (title.length > 0) self.title = title;
+}
+
+- (void)mosaicTerminalSurface:(MosaicTerminalSurface*)terminal openLink:(NSString*)link {
+    (void)terminal;
+    NSURL* url = [NSURL URLWithString:link ?: @""];
+    if (url != nil) [MosaicBrowserService.sharedService openURL:url fromPresenter:self];
+}
+
+- (void)mosaicTerminalSurface:(MosaicTerminalSurface*)terminal copyToClipboard:(NSData*)data {
+    (void)terminal;
+    NSString* text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (text.length > 0) [MosaicClipboardHistory.sharedHistory useText:text];
+}
+
+- (NSData* _Nullable)mosaicTerminalSurfaceClipboardRead:(MosaicTerminalSurface*)terminal {
+    (void)terminal;
+    NSString* text = [MosaicClipboardHistory.sharedHistory currentTextUserInitiated];
+    return text.length > 0 ? [text dataUsingEncoding:NSUTF8StringEncoding] : nil;
+}
+
 - (BOOL)canBecomeFirstResponder { return YES; }
 
 - (void)focusInput {
-    self.terminalView.selectedRange = NSMakeRange(self.terminalView.text.length, 0);
-    [self.terminalView becomeFirstResponder];
-    [self scrollToBottom];
+    [self.terminalSurface focus];
 }
 
 - (NSString*)currentCommand {
-    NSUInteger length = self.terminalView.text.length;
-    if (self.currentInputStart > length) return @"";
-    return [self.terminalView.text substringFromIndex:self.currentInputStart];
+    return [self.commandBuffer copy] ?: @"";
 }
 
 - (void)replaceCurrentCommand:(NSString*)command {
     if (self.commandRunning) return;
-    NSUInteger length = self.terminalView.text.length;
-    if (self.currentInputStart > length) self.currentInputStart = length;
-    NSRange range = NSMakeRange(self.currentInputStart, length - self.currentInputStart);
-    [self.terminalView.textStorage replaceCharactersInRange:range withString:command ?: @""];
-    self.terminalView.selectedRange = NSMakeRange(self.terminalView.text.length, 0);
-    [self scrollToBottom];
+    [self.commandBuffer setString:command ?: @""];
+    self.commandCursor = self.commandBuffer.length;
+    [self redrawCurrentCommand];
 }
 
 - (void)historyPrevious {
@@ -642,11 +972,10 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 
 - (void)clearTranscript {
     NSString* command = self.commandRunning ? @"" : [self currentCommand];
-    self.terminalView.text = @"";
-    self.currentInputStart = 0;
+    [self.terminalSurface feedText:@"\x1b[2J\x1b[3J\x1b[H"];
     if (!self.commandRunning) {
         [self appendPrompt];
-        [self appendRawText:command];
+        if (command.length > 0) [self replaceCurrentCommand:command];
     }
     [self focusInput];
 }
@@ -671,45 +1000,42 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
 }
 
 - (void)appendPrompt {
-    NSString* prompt = [NSString stringWithFormat:@"%@@mosaic %@ %% ", MOSAICTerminalUsername(), [self promptPWD]];
-    [self appendRawText:prompt];
-    self.currentInputStart = self.terminalView.text.length;
-    self.terminalView.selectedRange = NSMakeRange(self.currentInputStart, 0);
+    self.promptText = [NSString stringWithFormat:@"%@@mosaic %@ %% ", MOSAICTerminalUsername(), [self promptPWD]];
+    [self.commandBuffer setString:@""];
+    self.commandCursor = 0;
+    [self.terminalSurface feedText:self.promptText];
     [self scrollToBottom];
 }
 
-- (void)trimTerminalBufferIfNeeded {
-    NSUInteger length = self.terminalView.text.length;
-    if (length <= kTerminalSoftLimitBytes) return;
-    NSUInteger desiredCut = length - kTerminalRetainedBytes;
-    NSUInteger safeCut = MIN(desiredCut, self.currentInputStart);
-    if (safeCut == 0) return;
-    [self.terminalView.textStorage deleteCharactersInRange:NSMakeRange(0, safeCut)];
-    self.currentInputStart -= safeCut;
+- (NSString*)normalizedTerminalOutput:(NSString*)text {
+    if (text.length == 0) return @"";
+    NSMutableString* output = [NSMutableString stringWithCapacity:text.length + 16];
+    unichar previous = 0;
+    for (NSUInteger index = 0; index < text.length; ++index) {
+        unichar character = [text characterAtIndex:index];
+        if (character == '\n' && previous != '\r') [output appendString:@"\r"];
+        [output appendFormat:@"%C", character];
+        previous = character;
+    }
+    return output;
 }
 
 - (void)appendRawText:(NSString*)text {
     if (text.length == 0) return;
-    [self trimTerminalBufferIfNeeded];
-    NSDictionary<NSAttributedStringKey, id>* attributes = @{
-        NSFontAttributeName: self.terminalView.font,
-        NSForegroundColorAttributeName: UIColor.whiteColor,
-    };
-    NSAttributedString* fragment = [[NSAttributedString alloc] initWithString:text attributes:attributes];
-    [self.terminalView.textStorage appendAttributedString:fragment];
+    [self.terminalSurface feedText:[self normalizedTerminalOutput:text]];
     [self scrollToBottom];
 }
 
 - (void)scrollToBottom {
-    if (self.terminalView.text.length == 0) return;
-    [self.terminalView scrollRangeToVisible:NSMakeRange(self.terminalView.text.length, 0)];
+    [self.terminalSurface scrollToBottom];
 }
 
 - (void)submitCurrentCommand {
     if (self.commandRunning) return;
     NSString* command = [[self currentCommand] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    [self appendRawText:@"\n"];
-    self.currentInputStart = self.terminalView.text.length;
+    [self.terminalSurface feedText:@"\r\n"];
+    [self.commandBuffer setString:@""];
+    self.commandCursor = 0;
     if (command.length == 0) { [self appendPrompt]; return; }
 
     if (self.history.count == 0 || ![self.history.lastObject isEqualToString:command]) {
@@ -719,24 +1045,119 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
     self.historyIndex = -1;
     self.commandRunning = YES;
 
+    // The first fullscreen frame must be generated against the real SwiftTerm
+    // viewport. Starting the guest with the historical 80x24 placeholder and
+    // resizing later causes alternate-screen TUIs to scroll/clamp their first
+    // frame, which permanently hides the header rows.
+    [self.terminalSurface synchronizeViewport];
+    self.terminalColumns = MAX(1, [self.terminalSurface currentColumns]);
+    self.terminalRows = MAX(1, [self.terminalSurface currentRows]);
+    const NSInteger launchColumns = self.terminalColumns;
+    const NSInteger launchRows = self.terminalRows;
+
+    NSString* terminalLogID = MOSAICBeginTerminalLogSession(command, [self guestPWD], @"interactive");
+    MOSAICAppendTerminalLogText(
+        [NSString stringWithFormat:@"terminal geometry: %ldx%ld viewport=%.1fx%.1f\n",
+                                   (long)launchColumns, (long)launchRows,
+                                   self.terminalView.bounds.size.width,
+                                   self.terminalView.bounds.size.height],
+        @"terminal", terminalLogID);
     std::string nativeCommand(command.UTF8String ?: "");
     __weak __typeof__(self) weakSelf = self;
     dispatch_async(self.executionQueue, ^{
         __strong __typeof__(weakSelf) self = weakSelf;
         if (self == nil) return;
         [self reloadInstalledRuntimePackagesIfNeeded];
-        if (self->_runtime == nullptr) return;
+        if (self->_runtime == nullptr) {
+            NSString* errorText = @"terminal runtime unavailable";
+            MOSAICFinishTerminalLogSession(terminalLogID, @"", errorText, 74);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong __typeof__(weakSelf) self = weakSelf;
+                if (self == nil) return;
+                [self appendRawText:[errorText stringByAppendingString:@"\n[exit 74]\n"]];
+                self.commandRunning = NO;
+                [self appendPrompt];
+                [self focusInput];
+            });
+            return;
+        }
+
+        auto previousProgressHandler = self->_environment.progressHandler;
+        auto previousTerminalSession = self->_environment.terminalSession;
+        auto terminalSession = std::make_shared<mosaic::process::InteractiveTerminalSession>();
+        terminalSession->columns = (size_t)MAX(1, launchColumns);
+        terminalSession->rows = (size_t)MAX(1, launchRows);
+        __weak MosaicSystemTerminalController* weakTerminal = self;
+        NSString* ptyLogID = [terminalLogID copy];
+        auto displayFilter = std::make_shared<MOSAICTerminalDisplayFilter>();
+        auto displayFilterMutex = std::make_shared<std::mutex>();
+        terminalSession->outputHandler = [weakTerminal, ptyLogID, displayFilter, displayFilterMutex](std::string_view bytes) {
+            if (bytes.empty()) return;
+            NSData* rawData = [NSData dataWithBytes:bytes.data() length:bytes.size()];
+            NSString* text = [[NSString alloc] initWithData:rawData encoding:NSUTF8StringEncoding];
+            if (text.length > 0) MOSAICAppendTerminalLogText(text, @"pty", ptyLogID);
+            std::string visible;
+            {
+                std::lock_guard<std::mutex> lock(*displayFilterMutex);
+                visible = displayFilter->consume(bytes);
+            }
+            if (visible.empty()) return;
+            NSData* data = [NSData dataWithBytes:visible.data() length:visible.size()];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MosaicSystemTerminalController* terminal = weakTerminal;
+                if (terminal == nil || !terminal.commandRunning) return;
+                // The terminal emulator owns viewport tracking while a VTTY
+                // session is active. Never force UIScrollView to the bottom:
+                // alternate-screen TUIs intentionally keep a fixed full-screen
+                // viewport and forcing it truncates their upper rows.
+                [terminal.terminalSurface feedData:data];
+            });
+        };
+        terminalSession->connectedHandler = [weakTerminal, launchColumns, launchRows](
+            mosaic::process::InteractiveTerminalSession::InputWriter input,
+            mosaic::process::InteractiveTerminalSession::ResizeWriter resize) {
+            MosaicSystemTerminalController* terminal = weakTerminal;
+            if (terminal == nil) return;
+            auto initialResize = resize;
+            {
+                std::lock_guard<std::mutex> lock(terminal->_terminalTransportMutex);
+                terminal->_terminalInputWriter = std::move(input);
+                terminal->_terminalResizeWriter = std::move(resize);
+            }
+            // Repeat the authoritative geometry at attach time so the VTTY sees
+            // it before the guest emits its first alternate-screen frame.
+            if (initialResize) initialResize((size_t)MAX(1, launchColumns),
+                                             (size_t)MAX(1, launchRows));
+        };
+        terminalSession->disconnectedHandler = [weakTerminal]() {
+            MosaicSystemTerminalController* terminal = weakTerminal;
+            if (terminal == nil) return;
+            std::lock_guard<std::mutex> lock(terminal->_terminalTransportMutex);
+            terminal->_terminalInputWriter = {};
+            terminal->_terminalResizeWriter = {};
+        };
+        self->_environment.terminalSession = terminalSession;
+        self->_environment.progressHandler = [terminalLogID](std::string_view line) {
+            if (line.empty()) return;
+            NSString* message = [[NSString alloc] initWithBytes:line.data()
+                                                         length:line.size()
+                                                       encoding:NSUTF8StringEncoding];
+            if (message.length == 0) return;
+            MOSAICAppendTerminalLogText(message, @"runner", terminalLogID);
+        };
         mosaic::process::CommandResult result = self->_runtime->run(nativeCommand, self->_environment);
+        self->_environment.progressHandler = std::move(previousProgressHandler);
+        self->_environment.terminalSession = std::move(previousTerminalSession);
         NSString* stdoutText = result.stdoutText.empty() ? @"" : [NSString stringWithUTF8String:result.stdoutText.c_str()] ?: @"";
         NSString* stderrText = result.stderrText.empty() ? @"" : [NSString stringWithUTF8String:result.stderrText.c_str()] ?: @"";
         int exitCode = result.exitCode;
+        MOSAICFinishTerminalLogSession(terminalLogID, stdoutText, stderrText, exitCode);
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) self = weakSelf;
             if (self == nil) return;
             if (stdoutText.length > 0) [self appendRawText:stdoutText];
             if (stderrText.length > 0) [self appendRawText:stderrText];
             if (exitCode != 0) {
-                if (self.terminalView.text.length > 0 && ![self.terminalView.text hasSuffix:@"\n"]) [self appendRawText:@"\n"];
                 [self appendRawText:[NSString stringWithFormat:@"[exit %d]\n", exitCode]];
             }
             self.commandRunning = NO;
@@ -744,25 +1165,6 @@ static mosaic::process::CommandResult MOSAICBootstrapCurl(
             [self focusInput];
         });
     });
-}
-
-#pragma mark - UITextViewDelegate
-
-- (BOOL)textView:(UITextView*)textView shouldChangeTextInRange:(NSRange)range replacementText:(NSString*)text {
-    if (textView != self.terminalView || self.commandRunning) return NO;
-    NSUInteger end = textView.text.length;
-    if (range.location < self.currentInputStart || NSMaxRange(range) < self.currentInputStart) {
-        textView.selectedRange = NSMakeRange(end, 0);
-        return NO;
-    }
-    NSRange newline = [text rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet];
-    if (newline.location != NSNotFound) {
-        NSString* prefix = [text substringToIndex:newline.location];
-        if (prefix.length > 0) [textView.textStorage replaceCharactersInRange:range withString:prefix];
-        [self submitCurrentCommand];
-        return NO;
-    }
-    return YES;
 }
 
 @end

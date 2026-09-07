@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <fstream>
+#include <filesystem>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -23,11 +24,23 @@
 extern "C" int mosaic_posix_shell_run(const char* source,
                                        const char* sourceName,
                                        const char* dir,
+                                       int dialect,
                                        int argc,
                                        char** argv,
                                        int envc,
                                        char** envp,
-                                       struct MosaicCommandBrokerV1* broker);
+                                       struct MosaicCommandBrokerV1* broker,
+                                       void* invocation);
+
+extern "C" int mosaic_posix_shell_take_signal(void* invocation) {
+    auto* state = static_cast<mosaic::runtime::provider::InvocationState*>(invocation);
+    if (state == nullptr) return 0;
+    for (int signal : {SIGHUP, SIGINT, SIGQUIT, SIGTERM}) {
+        const unsigned bit = 1u << signal;
+        if (state->pendingSignals.fetch_and(~bit) & bit) return signal;
+    }
+    return 0;
+}
 
 #ifndef MOSAIC_POSIX_SHELL_VERSION
 #define MOSAIC_POSIX_SHELL_VERSION "3.14.0"
@@ -36,6 +49,23 @@ extern "C" int mosaic_posix_shell_run(const char* source,
 namespace {
 using namespace mosaic::runtime::provider;
 std::atomic<InvocationState*> activeInvocation{nullptr};
+
+std::string hostScriptPath(std::string_view sourceName) {
+    const std::filesystem::path requested{std::string(sourceName)};
+    if (!requested.is_absolute()) return std::string(sourceName);
+    const char* rootValue = getenv("MOSAIC_CLI_ROOT");
+    if (rootValue == nullptr || rootValue[0] != '/') return std::string(sourceName);
+    const std::filesystem::path root = std::filesystem::path(rootValue).lexically_normal();
+    const std::filesystem::path normalized = requested.lexically_normal();
+    auto left = root.begin();
+    auto right = normalized.begin();
+    bool inside = true;
+    for (; left != root.end(); ++left, ++right) {
+        if (right == normalized.end() || *left != *right) { inside = false; break; }
+    }
+    if (inside) return normalized.string();
+    return (root / normalized.relative_path()).lexically_normal().string();
+}
 
 bool readAllStdin(std::string& output) {
     char buffer[16 * 1024];
@@ -62,7 +92,7 @@ int runShell(const MosaicRuntimeRequestV1* request,
     host->set_invocation_context(host->context, &state);
     applyEnvironment(request);
 
-    StdioBridge stdio(host);
+    StdioBridge stdio(host, true);
     if (!stdio.start(&state)) {
         host->set_invocation_context(host->context, nullptr);
         activeInvocation.store(nullptr);
@@ -71,14 +101,24 @@ int runShell(const MosaicRuntimeRequestV1* request,
 
     std::string source;
     std::string sourceName = "stdin";
-    int parameterOffset = 1;
-    if (request->argc >= 3 && std::string_view(request->argv[1]) == "-c") {
-        source = request->argv[2] != nullptr ? request->argv[2] : "";
+    int shellDialect = 0; // 0 = POSIX, 1 = Bash
+    int shellArgumentOffset = 1;
+    if (request->argc >= 2 && request->argv[1] != nullptr &&
+        std::string_view(request->argv[1]) == "--mosaic-dialect=bash") {
+        shellDialect = 1;
+        shellArgumentOffset = 2;
+    }
+    int parameterOffset = shellArgumentOffset;
+    if (request->argc >= shellArgumentOffset + 2 &&
+        std::string_view(request->argv[shellArgumentOffset]) == "-c") {
+        source = request->argv[shellArgumentOffset + 1] != nullptr
+            ? request->argv[shellArgumentOffset + 1] : "";
         sourceName = "-c";
-        parameterOffset = 3;
-    } else if (request->argc >= 2) {
-        sourceName = request->argv[1] != nullptr ? request->argv[1] : "script";
-        std::ifstream input(sourceName, std::ios::binary);
+        parameterOffset = shellArgumentOffset + 2;
+    } else if (request->argc > shellArgumentOffset) {
+        sourceName = request->argv[shellArgumentOffset] != nullptr
+            ? request->argv[shellArgumentOffset] : "script";
+        std::ifstream input(hostScriptPath(sourceName), std::ios::binary);
         if (!input) {
             std::fprintf(stderr, "sh: cannot open %s\n", sourceName.c_str());
             stdio.stop();
@@ -94,7 +134,7 @@ int runShell(const MosaicRuntimeRequestV1* request,
             activeInvocation.store(nullptr);
             return 75;
         }
-        parameterOffset = 2;
+        parameterOffset = shellArgumentOffset + 1;
     } else if (!readAllStdin(source)) {
         std::fprintf(stderr, "sh: failed to read bounded stdin script\n");
         stdio.stop();
@@ -126,21 +166,23 @@ int runShell(const MosaicRuntimeRequestV1* request,
         const char* source;
         const char* sourceName;
         const char* dir;
+        int dialect;
         int argc;
         char** argv;
         int envc;
         char** envp;
         MosaicCommandBrokerV1* broker;
+        InvocationState* invocation;
     } call{
-        source.c_str(), sourceName.c_str(), request->cwd,
+        source.c_str(), sourceName.c_str(), request->cwd, shellDialect,
         static_cast<int>(parameters.size()), parameters.data(),
-        static_cast<int>(environment.size()), environment.data(), broker
+        static_cast<int>(environment.size()), environment.data(), broker, &state
     };
     const int result = runCatchingProcessExit([](void* context) -> int {
         auto* shell = static_cast<ShellCall*>(context);
         return mosaic_posix_shell_run(
-            shell->source, shell->sourceName, shell->dir,
-            shell->argc, shell->argv, shell->envc, shell->envp, shell->broker);
+            shell->source, shell->sourceName, shell->dir, shell->dialect,
+            shell->argc, shell->argv, shell->envc, shell->envp, shell->broker, shell->invocation);
     }, &call);
 
     stdio.stop();
@@ -151,7 +193,7 @@ int runShell(const MosaicRuntimeRequestV1* request,
 
 void stopShell(void* context) {
     auto* state = static_cast<InvocationState*>(context);
-    if (state != nullptr) state->stopRequested.store(true);
+    if (state != nullptr) state->pendingSignals.fetch_or(1u << SIGTERM);
 }
 
 const MosaicRuntimeProviderV1 provider{

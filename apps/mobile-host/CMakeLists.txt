@@ -24,6 +24,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Runtime.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/Data.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/DiagnosticsSettings.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/sources/UI.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/SwiftTerm.cmake")
 
 file(GLOB_RECURSE MOSAIC_MOBILE_HOST_HEADERS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
@@ -40,8 +41,10 @@ add_executable(mosaic_mobile_host MACOSX_BUNDLE
     ${MOSAIC_MOBILE_HOST_HEADERS})
 target_include_directories(mosaic_mobile_host PRIVATE
     ${MOSAIC_MOBILE_HOST_INCLUDE_DIRS})
+target_link_libraries(mosaic_mobile_host PRIVATE mosaic_swiftterm)
 target_sources(mosaic_mobile_host PRIVATE
     src/runtime/runner/MosaicEmbeddedExit.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/system/MosaicSpawnCompat.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared/MosaicClipboardTransport.mm)
 target_include_directories(mosaic_mobile_host PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/compatibility/shims/ios/shared)
@@ -183,6 +186,7 @@ find_library(MOSAIC_MOBILE_HOST_SECURITY_FRAMEWORK Security REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMPRESSION_FRAMEWORK Compression REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK Network REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK SafariServices REQUIRED)
+find_library(MOSAIC_MOBILE_HOST_AUTHENTICATIONSERVICES_FRAMEWORK AuthenticationServices REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK QuickLook REQUIRED)
 find_library(MOSAIC_MOBILE_HOST_COMMONCRYPTO_FRAMEWORK CommonCrypto)
 target_link_libraries(mosaic_mobile_host PRIVATE
@@ -205,6 +209,7 @@ target_link_libraries(mosaic_mobile_host PRIVATE
     "${MOSAIC_MOBILE_HOST_COMPRESSION_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_NETWORK_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_SAFARISERVICES_FRAMEWORK}"
+    "${MOSAIC_MOBILE_HOST_AUTHENTICATIONSERVICES_FRAMEWORK}"
     "${MOSAIC_MOBILE_HOST_QUICKLOOK_FRAMEWORK}"
     z)
 if(MOSAIC_ENABLE_XEC)
@@ -223,4 +228,7 @@ target_compile_options(mosaic_mobile_host PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-Wno-gnu-conditional-omitted-operand;-Wno-unused-parameter>")
 target_link_options(mosaic_mobile_host PRIVATE
     "LINKER:-exported_symbol,_mosaic_embedded_exit_install"
-    "LINKER:-exported_symbol,_mosaic_embedded_exit_run")
+    "LINKER:-exported_symbol,_mosaic_embedded_exit_run"
+    "LINKER:-exported_symbol,_mosaic_command_broker_set_current"
+    "LINKER:-exported_symbol,_mosaic_command_broker_current"
+    "LINKER:-exported_symbol,_mosaic_command_broker_run_current")

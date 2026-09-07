@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <mosaic/compatibility/CompatibilityProfile.h>
+#include <mosaic/compatibility/ProcessSemantics.h>
 #include <mosaic/exec/ProviderRegistry.h>
 
 namespace mosaic::runtime {
@@ -18,6 +19,8 @@ struct ExecutionPlan {
     bool available = false;
     bool requiresPreparation = false;
     bool usesJIT = false;
+    compatibility::ProcessSemanticsProfile processSemantics;
+    compatibility::ProcessBackendPlan processBackend;
     std::string rationale;
     std::vector<exec::ProviderSnapshot> candidates;
 
@@ -27,6 +30,10 @@ struct ExecutionPlan {
     /// step instead of silently falling back to a slower backend.
     bool isReady() const {
         return available && provider != exec::ProviderKind::Unknown && !requiresPreparation;
+    }
+
+    bool isProcessReady() const {
+        return !processSemantics.usesProcessPrimitives() || processBackend.available;
     }
 };
 

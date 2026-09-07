@@ -24,6 +24,7 @@ DEFAULT_PACKAGE_IDS = (
     "org.mosaic.runtime.curl",
     "org.mosaic.runtime.posix-tools",
     "org.mosaic.runtime.posix-shell",
+    "org.mosaic.runtime.archive-tools",
 )
 MAX_CATALOG_BYTES = 256 * 1024
 MAX_MANIFEST_BYTES = 64 * 1024

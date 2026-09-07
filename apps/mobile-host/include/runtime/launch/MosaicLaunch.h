@@ -41,6 +41,15 @@ FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuest(
     void (^_Nullable outputHandler)(NSString* line),
     MOSAICGuestTerminationHandler _Nullable terminationHandler);
 
+/// Variant used by subsystems that need explicit runner capabilities. Options
+/// are transport metadata owned by Mosaic (for example a real PTY request),
+/// never guest-controlled environment variables.
+FOUNDATION_EXPORT MOSAICGuestLaunchResult* MOSAICLaunchGuestWithOptions(
+    NSString* bundlePath, NSArray<NSString*>* arguments,
+    NSDictionary<NSString*, id>* _Nullable launchOptions,
+    void (^_Nullable outputHandler)(NSString* line),
+    MOSAICGuestTerminationHandler _Nullable terminationHandler);
+
 /// Requests a controlled process-level stop for the exact generation encoded
 /// by `inputKey`. The request is written inside that slot's app-group and the
 /// runner publishes an authoritative terminal response before exiting. This is

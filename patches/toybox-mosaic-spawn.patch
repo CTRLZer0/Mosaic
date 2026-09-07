@@ -1,0 +1,80 @@
+diff --git a/lib/xwrap.c b/lib/xwrap.c
+index fb608d5..93d5248 100644
+--- a/lib/xwrap.c
++++ b/lib/xwrap.c
+@@ -9,6 +9,11 @@
+ 
+ #include "toys.h"
+ 
++#if defined(__APPLE__)
++#include <dlfcn.h>
++#include <spawn.h>
++#endif
++
+ // strcpy and strncat with size checking. Size is the total space in "dest",
+ // including null terminator. Exit if there's not enough space for the string
+ // (including space for the null terminator), because silently truncating is
+@@ -239,6 +244,21 @@ void xexec(char **argv)
+   xexit();
+ }
+ 
++#if defined(__APPLE__)
++static int mosaic_broker_active(void)
++{
++  typedef const void *(*broker_current_fn)(void);
++  static broker_current_fn current;
++  static int resolved;
++
++  if (!resolved) {
++    current = (broker_current_fn)dlsym(RTLD_DEFAULT, "mosaic_command_broker_current");
++    resolved = 1;
++  }
++  return current && current();
++}
++#endif
++
+ // Spawn child process, capturing stdin/stdout.
+ // argv[]: command to exec. If null, child re-runs original program with
+ //         toys.stacktop zeroed.
+@@ -255,6 +275,33 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv))
+   if (pipes) for (pid = 0; pid < 2; pid++)
+     if (pipes[pid]==-1 && pipe(cestnepasun+(2*pid))) perror_exit("pipe");
+ 
++#if defined(__APPLE__)
++  // iOS cannot fork, but Mosaic exposes broker-backed posix_spawn[p] with
++  // virtual PID/wait semantics. Use it for the normal fork+exec shape while
++  // retaining upstream behavior outside a Mosaic invocation.
++  if (argv && !callback && mosaic_broker_active()) {
++    posix_spawn_file_actions_t actions;
++    int rc = posix_spawn_file_actions_init(&actions);
++    if (rc) { errno = rc; perror_exit("spawn actions"); }
++    if (pipes) {
++      if (cestnepasun[2]) {
++        posix_spawn_file_actions_addclose(&actions, cestnepasun[2]);
++        posix_spawn_file_actions_adddup2(&actions, cestnepasun[3], 1);
++        posix_spawn_file_actions_addclose(&actions, cestnepasun[3]);
++      } else if (pipes[1] != 1) posix_spawn_file_actions_adddup2(&actions, pipes[1], 1);
++      if (cestnepasun[1]) {
++        posix_spawn_file_actions_addclose(&actions, cestnepasun[1]);
++        posix_spawn_file_actions_adddup2(&actions, cestnepasun[0], 0);
++        posix_spawn_file_actions_addclose(&actions, cestnepasun[0]);
++      } else if (pipes[0]) posix_spawn_file_actions_adddup2(&actions, pipes[0], 0);
++    }
++    rc = posix_spawnp(&pid, argv[0], &actions, 0, argv, environ);
++    posix_spawn_file_actions_destroy(&actions);
++    if (rc) { errno = rc; perror_exit("spawn %s", argv[0]); }
++    goto mosaic_parent;
++  }
++#endif
++
+   if (!(pid = CFG_TOYBOX_FORK ? xfork() : XVFORK())) {
+     // Child process: Dance of the stdin/stdout redirection.
+     // cestnepasun[1]->cestnepasun[0] and cestnepasun[3]->cestnepasun[2]
+@@ -314,6 +361,7 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv))
+     }
+   }
+ 
++mosaic_parent:
+   // Parent process: vfork had a shared environment, clean up.
+   if (!CFG_TOYBOX_FORK) **toys.argv &= 0x7f;
+ 

@@ -13,7 +13,10 @@
  * persistent crash handler instead of dying without diagnostics.
  */
 #include "MosaicAOTGuestStack.h"
+#include "../../../src/runtime/include/mosaic/runtime/DarwinMainABI.h"
+#include "../../../src/runtime/include/mosaic/runtime/DarwinProcessContext.h"
 
+#include <crt_externs.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <libkern/OSCacheControl.h>
@@ -23,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/proc.h>
@@ -202,8 +206,8 @@ int mosaicGuestSigactionRestore(int signalNumber, void* previousHandler) {
  * compiler-generated prologue/epilogue or operand register allocation. */
 __attribute__((noinline, naked))
 static int mosaicGuestEnter(void* stackTop,
-                            int (*guestMain)(int, char**, char**),
-                            int argc, char** argv, char** envp) {
+                            int (*guestMain)(int, char**, char**, char**),
+                            int argc, char** argv, char** envp, char** apple) {
     __asm__ volatile(
         "stp x29, x30, [sp, #-32]!\n"
         "stp x19, x20, [sp, #16]\n"
@@ -214,6 +218,7 @@ static int mosaicGuestEnter(void* stackTop,
         "mov w0, w2\n"
         "mov x1, x3\n"
         "mov x2, x4\n"
+        "mov x3, x5\n"
         "blr x9\n"
         "mov sp, x19\n"
         "ldp x19, x20, [sp, #16]\n"
@@ -224,8 +229,8 @@ static int mosaicGuestEnter(void* stackTop,
 #elif defined(__x86_64__)
 __attribute__((noinline))
 static int mosaicGuestEnter(void* stackTop,
-                            int (*guestMain)(int, char**, char**),
-                            int argc, char** argv, char** envp) {
+                            int (*guestMain)(int, char**, char**, char**),
+                            int argc, char** argv, char** envp, char** apple) {
     int result;
     __asm__ volatile(
         "pushq %%rbp\n"
@@ -239,6 +244,7 @@ static int mosaicGuestEnter(void* stackTop,
         "movl %k[argc], %%edi\n"
         "movq %[argv], %%rsi\n"
         "movq %[envp], %%rdx\n"
+        "movq %[apple], %%rcx\n"
         "call *%[guestMain]\n"
         "movl %%eax, %k[out]\n"
         "movq %%rbx, %%rsp\n"
@@ -253,7 +259,8 @@ static int mosaicGuestEnter(void* stackTop,
           [guestMain] "r"(guestMain),
           [argc] "r"(argc),
           [argv] "r"(argv),
-          [envp] "r"(envp)
+          [envp] "r"(envp),
+          [apple] "r"(apple)
         : "rax", "rcx", "rdx", "rdi", "rsi", "r8", "r9", "r10", "r11",
           "memory"
     );
@@ -261,18 +268,23 @@ static int mosaicGuestEnter(void* stackTop,
 }
 #else
 static int mosaicGuestEnter(void* stackTop,
-                            int (*guestMain)(int, char**, char**),
-                            int argc, char** argv, char** envp) {
+                            int (*guestMain)(int, char**, char**, char**),
+                            int argc, char** argv, char** envp, char** apple) {
     (void)stackTop;
-    return guestMain(argc, argv, envp);
+    return guestMain(argc, argv, envp, apple);
 }
 #endif
 
-int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**),
-                               int argc, char** argv, char** envp) {
+int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**, char**),
+                               int argc, char** argv, char** envp, char** apple) {
+    if (guestMain == NULL) return -1;
+    MosaicDarwinProcessGlobals globals;
+    mosaicDarwinInstallProcessGlobals(&globals, argc, argv, envp);
     const long rawPageSize = sysconf(_SC_PAGESIZE);
-    if (guestMain == NULL || rawPageSize <= 0) {
-        return guestMain != NULL ? guestMain(argc, argv, envp) : -1;
+    if (rawPageSize <= 0) {
+        const int result = guestMain(argc, argv, envp, apple);
+        mosaicDarwinRestoreProcessGlobals(&globals);
+        return result;
     }
     const size_t pageSize = (size_t)rawPageSize;
     const size_t mappingSize =
@@ -280,23 +292,59 @@ int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**),
     void* mapping = mmap(NULL, mappingSize, PROT_NONE,
                          MAP_PRIVATE | MAP_ANON, -1, 0);
     if (mapping == MAP_FAILED) {
-        return guestMain(argc, argv, envp);
+        const int result = guestMain(argc, argv, envp, apple);
+        mosaicDarwinRestoreProcessGlobals(&globals);
+        return result;
     }
     char* base = (char*)mapping;
     if (mprotect(base + pageSize, MOSAIC_GUEST_STACK_USABLE_BYTES,
                  PROT_READ | PROT_WRITE) != 0) {
         munmap(mapping, mappingSize);
-        return guestMain(argc, argv, envp);
+        const int result = guestMain(argc, argv, envp, apple);
+        mosaicDarwinRestoreProcessGlobals(&globals);
+        return result;
     }
     uintptr_t top = (uintptr_t)base + pageSize + MOSAIC_GUEST_STACK_USABLE_BYTES;
     top &= ~(uintptr_t)15U;
-    const int result = mosaicGuestEnter((void*)top, guestMain, argc, argv, envp);
+    const int result = mosaicGuestEnter((void*)top, guestMain, argc, argv, envp, apple);
     /* Guests that exit() never reach this point; teardown is best effort. */
     munmap(mapping, mappingSize);
+    mosaicDarwinRestoreProcessGlobals(&globals);
     return result;
 }
 
+void* mosaicGuestPushProcessGlobals(int argc, char** argv, char** envp) {
+    MosaicDarwinProcessGlobals* globals =
+        (MosaicDarwinProcessGlobals*)calloc(1, sizeof(MosaicDarwinProcessGlobals));
+    if (globals == NULL) return NULL;
+    mosaicDarwinInstallProcessGlobals(globals, argc, argv, envp);
+    return globals;
+}
+
+void mosaicGuestPopProcessGlobals(void* token) {
+    MosaicDarwinProcessGlobals* globals = (MosaicDarwinProcessGlobals*)token;
+    if (globals == NULL) return;
+    mosaicDarwinRestoreProcessGlobals(globals);
+    free(globals);
+}
+
+int mosaicGuestResolveLCMain(const struct mach_header* imageHeader, intptr_t slide,
+                             void** entryOut, uint64_t* entryOffsetOut) {
+    MosaicDarwinEntryInfo info;
+    const MosaicDarwinEntryStatus status = mosaicDarwinResolveLCMain(
+        (const struct mach_header_64*)imageHeader, slide, &info);
+    if (entryOut != NULL) *entryOut = status == MOSAIC_DARWIN_ENTRY_OK ? info.runtimeAddress : NULL;
+    if (entryOffsetOut != NULL) *entryOffsetOut = status == MOSAIC_DARWIN_ENTRY_OK ? info.entryOffset : 0;
+    return (int)status;
+}
+
+const char* mosaicGuestLCMainStatusName(int status) {
+    return mosaicDarwinEntryStatusName((MosaicDarwinEntryStatus)status);
+}
+
 void mosaicGuestLogAddressSpaceLimit(void) {
+    const char* enabled = getenv("MOSAIC_ADDRESS_SPACE_DIAGNOSTICS");
+    if (enabled == NULL || enabled[0] != '1' || enabled[1] != '\0') return;
     const mach_port_t task = mach_task_self();
     vm_address_t cursor = (vm_address_t)1 << 32;
     vm_address_t top = 0;
@@ -343,51 +391,82 @@ void mosaicGuestLogAddressSpaceLimit(void) {
 }
 
 static void (*mosaicFaultChain)(int) = NULL;
+static int mosaicFaultLogFD = -1;
+
+static size_t mosaicSignalAppendLiteral(char* output, size_t offset,
+                                        size_t capacity, const char* value) {
+    if (output == NULL || value == NULL) return offset;
+    while (*value != '\0' && offset < capacity) output[offset++] = *value++;
+    return offset;
+}
+
+static size_t mosaicSignalAppendHex(char* output, size_t offset,
+                                    size_t capacity, uintptr_t value) {
+    static const char digits[] = "0123456789abcdef";
+    offset = mosaicSignalAppendLiteral(output, offset, capacity, "0x");
+    bool started = false;
+    for (int shift = (int)(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+        const unsigned nibble = (unsigned)((value >> shift) & 0xfu);
+        if (!started && nibble == 0 && shift != 0) continue;
+        started = true;
+        if (offset < capacity) output[offset++] = digits[nibble];
+    }
+    return offset;
+}
+
+static size_t mosaicSignalAppendDecimal(char* output, size_t offset,
+                                        size_t capacity, unsigned value) {
+    char reversed[16];
+    size_t count = 0;
+    do {
+        reversed[count++] = (char)('0' + (value % 10u));
+        value /= 10u;
+    } while (value != 0 && count < sizeof(reversed));
+    while (count > 0 && offset < capacity) output[offset++] = reversed[--count];
+    return offset;
+}
 
 static void mosaicFaultInfoHandler(int signalNumber, siginfo_t* info,
                                    void* context) {
     uintptr_t pc = 0;
+    uintptr_t lr = 0;
+    uintptr_t sp = 0;
 #if defined(__aarch64__)
-    pc = (uintptr_t)((ucontext_t*)context)->uc_mcontext->__ss.__pc;
+    const ucontext_t* machineContext = (const ucontext_t*)context;
+    pc = (uintptr_t)machineContext->uc_mcontext->__ss.__pc;
+    lr = (uintptr_t)machineContext->uc_mcontext->__ss.__lr;
+    sp = (uintptr_t)machineContext->uc_mcontext->__ss.__sp;
 #elif defined(__x86_64__)
-    pc = (uintptr_t)((ucontext_t*)context)->uc_mcontext->__ss.__rip;
+    const ucontext_t* machineContext = (const ucontext_t*)context;
+    pc = (uintptr_t)machineContext->uc_mcontext->__ss.__rip;
+    sp = (uintptr_t)machineContext->uc_mcontext->__ss.__rsp;
 #endif
-    Dl_info symbolInfo;
-    memset(&symbolInfo, 0, sizeof(symbolInfo));
-    char line[512];
-    int count;
-    if (dladdr((const void*)pc, &symbolInfo) != 0) {
-        const uintptr_t base = (uintptr_t)symbolInfo.dli_fbase;
-        const uintptr_t nearest = (uintptr_t)symbolInfo.dli_saddr;
-        count = snprintf(
-            line, sizeof(line),
-            "[MosaicRunner] guest fault signal=%d pc=0x%llx addr=%p image=%s base=0x%llx offset=0x%llx nearest=%s+%llu\n",
-            signalNumber,
-            (unsigned long long)pc,
-            info != NULL ? info->si_addr : NULL,
-            symbolInfo.dli_fname != NULL ? symbolInfo.dli_fname : "?",
-            (unsigned long long)base,
-            (unsigned long long)(pc >= base ? pc - base : 0),
-            symbolInfo.dli_sname != NULL ? symbolInfo.dli_sname : "?",
-            (unsigned long long)(nearest != 0 && pc >= nearest ? pc - nearest : 0)
-        );
-    } else {
-        count = snprintf(
-            line, sizeof(line),
-            "[MosaicRunner] guest fault signal=%d pc=0x%llx addr=%p image=unknown\n",
-            signalNumber,
-            (unsigned long long)pc,
-            info != NULL ? info->si_addr : NULL
-        );
+    char line[320];
+    size_t offset = 0;
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line),
+                                       "[MosaicRunner] guest fault signal=");
+    offset = mosaicSignalAppendDecimal(line, offset, sizeof(line),
+                                       (unsigned)signalNumber);
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line), " code=");
+    offset = mosaicSignalAppendDecimal(line, offset, sizeof(line),
+                                       (unsigned)(info != NULL ? info->si_code : 0));
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line), " pc=");
+    offset = mosaicSignalAppendHex(line, offset, sizeof(line), pc);
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line), " lr=");
+    offset = mosaicSignalAppendHex(line, offset, sizeof(line), lr);
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line), " sp=");
+    offset = mosaicSignalAppendHex(line, offset, sizeof(line), sp);
+    offset = mosaicSignalAppendLiteral(line, offset, sizeof(line), " addr=");
+    offset = mosaicSignalAppendHex(line, offset, sizeof(line),
+        (uintptr_t)(info != NULL ? info->si_addr : NULL));
+    if (offset < sizeof(line)) line[offset++] = '\n';
+    (void)write(STDERR_FILENO, line, offset);
+    if (mosaicFaultLogFD >= 0 && mosaicFaultLogFD != STDERR_FILENO) {
+        (void)write(mosaicFaultLogFD, line, offset);
+        (void)fsync(mosaicFaultLogFD);
     }
-    if (count > 0) {
-        (void)write(STDERR_FILENO, line,
-                    (size_t)(count < (int)sizeof(line) ? count
-                                                       : (int)sizeof(line)));
-    }
-    if (mosaicFaultChain != NULL) {
-        mosaicFaultChain(signalNumber);
-    }
+
+    if (mosaicFaultChain != NULL) mosaicFaultChain(signalNumber);
     struct sigaction defaultAction;
     memset(&defaultAction, 0, sizeof(defaultAction));
     defaultAction.sa_handler = SIG_DFL;
@@ -396,11 +475,12 @@ static void mosaicFaultInfoHandler(int signalNumber, siginfo_t* info,
     raise(signalNumber);
 }
 
-void mosaicGuestInstallFaultInfoLogger(void (*chainHandler)(int)) {
+void mosaicGuestInstallFaultInfoLogger(void (*chainHandler)(int), int logFD) {
     static const int signals[] = {
         SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP
     };
     mosaicFaultChain = chainHandler;
+    mosaicFaultLogFD = logFD;
     for (size_t index = 0; index < sizeof(signals) / sizeof(signals[0]);
          ++index) {
         struct sigaction action;

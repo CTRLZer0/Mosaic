@@ -407,9 +407,14 @@ core::Status ApplicationRuntime::executeAOTImage(const std::string& bundlePath,
 
 ExecutionPlan ApplicationRuntime::planExecution(
     const compatibility::CompatibilityReport& report,
-    const exec::ProviderRegistry& providers) const {
+    const exec::ProviderRegistry& providers,
+    const compatibility::ProcessBackendCapabilities& processCapabilities) const {
     ExecutionPlanner planner;
-    return planner.plan(report.state, report.executionPreference, providers.snapshots());
+    auto plan = planner.plan(report.state, report.executionPreference, providers.snapshots());
+    plan.processSemantics = report.processSemantics;
+    plan.processBackend = compatibility::planProcessBackend(
+        report.processSemantics, processCapabilities);
+    return plan;
 }
 
 core::Status ApplicationRuntime::executeMainImpl(const std::string& bundlePath,

@@ -50,6 +50,7 @@
 #import "MosaicSystemTerminalController.h"
 #import "MosaicStartupSetupController.h"
 #import "MosaicToolchainManager.h"
+#import "MosaicVirtualFileSystem.h"
 #import "MosaicToolchainRefreshScheduler.h"
 #if defined(MOSAIC_ENABLE_XEC_BENCHMARK) && MOSAIC_ENABLE_XEC_BENCHMARK
 #import "MosaicXECDeviceBenchmark.h"
@@ -91,6 +92,7 @@ static void MosaicConfigurePackagedGraphicsEnvironment(void) {
     (void)launchOptions;
     MOSAICInstallLiveLocalizationRefresh();
     (void)MosaicClipboardHistory.sharedHistory;
+    (void)MosaicVirtualFileSystem.sharedFileSystem;
     MosaicRegisterBuiltinPresentationThemes();
     [MosaicToolchainRefreshScheduler registerScheduler];
     mosaic_embedded_exit_install();

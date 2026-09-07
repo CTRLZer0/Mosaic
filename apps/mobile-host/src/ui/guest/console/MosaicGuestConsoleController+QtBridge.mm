@@ -10,6 +10,7 @@
 #import "MosaicGuestConsoleController.h"
 
 #import "MosaicGuestInputView.h"
+#import "MosaicBrowserService.h"
 #import "MosaicInputTransport.h"
 #import "MosaicKeyboardAccessoryView.h"
 #import "MosaicKeyboardPreferences.h"
@@ -165,14 +166,7 @@ static void MosaicQtOpenHostRequest(MosaicGuestConsoleController* controller,
         return;
     }
 
-    if (@available(iOS 10.0, *)) {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        [UIApplication.sharedApplication openURL:url];
-#pragma clang diagnostic pop
-    }
+    [MosaicBrowserService.sharedService openURL:url fromPresenter:controller];
 }
 
 static void MosaicQtDrainServiceRequests(MosaicGuestConsoleController* controller,

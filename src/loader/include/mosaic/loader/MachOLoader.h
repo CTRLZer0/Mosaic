@@ -59,6 +59,13 @@ struct DyldInfo {
     LinkeditDataInfo exports;
 };
 
+struct SymbolTableInfo {
+    uint64_t symbolOffset = 0;
+    uint32_t symbolCount = 0;
+    uint64_t stringOffset = 0;
+    uint64_t stringSize = 0;
+};
+
 struct ExportedSymbol {
     std::string name;
     std::string importName;
@@ -84,7 +91,9 @@ struct ImageInfo {
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;
     std::optional<DyldInfo> dyldInfo;
+    std::optional<SymbolTableInfo> symbolTable;
     std::vector<std::string> dependencies;
+    std::vector<std::string> importedSymbols;
     std::vector<size_t> weakDependencyIndexes;
     std::vector<size_t> reexportedDependencyIndexes;
     std::vector<std::string> runPaths;

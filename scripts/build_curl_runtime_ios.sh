@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SOURCE_REPO="${MOSAIC_CURL_SOURCE_REPO:-https://github.com/curl/curl.git}"
-VERSION="${MOSAIC_CURL_VERSION:-}"
+VERSION="${MOSAIC_CURL_VERSION:-8.14.1}"
 SOURCE_REF="${MOSAIC_CURL_SOURCE_REF:-}"
 WORK="${MOSAIC_RUNTIME_WORK:-$ROOT/.build/runtime-curl}"
 OUT="${MOSAIC_RUNTIME_OUTPUT:-$ROOT/.build/runtime-packages}"
@@ -41,6 +41,14 @@ rm -rf "$WORK"
 mkdir -p "$WORK" "$OUT"
 git clone --filter=blob:none --branch "$SOURCE_REF" --depth=1 "$SOURCE_REPO" "$WORK/curl"
 
+# curl 8.15+ removed the native Secure Transport backend. Until Mosaic ships
+# an external TLS provider, reject those sources rather than silently building
+# a curl that cannot perform HTTPS requests on iOS.
+if ! grep -q 'CURL_USE_SECTRANSP' "$WORK/curl/CMakeLists.txt"; then
+  echo "curl $VERSION does not provide the Secure Transport backend required by Mosaic iOS" >&2
+  exit 1
+fi
+
 cat > "$WORK/CMakeLists.txt" <<EOF
 cmake_minimum_required(VERSION 3.28)
 project(MosaicCurlRuntime LANGUAGES C CXX)
@@ -50,6 +58,7 @@ set(BUILD_CURL_EXE ON CACHE BOOL "" FORCE)
 set(CURL_BUILD_TESTING OFF CACHE BOOL "" FORCE)
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(CURL_USE_SECTRANSP ON CACHE BOOL "" FORCE)
+set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
 set(CURL_USE_LIBSSH2 OFF CACHE BOOL "" FORCE)
 set(CURL_ZLIB OFF CACHE STRING "" FORCE)
@@ -61,16 +70,19 @@ set(CURL_DISABLE_LDAPS ON CACHE BOOL "" FORCE)
 add_subdirectory("$WORK/curl" curl-build)
 add_library(MosaicCurlProvider SHARED
   "$ROOT/src/runtime/providers/curl/CurlProvider.cpp"
-  "$ROOT/src/runtime/providers/curl/CurlToolEntry.c")
+  "$ROOT/src/runtime/providers/curl/CurlToolEntry.c"
+  "$ROOT/src/compatibility/shims/ios/system/MosaicPathCompat.c")
 target_compile_features(MosaicCurlProvider PRIVATE cxx_std_20)
 target_compile_options(MosaicCurlProvider PRIVATE -O3 -fvisibility=hidden)
-target_compile_definitions(MosaicCurlProvider PRIVATE MOSAIC_CURL_RUNTIME_VERSION=\"$VERSION\")
+target_compile_definitions(MosaicCurlProvider PRIVATE HAVE_CONFIG_H MOSAIC_CURL_RUNTIME_VERSION=\"$VERSION\")
 target_include_directories(MosaicCurlProvider PRIVATE
   "$ROOT/src/runtime/include"
   "$ROOT/src/runtime/providers/common"
   "$WORK/curl/src"
   "\${CMAKE_CURRENT_BINARY_DIR}/curl-build/src"
   "$WORK/curl/lib"
+  "$WORK/curl/lib/curlx"
+  "$WORK/curl/include"
   "\${CMAKE_CURRENT_BINARY_DIR}/curl-build/lib")
 target_link_libraries(MosaicCurlProvider PRIVATE curltool libcurl)
 set_target_properties(MosaicCurlProvider PROPERTIES

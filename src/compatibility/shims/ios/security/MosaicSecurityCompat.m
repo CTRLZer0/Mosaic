@@ -263,6 +263,39 @@ OSStatus SecKeychainCopyDefault(MosaicSecKeychainRef* keychain) {
     return kMosaicSecurityUnavailable;
 }
 
+/* macOS SDK SecKeychain.h / SecKeychainItem.h declarations. iOS has no
+ * desktop keychain domain or item model; report errSecUnimplemented, preserving
+ * the same contract as CopyDefault/FindGenericPassword. Callers can select
+ * their file-based credential backend instead. Never report a stored secret. */
+__attribute__((used, visibility("default")))
+OSStatus SecKeychainCopyDomainDefault(int domain, MosaicSecKeychainRef* keychain) {
+    (void)domain;
+    if (keychain != NULL) *keychain = NULL;
+    return keychain == NULL ? kMosaicErrSecParam : kMosaicSecurityUnavailable;
+}
+
+__attribute__((used, visibility("default")))
+OSStatus SecKeychainAddGenericPassword(MosaicSecKeychainRef keychain,
+                                       uint32_t serviceNameLength, const char* serviceName,
+                                       uint32_t accountNameLength, const char* accountName,
+                                       uint32_t passwordLength, const void* passwordData,
+                                       MosaicSecKeychainItemRef* itemRef) {
+    (void)keychain;
+    (void)serviceNameLength; (void)serviceName;
+    (void)accountNameLength; (void)accountName;
+    (void)passwordLength; (void)passwordData;
+    if (itemRef != NULL) *itemRef = NULL;
+    return kMosaicSecurityUnavailable;
+}
+
+__attribute__((used, visibility("default")))
+OSStatus SecKeychainItemModifyAttributesAndData(MosaicSecKeychainItemRef item,
+                                              const MosaicSecKeychainAttributeList* attributes,
+                                              uint32_t length, const void* data) {
+    (void)item; (void)attributes; (void)length; (void)data;
+    return kMosaicSecurityUnavailable;
+}
+
 __attribute__((used, visibility("default")))
 OSStatus SecKeychainFindGenericPassword(CFTypeRef keychainOrArray,
                                         uint32_t serviceNameLength,

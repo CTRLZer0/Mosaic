@@ -20,6 +20,7 @@
 #include <mach-o/loader.h>
 
 #include <atomic>
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -34,15 +35,83 @@
 #define MOSAIC_GENERIC_PACKAGE_VERSION "0.0.0"
 #endif
 
+#ifndef MOSAIC_GENERIC_SYNCHRONOUS_TOOLS
+#define MOSAIC_GENERIC_SYNCHRONOUS_TOOLS 0
+#endif
+
 namespace {
 using namespace mosaic::runtime::provider;
 using ToolMain = int (*)(int, char**);
 std::atomic<InvocationState*> activeInvocation{nullptr};
 
+// Opt in only for audited synchronous utilities: their main() leaves no worker
+// threads or callbacks running. Reloading gives each invocation fresh C globals
+// (e.g. awk's input cursor). General CLI runtimes must keep their image loaded.
+class ToolImage {
+public:
+    explicit ToolImage(const std::filesystem::path& path) : path_(path.string()) {
+        if constexpr (MOSAIC_GENERIC_SYNCHRONOUS_TOOLS) {
+            for (int signal = 1; signal < NSIG; ++signal)
+                valid_[signal] = sigaction(signal, nullptr, &signals_[signal]) == 0;
+        }
+        handle = dlopen(path_.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
+    ~ToolImage() {
+        if constexpr (MOSAIC_GENERIC_SYNCHRONOUS_TOOLS) {
+            if (handle == nullptr) return;
+            // A utility may install a handler whose code is about to disappear.
+            // Restore only handlers owned by this image, not unrelated handlers.
+            for (int signal = 1; signal < NSIG; ++signal) {
+                struct sigaction current{};
+                if (!valid_[signal] || sigaction(signal, nullptr, &current) != 0) continue;
+                const void* handler = current.sa_flags & SA_SIGINFO
+                    ? reinterpret_cast<const void*>(current.sa_sigaction)
+                    : reinterpret_cast<const void*>(current.sa_handler);
+                Dl_info info{};
+                if (handler != nullptr && dladdr(handler, &info) &&
+                    info.dli_fname != nullptr && path_ == info.dli_fname)
+                    sigaction(signal, &signals_[signal], nullptr);
+            }
+            dlclose(handle);
+        }
+    }
+    void* handle = nullptr;
+private:
+    std::string path_;
+    std::array<struct sigaction, NSIG> signals_{};
+    std::array<bool, NSIG> valid_{};
+};
+
 std::filesystem::path packageRoot() {
     Dl_info info{};
     if (dladdr(reinterpret_cast<const void*>(&packageRoot), &info) == 0 || info.dli_fname == nullptr) return {};
     return std::filesystem::path(info.dli_fname).parent_path().parent_path();
+}
+
+bool pathPrefix(std::string_view path, std::string_view prefix) {
+    return path == prefix || (path.size() > prefix.size() &&
+        path.compare(0, prefix.size(), prefix) == 0 && path[prefix.size()] == '/');
+}
+
+bool nativeAbsolutePath(std::string_view path) {
+    static constexpr std::string_view prefixes[] = {
+        "/System", "/usr/lib", "/dev", "/etc", "/private/etc", "/var/run",
+    };
+    for (const auto prefix : prefixes) if (pathPrefix(path, prefix)) return true;
+    return false;
+}
+
+std::string hostPathArgument(std::string_view value) {
+    if (value.empty() || value.front() != '/' || nativeAbsolutePath(value))
+        return std::string(value);
+    const char* rootValue = getenv("MOSAIC_CLI_ROOT");
+    if (rootValue == nullptr || rootValue[0] != '/') return std::string(value);
+    const std::filesystem::path root = std::filesystem::path(rootValue).lexically_normal();
+    const std::filesystem::path requested = std::filesystem::path(value).lexically_normal();
+    const std::string rootString = root.string();
+    const std::string requestedString = requested.string();
+    if (pathPrefix(requestedString, rootString)) return requestedString;
+    return (root / requested.relative_path()).lexically_normal().string();
 }
 
 std::string commandName(std::string_view command) {
@@ -113,6 +182,13 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
     InvocationState state;
     InvocationState* expected = nullptr;
     if (!activeInvocation.compare_exchange_strong(expected, &state)) return 125;
+    struct InvocationScope {
+        const MosaicRuntimeHostV1* host;
+        ~InvocationScope() {
+            host->set_invocation_context(host->context, nullptr);
+            activeInvocation.store(nullptr);
+        }
+    } invocationScope{host};
     host->set_invocation_context(host->context, &state);
     applyEnvironment(request);
 
@@ -125,20 +201,16 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
     const auto canonicalPayload = std::filesystem::weakly_canonical(payload, ec);
     if (command.empty() || ec || canonicalRoot.empty() || canonicalBin.empty() ||
         canonicalPayload.parent_path() != canonicalBin) {
-        host->set_invocation_context(host->context, nullptr);
-        activeInvocation.store(nullptr);
         return 127;
     }
 
-    void* handle = dlopen(canonicalPayload.c_str(), RTLD_NOW | RTLD_LOCAL);
-    ToolMain entry = findEntry(handle, canonicalPayload);
+    ToolImage image(canonicalPayload);
+    ToolMain entry = findEntry(image.handle, canonicalPayload);
     if (entry == nullptr) {
         const char* reason = dlerror();
         const std::string message = std::string("mosaic-tool: cannot load ") + command +
             (reason != nullptr ? std::string(": ") + reason : std::string()) + "\n";
         host->write_output(host->context, MOSAIC_PROVIDER_STDERR_V1, message.data(), message.size());
-        host->set_invocation_context(host->context, nullptr);
-        activeInvocation.store(nullptr);
         return 126;
     }
 
@@ -151,13 +223,18 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
 
     StdioBridge stdio(host);
     if (!stdio.start(&state)) {
-        host->set_invocation_context(host->context, nullptr);
-        activeInvocation.store(nullptr);
         return 126;
     }
     std::vector<std::string> storage;
     auto argv = mutableArgv(request, storage);
-    storage[0] = canonicalPayload.string();
+    // Preserve normal exec semantics at the CLI boundary: multicall binaries
+    // (Toybox/BusyBox) and compiler drivers dispatch from the invoked command
+    // name, not from Mosaic's private native package path. Feeding the staged
+    // absolute payload path as argv[0] makes Toybox interpret the whole path as
+    // an applet name (for example .../bin/tr) and fail with exit 127.
+    storage[0] = command;
+    for (size_t index = 1; index < storage.size(); ++index)
+        storage[index] = hostPathArgument(storage[index]);
     argv.clear();
     for (auto& value : storage) argv.push_back(value.data());
     argv.push_back(nullptr);
@@ -171,8 +248,6 @@ int runTool(const MosaicRuntimeRequestV1* request, const MosaicRuntimeHostV1* ho
         return tool->entry(tool->argc, tool->argv);
     }, &call);
     stdio.stop();
-    host->set_invocation_context(host->context, nullptr);
-    activeInvocation.store(nullptr);
     return result;
 }
 

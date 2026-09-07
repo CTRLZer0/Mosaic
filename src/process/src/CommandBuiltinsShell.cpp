@@ -44,14 +44,17 @@ std::optional<CommandResult> runShellBuiltin(const CommandRuntime& runtime, cons
         // under a distinct command and is explicitly delegated to here. This
         // preserves builtin precedence while allowing real POSIX scripts
         // (functions, case/while/if, substitutions, etc.) once that provider is
-        // ACTIVE. bash/zsh keep the bounded compatibility parser because the
-        // provider intentionally implements POSIX sh rather than pretending to
-        // implement Bash or Zsh extensions.
-        if (name == "sh") {
+        // ACTIVE. The provider is backed by mvdan/sh and can parse both POSIX
+        // and Bash syntax. Keep zsh on the bounded compatibility parser rather
+        // than claiming unsupported Zsh semantics.
+        if (name == "sh" || name == "bash") {
             const auto registry = runtime.toolRegistry();
             if (registry != nullptr && registry->supports("mosaic-posix-sh")) {
                 std::vector<std::string> delegated = argv;
                 delegated[0] = "mosaic-posix-sh";
+                if (name == "bash") {
+                    delegated.insert(delegated.begin() + 1, "--mosaic-dialect=bash");
+                }
                 return registry->run("mosaic-posix-sh", delegated, environment,
                                      standardInput, &runtime);
             }

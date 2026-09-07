@@ -71,6 +71,35 @@ int main() {
     require(result.exitCode == 0 && result.stdoutText == "one\n",
             "mv -hf BSD-compatible symlink replacement");
 
+    result = runtime.run(
+        "mkdir -p /opt/tool/bin /.local/bin && printf '#!/bin/sh\n' > /opt/tool/bin/tool && "
+        "chmod 755 /opt/tool/bin/tool && ln -sf /opt/tool/bin/tool /.local/bin/tool",
+        environment);
+    require(result.exitCode == 0, "absolute guest symlink can be published in user bin");
+    require(fs::is_symlink(fs::symlink_status(root / ".local/bin/tool")),
+            "user-bin publication is a real symlink");
+    require(fs::is_regular_file(fs::status(root / ".local/bin/tool")),
+            "absolute guest symlink resolves inside VFS");
+    environment.variables["PATH"] = "/.local/bin:/usr/bin:/bin";
+    result = runtime.run("command -v tool", environment);
+    require(result.exitCode == 0 && result.stdoutText == "/opt/tool/bin/tool\n",
+            "PATH resolves executable through absolute guest symlink");
+
+    result = runtime.run("printf '#!/bin/sh\n' > /workspace/symbolic-tool && chmod +x /workspace/symbolic-tool", environment);
+    require(result.exitCode == 0, "chmod +x symbolic mode is accepted");
+    const auto symbolicPerms = fs::status(root / "workspace/symbolic-tool").permissions();
+    require((symbolicPerms & fs::perms::owner_exec) != fs::perms::none &&
+            (symbolicPerms & fs::perms::group_exec) != fs::perms::none &&
+            (symbolicPerms & fs::perms::others_exec) != fs::perms::none,
+            "chmod +x applies execute bits to all classes");
+
+    result = runtime.run("mkfifo /workspace/install-progress.fifo", environment);
+    require(result.exitCode == 0, "mkfifo creates installer progress channel");
+    require(fs::is_fifo(fs::symlink_status(root / "workspace/install-progress.fifo")),
+            "mkfifo creates a real FIFO inside the VFS");
+    result = runtime.run("rm /workspace/install-progress.fifo", environment);
+    require(result.exitCode == 0, "FIFO can be removed normally");
+
     result = runtime.run("printf old > visible && printf new > replacement && mv -f replacement visible && cat visible",
                          environment);
     require(result.exitCode == 0 && result.stdoutText == "new", "mv -f replaces regular file");

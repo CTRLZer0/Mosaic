@@ -22,6 +22,21 @@ if(MOSAIC_BUILD_DBT)
     target_compile_definitions(mosaic_smoke_test PRIVATE MOSAIC_WITH_DBT=1)
 endif()
 
+if(APPLE)
+    find_package(LibArchive QUIET)
+    if(LibArchive_FOUND)
+        add_executable(mosaic_archive_provider_test archive_provider_test.cpp)
+        target_link_libraries(mosaic_archive_provider_test PRIVATE mosaic::runtime LibArchive::LibArchive z)
+        add_test(NAME unit_archive_provider COMMAND mosaic_archive_provider_test)
+    endif()
+    add_library(mosaic_generic_tool_lifetime_fixture MODULE generic_tool_lifetime_fixture.c)
+    add_executable(mosaic_generic_tool_lifetime_test generic_tool_lifetime_test.cpp)
+    target_link_libraries(mosaic_generic_tool_lifetime_test PRIVATE mosaic::runtime)
+    add_test(NAME unit_generic_tool_lifetime COMMAND mosaic_generic_tool_lifetime_test
+        $<TARGET_FILE:mosaic_generic_tool_lifetime_fixture>)
+    set_tests_properties(unit_generic_tool_lifetime PROPERTIES TIMEOUT 30)
+endif()
+
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)
 
 add_executable(mosaic_framework_router_test framework_router_test.cpp)
@@ -240,4 +255,33 @@ add_executable(mosaic_application_runtime_plan_test application_runtime_plan_tes
 target_link_libraries(mosaic_application_runtime_plan_test PRIVATE mosaic::runtime)
 add_test(NAME application_runtime_plan_contracts COMMAND mosaic_application_runtime_plan_test)
 
+if(APPLE)
+    add_executable(mosaic_darwin_main_abi_test darwin_main_abi_test.cpp)
+    target_link_libraries(mosaic_darwin_main_abi_test PRIVATE mosaic::runtime)
+    add_test(NAME darwin_main_abi_contracts COMMAND mosaic_darwin_main_abi_test)
+
+    add_executable(mosaic_process_broker_fixture process_semantics_fixture.c)
+    target_compile_definitions(mosaic_process_broker_fixture PRIVATE MOSAIC_PROCESS_FIXTURE_BROKER=1)
+
+    add_executable(mosaic_process_fork_exec_fixture process_semantics_fixture.c)
+    target_compile_definitions(mosaic_process_fork_exec_fixture PRIVATE MOSAIC_PROCESS_FIXTURE_FORK_EXEC=1)
+
+    add_executable(mosaic_process_clone_fixture process_semantics_fixture.c)
+    target_compile_definitions(mosaic_process_clone_fixture PRIVATE MOSAIC_PROCESS_FIXTURE_CLONE=1)
+
+    add_executable(mosaic_process_semantics_test process_semantics_test.cpp)
+    target_link_libraries(mosaic_process_semantics_test PRIVATE mosaic::compatibility)
+    add_test(NAME process_semantics_contracts COMMAND mosaic_process_semantics_test
+        "$<TARGET_FILE:mosaic_process_broker_fixture>"
+        "$<TARGET_FILE:mosaic_process_fork_exec_fixture>"
+        "$<TARGET_FILE:mosaic_process_clone_fixture>")
+endif()
+
 mosaic_label_current_directory_tests(BASE_LABELS unit host)
+
+if(UNIX)
+    add_executable(mosaic_provider_stdio_test provider_stdio_test.cpp)
+    target_link_libraries(mosaic_provider_stdio_test PRIVATE mosaic::runtime)
+    add_test(NAME unit_provider_stdio COMMAND mosaic_provider_stdio_test)
+    set_tests_properties(unit_provider_stdio PROPERTIES TIMEOUT 30)
+endif()

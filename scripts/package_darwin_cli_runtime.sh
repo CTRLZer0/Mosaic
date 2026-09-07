@@ -67,8 +67,15 @@ CXX="$(xcrun --sdk iphoneos --find clang++)"
   -dynamiclib "$ROOT/src/runtime/providers/generic-darwin/GenericDarwinCLIProvider.cpp" \
   -DMOSAIC_GENERIC_PACKAGE_ID=\"$MOSAIC_PACKAGE_ID\" \
   -DMOSAIC_GENERIC_PACKAGE_VERSION=\"$MOSAIC_PACKAGE_VERSION\" \
+  -DMOSAIC_GENERIC_SYNCHRONOUS_TOOLS="${MOSAIC_PACKAGE_SYNCHRONOUS_TOOLS:-0}" \
   -Wl,-install_name,@rpath/GenericDarwinCLIProvider.dylib \
   -o "$PACKAGE/lib/GenericDarwinCLIProvider.dylib"
+
+PROVIDER="$PACKAGE/lib/GenericDarwinCLIProvider.dylib"
+if ! nm -gU "$PROVIDER" | grep -q '[[:space:]]_mosaic_runtime_provider_v1$'; then
+  echo "GenericDarwinCLIProvider is missing exported mosaic_runtime_provider_v1" >&2
+  exit 1
+fi
 
 mkdir -p "$OUT"
 ZIP="$OUT/$OUTPUT_NAME"

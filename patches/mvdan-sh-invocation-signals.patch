@@ -1,0 +1,108 @@
+--- a/interp/api.go
++++ b/interp/api.go
+@@ -174,8 +174,13 @@
+ 	keepRedirs bool
+ 
+ 	// Fake signal callbacks
+-	callbackErr  string
+-	callbackExit string
++	callbackErr string
++	// SignalPoll receives pending invocation-local HUP/INT/QUIT/TERM signals.
++	// It runs on the interpreter thread and returns zero when none are pending.
++	// Mosaic supplies it without changing process-wide Go/iOS signal handlers.
++	SignalPoll      func() int
++	callbackSignals map[int]string
++	callbackExit    string
+ }
+ 
+ // exitStatus holds the state of the shell after running one command.
+@@ -879,6 +884,7 @@
+ 	}
+ 	// reset the internal state
+ 	*r = Runner{
++		SignalPoll:     r.SignalPoll,
+ 		Env:            r.Env,
+ 		tempDir:        r.tempDir,
+ 		callHandler:    r.callHandler,
+@@ -1013,6 +1019,7 @@
+ 	default:
+ 		return fmt.Errorf("node can only be File, Stmt, or Command: %T", node)
+ 	}
++	r.stop(ctx) // Deliver signals queued by the final foreground command.
+ 	// A bare Command bypasses stmt, which normally updates lastExit.
+ 	r.lastExit = r.exit
+ 	// Running an entire file implies an exit; a statement or command
+--- a/interp/builtin.go
++++ b/interp/builtin.go
+@@ -959,17 +959,39 @@
+ 		}
+ 		// For now, treat both empty and - the same since ERR and EXIT have no
+ 		// default callback.
+-		if callback == "-" {
++		resetCallback := callback == "-"
++		if resetCallback {
+ 			callback = ""
+ 		}
+ 		for _, arg := range args {
+ 			switch arg {
+ 			case "ERR":
+ 				r.callbackErr = callback
+-			case "EXIT":
++			case "EXIT", "0":
+ 				r.callbackExit = callback
+ 			default:
+-				return failf(2, "trap: %s: invalid signal specification\n", arg)
++				signal := 0
++				switch strings.TrimPrefix(arg, "SIG") {
++				case "HUP", "1":
++					signal = 1
++				case "INT", "2":
++					signal = 2
++				case "QUIT", "3":
++					signal = 3
++				case "TERM", "15":
++					signal = 15
++				}
++				if signal == 0 || r.SignalPoll == nil {
++					return failf(2, "trap: %s: invalid signal specification\n", arg)
++				}
++				if r.callbackSignals == nil {
++					r.callbackSignals = make(map[int]string)
++				}
++				if resetCallback {
++					delete(r.callbackSignals, signal)
++				} else {
++					r.callbackSignals[signal] = callback
++				}
+ 			}
+ 		}
+ 
+--- a/interp/runner.go
++++ b/interp/runner.go
+@@ -292,6 +292,15 @@
+ }
+ 
+ func (r *Runner) stop(ctx context.Context) bool {
++	if !r.handlingTrap && !r.exit.exiting && r.SignalPoll != nil {
++		if signal := r.SignalPoll(); signal != 0 {
++			if callback, trapped := r.callbackSignals[signal]; trapped {
++				r.trapCallback(ctx, callback, "signal")
++			} else {
++				r.exit = exitStatus{code: uint8(128 + signal), exiting: true}
++			}
++		}
++	}
+ 	// Some traps trigger on exit, so we do want those to run.
+ 	if !r.handlingTrap && (r.exit.returning || r.exit.exiting) {
+ 		return true
+@@ -862,7 +871,9 @@
+ 	oldExit, oldLastExit := r.exit, r.lastExit
+ 	r.lastExit = r.exit
+ 	r.stmts(ctx, file.Stmts)
+-	r.exit, r.lastExit = oldExit, oldLastExit // traps on EXIT or ERR should not modify the result
++	if name != "signal" || !r.exit.exiting {
++		r.exit, r.lastExit = oldExit, oldLastExit // EXIT/ERR preserve status; a signal trap may exit.
++	}
+ }
+ 
+ func (r *Runner) flattenAssigns(args []*syntax.Assign) iter.Seq[*syntax.Assign] {

@@ -6,6 +6,8 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/localization/MosaicLocalization.mm
     src/localization/MosaicLocalizationUI.mm
 
+    src/browser/MosaicBrowserService.mm
+
     src/toolchain/MosaicToolchainManager.mm
     src/toolchain/MosaicToolchainRefreshScheduler.mm
 
@@ -31,4 +33,5 @@ list(APPEND MOSAIC_MOBILE_HOST_SWIFT_SOURCES
     ../../apple/MosaicShared/DeviceLabNetworking.swift
     ../../apple/MosaicShared/DeviceLabSession.swift
     src/device-lab/service/MosaicDeviceLabService.swift
+    src/terminal/swiftterm/MosaicSwiftTermView.swift
 )

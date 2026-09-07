@@ -37,7 +37,26 @@ NS_ASSUME_NONNULL_BEGIN
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(closeSettings)];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(logSessionsChanged:)
+                                               name:MOSAICLogSessionDidBeginNotification
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(logSessionsChanged:)
+                                               name:MOSAICLogSessionDidEndNotification
+                                             object:nil];
     [self rebuildRows];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)logSessionsChanged:(NSNotification*)notification {
+    (void)notification;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.isViewLoaded) [self rebuildRows];
+    });
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -180,6 +199,9 @@ NS_ASSUME_NONNULL_BEGIN
             icon = [library iconForEntry:entry];
             break;
         }
+    }
+    if (icon == nil && [appName isEqualToString:MOSAICL(@"system_app.terminal")]) {
+        icon = [UIImage systemImageNamed:@"terminal.fill"];
     }
     cell.imageView.image = icon ?: [UIImage systemImageNamed:@"app.badge"];
     cell.imageView.layer.cornerRadius = 9.0;

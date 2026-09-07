@@ -47,6 +47,7 @@ constexpr uint32_t kDyldExportsTrie = 0x80000033;
 constexpr uint32_t kDyldChainedFixups = 0x80000034;
 constexpr uint32_t kDyldInfo = 0x22;
 constexpr uint32_t kDyldInfoOnly = 0x80000022;
+constexpr uint32_t kSymtab = 0x2;
 constexpr size_t kMachHeader64Size = 32;
 constexpr size_t kSegmentCommand64Size = 72;
 constexpr size_t kSection64Size = 80;
@@ -54,6 +55,12 @@ constexpr size_t kDylibCommandSize = 24;
 constexpr size_t kEntryPointCommandSize = 24;
 constexpr size_t kLinkeditDataCommandSize = 16;
 constexpr size_t kDyldInfoCommandSize = 48;
+constexpr size_t kSymtabCommandSize = 24;
+constexpr size_t kNList64Size = 16;
+constexpr uint8_t kNStab = 0xe0;
+constexpr uint8_t kNType = 0x0e;
+constexpr uint8_t kNExt = 0x01;
+constexpr uint8_t kNUndef = 0x00;
 constexpr uint64_t kMaximumMappedImageSize = 1024ULL * 1024ULL * 1024ULL;
 constexpr uint32_t kSectionTypeMask = 0xff;
 constexpr uint32_t kZeroFillSection = 0x1;
@@ -224,6 +231,32 @@ core::Status readULEB128(std::span<const uint8_t> bytes, size_t& cursor, size_t 
     return invalid("export trie ULEB128 value is truncated");
 }
 
+core::Status parseImportedSymbols(std::span<const uint8_t> symbols,
+                                  std::span<const uint8_t> strings,
+                                  uint32_t symbolCount,
+                                  std::vector<std::string>& out) {
+    const uint64_t required = static_cast<uint64_t>(symbolCount) * kNList64Size;
+    if (required > symbols.size()) return invalid("Mach-O symbol table is truncated");
+
+    for (uint32_t index = 0; index < symbolCount; ++index) {
+        const size_t offset = static_cast<size_t>(index) * kNList64Size;
+        const uint32_t stringIndex = readLittle32(symbols, offset);
+        const uint8_t type = symbols[offset + 4];
+        if ((type & kNStab) != 0 || (type & kNType) != kNUndef || (type & kNExt) == 0) continue;
+        if (stringIndex == 0) continue;
+        if (stringIndex >= strings.size()) return invalid("Mach-O undefined symbol name exceeds string table bounds");
+        const auto* begin = reinterpret_cast<const char*>(strings.data() + stringIndex);
+        const auto* terminator = static_cast<const char*>(
+            std::memchr(begin, '\0', strings.size() - stringIndex));
+        if (terminator == nullptr) return invalid("Mach-O undefined symbol name is not terminated");
+        std::string name(begin, terminator);
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) {
+            out.push_back(std::move(name));
+        }
+    }
+    return core::Status::ok();
+}
+
 core::Status parseExportsTrie(std::span<const uint8_t> slice,
                               const LinkeditDataInfo& data,
                               std::vector<ExportedSymbol>& out) {
@@ -390,6 +423,18 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
             if (command == kCodeSignature) parsed.codeSignature = data;
             else if (command == kDyldExportsTrie) parsed.exportsTrie = data;
             else parsed.chainedFixups = data;
+        } else if (command == kSymtab) {
+            if (commandSize < kSymtabCommandSize) return invalid("LC_SYMTAB command is truncated");
+            SymbolTableInfo table;
+            table.symbolOffset = readLittle32(slice, commandOffset + 8);
+            table.symbolCount = readLittle32(slice, commandOffset + 12);
+            table.stringOffset = readLittle32(slice, commandOffset + 16);
+            table.stringSize = readLittle32(slice, commandOffset + 20);
+            if (!rangeFits(table.symbolOffset, static_cast<uint64_t>(table.symbolCount) * kNList64Size, sliceSize) ||
+                !rangeFits(table.stringOffset, table.stringSize, sliceSize)) {
+                return invalid("LC_SYMTAB data range exceeds slice bounds");
+            }
+            parsed.symbolTable = table;
         } else if (command == kDyldInfo || command == kDyldInfoOnly) {
             if (commandSize < kDyldInfoCommandSize) return invalid("LC_DYLD_INFO command is truncated");
             DyldInfo dyldInfo;
@@ -425,6 +470,16 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
     if (!parsed.exportsTrie.has_value() && parsed.dyldInfo.has_value() && parsed.dyldInfo->exports.size != 0) parsed.exportsTrie = parsed.dyldInfo->exports;
     if (includeExports && parsed.exportsTrie.has_value()) {
         auto status = parseExportsTrie(slice, *parsed.exportsTrie, parsed.exports);
+        if (!status) return status;
+    }
+    if (includeExports && parsed.symbolTable.has_value()) {
+        const auto& table = *parsed.symbolTable;
+        auto status = parseImportedSymbols(
+            slice.subspan(static_cast<size_t>(table.symbolOffset),
+                          static_cast<size_t>(table.symbolCount) * kNList64Size),
+            slice.subspan(static_cast<size_t>(table.stringOffset),
+                          static_cast<size_t>(table.stringSize)),
+            table.symbolCount, parsed.importedSymbols);
         if (!status) return status;
     }
     out = std::move(parsed);
@@ -517,6 +572,19 @@ core::Status MachOLoader::inspectImage(const std::string& path, ImageInfo& out,
         status = read(sliceOffset + exports.fileOffset, exports.size, buffer);
         if (!status) return status;
         status = parseExportsTrie(buffer, {0, exports.size}, parsed.exports);
+        if (!status) return status;
+    }
+    if (parsed.symbolTable.has_value()) {
+        const auto& table = *parsed.symbolTable;
+        std::vector<uint8_t> symbolBytes;
+        std::vector<uint8_t> stringBytes;
+        status = read(sliceOffset + table.symbolOffset,
+                      static_cast<uint64_t>(table.symbolCount) * kNList64Size, symbolBytes);
+        if (!status) return status;
+        status = read(sliceOffset + table.stringOffset, table.stringSize, stringBytes);
+        if (!status) return status;
+        status = parseImportedSymbols(symbolBytes, stringBytes, table.symbolCount,
+                                      parsed.importedSymbols);
         if (!status) return status;
     }
     out = std::move(parsed);

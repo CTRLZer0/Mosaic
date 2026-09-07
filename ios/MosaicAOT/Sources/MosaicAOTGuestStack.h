@@ -7,6 +7,8 @@
 #define MOSAIC_AOT_GUEST_STACK_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <mach-o/loader.h>
 
 #if defined(__cplusplus)
 extern "C" {
@@ -24,15 +26,27 @@ int mosaicGuestSigactionOnstack(int signalNumber, void (*handler)(int),
 int mosaicGuestSigactionRestore(int signalNumber, void* previousHandler);
 
 /* Runs the guest main on a dedicated 64 MB guarded stack. */
-int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**),
-                               int argc, char** argv, char** envp);
+int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**, char**),
+                               int argc, char** argv, char** envp, char** apple);
 
-/* Logs the process address-space top and probes a 32 GiB reservation. */
+/* Installs the guest Darwin process globals before dyld loads the executable,
+ * so image initializers/constructors observe the same argv/envp/progname that
+ * LC_MAIN will receive. The returned token is nestable and must be popped. */
+void* mosaicGuestPushProcessGlobals(int argc, char** argv, char** envp);
+void mosaicGuestPopProcessGlobals(void* token);
+
+/* Resolves LC_MAIN through the shared Darwin ABI validator. Returns the
+ * MosaicDarwinEntryStatus numeric value and optionally writes entry/offset. */
+int mosaicGuestResolveLCMain(const struct mach_header* imageHeader, intptr_t slide,
+                             void** entryOut, uint64_t* entryOffsetOut);
+const char* mosaicGuestLCMainStatusName(int status);
+
+/* Opt-in address-space diagnostics (MOSAIC_ADDRESS_SPACE_DIAGNOSTICS=1). */
 void mosaicGuestLogAddressSpaceLimit(void);
 
 /* Installs an SA_SIGINFO logger that records the exact faulting PC and then
  * chains into `chainHandler` for the backtrace/exit path. */
-void mosaicGuestInstallFaultInfoLogger(void (*chainHandler)(int));
+void mosaicGuestInstallFaultInfoLogger(void (*chainHandler)(int), int logFD);
 
 /* StikJIT universal-protocol jitcalls. These must only be invoked while the
  * target process is attached to a compatible JIT debug session. */

@@ -131,8 +131,10 @@ public:
     /// Resolve the execution policy for an inspected application. Keeping
     /// this bridge in the runtime ensures frontends consume the same planner
     /// policy as the native launch path.
-    ExecutionPlan planExecution(const compatibility::CompatibilityReport& report,
-                                const exec::ProviderRegistry& providers) const;
+    ExecutionPlan planExecution(
+        const compatibility::CompatibilityReport& report,
+        const exec::ProviderRegistry& providers,
+        const compatibility::ProcessBackendCapabilities& processCapabilities = {}) const;
 
     /// Resolve SwiftUI bootstrap through the same report and ShimRegistry used
     /// by compatibility analysis and Mach-O rewriting. Frontends therefore do
