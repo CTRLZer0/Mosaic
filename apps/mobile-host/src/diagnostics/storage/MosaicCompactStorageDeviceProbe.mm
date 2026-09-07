@@ -15,6 +15,7 @@
 #include <copyfile.h>
 #include <errno.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/clonefile.h>
 
 #import "MosaicCompactStorage.h"
@@ -47,6 +48,9 @@ void MOSAICRunCompactStorageDeviceProbeIfRequested(void) {
             stringByAppendingString:NSUUID.UUID.UUIDString]] isDirectory:YES];
     NSURL* apps = [root URLByAppendingPathComponent:@"Applications" isDirectory:YES];
     NSMutableDictionary* report = [@{ @"schema": @1 } mutableCopy];
+    const char* runID = getenv("MOSAIC_AUTOTEST_COMPACT_STORAGE_RUN_ID");
+    if (runID != nullptr && runID[0] != '\0')
+        report[@"runID"] = [NSString stringWithUTF8String:runID];
 
     @try {
         NSMutableData* payload = [NSMutableData dataWithLength:kProbePayloadBytes];
