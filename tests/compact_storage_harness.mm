@@ -171,6 +171,52 @@ int main(void) {
         if (error != nil || afterDelete.indexedFiles < 2)
             return Fail(@"statistics did not survive source deletion");
 
+        // A pure delta pair has no exact-clone root. Its source must still be
+        // remembered as a stable delta anchor so maintenance remains idempotent.
+        NSURL* deltaOnlyApps = [root URLByAppendingPathComponent:@"DeltaOnlyApplications" isDirectory:YES];
+        NSURL* deltaBase = [deltaOnlyApps URLByAppendingPathComponent:@"Base.app" isDirectory:YES];
+        NSURL* deltaPeer = [deltaOnlyApps URLByAppendingPathComponent:@"Peer.app" isDirectory:YES];
+        for (NSURL* bundle in @[deltaBase, deltaPeer])
+            [fm createDirectoryAtURL:bundle withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* deltaBasePayload = [deltaBase URLByAppendingPathComponent:@"Contents/runtime.bin"];
+        NSURL* deltaPeerPayload = [deltaPeer URLByAppendingPathComponent:@"Contents/runtime.bin"];
+        for (NSURL* payload in @[deltaBasePayload, deltaPeerPayload])
+            [fm createDirectoryAtURL:payload.URLByDeletingLastPathComponent
+          withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(deltaBasePayload, 1024 * 1024, 83) ||
+            !WritePattern(deltaPeerPayload, 1024 * 1024, 83)) return Fail(@"unable to create delta-only fixtures");
+        int deltaPeerFD = open(deltaPeerPayload.fileSystemRepresentation, O_WRONLY | O_CLOEXEC);
+        if (deltaPeerFD < 0) return Fail(@"unable to open delta-only peer");
+        memset(patch, 0x39, sizeof(patch));
+        if (pwrite(deltaPeerFD, patch, sizeof(patch), 384 * 1024) != sizeof(patch)) {
+            close(deltaPeerFD); return Fail(@"unable to patch delta-only peer");
+        }
+        close(deltaPeerFD);
+        MOSAICCompactStorageResult* deltaOnlyFirst =
+            [storage compactApplicationsRoot:deltaOnlyApps error:&error];
+        if (error != nil || deltaOnlyFirst.deltaClonedFiles != 1)
+            return Fail(@"pure delta maintenance did not create one delta clone");
+        struct stat deltaBaseBefore{};
+        if (lstat(deltaBasePayload.fileSystemRepresentation, &deltaBaseBefore) != 0)
+            return Fail(@"unable to stat pure delta base");
+        MOSAICCompactStorageResult* deltaOnlySecond =
+            [storage compactApplicationsRoot:deltaOnlyApps error:&error];
+        struct stat deltaBaseAfter{};
+        if (lstat(deltaBasePayload.fileSystemRepresentation, &deltaBaseAfter) != 0)
+            return Fail(@"unable to restat pure delta base");
+        if (error != nil || deltaOnlySecond.clonedFiles != 0 ||
+            deltaOnlySecond.reusedCompactedFiles != 2 ||
+            deltaBaseBefore.st_ino != deltaBaseAfter.st_ino) {
+            fprintf(stderr, "delta second: cloned=%lu reused=%lu exact=%lu delta=%lu base_inode=%llu->%llu\n",
+                    (unsigned long)deltaOnlySecond.clonedFiles,
+                    (unsigned long)deltaOnlySecond.reusedCompactedFiles,
+                    (unsigned long)deltaOnlySecond.exactClonedFiles,
+                    (unsigned long)deltaOnlySecond.deltaClonedFiles,
+                    (unsigned long long)deltaBaseBefore.st_ino,
+                    (unsigned long long)deltaBaseAfter.st_ino);
+            return Fail(@"pure delta maintenance was not idempotent");
+        }
+
         NSURL* migrationApps = [root URLByAppendingPathComponent:@"MigrationApplications" isDirectory:YES];
         NSURL* migrationBundle = [migrationApps URLByAppendingPathComponent:@"Legacy.app" isDirectory:YES];
         [fm createDirectoryAtURL:migrationBundle withIntermediateDirectories:YES attributes:nil error:nil];

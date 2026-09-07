@@ -423,7 +423,7 @@ NSDictionary* CurrentSharingRecord(NSURL* file, NSString* relative,
     NSDictionary* record = relative.length > 0 ? records[relative] : nil;
     NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class] ? record[@"sharingMode"] : nil;
     NSString* exactGroup = [record[@"exactGroup"] isKindOfClass:NSString.class] ? record[@"exactGroup"] : nil;
-    const BOOL hasSharing = exactGroup.length > 0 ||
+    const BOOL hasSharing = exactGroup.length > 0 || [record[@"deltaAnchor"] boolValue] ||
         (([mode isEqualToString:@"exact"] || [mode isEqualToString:@"delta"]) &&
          [record[@"sharedBytes"] unsignedLongLongValue] > 0);
     if (!hasSharing) return nil;
@@ -748,12 +748,11 @@ void BootstrapExistingApplications(NSURL* root,
 
 namespace {
 void CountSharingRecord(NSDictionary* record, MOSAICCompactStorageResult* result) {
-    NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class] ? record[@"sharingMode"] : nil;
-    const uint64_t shared = [record[@"sharedBytes"] unsignedLongLongValue];
-    if (shared == 0) return;
+    if (record == nil || result == nil) return;
+    // CurrentSharingRecord already validated both the filesystem fingerprint and
+    // the presence of a compact-storage role. Anchor records are real reusable
+    // state too, even though they do not themselves carry sharedBytes.
     result.reusedCompactedFiles += 1;
-    (void)mode;
-    (void)shared;
 }
 
 void CompactBundleWithCatalog(
@@ -833,6 +832,9 @@ void CompactBundleWithCatalog(
                         result.estimatedSavedBytes += sharedBytes;
                         MarkSharingRecord(file, relative, digest, @"delta", sharedBytes,
                                           sourceRelative, nil, records);
+                        NSMutableDictionary* sourceRecord = sourceRelative.length > 0
+                            ? records[sourceRelative] : nil;
+                        if (sourceRecord != nil) sourceRecord[@"deltaAnchor"] = @YES;
                         verified[relative] = digest;
                         compacted = YES;
                     } else {
@@ -846,6 +848,34 @@ void CompactBundleWithCatalog(
     }
     if (result.clonedFiles + result.reusedCompactedFiles > beforeShared)
         result.bundlesCompacted += 1;
+}
+
+void PruneCatalog(NSURL* root,
+                  NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+                  NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+                  NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    for (NSString* relative in records.allKeys.copy) {
+        NSURL* file = URLForRelativePath(relative, root);
+        struct stat st{};
+        if (file == nil || lstat(file.fileSystemRepresentation, &st) != 0 ||
+            !RecordMatchesStat(records[relative], st)) [records removeObjectForKey:relative];
+    }
+    for (NSString* digest in anchors.allKeys.copy) {
+        NSMutableArray<NSString*>* paths = anchors[digest];
+        NSIndexSet* stale = [paths indexesOfObjectsPassingTest:^BOOL(NSString* path, NSUInteger i, BOOL* stop) {
+            (void)i; (void)stop; return records[path] == nil;
+        }];
+        if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
+        if (paths.count == 0) [anchors removeObjectForKey:digest];
+    }
+    for (NSString* family in families.allKeys.copy) {
+        NSMutableArray<NSString*>* paths = families[family];
+        NSIndexSet* stale = [paths indexesOfObjectsPassingTest:^BOOL(NSString* path, NSUInteger i, BOOL* stop) {
+            (void)i; (void)stop; return records[path] == nil;
+        }];
+        if (stale.count > 0) [paths removeObjectsAtIndexes:stale];
+        if (paths.count == 0) [families removeObjectForKey:family];
+    }
 }
 
 NSArray<NSURL*>* InstalledApplicationBundles(NSURL* root) {
@@ -1056,6 +1086,7 @@ BOOL RecordIsCurrentAtRelativePath(NSString* relative,
                                      verified, result);
         }
 
+        PruneCatalog(applicationsRoot, anchors, families, records);
         NSError* indexError = nil;
         if (!SaveAnchors(anchors, families, records, [NSDate date], applicationsRoot, &indexError)) {
             operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
