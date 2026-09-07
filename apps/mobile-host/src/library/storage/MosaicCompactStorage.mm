@@ -31,7 +31,7 @@ constexpr double kMinimumDeltaSimilarity = 0.50;
 NSString* const kIndexDirectoryName = @".mosaic-compact";
 NSString* const kIndexFileName = @"index.plist";
 NSString* const kLegacyIndexFileName = @"index-v1.plist";
-constexpr NSInteger kIndexVersion = 2;
+constexpr NSInteger kIndexVersion = 3;
 
 enum MOSAICCompactStorageErrorCode : NSInteger {
     MOSAICCompactStorageErrorInvalidRoot = 1,
@@ -86,7 +86,7 @@ NSString* HexDigest(const unsigned char* bytes, size_t length) {
     return value;
 }
 
-NSString* SHA256ForRegularFile(NSURL* url, uint64_t* sizeOut) {
+NSString* SHA256ForRegularFile(NSURL* url, uint64_t* sizeOut, struct stat* stableStatOut) {
     if (sizeOut != nullptr) *sizeOut = 0;
     int fd = open(url.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return nil;
@@ -124,6 +124,7 @@ NSString* SHA256ForRegularFile(NSURL* url, uint64_t* sizeOut) {
     close(fd);
     if (!stable) return nil;
     if (sizeOut != nullptr) *sizeOut = static_cast<uint64_t>(before.st_size);
+    if (stableStatOut != nullptr) *stableStatOut = after;
     return HexDigest(digest, sizeof(digest));
 }
 
@@ -147,9 +148,13 @@ NSURL* LegacyIndexURL(NSURL* root) {
 
 NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
     NSURL* root, BOOL* bootstrapped,
-    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>** familiesOut) {
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>** familiesOut,
+    NSMutableDictionary<NSString*, NSMutableDictionary*>** recordsOut,
+    NSDate** lastMaintenanceOut) {
     if (bootstrapped != nullptr) *bootstrapped = NO;
     if (familiesOut != nullptr) *familiesOut = [NSMutableDictionary dictionary];
+    if (recordsOut != nullptr) *recordsOut = [NSMutableDictionary dictionary];
+    if (lastMaintenanceOut != nullptr) *lastMaintenanceOut = nil;
     NSDictionary* plist = [NSDictionary dictionaryWithContentsOfURL:IndexURL(root)];
     BOOL legacy = NO;
     if (![plist isKindOfClass:NSDictionary.class]) {
@@ -162,8 +167,8 @@ NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
         return [NSMutableDictionary dictionary];
     }
     const NSInteger version = [plist[@"version"] integerValue];
-    if ((!legacy && version != kIndexVersion) || (legacy && version != 1))
-        return [NSMutableDictionary dictionary];
+    if ((!legacy && version < 2) || (!legacy && version > kIndexVersion) ||
+        (legacy && version != 1)) return [NSMutableDictionary dictionary];
     if (bootstrapped != nullptr) *bootstrapped = !legacy && [plist[@"bootstrapped"] boolValue];
 
     NSMutableDictionary* result = [NSMutableDictionary dictionary];
@@ -196,12 +201,29 @@ NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* LoadAnchors(
         }];
         *familiesOut = families;
     }
+
+    if (recordsOut != nullptr && version >= 3 && [plist[@"records"] isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary* records = [NSMutableDictionary dictionary];
+        [(NSDictionary*)plist[@"records"] enumerateKeysAndObjectsUsingBlock:^(id key, id value, BOOL* stop) {
+            (void)stop;
+            if (![key isKindOfClass:NSString.class] || !SafeRelativePath(key) ||
+                ![value isKindOfClass:NSDictionary.class]) return;
+            NSDictionary* record = (NSDictionary*)value;
+            NSString* digest = [record[@"digest"] isKindOfClass:NSString.class] ? record[@"digest"] : nil;
+            if (digest.length != 64 || ![record[@"size"] isKindOfClass:NSNumber.class]) return;
+            records[key] = [record mutableCopy];
+        }];
+        *recordsOut = records;
+    }
+    if (lastMaintenanceOut != nullptr && [plist[@"lastMaintenanceAt"] isKindOfClass:NSDate.class])
+        *lastMaintenanceOut = plist[@"lastMaintenanceAt"];
     return result;
 }
 
 BOOL SaveAnchors(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
                  NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
-                 NSURL* root, NSError** error) {
+                 NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                 NSDate* lastMaintenanceAt, NSURL* root, NSError** error) {
     NSError* directoryError = nil;
     if (![NSFileManager.defaultManager createDirectoryAtURL:IndexDirectoryURL(root)
                                 withIntermediateDirectories:YES
@@ -210,12 +232,14 @@ BOOL SaveAnchors(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anc
         if (error != nullptr) *error = directoryError;
         return NO;
     }
-    NSDictionary* plist = @{
+    NSMutableDictionary* plist = [@{
         @"version": @(kIndexVersion),
         @"bootstrapped": @YES,
         @"anchors": anchors,
         @"families": families ?: @{},
-    };
+        @"records": records ?: @{},
+    } mutableCopy];
+    if (lastMaintenanceAt != nil) plist[@"lastMaintenanceAt"] = lastMaintenanceAt;
     NSError* serializationError = nil;
     NSData* data = [NSPropertyListSerialization dataWithPropertyList:plist
                                                                format:NSPropertyListBinaryFormat_v1_0
@@ -271,9 +295,14 @@ void AddFamilyAnchor(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>*
     while (paths.count > kMaximumAnchorsPerDigest) [paths removeLastObject];
 }
 
+NSString* DigestForFile(NSURL* file, NSString* relative,
+                        NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                        uint64_t* sizeOut, BOOL* cacheHitOut);
+
 NSURL* VerifiedCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
                          NSString* digest, uint64_t size, NSString* currentRelative,
-                         NSURL* root, NSMutableDictionary<NSString*, NSString*>* verified) {
+                         NSURL* root, NSMutableDictionary<NSString*, NSString*>* verified,
+                         NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
     NSMutableArray<NSString*>* paths = anchors[digest];
     if (paths.count == 0) return nil;
     NSMutableIndexSet* stale = [NSMutableIndexSet indexSet];
@@ -287,7 +316,7 @@ NSURL* VerifiedCandidate(NSMutableDictionary<NSString*, NSMutableArray<NSString*
         }
         if (![verified[relative] isEqualToString:digest]) {
             uint64_t candidateSize = 0;
-            NSString* candidateDigest = SHA256ForRegularFile(candidate, &candidateSize);
+            NSString* candidateDigest = DigestForFile(candidate, relative, records, &candidateSize, nullptr);
             if (candidateSize != size || ![candidateDigest isEqualToString:digest]) {
                 [stale addIndex:index];
                 continue;
@@ -333,6 +362,102 @@ BOOL RegularFileSize(NSURL* url, uint64_t* sizeOut) {
         return NO;
     if (sizeOut != nullptr) *sizeOut = static_cast<uint64_t>(st.st_size);
     return YES;
+}
+
+
+BOOL RecordMatchesStat(NSDictionary* record, const struct stat& st) {
+    if (![record isKindOfClass:NSDictionary.class] || !S_ISREG(st.st_mode) || st.st_size < 0) return NO;
+    return [record[@"device"] unsignedLongLongValue] == static_cast<unsigned long long>(st.st_dev) &&
+        [record[@"inode"] unsignedLongLongValue] == static_cast<unsigned long long>(st.st_ino) &&
+        [record[@"size"] unsignedLongLongValue] == static_cast<unsigned long long>(st.st_size) &&
+        [record[@"mtimeSec"] longLongValue] == static_cast<long long>(st.st_mtimespec.tv_sec) &&
+        [record[@"mtimeNsec"] longLongValue] == static_cast<long long>(st.st_mtimespec.tv_nsec) &&
+        [record[@"ctimeSec"] longLongValue] == static_cast<long long>(st.st_ctimespec.tv_sec) &&
+        [record[@"ctimeNsec"] longLongValue] == static_cast<long long>(st.st_ctimespec.tv_nsec);
+}
+
+NSMutableDictionary* DigestRecord(const struct stat& st, NSString* digest) {
+    if (digest.length != 64 || !S_ISREG(st.st_mode) || st.st_size < 0) return nil;
+    return [@{
+        @"digest": digest,
+        @"device": @((unsigned long long)st.st_dev),
+        @"inode": @((unsigned long long)st.st_ino),
+        @"size": @((unsigned long long)st.st_size),
+        @"mtimeSec": @((long long)st.st_mtimespec.tv_sec),
+        @"mtimeNsec": @((long long)st.st_mtimespec.tv_nsec),
+        @"ctimeSec": @((long long)st.st_ctimespec.tv_sec),
+        @"ctimeNsec": @((long long)st.st_ctimespec.tv_nsec),
+    } mutableCopy];
+}
+
+NSString* DigestForFile(NSURL* file, NSString* relative,
+                        NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                        uint64_t* sizeOut, BOOL* cacheHitOut) {
+    if (sizeOut != nullptr) *sizeOut = 0;
+    if (cacheHitOut != nullptr) *cacheHitOut = NO;
+    struct stat current{};
+    if (lstat(file.fileSystemRepresentation, &current) != 0 || !S_ISREG(current.st_mode) ||
+        current.st_size < 0) return nil;
+    NSDictionary* cached = relative.length > 0 ? records[relative] : nil;
+    NSString* cachedDigest = [cached[@"digest"] isKindOfClass:NSString.class] ? cached[@"digest"] : nil;
+    if (cachedDigest.length == 64 && RecordMatchesStat(cached, current)) {
+        if (sizeOut != nullptr) *sizeOut = static_cast<uint64_t>(current.st_size);
+        if (cacheHitOut != nullptr) *cacheHitOut = YES;
+        return cachedDigest;
+    }
+
+    struct stat stable{};
+    uint64_t size = 0;
+    NSString* digest = SHA256ForRegularFile(file, &size, &stable);
+    if (digest == nil) {
+        if (relative.length > 0) [records removeObjectForKey:relative];
+        return nil;
+    }
+    if (relative.length > 0) records[relative] = DigestRecord(stable, digest);
+    if (sizeOut != nullptr) *sizeOut = size;
+    return digest;
+}
+
+NSDictionary* CurrentSharingRecord(NSURL* file, NSString* relative,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    NSDictionary* record = relative.length > 0 ? records[relative] : nil;
+    NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class] ? record[@"sharingMode"] : nil;
+    NSString* exactGroup = [record[@"exactGroup"] isKindOfClass:NSString.class] ? record[@"exactGroup"] : nil;
+    const BOOL hasSharing = exactGroup.length > 0 ||
+        (([mode isEqualToString:@"exact"] || [mode isEqualToString:@"delta"]) &&
+         [record[@"sharedBytes"] unsignedLongLongValue] > 0);
+    if (!hasSharing) return nil;
+    struct stat st{};
+    if (lstat(file.fileSystemRepresentation, &st) != 0 || !RecordMatchesStat(record, st)) return nil;
+    return record;
+}
+
+NSString* EnsureExactGroup(NSString* sourceRelative,
+                           NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    NSMutableDictionary* source = sourceRelative.length > 0 ? records[sourceRelative] : nil;
+    if (source == nil) return nil;
+    NSString* group = [source[@"exactGroup"] isKindOfClass:NSString.class] ? source[@"exactGroup"] : nil;
+    if (group.length == 0) {
+        group = NSUUID.UUID.UUIDString;
+        source[@"exactGroup"] = group;
+    }
+    return group;
+}
+
+void MarkSharingRecord(NSURL* file, NSString* relative, NSString* digest,
+                       NSString* mode, uint64_t sharedBytes, NSString* sourceRelative,
+                       NSString* exactGroup,
+                       NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
+    if (relative.length == 0 || digest.length != 64 || sharedBytes == 0) return;
+    struct stat st{};
+    if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    NSMutableDictionary* record = DigestRecord(st, digest);
+    if (record == nil) return;
+    record[@"sharingMode"] = mode;
+    record[@"sharedBytes"] = @(sharedBytes);
+    if (sourceRelative.length > 0) record[@"source"] = sourceRelative;
+    if (exactGroup.length > 0) record[@"exactGroup"] = exactGroup;
+    records[relative] = record;
 }
 
 double SampleSimilarity(NSURL* candidate, NSURL* original,
@@ -556,14 +681,15 @@ NSArray<NSURL*>* RegularFilesInBundle(NSURL* bundleURL) {
 
 void RegisterBundle(NSURL* bundleURL, NSURL* root,
                     NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
-                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families) {
+                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+                    NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
     for (NSURL* file in RegularFilesInBundle(bundleURL)) {
         @autoreleasepool {
-            uint64_t size = 0;
-            NSString* digest = SHA256ForRegularFile(file, &size);
-            if (digest == nil || size < kMinimumCloneBytes) continue;
             NSString* relative = RelativePathForURL(file, root);
             if (relative == nil) continue;
+            uint64_t size = 0;
+            NSString* digest = DigestForFile(file, relative, records, &size, nullptr);
+            if (digest == nil || size < kMinimumCloneBytes) continue;
             AddAnchor(anchors, digest, relative);
             AddFamilyAnchor(families, relative, size);
         }
@@ -572,7 +698,8 @@ void RegisterBundle(NSURL* bundleURL, NSURL* root,
 
 void BootstrapExistingApplications(NSURL* root,
                                    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
-                                   NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families) {
+                                   NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records) {
     NSArray* keys = @[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey];
     NSArray<NSURL*>* children = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root
         includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
@@ -580,7 +707,7 @@ void BootstrapExistingApplications(NSURL* root,
         NSDictionary* values = [child resourceValuesForKeys:keys error:nil];
         if (![values[NSURLIsDirectoryKey] boolValue] || [values[NSURLIsSymbolicLinkKey] boolValue] ||
             ![child.pathExtension.lowercaseString isEqualToString:@"app"]) continue;
-        RegisterBundle(child, root, anchors, families);
+        RegisterBundle(child, root, anchors, families, records);
     }
 }
 }  // namespace
@@ -591,6 +718,9 @@ void BootstrapExistingApplications(NSURL* root,
 @property(nonatomic, readwrite) NSUInteger clonedFiles;
 @property(nonatomic, readwrite) NSUInteger exactClonedFiles;
 @property(nonatomic, readwrite) NSUInteger deltaClonedFiles;
+@property(nonatomic, readwrite) NSUInteger reusedCompactedFiles;
+@property(nonatomic, readwrite) NSUInteger bundlesScanned;
+@property(nonatomic, readwrite) NSUInteger bundlesCompacted;
 @property(nonatomic, readwrite) NSUInteger hashFailures;
 @property(nonatomic, readwrite) NSUInteger cloneFailures;
 @property(nonatomic, readwrite) uint64_t logicalBytesScanned;
@@ -601,6 +731,150 @@ void BootstrapExistingApplications(NSURL* root,
 
 @implementation MOSAICCompactStorageResult
 @end
+
+@interface MOSAICCompactStorageStatistics ()
+@property(nonatomic, readwrite) NSUInteger indexedFiles;
+@property(nonatomic, readwrite) NSUInteger exactSharedFiles;
+@property(nonatomic, readwrite) NSUInteger deltaSharedFiles;
+@property(nonatomic, readwrite) uint64_t logicalBytes;
+@property(nonatomic, readwrite) uint64_t estimatedSavedBytes;
+@property(nonatomic, readwrite) uint64_t exactSavedBytes;
+@property(nonatomic, readwrite) uint64_t deltaSavedBytes;
+@property(nonatomic, strong, readwrite, nullable) NSDate* lastMaintenanceAt;
+@end
+
+@implementation MOSAICCompactStorageStatistics
+@end
+
+namespace {
+void CountSharingRecord(NSDictionary* record, MOSAICCompactStorageResult* result) {
+    NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class] ? record[@"sharingMode"] : nil;
+    const uint64_t shared = [record[@"sharedBytes"] unsignedLongLongValue];
+    if (shared == 0) return;
+    result.reusedCompactedFiles += 1;
+    (void)mode;
+    (void)shared;
+}
+
+void CompactBundleWithCatalog(
+    NSURL* bundleURL, NSURL* root,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* anchors,
+    NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families,
+    NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+    NSMutableDictionary<NSString*, NSString*>* verified,
+    MOSAICCompactStorageResult* result) {
+    if (bundleURL == nil || result == nil) return;
+    const NSUInteger beforeShared = result.clonedFiles + result.reusedCompactedFiles;
+    result.bundlesScanned += 1;
+
+    for (NSURL* file in RegularFilesInBundle(bundleURL)) {
+        @autoreleasepool {
+            result.filesScanned += 1;
+            struct stat st{};
+            if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+                result.hashFailures += 1;
+                continue;
+            }
+            const uint64_t nominalSize = static_cast<uint64_t>(st.st_size);
+            result.logicalBytesScanned += nominalSize;
+            if (nominalSize < kMinimumCloneBytes) continue;
+
+            NSString* relative = RelativePathForURL(file, root);
+            if (relative == nil) {
+                result.hashFailures += 1;
+                continue;
+            }
+            uint64_t size = 0;
+            BOOL cacheHit = NO;
+            NSString* digest = DigestForFile(file, relative, records, &size, &cacheHit);
+            if (digest == nil || size != nominalSize) {
+                result.hashFailures += 1;
+                continue;
+            }
+            result.eligibleFiles += 1;
+            result.eligibleBytes += size;
+
+            NSDictionary* sharing = cacheHit ? CurrentSharingRecord(file, relative, records) : nil;
+            if (sharing != nil) {
+                CountSharingRecord(sharing, result);
+                AddAnchor(anchors, digest, relative);
+                AddFamilyAnchor(families, relative, size);
+                verified[relative] = digest;
+                continue;
+            }
+
+            BOOL compacted = NO;
+            NSURL* candidate = VerifiedCandidate(anchors, digest, size, relative,
+                                                  root, verified, records);
+            if (candidate != nil) {
+                NSString* sourceRelative = RelativePathForURL(candidate, root);
+                if (ReplaceFileWithClone(candidate, file)) {
+                    result.clonedFiles += 1;
+                    result.exactClonedFiles += 1;
+                    result.estimatedSavedBytes += size;
+                    NSString* exactGroup = EnsureExactGroup(sourceRelative, records);
+                    MarkSharingRecord(file, relative, digest, @"exact", size, sourceRelative,
+                                      exactGroup, records);
+                    verified[relative] = digest;
+                    compacted = YES;
+                } else {
+                    result.cloneFailures += 1;
+                }
+            }
+            if (!compacted && size >= kMinimumDeltaCloneBytes) {
+                NSURL* similar = SimilarCandidate(families, relative, size, root, file);
+                if (similar != nil) {
+                    NSString* sourceRelative = RelativePathForURL(similar, root);
+                    uint64_t sharedBytes = 0;
+                    if (ReplaceFileWithDeltaClone(similar, file, digest, &sharedBytes)) {
+                        result.clonedFiles += 1;
+                        result.deltaClonedFiles += 1;
+                        result.deltaSharedBytes += sharedBytes;
+                        result.estimatedSavedBytes += sharedBytes;
+                        MarkSharingRecord(file, relative, digest, @"delta", sharedBytes,
+                                          sourceRelative, nil, records);
+                        verified[relative] = digest;
+                        compacted = YES;
+                    } else {
+                        result.cloneFailures += 1;
+                    }
+                }
+            }
+            AddAnchor(anchors, digest, relative);
+            AddFamilyAnchor(families, relative, size);
+        }
+    }
+    if (result.clonedFiles + result.reusedCompactedFiles > beforeShared)
+        result.bundlesCompacted += 1;
+}
+
+NSArray<NSURL*>* InstalledApplicationBundles(NSURL* root) {
+    NSArray* keys = @[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey];
+    NSArray<NSURL*>* children = [NSFileManager.defaultManager contentsOfDirectoryAtURL:root
+        includingPropertiesForKeys:keys options:NSDirectoryEnumerationSkipsHiddenFiles error:nil];
+    NSMutableArray<NSURL*>* bundles = [NSMutableArray array];
+    for (NSURL* child in children) {
+        NSDictionary* values = [child resourceValuesForKeys:keys error:nil];
+        if ([values[NSURLIsDirectoryKey] boolValue] && ![values[NSURLIsSymbolicLinkKey] boolValue] &&
+            [child.pathExtension.lowercaseString isEqualToString:@"app"]) [bundles addObject:child];
+    }
+    [bundles sortUsingComparator:^NSComparisonResult(NSURL* left, NSURL* right) {
+        return [left.lastPathComponent localizedStandardCompare:right.lastPathComponent];
+    }];
+    return bundles;
+}
+
+BOOL RecordIsCurrentAtRelativePath(NSString* relative,
+                                   NSMutableDictionary<NSString*, NSMutableDictionary*>* records,
+                                   NSURL* root) {
+    NSURL* url = URLForRelativePath(relative, root);
+    NSDictionary* record = relative.length > 0 ? records[relative] : nil;
+    if (url == nil || record == nil) return NO;
+    struct stat st{};
+    return lstat(url.fileSystemRepresentation, &st) == 0 && RecordMatchesStat(record, st);
+}
+
+}  // namespace
 
 @implementation MOSAICCompactStorage {
     dispatch_queue_t _queue;
@@ -641,74 +915,19 @@ void BootstrapExistingApplications(NSURL* root,
     __block NSError* operationError = nil;
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
+        NSDate* lastMaintenance = nil;
         NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        NSMutableDictionary<NSString*, NSMutableDictionary*>* records = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families,
+                                                    &records, &lastMaintenance);
         if (families == nil) families = [NSMutableDictionary dictionary];
-        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families);
+        if (records == nil) records = [NSMutableDictionary dictionary];
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
         NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
-
-        for (NSURL* file in RegularFilesInBundle(bundleURL)) {
-            @autoreleasepool {
-                result.filesScanned += 1;
-                struct stat st{};
-                if (lstat(file.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
-                    result.hashFailures += 1;
-                    continue;
-                }
-                const uint64_t nominalSize = static_cast<uint64_t>(st.st_size);
-                result.logicalBytesScanned += nominalSize;
-                if (nominalSize < kMinimumCloneBytes) continue;
-
-                uint64_t size = 0;
-                NSString* digest = SHA256ForRegularFile(file, &size);
-                if (digest == nil || size != nominalSize) {
-                    result.hashFailures += 1;
-                    continue;
-                }
-                result.eligibleFiles += 1;
-                result.eligibleBytes += size;
-                NSString* relative = RelativePathForURL(file, applicationsRoot);
-                if (relative == nil) {
-                    result.hashFailures += 1;
-                    continue;
-                }
-
-                BOOL compacted = NO;
-                NSURL* candidate = VerifiedCandidate(anchors, digest, size, relative,
-                                                     applicationsRoot, verified);
-                if (candidate != nil) {
-                    if (ReplaceFileWithClone(candidate, file)) {
-                        result.clonedFiles += 1;
-                        result.exactClonedFiles += 1;
-                        result.estimatedSavedBytes += size;
-                        verified[relative] = digest;
-                        compacted = YES;
-                    } else {
-                        result.cloneFailures += 1;
-                    }
-                }
-                if (!compacted && size >= kMinimumDeltaCloneBytes) {
-                    NSURL* similar = SimilarCandidate(families, relative, size, applicationsRoot, file);
-                    if (similar != nil) {
-                        uint64_t sharedBytes = 0;
-                        if (ReplaceFileWithDeltaClone(similar, file, digest, &sharedBytes)) {
-                            result.clonedFiles += 1;
-                            result.deltaClonedFiles += 1;
-                            result.deltaSharedBytes += sharedBytes;
-                            result.estimatedSavedBytes += sharedBytes;
-                            verified[relative] = digest;
-                        } else {
-                            result.cloneFailures += 1;
-                        }
-                    }
-                }
-                AddAnchor(anchors, digest, relative);
-                AddFamilyAnchor(families, relative, size);
-            }
-        }
+        CompactBundleWithCatalog(bundleURL, applicationsRoot, anchors, families, records, verified, result);
 
         NSError* indexError = nil;
-        if (!SaveAnchors(anchors, families, applicationsRoot, &indexError)) {
+        if (!SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &indexError)) {
             operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
                 [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
                                            indexError.localizedDescription ?: @"unknown error"]);
@@ -736,13 +955,17 @@ void BootstrapExistingApplications(NSURL* root,
     __block NSError* operationError = nil;
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
+        NSDate* lastMaintenance = nil;
         NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        NSMutableDictionary<NSString*, NSMutableDictionary*>* records = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families,
+                                                    &records, &lastMaintenance);
         if (families == nil) families = [NSMutableDictionary dictionary];
-        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families);
-        RegisterBundle(bundleURL, applicationsRoot, anchors, families);
+        if (records == nil) records = [NSMutableDictionary dictionary];
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+        RegisterBundle(bundleURL, applicationsRoot, anchors, families, records);
         NSError* indexError = nil;
-        saved = SaveAnchors(anchors, families, applicationsRoot, &indexError);
+        saved = SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &indexError);
         if (!saved) operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
             [NSString stringWithFormat:@"The compact-storage index could not be saved: %@",
                                        indexError.localizedDescription ?: @"unknown error"]);
@@ -759,9 +982,13 @@ void BootstrapExistingApplications(NSURL* root,
 
     dispatch_sync(_queue, ^{
         BOOL bootstrapped = NO;
+        NSDate* lastMaintenance = nil;
         NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
-        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families);
+        NSMutableDictionary<NSString*, NSMutableDictionary*>* records = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families,
+                                                    &records, &lastMaintenance);
         if (families == nil) families = [NSMutableDictionary dictionary];
+        if (records == nil) records = [NSMutableDictionary dictionary];
         NSArray<NSString*>* digests = anchors.allKeys.copy;
         for (NSString* digest in digests) {
             NSMutableArray<NSString*>* paths = anchors[digest];
@@ -788,9 +1015,135 @@ void BootstrapExistingApplications(NSURL* root,
             if (owned.count > 0) [paths removeObjectsAtIndexes:owned];
             if (paths.count == 0) [families removeObjectForKey:family];
         }
+        NSArray<NSString*>* recordPaths = records.allKeys.copy;
+        for (NSString* path in recordPaths) {
+            if ([path isEqualToString:bundleRelative] || [path hasPrefix:prefix])
+                [records removeObjectForKey:path];
+        }
         NSError* ignored = nil;
-        SaveAnchors(anchors, families, applicationsRoot, &ignored);
+        SaveAnchors(anchors, families, records, lastMaintenance, applicationsRoot, &ignored);
     });
+}
+
+
+- (MOSAICCompactStorageResult*)compactApplicationsRoot:(NSURL*)applicationsRoot
+                                                 error:(NSError**)error {
+    MOSAICCompactStorageResult* result = [[MOSAICCompactStorageResult alloc] init];
+    BOOL isDirectory = NO;
+    if (applicationsRoot == nil || ResolvedPath(applicationsRoot).length == 0 ||
+        ![NSFileManager.defaultManager fileExistsAtPath:applicationsRoot.path isDirectory:&isDirectory] ||
+        !isDirectory) {
+        if (error != nullptr) *error = StorageError(MOSAICCompactStorageErrorInvalidRoot,
+            @"Compact-storage maintenance requires a valid Applications directory.");
+        return result;
+    }
+
+    __block NSError* operationError = nil;
+    dispatch_sync(_queue, ^{
+        BOOL bootstrapped = NO;
+        NSDate* previousMaintenance = nil;
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
+        NSMutableDictionary<NSString*, NSMutableDictionary*>* records = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families,
+                                                    &records, &previousMaintenance);
+        if (families == nil) families = [NSMutableDictionary dictionary];
+        if (records == nil) records = [NSMutableDictionary dictionary];
+        if (!bootstrapped) BootstrapExistingApplications(applicationsRoot, anchors, families, records);
+
+        NSMutableDictionary<NSString*, NSString*>* verified = [NSMutableDictionary dictionary];
+        for (NSURL* bundle in InstalledApplicationBundles(applicationsRoot)) {
+            CompactBundleWithCatalog(bundle, applicationsRoot, anchors, families, records,
+                                     verified, result);
+        }
+
+        NSError* indexError = nil;
+        if (!SaveAnchors(anchors, families, records, [NSDate date], applicationsRoot, &indexError)) {
+            operationError = StorageError(MOSAICCompactStorageErrorIndexWrite,
+                [NSString stringWithFormat:@"Compact-storage maintenance could not save its catalog: %@",
+                                           indexError.localizedDescription ?: @"unknown error"]);
+        }
+    });
+    if (error != nullptr) *error = operationError;
+    return result;
+}
+
+- (MOSAICCompactStorageStatistics*)statisticsForApplicationsRoot:(NSURL*)applicationsRoot
+                                                           error:(NSError**)error {
+    MOSAICCompactStorageStatistics* statistics = [[MOSAICCompactStorageStatistics alloc] init];
+    BOOL isDirectory = NO;
+    if (applicationsRoot == nil || ResolvedPath(applicationsRoot).length == 0 ||
+        ![NSFileManager.defaultManager fileExistsAtPath:applicationsRoot.path isDirectory:&isDirectory] ||
+        !isDirectory) {
+        if (error != nullptr) *error = StorageError(MOSAICCompactStorageErrorInvalidRoot,
+            @"Compact-storage statistics require a valid Applications directory.");
+        return statistics;
+    }
+
+    dispatch_sync(_queue, ^{
+        BOOL bootstrapped = NO;
+        NSDate* lastMaintenance = nil;
+        NSMutableDictionary<NSString*, NSMutableArray<NSString*>*>* families = nil;
+        NSMutableDictionary<NSString*, NSMutableDictionary*>* records = nil;
+        NSMutableDictionary* anchors = LoadAnchors(applicationsRoot, &bootstrapped, &families,
+                                                    &records, &lastMaintenance);
+        (void)anchors;
+        (void)bootstrapped;
+        (void)families;
+        statistics.lastMaintenanceAt = lastMaintenance;
+        if (records == nil) return;
+
+        NSMutableDictionary<NSString*, NSMutableArray<NSDictionary*>*>* exactGroups =
+            [NSMutableDictionary dictionary];
+        for (NSString* relative in records) {
+            NSDictionary* record = records[relative];
+            NSURL* file = URLForRelativePath(relative, applicationsRoot);
+            struct stat st{};
+            if (file == nil || lstat(file.fileSystemRepresentation, &st) != 0 ||
+                !RecordMatchesStat(record, st)) continue;
+            statistics.indexedFiles += 1;
+            statistics.logicalBytes += [record[@"size"] unsignedLongLongValue];
+
+            NSString* exactGroup = [record[@"exactGroup"] isKindOfClass:NSString.class]
+                ? record[@"exactGroup"] : nil;
+            if (exactGroup.length > 0) {
+                NSMutableArray* members = exactGroups[exactGroup];
+                if (members == nil) {
+                    members = [NSMutableArray array];
+                    exactGroups[exactGroup] = members;
+                }
+                [members addObject:record];
+            }
+
+            NSString* mode = [record[@"sharingMode"] isKindOfClass:NSString.class]
+                ? record[@"sharingMode"] : nil;
+            if (![mode isEqualToString:@"delta"]) continue;
+            const uint64_t shared = [record[@"sharedBytes"] unsignedLongLongValue];
+            NSString* source = [record[@"source"] isKindOfClass:NSString.class] ? record[@"source"] : nil;
+            if (shared == 0 || source.length == 0 ||
+                !RecordIsCurrentAtRelativePath(source, records, applicationsRoot)) continue;
+            statistics.deltaSharedFiles += 1;
+            statistics.deltaSavedBytes += shared;
+        }
+
+        for (NSString* group in exactGroups) {
+            NSArray<NSDictionary*>* members = exactGroups[group];
+            if (members.count < 2) continue;
+            NSString* digest = [members.firstObject[@"digest"] isKindOfClass:NSString.class]
+                ? members.firstObject[@"digest"] : nil;
+            const uint64_t size = [members.firstObject[@"size"] unsignedLongLongValue];
+            if (digest.length != 64 || size == 0) continue;
+            NSUInteger compatibleMembers = 0;
+            for (NSDictionary* member in members) {
+                if ([member[@"digest"] isEqualToString:digest] &&
+                    [member[@"size"] unsignedLongLongValue] == size) compatibleMembers += 1;
+            }
+            if (compatibleMembers < 2) continue;
+            statistics.exactSharedFiles += compatibleMembers - 1;
+            statistics.exactSavedBytes += size * (compatibleMembers - 1);
+        }
+        statistics.estimatedSavedBytes = statistics.exactSavedBytes + statistics.deltaSavedBytes;
+    });
+    return statistics;
 }
 
 @end

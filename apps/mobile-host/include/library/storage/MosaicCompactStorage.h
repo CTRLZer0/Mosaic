@@ -18,6 +18,9 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 @property(nonatomic, readonly) NSUInteger clonedFiles;
 @property(nonatomic, readonly) NSUInteger exactClonedFiles;
 @property(nonatomic, readonly) NSUInteger deltaClonedFiles;
+@property(nonatomic, readonly) NSUInteger reusedCompactedFiles;
+@property(nonatomic, readonly) NSUInteger bundlesScanned;
+@property(nonatomic, readonly) NSUInteger bundlesCompacted;
 @property(nonatomic, readonly) NSUInteger hashFailures;
 @property(nonatomic, readonly) NSUInteger cloneFailures;
 @property(nonatomic, readonly) uint64_t logicalBytesScanned;
@@ -28,6 +31,17 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 /// Bytes kept shared specifically by delta clones after changed ranges were
 /// rewritten copy-on-write. Included in `estimatedSavedBytes`.
 @property(nonatomic, readonly) uint64_t deltaSharedBytes;
+@end
+
+@interface MOSAICCompactStorageStatistics : NSObject
+@property(nonatomic, readonly) NSUInteger indexedFiles;
+@property(nonatomic, readonly) NSUInteger exactSharedFiles;
+@property(nonatomic, readonly) NSUInteger deltaSharedFiles;
+@property(nonatomic, readonly) uint64_t logicalBytes;
+@property(nonatomic, readonly) uint64_t estimatedSavedBytes;
+@property(nonatomic, readonly) uint64_t exactSavedBytes;
+@property(nonatomic, readonly) uint64_t deltaSavedBytes;
+@property(nonatomic, strong, readonly, nullable) NSDate* lastMaintenanceAt;
 @end
 
 @interface MOSAICCompactStorage : NSObject
@@ -52,6 +66,16 @@ FOUNDATION_EXPORT NSErrorDomain const MOSAICCompactStorageErrorDomain;
 /// rebuildable optimization cache; deleting it never affects installed apps.
 - (void)forgetBundleAtURL:(NSURL*)bundleURL
          applicationsRoot:(NSURL*)applicationsRoot;
+
+/// Re-optimizes every installed .app using one catalog transaction. Existing
+/// valid clone records are reused without rehashing or rewriting their files.
+- (MOSAICCompactStorageResult*)compactApplicationsRoot:(NSURL*)applicationsRoot
+                                                 error:(NSError* _Nullable * _Nullable)error;
+
+/// Reads current catalog metrics using filesystem fingerprints only. No file
+/// payload is hashed and no application file is modified by this operation.
+- (MOSAICCompactStorageStatistics*)statisticsForApplicationsRoot:(NSURL*)applicationsRoot
+                                                           error:(NSError* _Nullable * _Nullable)error;
 
 @end
 

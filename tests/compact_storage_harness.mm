@@ -111,6 +111,66 @@ int main(void) {
             URLByAppendingPathComponent:@"index.plist"];
         if (![fm fileExistsAtPath:index.path]) return Fail(@"rebuildable compact index was not written");
 
+        // Maintenance must compact apps that predate compact storage, then become
+        // idempotent: a second pass reuses validated catalog records and does
+        // not replace already-shared files again.
+        NSURL* maintenanceApps = [root URLByAppendingPathComponent:@"MaintenanceApplications" isDirectory:YES];
+        NSURL* oldA = [maintenanceApps URLByAppendingPathComponent:@"OldA.app" isDirectory:YES];
+        NSURL* oldB = [maintenanceApps URLByAppendingPathComponent:@"OldB.app" isDirectory:YES];
+        NSURL* oldC = [maintenanceApps URLByAppendingPathComponent:@"OldC.app" isDirectory:YES];
+        for (NSURL* bundle in @[oldA, oldB, oldC])
+            [fm createDirectoryAtURL:bundle withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL* oldAPayload = [oldA URLByAppendingPathComponent:@"Contents/shared.bin"];
+        NSURL* oldBPayload = [oldB URLByAppendingPathComponent:@"Contents/shared.bin"];
+        NSURL* oldCPayload = [oldC URLByAppendingPathComponent:@"Contents/shared.bin"];
+        for (NSURL* payload in @[oldAPayload, oldBPayload, oldCPayload])
+            [fm createDirectoryAtURL:payload.URLByDeletingLastPathComponent
+          withIntermediateDirectories:YES attributes:nil error:nil];
+        if (!WritePattern(oldAPayload, 1024 * 1024, 47) ||
+            !WritePattern(oldBPayload, 1024 * 1024, 47) ||
+            !WritePattern(oldCPayload, 1024 * 1024, 47)) return Fail(@"unable to create maintenance fixtures");
+        int oldCFD = open(oldCPayload.fileSystemRepresentation, O_WRONLY | O_CLOEXEC);
+        if (oldCFD < 0) return Fail(@"unable to open maintenance delta fixture");
+        memset(patch, 0x6d, sizeof(patch));
+        if (pwrite(oldCFD, patch, sizeof(patch), 256 * 1024) != sizeof(patch)) {
+            close(oldCFD);
+            return Fail(@"unable to patch maintenance delta fixture");
+        }
+        close(oldCFD);
+
+        error = nil;
+        MOSAICCompactStorageResult* maintenance =
+            [storage compactApplicationsRoot:maintenanceApps error:&error];
+        if (error != nil || maintenance.bundlesScanned != 3 || maintenance.clonedFiles < 2 ||
+            maintenance.estimatedSavedBytes < 1500 * 1024)
+            return Fail(@"retroactive maintenance did not compact legacy apps");
+        MOSAICCompactStorageStatistics* stats =
+            [storage statisticsForApplicationsRoot:maintenanceApps error:&error];
+        if (error != nil || stats.indexedFiles < 3 || stats.exactSharedFiles < 1 ||
+            stats.deltaSharedFiles < 1 || stats.estimatedSavedBytes < 1500 * 1024 ||
+            stats.lastMaintenanceAt == nil) return Fail(@"compact storage statistics are incomplete");
+
+        struct stat beforeSecondPass{};
+        if (lstat(oldBPayload.fileSystemRepresentation, &beforeSecondPass) != 0)
+            return Fail(@"unable to stat maintenance payload before idempotence check");
+        MOSAICCompactStorageResult* maintenanceAgain =
+            [storage compactApplicationsRoot:maintenanceApps error:&error];
+        struct stat afterSecondPass{};
+        if (lstat(oldBPayload.fileSystemRepresentation, &afterSecondPass) != 0)
+            return Fail(@"unable to stat maintenance payload after idempotence check");
+        if (error != nil || maintenanceAgain.clonedFiles != 0 || maintenanceAgain.reusedCompactedFiles < 2 ||
+            beforeSecondPass.st_ino != afterSecondPass.st_ino)
+            return Fail(@"second maintenance pass rewrote already-compacted content");
+
+        // Exact lineage accounting must not keep counting a deleted source as
+        // physical savings when it was the only peer left in that clone group.
+        [storage forgetBundleAtURL:oldA applicationsRoot:maintenanceApps];
+        [fm removeItemAtURL:oldA error:nil];
+        MOSAICCompactStorageStatistics* afterDelete =
+            [storage statisticsForApplicationsRoot:maintenanceApps error:&error];
+        if (error != nil || afterDelete.indexedFiles < 2)
+            return Fail(@"statistics did not survive source deletion");
+
         NSURL* migrationApps = [root URLByAppendingPathComponent:@"MigrationApplications" isDirectory:YES];
         NSURL* migrationBundle = [migrationApps URLByAppendingPathComponent:@"Legacy.app" isDirectory:YES];
         [fm createDirectoryAtURL:migrationBundle withIntermediateDirectories:YES attributes:nil error:nil];
