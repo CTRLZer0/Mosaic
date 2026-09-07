@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "MosaicSandboxFastPath.h"
+#include "MosaicSandboxPermissionGate.h"
 
 // Guest Mach-O images import dlopen from libSystem. Mosaic rewrites that
 // dependency to MSys, so this small interposer is the reliable place to map
@@ -72,7 +73,7 @@ static void MosaicObserveDyldImage(const struct mach_header* header, intptr_t sl
     Dl_info info = {0};
     if (dladdr((const void*)header, &info) == 0 ||
         info.dli_fname == NULL || info.dli_fname[0] != '/') return;
-    const char* guestRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    const char* guestRoot = mosaicSandboxConfigValue("MOSAIC_GUEST_BUNDLE_PATH");
     if (guestRoot == NULL || guestRoot[0] != '/' ||
         !mosaicSandboxFastPathWithin(info.dli_fname, guestRoot)) return;
     MosaicLogDynamicLoad("dyld-image", info.dli_fname, info.dli_fname, 0);
@@ -173,9 +174,9 @@ static int MosaicTryGuestRPathFaultIn(const char* reason,
     char suffix[PATH_MAX];
     if (!MosaicExtractMissingRPath(reason, suffix, sizeof(suffix))) return 0;
 
-    const char* guestRoot = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    const char* guestRoot = mosaicSandboxConfigValue("MOSAIC_GUEST_BUNDLE_PATH");
     if (guestRoot == NULL || guestRoot[0] != '/') return 0;
-    const char* runnerFrameworks = getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH");
+    const char* runnerFrameworks = mosaicSandboxConfigValue("MOSAIC_RUNNER_FRAMEWORKS_PATH");
     static const char* guestRoots[] = {
         "Contents/SharedFrameworks",
         "Contents/Frameworks",
@@ -273,23 +274,42 @@ void* dlopen(const char* path, int mode) {
     if (mosaicSandboxResolveGuestRelativePath(path, resolvedGuestPath,
                                               sizeof(resolvedGuestPath))) {
         loadPath = resolvedGuestPath;
+    } else if (mosaicSandboxResolveKnownRelativeLoad(path, resolvedGuestPath,
+                                                     sizeof(resolvedGuestPath))) {
+        // Resolve bare/relative dlopen names only inside known immutable guest,
+        // runner and system roots. This preserves normal desktop lookup idioms
+        // without falling back to dyld's process-global search namespace.
+        loadPath = resolvedGuestPath;
     }
 
     if (path != NULL) MosaicLogDynamicLoad("request", path, loadPath, mode);
 
-    if (!mosaicSandboxFastPathAllowsDynamicLoad(loadPath)) {
-        errno = EPERM;
-        MosaicSetPolicyLoaderError(loadPath);
-        fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
+    if (mosaicSandboxFastPathAuditOnly() &&
+        !mosaicSandboxFastPathWouldAllowDynamicLoad(loadPath)) {
+        fprintf(stderr, "[MosaicSandboxAudit] would deny dlopen: %s\n",
                 loadPath != NULL ? loadPath : "(null)");
         fflush(stderr);
-        if (path != NULL) MosaicLogDynamicLoad("failed", path, loadPath, mode);
-        return NULL;
+        if (path != NULL) MosaicLogDynamicLoad("audit-allow", path, loadPath, mode);
+    }
+
+    if (!mosaicSandboxFastPathAllowsDynamicLoad(loadPath)) {
+        const int userAllowed = loadPath != NULL && loadPath[0] == '/' &&
+            mosaicSandboxPermissionGate("dynamic-load", loadPath);
+        if (!userAllowed) {
+            errno = EPERM;
+            MosaicSetPolicyLoaderError(loadPath);
+            fprintf(stderr, "[MosaicSandbox] denied dlopen outside guest boundary: %s\n",
+                    loadPath != NULL ? loadPath : "(null)");
+            fflush(stderr);
+            if (path != NULL) MosaicLogDynamicLoad("failed", path, loadPath, mode);
+            return NULL;
+        }
+        if (path != NULL) MosaicLogDynamicLoad("permission-allow", path, loadPath, mode);
     }
 
     const char* desktopOpenGLPath = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
     if (loadPath != NULL && strcmp(loadPath, desktopOpenGLPath) == 0) {
-        const char* shimPath = getenv("MOSAIC_OPENGL_SHIM_PATH");
+        const char* shimPath = mosaicSandboxConfigValue("MOSAIC_OPENGL_SHIM_PATH");
         void* handle = (shimPath != NULL && shimPath[0] != '\0')
             ? MosaicNativeDlopenImpl(shimPath, mode | RTLD_GLOBAL)
             : MosaicNativeDlopenImpl(NULL, mode | RTLD_GLOBAL);

@@ -29,8 +29,40 @@
 
 #include <mosaic/process/CommandRuntimeC.h>
 #include "MosaicVirtualTTY.h"
+#include "MosaicSandboxRuntimeConfig.h"
 
 typedef void (*MosaicExitFunction)(int);
+
+typedef int (*MosaicOpenFunction)(const char*, int, ...);
+typedef int (*MosaicCloseFunction)(int);
+typedef int (*MosaicRenameFunction)(const char*, const char*);
+typedef int (*MosaicUnlinkFunction)(const char*);
+typedef ssize_t (*MosaicWriteFunction)(int, const void*, size_t);
+typedef int (*MosaicFsyncFunction)(int);
+
+typedef struct MosaicNativeFileAPI {
+    MosaicOpenFunction open;
+    MosaicCloseFunction close;
+    MosaicRenameFunction rename;
+    MosaicUnlinkFunction unlink;
+    MosaicWriteFunction write;
+    MosaicFsyncFunction fsync;
+} MosaicNativeFileAPI;
+
+static int mosaicResolveNativeFileAPI(MosaicNativeFileAPI* api) {
+    if (api == NULL) return 0;
+    memset(api, 0, sizeof(*api));
+    void* libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
+    if (libSystem == NULL) libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY);
+    if (libSystem == NULL) return 0;
+    api->open = (MosaicOpenFunction)dlsym(libSystem, "open");
+    api->close = (MosaicCloseFunction)dlsym(libSystem, "close");
+    api->rename = (MosaicRenameFunction)dlsym(libSystem, "rename");
+    api->unlink = (MosaicUnlinkFunction)dlsym(libSystem, "unlink");
+    api->write = (MosaicWriteFunction)dlsym(libSystem, "write");
+    api->fsync = (MosaicFsyncFunction)dlsym(libSystem, "fsync");
+    return api->open && api->close && api->rename && api->unlink && api->write && api->fsync;
+}
 
 static MosaicExitFunction mosaicNativeExit(const char* symbol) {
     void* libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_NOLOAD);
@@ -67,7 +99,7 @@ static int mosaicParseUnsignedEnvironment(const char* name, unsigned long long* 
 }
 
 static int mosaicPublishHostedProcessExit(int status) {
-    const char* responsePath = getenv("MOSAIC_RUNNER_RESPONSE_PATH");
+    const char* responsePath = mosaicSandboxConfigValue("MOSAIC_RUNNER_RESPONSE_PATH");
     unsigned long long slot = 0;
     unsigned long long generation = 0;
     if (responsePath == NULL || responsePath[0] != '/' ||
@@ -99,21 +131,25 @@ static int mosaicPublishHostedProcessExit(int status) {
         status, status, slot, generation);
     if (plistLength <= 0 || (size_t)plistLength >= sizeof(plist)) return 0;
 
-    int fd = open(temporaryPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    // responsePath belongs to the runner control-plane, not the guest VFS.
+    // Never route these operations through Mosaic's interposed POSIX surface.
+    MosaicNativeFileAPI nativeFile;
+    if (!mosaicResolveNativeFileAPI(&nativeFile)) return 0;
+    int fd = nativeFile.open(temporaryPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return 0;
     size_t offset = 0;
     while (offset < (size_t)plistLength) {
-        ssize_t written = write(fd, plist + offset, (size_t)plistLength - offset);
+        ssize_t written = nativeFile.write(fd, plist + offset, (size_t)plistLength - offset);
         if (written <= 0) {
-            close(fd);
-            unlink(temporaryPath);
+            nativeFile.close(fd);
+            nativeFile.unlink(temporaryPath);
             return 0;
         }
         offset += (size_t)written;
     }
-    (void)fsync(fd);
-    if (close(fd) != 0 || rename(temporaryPath, responsePath) != 0) {
-        unlink(temporaryPath);
+    (void)nativeFile.fsync(fd);
+    if (nativeFile.close(fd) != 0 || nativeFile.rename(temporaryPath, responsePath) != 0) {
+        nativeFile.unlink(temporaryPath);
         return 0;
     }
     return 1;
@@ -145,7 +181,7 @@ void exit(int status) {
 }
 
 int _NSGetExecutablePath(char* buffer, uint32_t* bufferSize) {
-    const char* guestPath = getenv("MOSAIC_GUEST_EXECUTABLE_PATH");
+    const char* guestPath = mosaicSandboxConfigValue("MOSAIC_GUEST_EXECUTABLE_PATH");
     if (guestPath == NULL || guestPath[0] == '\0') {
         guestPath = "/MosaicGuest.app/Contents/MacOS/MosaicGuest";
     }

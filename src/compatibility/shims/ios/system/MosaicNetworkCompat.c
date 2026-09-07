@@ -21,6 +21,7 @@
 #include <sys/uio.h>
 
 #include <mosaic/process/NetworkPolicyC.h>
+#include "MosaicSandboxRuntimeConfig.h"
 
 typedef int (*MosaicConnectFn)(int, const struct sockaddr*, socklen_t);
 typedef int (*MosaicBindFn)(int, const struct sockaddr*, socklen_t);
@@ -228,7 +229,7 @@ static int mosaicHostnameResolutionAllowed(const char* node, int access) {
 __attribute__((used, visibility("default")))
 int getaddrinfo(const char* node, const char* service, const struct addrinfo* hints,
                 struct addrinfo** result) {
-    const int access = mosaic_network_access_from_string(getenv("MOSAIC_NETWORK_ACCESS"));
+    const int access = mosaic_network_access_from_string(mosaicSandboxConfigValue("MOSAIC_NETWORK_ACCESS"));
     if (!mosaicHostnameResolutionAllowed(node, access)) {
         if (result != NULL) *result = NULL;
         return EAI_NONAME;
@@ -253,7 +254,7 @@ __attribute__((used, visibility("default")))
 int getnameinfo(const struct sockaddr* address, socklen_t length,
                 char* host, socklen_t hostLength, char* service,
                 socklen_t serviceLength, int flags) {
-    const int access = mosaic_network_access_from_string(getenv("MOSAIC_NETWORK_ACCESS"));
+    const int access = mosaic_network_access_from_string(mosaicSandboxConfigValue("MOSAIC_NETWORK_ACCESS"));
     if (!mosaic_network_sockaddr_allowed_for_access(access, address, length, 0)) {
         return EAI_NONAME;
     }
@@ -270,7 +271,7 @@ int getnameinfo(const struct sockaddr* address, socklen_t length,
 
 __attribute__((used, visibility("default")))
 struct hostent* gethostbyname(const char* name) {
-    const int access = mosaic_network_access_from_string(getenv("MOSAIC_NETWORK_ACCESS"));
+    const int access = mosaic_network_access_from_string(mosaicSandboxConfigValue("MOSAIC_NETWORK_ACCESS"));
     if (!mosaicHostnameResolutionAllowed(name, access)) {
         h_errno = HOST_NOT_FOUND;
         return NULL;
@@ -286,7 +287,7 @@ struct hostent* gethostbyname(const char* name) {
 
 __attribute__((used, visibility("default")))
 struct hostent* gethostbyname2(const char* name, int family) {
-    const int access = mosaic_network_access_from_string(getenv("MOSAIC_NETWORK_ACCESS"));
+    const int access = mosaic_network_access_from_string(mosaicSandboxConfigValue("MOSAIC_NETWORK_ACCESS"));
     if (!mosaicHostnameResolutionAllowed(name, access)) {
         h_errno = HOST_NOT_FOUND;
         return NULL;

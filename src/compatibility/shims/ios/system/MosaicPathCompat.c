@@ -24,7 +24,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
+#include <sys/time.h>
 #include <unistd.h>
+
+#include "MosaicSandboxFastPath.h"
+#include "MosaicSandboxPermissionGate.h"
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -32,11 +37,29 @@
 
 static int mosaicPathWithinEnvironmentRoot(const char* path, const char* key) {
     if (path == NULL || path[0] != '/' || key == NULL) return 0;
-    const char* root = getenv(key);
-    if (root == NULL || root[0] != '/') return 0;
-    const size_t length = strlen(root);
-    return strncmp(path, root, length) == 0 &&
-           (path[length] == '\0' || path[length] == '/');
+    const char* root = mosaicSandboxConfigValue(key);
+    return root != NULL && root[0] == '/' && mosaicSandboxFastPathWithin(path, root);
+}
+
+static int mosaicPathWithinEnvironmentRootList(const char* path, const char* key) {
+    if (path == NULL || path[0] != '/' || key == NULL) return 0;
+    const char* roots = mosaicSandboxConfigValue(key);
+    if (roots == NULL || roots[0] == '\0') return 0;
+    const char* cursor = roots;
+    while (*cursor != '\0') {
+        const char* separator = strchr(cursor, ':');
+        const size_t length = separator != NULL
+            ? (size_t)(separator - cursor) : strlen(cursor);
+        if (length > 0 && length < PATH_MAX) {
+            char root[PATH_MAX];
+            memcpy(root, cursor, length);
+            root[length] = '\0';
+            if (root[0] == '/' && mosaicSandboxFastPathWithin(path, root)) return 1;
+        }
+        if (separator == NULL) break;
+        cursor = separator + 1;
+    }
+    return 0;
 }
 
 static int mosaicPathIsNativeRuntime(const char* path) {
@@ -44,9 +67,15 @@ static int mosaicPathIsNativeRuntime(const char* path) {
     // them through the guest VFS would make the sandbox inspect a different
     // object than dyld is about to load and would incorrectly reject signed
     // guest images/providers as being outside their executable boundary.
-    return mosaicPathWithinEnvironmentRoot(path, "MOSAIC_GUEST_BUNDLE_PATH") ||
-           mosaicPathWithinEnvironmentRoot(path, "MOSAIC_RUNNER_FRAMEWORKS_PATH") ||
-           mosaicPathWithinEnvironmentRoot(path, "MOSAIC_SANDBOX_RUNTIME_ROOT");
+    if (mosaicPathWithinEnvironmentRoot(path, "MOSAIC_GUEST_BUNDLE_PATH") ||
+        mosaicPathWithinEnvironmentRoot(path, "MOSAIC_RUNNER_FRAMEWORKS_PATH") ||
+        mosaicPathWithinEnvironmentRoot(path, "MOSAIC_RUNNER_APP_GROUP_PATH") ||
+        mosaicPathWithinEnvironmentRoot(path, "MOSAIC_SANDBOX_RUNTIME_ROOT")) {
+        return 1;
+    }
+    if (!mosaicSandboxFastPathCompatibilityMode()) return 0;
+    return mosaicPathWithinEnvironmentRootList(path, "MOSAIC_SANDBOX_EXTRA_EXEC_ROOTS") ||
+           mosaicPathWithinEnvironmentRootList(path, "MOSAIC_SANDBOX_EXTRA_READ_ROOTS");
 }
 
 static int mosaicPathIsNativeSystem(const char* path) {
@@ -95,12 +124,18 @@ static int mosaicNormalizeGuestAbsolute(const char* path,
     return 1;
 }
 
+static const char* mosaicGuestRoot(void) {
+    const char* root = mosaicSandboxConfigValue("MOSAIC_GUEST_ROOT");
+    if (root == NULL || root[0] != '/') root = mosaicSandboxConfigValue("MOSAIC_CLI_ROOT");
+    return root;
+}
+
 static const char* mosaicTranslatePath(const char* path,
                                        char* storage,
                                        size_t storageCapacity) {
     if (path == NULL || path[0] != '/' || mosaicPathIsNativeSystem(path) ||
         mosaicPathIsNativeRuntime(path)) return path;
-    const char* root = getenv("MOSAIC_CLI_ROOT");
+    const char* root = mosaicGuestRoot();
     if (root == NULL || root[0] != '/') return path;
     const size_t rootLength = strlen(root);
     if (strncmp(path, root, rootLength) == 0 &&
@@ -123,13 +158,25 @@ static const char* mosaicTranslatePath(const char* path,
 
 static const char* mosaicGuestPathFromNative(const char* nativePath) {
     if (nativePath == NULL) return NULL;
-    const char* root = getenv("MOSAIC_CLI_ROOT");
+    const char* root = mosaicGuestRoot();
     if (root == NULL || root[0] != '/') return nativePath;
     const size_t rootLength = strlen(root);
     if (strncmp(nativePath, root, rootLength) != 0 ||
         (nativePath[rootLength] != '\0' && nativePath[rootLength] != '/')) return nativePath;
     const char* guest = nativePath + rootLength;
     return *guest == '\0' ? "/" : guest;
+}
+
+static int mosaicSandboxAuthorizeFilesystem(const char* operation, const char* nativePath) {
+    if (nativePath == NULL || nativePath[0] != '/') return 1;
+    if (mosaicSandboxFastPathDisabled()) return 1;
+    if (mosaicSandboxFastPathWouldAllowFilesystem(nativePath, operation)) return 1;
+    if (mosaicSandboxFastPathAuditOnly()) {
+        fprintf(stderr, "[MosaicSandboxAudit] would deny %s: %s\n", operation, nativePath);
+        fflush(stderr);
+        return 1;
+    }
+    return mosaicSandboxPermissionGate(operation, nativePath);
 }
 
 #define MOSAIC_NATIVE_FN(type, name) \
@@ -157,6 +204,28 @@ typedef int (*MosaicSymlinkFn)(const char*, const char*);
 typedef int (*MosaicLinkFn)(const char*, const char*);
 typedef ssize_t (*MosaicReadlinkFn)(const char*, char*, size_t);
 typedef char* (*MosaicRealpathFn)(const char*, char*);
+typedef __typeof__(&fstatat) MosaicFstatatFn;
+typedef __typeof__(&mkdirat) MosaicMkdirAtFn;
+typedef __typeof__(&unlinkat) MosaicUnlinkAtFn;
+typedef __typeof__(&renameat) MosaicRenameAtFn;
+typedef __typeof__(&faccessat) MosaicFaccessAtFn;
+typedef __typeof__(&readlinkat) MosaicReadlinkAtFn;
+typedef __typeof__(&symlinkat) MosaicSymlinkAtFn;
+typedef __typeof__(&linkat) MosaicLinkAtFn;
+typedef __typeof__(&fchmodat) MosaicFchmodAtFn;
+typedef __typeof__(&utimensat) MosaicUtimensAtFn;
+typedef __typeof__(&mkfifoat) MosaicMkfifoAtFn;
+typedef __typeof__(&fchownat) MosaicFchownAtFn;
+typedef __typeof__(&renamex_np) MosaicRenameXFn;
+typedef __typeof__(&renameatx_np) MosaicRenameAtXFn;
+typedef __typeof__(&truncate) MosaicTruncateFn;
+typedef __typeof__(&utimes) MosaicUtimesFn;
+typedef __typeof__(&lutimes) MosaicLutimesFn;
+typedef __typeof__(&pathconf) MosaicPathconfFn;
+typedef __typeof__(&statfs) MosaicStatfsFn;
+typedef __typeof__(&getattrlist) MosaicGetattrlistFn;
+typedef __typeof__(&getattrlistat) MosaicGetattrlistAtFn;
+typedef __typeof__(&setattrlist) MosaicSetattrlistFn;
 
 MOSAIC_NATIVE_FN(MosaicOpenFn, open)
 MOSAIC_NATIVE_FN(MosaicOpenAtFn, openat)
@@ -176,6 +245,50 @@ MOSAIC_NATIVE_FN(MosaicSymlinkFn, symlink)
 MOSAIC_NATIVE_FN(MosaicLinkFn, link)
 MOSAIC_NATIVE_FN(MosaicReadlinkFn, readlink)
 MOSAIC_NATIVE_FN(MosaicRealpathFn, realpath)
+MOSAIC_NATIVE_FN(MosaicFstatatFn, fstatat)
+MOSAIC_NATIVE_FN(MosaicMkdirAtFn, mkdirat)
+MOSAIC_NATIVE_FN(MosaicUnlinkAtFn, unlinkat)
+MOSAIC_NATIVE_FN(MosaicRenameAtFn, renameat)
+MOSAIC_NATIVE_FN(MosaicFaccessAtFn, faccessat)
+MOSAIC_NATIVE_FN(MosaicReadlinkAtFn, readlinkat)
+MOSAIC_NATIVE_FN(MosaicSymlinkAtFn, symlinkat)
+MOSAIC_NATIVE_FN(MosaicLinkAtFn, linkat)
+MOSAIC_NATIVE_FN(MosaicFchmodAtFn, fchmodat)
+MOSAIC_NATIVE_FN(MosaicUtimensAtFn, utimensat)
+MOSAIC_NATIVE_FN(MosaicMkfifoAtFn, mkfifoat)
+MOSAIC_NATIVE_FN(MosaicFchownAtFn, fchownat)
+MOSAIC_NATIVE_FN(MosaicRenameXFn, renamex_np)
+MOSAIC_NATIVE_FN(MosaicRenameAtXFn, renameatx_np)
+MOSAIC_NATIVE_FN(MosaicTruncateFn, truncate)
+MOSAIC_NATIVE_FN(MosaicUtimesFn, utimes)
+MOSAIC_NATIVE_FN(MosaicLutimesFn, lutimes)
+MOSAIC_NATIVE_FN(MosaicPathconfFn, pathconf)
+MOSAIC_NATIVE_FN(MosaicStatfsFn, statfs)
+MOSAIC_NATIVE_FN(MosaicGetattrlistFn, getattrlist)
+MOSAIC_NATIVE_FN(MosaicGetattrlistAtFn, getattrlistat)
+MOSAIC_NATIVE_FN(MosaicSetattrlistFn, setattrlist)
+
+static const char* mosaicOpenAtPolicyPath(int directoryFD, const char* path,
+                                          char* storage, size_t capacity) {
+    if (path == NULL || storage == NULL || capacity == 0) return NULL;
+    if (path[0] == '/') return mosaicTranslatePath(path, storage, capacity);
+    char base[PATH_MAX];
+    if (directoryFD == AT_FDCWD) {
+        MosaicGetcwdFn nativeGetcwd = mosaic_native_getcwd();
+        if (nativeGetcwd == NULL || nativeGetcwd(base, sizeof(base)) == NULL) return NULL;
+    } else {
+#if defined(F_GETPATH)
+        if (fcntl(directoryFD, F_GETPATH, base) != 0) return NULL;
+#else
+        return NULL;
+#endif
+    }
+    char combined[PATH_MAX];
+    const int count = snprintf(combined, sizeof(combined), "%s/%s", base, path);
+    if (count <= 0 || (size_t)count >= sizeof(combined)) return NULL;
+    if (!mosaicNormalizeGuestAbsolute(combined, storage, capacity)) return NULL;
+    return storage;
+}
 
 __attribute__((used, visibility("default")))
 int open(const char* path, int flags, ...) {
@@ -184,6 +297,10 @@ int open(const char* path, int flags, ...) {
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
     if (actual == NULL) return -1;
+    const int creates = (flags & O_CREAT) != 0;
+    const int writes = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
+    if (creates && !mosaicSandboxAuthorizeFilesystem("create", actual)) return -1;
+    if (!mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", actual)) return -1;
     if ((flags & O_CREAT) != 0) {
         va_list args;
         va_start(args, flags);
@@ -202,6 +319,16 @@ int openat(int directoryFD, const char* path, int flags, ...) {
     const char* actual = path != NULL && path[0] == '/'
         ? mosaicTranslatePath(path, translated, sizeof(translated)) : path;
     if (actual == NULL) return -1;
+    char policyStorage[PATH_MAX];
+    const char* policyPath = mosaicOpenAtPolicyPath(directoryFD, path,
+        policyStorage, sizeof(policyStorage));
+    const int creates = (flags & O_CREAT) != 0;
+    const int writes = (flags & (O_WRONLY | O_RDWR | O_TRUNC | O_APPEND)) != 0;
+    if (!mosaicSandboxFastPathDisabled() && policyPath == NULL) { errno = EPERM; return -1; }
+    if (policyPath != NULL && creates &&
+        !mosaicSandboxAuthorizeFilesystem("create", policyPath)) return -1;
+    if (policyPath != NULL &&
+        !mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", policyPath)) return -1;
     if ((flags & O_CREAT) != 0) {
         va_list args;
         va_start(args, flags);
@@ -218,7 +345,13 @@ FILE* fopen(const char* path, const char* mode) {
     if (native == NULL) { errno = ENOSYS; return NULL; }
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
-    return actual == NULL ? NULL : native(actual, mode);
+    if (actual == NULL) return NULL;
+    const int creates = mode != NULL &&
+        (strchr(mode, 'w') != NULL || strchr(mode, 'a') != NULL);
+    const int writes = creates || (mode != NULL && strchr(mode, '+') != NULL);
+    if (creates && !mosaicSandboxAuthorizeFilesystem("create", actual)) return NULL;
+    if (!mosaicSandboxAuthorizeFilesystem(writes ? "write" : "read", actual)) return NULL;
+    return native(actual, mode);
 }
 
 __attribute__((used, visibility("default")))
@@ -227,28 +360,29 @@ DIR* opendir(const char* path) {
     if (native == NULL) { errno = ENOSYS; return NULL; }
     char translated[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, translated, sizeof(translated));
-    return actual == NULL ? NULL : native(actual);
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("read", actual)) return NULL;
+    return native(actual);
 }
 
-#define MOSAIC_ONE_PATH_WRAPPER(name, type, args, callargs) \
+#define MOSAIC_ONE_PATH_WRAPPER(name, type, args, callargs, permissionOperation) \
     __attribute__((used, visibility("default"))) \
     int name args { \
         type native = mosaic_native_##name(); \
         if (native == NULL) { errno = ENOSYS; return -1; } \
         char translated[PATH_MAX]; \
         const char* actual = mosaicTranslatePath(path, translated, sizeof(translated)); \
-        if (actual == NULL) return -1; \
+        if (actual == NULL || !mosaicSandboxAuthorizeFilesystem(permissionOperation, actual)) return -1; \
         return native callargs; \
     }
 
-MOSAIC_ONE_PATH_WRAPPER(access, MosaicAccessFn, (const char* path, int mode), (actual, mode))
-MOSAIC_ONE_PATH_WRAPPER(chdir, MosaicChdirFn, (const char* path), (actual))
-MOSAIC_ONE_PATH_WRAPPER(stat, MosaicStatFn, (const char* path, struct stat* status), (actual, status))
-MOSAIC_ONE_PATH_WRAPPER(lstat, MosaicLstatFn, (const char* path, struct stat* status), (actual, status))
-MOSAIC_ONE_PATH_WRAPPER(unlink, MosaicUnlinkFn, (const char* path), (actual))
-MOSAIC_ONE_PATH_WRAPPER(mkdir, MosaicMkdirFn, (const char* path, mode_t mode), (actual, mode))
-MOSAIC_ONE_PATH_WRAPPER(rmdir, MosaicRmdirFn, (const char* path), (actual))
-MOSAIC_ONE_PATH_WRAPPER(chmod, MosaicChmodFn, (const char* path, mode_t mode), (actual, mode))
+MOSAIC_ONE_PATH_WRAPPER(access, MosaicAccessFn, (const char* path, int mode), (actual, mode), "metadata")
+MOSAIC_ONE_PATH_WRAPPER(chdir, MosaicChdirFn, (const char* path), (actual), "metadata")
+MOSAIC_ONE_PATH_WRAPPER(stat, MosaicStatFn, (const char* path, struct stat* status), (actual, status), "metadata")
+MOSAIC_ONE_PATH_WRAPPER(lstat, MosaicLstatFn, (const char* path, struct stat* status), (actual, status), "metadata")
+MOSAIC_ONE_PATH_WRAPPER(unlink, MosaicUnlinkFn, (const char* path), (actual), "remove")
+MOSAIC_ONE_PATH_WRAPPER(mkdir, MosaicMkdirFn, (const char* path, mode_t mode), (actual, mode), "mkdir")
+MOSAIC_ONE_PATH_WRAPPER(rmdir, MosaicRmdirFn, (const char* path), (actual), "remove")
+MOSAIC_ONE_PATH_WRAPPER(chmod, MosaicChmodFn, (const char* path, mode_t mode), (actual, mode), "chmod")
 
 __attribute__((used, visibility("default")))
 char* getcwd(char* buffer, size_t size) {
@@ -277,6 +411,8 @@ int rename(const char* from, const char* to) {
     const char* actualFrom = mosaicTranslatePath(from, fromStorage, sizeof(fromStorage));
     const char* actualTo = mosaicTranslatePath(to, toStorage, sizeof(toStorage));
     if (actualFrom == NULL || actualTo == NULL) return -1;
+    if (!mosaicSandboxAuthorizeFilesystem("rename", actualFrom) ||
+        !mosaicSandboxAuthorizeFilesystem("rename", actualTo)) return -1;
     return native(actualFrom, actualTo);
 }
 
@@ -289,6 +425,9 @@ int symlink(const char* target, const char* linkPath) {
         ? mosaicTranslatePath(target, targetStorage, sizeof(targetStorage)) : target;
     const char* actualLink = mosaicTranslatePath(linkPath, linkStorage, sizeof(linkStorage));
     if (actualTarget == NULL || actualLink == NULL) return -1;
+    if (!mosaicSandboxAuthorizeFilesystem("symlink", actualLink)) return -1;
+    if (actualTarget != NULL && actualTarget[0] == '/' &&
+        !mosaicSandboxAuthorizeFilesystem("symlink", actualTarget)) return -1;
     return native(actualTarget, actualLink);
 }
 
@@ -300,6 +439,11 @@ int link(const char* target, const char* linkPath) {
     const char* actualTarget = mosaicTranslatePath(target, targetStorage, sizeof(targetStorage));
     const char* actualLink = mosaicTranslatePath(linkPath, linkStorage, sizeof(linkStorage));
     if (actualTarget == NULL || actualLink == NULL) return -1;
+    // A hard link aliases the same inode. Requiring link authority on the source
+    // prevents a readable/immutable executable from being linked into writable
+    // storage and then modified through the second pathname.
+    if (!mosaicSandboxAuthorizeFilesystem("link", actualTarget) ||
+        !mosaicSandboxAuthorizeFilesystem("link", actualLink)) return -1;
     return native(actualTarget, actualLink);
 }
 
@@ -309,7 +453,7 @@ ssize_t readlink(const char* path, char* buffer, size_t capacity) {
     if (native == NULL) { errno = ENOSYS; return -1; }
     char pathStorage[PATH_MAX], nativeTarget[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, pathStorage, sizeof(pathStorage));
-    if (actual == NULL) return -1;
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return -1;
     const ssize_t count = native(actual, nativeTarget, sizeof(nativeTarget) - 1);
     if (count < 0) return count;
     nativeTarget[count] = '\0';
@@ -329,7 +473,7 @@ char* realpath(const char* path, char* resolved) {
     if (native == NULL) { errno = ENOSYS; return NULL; }
     char storage[PATH_MAX];
     const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
-    if (actual == NULL) return NULL;
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return NULL;
     char nativeResult[PATH_MAX];
     if (native(actual, nativeResult) == NULL) return NULL;
     const char* guest = mosaicGuestPathFromNative(nativeResult);
@@ -338,4 +482,265 @@ char* realpath(const char* path, char* resolved) {
     if (length > PATH_MAX) { errno = ENAMETOOLONG; return NULL; }
     memcpy(resolved, guest, length);
     return resolved;
+}
+static const char* mosaicAtArgument(const char* path, char* storage, size_t capacity) {
+    if (path == NULL) { errno = EFAULT; return NULL; }
+    return path[0] == '/' ? mosaicTranslatePath(path, storage, capacity) : path;
+}
+
+static int mosaicAuthorizeAt(int directoryFD, const char* path, const char* operation) {
+    char policyPath[PATH_MAX];
+    const char* policy = mosaicOpenAtPolicyPath(directoryFD, path, policyPath, sizeof(policyPath));
+    if (policy != NULL) return mosaicSandboxAuthorizeFilesystem(operation, policy);
+    if (mosaicSandboxFastPathDisabled()) return 1;
+    if (mosaicSandboxFastPathAuditOnly()) {
+        fprintf(stderr, "[MosaicSandboxAudit] unresolved dirfd path for %s\n",
+                operation != NULL ? operation : "access");
+        fflush(stderr);
+        return 1;
+    }
+    errno = EPERM;
+    return 0;
+}
+
+__attribute__((used, visibility("default")))
+int fstatat(int directoryFD, const char* path, struct stat* status, int flags) {
+    MosaicFstatatFn native = mosaic_native_fstatat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "read")) return -1;
+    return native(directoryFD, actual, status, flags);
+}
+
+__attribute__((used, visibility("default")))
+int faccessat(int directoryFD, const char* path, int mode, int flags) {
+    MosaicFaccessAtFn native = mosaic_native_faccessat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "read")) return -1;
+    return native(directoryFD, actual, mode, flags);
+}
+
+__attribute__((used, visibility("default")))
+int mkdirat(int directoryFD, const char* path, mode_t mode) {
+    MosaicMkdirAtFn native = mosaic_native_mkdirat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "mkdir")) return -1;
+    return native(directoryFD, actual, mode);
+}
+
+__attribute__((used, visibility("default")))
+int unlinkat(int directoryFD, const char* path, int flags) {
+    MosaicUnlinkAtFn native = mosaic_native_unlinkat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "remove")) return -1;
+    return native(directoryFD, actual, flags);
+}
+
+__attribute__((used, visibility("default")))
+int fchmodat(int directoryFD, const char* path, mode_t mode, int flags) {
+    MosaicFchmodAtFn native = mosaic_native_fchmodat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "chmod")) return -1;
+    return native(directoryFD, actual, mode, flags);
+}
+
+__attribute__((used, visibility("default")))
+int fchownat(int directoryFD, const char* path, uid_t owner, gid_t group, int flags) {
+    MosaicFchownAtFn native = mosaic_native_fchownat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "write")) return -1;
+    return native(directoryFD, actual, owner, group, flags);
+}
+
+__attribute__((used, visibility("default")))
+int mkfifoat(int directoryFD, const char* path, mode_t mode) {
+    MosaicMkfifoAtFn native = mosaic_native_mkfifoat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "create")) return -1;
+    return native(directoryFD, actual, mode);
+}
+
+__attribute__((used, visibility("default")))
+int utimensat(int directoryFD, const char* path, const struct timespec times[2], int flags) {
+    MosaicUtimensAtFn native = mosaic_native_utimensat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "write")) return -1;
+    return native(directoryFD, actual, times, flags);
+}
+
+__attribute__((used, visibility("default")))
+int renameat(int fromFD, const char* from, int toFD, const char* to) {
+    MosaicRenameAtFn native = mosaic_native_renameat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char fromStorage[PATH_MAX], toStorage[PATH_MAX];
+    const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
+    const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
+    if (actualFrom == NULL || actualTo == NULL ||
+        !mosaicAuthorizeAt(fromFD, from, "rename") || !mosaicAuthorizeAt(toFD, to, "rename")) return -1;
+    return native(fromFD, actualFrom, toFD, actualTo);
+}
+
+__attribute__((used, visibility("default")))
+int renameatx_np(int fromFD, const char* from, int toFD, const char* to, unsigned int flags) {
+    MosaicRenameAtXFn native = mosaic_native_renameatx_np();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char fromStorage[PATH_MAX], toStorage[PATH_MAX];
+    const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
+    const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
+    if (actualFrom == NULL || actualTo == NULL ||
+        !mosaicAuthorizeAt(fromFD, from, "rename") || !mosaicAuthorizeAt(toFD, to, "rename")) return -1;
+    return native(fromFD, actualFrom, toFD, actualTo, flags);
+}
+
+__attribute__((used, visibility("default")))
+int renamex_np(const char* from, const char* to, unsigned int flags) {
+    MosaicRenameXFn native = mosaic_native_renamex_np();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char fromStorage[PATH_MAX], toStorage[PATH_MAX];
+    const char* actualFrom = mosaicTranslatePath(from, fromStorage, sizeof(fromStorage));
+    const char* actualTo = mosaicTranslatePath(to, toStorage, sizeof(toStorage));
+    if (actualFrom == NULL || actualTo == NULL ||
+        !mosaicSandboxAuthorizeFilesystem("rename", actualFrom) ||
+        !mosaicSandboxAuthorizeFilesystem("rename", actualTo)) return -1;
+    return native(actualFrom, actualTo, flags);
+}
+
+__attribute__((used, visibility("default")))
+int symlinkat(const char* target, int directoryFD, const char* linkPath) {
+    MosaicSymlinkAtFn native = mosaic_native_symlinkat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char targetStorage[PATH_MAX], linkStorage[PATH_MAX];
+    const char* actualTarget = target != NULL && target[0] == '/'
+        ? mosaicTranslatePath(target, targetStorage, sizeof(targetStorage)) : target;
+    const char* actualLink = mosaicAtArgument(linkPath, linkStorage, sizeof(linkStorage));
+    if (actualTarget == NULL || actualLink == NULL ||
+        !mosaicAuthorizeAt(directoryFD, linkPath, "symlink")) return -1;
+    if (actualTarget[0] == '/' &&
+        !mosaicSandboxAuthorizeFilesystem("symlink", actualTarget)) return -1;
+    return native(actualTarget, directoryFD, actualLink);
+}
+
+__attribute__((used, visibility("default")))
+int linkat(int fromFD, const char* from, int toFD, const char* to, int flags) {
+    MosaicLinkAtFn native = mosaic_native_linkat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char fromStorage[PATH_MAX], toStorage[PATH_MAX];
+    const char* actualFrom = mosaicAtArgument(from, fromStorage, sizeof(fromStorage));
+    const char* actualTo = mosaicAtArgument(to, toStorage, sizeof(toStorage));
+    if (actualFrom == NULL || actualTo == NULL ||
+        !mosaicAuthorizeAt(fromFD, from, "link") || !mosaicAuthorizeAt(toFD, to, "link")) return -1;
+    return native(fromFD, actualFrom, toFD, actualTo, flags);
+}
+
+__attribute__((used, visibility("default")))
+ssize_t readlinkat(int directoryFD, const char* path, char* buffer, size_t capacity) {
+    MosaicReadlinkAtFn native = mosaic_native_readlinkat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX], nativeTarget[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "read")) return -1;
+    const ssize_t count = native(directoryFD, actual, nativeTarget, sizeof(nativeTarget) - 1);
+    if (count < 0) return count;
+    nativeTarget[count] = '\0';
+    const char* guest = nativeTarget[0] == '/' ? mosaicGuestPathFromNative(nativeTarget) : nativeTarget;
+    const size_t length = strlen(guest);
+    const size_t copied = length < capacity ? length : capacity;
+    if (copied != 0) memcpy(buffer, guest, copied);
+    return (ssize_t)copied;
+}
+
+__attribute__((used, visibility("default")))
+int truncate(const char* path, off_t length) {
+    MosaicTruncateFn native = mosaic_native_truncate();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
+    return native(actual, length);
+}
+
+__attribute__((used, visibility("default")))
+int utimes(const char* path, const struct timeval times[2]) {
+    MosaicUtimesFn native = mosaic_native_utimes();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
+    return native(actual, times);
+}
+
+__attribute__((used, visibility("default")))
+int lutimes(const char* path, const struct timeval times[2]) {
+    MosaicLutimesFn native = mosaic_native_lutimes();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
+    return native(actual, times);
+}
+
+__attribute__((used, visibility("default")))
+long pathconf(const char* path, int name) {
+    MosaicPathconfFn native = mosaic_native_pathconf();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return -1;
+    return native(actual, name);
+}
+
+__attribute__((used, visibility("default")))
+int statfs(const char* path, struct statfs* status) {
+    MosaicStatfsFn native = mosaic_native_statfs();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return -1;
+    return native(actual, status);
+}
+
+__attribute__((used, visibility("default")))
+int getattrlist(const char* path, void* attrList, void* attrBuf, size_t attrBufSize, unsigned int options) {
+    MosaicGetattrlistFn native = mosaic_native_getattrlist();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("metadata", actual)) return -1;
+    return native(actual, attrList, attrBuf, attrBufSize, options);
+}
+
+__attribute__((used, visibility("default")))
+int getattrlistat(int directoryFD, const char* path, void* attrList, void* attrBuf,
+                  size_t attrBufSize, unsigned long options) {
+    MosaicGetattrlistAtFn native = mosaic_native_getattrlistat();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicAtArgument(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicAuthorizeAt(directoryFD, path, "metadata")) return -1;
+    return native(directoryFD, actual, attrList, attrBuf, attrBufSize, options);
+}
+
+__attribute__((used, visibility("default")))
+int setattrlist(const char* path, void* attrList, void* attrBuf, size_t attrBufSize, unsigned int options) {
+    MosaicSetattrlistFn native = mosaic_native_setattrlist();
+    if (native == NULL) { errno = ENOSYS; return -1; }
+    char storage[PATH_MAX];
+    const char* actual = mosaicTranslatePath(path, storage, sizeof(storage));
+    if (actual == NULL || !mosaicSandboxAuthorizeFilesystem("write", actual)) return -1;
+    return native(actual, attrList, attrBuf, attrBufSize, options);
 }

@@ -23,6 +23,9 @@ import Darwin
 import Foundation
 import MachO
 
+@_silgen_name("mosaicSandboxFreezeEnvironment")
+private func mosaicSandboxFreezeEnvironment() -> Int32
+
 nonisolated(unsafe) private var mosaicCrashLogFD: Int32 = -1
 nonisolated(unsafe) private var mosaicCrashOld: [Int32: UnsafeMutableRawPointer] = [:]
 private let mosaicCrashSignals: [Int32] = [SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP]
@@ -214,6 +217,16 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
         do {
             let guestArguments = try validatedGuestArguments(request: request)
+            guard let sandboxMode = request["sandboxMode"] as? String,
+                  ["disabled", "audit", "compatible", "strict"].contains(sandboxMode),
+                  let sandboxViolationAction = request["sandboxViolationAction"] as? String,
+                  ["ask", "deny", "allow-audit"].contains(sandboxViolationAction) else {
+                throw runnerError("Configurazione sandbox host non valida.")
+            }
+            let permissionDirectory = groupURL
+                .appendingPathComponent("MosaicRunner/requests", isDirectory: true)
+                .appendingPathComponent(requestID, isDirectory: true)
+                .appendingPathComponent("permissions", isDirectory: true)
             let terminalRequest = request["terminal"] as? [String: NSNumber]
             let terminalColumns = terminalRequest?["columns"]?.uint32Value ?? 0
             let terminalRows = terminalRequest?["rows"]?.uint32Value ?? 0
@@ -251,15 +264,21 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                 }
 
-                // Compatibility experiment: disable Mosaic's additional guest
-                // sandbox for every runner lease. This does not and cannot
-                // disable the iPadOS App Extension sandbox enforced by the OS.
-                // Keep this assignment after guestEnvironment so individual
-                // apps cannot accidentally re-enable the Mosaic policy while
-                // we compare startup behaviour globally.
-                setenv("MOSAIC_SANDBOX_ENABLED", "0", 1)
+                // The host is the authority for Mosaic's optional guest sandbox.
+                // Disabled remains the product default, but an explicit Strict/Compatible/Audit
+                // selection must reach the runner unchanged. Freeze below makes this immutable
+                // before any guest constructor executes.
+                setenv("MOSAIC_SANDBOX_ENABLED", sandboxMode == "disabled" ? "0" : "1", 1)
+                setenv("MOSAIC_SANDBOX_MODE", sandboxMode, 1)
+                setenv("MOSAIC_SANDBOX_VIOLATION_ACTION", sandboxViolationAction, 1)
+                setenv("MOSAIC_SANDBOX_PERMISSION_DIRECTORY", permissionDirectory.path, 1)
+                setenv("MOSAIC_SANDBOX_TRANSPORT_ID", requestID, 1)
 
                 setenv("MOSAIC_RUNNER_APP_GROUP", identity.appGroupIdentifier, 1)
+                // Native runner transports (surfaces, runtime I/O, PTY control) live
+                // in this app-group container and must never be remapped through the
+                // guest VFS once the POSIX compatibility facade is active.
+                setenv("MOSAIC_RUNNER_APP_GROUP_PATH", groupURL.path, 1)
                 setenv("MOSAIC_RUNNER_SLOT", String(identity.slotIndex), 1)
                 setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
                 setenv("MOSAIC_RUNNER_RESPONSE_PATH", responseURL.path, 1)
@@ -466,6 +485,13 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                             startedAt: startedAt,
                             to: responseURL
                         )
+                    }
+
+                    // Freeze every security-sensitive sandbox value before the first
+                    // guest constructor can execute. The guest may mutate environ for
+                    // compatibility, but those writes no longer alter its authority.
+                    guard mosaicSandboxFreezeEnvironment() != 0 else {
+                        throw self.runnerError("Impossibile congelare la configurazione sandbox del runner.")
                     }
 
                     // Match Darwin startup ordering: dyld executes the guest's

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "MosaicSandboxFastPath.h"
+#include "MosaicSandboxPermissionGate.h"
 
 typedef int (*MosaicGuestMain)(int, char**);
 typedef int (*MosaicGuestFaultIn)(const char*);
@@ -116,11 +117,21 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
         return -1;
     }
 
-    if (!mosaicSandboxFastPathAllowsExec(path)) {
-        fprintf(stderr, "[MosaicSandbox] denied execve outside guest boundary: %s\n", path);
+    if (mosaicSandboxFastPathAuditOnly() &&
+        !mosaicSandboxFastPathWouldAllowExec(path)) {
+        fprintf(stderr, "[MosaicSandboxAudit] would deny execve: %s\n", path);
         fflush(stderr);
-        errno = EPERM;
-        return -1;
+    }
+
+    if (!mosaicSandboxFastPathAllowsExec(path)) {
+        if (!mosaicSandboxPermissionGate("execute", path)) {
+            fprintf(stderr, "[MosaicSandbox] denied execve outside guest boundary: %s\n", path);
+            fflush(stderr);
+            errno = EPERM;
+            return -1;
+        }
+        fprintf(stderr, "[MosaicSandbox] user-authorized execve: %s\n", path);
+        fflush(stderr);
     }
 
     if (atomic_exchange(&mosaicExecHandoffInProgress, 1) != 0) {

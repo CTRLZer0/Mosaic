@@ -70,7 +70,7 @@ core::Status buildRunnerEnvironment(const RunnerEnvironmentConfig& config,
                                    "could not encode runner slot identity");
     }
 
-    out.reserve(13);
+    out.reserve(14);
     out.emplace("MOSAIC_RUNNER_SLOT_INDEX", slotIndex);
     out.emplace("MOSAIC_RUNNER_SLOT_GENERATION", generation);
     out.emplace("MOSAIC_RUNNER_EXTENSION_ID", config.lease.extensionIdentifier);
@@ -82,7 +82,11 @@ core::Status buildRunnerEnvironment(const RunnerEnvironmentConfig& config,
     out.emplace("MOSAIC_SANDBOX_RUNTIME_ROOT", config.runtimeRoot);
     out.emplace("MOSAIC_GUEST_FRAME_KEY", config.sessionKey);
     out.emplace("MOSAIC_SANDBOX_ENABLED",
-                config.sandboxMode == SandboxMode::Strict ? "1" : "0");
+                config.sandboxMode == SandboxMode::Disabled ? "0" : "1");
+    out.emplace("MOSAIC_SANDBOX_MODE",
+                config.sandboxMode == SandboxMode::Strict ? "strict" :
+                config.sandboxMode == SandboxMode::Compatible ? "compatible" :
+                config.sandboxMode == SandboxMode::Audit ? "audit" : "disabled");
     out.emplace("MOSAIC_NETWORK_ACCESS", networkAccessName(config.networkAccess));
     return core::Status::ok();
 }

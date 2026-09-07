@@ -46,8 +46,9 @@ int main() {
     require(environment["MOSAIC_RUNNER_SLOT_GENERATION"] ==
                 std::to_string(lease.generation),
             "runner receives its exact lease generation");
-    require(environment["MOSAIC_SANDBOX_ENABLED"] == "1",
-            "strict sandbox is explicitly enabled");
+    require(environment["MOSAIC_SANDBOX_ENABLED"] == "1" &&
+                environment["MOSAIC_SANDBOX_MODE"] == "strict",
+            "strict sandbox mode is explicit in the runner contract");
     require(environment["MOSAIC_NETWORK_ACCESS"] == "local",
             "network capability is immutable runner state");
     require(environment["MOSAIC_GUEST_BUNDLE_PATH"] == config.guestBundlePath,
@@ -62,8 +63,15 @@ int main() {
     config.networkAccess = NetworkAccess::Internet;
     require(static_cast<bool>(buildRunnerEnvironment(config, environment)) &&
                 environment["MOSAIC_SANDBOX_ENABLED"] == "0" &&
+                environment["MOSAIC_SANDBOX_MODE"] == "disabled" &&
                 environment["MOSAIC_NETWORK_ACCESS"] == "internet",
             "developer opt-out and network policy remain explicit in the runner contract");
+
+    config.sandboxMode = SandboxMode::Audit;
+    require(static_cast<bool>(buildRunnerEnvironment(config, environment)) &&
+                environment["MOSAIC_SANDBOX_ENABLED"] == "1" &&
+                environment["MOSAIC_SANDBOX_MODE"] == "audit",
+            "audit mode remains observable without becoming disabled");
 
     std::cout << "mosaic runner environment tests passed\n";
     return 0;

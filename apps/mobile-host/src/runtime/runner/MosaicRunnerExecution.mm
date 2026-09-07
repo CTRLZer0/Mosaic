@@ -17,6 +17,8 @@
 #import "MosaicRunnerSlotCoordinator.h"
 #import "MosaicRunnerTransport.h"
 #import "MosaicLocalization.h"
+#import "MosaicSandboxPermissionBroker.h"
+#import "MosaicSandboxPermissions.h"
 
 extern "C" int32_t mosaic_stikjit_enable_for_process(
     int32_t targetPID, const char* pairingPath,
@@ -96,6 +98,25 @@ BOOL SafeEnvironmentToken(const char* raw, NSString** output) {
     if ([value rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return NO;
     *output = value;
     return YES;
+}
+
+void ProcessSandboxPermissions(NSURL* directory,
+                               NSString* bundleIdentifier,
+                               NSString* applicationName,
+                               NSString* transportID,
+                               NSUInteger slot,
+                               uint64_t generation) {
+    if (directory == nil || bundleIdentifier.length == 0 || transportID.length == 0) return;
+    [[MOSAICSandboxPermissionBroker sharedBroker]
+        processRequestsInDirectory:directory
+        bundleIdentifier:bundleIdentifier
+        applicationName:applicationName ?: bundleIdentifier
+        transportID:transportID runnerSlot:slot runnerGeneration:generation];
+}
+
+void ClearSandboxSession(NSString* transportID) {
+    [[MOSAICSandboxPermissionBroker sharedBroker]
+        clearSessionPermissionsForTransportID:transportID];
 }
 
 void DeliverCompleteOutputLines(NSData* delta,
@@ -190,6 +211,8 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     NSString* requestID = MOSAICRunnerTransportKey(lease.slotIndex, lease.generation);
     NSURL* requestDirectory = [[groupURL URLByAppendingPathComponent:@"MosaicRunner/requests" isDirectory:YES]
         URLByAppendingPathComponent:requestID isDirectory:YES];
+    NSURL* permissionDirectory = [requestDirectory
+        URLByAppendingPathComponent:@"permissions" isDirectory:YES];
     NSURL* responseDirectory = [groupURL URLByAppendingPathComponent:@"MosaicRunner/responses" isDirectory:YES];
     NSURL* responseURL = [responseDirectory
         URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
@@ -198,6 +221,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
 
     NSError* error = nil;
     if (![fileManager createDirectoryAtURL:requestDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![fileManager createDirectoryAtURL:permissionDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
         ![fileManager createDirectoryAtURL:responseDirectory withIntermediateDirectories:YES attributes:nil error:&error]) {
         result.title = MOSAICL(@"runtime.runner.runner_preparation_failed");
         result.message = error.localizedDescription ?: @"Transport slot creation failed.";
@@ -225,6 +249,22 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         return result;
     }
 
+    NSBundle* guestBundle = [NSBundle bundleWithURL:preparedBundle.bundleURL];
+    NSString* guestBundleIdentifier = guestBundle.bundleIdentifier;
+    if (guestBundleIdentifier.length == 0) guestBundleIdentifier = preparedBundle.cacheKey;
+    NSString* guestApplicationName = [guestBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+    if (guestApplicationName.length == 0)
+        guestApplicationName = [guestBundle objectForInfoDictionaryKey:@"CFBundleName"];
+    if (guestApplicationName.length == 0)
+        guestApplicationName = preparedBundle.bundleURL.lastPathComponent.stringByDeletingPathExtension;
+
+    MOSAICSandboxPermissionStore* sandboxStore = MOSAICSandboxPermissionStore.sharedStore;
+    MOSAICSandboxEnforcementMode sandboxMode =
+        [sandboxStore effectiveModeForBundleIdentifier:guestBundleIdentifier];
+    MOSAICSandboxViolationAction sandboxViolationAction = sandboxStore.violationAction;
+    const BOOL sandboxBrokerActive = sandboxMode == MOSAICSandboxEnforcementModeCompatible ||
+        sandboxMode == MOSAICSandboxEnforcementModeStrict;
+
     NSExtensionItem* item = [[NSExtensionItem alloc] init];
     NSMutableDictionary* requestInfo = [@{
         @"requestID" : requestID,
@@ -234,6 +274,9 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         @"bundleCacheKey" : preparedBundle.cacheKey,
         @"executableRelativePath" : preparedBundle.executableRelativePath,
         @"guestArguments" : guestArguments ?: @[],
+        @"sandboxMode" : MOSAICSandboxModeName(sandboxMode),
+        @"sandboxViolationAction" : MOSAICSandboxViolationActionName(sandboxViolationAction),
+        @"sandboxBundleIdentifier" : guestBundleIdentifier,
     } mutableCopy];
     NSDictionary* terminal = [launchOptions[@"terminal"] isKindOfClass:NSDictionary.class]
         ? launchOptions[@"terminal"] : nil;
@@ -291,6 +334,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     BOOL jitActivationStarted = NO;
 
     while ([deadline timeIntervalSinceNow] > 0.0) {
+        if (sandboxBrokerActive) {
+            ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+                guestApplicationName, requestID, lease.slotIndex, lease.generation);
+        }
         NSData* output = [NSData dataWithContentsOfURL:outputURL];
         AppendOutputDelta(output, &outputOffset, outputCarry, &sawFatalSignal, outputHandler);
         response = [NSDictionary dictionaryWithContentsOfURL:responseURL];
@@ -302,6 +349,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
             result.message = @"The runner recorded a fatal signal; output was captured before slot sanitization.";
             result.duration = [[NSDate date] timeIntervalSinceDate:startedAt];
             [fileManager removeItemAtURL:responseURL error:nil];
+            ClearSandboxSession(requestID);
             [fileManager removeItemAtURL:requestDirectory error:nil];
             MOSAICRecycleRunnerLease(lease, outputHandler);
             return result;
@@ -369,6 +417,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                     NSDate* streamDeadline = [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
                     BOOL finalized = NO;
                     while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                        if (sandboxBrokerActive) {
+                            ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+                                guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
+                        }
                         NSData* delta = tail != nil ? [tail readDataToEndOfFile] : nil;
                         if (delta.length > 0) DeliverCompleteOutputLines(delta, outputCarry, nullptr, outputHandler);
                         NSDictionary* state = [NSDictionary dictionaryWithContentsOfURL:responseURL];
@@ -401,6 +453,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                     }
                     [tail closeFile];
                     [fileManager removeItemAtURL:responseURL error:nil];
+                    ClearSandboxSession(requestID);
                     [fileManager removeItemAtURL:requestDirectory error:nil];
                     if (!finalized) {
                         MOSAICGuestLaunchResult* terminalResult = [[MOSAICGuestLaunchResult alloc] init];
@@ -442,6 +495,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         NSDate* lastGrowth = [NSDate date];
                         BOOL finalized = NO;
                         while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                            if (sandboxBrokerActive) {
+                                ProcessSandboxPermissions(permissionDirectory, guestBundleIdentifier,
+                                    guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
+                            }
 #if TARGET_OS_IOS
                             if (!MosaicHostForegroundActive()) {
                                 lastGrowth = [NSDate date];
@@ -510,6 +567,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
 
                         [tail closeFile];
                         [fileManager removeItemAtURL:responseURL error:nil];
+                        ClearSandboxSession(requestID);
                         [fileManager removeItemAtURL:requestDirectory error:nil];
                         if (!finalized) {
                             MOSAICGuestLaunchResult* terminal = [[MOSAICGuestLaunchResult alloc] init];
@@ -566,6 +624,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         : [[NSDate date] timeIntervalSinceDate:startedAt];
     result.exitCode = [response[@"exitCode"] integerValue];
     [fileManager removeItemAtURL:responseURL error:nil];
+    ClearSandboxSession(requestID);
     [fileManager removeItemAtURL:requestDirectory error:nil];
     if (identityMatches) MOSAICRecycleRunnerLease(lease, outputHandler);
     else MOSAICQuarantineRunnerLease(lease, outputHandler,

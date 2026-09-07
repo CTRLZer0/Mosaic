@@ -15,6 +15,9 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/library/sources/MosaicSourceManagementController.mm
     src/library/ui/MosaicAppDetailSheet.mm
 
+    src/security/MosaicSandboxPermissions.mm
+    src/security/MosaicSandboxPermissionBroker.mm
+
     src/compatibility/resources/MosaicCompatibilityResourceSync.mm
     src/compatibility/doctor/MosaicCompatibilityDoctor.mm
     src/compatibility/doctor/MosaicCompatibilityDoctorPickerController.mm
