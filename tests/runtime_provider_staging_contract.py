@@ -33,6 +33,19 @@ def package_archive(entry: str, *, malicious: bool = False) -> bytes:
 
 
 class RuntimeProviderStagingContracts(unittest.TestCase):
+    def test_catalog_workflow_publishes_every_bootstrap_provider(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "runtime-catalog.yml").read_text()
+        expected = {
+            "org.mosaic.runtime.curl": "curl.manifest",
+            "org.mosaic.runtime.posix-tools": "posix-tools.manifest",
+            "org.mosaic.runtime.posix-shell": "posix-shell.manifest",
+            "org.mosaic.runtime.archive-tools": "archive-tools.manifest",
+        }
+        self.assertEqual(set(staging.DEFAULT_PACKAGE_IDS), set(expected))
+        for package_id, manifest in expected.items():
+            self.assertIn(f"--package-id {package_id}", workflow)
+            self.assertIn(f".build/runtime-catalog/{manifest}", workflow)
+
     def test_stages_verified_bootstrap_packages(self) -> None:
         catalog_url = "https://packages.example/catalog.txt"
         catalog_lines = ["catalog_schema=1"]

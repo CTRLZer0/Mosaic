@@ -81,3 +81,6 @@ echo "Archive tools runtime package: $ZIP"
 echo "Version: $VERSION"
 echo "Entry: lib/ArchiveToolsProvider.dylib"
 echo "Commands: tar,unzip,gzip,gunzip"
+# Machine-readable output consumed by runtime-catalog publishing workflows.
+echo "MOSAIC_ARCHIVE_TOOLS_PACKAGE=$ZIP"
+echo "MOSAIC_ARCHIVE_TOOLS_VERSION=$VERSION"
