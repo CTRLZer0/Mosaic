@@ -1,0 +1,229 @@
+/*
+ * Mosaic — Darwin translated bridge ABI catalog.
+ * Copyright (C) 2026 seregonwar and Mosaic contributors.
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+#include <mosaic/exec/DarwinBridgeABI.h>
+
+#include <initializer_list>
+#include <string_view>
+
+namespace mosaic::exec {
+namespace {
+
+using Value = TranslatedBridgeValueClass;
+
+std::string_view canonicalSymbol(std::string_view symbol) {
+    if (!symbol.empty() && symbol.front() == '_') symbol.remove_prefix(1);
+    return symbol;
+}
+
+bool symbolIsAny(std::string_view symbol,
+                 std::initializer_list<std::string_view> candidates) {
+    for (const auto candidate : candidates) {
+        if (symbol == candidate) return true;
+    }
+    return false;
+}
+
+TranslatedBridgeABI cABI(Value result,
+                         std::initializer_list<Value> arguments,
+                         bool variadic = false) {
+    TranslatedBridgeABI abi;
+    if (arguments.size() > abi.arguments.size()) return abi;
+    abi.callingConvention = TranslatedBridgeCallingConvention::DarwinC;
+    abi.result = result;
+    abi.argumentCount = static_cast<uint8_t>(arguments.size());
+    abi.variadic = variadic;
+    size_t index = 0;
+    for (const auto argument : arguments) abi.arguments[index++] = argument;
+    return abi;
+}
+
+TranslatedBridgeABI objcMessageABI() {
+    TranslatedBridgeABI abi;
+    abi.callingConvention =
+        TranslatedBridgeCallingConvention::DarwinObjectiveCMessage;
+    abi.result = Value::Dynamic;
+    abi.argumentCount = 2;
+    abi.arguments[0] = Value::GPR;
+    abi.arguments[1] = Value::GPR;
+    abi.runtimeSignature = true;
+    return abi;
+}
+
+}  // namespace
+
+TranslatedBridgeABI darwinBridgeABIForSymbol(std::string_view symbolName) {
+    const auto symbol = canonicalSymbol(symbolName);
+
+    // Objective-C message sends are intentionally modeled as runtime-signature
+    // transitions. The selector-specific return/argument classes come from
+    // Mosaic's Objective-C ABI catalog rather than a guessed universal prototype.
+    if (symbolIsAny(symbol, {"objc_msgSend", "objc_msgSendSuper", "objc_msgSendSuper2"})) {
+        return objcMessageABI();
+    }
+
+    if (symbol == "strlen") return cABI(Value::GPR, {Value::GPR});
+    if (symbolIsAny(symbol, {"strcmp", "strchr", "strrchr", "strstr", "strcpy",
+                             "strcat"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"strncmp", "memcmp", "strncpy", "strncat", "strlcpy",
+                             "strlcat"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "strdup") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "strndup") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "memcpy" || symbol == "memmove" || symbol == "memset") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "bzero") return cABI(Value::Void, {Value::GPR, Value::GPR});
+
+    if (symbol == "malloc") return cABI(Value::GPR, {Value::GPR});
+    if (symbol == "calloc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "realloc") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbolIsAny(symbol, {"malloc_size", "malloc_good_size"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "posix_memalign") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "free") return cABI(Value::Void, {Value::GPR});
+    if (symbol == "abort") return cABI(Value::Void, {});
+
+    if (symbolIsAny(symbol, {"getpid", "getppid", "getuid", "geteuid", "getgid",
+                             "getegid", "arc4random", "mach_absolute_time",
+                             "mach_continuous_time", "pthread_self", "dlerror",
+                             "dispatch_get_main_queue", "dispatch_group_create"})) {
+        return cABI(Value::GPR, {});
+    }
+    if (symbolIsAny(symbol, {"close", "arc4random_uniform", "getenv", "unsetenv",
+                             "pthread_mutex_lock", "pthread_mutex_unlock",
+                             "pthread_getspecific", "pthread_key_delete", "dlclose",
+                             "_dyld_get_image_name", "_dyld_get_image_header",
+                             "_dyld_get_image_vmaddr_slide", "dispatch_semaphore_create",
+                             "dispatch_semaphore_signal", "os_unfair_lock_trylock"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "read" || symbol == "write") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "open") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR}, true);
+    }
+    if (symbol == "lseek") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "mmap") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "munmap") return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    if (symbol == "mprotect") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "gettimeofday" || symbol == "clock_gettime") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "setenv") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "sysctl") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR,
+                     Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "sysctlbyname") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "mach_timebase_info") return cABI(Value::GPR, {Value::GPR});
+
+    if (symbolIsAny(symbol, {"dlopen", "dlsym"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_getname_np") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_dyld_image_count") return cABI(Value::GPR, {});
+
+    if (symbolIsAny(symbol, {"pthread_setspecific", "pthread_key_create", "pthread_once",
+                             "pthread_join"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "pthread_create") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"dispatch_async", "dispatch_sync", "dispatch_once"})) {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"dispatch_async_f", "dispatch_sync_f", "dispatch_once_f",
+                             "dispatch_group_async", "dispatch_group_notify"})) {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"dispatch_get_global_queue", "dispatch_time",
+                             "dispatch_walltime", "dispatch_semaphore_wait",
+                             "dispatch_group_wait"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "dispatch_queue_create") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"os_unfair_lock_lock", "os_unfair_lock_unlock"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"objc_retain", "objc_autorelease", "objc_retainBlock",
+                             "objc_retainAutorelease", "objc_autoreleaseReturnValue",
+                             "objc_retainAutoreleaseReturnValue",
+                             "objc_retainAutoreleasedReturnValue",
+                             "objc_unsafeClaimAutoreleasedReturnValue"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"objc_release", "objc_destroyWeak", "objc_autoreleasePoolPop",
+                             "objc_registerClassPair", "objc_disposeClassPair",
+                             "_Block_release"})) {
+        return cABI(Value::Void, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"objc_storeWeak", "objc_initWeak"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_storeStrong") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_loadWeakRetained" || symbol == "_Block_copy") {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbol == "objc_autoreleasePoolPush") return cABI(Value::GPR, {});
+    if (symbol == "_Block_object_assign") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "_Block_object_dispose") {
+        return cABI(Value::Void, {Value::GPR, Value::GPR});
+    }
+
+    if (symbolIsAny(symbol, {"sel_registerName", "sel_getName", "objc_getClass",
+                             "objc_lookUpClass", "objc_getMetaClass", "class_getName",
+                             "class_getSuperclass", "object_getClass",
+                             "method_getImplementation", "method_getTypeEncoding"})) {
+        return cABI(Value::GPR, {Value::GPR});
+    }
+    if (symbolIsAny(symbol, {"sel_isEqual", "class_getInstanceMethod"})) {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR});
+    }
+    if (symbol == "objc_allocateClassPair") {
+        return cABI(Value::GPR, {Value::GPR, Value::GPR, Value::GPR});
+    }
+    if (symbol == "class_addMethod") {
+        return cABI(Value::GPR,
+                    {Value::GPR, Value::GPR, Value::GPR, Value::GPR});
+    }
+
+    return {};
+}
+
+}  // namespace mosaic::exec

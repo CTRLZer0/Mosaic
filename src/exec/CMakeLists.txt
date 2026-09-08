@@ -26,6 +26,13 @@ if(MOSAIC_BUILD_TESTS)
     add_test(NAME execution_capability_service_contracts
              COMMAND mosaic_execution_capability_service_test)
 
+    add_executable(mosaic_translated_bridge_abi_test
+        tests/translated_bridge_abi_test.cpp)
+    target_link_libraries(mosaic_translated_bridge_abi_test PRIVATE mosaic::exec)
+    mosaic_enable_warnings(mosaic_translated_bridge_abi_test)
+    add_test(NAME translated_bridge_abi_contracts
+             COMMAND mosaic_translated_bridge_abi_test)
+
     add_executable(mosaic_guest_address_space_test
         tests/guest_address_space_test.cpp)
     target_link_libraries(mosaic_guest_address_space_test PRIVATE mosaic::exec)
