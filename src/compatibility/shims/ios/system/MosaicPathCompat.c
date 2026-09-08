@@ -8,6 +8,8 @@
  *         into MOSAIC_CLI_ROOT while preserving required native iOS system
  *         namespaces. Paths returned to guests are translated back.
  * Changelog:
+ * - 2026-09-07: unify GUI/CLI path translation under MOSAIC_GUEST_ROOT and expand *at coverage.
+ * - 2026-09-07: allow the standard guest VFS to own /etc and /var/run.
  * - 2026-08-29: round-trip getcwd/realpath/readlink and translate symlink targets.
  * - 2026-08-29: initial userland path virtualization.
  */
@@ -78,15 +80,32 @@ static int mosaicPathIsNativeRuntime(const char* path) {
            mosaicPathWithinEnvironmentRootList(path, "MOSAIC_SANDBOX_EXTRA_READ_ROOTS");
 }
 
+static int mosaicEnvironmentFlagEnabled(const char* key) {
+    const char* value = key != NULL ? mosaicSandboxConfigValue(key) : NULL;
+    return value != NULL && value[0] != '\0' && strcmp(value, "0") != 0 &&
+           strcmp(value, "false") != 0 && strcmp(value, "no") != 0;
+}
+
+static int mosaicPathHasPrefix(const char* path, const char* prefix) {
+    const size_t length = strlen(prefix);
+    return strncmp(path, prefix, length) == 0 &&
+           (path[length] == '\0' || path[length] == '/');
+}
+
 static int mosaicPathIsNativeSystem(const char* path) {
     if (path == NULL || path[0] != '/') return 0;
-    static const char* prefixes[] = {
-        "/System", "/usr/lib", "/dev", "/etc", "/private/etc", "/var/run",
+    static const char* alwaysNative[] = {
+        "/System", "/usr/lib", "/dev", "/private/etc",
     };
-    for (size_t index = 0; index < sizeof(prefixes) / sizeof(prefixes[0]); ++index) {
-        const size_t length = strlen(prefixes[index]);
-        if (strncmp(path, prefixes[index], length) == 0 &&
-            (path[length] == '\0' || path[length] == '/')) return 1;
+    for (size_t index = 0; index < sizeof(alwaysNative) / sizeof(alwaysNative[0]); ++index) {
+        if (mosaicPathHasPrefix(path, alwaysNative[index])) return 1;
+    }
+
+    // Legacy runners exposed these paths directly from iOS. A standard Mosaic
+    // guest namespace owns them instead, with Darwin-compatible aliases under
+    // /private. Keep the old behavior unless the launcher explicitly opts in.
+    if (!mosaicEnvironmentFlagEnabled("MOSAIC_GUEST_STANDARD_VFS")) {
+        return mosaicPathHasPrefix(path, "/etc") || mosaicPathHasPrefix(path, "/var/run");
     }
     return 0;
 }

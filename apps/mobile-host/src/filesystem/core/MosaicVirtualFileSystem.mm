@@ -5,6 +5,7 @@
  *
  * Module: curated Finder/Terminal namespace over Mosaic-owned storage only.
  * Changelog:
+ * - 2026-09-07: provision a Darwin/Unix guest namespace with a persistent configurable home.
  * - 2026-08-29: back the VFS with the dedicated File Provider app group.
  * - 2026-08-29: resolve symlinks at mount boundaries and protect mount roots.
  * - 2026-08-28: initial implementation.
@@ -14,6 +15,7 @@
 #import "MosaicLibrary.h"
 #import "../../../../src/platform/ios/MosaicSharedVFSStorage.h"
 #import "MosaicLocalization.h"
+#import "MosaicTerminalPreferences.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -32,6 +34,8 @@ static NSString* const kVFSSharedName = @"Shared";
 @property(nonatomic, readwrite, strong) NSURL* applicationsURL;
 @property(nonatomic, readwrite, strong) NSURL* appDataURL;
 @property(nonatomic, readwrite, strong) NSURL* sharedURL;
+@property(nonatomic, readwrite, copy) NSString* guestUsername;
+@property(nonatomic, readwrite, strong) NSURL* guestHomeURL;
 @end
 
 @implementation MosaicVirtualFileSystem
@@ -97,7 +101,255 @@ static NSString* const kVFSSharedName = @"Shared";
                   trustError.localizedDescription ?: @"bundle CA vuoto");
         }
     }
+
+    [self refreshGuestNamespace];
     return self;
+}
+
+- (BOOL)ensureDirectoryAtURL:(NSURL*)url {
+    NSError* error = nil;
+    BOOL ok = [NSFileManager.defaultManager createDirectoryAtURL:url
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:&error];
+    if (!ok) {
+        NSLog(@"[MosaicVFS] impossibile creare %@: %@",
+              url.path, error.localizedDescription ?: @"errore sconosciuto");
+    }
+    return ok;
+}
+
+- (BOOL)ensureManagedTextAtURL:(NSURL*)url contents:(NSString*)contents {
+    if (url == nil || contents == nil) return NO;
+    NSData* desired = [contents dataUsingEncoding:NSUTF8StringEncoding];
+    NSData* current = [NSData dataWithContentsOfURL:url];
+    if ([current isEqualToData:desired]) return YES;
+    NSError* error = nil;
+    if (![desired writeToURL:url options:NSDataWritingAtomic error:&error]) {
+        NSLog(@"[MosaicVFS] impossibile aggiornare %@: %@",
+              url.path, error.localizedDescription ?: @"errore sconosciuto");
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)ensureManagedExecutableAtURL:(NSURL*)url contents:(NSString*)contents {
+    if (![self ensureManagedTextAtURL:url contents:contents]) return NO;
+    NSError* error = nil;
+    if (![NSFileManager.defaultManager setAttributes:@{ NSFilePosixPermissions: @0555 }
+                                               ofItemAtPath:url.path
+                                                     error:&error]) {
+        NSLog(@"[MosaicVFS] impossibile rendere eseguibile %@: %@",
+              url.path, error.localizedDescription ?: @"errore sconosciuto");
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)ensureManagedSymlinkAtURL:(NSURL*)link destination:(NSString*)destination {
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSError* linkError = nil;
+    NSString* existing = [fm destinationOfSymbolicLinkAtPath:link.path error:&linkError];
+    if (existing != nil) {
+        if ([existing isEqualToString:destination]) return YES;
+        if (![fm removeItemAtURL:link error:&linkError]) {
+            NSLog(@"[MosaicVFS] impossibile aggiornare il symlink %@: %@",
+                  link.path, linkError.localizedDescription ?: @"errore sconosciuto");
+            return NO;
+        }
+    } else if ([fm fileExistsAtPath:link.path]) {
+        // Never replace a real user-created node with a compatibility alias.
+        return YES;
+    }
+
+    linkError = nil;
+    if (![fm createSymbolicLinkAtPath:link.path withDestinationPath:destination error:&linkError]) {
+        NSLog(@"[MosaicVFS] impossibile creare il symlink %@ -> %@: %@",
+              link.path, destination, linkError.localizedDescription ?: @"errore sconosciuto");
+        return NO;
+    }
+    return YES;
+}
+
+- (void)refreshGuestNamespace {
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSURL* root = self.backingRootURL;
+    if (root == nil) return;
+
+    NSString* username = MOSAICGuestUsername();
+    NSURL* metadata = [root URLByAppendingPathComponent:@".mosaic" isDirectory:YES];
+    NSURL* profileMarker = [metadata URLByAppendingPathComponent:@"guest-username" isDirectory:NO];
+    [self ensureDirectoryAtURL:metadata];
+
+    NSString* previous = [NSString stringWithContentsOfURL:profileMarker
+                                                   encoding:NSUTF8StringEncoding error:nil];
+    previous = [previous stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (previous.length > 0) previous = MOSAICNormalizeTerminalUsername(previous);
+
+    NSArray<NSString*>* systemDirectories = @[
+        @"Library/Application Support", @"Library/Caches", @"Library/Preferences",
+        @"Library/Logs", @"Library/Frameworks", @"Library/Fonts", @"Library/LaunchAgents",
+        @"Users", @"home", @"Volumes", @"Network", @"cores", @"mnt",
+        @"private/etc/paths.d", @"private/tmp", @"private/var/tmp",
+        @"private/var/log", @"private/var/run", @"private/var/db", @"private/var/folders",
+        @"private/var/root", @"private/var/empty", @"private/var/spool",
+        @"usr/bin", @"usr/sbin", @"usr/share", @"usr/include",
+        @"usr/local/bin", @"usr/local/sbin", @"usr/local/lib", @"usr/local/share",
+        @"usr/local/include", @"usr/local/etc", @"usr/local/var", @"usr/local/opt",
+        @"usr/local/Cellar", @"bin", @"sbin", @"opt",
+        @"opt/homebrew/bin", @"opt/homebrew/sbin", @"opt/homebrew/lib",
+        @"opt/homebrew/share", @"opt/homebrew/include", @"opt/homebrew/etc", @"opt/homebrew/var",
+        @"opt/local/bin", @"opt/local/sbin", @"opt/local/lib", @"opt/local/share", @"opt/local/etc"
+    ];
+    for (NSString* relative in systemDirectories) {
+        [self ensureDirectoryAtURL:[root URLByAppendingPathComponent:relative isDirectory:YES]];
+    }
+
+    // Materialize process-runtime primitives so ordinary POSIX discovery
+    // (stat/access/X_OK) sees the same commands that the broker can execute.
+    // The file is only a namespace marker: spawn/exec is intercepted and
+    // dispatched by CommandRuntime, never executed by the iOS kernel.
+    NSDictionary<NSString*, NSString*>* virtualSystemExecutables = @{
+        @"usr/bin/sandbox-exec": @"MOSAIC_VIRTUAL_EXECUTABLE\nsandbox-exec\n",
+    };
+    for (NSString* relative in virtualSystemExecutables) {
+        [self ensureManagedExecutableAtURL:[root URLByAppendingPathComponent:relative isDirectory:NO]
+                                  contents:virtualSystemExecutables[relative]];
+    }
+
+    // Reproduce Darwin's userland aliases without exposing the host iOS roots.
+    [self ensureManagedSymlinkAtURL:[root URLByAppendingPathComponent:@"etc"] destination:@"private/etc"];
+    [self ensureManagedSymlinkAtURL:[root URLByAppendingPathComponent:@"tmp"] destination:@"private/tmp"];
+    [self ensureManagedSymlinkAtURL:[root URLByAppendingPathComponent:@"var"] destination:@"private/var"];
+    [self ensureManagedSymlinkAtURL:[root URLByAppendingPathComponent:@"Users/Shared"] destination:@"../Shared"];
+
+    NSURL* etc = [root URLByAppendingPathComponent:@"private/etc" isDirectory:YES];
+    NSString* passwd = [NSString stringWithFormat:
+        @"# Generated by Mosaic. Guest account identity.\n"
+         "root:*:0:0:System Administrator:/var/root:/bin/sh\n"
+         "daemon:*:1:1:System Services:/var/root:/usr/bin/false\n"
+         "nobody:*:-2:-2:Unprivileged User:/var/empty:/usr/bin/false\n"
+         "%@:*:501:20:Mosaic Guest User:/Users/%@:/bin/mosaic-sh\n", username, username];
+    NSString* group = [NSString stringWithFormat:
+        @"# Generated by Mosaic. Guest group database.\n"
+         "wheel:*:0:root\n"
+         "daemon:*:1:root\n"
+         "staff:*:20:root,%@\n"
+         "admin:*:80:root,%@\n", username, username];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"passwd"] contents:passwd];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"group"] contents:group];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"hosts"]
+                        contents:@"## Mosaic guest hosts\n127.0.0.1 localhost\n::1 localhost\n"];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"shells"]
+                        contents:@"/bin/sh\n/bin/bash\n/bin/mosaic-sh\n"];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"paths"]
+                        contents:@"/usr/local/bin\n/opt/homebrew/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n"];
+    [self ensureManagedTextAtURL:[etc URLByAppendingPathComponent:@"profile"]
+                        contents:@"# Mosaic guest system profile\nexport PATH=\"/usr/local/bin:/opt/homebrew/bin:/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH\"\n"];
+
+    NSURL* users = [root URLByAppendingPathComponent:@"Users" isDirectory:YES];
+    NSURL* newHome = [users URLByAppendingPathComponent:username isDirectory:YES];
+    if (previous.length > 0 && ![previous isEqualToString:username]) {
+        NSURL* oldHome = [users URLByAppendingPathComponent:previous isDirectory:YES];
+        BOOL oldExists = [fm fileExistsAtPath:oldHome.path];
+        BOOL newExists = [fm fileExistsAtPath:newHome.path];
+        if (oldExists && !newExists) {
+            NSError* renameError = nil;
+            if (![fm moveItemAtURL:oldHome toURL:newHome error:&renameError]) {
+                NSLog(@"[MosaicVFS] impossibile rinominare la home guest %@ -> %@: %@",
+                      previous, username, renameError.localizedDescription ?: @"errore sconosciuto");
+            }
+        } else if (oldExists && newExists) {
+            NSLog(@"[MosaicVFS] entrambe le home guest %@ e %@ esistono; nessun dato verrà sovrascritto",
+                  previous, username);
+        }
+        NSURL* oldLinuxHome = [[root URLByAppendingPathComponent:@"home" isDirectory:YES]
+            URLByAppendingPathComponent:previous isDirectory:NO];
+        NSString* oldLink = [fm destinationOfSymbolicLinkAtPath:oldLinuxHome.path error:nil];
+        if (oldLink != nil) [fm removeItemAtURL:oldLinuxHome error:nil];
+    }
+
+    [self ensureDirectoryAtURL:newHome];
+    self.guestUsername = username;
+    self.guestHomeURL = newHome;
+
+    NSArray<NSString*>* visibleFileDirectories = @[
+        @"Desktop", @"Downloads", @"Movies", @"Music", @"Pictures", @"Projects"
+    ];
+    for (NSString* name in visibleFileDirectories) {
+        [self ensureDirectoryAtURL:[self.filesURL URLByAppendingPathComponent:name isDirectory:YES]];
+    }
+
+    NSDictionary<NSString*, NSString*>* homeAliases = @{
+        @"Documents": @"../../Files",
+        @"Desktop": @"../../Files/Desktop",
+        @"Downloads": @"../../Files/Downloads",
+        @"Movies": @"../../Files/Movies",
+        @"Music": @"../../Files/Music",
+        @"Pictures": @"../../Files/Pictures",
+        @"Projects": @"../../Files/Projects",
+        @"Public": @"../../Shared",
+    };
+    for (NSString* name in homeAliases) {
+        [self ensureManagedSymlinkAtURL:[newHome URLByAppendingPathComponent:name]
+                            destination:homeAliases[name]];
+    }
+
+    NSArray<NSString*>* homeDirectories = @[
+        @"Applications", @"Sites",
+        @"Library/Application Support", @"Library/Caches", @"Library/Preferences",
+        @"Library/Logs", @"Library/Saved Application State", @"Library/Containers",
+        @"Library/Developer", @"Library/LaunchAgents"
+    ];
+    for (NSString* relative in homeDirectories) {
+        [self ensureDirectoryAtURL:[newHome URLByAppendingPathComponent:relative isDirectory:YES]];
+    }
+
+    // Before the full namespace existed, /Files was both / and HOME. Preserve
+    // those installations by aliasing legacy dot-directories into the new home.
+    NSArray<NSURL*>* legacyChildren = [fm contentsOfDirectoryAtURL:self.filesURL
+                                        includingPropertiesForKeys:nil
+                                                           options:NSDirectoryEnumerationSkipsSubdirectoryDescendants
+                                                             error:nil] ?: @[];
+    for (NSURL* child in legacyChildren) {
+        NSString* name = child.lastPathComponent;
+        if (![name hasPrefix:@"."] || [name isEqualToString:@".mosaic"]) continue;
+        NSURL* homeChild = [newHome URLByAppendingPathComponent:name isDirectory:YES];
+        if (![fm fileExistsAtPath:homeChild.path] &&
+            [fm destinationOfSymbolicLinkAtPath:homeChild.path error:nil] == nil) {
+            [self ensureManagedSymlinkAtURL:homeChild
+                                destination:[@"../../Files" stringByAppendingPathComponent:name]];
+        }
+    }
+
+    for (NSString* relative in @[ @".config", @".cache", @".local/bin", @".local/share", @".local/state" ]) {
+        [self ensureDirectoryAtURL:[newHome URLByAppendingPathComponent:relative isDirectory:YES]];
+    }
+    NSURL* ssh = [newHome URLByAppendingPathComponent:@".ssh" isDirectory:YES];
+    if ([self ensureDirectoryAtURL:ssh]) {
+        [fm setAttributes:@{ NSFilePosixPermissions: @0700 } ofItemAtPath:ssh.path error:nil];
+    }
+
+    NSURL* linuxHome = [[root URLByAppendingPathComponent:@"home" isDirectory:YES]
+        URLByAppendingPathComponent:username isDirectory:NO];
+    [self ensureManagedSymlinkAtURL:linuxHome
+                        destination:[@"../Users" stringByAppendingPathComponent:username]];
+
+    // Keep old absolute installer paths working while $HOME moves to /Users/<user>.
+    for (NSString* name in @[ @".local", @".config", @".cache", @".codex", @".cargo", @".opencode", @".deno", @".bun" ]) {
+        NSURL* homeNode = [newHome URLByAppendingPathComponent:name];
+        BOOL homeExists = [fm fileExistsAtPath:homeNode.path] ||
+                          [fm destinationOfSymbolicLinkAtPath:homeNode.path error:nil] != nil;
+        if (!homeExists) continue;
+        NSURL* rootAlias = [root URLByAppendingPathComponent:name];
+        [self ensureManagedSymlinkAtURL:rootAlias
+                            destination:[[[@"Users" stringByAppendingPathComponent:username]
+                                stringByAppendingPathComponent:name] copy]];
+    }
+
+    NSString* markerText = [username stringByAppendingString:@"\n"];
+    [markerText writeToURL:profileMarker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [self notifyChange];
 }
 
 - (NSError*)errorWithCode:(NSInteger)code description:(NSString*)description {
@@ -137,11 +389,16 @@ static NSString* const kVFSSharedName = @"Shared";
 
 - (BOOL)isMountRootVirtualPath:(NSString*)path {
     NSString* normalized = [self normalizedVirtualPath:path];
-    return [normalized isEqualToString:@"/Applications"] ||
-           [normalized isEqualToString:@"/Files"] ||
-           [normalized isEqualToString:@"/AppData"] ||
-           [normalized isEqualToString:@"/Shared"] ||
-           [normalized isEqualToString:@"/"];
+    static NSSet<NSString*>* protectedRoots;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        protectedRoots = [NSSet setWithArray:@[
+            @"/", @"/Applications", @"/Files", @"/AppData", @"/Shared",
+            @"/Users", @"/Library", @"/private", @"/usr", @"/bin", @"/sbin",
+            @"/opt", @"/home", @"/etc", @"/tmp", @"/var", @"/Volumes"
+        ]];
+    });
+    return [protectedRoots containsObject:normalized];
 }
 
 - (nullable NSURL*)mountedRootForVirtualPath:(NSString*)path
@@ -171,9 +428,16 @@ static NSString* const kVFSSharedName = @"Shared";
     if ([normalized isEqualToString:@"/"]) {
         if (relative != NULL) *relative = @"";
         if (kind != NULL) *kind = MosaicVFSLocationKindRoot;
-        return nil;
+        return self.backingRootURL;
     }
-    return nil;
+
+    // Runtime-only Darwin/Unix namespace. These locations deliberately do not
+    // appear as top-level entries in Mosaic Files, but Foundation, terminal and
+    // guest applications all resolve them through the same backing root.
+    NSString* suffix = [normalized substringFromIndex:1];
+    if (relative != NULL) *relative = suffix;
+    if (kind != NULL) *kind = MosaicVFSLocationKindOther;
+    return self.backingRootURL;
 }
 
 - (NSURL* _Nullable)backingURLForVirtualPath:(NSString*)virtualPath error:(NSError**)error {
@@ -213,6 +477,13 @@ static NSString* const kVFSSharedName = @"Shared";
             ? [candidate substringFromIndex:rootPath.length] : @"";
         return [mount[@"prefix"] stringByAppendingString:suffix];
     }
+    if ([self url:resolvedCandidate isContainedByURL:self.backingRootURL]) {
+        NSString* rootPath = [self resolvedURL:self.backingRootURL].path;
+        NSString* candidate = resolvedCandidate.path;
+        NSString* suffix = candidate.length > rootPath.length
+            ? [candidate substringFromIndex:rootPath.length] : @"";
+        return suffix.length > 0 ? suffix : @"/";
+    }
     return nil;
 }
 
@@ -251,9 +522,10 @@ static NSString* const kVFSSharedName = @"Shared";
     NSString* normalized = [self normalizedVirtualPath:virtualPath];
     if ([normalized isEqualToString:@"/"] || [normalized isEqualToString:@"/Applications"] ||
         [normalized hasPrefix:@"/Applications/"]) return NO;
-    return [normalized isEqualToString:@"/Files"] || [normalized hasPrefix:@"/Files/"] ||
-           [normalized isEqualToString:@"/AppData"] || [normalized hasPrefix:@"/AppData/"] ||
-           [normalized isEqualToString:@"/Shared"] || [normalized hasPrefix:@"/Shared/"];
+    // The remaining guest namespace is Mosaic-owned storage. Individual
+    // top-level roots are protected from rename/removal separately, while their
+    // contents remain writable for package managers, IDEs and desktop apps.
+    return YES;
 }
 
 - (MosaicVFSNode*)nodeForURL:(NSURL*)url virtualPath:(NSString*)path kind:(MosaicVFSLocationKind)kind {

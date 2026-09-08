@@ -5,6 +5,7 @@
  *
  * Module: first-class desktop terminal over CommandRuntime and Mosaic VFS.
  * Changelog:
+ * - 2026-09-07: use the full Mosaic VFS root and the configurable guest home.
  * - 2026-08-29: provide a bounded HTTPS curl bootstrap until the full package is ACTIVE.
  * - 2026-08-29: bootstrap ACTIVE runtime/tool packages into the terminal registry.
  * - 2026-08-29: replace the bottom command field with native inline terminal editing.
@@ -368,6 +369,7 @@ private:
 @property(nonatomic, assign) NSInteger terminalColumns;
 @property(nonatomic, assign) NSInteger terminalRows;
 @property(nonatomic, assign) BOOL commandRunning;
+@property(nonatomic, assign) BOOL pendingGuestIdentityRefresh;
 - (void)insertKeyboardAccessoryText:(NSString*)text;
 @end
 
@@ -429,6 +431,67 @@ private:
     _runtimePackageFingerprint = bootstrap.failures.empty() ? fingerprint : std::string{};
 }
 
+- (void)configureGuestEnvironmentResetCWD:(BOOL)resetCWD {
+    MosaicVirtualFileSystem* vfs = MosaicVirtualFileSystem.sharedFileSystem;
+    [vfs refreshGuestNamespace];
+
+    _environment.root = std::filesystem::path(vfs.backingRootURL.path.UTF8String ?: "");
+    if (resetCWD || _environment.cwd.empty()) {
+        _environment.cwd = std::filesystem::path(vfs.guestHomeURL.path.UTF8String ?: "");
+    }
+
+    NSString* guestUsername = vfs.guestUsername.length > 0 ? vfs.guestUsername : MOSAICGuestUsername();
+    NSString* guestHome = [@"/Users" stringByAppendingPathComponent:guestUsername];
+    std::string guestHomeUTF8 = guestHome.UTF8String ?: "/Users/admin";
+
+    _environment.variables.clear();
+    _environment.variables["HOME"] = guestHomeUTF8;
+    _environment.variables["PWD"] = guestHomeUTF8;
+    _environment.variables["USER"] = guestUsername.UTF8String ?: "admin";
+    _environment.variables["LOGNAME"] = guestUsername.UTF8String ?: "admin";
+    _environment.variables["PATH"] =
+        guestHomeUTF8 + "/.local/bin:" + guestHomeUTF8 + "/.opencode/bin:" +
+        guestHomeUTF8 + "/.deno/bin:" + guestHomeUTF8 + "/.bun/bin:" +
+        guestHomeUTF8 + "/.cargo/bin:" + guestHomeUTF8 + "/go/bin:" +
+        "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+    _environment.variables["SHELL"] = "/bin/mosaic-sh";
+    _environment.variables["TMPDIR"] = "/tmp";
+    _environment.variables["TERM"] = "xterm-256color";
+    _environment.variables["COLORTERM"] = "truecolor";
+    _environment.variables["XDG_CONFIG_HOME"] = guestHomeUTF8 + "/.config";
+    _environment.variables["XDG_CACHE_HOME"] = guestHomeUTF8 + "/.cache";
+    _environment.variables["XDG_DATA_HOME"] = guestHomeUTF8 + "/.local/share";
+    _environment.variables["XDG_STATE_HOME"] = guestHomeUTF8 + "/.local/state";
+    _environment.variables["MOSAIC_VFS"] = "1";
+    _environment.variables["MOSAIC_VFS_MOUNT"] = "/";
+    _environment.variables["MOSAIC_GUEST_STANDARD_VFS"] = "1";
+
+    const std::string guestCABundle = "/Files/.mosaic/ssl/ca-bundle.pem";
+    _environment.variables["SSL_CERT_FILE"] = guestCABundle;
+    _environment.variables["CODEX_CA_CERTIFICATE"] = guestCABundle;
+    _environment.variables["NODE_EXTRA_CA_CERTS"] = guestCABundle;
+    _environment.variables["REQUESTS_CA_BUNDLE"] = guestCABundle;
+    _environment.variables["CURL_CA_BUNDLE"] = guestCABundle;
+    _environment.variables["GIT_SSL_CAINFO"] = guestCABundle;
+}
+
+- (void)guestUsernameDidChange:(NSNotification*)notification {
+    (void)notification;
+    if (self.commandRunning) {
+        self.pendingGuestIdentityRefresh = YES;
+        return;
+    }
+    [self configureGuestEnvironmentResetCWD:YES];
+    [self.terminalSurface feedText:@"\r\n"];
+    [self appendPrompt];
+}
+
+- (void)applyPendingGuestIdentityRefreshIfNeeded {
+    if (!self.pendingGuestIdentityRefresh || self.commandRunning) return;
+    self.pendingGuestIdentityRefresh = NO;
+    [self configureGuestEnvironmentResetCWD:YES];
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
@@ -441,6 +504,7 @@ private:
     self.terminalColumns = 80;
     self.terminalRows = 24;
     self.commandRunning = NO;
+    self.pendingGuestIdentityRefresh = NO;
 
     _limits.maxCommandBytes = 64 * 1024;
     _limits.maxInputBytes = 8 * 1024 * 1024;
@@ -449,58 +513,7 @@ private:
     _limits.maxCommands = 64;
     [self reloadInstalledRuntimePackagesIfNeeded];
 
-    // Do not point CommandRuntime at the app's Documents directory. The native
-    // terminal is a Mosaic system tool, but it still follows the curated VFS
-    // boundary: its shell root is the writable /Files mount and cannot walk to
-    // hidden mobile-host storage with `cd ..` or a symlink.
-    MosaicVirtualFileSystem* vfs = MosaicVirtualFileSystem.sharedFileSystem;
-    _environment.root = std::filesystem::path(vfs.filesURL.path.UTF8String ?: "");
-    _environment.cwd = _environment.root;
-    _environment.variables["HOME"] = "/";
-    _environment.variables["PWD"] = "/";
-    // Cover the conventional per-user binary roots used by standalone CLI
-    // installers. This avoids tool-specific shell-profile hacks while keeping
-    // normal POSIX command discovery semantics.
-    _environment.variables["PATH"] =
-        "/.local/bin:/.opencode/bin:/.deno/bin:/.bun/bin:/.cargo/bin:/go/bin:"
-        "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-    _environment.variables["SHELL"] = "/bin/mosaic-sh";
-    _environment.variables["TMPDIR"] = "/tmp";
-    _environment.variables["TERM"] = "xterm-256color";
-    _environment.variables["MOSAIC_VFS"] = "1";
-    _environment.variables["MOSAIC_VFS_MOUNT"] = "/Files";
-
-    // iPadOS does not let third-party runtimes enumerate the system root
-    // certificates as PEM. Mosaic publishes the signed build-time Apple root
-    // snapshot at this stable guest path. Standard TLS stacks and popular CLI
-    // runtimes honor one or more of these variables.
-    const std::string guestCABundle = "/.mosaic/ssl/ca-bundle.pem";
-    _environment.variables["SSL_CERT_FILE"] = guestCABundle;
-    _environment.variables["CODEX_CA_CERTIFICATE"] = guestCABundle;
-    _environment.variables["NODE_EXTRA_CA_CERTS"] = guestCABundle;
-    _environment.variables["REQUESTS_CA_BUNDLE"] = guestCABundle;
-    _environment.variables["CURL_CA_BUNDLE"] = guestCABundle;
-    _environment.variables["GIT_SSL_CAINFO"] = guestCABundle;
-
-    // The terminal uses the writable VFS mount as its command root instead of
-    // UserlandEnvironmentProfile. Provision the POSIX temporary directory here
-    // so mktemp and installers can rely on the standard /tmp contract.
-    std::error_code temporaryError;
-    std::filesystem::create_directories(_environment.root / "tmp", temporaryError);
-    if (temporaryError) {
-        NSLog(@"[MosaicTerminal] impossibile preparare /tmp: %s",
-              temporaryError.message().c_str());
-    }
-
-    // `$HOME/.local/bin` is the conventional per-user install location used by
-    // modern Unix CLI installers. Keep it available in every Mosaic terminal
-    // without depending on shell-specific profile startup semantics.
-    std::error_code userBinError;
-    std::filesystem::create_directories(_environment.root / ".local/bin", userBinError);
-    if (userBinError) {
-        NSLog(@"[MosaicTerminal] impossibile preparare /.local/bin: %s",
-              userBinError.message().c_str());
-    }
+    [self configureGuestEnvironmentResetCWD:YES];
 
     self.terminalSurface = [[MosaicTerminalSurface alloc] initWithFrame:CGRectZero];
     self.terminalSurface.host = self;
@@ -516,6 +529,10 @@ private:
                                            selector:@selector(browserDidDismiss:)
                                                name:MosaicBrowserDidDismissNotification
                                              object:MosaicBrowserService.sharedService];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(guestUsernameDidChange:)
+                                               name:MOSAICTerminalUsernameDidChangeNotification
+                                             object:nil];
     [self refreshKeyboardAccessory];
 
     NSLayoutConstraint* bottomConstraint = nil;
@@ -985,17 +1002,19 @@ private:
     std::filesystem::path root = std::filesystem::weakly_canonical(_environment.root, error);
     error.clear();
     std::filesystem::path cwd = std::filesystem::weakly_canonical(_environment.cwd, error);
-    if (error || root.empty() || cwd.empty()) return @"/Files";
+    if (error || root.empty() || cwd.empty()) return MOSAICGuestHomePath();
     std::filesystem::path relative = cwd.lexically_relative(root);
-    std::string guest = "/Files";
-    if (!relative.empty() && relative != ".") guest += "/" + relative.generic_string();
-    return [NSString stringWithUTF8String:guest.c_str()] ?: @"/Files";
+    std::string guest = "/";
+    if (!relative.empty() && relative != ".") guest += relative.generic_string();
+    return [NSString stringWithUTF8String:guest.c_str()] ?: MOSAICGuestHomePath();
 }
 
 - (NSString*)promptPWD {
     NSString* pwd = [self guestPWD];
-    if ([pwd isEqualToString:@"/Files"]) return @"~";
-    if ([pwd hasPrefix:@"/Files/"]) return [@"~" stringByAppendingString:[pwd substringFromIndex:@"/Files".length]];
+    NSString* home = MOSAICGuestHomePath();
+    if ([pwd isEqualToString:home]) return @"~";
+    NSString* prefix = [home stringByAppendingString:@"/"];
+    if ([pwd hasPrefix:prefix]) return [@"~/" stringByAppendingString:[pwd substringFromIndex:prefix.length]];
     return pwd;
 }
 
@@ -1076,6 +1095,7 @@ private:
                 if (self == nil) return;
                 [self appendRawText:[errorText stringByAppendingString:@"\n[exit 74]\n"]];
                 self.commandRunning = NO;
+                [self applyPendingGuestIdentityRefreshIfNeeded];
                 [self appendPrompt];
                 [self focusInput];
             });
@@ -1161,6 +1181,7 @@ private:
                 [self appendRawText:[NSString stringWithFormat:@"[exit %d]\n", exitCode]];
             }
             self.commandRunning = NO;
+            [self applyPendingGuestIdentityRefreshIfNeeded];
             [self appendPrompt];
             [self focusInput];
         });

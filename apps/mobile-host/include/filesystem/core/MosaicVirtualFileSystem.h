@@ -5,6 +5,7 @@
  *
  * Module: curated Finder/Terminal namespace over Mosaic-owned storage only.
  * Changelog:
+ * - 2026-09-07: add a standard Darwin/Unix guest namespace and configurable guest home.
  * - 2026-08-29: expose safe empty-file creation for the native file explorer.
  * - 2026-08-28: initial implementation.
  */
@@ -49,6 +50,12 @@ typedef NS_ENUM(NSInteger, MosaicVFSLocationKind) {
 @property(nonatomic, readonly) NSURL* applicationsURL;
 @property(nonatomic, readonly) NSURL* appDataURL;
 @property(nonatomic, readonly) NSURL* sharedURL;
+@property(nonatomic, readonly, copy) NSString* guestUsername;
+@property(nonatomic, readonly) NSURL* guestHomeURL;
+
+/// Reconciles the standard guest namespace with the current guest username.
+/// Renaming the username preserves the existing home directory when possible.
+- (void)refreshGuestNamespace;
 
 - (NSArray<MosaicVFSNode*>*)rootNodes;
 - (NSArray<MosaicVFSNode*>*)childrenAtVirtualPath:(NSString*)virtualPath

@@ -231,7 +231,8 @@ bool applyContext(NSDictionary* context, NSString* bundlePath, NSString* invocat
         return false;
     }
 
-    setenv("MOSAIC_CLI_ROOT", root.fileSystemRepresentation, 1);
+    setenv("MOSAIC_GUEST_ROOT", root.fileSystemRepresentation, 1);
+    setenv("MOSAIC_CLI_ROOT", root.fileSystemRepresentation, 1); // legacy provider ABI alias
     setenv("MOSAIC_CLI_CWD", cwd.fileSystemRepresentation, 1);
     setenv("MOSAIC_GUEST_EXECUTABLE_PATH", identity.UTF8String, 1);
     if (chdir(cwd.fileSystemRepresentation) != 0) {
