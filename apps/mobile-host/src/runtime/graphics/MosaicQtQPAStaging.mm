@@ -6,10 +6,12 @@
  * Module: exact-minor qcocoa substitution using packaged Mosaic QPA facades.
  */
 #import "MosaicQtQPAStaging.h"
+#import "MosaicQtQPAResolver.h"
 #import "MosaicLocalization.h"
 
 #include <mosaic/compatibility/QtPlatformBackend.h>
 
+#import <CommonCrypto/CommonDigest.h>
 #include <CoreFoundation/CFByteOrder.h>
 #include <mach-o/fat.h>
 #include <mach-o/loader.h>
@@ -22,6 +24,7 @@
 #include <string>
 #include <string_view>
 #include <strings.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -32,6 +35,16 @@ static NSError* StagingError(NSInteger code, NSString* message) {
     return [NSError errorWithDomain:@"dev.mosaic.qt-qpa-staging"
                                code:code
                            userInfo:@{NSLocalizedDescriptionKey: message ?: MOSAICL(@"errors.qt_qpa_staging")}];
+}
+
+static NSString* SHA256Hex(NSData* data) {
+    if (data == nil) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString* result = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger index = 0; index < CC_SHA256_DIGEST_LENGTH; ++index)
+        [result appendFormat:@"%02x", digest[index]];
+    return result;
 }
 
 static NSData* ARM64Slice(NSData* file) {
@@ -158,6 +171,8 @@ static bool PathIdentifiesQCocoa(NSString* path) {
     return utf8 != nullptr && mosaic::compatibility::isQtCocoaPlatformPluginPath(utf8);
 }
 
+static NSArray<NSURL*>* CocoaPlatformPlugins(NSURL* bundleURL);
+
 static std::optional<QtVersion> DetectGuestQtVersion(NSURL* bundleURL) {
     NSFileManager* fileManager = NSFileManager.defaultManager;
     NSDirectoryEnumerator<NSURL*>* enumerator = [fileManager
@@ -183,7 +198,105 @@ static std::optional<QtVersion> DetectGuestQtVersion(NSURL* bundleURL) {
             return version;
         if (!linkedVersion.has_value()) linkedVersion = version;
     }
-    return linkedVersion;
+    if (linkedVersion.has_value()) return linkedVersion;
+
+    // Some packaged desktop applications keep Qt under nested Resources/lib
+    // trees whose metadata does not enumerate reliably through FileProvider/VFS.
+    // qcocoa itself links against QtCore/QtGui with the exact current_version,
+    // so use the plugin Mach-O as authoritative fallback evidence.
+    for (NSURL* pluginURL in CocoaPlatformPlugins(bundleURL)) {
+        NSData* plugin = [NSData dataWithContentsOfURL:pluginURL options:NSDataReadingMappedIfSafe error:nil];
+        NSData* image = plugin != nil ? ARM64Slice(plugin) : nil;
+        const auto version = image != nil ? QtCoreVersionFromMachO(image) : std::nullopt;
+        if (version.has_value()) return version;
+    }
+    return std::nullopt;
+}
+
+static bool DataContainsASCII(NSData* data, std::string_view needle) {
+    if (data == nil || needle.empty() || data.length < needle.size()) return false;
+    const auto* begin = static_cast<const uint8_t*>(data.bytes);
+    const auto* end = begin + data.length;
+    return std::search(begin, end, needle.begin(), needle.end()) != end;
+}
+
+static NSData* QtGuiImageNearCocoaPlugin(NSURL* pluginURL) {
+    if (pluginURL == nil) return nil;
+    NSFileManager* fileManager = NSFileManager.defaultManager;
+    NSArray<NSString*>* dylibNames = @[
+        @"libQt6Gui.dylib", @"libQt6Gui.6.dylib",
+        @"libQt6Gui.6.11.dylib", @"libQt6Gui.6.10.dylib",
+        @"libQt6Gui.6.9.dylib", @"libQt6Gui.6.8.dylib",
+        @"libQt6Gui.6.7.dylib", @"libQt6Gui.6.6.dylib",
+        @"libQt6Gui.6.5.dylib"
+    ];
+    NSURL* cursor = [pluginURL URLByDeletingLastPathComponent];
+    for (NSUInteger depth = 0; cursor != nil && depth < 7; ++depth) {
+        NSMutableArray<NSURL*>* candidates = [NSMutableArray array];
+        for (NSString* name in dylibNames) {
+            [candidates addObject:[cursor URLByAppendingPathComponent:name]];
+            [candidates addObject:[[cursor URLByAppendingPathComponent:@"lib" isDirectory:YES]
+                                   URLByAppendingPathComponent:name]];
+        }
+        NSURL* frameworks = [cursor URLByAppendingPathComponent:@"Frameworks" isDirectory:YES];
+        [candidates addObject:[[[frameworks URLByAppendingPathComponent:@"QtGui.framework" isDirectory:YES]
+                                URLByAppendingPathComponent:@"Versions/A" isDirectory:YES]
+                               URLByAppendingPathComponent:@"QtGui"]];
+        [candidates addObject:[[frameworks URLByAppendingPathComponent:@"QtGui.framework" isDirectory:YES]
+                               URLByAppendingPathComponent:@"QtGui"]];
+        for (NSURL* candidate in candidates) {
+            if (![fileManager fileExistsAtPath:candidate.path]) continue;
+            NSData* file = [NSData dataWithContentsOfURL:candidate options:NSDataReadingMappedIfSafe error:nil];
+            NSData* image = file != nil ? ARM64Slice(file) : nil;
+            if (DataContainsASCII(image, "QPlatformIntegration")) return image;
+        }
+        NSURL* parent = [cursor URLByDeletingLastPathComponent];
+        if (parent == nil || [parent.path isEqualToString:cursor.path]) break;
+        cursor = parent;
+    }
+    return nil;
+}
+
+static NSData* DetectGuestQtGuiImage(NSURL* bundleURL) {
+    NSDirectoryEnumerator<NSURL*>* enumerator = [NSFileManager.defaultManager
+        enumeratorAtURL:bundleURL
+ includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey]
+                    options:NSDirectoryEnumerationSkipsHiddenFiles
+               errorHandler:^BOOL(NSURL*, NSError*) { return YES; }];
+    for (NSURL* url in enumerator) {
+        NSString* name = url.lastPathComponent.lowercaseString;
+        if (![name containsString:@"qtgui"] && ![url.path.lowercaseString containsString:@"qtgui.framework"]) continue;
+        NSNumber* regular = nil;
+        NSNumber* symbolic = nil;
+        [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+        [url getResourceValue:&symbolic forKey:NSURLIsSymbolicLinkKey error:nil];
+        if (!regular.boolValue || symbolic.boolValue) continue;
+        NSData* image = ARM64Slice([NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil]);
+        if (DataContainsASCII(image, "QPlatformIntegration")) return image;
+    }
+    for (NSURL* pluginURL in CocoaPlatformPlugins(bundleURL)) {
+        NSData* image = QtGuiImageNearCocoaPlugin(pluginURL);
+        if (image != nil) return image;
+    }
+    return nil;
+}
+
+static NSArray<NSString*>* DetectDisabledQPAFeatures(NSURL* bundleURL) {
+    NSData* qtGui = DetectGuestQtGuiImage(bundleURL);
+    if (qtGui == nil) return nil;
+    const std::pair<NSString*, std::string_view> probes[] = {
+        {@"vulkan", "createPlatformVulkanInstance"},
+        {@"opengl", "createPlatformOpenGLContext"},
+        {@"clipboard", "QPlatformIntegration9clipboard"},
+        {@"draganddrop", "QPlatformIntegration4drag"},
+        {@"accessibility", "QPlatformIntegration13accessibility"},
+        {@"sessionmanager", "createPlatformSessionManager"},
+    };
+    NSMutableArray<NSString*>* disabled = [NSMutableArray array];
+    for (const auto& probe : probes) {
+        if (!DataContainsASCII(qtGui, probe.second)) [disabled addObject:probe.first];
+    }
+    return disabled;
 }
 
 static NSArray<NSURL*>* CocoaPlatformPlugins(NSURL* bundleURL) {
@@ -282,14 +395,12 @@ static BOOL CopyFacade(NSURL* facade, NSURL* destination, NSError** error) {
 
 NSData* MOSAICQtQPAReplacementForGuestDylib(NSData* guestDylib,
                                              NSString* guestPath,
+                                             NSURL* guestBundleURL,
                                              NSString** diagnostic) {
     if (guestDylib == nil) return nil;
     const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
     if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
                                 strcasecmp(disabled, "true") == 0)) {
-        // Explicit diagnostic opt-out intentionally keeps qcocoa. Returning no
-        // diagnostic distinguishes that policy from an unavailable ABI facade,
-        // which guest preparation treats as a fatal integration error.
         if (diagnostic != nullptr) *diagnostic = nil;
         return nil;
     }
@@ -297,75 +408,78 @@ NSData* MOSAICQtQPAReplacementForGuestDylib(NSData* guestDylib,
     NSData* image = ARM64Slice(guestDylib);
     if (image == nil || (!PathIdentifiesQCocoa(guestPath) && !IsQCocoaMachO(image))) return nil;
     const auto version = QtCoreVersionFromMachO(image);
-    if (!version.has_value()) {
-        if (diagnostic != nullptr) *diagnostic = @"qcocoa QtCore version could not be proven";
+    if (!version.has_value() || mosaic::compatibility::qtQpaFamily(*version).empty()) {
+        if (diagnostic != nullptr) *diagnostic = @"qcocoa Qt ABI family could not be proven or is unsupported";
         return nil;
     }
-
-    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
+    NSArray<NSString*>* features = DetectDisabledQPAFeatures(guestBundleURL);
+    if (features == nil) {
+        if (diagnostic != nullptr) *diagnostic = @"guest QtGui QPA feature fingerprint could not be proven";
+        return nil;
+    }
     NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
         version->major, version->minor, version->patch];
-    if (!plan.supportedFamily) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"Qt %@ has no explicit Mosaic QPA ABI family", versionText];
-        return nil;
-    }
-    if (!plan.packagedFacadeAvailable) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"Qt %@ requires unpackaged Mosaic QPA family %s", versionText, plan.family.c_str()];
-        return nil;
-    }
-
-    NSData* facade = FacadeBytesForPlan(plan);
-    if (facade == nil) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"packaged Mosaic QPA family %s has no valid arm64 image", plan.family.c_str()];
-        return nil;
-    }
-    if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-        @"Qt %@ -> native Mosaic QPA %s", versionText, plan.family.c_str()];
+    NSError* resolutionError = nil;
+    NSData* facade = MOSAICResolveQtQPA(versionText, features, diagnostic, &resolutionError);
+    if (facade == nil && diagnostic != nullptr)
+        *diagnostic = resolutionError.localizedDescription ?: @"matching Mosaic QPA is unavailable";
     return facade;
 }
 
 NSData* MOSAICQtQPAReplacementForGuestBundle(NSURL* guestBundleURL,
                                               NSString** diagnostic) {
     if (guestBundleURL == nil) return nil;
-    const char* disabled = std::getenv("MOSAIC_QT_QPA_DISABLE");
-    if (disabled != nullptr && (std::strcmp(disabled, "1") == 0 ||
-                                strcasecmp(disabled, "true") == 0)) {
-        if (diagnostic != nullptr) *diagnostic = nil;
-        return nil;
-    }
-
     const auto version = DetectGuestQtVersion(guestBundleURL);
+    NSArray<NSString*>* features = DetectDisabledQPAFeatures(guestBundleURL);
     if (!version.has_value()) {
-        if (diagnostic != nullptr) *diagnostic = @"guest QtCore version could not be proven";
+        if (diagnostic != nullptr) *diagnostic = @"guest Qt version could not be proven from QtCore/qcocoa";
         return nil;
     }
-
-    const auto plan = mosaic::compatibility::planQtPlatformBackend(*version, PackagedFamilies());
+    if (features == nil) {
+        if (diagnostic != nullptr) *diagnostic = @"guest QtGui feature fingerprint could not be proven";
+        return nil;
+    }
+    if (mosaic::compatibility::qtQpaFamily(*version).empty()) {
+        if (diagnostic != nullptr) *diagnostic = @"guest Qt version has no supported Mosaic QPA ABI family";
+        return nil;
+    }
     NSString* versionText = [NSString stringWithFormat:@"%u.%u.%u",
         version->major, version->minor, version->patch];
-    if (!plan.supportedFamily) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"Qt %@ has no explicit Mosaic QPA ABI family", versionText];
-        return nil;
-    }
-    if (!plan.packagedFacadeAvailable) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"Qt %@ requires unpackaged Mosaic QPA family %s", versionText, plan.family.c_str()];
-        return nil;
+    NSError* resolutionError = nil;
+    NSData* facade = MOSAICResolveQtQPA(versionText, features, diagnostic, &resolutionError);
+    if (facade == nil && diagnostic != nullptr)
+        *diagnostic = resolutionError.localizedDescription ?: @"matching Mosaic QPA is unavailable";
+    return facade;
+}
+
+NSString* MOSAICQtQPACompatibilityIdentityForGuestBundle(NSURL* guestBundleURL,
+                                                               NSString** diagnostic) {
+    if (guestBundleURL == nil || CocoaPlatformPlugins(guestBundleURL).count == 0) {
+        if (diagnostic != nullptr) *diagnostic = @"guest has no Cocoa QPA plugin";
+        return @"qpa:none";
     }
 
-    NSData* facade = FacadeBytesForPlan(plan);
+    NSString* resolutionDiagnostic = nil;
+    NSData* facade = MOSAICQtQPAReplacementForGuestBundle(guestBundleURL, &resolutionDiagnostic);
     if (facade == nil) {
-        if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-            @"packaged Mosaic QPA family %s has no valid arm64 image", plan.family.c_str()];
+        if (diagnostic != nullptr)
+            *diagnostic = resolutionDiagnostic ?: @"compatible Qt QPA could not be resolved";
         return nil;
     }
-    if (diagnostic != nullptr) *diagnostic = [NSString stringWithFormat:
-        @"Qt %@ -> refreshed native Mosaic QPA %s", versionText, plan.family.c_str()];
-    return facade;
+    const auto version = DetectGuestQtVersion(guestBundleURL);
+    NSArray<NSString*>* disabled = DetectDisabledQPAFeatures(guestBundleURL);
+    NSString* profile = disabled.count == 0
+        ? @"standard"
+        : (disabled.count == 1
+            ? [NSString stringWithFormat:@"%@-off", disabled.firstObject]
+            : [@"off-" stringByAppendingString:[disabled componentsJoinedByString:@"-"]]);
+    NSString* versionText = version.has_value()
+        ? [NSString stringWithFormat:@"%u.%u.%u", version->major, version->minor, version->patch]
+        : @"unknown";
+    NSString* identity = [NSString stringWithFormat:@"qpa:%@:%@:%@",
+        versionText, profile, SHA256Hex(facade)];
+    if (diagnostic != nullptr) *diagnostic = resolutionDiagnostic;
+    return identity;
 }
 
 BOOL MOSAICStageQtPlatformBackend(NSURL* guestBundleURL,

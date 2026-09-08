@@ -73,6 +73,7 @@ fragment float4 mosaic_fragment(
 @property(nonatomic, assign) BOOL deferredPresentationScheduled;
 @property(nonatomic, assign) BOOL renderSubmissionInFlight;
 @property(nonatomic, assign) BOOL renderRequestedWhileInFlight;
+@property(nonatomic, assign) BOOL texturePresentationScheduled;
 @end
 
 @implementation MosaicMetalSurfaceView
@@ -178,6 +179,30 @@ fragment float4 mosaic_fragment(
     return [self mosaic_hostSceneIsActive];
 }
 
+- (void)mosaic_scheduleCurrentTexturePresentation {
+    if (self.texture == nil || self.texturePresentationScheduled) return;
+    self.texturePresentationScheduled = YES;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __strong __typeof__(weakSelf) self = weakSelf;
+        if (self == nil) return;
+        self.texturePresentationScheduled = NO;
+        if (self.texture == nil || ![self mosaic_canPresentDrawable]) return;
+        [self renderCurrentTexture];
+    });
+}
+
+- (void)setHidden:(BOOL)hidden {
+    const BOOL wasHidden = self.hidden;
+    [super setHidden:hidden];
+    if (wasHidden && !hidden) [self mosaic_scheduleCurrentTexturePresentation];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window != nil) [self mosaic_scheduleCurrentTexturePresentation];
+}
+
 - (BOOL)mosaic_updateDrawableSize {
     CAMetalLayer* metalLayer = (CAMetalLayer*)self.layer;
     const CGFloat scale = MAX(1.0, self.window.screen.scale);
@@ -197,6 +222,11 @@ fragment float4 mosaic_fragment(
     // UIKit appear hung while Core Animation animations continue. Update only
     // the layer geometry here; the paced guest presenter submits the next frame.
     (void)[self mosaic_updateDrawableSize];
+    // A frame can arrive before UIKit has made the view visible or assigned
+    // non-zero bounds. Keep the uploaded texture and submit it asynchronously
+    // once layout makes a drawable possible; never wait on nextDrawable from
+    // inside the synchronous layout stack.
+    if (self.texture != nil) [self mosaic_scheduleCurrentTexturePresentation];
     if (self.deferredSurfaceID != 0 && !self.deferredPresentationScheduled &&
         [self mosaic_canPresentDrawable]) {
         self.deferredPresentationScheduled = YES;

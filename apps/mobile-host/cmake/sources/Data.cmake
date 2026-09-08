@@ -26,6 +26,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/filesystem/core/MosaicVirtualFileSystem.mm
     src/filesystem/core/MosaicVirtualFileSystem+Creation.mm
     src/filesystem/ui/MosaicVFSDestinationPickerController.mm
+    src/filesystem/ui/MosaicVFSFilePickerController.mm
     src/filesystem/ui/MosaicSystemFilesController.mm
     src/filesystem/ui/MosaicSystemFilesController+Enhancements.mm
 

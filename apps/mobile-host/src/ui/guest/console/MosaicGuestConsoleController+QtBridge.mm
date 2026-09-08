@@ -15,6 +15,8 @@
 #import "MosaicKeyboardAccessoryView.h"
 #import "MosaicKeyboardPreferences.h"
 #import "MosaicRunnerTransport.h"
+#import "MosaicVFSFilePickerController.h"
+#import "MosaicVirtualFileSystem.h"
 
 #import <objc/runtime.h>
 #import <notify.h>
@@ -25,6 +27,8 @@ static const void* kMosaicQtNotificationLeaseKey = &kMosaicQtNotificationLeaseKe
 static const void* kMosaicQtSoftwareKeyboardEnabledKey = &kMosaicQtSoftwareKeyboardEnabledKey;
 static const void* kMosaicQtInputKeyKey = &kMosaicQtInputKeyKey;
 static const void* kMosaicQtKeyboardAccessoryKey = &kMosaicQtKeyboardAccessoryKey;
+static const void* kMosaicQtActiveFileDialogKey = &kMosaicQtActiveFileDialogKey;
+static const void* kMosaicQtActiveFileDialogRequestKey = &kMosaicQtActiveFileDialogRequestKey;
 static IMP MosaicOriginalGuestInputViewInputView = NULL;
 static IMP MosaicOriginalGuestInputViewInputAccessoryView = NULL;
 static IMP MosaicOriginalGuestInputViewInsertText = NULL;
@@ -140,14 +144,133 @@ static void MosaicQtSetSoftwareKeyboardEnabled(MosaicGuestConsoleController* con
     }
 }
 
+static void MosaicQtWriteFileDialogResponse(NSURL* directory,
+                                            NSString* requestID,
+                                            NSArray<NSString*>* paths,
+                                            BOOL accepted) {
+    if (directory == nil || requestID.length == 0) return;
+    NSDictionary* response = @{
+        @"schema" : @1,
+        @"requestID" : requestID,
+        @"accepted" : @(accepted),
+        @"paths" : paths ?: @[],
+    };
+    NSURL* destination = [[directory URLByAppendingPathComponent:requestID]
+        URLByAppendingPathExtension:@"response.plist"];
+    NSURL* temporary = [destination URLByAppendingPathExtension:@"tmp"];
+    NSError* error = nil;
+    if (![response writeToURL:temporary error:&error]) return;
+    [NSFileManager.defaultManager removeItemAtURL:destination error:nil];
+    if (![NSFileManager.defaultManager moveItemAtURL:temporary toURL:destination error:&error])
+        [NSFileManager.defaultManager removeItemAtURL:temporary error:nil];
+}
+
+static NSString* MosaicQtVFSInitialPath(NSString* rawPath) {
+    MosaicVirtualFileSystem* fileSystem = MosaicVirtualFileSystem.sharedFileSystem;
+    NSString* path = rawPath.length > 0 ? rawPath : @"/Files";
+    if ([path hasPrefix:@"file://"]) {
+        NSURL* url = [NSURL URLWithString:path];
+        NSString* mapped = url.isFileURL ? [fileSystem virtualPathForBackingURL:url] : nil;
+        if (mapped.length > 0) path = mapped;
+    }
+    MosaicVFSNode* node = [fileSystem nodeAtVirtualPath:path error:nil];
+    if (node != nil && !node.isDirectory) path = path.stringByDeletingLastPathComponent;
+    node = [fileSystem nodeAtVirtualPath:path error:nil];
+    return node.isDirectory ? path : @"/Files";
+}
+
+static MosaicVFSFilePickerMode MosaicQtVFSFilePickerMode(NSString* mode) {
+    if ([mode isEqualToString:@"open-files"]) return MosaicVFSFilePickerModeOpenFiles;
+    if ([mode isEqualToString:@"directory"]) return MosaicVFSFilePickerModeSelectDirectory;
+    if ([mode isEqualToString:@"save-file"]) return MosaicVFSFilePickerModeSaveFile;
+    return MosaicVFSFilePickerModeOpenFile;
+}
+
+static void MosaicQtPresentFileDialog(MosaicGuestConsoleController* controller,
+                                      NSDictionary* request,
+                                      NSURL* serviceDirectory) {
+    NSString* requestID = [request[@"requestID"] isKindOfClass:NSString.class] ? request[@"requestID"] : nil;
+    NSString* mode = [request[@"mode"] isKindOfClass:NSString.class] ? request[@"mode"] : @"open-file";
+    if (requestID.length == 0) return;
+
+    UINavigationController* previous = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogKey);
+    NSString* previousRequestID = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey);
+    if (previous != nil) {
+        [previous dismissViewControllerAnimated:NO completion:nil];
+        if (previousRequestID.length > 0)
+            MosaicQtWriteFileDialogResponse(serviceDirectory, previousRequestID, @[], NO);
+    }
+
+    NSString* title = [request[@"title"] isKindOfClass:NSString.class] ? request[@"title"] : nil;
+    NSString* directory = [request[@"directory"] isKindOfClass:NSString.class] ? request[@"directory"] : @"/Files";
+    NSString* suggestedName = [request[@"suggestedName"] isKindOfClass:NSString.class] ? request[@"suggestedName"] : nil;
+    NSArray<NSString*>* nameFilters = [request[@"nameFilters"] isKindOfClass:NSArray.class] ? request[@"nameFilters"] : @[];
+
+    __weak MosaicGuestConsoleController* weakController = controller;
+    __block UINavigationController* navigation = nil;
+    MosaicVFSFilePickerController* picker = [[MosaicVFSFilePickerController alloc]
+        initWithFileSystem:MosaicVirtualFileSystem.sharedFileSystem
+               currentPath:MosaicQtVFSInitialPath(directory)
+                      mode:MosaicQtVFSFilePickerMode(mode)
+                     title:title
+             suggestedName:suggestedName
+               nameFilters:nameFilters
+                completion:^(NSArray<NSString*>* paths, BOOL accepted) {
+                    MosaicQtWriteFileDialogResponse(serviceDirectory, requestID, paths, accepted);
+                    MosaicGuestConsoleController* strongController = weakController;
+                    if (strongController != nil) {
+                        objc_setAssociatedObject(strongController, kMosaicQtActiveFileDialogKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(strongController, kMosaicQtActiveFileDialogRequestKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                    }
+                }];
+    navigation = [[UINavigationController alloc] initWithRootViewController:picker];
+    navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    navigation.preferredContentSize = CGSizeMake(820, 680);
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController* sheet = navigation.sheetPresentationController;
+        sheet.detents = @[UISheetPresentationControllerDetent.largeDetent];
+        sheet.prefersGrabberVisible = YES;
+        sheet.prefersScrollingExpandsWhenScrolledToEdge = NO;
+    }
+    objc_setAssociatedObject(controller, kMosaicQtActiveFileDialogKey, navigation, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey, requestID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+
+    UIViewController* presenter = controller;
+    while (presenter.presentedViewController != nil && !presenter.presentedViewController.isBeingDismissed)
+        presenter = presenter.presentedViewController;
+    [presenter presentViewController:navigation animated:YES completion:nil];
+}
+
+static void MosaicQtCancelFileDialog(MosaicGuestConsoleController* controller,
+                                     NSDictionary* request,
+                                     NSURL* serviceDirectory) {
+    NSString* target = [request[@"targetRequestID"] isKindOfClass:NSString.class] ? request[@"targetRequestID"] : nil;
+    NSString* active = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey);
+    if (target.length == 0 || ![active isEqualToString:target]) return;
+    UINavigationController* navigation = objc_getAssociatedObject(controller, kMosaicQtActiveFileDialogKey);
+    [navigation dismissViewControllerAnimated:YES completion:nil];
+    MosaicQtWriteFileDialogResponse(serviceDirectory, target, @[], NO);
+    objc_setAssociatedObject(controller, kMosaicQtActiveFileDialogKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(controller, kMosaicQtActiveFileDialogRequestKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
 static void MosaicQtOpenHostRequest(MosaicGuestConsoleController* controller,
-                                    NSDictionary* request) {
+                                    NSDictionary* request,
+                                    NSURL* serviceDirectory) {
     NSNumber* schema = request[@"schema"];
     NSString* kind = request[@"kind"];
-    NSString* rawURL = request[@"url"];
     if (![schema isKindOfClass:NSNumber.class] || schema.integerValue != 1 ||
-        ![kind isKindOfClass:NSString.class] || ![rawURL isKindOfClass:NSString.class] ||
-        rawURL.length == 0 || rawURL.length > 16 * 1024) return;
+        ![kind isKindOfClass:NSString.class]) return;
+    if ([kind isEqualToString:@"file-dialog"]) {
+        MosaicQtPresentFileDialog(controller, request, serviceDirectory);
+        return;
+    }
+    if ([kind isEqualToString:@"file-dialog-cancel"]) {
+        MosaicQtCancelFileDialog(controller, request, serviceDirectory);
+        return;
+    }
+    NSString* rawURL = request[@"url"];
+    if (![rawURL isKindOfClass:NSString.class] || rawURL.length == 0 || rawURL.length > 16 * 1024) return;
     NSURL* url = [NSURL URLWithString:rawURL];
     if (url == nil) return;
 
@@ -190,7 +313,7 @@ static void MosaicQtDrainServiceRequests(MosaicGuestConsoleController* controlle
         if (![file.pathExtension.lowercaseString isEqualToString:@"plist"]) continue;
         NSDictionary* request = [NSDictionary dictionaryWithContentsOfURL:file];
         [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-        if ([request isKindOfClass:NSDictionary.class]) MosaicQtOpenHostRequest(controller, request);
+        if ([request isKindOfClass:NSDictionary.class]) MosaicQtOpenHostRequest(controller, request, directory);
     }
 }
 

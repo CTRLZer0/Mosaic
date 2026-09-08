@@ -40,6 +40,8 @@ if [ -n "${MOSAIC_ANGLE_PROVIDER:-}" ]; then
 fi
 if [ -n "${MOSAIC_MOLTENVK_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "moltenvk=$MOSAIC_MOLTENVK_PROVIDER")
+elif [ -d "$ROOT/third_party/staged/MoltenVK.framework" ]; then
+    GRAPHICS_PROVIDER_ARGS+=(--provider "moltenvk=$ROOT/third_party/staged/MoltenVK.framework")
 fi
 if [ -n "${MOSAIC_DAWN_PROVIDER:-}" ]; then
     GRAPHICS_PROVIDER_ARGS+=(--provider "dawn=$MOSAIC_DAWN_PROVIDER")
@@ -168,7 +170,29 @@ if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
 
     PREBUILD_AUDIT="$GENERATED_SHIMS_DIR/guest-compatibility.prebuild.json"
     GENERATED_EXPORT_ARGS=()
+    PROVIDER_EXPORT_ARGS=()
+    PROVIDER_EXPORT_MANIFEST="$GENERATED_SHIMS_DIR/provider-exports.json"
     SHIMGEN_ORACLE_ARGS=()
+
+    # Provider-closure contracts are generated from the concrete artifacts that
+    # packaging will force-load or re-export. This prevents shimgen from
+    # shadowing a real backend merely because the facade does not exist yet at
+    # prebuild-audit time.
+    CURL_COMPAT_ARCHIVE="$ROOT/.build/runtime-curl/build/curl-build/lib/Release-iphoneos/libcurl.a"
+    bash "$ROOT/scripts/build_opencl_loader_ios.sh" >/dev/null
+    if [ ! -f "$CURL_COMPAT_ARCHIVE" ]; then
+        MOSAIC_RUNTIME_WORK="$ROOT/.build/runtime-curl" bash "$ROOT/scripts/build_curl_runtime_ios.sh" >/dev/null
+    fi
+    PROVIDER_ARTIFACT_ARGS=(
+        --provider "MCL=$ROOT/.build/opencl-icd-ios/libOpenCL.a"
+        --provider "MCu=$CURL_COMPAT_ARCHIVE"
+    )
+    if [ -f "$ROOT/third_party/staged/MoltenVK.framework/MoltenVK" ]; then
+        PROVIDER_ARTIFACT_ARGS+=(--provider "MVK=$ROOT/third_party/staged/MoltenVK.framework/MoltenVK")
+    fi
+    python3 "$ROOT/scripts/generate_provider_export_manifest.py" \
+        "${PROVIDER_ARTIFACT_ARGS[@]}" --output "$PROVIDER_EXPORT_MANIFEST"
+    PROVIDER_EXPORT_ARGS=(--provider-export-manifest "$PROVIDER_EXPORT_MANIFEST")
     if [ -x "$MOSAIC_OBJC_ORACLE_BIN" ]; then
         SHIMGEN_ORACLE_ARGS=(
             --data-oracle "$MOSAIC_OBJC_ORACLE_BIN"
@@ -193,7 +217,8 @@ if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
             --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
             --registry "$GENERATED_SHIMS_DIR/registry.json" \
             --cache-dir "$DEPENDENCY_ANALYSIS_CACHE_DIR" \
-            "${GENERATED_EXPORT_ARGS[@]}"
+            "${GENERATED_EXPORT_ARGS[@]}" \
+            "${PROVIDER_EXPORT_ARGS[@]}"
     fi
     python3 "$ROOT/tools/shimgen/shimgen.py" \
         --diff "$PREBUILD_AUDIT" \
@@ -249,7 +274,8 @@ if [ -n "${MOSAIC_GUEST_APP:-}" ]; then
             "$MOSAIC_GUEST_APP" \
             --shim-root "$ROOT/ios/MosaicAOT/.build/sym/${CONFIGURATION}-iphoneos" \
             --registry "$GENERATED_SHIMS_DIR/registry.json" \
-            --cache-dir "$DEPENDENCY_ANALYSIS_CACHE_DIR"
+            --cache-dir "$DEPENDENCY_ANALYSIS_CACHE_DIR" \
+            "${PROVIDER_EXPORT_ARGS[@]}"
     fi
 fi
 
@@ -644,6 +670,12 @@ PYREG
 }
 
 prepare_runner_aliases() {
+    if [ -f "$APPEX_OUT/Frameworks/MoltenVK.framework/MoltenVK" ]; then
+        # Preserve Mosaic's instance/device bookkeeping and re-export every
+        # remaining public Vulkan entry point from the real iOS implementation.
+        make_reexport_alias MVK MoltenVK dev.mosaic.Mobile.MosaicVulkanCompat \
+            "@rpath/MVK.framework/MVK" /tmp/mosaic_vulkan_compat.o MGR
+    fi
     make_reexport_alias MVT VideoToolbox dev.mosaic.Mobile.Alias.MVT \
         "@rpath/MVT.framework/MVT" /tmp/mosaic_videotoolbox_compat.o
     # Use the upstream iOS library, without curl's CLI entry point or its path
@@ -878,6 +910,10 @@ echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
 mkdir -p "$OUT_APP/PlugIns"
 CURL_COMPAT_ARCHIVE="$ROOT/.build/runtime-curl/build/curl-build/lib/Release-iphoneos/libcurl.a"
+xcrun clang -c -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=17.4 \
+    -I "$ROOT/src/graphics/include" \
+    "$ROOT/src/compatibility/shims/ios/graphics/MosaicVulkanCompat.c" \
+    -o /tmp/mosaic_vulkan_compat.o
 xcrun clang -c -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=17.4 \
     "$ROOT/src/compatibility/shims/ios/media/MosaicVideoToolboxCompat.c" \
     -o /tmp/mosaic_videotoolbox_compat.o

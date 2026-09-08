@@ -373,6 +373,18 @@ OSStatus PasteboardCopyName(PasteboardRef pasteboard, CFStringRef *nameOut)
 // macOS HIToolbox at runtime; several intentionally differ from their C names.
 typedef CFTypeRef TISInputSourceRef;
 
+// SDL3 and other desktop input stacks query the physical keyboard layout
+// through the legacy Carbon Keyboards API. iPadOS does not expose a physical
+// Carbon keyboard type, so advertise the standard ANSI geometry. This is a
+// capability answer, not a keymap translation; the actual layout remains
+// represented by the TIS input-source facade below.
+__attribute__((used, visibility("default")))
+uint32_t KBGetLayoutType(int16_t keyboardType)
+{
+    (void)keyboardType;
+    return 0x414E5349u; // 'ANSI'
+}
+
 __attribute__((used, visibility("default")))
 CFStringRef kTISCategoryKeyboardInputSource = CFSTR("TISCategoryKeyboardInputSource");
 __attribute__((used, visibility("default")))

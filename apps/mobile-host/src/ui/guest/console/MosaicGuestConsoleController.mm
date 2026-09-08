@@ -34,6 +34,14 @@ static NSURL* MOSAICAutomationGuestLogURL(void) {
         [safe stringByAppendingString:@"-guest.log"]];
 }
 
+static BOOL MOSAICAutomationMatchesBundleIdentifier(NSString* bundleIdentifier) {
+    const char* rawTarget = getenv("MOSAIC_AUTOTEST_BUNDLE_IDENTIFIER");
+    if (rawTarget == NULL || rawTarget[0] == '\0') return YES;
+    NSString* target = [NSString stringWithUTF8String:rawTarget];
+    if (target.length == 0) return YES;
+    return bundleIdentifier.length > 0 && [bundleIdentifier isEqualToString:target];
+}
+
 static void MOSAICAppendAutomationGuestLog(NSString* text) {
     if (text.length == 0) return;
     NSURL* url = MOSAICAutomationGuestLogURL();
@@ -256,7 +264,8 @@ static void MOSAICAppendAutomationGuestLog(NSString* text) {
     if (self.launched) return;
     self.launched = YES;
     [self.activityView startAnimating];
-    NSURL* automationLogURL = MOSAICAutomationGuestLogURL();
+    const BOOL mirrorAutomation = MOSAICAutomationMatchesBundleIdentifier(self.bundleIdentifier);
+    NSURL* automationLogURL = mirrorAutomation ? MOSAICAutomationGuestLogURL() : nil;
     if (automationLogURL != nil) {
         [NSFileManager.defaultManager removeItemAtURL:automationLogURL error:nil];
         MOSAICAppendAutomationGuestLog([NSString stringWithFormat:
@@ -278,7 +287,7 @@ static void MOSAICAppendAutomationGuestLog(NSString* text) {
             ? [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n%@\n", terminal.title, terminal.duration, terminal.message]
             : [NSString stringWithFormat:@"\n——— %@ (%.2fs) ———\n", terminal.title, terminal.duration];
         [logManager appendLine:footer toSession:logSessionID];
-        MOSAICAppendAutomationGuestLog(footer);
+        if (mirrorAutomation) MOSAICAppendAutomationGuestLog(footer);
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong __typeof__(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
@@ -290,7 +299,7 @@ static void MOSAICAppendAutomationGuestLog(NSString* text) {
     };
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         MOSAICGuestLaunchResult* result = MOSAICLaunchGuest(bundlePath, launchArguments, ^(NSString* line) {
-            MOSAICAppendAutomationGuestLog(line);
+            if (mirrorAutomation) MOSAICAppendAutomationGuestLog(line);
             __strong __typeof__(self) strongSelf = weakSelf;
             if (strongSelf != nil) [strongSelf handleRunnerOutput:line logSessionID:logSessionID];
             else [MOSAICLogManager.sharedManager appendLine:line toSession:logSessionID];
@@ -302,12 +311,12 @@ static void MOSAICAppendAutomationGuestLog(NSString* text) {
             if (!result.remainsRunning) {
                 [MOSAICLogManager.sharedManager endSession:logSessionID outcome:result.title];
                 [MOSAICLogManager.sharedManager appendLine:footer toSession:logSessionID];
-                MOSAICAppendAutomationGuestLog(footer);
+                if (mirrorAutomation) MOSAICAppendAutomationGuestLog(footer);
             } else {
                 NSString* activeMarker =
                     @"[MosaicRunner] sessione mantenuta attiva; il risultato finale verrà registrato alla terminazione del guest.";
                 [MOSAICLogManager.sharedManager appendLine:activeMarker toSession:logSessionID];
-                MOSAICAppendAutomationGuestLog(activeMarker);
+                if (mirrorAutomation) MOSAICAppendAutomationGuestLog(activeMarker);
             }
             __strong __typeof__(self) strongSelf = weakSelf;
             if (strongSelf == nil) return;

@@ -22,12 +22,21 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSData* _Nullable MOSAICQtQPAReplacementForGuestDylib(
     NSData* guestDylib,
     NSString* _Nullable guestPath,
+    NSURL* guestBundleURL,
     NSString* _Nullable * _Nullable diagnostic);
 
 /// Returns the exact packaged facade selected from the guest bundle's QtCore
 /// version. This refreshes a previously prepared cache whose qcocoa file has
 /// already been replaced and therefore no longer carries qcocoa's Qt linkage.
 FOUNDATION_EXPORT NSData* _Nullable MOSAICQtQPAReplacementForGuestBundle(
+    NSURL* guestBundleURL,
+    NSString* _Nullable * _Nullable diagnostic);
+
+/// Stable identity of the QPA artifact selected for this guest. This is used by
+/// prepared-bundle caching so an updated exact-version/profile QPA can never
+/// reuse a closure prepared with an older ABI variant. Non-Qt guests return
+/// `qpa:none`; Qt guests fail closed when a compatible QPA cannot be proven.
+FOUNDATION_EXPORT NSString* _Nullable MOSAICQtQPACompatibilityIdentityForGuestBundle(
     NSURL* guestBundleURL,
     NSString* _Nullable * _Nullable diagnostic);
 

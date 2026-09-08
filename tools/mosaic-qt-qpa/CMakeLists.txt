@@ -26,6 +26,10 @@ set(MOSAIC_QT_QPA_SUPPORTED_FAMILIES "6.5;6.6;6.7;6.8;6.9;6.10;6.11" CACHE STRIN
     "Qt minor families with an explicit Mosaic QPA ABI contract")
 set(MOSAIC_QT_QPA_EXPECTED_FAMILY "" CACHE STRING
     "Optional exact Qt minor family expected by the build matrix")
+set(MOSAIC_QT_QPA_ABI_PROFILE "standard" CACHE STRING
+    "Stable ABI-profile key recorded in the generated QPA artifact")
+set(MOSAIC_QT_QPA_DISABLE_FEATURES "" CACHE STRING
+    "Semicolon-separated QPA vtable features disabled to mirror a guest QtGui")
 
 set(MOSAIC_QT_QPA_FAMILY "${Qt6_VERSION_MAJOR}.${Qt6_VERSION_MINOR}")
 list(FIND MOSAIC_QT_QPA_SUPPORTED_FAMILIES "${MOSAIC_QT_QPA_FAMILY}" _mosaic_family_index)
@@ -78,12 +82,21 @@ set_target_properties(qmosaic PROPERTIES
 target_compile_definitions(qmosaic_objects PRIVATE
     MOSAIC_QT_QPA_FAMILY="${MOSAIC_QT_QPA_FAMILY}"
     MOSAIC_QT_QPA_BUILD_VERSION="${Qt6_VERSION}"
+    MOSAIC_QT_QPA_ABI_PROFILE="${MOSAIC_QT_QPA_ABI_PROFILE}"
     MOSAIC_QT_QPA_VERSION_MAJOR=${Qt6_VERSION_MAJOR}
     MOSAIC_QT_QPA_VERSION_MINOR=${Qt6_VERSION_MINOR}
     # Keep deprecated Qt 6 QPA enumerators visible through 6.11. This is a
     # source-compatibility choice for our common implementation, not permission
     # to load the binary into a different Qt minor ABI.
     QT_DISABLE_DEPRECATED_UP_TO=0x000000)
+
+foreach(_mosaic_qpa_feature IN ITEMS VULKAN OPENGL CLIPBOARD DRAGANDDROP ACCESSIBILITY SESSIONMANAGER)
+    string(TOLOWER "${_mosaic_qpa_feature}" _mosaic_qpa_feature_lower)
+    list(FIND MOSAIC_QT_QPA_DISABLE_FEATURES "${_mosaic_qpa_feature_lower}" _mosaic_qpa_disabled_index)
+    if(NOT _mosaic_qpa_disabled_index EQUAL -1)
+        target_compile_definitions(qmosaic_objects PRIVATE "MOSAIC_QPA_DISABLE_${_mosaic_qpa_feature}=1")
+    endif()
+endforeach()
 
 target_include_directories(qmosaic_objects BEFORE PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -112,4 +125,5 @@ endif()
 
 message(STATUS
     "MosaicQtQPA: Qt ${Qt6_VERSION}, ABI family ${MOSAIC_QT_QPA_FAMILY}, "
+    "profile ${MOSAIC_QT_QPA_ABI_PROFILE}, disabled=${MOSAIC_QT_QPA_DISABLE_FEATURES}, "
     "output ${MOSAIC_QT_QPA_OUTPUT_DIR}/libqmosaic.dylib")

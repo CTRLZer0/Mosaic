@@ -18,6 +18,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/runtime/runner/MosaicRunnerSlotCoordinator.mm
 
     src/runtime/graphics/MosaicQtQPAStaging.mm
+    src/runtime/graphics/MosaicQtQPAResolver.mm
     src/runtime/graphics/MosaicMetalSurfaceView.mm
 
     src/runtime/input/MosaicGuestInputView.mm

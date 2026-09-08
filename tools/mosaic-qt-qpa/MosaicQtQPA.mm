@@ -31,15 +31,28 @@
 
 #include <QtCore/QAbstractEventDispatcher>
 #include <QtCore/QByteArray>
+#include <QtCore/QEvent>
+#include <QtCore/QEventLoop>
+#include <QtCore/QFileInfo>
+#include <QtCore/QJsonArray>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QMetaObject>
 #include <QtCore/QMimeData>
+#include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
+#include <QtCore/QVariant>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
+#ifndef QT_NO_OPENGL
 #include <QtGui/QOpenGLContext>
+#endif
 #include <QtGui/QPainter>
 #include <QtGui/QPalette>
 #include <QtGui/QScreen>
@@ -53,9 +66,11 @@
 #include <CoreText/CoreText.h>
 #include <qpa/qplatformbackingstore.h>
 #include <qpa/qplatformclipboard.h>
+#include <qpa/qplatformdialoghelper.h>
 #include <qpa/qplatforminputcontext.h>
 #include <qpa/qplatformintegration.h>
 #include <qpa/qplatformintegrationplugin.h>
+#include <qpa/qplatformnativeinterface.h>
 #include <qpa/qplatformoffscreensurface.h>
 #include <qpa/qplatformopenglcontext.h>
 #include <qpa/qplatformscreen.h>
@@ -72,6 +87,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <memory>
+#include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -94,7 +110,13 @@ constexpr uint32_t kPfaAccelerated = 73;
 constexpr uint32_t kPfaOpenGLProfile = 99;
 constexpr uint32_t kProfile32Core = 0x3200;
 
-std::vector<QWindow*> gWindowStack;
+struct WindowRecord {
+    QPointer<QWindow> window;
+    uint64_t id = 0;
+};
+
+std::vector<WindowRecord> gWindowStack;
+uint64_t gNextWindowID = 1;
 
 int boundedDimension(const char* name, int fallback) {
     const char* raw = std::getenv(name);
@@ -128,30 +150,109 @@ NSString* safeFrameKey() {
     return value;
 }
 
+void purgeDeadWindows() {
+    gWindowStack.erase(
+        std::remove_if(gWindowStack.begin(), gWindowStack.end(),
+                       [](const WindowRecord& record) { return record.window.isNull(); }),
+        gWindowStack.end());
+}
+
+auto windowRecord(QWindow* window) {
+    purgeDeadWindows();
+    return std::find_if(gWindowStack.begin(), gWindowStack.end(),
+                        [window](const WindowRecord& record) { return record.window == window; });
+}
+
+uint64_t windowIDFor(QWindow* window) {
+    if (window == nullptr) return 0;
+    auto iterator = windowRecord(window);
+    if (iterator != gWindowStack.end()) return iterator->id;
+    uint64_t id = gNextWindowID++;
+    if (id == 0) id = gNextWindowID++;
+    gWindowStack.push_back(WindowRecord{QPointer<QWindow>(window), id});
+    return id;
+}
+
 int windowStackOrder(const QWindow* window) {
-    const auto iterator = std::find(gWindowStack.begin(), gWindowStack.end(), window);
+    purgeDeadWindows();
+    const auto iterator = std::find_if(
+        gWindowStack.begin(), gWindowStack.end(),
+        [window](const WindowRecord& record) { return record.window.data() == window; });
     return iterator == gWindowStack.end()
         ? 0 : static_cast<int>(std::distance(gWindowStack.begin(), iterator));
 }
 
 void registerWindow(QWindow* window) {
-    if (window == nullptr || std::find(gWindowStack.begin(), gWindowStack.end(), window) != gWindowStack.end())
-        return;
-    gWindowStack.push_back(window);
+    (void)windowIDFor(window);
 }
 
 void unregisterWindow(QWindow* window) {
-    gWindowStack.erase(std::remove(gWindowStack.begin(), gWindowStack.end(), window), gWindowStack.end());
+    MosaicQtReleaseWindowGrabs(window);
+    gWindowStack.erase(
+        std::remove_if(gWindowStack.begin(), gWindowStack.end(),
+                       [window](const WindowRecord& record) {
+                           return record.window.isNull() || record.window == window;
+                       }),
+        gWindowStack.end());
 }
 
 void moveWindowToFront(QWindow* window) {
-    unregisterWindow(window);
-    if (window != nullptr) gWindowStack.push_back(window);
+    if (window == nullptr) return;
+    (void)windowIDFor(window);
+    auto iterator = windowRecord(window);
+    if (iterator == gWindowStack.end() || std::next(iterator) == gWindowStack.end()) return;
+    WindowRecord record = *iterator;
+    gWindowStack.erase(iterator);
+    gWindowStack.push_back(record);
 }
 
 void moveWindowToBack(QWindow* window) {
-    unregisterWindow(window);
-    if (window != nullptr) gWindowStack.insert(gWindowStack.begin(), window);
+    if (window == nullptr) return;
+    (void)windowIDFor(window);
+    auto iterator = windowRecord(window);
+    if (iterator == gWindowStack.end() || iterator == gWindowStack.begin()) return;
+    WindowRecord record = *iterator;
+    gWindowStack.erase(iterator);
+    gWindowStack.insert(gWindowStack.begin(), record);
+}
+
+QWindow* topStackWindow() {
+    purgeDeadWindows();
+    for (auto iterator = gWindowStack.crbegin(); iterator != gWindowStack.crend(); ++iterator) {
+        QWindow* window = iterator->window.data();
+        if (window == nullptr || !window->isVisible() ||
+            window->flags().testFlag(Qt::WindowTransparentForInput)) {
+            continue;
+        }
+        return window;
+    }
+    return nullptr;
+}
+
+QWindow* stackWindowAt(const QPointF& globalPosition) {
+    purgeDeadWindows();
+    const QPoint point = globalPosition.toPoint();
+    for (auto iterator = gWindowStack.crbegin(); iterator != gWindowStack.crend(); ++iterator) {
+        QWindow* window = iterator->window.data();
+        if (window == nullptr || !window->isVisible() ||
+            window->flags().testFlag(Qt::WindowTransparentForInput)) {
+            continue;
+        }
+        if (window->geometry().contains(point)) return window;
+    }
+    return topStackWindow();
+}
+
+bool windowAcceptsActivation(QWindow* window) {
+    if (window == nullptr || window->flags().testFlag(Qt::WindowDoesNotAcceptFocus)) return false;
+    switch (window->type()) {
+        case Qt::Popup:
+        case Qt::ToolTip:
+        case Qt::SplashScreen:
+            return false;
+        default:
+            return true;
+    }
 }
 
 void announceWindowSurfaceID(IOSurfaceID surfaceID,
@@ -165,7 +266,7 @@ void announceWindowSurfaceID(IOSurfaceID surfaceID,
         ? window->screen()->geometry()
         : QRect(0, 0, boundedDimension("MOSAIC_QT_SCREEN_WIDTH", kDefaultWidth),
                        boundedDimension("MOSAIC_QT_SCREEN_HEIGHT", kDefaultHeight));
-    const auto windowID = static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(window));
+    const auto windowID = static_cast<unsigned long long>(windowIDFor(window));
     std::fprintf(stdout,
         "__MOSAIC_QT_WINDOW_SURFACE__%u,%d,%d,%s,%llu,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
         static_cast<unsigned int>(surfaceID), surfaceWidth, surfaceHeight, safeFrameKey().UTF8String,
@@ -185,7 +286,11 @@ void announceWindowSurface(IOSurfaceRef surface,
 }
 
 void announceWindowStackMetadata() {
-    for (QWindow* window : gWindowStack) announceWindowSurface(nullptr, window, 0, 0, true);
+    purgeDeadWindows();
+    for (const WindowRecord& record : gWindowStack) {
+        if (QWindow* window = record.window.data())
+            announceWindowSurface(nullptr, window, 0, 0, true);
+    }
 }
 
 NSURL* surfaceSlotDirectory() {
@@ -210,7 +315,7 @@ struct MappedSurfaceSlot {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t stride = 0;
-    NSString* path = nil;
+    std::string path;
 
     void reset() {
         if (address != nullptr && length != 0) munmap(address, length);
@@ -221,13 +326,24 @@ struct MappedSurfaceSlot {
         width = 0;
         height = 0;
         stride = 0;
-        path = nil;
+        path.clear();
     }
 };
 
 std::unordered_map<uint64_t, MappedSurfaceSlot>& surfaceSlotMap() {
     static std::unordered_map<uint64_t, MappedSurfaceSlot> mappings;
     return mappings;
+}
+
+void releaseSurfaceSlot(uint64_t windowKey) {
+    if (windowKey == 0) return;
+    auto& mappings = surfaceSlotMap();
+    auto iterator = mappings.find(windowKey);
+    if (iterator == mappings.end()) return;
+    const std::string path = iterator->second.path;
+    iterator->second.reset();
+    mappings.erase(iterator);
+    if (!path.empty()) unlink(path.c_str());
 }
 
 bool ensureMappedSurfaceSlot(MappedSurfaceSlot& slot,
@@ -268,7 +384,7 @@ bool ensureMappedSurfaceSlot(MappedSurfaceSlot& slot,
     slot.width = width;
     slot.height = height;
     slot.stride = stride;
-    slot.path = path;
+    slot.path = path.fileSystemRepresentation != nullptr ? path.fileSystemRepresentation : "";
     auto* header = static_cast<MosaicSurfaceSlotHeader*>(address);
     header->magic = MOSAIC_SURFACE_SLOT_MAGIC;
     header->version = MOSAIC_SURFACE_SLOT_VERSION;
@@ -293,7 +409,8 @@ void publishSurfaceSlot(const QImage& source, QWindow* window) {
     const uint32_t width = static_cast<uint32_t>(image.width());
     const uint32_t height = static_cast<uint32_t>(image.height());
     const uint32_t stride = width * 4u;
-    const uint64_t windowKey = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window));
+    const uint64_t windowKey = windowIDFor(window);
+    if (windowKey == 0) return;
     MappedSurfaceSlot& slot = surfaceSlotMap()[windowKey];
     if (!ensureMappedSurfaceSlot(slot, windowKey, width, height, stride)) return;
 
@@ -356,7 +473,8 @@ public:
         const QRect geometry = window->geometry();
         const int zOrder = windowStackOrder(window);
         const int visible = window->isVisible() ? 1 : 0;
-        const uint64_t windowKey = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(window));
+        const uint64_t windowKey = windowIDFor(window);
+        if (windowKey == 0) return;
         const bool geometryChanged = lastGeometry_.find(windowKey) == lastGeometry_.end() ||
             lastGeometry_[windowKey] != geometry || lastZ_[windowKey] != zOrder ||
             lastVisible_[windowKey] != visible;
@@ -449,23 +567,48 @@ private:
     qreal scale_;
 };
 
+QRect mosaicBoundedWindowGeometry(QWindow* window, const QRect& requested) {
+    int maximumWidth = kMaximumExtent;
+    int maximumHeight = kMaximumExtent;
+    if (window != nullptr && window->isTopLevel()) {
+        const QScreen* screen = window->screen();
+        const QRect available = screen != nullptr
+            ? screen->availableGeometry() : QRect(0, 0, kDefaultWidth, kDefaultHeight);
+        maximumWidth = std::clamp(available.width(), 1, kMaximumExtent);
+        maximumHeight = std::clamp(available.height(), 1, kMaximumExtent);
+    }
+    return QRect(requested.x(), requested.y(),
+                 std::clamp(requested.width(), 1, maximumWidth),
+                 std::clamp(requested.height(), 1, maximumHeight));
+}
+
 class MosaicWindow final : public QPlatformWindow {
 public:
-    explicit MosaicWindow(QWindow* window) : QPlatformWindow(window), geometry_(window->geometry()) {
-        if (!geometry_.isValid() || geometry_.isEmpty()) geometry_ = QRect(0, 0, 800, 600);
+    explicit MosaicWindow(QWindow* window)
+        : QPlatformWindow(window), geometry_(mosaicBoundedWindowGeometry(window, window->geometry())) {
+        if (!geometry_.isValid() || geometry_.isEmpty())
+            geometry_ = mosaicBoundedWindowGeometry(window, QRect(0, 0, 800, 600));
         registerWindow(window);
     }
 
     ~MosaicWindow() override {
-        announceWindowSurface(nullptr, window(), 0, 0, false);
-        unregisterWindow(window());
+        QWindow* w = window();
+        const uint64_t windowID = windowIDFor(w);
+        announceWindowSurface(nullptr, w, 0, 0, false);
+        releaseSurfaceSlot(windowID);
+        unregisterWindow(w);
         announceWindowStackMetadata();
     }
 
     void setGeometry(const QRect& rect) override {
-        const QRect bounded(rect.x(), rect.y(),
-                            std::clamp(rect.width(), 1, kMaximumExtent),
-                            std::clamp(rect.height(), 1, kMaximumExtent));
+        const QRect bounded = mosaicBoundedWindowGeometry(window(), rect);
+        if (rect.size() != bounded.size()) {
+            std::fprintf(stderr,
+                         "[MosaicQtQPA] clamped top-level geometry %dx%d -> %dx%d screen=%s\n",
+                         rect.width(), rect.height(), bounded.width(), bounded.height(),
+                         window() != nullptr && window()->screen() != nullptr
+                             ? window()->screen()->name().toUtf8().constData() : "unknown");
+        }
         if (geometry_ == bounded) return;
         geometry_ = bounded;
         QWindowSystemInterface::handleGeometryChange(window(), geometry_);
@@ -489,35 +632,71 @@ public:
             return;
         }
 
+        // Showing a top-level window is also a stacking transition. Popup/menu
+        // windows may be created long before they become visible, so creation
+        // order alone is not a valid z-order. Keep presentation and input hit
+        // testing on the same canonical stack.
+        moveWindowToFront(w);
+        announceWindowStackMetadata();
         QWindowSystemInterface::handleExposeEvent(w, QRegion(QRect(QPoint(), geometry_.size())));
         // Startup (FreeCAD splash/MainWindow) happens before QApplication::exec().
         // Without a flush the expose sits in the queue, never paints, and the
         // host only ever sees surface=0 metadata.
         QWindowSystemInterface::flushWindowSystemEvents();
+        // An expose only tells Qt that pixels are visible; it does not schedule
+        // a paint/update cycle. Queue a real QPlatformWindow update so QWidget
+        // backing stores paint their first frame even when no input arrives.
+        QPlatformWindow::requestUpdate();
         const QSize exposeSize = geometry_.size();
         QTimer::singleShot(0, w, [w, exposeSize] {
-            if (w != nullptr)
+            if (w != nullptr && w->isVisible()) {
                 QWindowSystemInterface::handleExposeEvent(w, QRegion(QRect(QPoint(), exposeSize)));
+                w->requestUpdate();
+                if (QGuiApplication::focusWindow() == nullptr && windowAcceptsActivation(w))
+                    QWindowSystemInterface::handleFocusWindowChanged(w);
+            }
         });
-        requestActivateWindow();
     }
     bool isExposed() const override { return visible_ && !geometry_.isEmpty(); }
     bool isActive() const override { return QGuiApplication::focusWindow() == window(); }
     WId winId() const override { return reinterpret_cast<WId>(this); }
     bool close() override { return QWindowSystemInterface::handleCloseEvent(window()); }
     void requestActivateWindow() override {
-        moveWindowToFront(window());
-        QWindowSystemInterface::handleFocusWindowChanged(window());
+        QWindow* w = window();
+        if (w == nullptr) return;
+        moveWindowToFront(w);
+        if (windowAcceptsActivation(w)) QWindowSystemInterface::handleFocusWindowChanged(w);
         announceWindowStackMetadata();
     }
     void raise() override {
         moveWindowToFront(window());
-        QWindowSystemInterface::handleFocusWindowChanged(window());
         announceWindowStackMetadata();
     }
     void lower() override {
         moveWindowToBack(window());
         announceWindowStackMetadata();
+    }
+    bool setKeyboardGrabEnabled(bool grab) override {
+        QWindow* w = window();
+        if (w == nullptr) return false;
+        if (grab) MosaicQtSetKeyboardGrabWindow(w);
+        else MosaicQtReleaseKeyboardGrab(w);
+        return true;
+    }
+    bool setMouseGrabEnabled(bool grab) override {
+        QWindow* w = window();
+        if (w == nullptr) return false;
+        if (grab) {
+            // A mouse-grabbing popup must also be topmost in Mosaic's canonical
+            // stack; otherwise the host can render one order while the guest
+            // routes input using another.
+            moveWindowToFront(w);
+            announceWindowStackMetadata();
+            MosaicQtSetMouseGrabWindow(w);
+        } else {
+            MosaicQtReleaseMouseGrab(w);
+        }
+        return true;
     }
     void setWindowState(Qt::WindowStates state) override {
         QWindowSystemInterface::handleWindowStateChanged(window(), state);
@@ -530,7 +709,10 @@ public:
     }
     void requestUpdate() override {
         if (!visible_ || window() == nullptr) return;
-        QWindowSystemInterface::handleExposeEvent(window(), QRegion(QRect(QPoint(), geometry_.size())));
+        // QPlatformWindow owns the update-request timer and delivers
+        // QEvent::UpdateRequest to the QWindow. Re-emitting expose here leaves
+        // QWidget backing stores idle until unrelated input happens.
+        QPlatformWindow::requestUpdate();
     }
     void propagateSizeHints() override {}
 
@@ -758,6 +940,7 @@ public:
     bool isValid() const override { return true; }
 };
 
+#ifndef QT_NO_OPENGL
 class MosaicOpenGLContext final : public QPlatformOpenGLContext {
 public:
     explicit MosaicOpenGLContext(QOpenGLContext* context)
@@ -938,7 +1121,9 @@ private:
     __strong id nativeContext_ = nil;
     bool valid_ = false;
 };
+#endif  // QT_NO_OPENGL
 
+#ifndef QT_NO_CLIPBOARD
 class MosaicClipboard final : public QPlatformClipboard {
 public:
     QMimeData* mimeData(QClipboard::Mode mode = QClipboard::Clipboard) override {
@@ -958,6 +1143,23 @@ public:
 
 private:
     std::unique_ptr<QMimeData> data_ = std::make_unique<QMimeData>();
+};
+#endif  // QT_NO_CLIPBOARD
+
+class MosaicNativeInterface final : public QPlatformNativeInterface {
+public:
+    NativeResourceForIntegrationFunction nativeResourceFunctionForIntegration(
+        const QByteArray& resource) override {
+        if (resource.compare("registertouchwindow", Qt::CaseInsensitive) == 0) {
+            // Qt's macOS widget code unconditionally dereferences the platform
+            // native interface before checking whether this hook exists. Mosaic
+            // receives input through its own transport, so Cocoa touch-window
+            // registration is deliberately unsupported; returning nullptr here
+            // is the contract Qt itself checks after obtaining a valid interface.
+            return nullptr;
+        }
+        return QPlatformNativeInterface::nativeResourceFunctionForIntegration(resource);
+    }
 };
 
 class MosaicInputContext final : public QPlatformInputContext {
@@ -1006,6 +1208,392 @@ private:
     }
 };
 
+bool mosaicObjectInherits(const QObject* object, const char* className) {
+    if (object == nullptr || className == nullptr) return false;
+    for (const QMetaObject* meta = object->metaObject(); meta != nullptr; meta = meta->superClass()) {
+        if (std::strcmp(meta->className(), className) == 0) return true;
+    }
+    return false;
+}
+
+QString mosaicPathForFileDialogUrl(const QUrl& url) {
+    if (url.isEmpty()) return QStringLiteral("/Files");
+    if (url.isLocalFile()) return url.toLocalFile();
+    if (url.scheme().isEmpty()) return url.path().isEmpty() ? url.toString() : url.path();
+    return url.path();
+}
+
+template <typename Function>
+Function mosaicResolveQtWidgetSymbol(const char* symbol) {
+    return reinterpret_cast<Function>(dlsym(RTLD_DEFAULT, symbol));
+}
+
+class MosaicWidgetFileDialogSession final : public QObject {
+public:
+    explicit MosaicWidgetFileDialogSession(QObject* dialog)
+        : QObject(dialog), dialog_(dialog) {
+        pollTimer_.setInterval(40);
+        pollTimer_.setTimerType(Qt::CoarseTimer);
+        connect(&pollTimer_, &QTimer::timeout, this, [this] { pollResponse(); });
+    }
+
+    ~MosaicWidgetFileDialogSession() override {
+        if (!requestID_.isEmpty()) cancelHostRequest();
+    }
+
+    bool start() {
+        if (dialog_.isNull()) return false;
+        using BeginFn = int (*)(const char*, char*, size_t);
+        const auto begin = mosaicResolveQtWidgetSymbol<BeginFn>("MOSAICQtBeginFileDialog");
+        if (begin == nullptr) return false;
+
+        QJsonObject request = buildRequest();
+        const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
+        char requestID[64] = {};
+        if (!begin(payload.constData(), requestID, sizeof(requestID))) return false;
+        requestID_ = QByteArray(requestID);
+        dialog_->setProperty("_mosaic_file_dialog_bridge_active", true);
+        pollTimer_.start();
+        std::fprintf(stderr, "[MosaicQtQPA] bridged widget QFileDialog class=%s request=%s mode=%s\n",
+                     dialog_->metaObject()->className(), requestID_.constData(),
+                     request.value(QStringLiteral("mode")).toString().toUtf8().constData());
+
+        QPointer<QObject> guardedDialog = dialog_;
+        QTimer::singleShot(0, dialog_.data(), [guardedDialog] {
+            if (!guardedDialog.isNull())
+                QMetaObject::invokeMethod(guardedDialog.data(), "hide", Qt::DirectConnection);
+        });
+        return true;
+    }
+
+private:
+    QJsonObject buildRequest() const {
+        QJsonObject request;
+        const int acceptMode = dialog_->property("acceptMode").toInt();
+        const int fileMode = dialog_->property("fileMode").toInt();
+        QString mode = QStringLiteral("open-file");
+        if (acceptMode == 1) mode = QStringLiteral("save-file");
+        else if (fileMode == 3) mode = QStringLiteral("open-files");
+        else if (fileMode == 2) mode = QStringLiteral("directory");
+        request.insert(QStringLiteral("mode"), mode);
+        request.insert(QStringLiteral("title"), dialog_->property("windowTitle").toString());
+
+        using DirectoryFn = QUrl (*)(const void*);
+        QUrl directory;
+        if (const auto function = mosaicResolveQtWidgetSymbol<DirectoryFn>(
+                "_ZNK11QFileDialog12directoryUrlEv")) {
+            directory = function(dialog_.data());
+        }
+        request.insert(QStringLiteral("directory"), mosaicPathForFileDialogUrl(directory));
+
+        using StringListFn = QStringList (*)(const void*);
+        QString suggestedName;
+        if (const auto selectedFiles = mosaicResolveQtWidgetSymbol<StringListFn>(
+                "_ZNK11QFileDialog13selectedFilesEv")) {
+            const QStringList files = selectedFiles(dialog_.data());
+            if (!files.isEmpty()) suggestedName = QFileInfo(files.first()).fileName();
+        }
+        request.insert(QStringLiteral("suggestedName"), suggestedName);
+
+        QJsonArray nameFilters;
+        if (const auto filters = mosaicResolveQtWidgetSymbol<StringListFn>(
+                "_ZNK11QFileDialog11nameFiltersEv")) {
+            for (const QString& filter : filters(dialog_.data())) nameFilters.append(filter);
+        }
+        request.insert(QStringLiteral("nameFilters"), nameFilters);
+
+        QJsonArray mimeFilters;
+        if (const auto filters = mosaicResolveQtWidgetSymbol<StringListFn>(
+                "_ZNK11QFileDialog15mimeTypeFiltersEv")) {
+            for (const QString& filter : filters(dialog_.data())) mimeFilters.append(filter);
+        }
+        request.insert(QStringLiteral("mimeFilters"), mimeFilters);
+        request.insert(QStringLiteral("defaultSuffix"), dialog_->property("defaultSuffix").toString());
+        request.insert(QStringLiteral("readOnly"),
+                       (dialog_->property("options").toInt() & 0x10) != 0);
+        return request;
+    }
+
+    void pollResponse() {
+        if (dialog_.isNull()) {
+            requestID_.clear();
+            pollTimer_.stop();
+            deleteLater();
+            return;
+        }
+        using PollFn = int (*)(const char*, char*, size_t);
+        const auto poll = mosaicResolveQtWidgetSymbol<PollFn>("MOSAICQtPollFileDialog");
+        if (poll == nullptr) return finish(false, {});
+        QByteArray response(128 * 1024, Qt::Uninitialized);
+        const int status = poll(requestID_.constData(), response.data(), static_cast<size_t>(response.size()));
+        if (status == 0) return;
+        if (status < 0) return finish(false, {});
+        response.truncate(static_cast<int>(strnlen(response.constData(), static_cast<size_t>(response.size()))));
+        QJsonParseError error;
+        const QJsonDocument document = QJsonDocument::fromJson(response, &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject()) return finish(false, {});
+        const QJsonObject object = document.object();
+        if (!object.value(QStringLiteral("accepted")).toBool(false)) return finish(false, {});
+        QStringList paths;
+        for (const QJsonValue& value : object.value(QStringLiteral("paths")).toArray()) {
+            QString path = value.toString();
+            if (!path.startsWith(u'/')) continue;
+            if (dialog_->property("acceptMode").toInt() == 1 && QFileInfo(path).suffix().isEmpty()) {
+                const QString suffix = dialog_->property("defaultSuffix").toString();
+                if (!suffix.isEmpty()) path += u'.' + suffix;
+            }
+            paths.append(path);
+        }
+        finish(!paths.isEmpty(), paths);
+    }
+
+    void finish(bool accepted, const QStringList& paths) {
+        if (dialog_.isNull()) return;
+        pollTimer_.stop();
+        requestID_.clear();
+        QObject* dialog = dialog_.data();
+        dialog->setProperty("_mosaic_file_dialog_bridge_active", false);
+        if (accepted) {
+            using SelectFileFn = void (*)(void*, const QString&);
+            const auto selectFile = mosaicResolveQtWidgetSymbol<SelectFileFn>(
+                "_ZN11QFileDialog10selectFileERK7QString");
+            if (selectFile == nullptr) return rejectDialog();
+            for (const QString& path : paths) selectFile(dialog, path);
+            std::fprintf(stderr, "[MosaicQtQPA] widget QFileDialog accepted count=%lld\n",
+                         static_cast<long long>(paths.size()));
+            QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+        } else {
+            rejectDialog();
+        }
+        deleteLater();
+    }
+
+    void rejectDialog() {
+        if (dialog_.isNull()) return;
+        dialog_->setProperty("_mosaic_file_dialog_bridge_active", false);
+        std::fprintf(stderr, "[MosaicQtQPA] widget QFileDialog rejected\n");
+        QMetaObject::invokeMethod(dialog_.data(), "reject", Qt::QueuedConnection);
+    }
+
+    void cancelHostRequest() {
+        using CancelFn = void (*)(const char*);
+        if (const auto cancel = mosaicResolveQtWidgetSymbol<CancelFn>("MOSAICQtCancelFileDialog"))
+            cancel(requestID_.constData());
+        requestID_.clear();
+    }
+
+    QPointer<QObject> dialog_;
+    QByteArray requestID_;
+    QTimer pollTimer_;
+};
+
+class MosaicWidgetFileDialogFilter final : public QObject {
+public:
+    explicit MosaicWidgetFileDialogFilter(QObject* parent) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == nullptr || event == nullptr || event->type() != QEvent::Show) return false;
+        if (!mosaicObjectInherits(watched, "QFileDialog")) return false;
+        if (watched->property("_mosaic_file_dialog_bridge_active").toBool()) return false;
+        auto* session = new MosaicWidgetFileDialogSession(watched);
+        if (!session->start()) {
+            session->deleteLater();
+            std::fprintf(stderr, "[MosaicQtQPA] widget QFileDialog bridge unavailable class=%s\n",
+                         watched->metaObject()->className());
+        }
+        return false;
+    }
+};
+
+
+class MosaicFileDialogHelper final : public QPlatformFileDialogHelper {
+    Q_OBJECT
+public:
+    MosaicFileDialogHelper() {
+        pollTimer_.setInterval(40);
+        pollTimer_.setTimerType(Qt::CoarseTimer);
+        connect(&pollTimer_, &QTimer::timeout, this, &MosaicFileDialogHelper::pollResponse);
+    }
+
+    QVariant styleHint(StyleHint hint) const override {
+        if (hint == DialogIsQtWindow) return false;
+        return QPlatformFileDialogHelper::styleHint(hint);
+    }
+
+    void exec() override {
+        if (!visible_ && !show(Qt::Dialog, Qt::ApplicationModal, nullptr)) {
+            emit reject();
+            return;
+        }
+        QEventLoop loop;
+        const auto accepted = connect(this, &QPlatformDialogHelper::accept, &loop, &QEventLoop::quit);
+        const auto rejected = connect(this, &QPlatformDialogHelper::reject, &loop, &QEventLoop::quit);
+        loop.exec(QEventLoop::DialogExec);
+        disconnect(accepted);
+        disconnect(rejected);
+    }
+
+    bool show(Qt::WindowFlags, Qt::WindowModality, QWindow*) override {
+        if (visible_) return true;
+        using BeginFn = int (*)(const char*, char*, size_t);
+        auto begin = reinterpret_cast<BeginFn>(dlsym(RTLD_DEFAULT, "MOSAICQtBeginFileDialog"));
+        if (begin == nullptr) return false;
+
+        const auto opts = options();
+        QJsonObject request;
+        request.insert(QStringLiteral("mode"), modeName(opts));
+        request.insert(QStringLiteral("title"), opts ? opts->windowTitle() : QString());
+        QUrl initialDirectory = directory_;
+        if (initialDirectory.isEmpty() && opts) initialDirectory = opts->initialDirectory();
+        request.insert(QStringLiteral("directory"), pathForUrl(initialDirectory));
+
+        QString suggestedName;
+        QList<QUrl> initialFiles = selectedFiles_;
+        if (initialFiles.isEmpty() && opts) initialFiles = opts->initiallySelectedFiles();
+        if (!initialFiles.isEmpty()) suggestedName = QFileInfo(pathForUrl(initialFiles.first())).fileName();
+        request.insert(QStringLiteral("suggestedName"), suggestedName);
+
+        QJsonArray nameFilters;
+        if (opts) {
+            for (const QString& filter : opts->nameFilters()) nameFilters.append(filter);
+            request.insert(QStringLiteral("defaultSuffix"), opts->defaultSuffix());
+            request.insert(QStringLiteral("readOnly"), opts->testOption(QFileDialogOptions::ReadOnly));
+        }
+        request.insert(QStringLiteral("nameFilters"), nameFilters);
+        request.insert(QStringLiteral("selectedNameFilter"), selectedNameFilter_);
+
+        QJsonArray mimeFilters;
+        if (opts) for (const QString& filter : opts->mimeTypeFilters()) mimeFilters.append(filter);
+        request.insert(QStringLiteral("mimeFilters"), mimeFilters);
+
+        const QByteArray payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
+        char requestID[64] = {};
+        if (!begin(payload.constData(), requestID, sizeof(requestID))) return false;
+        requestID_ = QByteArray(requestID);
+        visible_ = true;
+        pollTimer_.start();
+        return true;
+    }
+
+    void hide() override {
+        if (!visible_) return;
+        using CancelFn = void (*)(const char*);
+        if (auto cancel = reinterpret_cast<CancelFn>(dlsym(RTLD_DEFAULT, "MOSAICQtCancelFileDialog")))
+            cancel(requestID_.constData());
+        finish(false, {});
+    }
+
+    bool defaultNameFilterDisables() const override { return false; }
+
+    void setDirectory(const QUrl& directory) override { directory_ = directory; }
+    QUrl directory() const override { return directory_; }
+
+    void selectFile(const QUrl& filename) override {
+        if (filename.isEmpty()) return;
+        selectedFiles_ = {filename};
+    }
+    QList<QUrl> selectedFiles() const override { return selectedFiles_; }
+
+    void setFilter() override {
+        if (selectedNameFilter_.isEmpty() && options())
+            selectedNameFilter_ = options()->initiallySelectedNameFilter();
+    }
+    void selectNameFilter(const QString& filter) override { selectedNameFilter_ = filter; }
+    QString selectedNameFilter() const override { return selectedNameFilter_; }
+    void selectMimeTypeFilter(const QString& filter) override { selectedMimeTypeFilter_ = filter; }
+    QString selectedMimeTypeFilter() const override { return selectedMimeTypeFilter_; }
+
+    bool isSupportedUrl(const QUrl& url) const override {
+        return url.isEmpty() || url.isLocalFile() || url.scheme().isEmpty() || url.scheme() == QStringLiteral("file");
+    }
+
+private:
+    static QString pathForUrl(const QUrl& url) {
+        if (url.isEmpty()) return QStringLiteral("/Files");
+        if (url.isLocalFile()) return url.toLocalFile();
+        if (url.scheme().isEmpty()) return url.path().isEmpty() ? url.toString() : url.path();
+        return url.path();
+    }
+
+    static QString modeName(const QSharedPointer<QFileDialogOptions>& opts) {
+        if (!opts) return QStringLiteral("open-file");
+        if (opts->acceptMode() == QFileDialogOptions::AcceptSave) return QStringLiteral("save-file");
+        switch (opts->fileMode()) {
+            case QFileDialogOptions::ExistingFiles: return QStringLiteral("open-files");
+            case QFileDialogOptions::Directory:
+            case QFileDialogOptions::DirectoryOnly: return QStringLiteral("directory");
+            default: return QStringLiteral("open-file");
+        }
+    }
+
+    void pollResponse() {
+        if (!visible_ || requestID_.isEmpty()) return;
+        using PollFn = int (*)(const char*, char*, size_t);
+        auto poll = reinterpret_cast<PollFn>(dlsym(RTLD_DEFAULT, "MOSAICQtPollFileDialog"));
+        if (poll == nullptr) {
+            finish(false, {});
+            return;
+        }
+        QByteArray response(128 * 1024, Qt::Uninitialized);
+        const int status = poll(requestID_.constData(), response.data(), static_cast<size_t>(response.size()));
+        if (status == 0) return;
+        if (status < 0) {
+            finish(false, {});
+            return;
+        }
+        response.truncate(static_cast<int>(strnlen(response.constData(), static_cast<size_t>(response.size()))));
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(response, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            finish(false, {});
+            return;
+        }
+        const QJsonObject object = document.object();
+        if (!object.value(QStringLiteral("accepted")).toBool(false)) {
+            finish(false, {});
+            return;
+        }
+        QList<QUrl> files;
+        for (const QJsonValue& value : object.value(QStringLiteral("paths")).toArray()) {
+            QString path = value.toString();
+            if (path.isEmpty() || !path.startsWith(u'/')) continue;
+            if (options() && options()->acceptMode() == QFileDialogOptions::AcceptSave &&
+                QFileInfo(path).suffix().isEmpty() && !options()->defaultSuffix().isEmpty()) {
+                path += u'.' + options()->defaultSuffix();
+            }
+            files.append(QUrl::fromLocalFile(path));
+        }
+        finish(!files.isEmpty(), files);
+    }
+
+    void finish(bool accepted, const QList<QUrl>& files) {
+        if (!visible_ && !accepted) return;
+        pollTimer_.stop();
+        visible_ = false;
+        requestID_.clear();
+        if (!accepted) {
+            emit reject();
+            return;
+        }
+        selectedFiles_ = files;
+        if (!files.isEmpty()) {
+            directory_ = QUrl::fromLocalFile(QFileInfo(files.first().toLocalFile()).absolutePath());
+            emit fileSelected(files.first());
+            emit filesSelected(files);
+        }
+        emit accept();
+    }
+
+    QUrl directory_;
+    QList<QUrl> selectedFiles_;
+    QString selectedNameFilter_;
+    QString selectedMimeTypeFilter_;
+    QByteArray requestID_;
+    QTimer pollTimer_;
+    bool visible_ = false;
+};
+
 class MosaicTheme final : public QPlatformTheme {
 public:
     MosaicTheme() {
@@ -1051,6 +1639,13 @@ public:
             return QStringList{QStringLiteral("Fusion")};
         return QPlatformTheme::themeHint(hint);
     }
+    bool usePlatformNativeDialog(DialogType type) const override {
+        return type == FileDialog || QPlatformTheme::usePlatformNativeDialog(type);
+    }
+    QPlatformDialogHelper* createPlatformDialogHelper(DialogType type) const override {
+        if (type == FileDialog) return new MosaicFileDialogHelper;
+        return QPlatformTheme::createPlatformDialogHelper(type);
+    }
 
 private:
     QPalette palette_;
@@ -1089,7 +1684,10 @@ class MosaicIntegration final : public QPlatformIntegration {
 public:
     MosaicIntegration()
         : fontDatabase_(std::make_unique<MosaicFontDatabase>()),
+#ifndef QT_NO_CLIPBOARD
           clipboard_(std::make_unique<MosaicClipboard>()),
+#endif
+          nativeInterface_(std::make_unique<MosaicNativeInterface>()),
           inputContext_(std::make_unique<MosaicInputContext>()),
           inputPump_(std::make_unique<MosaicQtInputPump>()) {}
 
@@ -1107,13 +1705,23 @@ public:
             QWindowSystemInterface::handleScreenAdded(screen_, true);
         }
         QWindowSystemInterface::handleApplicationStateChanged(Qt::ApplicationActive, true);
-        // QMacStyle calls NSScroller/AppKit drawing APIs the iOS shims do not
-        // implement. Fusion is built into QtWidgets and does not need qcocoa.
-        qputenv("QT_STYLE_OVERRIDE", "Fusion");
+        if (qGuiApp != nullptr &&
+            !qGuiApp->property("_mosaic_widget_file_dialog_filter_installed").toBool()) {
+            qGuiApp->installEventFilter(new MosaicWidgetFileDialogFilter(qGuiApp));
+            qGuiApp->setProperty("_mosaic_widget_file_dialog_filter_installed", true);
+            std::fprintf(stderr, "[MosaicQtQPA] widget QFileDialog fallback bridge installed\n");
+        }
+        // Keep Fusion as the safe default, but never overwrite a style selected
+        // by the launcher. This lets the compatibility layer validate QMacStyle
+        // progressively instead of making the QPA silently ignore user/test policy.
+        if (qEnvironmentVariableIsEmpty("QT_STYLE_OVERRIDE"))
+            qputenv("QT_STYLE_OVERRIDE", "Fusion");
         if (qEnvironmentVariableIsEmpty("QT_WIDGETS_RHI"))
             qputenv("QT_WIDGETS_RHI", "0");
-        if (QGuiApplication* app = qGuiApp)
-            app->setProperty("_q_styleOverride", QStringLiteral("Fusion"));
+        if (QGuiApplication* app = qGuiApp) {
+            const QByteArray style = qgetenv("QT_STYLE_OVERRIDE");
+            if (!style.isEmpty()) app->setProperty("_q_styleOverride", QString::fromUtf8(style));
+        }
         std::fprintf(stderr, "[MosaicQtQPA] Qt %s family=%s initialized without qcocoa\n",
                      qVersion(), MOSAIC_QT_QPA_FAMILY);
         inputPump_->start();
@@ -1145,6 +1753,7 @@ public:
     QPlatformOffscreenSurface* createPlatformOffscreenSurface(QOffscreenSurface* surface) const override {
         return new MosaicOffscreenSurface(surface);
     }
+#ifndef QT_NO_OPENGL
     QPlatformOpenGLContext* createPlatformOpenGLContext(QOpenGLContext* context) const override {
         if (!openGLBackendAvailable()) return nullptr;
         auto* platformContext = new MosaicOpenGLContext(context);
@@ -1154,11 +1763,15 @@ public:
         }
         return platformContext;
     }
+#endif
     QAbstractEventDispatcher* createEventDispatcher() const override {
         return new QEventDispatcherCoreFoundation;
     }
     QPlatformFontDatabase* fontDatabase() const override { return fontDatabase_.get(); }
+#ifndef QT_NO_CLIPBOARD
     QPlatformClipboard* clipboard() const override { return clipboard_.get(); }
+#endif
+    QPlatformNativeInterface* nativeInterface() const override { return nativeInterface_.get(); }
     QPlatformInputContext* inputContext() const override { return inputContext_.get(); }
     QPlatformServices* services() const override {
         if (!services_) services_ = std::make_unique<MosaicServices>();
@@ -1182,7 +1795,10 @@ public:
 private:
     MosaicScreen* screen_ = nullptr;
     std::unique_ptr<QPlatformFontDatabase> fontDatabase_;
+#ifndef QT_NO_CLIPBOARD
     std::unique_ptr<MosaicClipboard> clipboard_;
+#endif
+    std::unique_ptr<MosaicNativeInterface> nativeInterface_;
     std::unique_ptr<MosaicInputContext> inputContext_;
     std::unique_ptr<MosaicQtInputPump> inputPump_;
     mutable std::unique_ptr<MosaicServices> services_;
@@ -1195,9 +1811,12 @@ public:
     QPlatformIntegration* create(const QString& system, const QStringList&) override {
         if (system.compare(QStringLiteral("mosaic"), Qt::CaseInsensitive) == 0 ||
             system.compare(QStringLiteral("cocoa"), Qt::CaseInsensitive) == 0) {
-            // Must land before QApplication chooses QMacStyle.
-            qputenv("QT_STYLE_OVERRIDE", "Fusion");
-            qputenv("QT_WIDGETS_RHI", "0");
+            // Must land before QApplication chooses a widget style, but preserve
+            // an explicit launcher/user override (for example macOS during native-style validation).
+            if (qEnvironmentVariableIsEmpty("QT_STYLE_OVERRIDE"))
+                qputenv("QT_STYLE_OVERRIDE", "Fusion");
+            if (qEnvironmentVariableIsEmpty("QT_WIDGETS_RHI"))
+                qputenv("QT_WIDGETS_RHI", "0");
             return new MosaicIntegration;
         }
         return nullptr;
@@ -1205,6 +1824,14 @@ public:
 };
 
 }  // namespace
+
+QWindow* MosaicQtTopStackWindow() {
+    return topStackWindow();
+}
+
+QWindow* MosaicQtStackWindowAt(const QPointF& globalPosition) {
+    return stackWindowAt(globalPosition);
+}
 
 QT_END_NAMESPACE
 

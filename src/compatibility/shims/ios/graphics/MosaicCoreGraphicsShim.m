@@ -247,6 +247,11 @@ MOSAIC_CG_EVENT_NULL_STUB(CGEventRef, CGEventCreateMouseEvent,
                           CGEventSourceRef, CGEventType, CGPoint, CGMouseButton)
 MOSAIC_CG_EVENT_NULL_STUB(CGEventRef, CGEventCreateScrollWheelEvent,
                           CGEventSourceRef, CGScrollEventUnit, uint32_t, int32_t, ...)
+// Quartz exports CGEventCreateKeyboardEvent on macOS. Keep the historical
+// Mosaic misspelling as an ABI compatibility alias for already-prepared guests,
+// but expose the canonical symbol used by desktop applications.
+MOSAIC_CG_EVENT_NULL_STUB(CGEventRef, CGEventCreateKeyboardEvent,
+                          CGEventSourceRef, CGKeyCode, Boolean)
 MOSAIC_CG_EVENT_NULL_STUB(CGEventRef, CGEventCreateKeyEvent,
                           CGEventSourceRef, CGKeyCode, Boolean)
 MOSAIC_CG_EVENT_STUB(CGEventType, CGEventGetType, CGEventRef)

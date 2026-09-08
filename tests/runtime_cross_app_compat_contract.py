@@ -24,6 +24,11 @@ def source(path: str) -> str:
 
 
 class CrossAppCompatibilityContracts(unittest.TestCase):
+    def test_appkit_exports_conservative_version_number(self) -> None:
+        data = source("src/compatibility/shims/ios/appkit/MosaicAppKitData.m")
+        self.assertIn("double NSAppKitVersionNumber = 2022.0;", data)
+        self.assertIn('visibility("default")', data)
+
     def test_appkit_exports_xcode_application_entry_point(self) -> None:
         appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitCompat.m")
         self.assertIn("int NSApplicationMain(int argc, const char* argv[])", appkit)
@@ -32,23 +37,22 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         self.assertIn('@"IDEApplicationController"', appkit)
         self.assertIn("[application run]", appkit)
 
-    def test_runner_reuses_lc_main_when_main_is_not_exported(self) -> None:
+    def test_runner_prefers_image_owned_main_then_reuses_lc_main(self) -> None:
         runner = source("ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift")
-        self.assertIn('dlsym(handle, "main")', runner)
-        self.assertIn("mosaicLoadedGuestLCMain(executablePath:", runner)
-        self.assertIn("command.cmd == LC_MAIN", runner)
-        self.assertIn("main non esportato; entry point risolto da LC_MAIN", runner)
-        main_probe = runner.index('dlsym(handle, "main")')
-        lc_main_fallback = runner.index(
-            "mosaicLoadedGuestLCMain(executablePath:", main_probe
-        )
+        self.assertIn("mosaicGuestOwnedMain(handle, imageHeader)", runner)
+        self.assertIn("mosaicLCMainEntryPoint(", runner)
+        self.assertIn("else if let resolved = lcMainMetadata", runner)
+        self.assertIn("entry source=LC_MAIN", runner)
+        self.assertIn("entry source=image-owned-main", runner)
+        main_probe = runner.index("mosaicGuestOwnedMain(handle, imageHeader)")
+        lc_main_fallback = runner.index("else if let resolved = lcMainMetadata", main_probe)
         self.assertLess(main_probe, lc_main_fallback)
 
     def test_optional_runner_symbol_probe_cannot_leak_dlerror(self) -> None:
         runner = source("ios/MosaicAOT/Sources/MosaicAOTRunnerHandler.swift")
         probe = runner.index('dlsym(handle, "glfwGetError")')
-        guest_argv = runner.index("let argumentStrings", probe)
-        self.assertIn("_ = dlerror()", runner[probe:guest_argv])
+        apple_argv = runner.index("var appleArguments", probe)
+        self.assertIn("_ = dlerror()", runner[probe:apple_argv])
 
         facade = source("src/compatibility/shims/ios/system/MosaicDlopenCompat.c")
         self.assertIn("static _Thread_local char MosaicSyntheticDlerror", facade)
@@ -71,7 +75,7 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
         self.assertIn("MosaicTryGuestRPathFaultIn", facade)
         self.assertIn('"Contents/SharedFrameworks"', facade)
         self.assertIn('"Contents/Frameworks"', facade)
-        self.assertIn('getenv("MOSAIC_RUNNER_FRAMEWORKS_PATH")', facade)
+        self.assertIn('mosaicSandboxConfigValue("MOSAIC_RUNNER_FRAMEWORKS_PATH")', facade)
         self.assertIn("mosaicSandboxFastPathAllowsDynamicLoad(candidate)", facade)
         self.assertIn("RTLD_NOW | RTLD_GLOBAL", facade)
         self.assertNotIn("libXCTestSwiftSupport", facade)
@@ -86,14 +90,14 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
 
         preparation = source("apps/mobile-host/src/runtime/launch/MosaicGuestPreparation.mm")
         self.assertIn('kDylibCacheVersion = @"22"', preparation)
-        self.assertIn('kGuestBundleCacheVersion = @"48"', preparation)
+        self.assertIn('kGuestBundleCacheVersion = @"50"', preparation)
 
     def test_patch_semantic_cache_versions_never_promote_old_patched_closures(self) -> None:
         preparation = source("apps/mobile-host/src/runtime/launch/MosaicGuestPreparation.mm")
         self.assertNotIn("ReusableGuestBundleCacheRoot", preparation)
         self.assertIn("Never use an already-patched closure as the source for a new version", preparation)
         self.assertIn("copyItemAtURL:[NSURL fileURLWithPath:bundlePath] toURL:temporaryBundle", preparation)
-        self.assertIn('kGuestBundleCacheVersion = @"48"', preparation)
+        self.assertIn('kGuestBundleCacheVersion = @"50"', preparation)
 
     def test_nsevent_local_monitors_cover_fallback_and_fast_input(self) -> None:
         appkit = source("src/compatibility/shims/ios/appkit/MosaicAppKitInput.m")
@@ -154,9 +158,12 @@ class CrossAppCompatibilityContracts(unittest.TestCase):
                     compiler,
                     "-std=c11",
                     "-D_XOPEN_SOURCE=700",
+                    "-D_DARWIN_C_SOURCE",
                     "-I",
                     str(ROOT / "src/compatibility/shims/ios/system"),
                     str(harness),
+                    str(ROOT / "src/compatibility/shims/ios/system/MosaicSandboxRuntimeConfig.c"),
+                    "-pthread",
                     "-o",
                     str(executable),
                 ],

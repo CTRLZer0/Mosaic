@@ -128,28 +128,49 @@ int qtKeyForMacVirtualKey(uint32_t code, const QString& text) {
 }
 
 QWindow* inputWindow() {
-    if (QWindow* focus = QGuiApplication::focusWindow()) return focus;
-    const auto windows = QGuiApplication::topLevelWindows();
-    for (QWindow* window : windows) {
-        if (window != nullptr && window->isVisible()) return window;
+    if (QWindow* focus = QGuiApplication::focusWindow()) {
+        if (focus->isVisible() &&
+            !focus->flags().testFlag(Qt::WindowTransparentForInput)) return focus;
     }
-    return windows.isEmpty() ? nullptr : windows.front();
+    return MosaicQtTopStackWindow();
 }
 
 QWindow* pointerWindowAt(const QPointF& global) {
-    if (QWindow* focus = QGuiApplication::focusWindow()) {
-        if (focus->isVisible() && focus->geometry().contains(global.toPoint())) return focus;
-    }
-    const auto windows = QGuiApplication::topLevelWindows();
-    for (auto iterator = windows.crbegin(); iterator != windows.crend(); ++iterator) {
-        QWindow* window = *iterator;
-        if (window != nullptr && window->isVisible() && window->geometry().contains(global.toPoint()))
-            return window;
-    }
-    return inputWindow();
+    // Pointer routing follows the QPA-owned stack, not focusWindow() and not the
+    // storage order returned by QGuiApplication::topLevelWindows(). A modal
+    // dialog is commonly layered over its still-focused parent; returning the
+    // parent first makes Qt's modality filter consume every click and the app
+    // appears frozen even though its event loop is healthy.
+    return MosaicQtStackWindowAt(global);
 }
 
 }  // namespace
+
+namespace {
+QPointer<QWindow> gKeyboardGrabWindow;
+QPointer<QWindow> gMouseGrabWindow;
+}
+
+void MosaicQtSetKeyboardGrabWindow(QWindow* window) {
+    gKeyboardGrabWindow = window;
+}
+
+void MosaicQtSetMouseGrabWindow(QWindow* window) {
+    gMouseGrabWindow = window;
+}
+
+void MosaicQtReleaseKeyboardGrab(QWindow* window) {
+    if (gKeyboardGrabWindow == window) gKeyboardGrabWindow.clear();
+}
+
+void MosaicQtReleaseMouseGrab(QWindow* window) {
+    if (gMouseGrabWindow == window) gMouseGrabWindow.clear();
+}
+
+void MosaicQtReleaseWindowGrabs(QWindow* window) {
+    MosaicQtReleaseKeyboardGrab(window);
+    MosaicQtReleaseMouseGrab(window);
+}
 
 struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     MosaicInputRing* ring = nullptr;
@@ -161,6 +182,7 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     std::shared_ptr<std::atomic_bool> alive = std::make_shared<std::atomic_bool>(true);
     Qt::KeyboardModifiers modifiers = Qt::NoModifier;
     QPointer<QWindow> pointerCapture;
+    bool pointerSequenceActive = false;
     NSString* appGroup = nil;
     NSString* inputKey = nil;
     bool attachLogged = false;
@@ -197,6 +219,9 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     void stop() {
         if (alive) alive->store(false, std::memory_order_release);
         pointerCapture.clear();
+        pointerSequenceActive = false;
+        gKeyboardGrabWindow.clear();
+        gMouseGrabWindow.clear();
         if (timer != nullptr) {
             CFRunLoopTimerInvalidate(timer);
             CFRelease(timer);
@@ -377,10 +402,23 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
     void dispatchPointerRecord(const MosaicInputRingRecord& record,
                                Qt::KeyboardModifiers recordModifiers) {
         const QPointF global(record.x, record.y);
-        QWindow* window = pointerCapture.data();
-        if (window == nullptr || record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_DOWN ||
-            (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_MOVE && record.buttons == 0)) {
-            window = pointerWindowAt(global);
+        // Preserve one owner for an entire press/release sequence. A QMenu may
+        // acquire the platform mouse grab while the MouseDown that opened it is
+        // still being delivered. The matching MouseUp must remain with the
+        // original capture owner. If that owner disappears mid-gesture, drop
+        // the remaining records until all buttons are released rather than
+        // synthesizing a release into an unrelated top-level window.
+        QWindow* window = nullptr;
+        if (pointerSequenceActive) {
+            window = pointerCapture.data();
+            if (window == nullptr) {
+                if (record.kind == MOSAIC_INPUT_RING_KIND_MOUSE_UP && record.buttons == 0)
+                    pointerSequenceActive = false;
+                return;
+            }
+        } else {
+            window = gMouseGrabWindow.data();
+            if (window == nullptr) window = pointerWindowAt(global);
         }
         if (window == nullptr) return;
         const QPointF local = global - QPointF(window->position());
@@ -392,8 +430,15 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
                     QEvent::MouseMove, recordModifiers);
                 break;
             case MOSAIC_INPUT_RING_KIND_MOUSE_DOWN:
-                pointerCapture = window;
-                QWindowSystemInterface::handleFocusWindowChanged(window);
+                if (!pointerSequenceActive) {
+                    pointerCapture = window;
+                    pointerSequenceActive = true;
+                }
+                if (!window->flags().testFlag(Qt::WindowDoesNotAcceptFocus) &&
+                    window->type() != Qt::Popup && window->type() != Qt::ToolTip &&
+                    window->type() != Qt::SplashScreen) {
+                    QWindowSystemInterface::handleFocusWindowChanged(window);
+                }
                 QWindowSystemInterface::handleMouseEvent(
                     window, local, global, qtButtons(record.buttons), qtButton(record.button),
                     QEvent::MouseButtonPress, recordModifiers);
@@ -402,7 +447,10 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
                 QWindowSystemInterface::handleMouseEvent(
                     window, local, global, qtButtons(record.buttons), qtButton(record.button),
                     QEvent::MouseButtonRelease, recordModifiers);
-                if (record.buttons == 0) pointerCapture.clear();
+                if (record.buttons == 0) {
+                    pointerCapture.clear();
+                    pointerSequenceActive = false;
+                }
                 break;
             case MOSAIC_INPUT_RING_KIND_SCROLL: {
                 const QPoint pixelDelta(qRound(record.delta_x), qRound(record.delta_y));
@@ -433,7 +481,8 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
                 break;
             case MOSAIC_INPUT_RING_KIND_KEY_DOWN:
             case MOSAIC_INPUT_RING_KIND_KEY_UP: {
-                QWindow* window = inputWindow();
+                QWindow* window = gKeyboardGrabWindow.data();
+                if (window == nullptr) window = inputWindow();
                 if (window == nullptr) return;
                 modifiers = recordModifiers;
                 const QString text = textForRecord(record);
@@ -463,10 +512,15 @@ struct MosaicQtInputPump::Impl : std::enable_shared_from_this<Impl> {
             ++drained;
 
             // QWindowSystemInterface delivery is re-entrant: enter/leave, focus or mouse
-            // handlers can close a transient QWindow. Do not leave later ring records
-            // queued against that window; commit each record before resolving the next
-            // target so QPointer capture and QGuiApplication state can observe teardown.
+            // handlers can close a transient QWindow or enter a nested event loop
+            // (QMenu/QDialog::exec). Never hold the drain guard across the flush: a
+            // nested loop must be allowed to drain newly produced input while this
+            // outer frame is suspended. The ring read index is authoritative, so when
+            // the outer frame resumes it simply continues after whatever the nested
+            // drain already consumed.
+            drainInProgress = false;
             flushPendingWindowSystemEvents();
+            drainInProgress = true;
         }
 
         if (ring != nullptr && mosaic_input_ring_is_valid(ring) &&

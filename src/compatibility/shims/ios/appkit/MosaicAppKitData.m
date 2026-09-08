@@ -16,6 +16,15 @@
 
 #include <stdint.h>
 
+// AppKit exposes this as a process-wide double and desktop libraries such as
+// SDL bind it directly before any Objective-C messaging occurs. Mosaic
+// deliberately advertises the macOS 11 AppKit ABI generation (2022.0): this is
+// a conservative compatibility floor for the facade, rather than mirroring the
+// host Mac's newer framework version and accidentally enabling unsupported API
+// branches in guests.
+__attribute__((used, visibility("default")))
+double NSAppKitVersionNumber = 2022.0;
+
 // NSColorSpaceName constants (AppKit NSColorSpace.h). Guests bind these as
 // global NSString data symbols; expose the real macOS string values so
 // comparisons against color space names keep working on the iOS bridge.

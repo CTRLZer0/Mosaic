@@ -37,11 +37,21 @@ class DesktopProviderContracts(unittest.TestCase):
         self.assertIn('LD_DYLIB_INSTALL_NAME: "@rpath/M6.framework/M6"', project)
 
         force_feedback = (ROOT / "src/compatibility/shims/ios/input/MosaicForceFeedbackCompat.c").read_text()
-        self.assertIn("MOSAIC_FF_STUB_FUNCTION(FFCreateDevice)", force_feedback)
-        self.assertIn("MOSAIC_FF_STUB_FUNCTION(FFEffectStart)", force_feedback)
+        for symbol in (
+            "FFCreateDevice", "FFDeviceGetForceFeedbackCapabilities",
+            "FFDeviceGetForceFeedbackProperty", "FFDeviceGetForceFeedbackState",
+            "FFDeviceSetForceFeedbackProperty", "FFEffectStart", "FFEffectStop",
+        ):
+            self.assertIn(f"{symbol}(", force_feedback)
+        self.assertIn("MOSAIC_FF_NO_INTERFACE", force_feedback)
         bluetooth = (ROOT / "src/compatibility/shims/ios/hardware/MosaicBluetoothCompat.m").read_text()
         self.assertIn("MOSAIC_BLUETOOTH_STUB_CLASS(IOBluetoothDevice)", bluetooth)
         self.assertIn("IOBluetoothPreferenceSetControllerPowerState", bluetooth)
+
+    def test_carbon_keyboard_layout_provider_exports_ansi_fallback(self) -> None:
+        carbon = (ROOT / "src/compatibility/shims/ios/carbon/MosaicCarbonCompat.m").read_text()
+        self.assertIn("KBGetLayoutType", carbon)
+        self.assertIn("0x414E5349u", carbon)
 
     def test_mc_does_not_own_force_feedback_or_bluetooth(self) -> None:
         mc = (ROOT / "src/compatibility/shims/ios/appkit/MosaicMacOSCompat.m").read_text()

@@ -60,6 +60,12 @@ def validate_package(root: Path) -> list[str]:
     if not isinstance(artifacts, list) or not artifacts:
         raise RuntimeError("Qt QPA package contains no compiled facades")
 
+    schema = manifest.get("schema")
+    if schema not in (1, 2):
+        raise RuntimeError(f"unsupported Qt QPA manifest schema: {schema}")
+    if schema == 2 and manifest.get("policy") != "exact-version-feature-fingerprint":
+        raise RuntimeError("Qt QPA schema 2 requires exact-version-feature-fingerprint policy")
+
     families: list[str] = []
     for artifact in artifacts:
         family = artifact.get("family")
@@ -67,6 +73,12 @@ def validate_package(root: Path) -> list[str]:
         expected_hash = artifact.get("sha256")
         if not isinstance(family, str) or not isinstance(relative, str):
             raise RuntimeError("Qt QPA manifest artifact is missing family/path")
+        if schema == 2:
+            if not isinstance(artifact.get("qt_version"), str) or not isinstance(artifact.get("profile"), str):
+                raise RuntimeError("Qt QPA schema 2 artifact is missing qt_version/profile")
+            disabled = artifact.get("disabled_features")
+            if not isinstance(disabled, list) or not all(isinstance(value, str) for value in disabled):
+                raise RuntimeError("Qt QPA schema 2 artifact has invalid disabled_features")
         try:
             payload_relative = PurePosixPath(relative).relative_to("MosaicQtQPA")
         except ValueError as error:
@@ -81,7 +93,8 @@ def validate_package(root: Path) -> list[str]:
             raise RuntimeError(
                 f"Qt QPA {family} facade is not an arm64 Mach-O: {description.strip()}"
             )
-        families.append(family)
+        if family not in families:
+            families.append(family)
     return families
 
 
