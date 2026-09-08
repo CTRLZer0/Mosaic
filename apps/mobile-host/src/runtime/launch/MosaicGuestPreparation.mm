@@ -29,10 +29,9 @@ static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dyl
 // Version 22 preserves guest @executable_path semantics after MH_EXECUTE ->
 // MH_DYLIB conversion by rewriting converted-image anchors to @loader_path.
 static NSString* const kDylibCacheVersion = @"22";
-// Bump whenever dependency staging/patch semantics change. Version 48 adds
-// registry-driven routing for native-augmented Swift overlays and invalidates
-// older prepared closures instead of promoting already-patched Mach-O images.
-static NSString* const kGuestBundleCacheVersion = @"48";
+// Bump whenever dependency staging/patch semantics change. Version 49 routes
+// desktop libcurl imports to the packaged iOS provider, rebuilding old closures.
+static NSString* const kGuestBundleCacheVersion = @"49";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {

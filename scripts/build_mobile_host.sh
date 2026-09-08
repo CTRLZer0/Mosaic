@@ -644,6 +644,20 @@ PYREG
 }
 
 prepare_runner_aliases() {
+    make_reexport_alias MVT VideoToolbox dev.mosaic.Mobile.Alias.MVT \
+        "@rpath/MVT.framework/MVT" /tmp/mosaic_videotoolbox_compat.o
+    # Use the upstream iOS library, without curl's CLI entry point or its path
+    # interposers. The registry owns the guest install-name mapping.
+    make_reexport_alias MCu "" dev.mosaic.Mobile.Alias.MCu \
+        "@rpath/MCu.framework/MCu" "" "" \
+        -force_load "$CURL_COMPAT_ARCHIVE" -framework Security -framework CoreFoundation \
+        -exported_symbol "_curl_*" -compatibility_version 13.0.0 -current_version 13.0.0
+    make_reexport_alias MCL "" dev.mosaic.Mobile.Alias.MCL \
+        "@rpath/MCL.framework/MCL" "" "" \
+        -force_load "$ROOT/.build/opencl-icd-ios/libOpenCL.a" -exported_symbol "_cl*" \
+        -compatibility_version 1.0.0 -current_version 1.0.0
+    cp "$ROOT/.build/runtime-curl/curl/COPYING" "$APPEX_OUT/Frameworks/MCu.framework/LICENSE.txt"
+    cp "$ROOT/.build/opencl-icd-loader/LICENSE" "$APPEX_OUT/Frameworks/MCL.framework/LICENSE.txt"
     for alias in M0 M1 M2 M3 M4 M5 M6 M7 M8 M9 MA MB MD MDM MIS MOA MPK MQL MSP MSC MVB ME MF MG MJ MK; do
         if [ "$alias" = M2 ]; then
             continue
@@ -863,6 +877,15 @@ rm -f "$TMP_KC" "$ALL_P12"
 echo "Certificato integrato in Mosaic/signing.p12 (identità $IDENTITY)"
 
 mkdir -p "$OUT_APP/PlugIns"
+CURL_COMPAT_ARCHIVE="$ROOT/.build/runtime-curl/build/curl-build/lib/Release-iphoneos/libcurl.a"
+xcrun clang -c -arch arm64 -isysroot "$SDK_PATH" -miphoneos-version-min=17.4 \
+    "$ROOT/src/compatibility/shims/ios/media/MosaicVideoToolboxCompat.c" \
+    -o /tmp/mosaic_videotoolbox_compat.o
+bash "$ROOT/scripts/build_opencl_loader_ios.sh"
+if [ ! -f "$CURL_COMPAT_ARCHIVE" ]; then
+    MOSAIC_RUNTIME_WORK="$ROOT/.build/runtime-curl" bash "$ROOT/scripts/build_curl_runtime_ios.sh"
+fi
+
 for slot in "${RUNNER_SLOTS[@]}"; do
     APPEX_OUT="$RUNNER_TMP_ROOT/MosaicAOTSlot${slot}.appex"
     prepare_runner_aliases

@@ -169,6 +169,9 @@ if(MOSAIC_BUILD_TESTS)
         set(MOSAIC_PYTHON_TESTS_AVAILABLE TRUE)
         mosaic_add_python_contract(compatibility_audit_contracts
             scripts/test_audit_guest_compatibility.py LABELS compatibility)
+        mosaic_add_python_contract(opencl_loader_contracts
+            scripts/test_opencl_loader.py LABELS compatibility graphics)
+        set_tests_properties(opencl_loader_contracts PROPERTIES SKIP_RETURN_CODE 77)
         mosaic_add_python_contract(guest_stack_contracts
             scripts/test_guest_stack.py LABELS runtime regression)
         mosaic_add_python_contract(compatibility_workflow_contracts
