@@ -78,15 +78,21 @@ static _Atomic(uint64_t) MosaicSwiftUINextSceneInstanceID = 1;
 
 static BOOL MosaicSafeToken(const char* value) {
     if (value == NULL || value[0] == '\0') return NO;
-    NSString* token = [NSString stringWithUTF8String:value];
-    if (token.length == 0 || token.length > 512) return NO;
-    static NSCharacterSet* allowed;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        allowed = [NSCharacterSet characterSetWithCharactersInString:
-            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"];
-    });
-    return [token rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+
+    // These tokens cross the host/runner boundary and are deliberately ASCII-only.
+    // Validate them without cached Objective-C objects so this hot path cannot depend
+    // on autorelease lifetime, Foundation class clusters, or guest runtime swizzling.
+    size_t length = 0;
+    for (const unsigned char* cursor = (const unsigned char*)value;
+         *cursor != '\0'; ++cursor) {
+        if (++length > 512) return NO;
+        const unsigned char ch = *cursor;
+        const BOOL alphaNumeric = (ch >= 'a' && ch <= 'z') ||
+                                  (ch >= 'A' && ch <= 'Z') ||
+                                  (ch >= '0' && ch <= '9');
+        if (!alphaNumeric && ch != '.' && ch != '_' && ch != '-') return NO;
+    }
+    return length != 0;
 }
 
 static BOOL MosaicBoundedUTF8(const char* value, size_t maximum, BOOL allowEmpty) {
