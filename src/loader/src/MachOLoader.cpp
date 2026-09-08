@@ -412,8 +412,10 @@ core::Status parseThinSlice(std::span<const uint8_t> bytes, uint64_t sliceOffset
         } else if (command == kMain) {
             if (commandSize < kEntryPointCommandSize) return invalid("LC_MAIN command is truncated");
             const uint64_t entryPoint = readLittle64(slice, commandOffset + 8);
+            const uint64_t stackSize = readLittle64(slice, commandOffset + 16);
             if (entryPoint >= sliceSize) return invalid("Mach-O entry point exceeds slice bounds");
             parsed.entryPointOffset = entryPoint;
+            parsed.entryPointStackSize = stackSize;
         } else if (command == kCodeSignature || command == kDyldExportsTrie || command == kDyldChainedFixups) {
             if (commandSize < kLinkeditDataCommandSize) return invalid("linkedit data command is truncated");
             LinkeditDataInfo data;

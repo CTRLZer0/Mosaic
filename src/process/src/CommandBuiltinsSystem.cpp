@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Module: identity, platform information and shell predicate commands.
  * Changelog:
+ * - 2026-09-07: add generic macOS sandbox-exec compatibility wrapper.
  * - 2026-08-29: support POSIX installer `date +%s` epoch output.
  * - 2026-08-27: initial uname/id/date/test compatibility set.
  */
@@ -13,6 +14,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <grp.h>
 #include <iomanip>
 #include <pwd.h>
@@ -40,8 +42,93 @@ std::optional<CommandResult> runSystemBuiltin(const CommandRuntime& runtime,
                                               CommandEnvironment& environment,
                                               std::string_view standardInput,
                                               const std::string& name) {
-    (void)runtime;
-    (void)standardInput;
+    if (name == "sandbox-exec") {
+        // sandbox-exec is a macOS process wrapper, not an ordinary utility.
+        // iOS cannot invoke Seatbelt profiles directly, so keep the wrapper
+        // semantics (profile selection + child argv) while the child remains
+        // inside Mosaic's runner/VFS security boundary. This is intentionally
+        // generic: any guest using /usr/bin/sandbox-exec reaches this path.
+        enum class ProfileKind { None, File, Named, Inline };
+        ProfileKind profileKind = ProfileKind::None;
+        std::string profileValue;
+        size_t index = 1;
+
+        auto selectProfile = [&](ProfileKind kind, std::string value) -> bool {
+            if (profileKind != ProfileKind::None || value.empty()) return false;
+            profileKind = kind;
+            profileValue = std::move(value);
+            return true;
+        };
+
+        while (index < argv.size()) {
+            const std::string& arg = argv[index];
+            if (arg == "--") {
+                ++index;
+                break;
+            }
+            if (arg.empty() || arg.front() != '-') break;
+
+            if (arg == "-f" || arg == "-n" || arg == "-p") {
+                if (index + 1 >= argv.size())
+                    return failure(kUsageError, "sandbox-exec: option requires an argument: " + arg);
+                const ProfileKind kind = arg == "-f" ? ProfileKind::File
+                    : arg == "-n" ? ProfileKind::Named : ProfileKind::Inline;
+                if (!selectProfile(kind, argv[index + 1]))
+                    return failure(kUsageError, "sandbox-exec: exactly one profile must be specified");
+                index += 2;
+                continue;
+            }
+            if (arg.size() > 2 && (arg.rfind("-f", 0) == 0 ||
+                                   arg.rfind("-n", 0) == 0 ||
+                                   arg.rfind("-p", 0) == 0)) {
+                const ProfileKind kind = arg[1] == 'f' ? ProfileKind::File
+                    : arg[1] == 'n' ? ProfileKind::Named : ProfileKind::Inline;
+                if (!selectProfile(kind, arg.substr(2)))
+                    return failure(kUsageError, "sandbox-exec: exactly one profile must be specified");
+                ++index;
+                continue;
+            }
+            if (arg == "-D") {
+                if (index + 1 >= argv.size())
+                    return failure(kUsageError, "sandbox-exec: -D requires key=value");
+                if (argv[index + 1].find('=') == std::string::npos)
+                    return failure(kUsageError, "sandbox-exec: invalid -D parameter");
+                index += 2;
+                continue;
+            }
+            if (arg.rfind("-D", 0) == 0 && arg.size() > 2) {
+                if (arg.find('=', 2) == std::string::npos)
+                    return failure(kUsageError, "sandbox-exec: invalid -D parameter");
+                ++index;
+                continue;
+            }
+            return failure(kUsageError, "sandbox-exec: unsupported option: " + arg);
+        }
+
+        if (profileKind == ProfileKind::None)
+            return failure(kUsageError, "sandbox-exec: exactly one profile must be specified");
+        if (index >= argv.size())
+            return failure(kUsageError, "sandbox-exec: missing command");
+
+        if (profileKind == ProfileKind::File) {
+            std::string pathError;
+            const auto profilePath = resolvePath(environment, profileValue, false, pathError);
+            if (!profilePath.has_value())
+                return failure(kIoError, "sandbox-exec: cannot read profile: " + pathError);
+            const auto profile = readFileBounded(*profilePath, runtime.limits().maxInputBytes, pathError);
+            if (!profile.has_value())
+                return failure(kIoError, "sandbox-exec: cannot read profile: " + pathError);
+        }
+
+        CommandEnvironment childEnvironment = environment;
+        childEnvironment.variables["MOSAIC_PROCESS_WRAPPER"] = "sandbox-exec";
+        childEnvironment.variables["MOSAIC_PROCESS_WRAPPER_PROFILE"] =
+            profileKind == ProfileKind::File ? "file" :
+            profileKind == ProfileKind::Named ? "named" : "inline";
+        std::vector<std::string> child(argv.begin() + static_cast<std::ptrdiff_t>(index), argv.end());
+        return runtime.runArgv(child, childEnvironment, standardInput);
+    }
+
     if (name == "uname") {
 #if defined(__aarch64__) || defined(__arm64__)
         constexpr std::string_view architecture = "arm64";

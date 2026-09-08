@@ -16,14 +16,14 @@
 
 namespace mosaic::process::detail {
 
-const std::array<std::string_view, 43> kCommands{
+const std::array<std::string_view, 44> kCommands{
     "[",        "basename", "bash",    "cat",      "cd",      "chmod",
     "command",  "cp",       "date",    "dirname",  "echo",    "env",
     "export",   "false",    "grep",    "head",     "id",      "install",
     "ln",       "ls",       "mkdir",   "mkfifo",   "mktemp",   "mv",
     "printenv",
     "printf",   "pwd",      "readlink", "realpath", "rm",     "rmdir",
-    "sh",       "sort",     "stat",    "tail",     "test",    "touch",
+    "sandbox-exec", "sh",   "sort",     "stat",    "tail",     "test",    "touch",
     "true",     "type",     "uname",   "uniq",     "unset",   "wc",
 };
 

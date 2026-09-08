@@ -37,6 +37,7 @@ struct Fixture {
         main->cmd = LC_MAIN;
         main->cmdsize = sizeof(entry_point_command);
         main->entryoff = 0x400;
+        main->stacksize = 0x800000;
     }
 };
 
@@ -58,6 +59,7 @@ int main() {
     assert(status == MOSAIC_DARWIN_ENTRY_OK);
     assert(info.entryOffset == 0x400);
     assert(info.preferredAddress == 0x100000400ULL);
+    assert(info.requestedStackSize == 0x800000ULL);
     assert(reinterpret_cast<uintptr_t>(info.runtimeAddress) == 0x100002400ULL);
 
     Fixture nonZeroFileOffset;
@@ -66,7 +68,7 @@ int main() {
     nonZeroFileOffset.main->entryoff = 0x280;
     status = mosaicDarwinResolveLCMain(nonZeroFileOffset.header, 0, &info);
     assert(status == MOSAIC_DARWIN_ENTRY_OK);
-    assert(info.preferredAddress == 0x500000080ULL);
+    assert(info.preferredAddress == 0x500000280ULL);
 
     Fixture nonExecutable;
     nonExecutable.segment->initprot = VM_PROT_READ;

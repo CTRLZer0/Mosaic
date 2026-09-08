@@ -30,6 +30,7 @@
 #include <vector>
 
 #include <mosaic/process/ExecutableLauncher.h>
+#include <mosaic/process/CommandBroker.h>
 
 namespace {
 using mosaic::process::CommandEnvironment;
@@ -189,6 +190,106 @@ std::string TerminalRequestRoot(NSString* inputKey) {
     return std::string(root.fileSystemRepresentation ?: "");
 }
 
+
+struct BrokerOutputCollector {
+    std::string stdoutText;
+    std::string stderrText;
+};
+
+int CollectBrokerOutput(void* opaque, MosaicBrokerStream stream,
+                        const void* bytes, size_t length) {
+    auto* collector = static_cast<BrokerOutputCollector*>(opaque);
+    if (collector == nullptr || (length != 0 && bytes == nullptr)) return -1;
+    std::string& target = stream == MOSAIC_BROKER_STDERR
+        ? collector->stderrText : collector->stdoutText;
+    if (length > 8 * 1024 * 1024 || target.size() > 8 * 1024 * 1024 - length) return -1;
+    target.append(static_cast<const char*>(bytes), length);
+    return 0;
+}
+
+void ProcessCommandBrokerRequests(NSURL* requestDirectory,
+                                  NSString* transportID,
+                                  const std::shared_ptr<mosaic::process::CommandBroker>& broker) {
+    if (requestDirectory == nil || transportID.length == 0 || broker == nullptr) return;
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSURL* directory = [requestDirectory URLByAppendingPathComponent:@"commands" isDirectory:YES];
+    if (![fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil]) return;
+    NSArray<NSURL*>* entries = [fm contentsOfDirectoryAtURL:directory
+                                 includingPropertiesForKeys:nil
+                                                    options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                      error:nil];
+    if (entries.count == 0) return;
+    MosaicCommandBrokerV1 abi = broker->cABI();
+    for (NSURL* url in entries) {
+        if (![url.lastPathComponent hasSuffix:@".request.plist"]) continue;
+        NSDictionary* request = [NSDictionary dictionaryWithContentsOfURL:url];
+        NSString* requestTransport = [request[@"transportID"] isKindOfClass:NSString.class]
+            ? request[@"transportID"] : nil;
+        NSString* nonce = [request[@"nonce"] isKindOfClass:NSString.class] ? request[@"nonce"] : nil;
+        NSArray* rawArgv = [request[@"argv"] isKindOfClass:NSArray.class] ? request[@"argv"] : nil;
+        NSArray* rawEnv = [request[@"environment"] isKindOfClass:NSArray.class] ? request[@"environment"] : @[];
+        NSString* cwd = [request[@"cwd"] isKindOfClass:NSString.class] ? request[@"cwd"] : @"/";
+        NSData* stdinData = [request[@"stdin"] isKindOfClass:NSData.class] ? request[@"stdin"] : [NSData data];
+        NSNumber* protocol = [request[@"protocol"] isKindOfClass:NSNumber.class] ? request[@"protocol"] : nil;
+        if (protocol.unsignedIntegerValue != 1 || ![requestTransport isEqualToString:transportID] ||
+            nonce.length == 0 || rawArgv.count == 0 || rawArgv.count > 512 ||
+            rawEnv.count > 4096 || stdinData.length > 16 * 1024 * 1024) {
+            [fm removeItemAtURL:url error:nil];
+            continue;
+        }
+
+        std::vector<std::string> argvStorage;
+        std::vector<const char*> argv;
+        bool valid = true;
+        for (id value in rawArgv) {
+            if (![value isKindOfClass:NSString.class] ||
+                [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 64 * 1024) { valid = false; break; }
+            argvStorage.emplace_back([(NSString*)value UTF8String] ?: "");
+        }
+        std::vector<std::string> envStorage;
+        std::vector<const char*> envp;
+        if (valid) {
+            for (id value in rawEnv) {
+                if (![value isKindOfClass:NSString.class] ||
+                    [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 64 * 1024) { valid = false; break; }
+                envStorage.emplace_back([(NSString*)value UTF8String] ?: "");
+            }
+        }
+        if (!valid) { [fm removeItemAtURL:url error:nil]; continue; }
+        argv.reserve(argvStorage.size() + 1);
+        for (auto& value : argvStorage) argv.push_back(value.c_str());
+        argv.push_back(nullptr);
+        envp.reserve(envStorage.size() + 1);
+        for (auto& value : envStorage) envp.push_back(value.c_str());
+        envp.push_back(nullptr);
+
+        BrokerOutputCollector output;
+        MosaicBrokerRequest bridge{};
+        bridge.argc = static_cast<int>(argvStorage.size());
+        bridge.argv = argv.data();
+        bridge.envp = envp.data();
+        bridge.cwd = cwd.fileSystemRepresentation;
+        bridge.stdin_bytes = stdinData.bytes;
+        bridge.stdin_length = stdinData.length;
+        bridge.write = CollectBrokerOutput;
+        bridge.write_context = &output;
+        const int exitCode = abi.run != nullptr ? abi.run(abi.context, &bridge) : 126;
+
+        NSString* responseName = [NSString stringWithFormat:@"%@.response.plist", nonce];
+        NSURL* responseURL = [directory URLByAppendingPathComponent:responseName];
+        NSDictionary* response = @{
+            @"protocol": @1,
+            @"transportID": transportID,
+            @"nonce": nonce,
+            @"exitCode": @(exitCode),
+            @"stdout": [NSData dataWithBytes:output.stdoutText.data() length:output.stdoutText.size()],
+            @"stderr": [NSData dataWithBytes:output.stderrText.data() length:output.stderrText.size()],
+        };
+        [response writeToURL:responseURL atomically:YES];
+        [fm removeItemAtURL:url error:nil];
+    }
+}
+
 NSString* EmbeddedTrampolinePath(void) {
     return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Mosaic/CLI/MosaicCLITrampoline"];
 }
@@ -290,7 +391,8 @@ public:
         }
     }
 
-    CommandResult runExecutable(const std::filesystem::path& hostPath,
+    CommandResult runExecutable(const mosaic::process::CommandRuntime& callerRuntime,
+                                const std::filesystem::path& hostPath,
                                 const std::vector<std::string>& arguments,
                                 CommandEnvironment environment,
                                 std::string_view standardInput) override {
@@ -333,18 +435,20 @@ public:
             }
 
             const bool interactiveTerminal = environment.terminalSession != nullptr;
+            NSString* guestExecutableIdentity = GuestPath(environment.root, hostPath);
             // Installed CLI tools are an explicitly trusted user execution surface.
             // Disable only Mosaic's extra guest sandbox here; the iOS/App Extension
             // sandbox remains fully enforced by the OS. GUI guests keep strict mode.
             NSMutableDictionary<NSString*, NSString*>* cliEnvironment =
                 [EnvironmentDictionary(environment) mutableCopy];
             cliEnvironment[@"MOSAIC_SANDBOX_ENABLED"] = @"0";
+            cliEnvironment[@"MOSAIC_SANDBOX_MODE"] = @"disabled";
             cliEnvironment[@"MOSAIC_CLI_TRUSTED"] = @"1";
             NSDictionary* context = @{
                 @"environment": cliEnvironment,
                 @"root": root,
                 @"workingDirectory": cwd,
-                @"executableIdentity": GuestPath(environment.root, hostPath),
+                @"executableIdentity": guestExecutableIdentity,
                 @"arguments": serializedArguments,
                 @"ioLayout": interactiveTerminal ? @"pty-v1" : @"context-relative-v1",
                 @"stdin": interactiveTerminal ? @"" : (standardInput.empty() ? @"" : @"stdin"),
@@ -361,16 +465,24 @@ public:
             // never leak into the guest command line.
             NSArray<NSString*>* guestArguments = @[contextPath];
 
+            auto commandBroker = std::make_shared<mosaic::process::CommandBroker>(callerRuntime, environment);
             __block MOSAICGuestLaunchResult* terminal = nil;
             NSMutableArray<NSString*>* runnerDiagnostics = [NSMutableArray array];
             NSObject* diagnosticsLock = [[NSObject alloc] init];
             auto progressHandler = environment.progressHandler;
             dispatch_semaphore_t completion = dispatch_semaphore_create(0);
-            NSDictionary* launchOptions = interactiveTerminal
-                ? @{ @"terminal": @{
+            NSMutableDictionary* launchOptions = [NSMutableDictionary dictionaryWithObject:guestExecutableIdentity
+                                                                                forKey:@"guestExecutableIdentity"];
+            void (^commandBrokerPollHandler)(NSURL*, NSString*) = ^(NSURL* requestDirectory, NSString* transportID) {
+                ProcessCommandBrokerRequests(requestDirectory, transportID, commandBroker);
+            };
+            launchOptions[@"commandBrokerPollHandler"] = [commandBrokerPollHandler copy];
+            if (interactiveTerminal) {
+                launchOptions[@"terminal"] = @{
                     @"columns": @(MAX((size_t)1, MIN((size_t)1000, environment.terminalSession->columns))),
                     @"rows": @(MAX((size_t)1, MIN((size_t)1000, environment.terminalSession->rows))),
-                }} : @{};
+                };
+            }
             MOSAICGuestLaunchResult* launch = MOSAICLaunchGuestWithOptions(
                 bundlePath, guestArguments, launchOptions, ^(NSString* line) {
                     if (line.length == 0) return;

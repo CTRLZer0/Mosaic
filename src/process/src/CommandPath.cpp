@@ -106,7 +106,7 @@ std::optional<CommandResult> runPathExecutable(const CommandRuntime& runtime,
             return failure(126, commandName(argv.front()) +
                 ": executable format is not available in this Mosaic session");
         }
-        return launcher->runExecutable(*executable, argv, environment, standardInput);
+        return launcher->runExecutable(runtime, *executable, argv, environment, standardInput);
     }
 
     std::vector<std::string> interpreter;

@@ -87,6 +87,7 @@ struct ImageInfo {
     Architecture architecture = Architecture::Arm64;
     ImageType type = ImageType::Unknown;
     std::optional<uint64_t> entryPointOffset;
+    std::optional<uint64_t> entryPointStackSize;
     std::optional<LinkeditDataInfo> codeSignature;
     std::optional<LinkeditDataInfo> chainedFixups;
     std::optional<LinkeditDataInfo> exportsTrie;

@@ -28,7 +28,8 @@ public:
 
     /// Synchronous shell-facing launch. Implementations may internally use a
     /// long-lived ProcessTransport but must return a bounded CommandResult.
-    virtual CommandResult runExecutable(const std::filesystem::path& hostPath,
+    virtual CommandResult runExecutable(const CommandRuntime& callerRuntime,
+                                        const std::filesystem::path& hostPath,
                                         const std::vector<std::string>& arguments,
                                         CommandEnvironment environment,
                                         std::string_view standardInput) = 0;

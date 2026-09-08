@@ -35,6 +35,16 @@ if(APPLE)
     add_test(NAME unit_generic_tool_lifetime COMMAND mosaic_generic_tool_lifetime_test
         $<TARGET_FILE:mosaic_generic_tool_lifetime_fixture>)
     set_tests_properties(unit_generic_tool_lifetime PROPERTIES TIMEOUT 30)
+
+    add_library(mosaic_darwin_constructor_context_fixture MODULE
+        darwin_constructor_context_fixture.c)
+    add_executable(mosaic_darwin_constructor_context_test
+        darwin_constructor_context_test.cpp)
+    target_include_directories(mosaic_darwin_constructor_context_test PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/runtime/include)
+    add_test(NAME darwin_constructor_context_contracts
+        COMMAND mosaic_darwin_constructor_context_test
+            $<TARGET_FILE:mosaic_darwin_constructor_context_fixture>)
 endif()
 
 add_test(NAME unit_smoke COMMAND mosaic_smoke_test)

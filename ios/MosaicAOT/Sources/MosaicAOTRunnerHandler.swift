@@ -237,13 +237,17 @@ private func mosaicCompileSandboxCapabilities(
 private func mosaicLCMainEntryPoint(
     from imageHeader: UnsafePointer<mach_header>,
     slide: Int
-) -> UnsafeMutableRawPointer? {
+) -> (UnsafeMutableRawPointer, UInt64)? {
     var resolved: UnsafeMutableRawPointer?
-    let status = mosaicGuestResolveLCMain(imageHeader, slide, &resolved, nil)
-    return status == 0 ? resolved : nil
+    var requestedStackSize: UInt64 = 0
+    let status = mosaicGuestResolveLCMain(
+        imageHeader, slide, &resolved, nil, &requestedStackSize
+    )
+    guard status == 0, let resolved else { return nil }
+    return (resolved, requestedStackSize)
 }
 
-private func mosaicLoadedGuestLCMain(executablePath: String) -> UnsafeMutableRawPointer? {
+private func mosaicLoadedGuestImage(executablePath: String) -> (UnsafePointer<mach_header>, Int)? {
     let canonicalTarget = mosaicCanonicalPath(executablePath)
     let normalizedTarget = mosaicRuntimeAliasNormalizedPath(executablePath)
     for index in 0..<_dyld_image_count() {
@@ -254,10 +258,7 @@ private func mosaicLoadedGuestLCMain(executablePath: String) -> UnsafeMutableRaw
         let sameImage = mosaicCanonicalPath(loadedPath) == canonicalTarget ||
             mosaicRuntimeAliasNormalizedPath(loadedPath) == normalizedTarget
         guard sameImage else { continue }
-        return mosaicLCMainEntryPoint(
-            from: imageHeader,
-            slide: _dyld_get_image_vmaddr_slide(index)
-        )
+        return (imageHeader, _dyld_get_image_vmaddr_slide(index))
     }
     return nil
 }
@@ -384,7 +385,18 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 setenv("MOSAIC_RUNNER_SLOT", String(identity.slotIndex), 1)
                 setenv("MOSAIC_RUNNER_GENERATION", String(generation), 1)
                 setenv("MOSAIC_RUNNER_RESPONSE_PATH", responseURL.path, 1)
-                setenv("MOSAIC_GUEST_EXECUTABLE_PATH", executableURL.path, 1)
+                let requestedGuestExecutableIdentity = request["guestExecutableIdentity"] as? String
+                let guestExecutableIdentity: String
+                if let value = requestedGuestExecutableIdentity,
+                   !value.isEmpty, value.utf8.count <= 4096, value.hasPrefix("/"),
+                   !value.utf8.contains(0),
+                   !value.split(separator: "/", omittingEmptySubsequences: true).contains(".."),
+                   !value.split(separator: "/", omittingEmptySubsequences: true).contains(".") {
+                    guestExecutableIdentity = value
+                } else {
+                    guestExecutableIdentity = executableURL.path
+                }
+                setenv("MOSAIC_GUEST_EXECUTABLE_PATH", guestExecutableIdentity, 1)
                 let guestBundleURL = executableURL
                     .deletingLastPathComponent()
                     .deletingLastPathComponent()
@@ -400,8 +412,19 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     forSecurityApplicationGroupIdentifier: "group.dev.mosaic.vfs"
                 ) {
                     let vfsRoot = vfsContainer.appendingPathComponent("MosaicVFS", isDirectory: true)
-                    // Disabled and Audit preserve the pre-sandbox filesystem layout exactly.
-                    // Compatible/Strict opt into Mosaic's per-entry VFS tenancy boundary.
+                    let usernameMarker = vfsRoot.appendingPathComponent(".mosaic/guest-username")
+                    let storedUsername = (try? String(contentsOf: usernameMarker, encoding: .utf8))?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "admin"
+                    let allowedUsername = storedUsername.unicodeScalars.filter { scalar in
+                        CharacterSet.alphanumerics.contains(scalar) || ".-_".unicodeScalars.contains(scalar)
+                    }
+                    let sanitizedUsername = String(String.UnicodeScalarView(allowedUsername)).prefix(32)
+                    let guestUsername = sanitizedUsername.isEmpty ? "admin" : String(sanitizedUsername)
+                    let guestHomePath = "/Users/\(guestUsername)"
+                    let guestCachePath = guestHomePath + "/Library/Caches"
+                    let guestTmpPath = "/tmp"
+                    // Audit must be observational only: it must not move HOME/TMPDIR or otherwise
+                    // change guest filesystem semantics. Compatible/Strict opt into per-app isolation.
                     let sandboxActive = sandboxMode == "compatible" || sandboxMode == "strict"
                     let managedEntryID = mosaicSafeSandboxEntryID(request["sandboxEntryID"])
                     if request["sandboxEntryID"] != nil && managedEntryID == nil {
@@ -410,12 +433,11 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
 
                     let guestHome: URL
                     let guestTmp: URL
-                    var guestCacheNative: URL? = nil
-                    var guestHomePath: String? = nil
-                    var guestCachePath: String? = nil
-                    let guestTmpPath = "/tmp"
-
+                    let guestCacheNative: URL?
                     if sandboxActive {
+                        // Keep the existing VFS layout and entitlement model intact. Mosaic only
+                        // adds a tenancy boundary inside /AppData; iOS continues to sandbox the
+                        // runner from the rest of the device filesystem.
                         let appDataRoot = try mosaicCreateAnchoredDirectory(
                             vfsRoot.appendingPathComponent("AppData", isDirectory: true),
                             parent: vfsRoot
@@ -446,7 +468,6 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                                 parent: ephemeralRoot
                             )
                         }
-
                         guestHome = try mosaicCreateAnchoredDirectory(
                             privateRoot.appendingPathComponent("Data", isDirectory: true),
                             parent: privateRoot
@@ -459,55 +480,66 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                             privateRoot.appendingPathComponent("Temp", isDirectory: true),
                             parent: privateRoot
                         )
+                        guestCacheNative = cacheRoot
                         try FileManager.default.createDirectory(
                             at: guestHome.appendingPathComponent("Library", isDirectory: true),
                             withIntermediateDirectories: true
                         )
-
-                        let logicalHome = "/Users/admin"
-                        let logicalCache = logicalHome + "/Library/Caches"
-                        guestHomePath = logicalHome
-                        guestCachePath = logicalCache
-                        guestCacheNative = cacheRoot
-                        setenv("MOSAIC_GUEST_ROOT", vfsRoot.path, 1)
-                        setenv("MOSAIC_GUEST_HOME", logicalHome, 1)
-                        setenv("MOSAIC_GUEST_HOME_NATIVE", guestHome.path, 1)
-                        setenv("MOSAIC_GUEST_CACHE", logicalCache, 1)
-                        setenv("MOSAIC_GUEST_CACHE_NATIVE", cacheRoot.path, 1)
-                        setenv("MOSAIC_GUEST_TMPDIR", guestTmpPath, 1)
                         setenv("MOSAIC_SANDBOX_DATA_ROOT", guestHome.path, 1)
                         setenv("MOSAIC_SANDBOX_CACHE_ROOT", cacheRoot.path, 1)
                         setenv("MOSAIC_SANDBOX_TEMP_ROOT", guestTmp.path, 1)
+                        setenv("MOSAIC_GUEST_CACHE", guestCachePath, 1)
+                        setenv("MOSAIC_GUEST_CACHE_NATIVE", cacheRoot.path, 1)
                         let compiledCapabilities = mosaicCompileSandboxCapabilities(
                             request["sandboxCapabilities"], vfsRoot: vfsRoot,
-                            guestHome: logicalHome, dataRoot: guestHome,
-                            guestCache: logicalCache, cacheRoot: cacheRoot,
+                            guestHome: guestHomePath, dataRoot: guestHome,
+                            guestCache: guestCachePath, cacheRoot: cacheRoot,
                             guestTemp: guestTmpPath, tempRoot: guestTmp
                         )
                         setenv("MOSAIC_SANDBOX_CAPABILITIES_V1", compiledCapabilities, 1)
                     } else {
-                        // Preserve the exact pre-sandbox backing used by Disabled/Audit.
-                        guestHome = vfsRoot.appendingPathComponent("AppData/Home", isDirectory: true)
-                        guestTmp = vfsRoot.appendingPathComponent("tmp", isDirectory: true)
-                        try FileManager.default.createDirectory(at: guestHome, withIntermediateDirectories: true)
-                        try FileManager.default.createDirectory(at: guestTmp, withIntermediateDirectories: true)
-                        for key in [
-                            "MOSAIC_GUEST_ROOT", "MOSAIC_GUEST_HOME", "MOSAIC_GUEST_HOME_NATIVE",
-                            "MOSAIC_GUEST_CACHE", "MOSAIC_GUEST_CACHE_NATIVE", "MOSAIC_GUEST_TMPDIR",
-                            "MOSAIC_SANDBOX_DATA_ROOT", "MOSAIC_SANDBOX_CACHE_ROOT",
-                            "MOSAIC_SANDBOX_TEMP_ROOT", "MOSAIC_SANDBOX_APPDATA_ROOT",
-                            "MOSAIC_SANDBOX_OWN_APPDATA_ROOT", "MOSAIC_SANDBOX_CAPABILITIES_V1"
-                        ] { unsetenv(key) }
+                        guestHome = vfsRoot.appendingPathComponent(
+                            String(guestHomePath.dropFirst()), isDirectory: true
+                        )
+                        guestTmp = vfsRoot.appendingPathComponent("private/tmp", isDirectory: true)
+                        guestCacheNative = nil
+                        try FileManager.default.createDirectory(
+                            at: guestHome, withIntermediateDirectories: true
+                        )
+                        try FileManager.default.createDirectory(
+                            at: guestTmp, withIntermediateDirectories: true
+                        )
+                        unsetenv("MOSAIC_SANDBOX_DATA_ROOT")
+                        unsetenv("MOSAIC_SANDBOX_CACHE_ROOT")
+                        unsetenv("MOSAIC_SANDBOX_TEMP_ROOT")
+                        unsetenv("MOSAIC_SANDBOX_APPDATA_ROOT")
+                        unsetenv("MOSAIC_SANDBOX_OWN_APPDATA_ROOT")
+                        unsetenv("MOSAIC_GUEST_CACHE")
+                        unsetenv("MOSAIC_GUEST_CACHE_NATIVE")
+                        unsetenv("MOSAIC_SANDBOX_CAPABILITIES_V1")
                     }
 
-                    setenv("MOSAIC_CLI_ROOT", vfsRoot.path, 1)
+                    setenv("MOSAIC_GUEST_ROOT", vfsRoot.path, 1)
+                    setenv("MOSAIC_CLI_ROOT", vfsRoot.path, 1) // legacy provider ABI alias
+                    setenv("MOSAIC_GUEST_STANDARD_VFS", "1", 1)
                     setenv("MOSAIC_VFS", "1", 1)
-                    setenv("MOSAIC_VFS_MOUNT", "/Files", 1)
+                    setenv("MOSAIC_VFS_MOUNT", "/", 1)
+                    setenv("MOSAIC_GUEST_HOME", guestHomePath, 1)
+                    setenv("MOSAIC_GUEST_HOME_NATIVE", guestHome.path, 1)
+                    setenv("MOSAIC_GUEST_TMPDIR", guestTmpPath, 1)
+                    setenv("USER", guestUsername, 1)
+                    setenv("LOGNAME", guestUsername, 1)
+                    setenv("PWD", guestHomePath, 1)
+                    // Foundation and SourceKit may bypass interposed POSIX entry
+                    // points. Keep HOME/TMPDIR on the same per-entry backing roots
+                    // used by the POSIX facade whenever Mosaic's sandbox is active.
                     setenv("HOME", guestHome.path, 1)
                     setenv("TMPDIR", guestTmp.path + "/", 1)
 
                     // Non-Apple TLS stacks cannot enumerate iPadOS trust anchors.
                     // The host publishes its signed PEM snapshot under /Files.
+                    // Preserve an explicit guest override, otherwise expose the
+                    // stable VFS path understood by common Rust/Node/Python tools.
                     let guestCABundle = "/Files/.mosaic/ssl/ca-bundle.pem"
                     for key in [
                         "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE", "NODE_EXTRA_CA_CERTS",
@@ -516,26 +548,46 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         setenv(key, guestCABundle, 1)
                     }
 
+                    let canonicalNativeVFSRoot = vfsRoot
+                        .resolvingSymlinksInPath()
+                        .standardizedFileURL.path
                     func nativeVFSPath(for argument: String) -> String? {
-                        if sandboxActive {
-                            func privateAlias(_ guestPrefix: String, _ nativeRoot: URL) -> String? {
-                                guard mosaicPath(argument, isWithin: guestPrefix) else { return nil }
-                                return nativeRoot.path + String(argument.dropFirst(guestPrefix.count))
-                            }
-                            if let logicalCache = guestCachePath, let cacheRoot = guestCacheNative,
-                               let value = privateAlias(logicalCache, cacheRoot) { return value }
-                            if let logicalHome = guestHomePath,
-                               let value = privateAlias(logicalHome, guestHome) { return value }
-                            if let value = privateAlias(guestTmpPath, guestTmp) { return value }
-                            if mosaicPath(argument, isWithin: "/private/tmp") {
-                                return guestTmp.path + String(argument.dropFirst("/private/tmp".count))
+                        func privateAlias(_ guestPrefix: String, _ nativeRoot: URL) -> String? {
+                            guard sandboxActive, mosaicPath(argument, isWithin: guestPrefix) else { return nil }
+                            return nativeRoot.path + String(argument.dropFirst(guestPrefix.count))
+                        }
+                        if let cacheRoot = guestCacheNative,
+                           let value = privateAlias(guestCachePath, cacheRoot) { return value }
+                        if let value = privateAlias(guestHomePath, guestHome) { return value }
+                        if let value = privateAlias(guestTmpPath, guestTmp) { return value }
+                        if sandboxActive, mosaicPath(argument, isWithin: "/private/tmp") {
+                            return guestTmp.path + String(argument.dropFirst("/private/tmp".count))
+                        }
+
+                        // Internal launcher arguments may already be native App Group
+                        // paths. In particular, CLI invocation contexts live below
+                        // MosaicVFS/tmp and therefore begin with /private/var/... on
+                        // iOS. Never reinterpret those as the guest's /private tree.
+                        if argument.hasPrefix("/") {
+                            let canonicalArgument = URL(fileURLWithPath: argument)
+                                .resolvingSymlinksInPath()
+                                .standardizedFileURL.path
+                            if canonicalArgument == canonicalNativeVFSRoot ||
+                               canonicalArgument.hasPrefix(canonicalNativeVFSRoot + "/") {
+                                return argument
                             }
                         }
-                        let isVFSPath =
-                            argument == "/Files" || argument.hasPrefix("/Files/") ||
-                            argument == "/Shared" || argument.hasPrefix("/Shared/") ||
-                            argument == "/AppData" || argument.hasPrefix("/AppData/")
+
+                        let roots = [
+                            "/Applications", "/Files", "/Shared", "/AppData", "/Users",
+                            "/Library", "/private", "/usr/local", "/opt", "/home",
+                            "/tmp", "/var", "/etc", "/Volumes", "/mnt"
+                        ]
+                        let isVFSPath = argument == "/" || roots.contains { root in
+                            argument == root || argument.hasPrefix(root + "/")
+                        }
                         guard isVFSPath else { return nil }
+                        if argument == "/" { return vfsRoot.path }
                         return vfsRoot.appendingPathComponent(
                             String(argument.dropFirst()), isDirectory: false
                         ).path
@@ -573,7 +625,8 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                 setenv("MOSAIC_RUNNER_FRAMEWORKS_PATH", runnerFrameworksPath, 1)
 
                 let previousWorkingDirectory = FileManager.default.currentDirectoryPath
-                let guestWorkingDirectory = executableURL.deletingLastPathComponent().path
+                let guestWorkingDirectory = getenv("MOSAIC_GUEST_HOME_NATIVE").map { String(cString: $0) }
+                    ?? executableURL.deletingLastPathComponent().path
                 guard FileManager.default.changeCurrentDirectoryPath(guestWorkingDirectory) else {
                     throw self.runnerError(
                         "Impossibile impostare la directory del guest: \(guestWorkingDirectory)"
@@ -719,25 +772,39 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                         to: responseURL
                     )
 
-                    var usedLCMain = false
+                    guard let loadedImage = mosaicLoadedGuestImage(
+                        executablePath: executableURL.path
+                    ) else {
+                        throw self.runnerError("L'immagine guest caricata non è identificabile in dyld.")
+                    }
+                    let imageHeader = loadedImage.0
+                    let imageSlide = loadedImage.1
+                    let lcMainMetadata = mosaicLCMainEntryPoint(
+                        from: imageHeader, slide: imageSlide
+                    )
                     let symbol: UnsafeMutableRawPointer
-                    if let lcMain = mosaicLoadedGuestLCMain(executablePath: executableURL.path) {
-                        // LC_MAIN is the authoritative process entry for Darwin
-                        // executables. Prefer it over dlsym("main"), which can
-                        // otherwise resolve a same-named symbol from a dependency.
-                        symbol = lcMain
-                        usedLCMain = true
-                    } else if let exportedMain = dlsym(handle, "main") {
+                    let requestedStackSize = lcMainMetadata?.1 ?? 0
+                    let usedLCMain: Bool
+                    if let exportedMain = mosaicGuestOwnedMain(handle, imageHeader) {
+                        // Prefer the image-owned C main when it exists. Some desktop
+                        // executables expose a public main plus an LC_MAIN startup
+                        // thunk with dyld-private assumptions. Calling that thunk as
+                        // a normal function regresses otherwise valid applications
+                        // (FreeCAD is one such case). LC_MAIN remains authoritative
+                        // metadata and the fallback when main is not exported.
                         symbol = exportedMain
+                        usedLCMain = false
+                    } else if let resolved = lcMainMetadata {
+                        symbol = resolved.0
+                        usedLCMain = true
                     } else {
-                        _ = dlerror()
                         throw self.runnerError(
-                            "Il guest non espone un LC_MAIN valido né un main esportato."
+                            "Il guest non espone un main posseduto dall'immagine né un LC_MAIN valido."
                         )
                     }
                     let entryDiagnostic = usedLCMain
                         ? "[MosaicRunner] entry source=LC_MAIN abi=argc,argv,envp,apple\n"
-                        : "[MosaicRunner] entry source=exported-main fallback\n"
+                        : "[MosaicRunner] entry source=image-owned-main lc-main-metadata=preserved\n"
                     entryDiagnostic.withCString { bytes in
                         _ = write(STDERR_FILENO, bytes, strlen(bytes))
                     }
@@ -789,7 +856,7 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     // stack so deep guest initialization cannot overflow.
                     let stackNote = String(
                         format: "[MosaicRunner] stack guest: %.0f MB riservati con guard page\n",
-                        Double(mosaicGuestLargeStackBytes()) / (1024.0 * 1024.0)
+                        Double(mosaicGuestEffectiveStackBytes(requestedStackSize)) / (1024.0 * 1024.0)
                     )
                     stackNote.withCString { bytes in
                         _ = write(STDERR_FILENO, bytes, strlen(bytes))
@@ -853,14 +920,16 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                             throw self.runnerError("Impossibile collegare stdio al PTY del guest.")
                         }
                         exitCode = appleArguments.withUnsafeMutableBufferPointer { appleBuffer in
-                            mosaicGuestRunOnLargeStack(
-                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress
+                            mosaicGuestRunOnLargeStackPrepared(
+                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress,
+                                requestedStackSize
                             )
                         }
                     } else {
                         exitCode = appleArguments.withUnsafeMutableBufferPointer { appleBuffer in
-                            mosaicGuestRunOnLargeStack(
-                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress
+                            mosaicGuestRunOnLargeStackPrepared(
+                                entry, argc, argumentBuffer.baseAddress, environ, appleBuffer.baseAddress,
+                                requestedStackSize
                             )
                         }
                     }

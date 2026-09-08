@@ -31,10 +31,12 @@ public:
         return path.filename() == "codex";
     }
 
-    CommandResult runExecutable(const fs::path& path,
+    CommandResult runExecutable(const CommandRuntime& callerRuntime,
+                                const fs::path& path,
                                 const std::vector<std::string>& arguments,
                                 CommandEnvironment environment,
                                 std::string_view standardInput) override {
+        (void)callerRuntime;
         (void)environment;
         CommandResult result;
         result.stdoutText = path.filename().string() + ":" +

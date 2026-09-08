@@ -100,6 +100,20 @@ BOOL SafeEnvironmentToken(const char* raw, NSString** output) {
     return YES;
 }
 
+BOOL SafeGuestExecutableIdentity(id raw, NSString** output) {
+    if (![raw isKindOfClass:NSString.class] || output == nullptr) return NO;
+    NSString* value = (NSString*)raw;
+    if (value.length == 0 || value.length > 4096 || ![value hasPrefix:@"/"]) return NO;
+    if ([value rangeOfString:@"\0"].location != NSNotFound) return NO;
+    for (NSString* component in value.pathComponents) {
+        if ([component isEqualToString:@".."] || [component isEqualToString:@"."]) return NO;
+    }
+    NSString* standardized = value.stringByStandardizingPath;
+    if (standardized.length == 0 || ![standardized hasPrefix:@"/"]) return NO;
+    *output = standardized;
+    return YES;
+}
+
 BOOL SafeSandboxEntryID(id raw, NSString** output) {
     if (![raw isKindOfClass:NSString.class] || output == nullptr) return NO;
     NSString* value = (NSString*)raw;
@@ -257,6 +271,10 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         URLByAppendingPathComponent:[requestID stringByAppendingString:@".plist"]];
     NSURL* outputURL = [[[groupURL URLByAppendingPathComponent:@"MosaicRunner/output" isDirectory:YES]
         URLByAppendingPathComponent:requestID] URLByAppendingPathExtension:@"log"];
+    void (^commandBrokerPollHandler)(NSURL*, NSString*) = nil;
+    id rawCommandBrokerPollHandler = launchOptions[@"commandBrokerPollHandler"];
+    if (rawCommandBrokerPollHandler != nil)
+        commandBrokerPollHandler = [rawCommandBrokerPollHandler copy];
 
     NSError* error = nil;
     if (![fileManager createDirectoryAtURL:requestDirectory withIntermediateDirectories:YES attributes:nil error:&error] ||
@@ -339,6 +357,11 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
         }
     }
 
+    NSString* guestExecutableIdentity = nil;
+    if (SafeGuestExecutableIdentity(launchOptions[@"guestExecutableIdentity"], &guestExecutableIdentity)) {
+        requestInfo[@"guestExecutableIdentity"] = guestExecutableIdentity;
+    }
+
     NSMutableDictionary* guestEnvironment = [NSMutableDictionary dictionary];
     NSString* token = nil;
     if (SafeEnvironmentToken(getenv("MOSAIC_AUTOTEST_QT_PLATFORM"), &token))
@@ -383,6 +406,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
     BOOL jitActivationStarted = NO;
 
     while ([deadline timeIntervalSinceNow] > 0.0) {
+        if (commandBrokerPollHandler != nil) commandBrokerPollHandler(requestDirectory, requestID);
         if (sandboxBrokerActive) {
             ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                 guestApplicationName, requestID, lease.slotIndex, lease.generation);
@@ -466,6 +490,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                     NSDate* streamDeadline = [NSDate dateWithTimeIntervalSinceNow:6.0 * 3600.0];
                     BOOL finalized = NO;
                     while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                        if (commandBrokerPollHandler != nil) commandBrokerPollHandler(requestDirectory, requestID);
                         if (sandboxBrokerActive) {
                             ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                                 guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);
@@ -544,6 +569,7 @@ MOSAICGuestLaunchResult* MOSAICLaunchPreparedGuestInRunner(
                         NSDate* lastGrowth = [NSDate date];
                         BOOL finalized = NO;
                         while ([streamDeadline timeIntervalSinceNow] > 0.0) {
+                            if (commandBrokerPollHandler != nil) commandBrokerPollHandler(requestDirectory, requestID);
                             if (sandboxBrokerActive) {
                                 ProcessSandboxPermissions(permissionDirectory, sandboxPermissionIdentity,
                                     guestApplicationName, requestID, tailLease.slotIndex, tailLease.generation);

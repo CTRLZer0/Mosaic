@@ -36,6 +36,7 @@
 
 #define MOSAIC_GUEST_STACK_USABLE_BYTES ((size_t)64 << 20)
 #define MOSAIC_GUEST_STACK_GUARD_PAGES 2
+#define MOSAIC_GUEST_STACK_MAX_BYTES ((size_t)512 << 20)
 
 #if defined(__aarch64__)
 __attribute__((noinline, optnone, naked))
@@ -147,6 +148,20 @@ int mosaicGuestProbeDebuggerAllocatedCode(int* stage, int* systemError) {
 
 size_t mosaicGuestLargeStackBytes(void) {
     return MOSAIC_GUEST_STACK_USABLE_BYTES;
+}
+
+size_t mosaicGuestEffectiveStackBytes(uint64_t requestedStackSize) {
+    size_t effective = MOSAIC_GUEST_STACK_USABLE_BYTES;
+    if (requestedStackSize > (uint64_t)effective) {
+        effective = requestedStackSize > (uint64_t)MOSAIC_GUEST_STACK_MAX_BYTES
+            ? MOSAIC_GUEST_STACK_MAX_BYTES : (size_t)requestedStackSize;
+    }
+    const long rawPageSize = sysconf(_SC_PAGESIZE);
+    const size_t pageSize = rawPageSize > 0 ? (size_t)rawPageSize : 16384U;
+    const size_t remainder = effective % pageSize;
+    if (remainder != 0 && effective <= SIZE_MAX - (pageSize - remainder))
+        effective += pageSize - remainder;
+    return effective;
 }
 
 static void mosaicGuestInstallAltstackOnce(void) {
@@ -275,42 +290,50 @@ static int mosaicGuestEnter(void* stackTop,
 }
 #endif
 
-int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**, char**),
-                               int argc, char** argv, char** envp, char** apple) {
+int mosaicGuestRunOnLargeStackPrepared(
+    int (*guestMain)(int, char**, char**, char**), int argc, char** argv,
+    char** envp, char** apple, uint64_t requestedStackSize) {
     if (guestMain == NULL) return -1;
-    MosaicDarwinProcessGlobals globals;
-    mosaicDarwinInstallProcessGlobals(&globals, argc, argv, envp);
     const long rawPageSize = sysconf(_SC_PAGESIZE);
-    if (rawPageSize <= 0) {
-        const int result = guestMain(argc, argv, envp, apple);
-        mosaicDarwinRestoreProcessGlobals(&globals);
-        return result;
-    }
+    if (rawPageSize <= 0)
+        return guestMain(argc, argv, envp, apple);
     const size_t pageSize = (size_t)rawPageSize;
+    const size_t usableStackBytes = mosaicGuestEffectiveStackBytes(requestedStackSize);
     const size_t mappingSize =
-        MOSAIC_GUEST_STACK_USABLE_BYTES + pageSize * MOSAIC_GUEST_STACK_GUARD_PAGES;
+        usableStackBytes + pageSize * MOSAIC_GUEST_STACK_GUARD_PAGES;
     void* mapping = mmap(NULL, mappingSize, PROT_NONE,
                          MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (mapping == MAP_FAILED) {
-        const int result = guestMain(argc, argv, envp, apple);
-        mosaicDarwinRestoreProcessGlobals(&globals);
-        return result;
-    }
+    if (mapping == MAP_FAILED)
+        return guestMain(argc, argv, envp, apple);
     char* base = (char*)mapping;
-    if (mprotect(base + pageSize, MOSAIC_GUEST_STACK_USABLE_BYTES,
+    if (mprotect(base + pageSize, usableStackBytes,
                  PROT_READ | PROT_WRITE) != 0) {
         munmap(mapping, mappingSize);
-        const int result = guestMain(argc, argv, envp, apple);
-        mosaicDarwinRestoreProcessGlobals(&globals);
-        return result;
+        return guestMain(argc, argv, envp, apple);
     }
-    uintptr_t top = (uintptr_t)base + pageSize + MOSAIC_GUEST_STACK_USABLE_BYTES;
+    uintptr_t top = (uintptr_t)base + pageSize + usableStackBytes;
     top &= ~(uintptr_t)15U;
     const int result = mosaicGuestEnter((void*)top, guestMain, argc, argv, envp, apple);
     /* Guests that exit() never reach this point; teardown is best effort. */
     munmap(mapping, mappingSize);
+    return result;
+}
+
+int mosaicGuestRunOnLargeStackSized(int (*guestMain)(int, char**, char**, char**),
+                                    int argc, char** argv, char** envp, char** apple,
+                                    uint64_t requestedStackSize) {
+    if (guestMain == NULL) return -1;
+    MosaicDarwinProcessGlobals globals;
+    mosaicDarwinInstallProcessGlobals(&globals, argc, argv, envp);
+    const int result = mosaicGuestRunOnLargeStackPrepared(
+        guestMain, argc, argv, envp, apple, requestedStackSize);
     mosaicDarwinRestoreProcessGlobals(&globals);
     return result;
+}
+
+int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**, char**),
+                               int argc, char** argv, char** envp, char** apple) {
+    return mosaicGuestRunOnLargeStackSized(guestMain, argc, argv, envp, apple, 0);
 }
 
 void* mosaicGuestPushProcessGlobals(int argc, char** argv, char** envp) {
@@ -329,13 +352,29 @@ void mosaicGuestPopProcessGlobals(void* token) {
 }
 
 int mosaicGuestResolveLCMain(const struct mach_header* imageHeader, intptr_t slide,
-                             void** entryOut, uint64_t* entryOffsetOut) {
+                             void** entryOut, uint64_t* entryOffsetOut,
+                             uint64_t* stackSizeOut) {
     MosaicDarwinEntryInfo info;
     const MosaicDarwinEntryStatus status = mosaicDarwinResolveLCMain(
         (const struct mach_header_64*)imageHeader, slide, &info);
     if (entryOut != NULL) *entryOut = status == MOSAIC_DARWIN_ENTRY_OK ? info.runtimeAddress : NULL;
     if (entryOffsetOut != NULL) *entryOffsetOut = status == MOSAIC_DARWIN_ENTRY_OK ? info.entryOffset : 0;
+    if (stackSizeOut != NULL) *stackSizeOut = status == MOSAIC_DARWIN_ENTRY_OK ? info.requestedStackSize : 0;
     return (int)status;
+}
+
+void* mosaicGuestOwnedMain(void* handle, const struct mach_header* imageHeader) {
+    if (handle == NULL || imageHeader == NULL) return NULL;
+    void* symbol = dlsym(handle, "main");
+    if (symbol == NULL) {
+        (void)dlerror();
+        return NULL;
+    }
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (dladdr(symbol, &info) == 0 || info.dli_fbase != (const void*)imageHeader)
+        return NULL;
+    return symbol;
 }
 
 const char* mosaicGuestLCMainStatusName(int status) {

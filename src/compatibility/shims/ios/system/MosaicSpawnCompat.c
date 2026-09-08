@@ -96,6 +96,14 @@ static void* mosaicNativeSymbol(const char* name) {
     return dlsym(RTLD_NEXT, name);
 }
 
+static void mosaicSpawnTrace(const char* phase, const char* subject, int status) {
+    fprintf(stderr, "[MosaicSpawn] phase=%s subject=%s status=%d broker=%s\n",
+            phase != NULL ? phase : "?",
+            subject != NULL ? subject : "-",
+            status,
+            mosaic_command_broker_current() != NULL ? "active" : "none");
+}
+
 static MosaicSpawnActions* mosaicActions(const posix_spawn_file_actions_t* actions) {
     if (actions == NULL || *actions == NULL) return NULL;
     MosaicSpawnActions* state = (MosaicSpawnActions*)(*actions);
@@ -116,12 +124,15 @@ int posix_spawn_file_actions_init(posix_spawn_file_actions_t* actions) {
     if (actions == NULL) return EINVAL;
     if (mosaic_command_broker_current() == NULL) {
         NativeActionsInit native = (NativeActionsInit)mosaicNativeSymbol("posix_spawn_file_actions_init");
-        return native != NULL ? native(actions) : ENOSYS;
+        const int result = native != NULL ? native(actions) : ENOSYS;
+        mosaicSpawnTrace("actions-init-native", NULL, result);
+        return result;
     }
     MosaicSpawnActions* state = calloc(1, sizeof(*state));
     if (state == NULL) return ENOMEM;
     state->magic = MOSAIC_SPAWN_ACTION_MAGIC;
     *actions = (posix_spawn_file_actions_t)state;
+    mosaicSpawnTrace("actions-init-virtual", NULL, 0);
     return 0;
 }
 
@@ -179,31 +190,64 @@ int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t* actions, int fd
     return result;
 }
 
-__attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
-                                         const char* path) {
+static int mosaicSpawnAddChdir(posix_spawn_file_actions_t* actions,
+                               const char* path) {
     MosaicSpawnActions* state = mosaicActions(actions);
-    if (state == NULL || path == NULL) return ENOTSUP;
+    if (state == NULL || path == NULL) {
+        mosaicSpawnTrace("addchdir-rejected", path, ENOTSUP);
+        return ENOTSUP;
+    }
     char* copy = strdup(path);
     if (copy == NULL) return ENOMEM;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_CHDIR, -1, -1, 0, 0, copy};
     const int result = mosaicAddAction(actions, action);
     if (result != 0) free(copy);
+    mosaicSpawnTrace("addchdir", path, result);
     return result;
 }
 
 __attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
+                                         const char* path) {
+    return mosaicSpawnAddChdir(actions, path);
+}
+
+__attribute__((used, visibility("default")))
+int mosaic_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
+                                           const char* path) {
+    return mosaicSpawnAddChdir(actions, path);
+}
+
+static int mosaicSpawnAddFchdir(posix_spawn_file_actions_t* actions, int fd) {
     if (mosaicActions(actions) == NULL) return ENOTSUP;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_FCHDIR, fd, -1, 0, 0, NULL};
     return mosaicAddAction(actions, action);
 }
 
 __attribute__((used, visibility("default")))
-int posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
+int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+    return mosaicSpawnAddFchdir(actions, fd);
+}
+
+__attribute__((used, visibility("default")))
+int mosaic_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions, int fd) {
+    return mosaicSpawnAddFchdir(actions, fd);
+}
+
+static int mosaicSpawnAddInherit(posix_spawn_file_actions_t* actions, int fd) {
     if (mosaicActions(actions) == NULL) return ENOTSUP;
     MosaicSpawnAction action = {MOSAIC_SPAWN_ACTION_INHERIT, fd, -1, 0, 0, NULL};
     return mosaicAddAction(actions, action);
+}
+
+__attribute__((used, visibility("default")))
+int posix_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
+    return mosaicSpawnAddInherit(actions, fd);
+}
+
+__attribute__((used, visibility("default")))
+int mosaic_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions, int fd) {
+    return mosaicSpawnAddInherit(actions, fd);
 }
 
 static void mosaicFreeVector(char** values) {
@@ -369,7 +413,10 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
                               char* const argv[], char* const envp[]) {
     (void)path;
     const MosaicCommandBrokerV1* broker = mosaic_command_broker_current();
-    if (broker == NULL) return ENOSYS;
+    if (broker == NULL) {
+        mosaicSpawnTrace("virtual-no-broker", path, ENOSYS);
+        return ENOSYS;
+    }
 
     short flags = 0;
     if (attributes != NULL && posix_spawnattr_getflags(attributes, &flags) == 0) {
@@ -377,13 +424,21 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
         allowed |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
-        if ((flags & ~allowed) != 0) return ENOTSUP;
+        if ((flags & ~allowed) != 0) {
+            fprintf(stderr, "[MosaicSpawn] phase=unsupported-flags subject=%s status=%d flags=0x%x allowed=0x%x\n",
+                    path != NULL ? path : "-", ENOTSUP,
+                    (unsigned short)flags, (unsigned short)allowed);
+            return ENOTSUP;
+        }
     }
 
     const MosaicSpawnActions* actions = NULL;
     if (fileActions != NULL && *fileActions != NULL) {
         actions = mosaicActions(fileActions);
-        if (actions == NULL) return ENOTSUP;
+        if (actions == NULL) {
+            mosaicSpawnTrace("foreign-file-actions", path, ENOTSUP);
+            return ENOTSUP;
+        }
     }
 
     MosaicVirtualChild* child = calloc(1, sizeof(*child));
@@ -407,6 +462,7 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
     if (actionStatus != 0) {
         child->stdoutFD = mapped[1];
         child->stderrFD = mapped[2];
+        mosaicSpawnTrace("apply-actions", path, actionStatus);
         mosaicFreeChild(child);
         return actionStatus;
     }
@@ -430,10 +486,12 @@ static int mosaicVirtualSpawn(pid_t* pid, const char* path,
             if (cursor != NULL) cursor->next = child->next;
         }
         pthread_mutex_unlock(&mosaicSpawnLock);
+        mosaicSpawnTrace("pthread-create", path, threadStatus);
         mosaicFreeChild(child);
         return threadStatus;
     }
     if (pid != NULL) *pid = child->pid;
+    mosaicSpawnTrace("virtual-spawn", path, 0);
     return 0;
 }
 
@@ -445,7 +503,9 @@ int posix_spawn(pid_t* restrict pid, const char* restrict path,
     if (mosaic_command_broker_current() != NULL)
         return mosaicVirtualSpawn(pid, path, fileActions, attributes, argv, envp);
     NativeSpawnFunction native = (NativeSpawnFunction)mosaicNativeSymbol("posix_spawn");
-    return native != NULL ? native(pid, path, fileActions, attributes, argv, envp) : ENOSYS;
+    const int result = native != NULL ? native(pid, path, fileActions, attributes, argv, envp) : ENOSYS;
+    mosaicSpawnTrace("native-spawn", path, result);
+    return result;
 }
 
 __attribute__((used, visibility("default")))
@@ -456,7 +516,9 @@ int posix_spawnp(pid_t* restrict pid, const char* restrict file,
     if (mosaic_command_broker_current() != NULL)
         return mosaicVirtualSpawn(pid, file, fileActions, attributes, argv, envp);
     NativeSpawnFunction native = (NativeSpawnFunction)mosaicNativeSymbol("posix_spawnp");
-    return native != NULL ? native(pid, file, fileActions, attributes, argv, envp) : ENOSYS;
+    const int result = native != NULL ? native(pid, file, fileActions, attributes, argv, envp) : ENOSYS;
+    mosaicSpawnTrace("native-spawnp", file, result);
+    return result;
 }
 
 static MosaicVirtualChild* mosaicFindChild(pid_t pid, MosaicVirtualChild*** linkOut) {

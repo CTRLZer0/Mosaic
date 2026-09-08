@@ -6,9 +6,11 @@
  * Module: shell semantics, sandboxing, extensible userland tools and libSystem
  *         bridge smoke coverage.
  * Changelog:
+ * - 2026-09-07: cover generic macOS sandbox-exec process wrapping.
  * - 2026-08-29: cover registered in-process tools and runtime isolation.
  * - 2026-08-27: initial virtual CLI contract suite.
  */
+#include <mosaic/process/CommandBroker.h>
 #include <mosaic/process/CommandRuntime.h>
 #include <mosaic/process/CommandRuntimeC.h>
 #include <mosaic/process/ToolRegistry.h>
@@ -21,6 +23,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #if !defined(_WIN32)
 #include <sys/wait.h>
@@ -78,6 +81,8 @@ int main() {
     CommandEnvironment environment = makeEnvironment(root);
     require(runtime.supportedCommands().size() >= 41, "builtin command coverage");
     require(runtime.supports("/bin/sh"), "basename lookup for absolute command path");
+    require(runtime.supports("/usr/bin/sandbox-exec"),
+            "absolute sandbox-exec path resolves as a virtual process wrapper");
     require(!runtime.supports("git"), "unknown tools do not silently escape to host");
 
     auto result = runtime.run("echo hello", environment);
@@ -110,6 +115,36 @@ int main() {
 
     result = runtime.run("sh -c 'echo nested | wc -w'", environment);
     require(result.exitCode == 0 && result.stdoutText == "1\n", "sh -c");
+
+    // macOS guests commonly wrap child processes in /usr/bin/sandbox-exec.
+    // Mosaic keeps this as a process-runtime primitive rather than requiring
+    // per-application patches: Seatbelt arguments are consumed, then the child
+    // is dispatched through the same cwd/environment/VFS runtime boundary.
+    result = runtime.runArgv({
+        "/usr/bin/sandbox-exec", "-p", "(version 1) (deny default) (allow process*)",
+        "-DWRITABLE_ROOT=/workspace", "--", "sh", "-c",
+        "echo $MOSAIC_PROCESS_WRAPPER:$MOSAIC_PROCESS_WRAPPER_PROFILE"
+    }, environment);
+    require(result.exitCode == 0 && result.stdoutText == "sandbox-exec:inline\n",
+            "sandbox-exec inline profile forwards child through command runtime");
+    require(environment.variables.find("MOSAIC_PROCESS_WRAPPER") == environment.variables.end(),
+            "sandbox-exec wrapper metadata is child-scoped");
+
+    std::ofstream(root / "workspace" / "profile.sb")
+        << "(version 1)\n(deny default)\n(allow process*)\n";
+    result = runtime.runArgv({
+        "sandbox-exec", "-f", "profile.sb", "--", "sh", "-c",
+        "echo $MOSAIC_PROCESS_WRAPPER_PROFILE"
+    }, environment);
+    require(result.exitCode == 0 && result.stdoutText == "file\n",
+            "sandbox-exec profile files resolve inside guest VFS");
+
+    result = runtime.run("command -v sandbox-exec", environment);
+    require(result.exitCode == 0 && result.stdoutText == "/usr/bin/sandbox-exec\n",
+            "sandbox-exec participates in normal command discovery");
+
+    result = runtime.runArgv({"sandbox-exec", "--", "true"}, environment);
+    require(result.exitCode != 0, "sandbox-exec requires an explicit profile like macOS");
 
     result = runtime.run("touch move-me && cp move-me copied && mv copied moved && test -f moved",
                          environment);
@@ -219,6 +254,28 @@ int main() {
     result = boundedUserland.run("spam", boundedUserlandEnvironment);
     require(result.outputTruncated && result.stdoutText.size() == 4,
             "registered tool output uses command runtime limits");
+
+    // A userland runtime normally spawns from worker threads, not from the
+    // provider entry thread that installed the generation-bound broker. Worker
+    // threads inherit the unique active session broker process-wide; after the
+    // provider scope closes, the fallback disappears again.
+    MosaicCommandBrokerV1 inheritedBroker{
+        MOSAIC_COMMAND_BROKER_ABI_V1, nullptr,
+        [](void*, const MosaicBrokerRequest*) -> int { return 0; }
+    };
+    const MosaicCommandBrokerV1* previousBroker =
+        mosaic_command_broker_set_current(&inheritedBroker);
+    require(previousBroker == nullptr, "initial broker scope is empty");
+    const MosaicCommandBrokerV1* workerBroker = nullptr;
+    std::thread brokerWorker([&] { workerBroker = mosaic_command_broker_current(); });
+    brokerWorker.join();
+    require(workerBroker == &inheritedBroker,
+            "worker thread inherits unique active command broker");
+    mosaic_command_broker_set_current(previousBroker);
+    workerBroker = &inheritedBroker;
+    std::thread clearedWorker([&] { workerBroker = mosaic_command_broker_current(); });
+    clearedWorker.join();
+    require(workerBroker == nullptr, "worker broker fallback clears with provider scope");
 
     // Validate the exact C ABI consumed by MosaicSys. The bridge deliberately
     // creates a fresh child environment for every invocation, matching

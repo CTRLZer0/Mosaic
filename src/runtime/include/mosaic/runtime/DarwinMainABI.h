@@ -10,6 +10,7 @@
 #include <mach/vm_prot.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,6 +27,7 @@ typedef enum MosaicDarwinEntryStatus {
     MOSAIC_DARWIN_ENTRY_NO_LC_MAIN,
     MOSAIC_DARWIN_ENTRY_DUPLICATE_LC_MAIN,
     MOSAIC_DARWIN_ENTRY_CONFLICTING_UNIXTHREAD,
+    MOSAIC_DARWIN_ENTRY_NO_TEXT_SEGMENT,
     MOSAIC_DARWIN_ENTRY_IN_HEADER,
     MOSAIC_DARWIN_ENTRY_NOT_FILE_BACKED,
     MOSAIC_DARWIN_ENTRY_NOT_EXECUTABLE,
@@ -39,6 +41,7 @@ typedef struct MosaicDarwinEntryInfo {
     uint64_t segmentVMAddress;
     uint64_t segmentFileOffset;
     uint64_t segmentFileSize;
+    uint64_t requestedStackSize;
 } MosaicDarwinEntryInfo;
 
 static inline const char* mosaicDarwinEntryStatusName(MosaicDarwinEntryStatus status) {
@@ -51,6 +54,7 @@ static inline const char* mosaicDarwinEntryStatusName(MosaicDarwinEntryStatus st
         case MOSAIC_DARWIN_ENTRY_NO_LC_MAIN: return "no-lc-main";
         case MOSAIC_DARWIN_ENTRY_DUPLICATE_LC_MAIN: return "duplicate-lc-main";
         case MOSAIC_DARWIN_ENTRY_CONFLICTING_UNIXTHREAD: return "conflicting-unixthread";
+        case MOSAIC_DARWIN_ENTRY_NO_TEXT_SEGMENT: return "no-text-segment";
         case MOSAIC_DARWIN_ENTRY_IN_HEADER: return "entry-in-header";
         case MOSAIC_DARWIN_ENTRY_NOT_FILE_BACKED: return "entry-not-file-backed";
         case MOSAIC_DARWIN_ENTRY_NOT_EXECUTABLE: return "entry-not-executable";
@@ -73,8 +77,11 @@ static inline MosaicDarwinEntryStatus mosaicDarwinResolveLCMain(
     const uint8_t* cursor = (const uint8_t*)header + sizeof(*header);
     size_t remaining = header->sizeofcmds;
     uint64_t entryOffset = 0;
+    uint64_t requestedStackSize = 0;
+    uint64_t preferredLoadAddress = 0;
     unsigned mainCount = 0;
     unsigned threadCount = 0;
+    unsigned textCount = 0;
     for (uint32_t index = 0; index < header->ncmds; ++index) {
         if (remaining < sizeof(struct load_command)) return MOSAIC_DARWIN_ENTRY_BAD_COMMAND;
         const struct load_command* command = (const struct load_command*)cursor;
@@ -84,9 +91,21 @@ static inline MosaicDarwinEntryStatus mosaicDarwinResolveLCMain(
             if (command->cmdsize < sizeof(struct entry_point_command))
                 return MOSAIC_DARWIN_ENTRY_BAD_COMMAND;
             ++mainCount;
-            entryOffset = ((const struct entry_point_command*)command)->entryoff;
+            const struct entry_point_command* entry =
+                (const struct entry_point_command*)command;
+            entryOffset = entry->entryoff;
+            requestedStackSize = entry->stacksize;
         } else if (command->cmd == LC_UNIXTHREAD) {
             ++threadCount;
+        }
+        if (command->cmd == LC_SEGMENT_64 &&
+            command->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64* segment =
+                (const struct segment_command_64*)command;
+            if (strncmp(segment->segname, SEG_TEXT, sizeof(segment->segname)) == 0) {
+                ++textCount;
+                preferredLoadAddress = segment->vmaddr;
+            }
         }
         cursor += command->cmdsize;
         remaining -= command->cmdsize;
@@ -94,25 +113,27 @@ static inline MosaicDarwinEntryStatus mosaicDarwinResolveLCMain(
     if (mainCount == 0) return MOSAIC_DARWIN_ENTRY_NO_LC_MAIN;
     if (mainCount != 1) return MOSAIC_DARWIN_ENTRY_DUPLICATE_LC_MAIN;
     if (threadCount != 0) return MOSAIC_DARWIN_ENTRY_CONFLICTING_UNIXTHREAD;
+    if (textCount != 1) return MOSAIC_DARWIN_ENTRY_NO_TEXT_SEGMENT;
     if (entryOffset < sizeof(*header) + header->sizeofcmds)
         return MOSAIC_DARWIN_ENTRY_IN_HEADER;
 
+    if (preferredLoadAddress > UINT64_MAX - entryOffset)
+        return MOSAIC_DARWIN_ENTRY_ADDRESS_OVERFLOW;
+    const uint64_t preferred = preferredLoadAddress + entryOffset;
+
     cursor = (const uint8_t*)header + sizeof(*header);
     remaining = header->sizeofcmds;
-    int sawFileMapping = 0;
     for (uint32_t index = 0; index < header->ncmds; ++index) {
         const struct load_command* command = (const struct load_command*)cursor;
         if (command->cmd == LC_SEGMENT_64 && command->cmdsize >= sizeof(struct segment_command_64)) {
             const struct segment_command_64* segment = (const struct segment_command_64*)command;
-            if (entryOffset >= segment->fileoff) {
-                const uint64_t delta = entryOffset - segment->fileoff;
-                if (delta < segment->filesize) {
-                    sawFileMapping = 1;
+            if (preferred >= segment->vmaddr) {
+                const uint64_t delta = preferred - segment->vmaddr;
+                if (delta < segment->vmsize) {
                     if ((segment->initprot & VM_PROT_EXECUTE) == 0)
                         return MOSAIC_DARWIN_ENTRY_NOT_EXECUTABLE;
-                    if (segment->vmaddr > UINT64_MAX - delta)
-                        return MOSAIC_DARWIN_ENTRY_ADDRESS_OVERFLOW;
-                    const uint64_t preferred = segment->vmaddr + delta;
+                    if (delta >= segment->filesize)
+                        return MOSAIC_DARWIN_ENTRY_NOT_FILE_BACKED;
                     if (preferred > (uint64_t)UINTPTR_MAX)
                         return MOSAIC_DARWIN_ENTRY_ADDRESS_OVERFLOW;
                     uintptr_t runtime = (uintptr_t)preferred;
@@ -134,6 +155,7 @@ static inline MosaicDarwinEntryStatus mosaicDarwinResolveLCMain(
                         output->segmentVMAddress = segment->vmaddr;
                         output->segmentFileOffset = segment->fileoff;
                         output->segmentFileSize = segment->filesize;
+                        output->requestedStackSize = requestedStackSize;
                     }
                     return MOSAIC_DARWIN_ENTRY_OK;
                 }
@@ -143,8 +165,7 @@ static inline MosaicDarwinEntryStatus mosaicDarwinResolveLCMain(
         remaining -= command->cmdsize;
     }
     (void)remaining;
-    return sawFileMapping ? MOSAIC_DARWIN_ENTRY_NOT_EXECUTABLE
-                          : MOSAIC_DARWIN_ENTRY_NOT_FILE_BACKED;
+    return MOSAIC_DARWIN_ENTRY_NOT_FILE_BACKED;
 }
 
 #ifdef __cplusplus

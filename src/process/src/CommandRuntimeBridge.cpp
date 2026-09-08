@@ -37,6 +37,42 @@ struct BridgeState {
 
 thread_local const MosaicCommandBrokerV1* currentBroker = nullptr;
 
+struct BrokerScopeRegistry {
+    std::mutex mutex;
+    std::unordered_map<const MosaicCommandBrokerV1*, size_t> references;
+};
+
+BrokerScopeRegistry& brokerScopeRegistry() {
+    static BrokerScopeRegistry registry;
+    return registry;
+}
+
+void retainProcessBroker(const MosaicCommandBrokerV1* broker) {
+    if (broker == nullptr) return;
+    auto& registry = brokerScopeRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    ++registry.references[broker];
+}
+
+void releaseProcessBroker(const MosaicCommandBrokerV1* broker) {
+    if (broker == nullptr) return;
+    auto& registry = brokerScopeRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto found = registry.references.find(broker);
+    if (found == registry.references.end()) return;
+    if (found->second <= 1) registry.references.erase(found);
+    else --found->second;
+}
+
+const MosaicCommandBrokerV1* inheritedProcessBroker() {
+    auto& registry = brokerScopeRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    // A worker thread may inherit a broker only when the process has one
+    // unambiguous active UserlandSession. Multiple distinct sessions fail
+    // closed instead of risking cross-session command dispatch.
+    return registry.references.size() == 1 ? registry.references.begin()->first : nullptr;
+}
+
 std::filesystem::path safeCurrentPath() {
     std::error_code error;
     const auto path = std::filesystem::current_path(error);
@@ -130,16 +166,20 @@ int encodeWaitStatus(int exitCode) {
 extern "C" const MosaicCommandBrokerV1* mosaic_command_broker_set_current(
     const MosaicCommandBrokerV1* broker) {
     const MosaicCommandBrokerV1* previous = mosaic::process::currentBroker;
+    if (previous == broker) return previous;
+    mosaic::process::releaseProcessBroker(previous);
     mosaic::process::currentBroker = broker;
+    mosaic::process::retainProcessBroker(broker);
     return previous;
 }
 
 extern "C" const MosaicCommandBrokerV1* mosaic_command_broker_current(void) {
-    return mosaic::process::currentBroker;
+    if (mosaic::process::currentBroker != nullptr) return mosaic::process::currentBroker;
+    return mosaic::process::inheritedProcessBroker();
 }
 
 extern "C" int mosaic_command_broker_run_current(const MosaicBrokerRequest* request) {
-    const MosaicCommandBrokerV1* broker = mosaic::process::currentBroker;
+    const MosaicCommandBrokerV1* broker = mosaic_command_broker_current();
     if (broker == nullptr || broker->abi_version != MOSAIC_COMMAND_BROKER_ABI_V1 ||
         broker->run == nullptr || request == nullptr) {
         errno = ENOSYS;

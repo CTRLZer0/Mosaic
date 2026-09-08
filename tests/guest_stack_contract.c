@@ -26,6 +26,9 @@ static int guest(int argc, char** argv, char** envp, char** appleVector) {
 }
 
 int main(void) {
+    if (mosaicGuestEffectiveStackBytes(0) < ((size_t)64 << 20)) return 10;
+    if (mosaicGuestEffectiveStackBytes((uint64_t)128 << 20) < ((size_t)128 << 20)) return 11;
+    if (mosaicGuestEffectiveStackBytes(UINT64_MAX) > ((size_t)512 << 20)) return 12;
     volatile unsigned char local = 2;
     hostLocal = (uintptr_t)&local;
     for (unsigned index = 0; index < 32; ++index) {

@@ -38,6 +38,17 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+// macOS exposes several non-portable spawn file-actions that the iOS SDK
+// deliberately marks unavailable. MosaicSys implements compatible broker-backed
+// entry points under internal names so the guest import rebind can target them
+// without asking the iOS compiler/linker to reference unavailable SDK symbols.
+extern int mosaic_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t* actions,
+                                                  const char* path);
+extern int mosaic_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t* actions,
+                                                   int fd);
+extern int mosaic_spawn_file_actions_addinherit_np(posix_spawn_file_actions_t* actions,
+                                                    int fd);
+
 #if defined(__has_feature) && __has_feature(ptrauth_calls)
 #include <ptrauth.h>
 #define MOSAIC_PTRAUTH 1
@@ -289,6 +300,12 @@ static void* mosaicProcessReplacement(const char* name) {
         return (void*)(uintptr_t)&posix_spawn_file_actions_adddup2;
     if (strcmp(name, "_posix_spawn_file_actions_addopen") == 0)
         return (void*)(uintptr_t)&posix_spawn_file_actions_addopen;
+    if (strcmp(name, "_posix_spawn_file_actions_addchdir_np") == 0)
+        return (void*)(uintptr_t)&mosaic_spawn_file_actions_addchdir_np;
+    if (strcmp(name, "_posix_spawn_file_actions_addfchdir_np") == 0)
+        return (void*)(uintptr_t)&mosaic_spawn_file_actions_addfchdir_np;
+    if (strcmp(name, "_posix_spawn_file_actions_addinherit_np") == 0)
+        return (void*)(uintptr_t)&mosaic_spawn_file_actions_addinherit_np;
     if (strcmp(name, "_waitpid") == 0) return (void*)(uintptr_t)&waitpid;
     if (strcmp(name, "_wait") == 0) return (void*)(uintptr_t)&wait;
     if (strcmp(name, "_wait4") == 0) return (void*)(uintptr_t)&wait4;

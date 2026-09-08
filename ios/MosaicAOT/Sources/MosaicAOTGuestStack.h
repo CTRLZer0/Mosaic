@@ -14,8 +14,10 @@
 extern "C" {
 #endif
 
-/* Usable bytes reserved for the guest entry point stack. */
+/* Default and effective usable bytes reserved for the guest entry stack.
+ * LC_MAIN.stacksize is treated as a minimum request, with a defensive cap. */
 size_t mosaicGuestLargeStackBytes(void);
+size_t mosaicGuestEffectiveStackBytes(uint64_t requestedStackSize);
 
 /* Installs a ~1 MB alternate signal stack (idempotent). */
 void mosaicGuestInstallAltstack(void);
@@ -28,6 +30,12 @@ int mosaicGuestSigactionRestore(int signalNumber, void* previousHandler);
 /* Runs the guest main on a dedicated 64 MB guarded stack. */
 int mosaicGuestRunOnLargeStack(int (*guestMain)(int, char**, char**, char**),
                                int argc, char** argv, char** envp, char** apple);
+int mosaicGuestRunOnLargeStackSized(int (*guestMain)(int, char**, char**, char**),
+                                    int argc, char** argv, char** envp, char** apple,
+                                    uint64_t requestedStackSize);
+int mosaicGuestRunOnLargeStackPrepared(
+    int (*guestMain)(int, char**, char**, char**), int argc, char** argv,
+    char** envp, char** apple, uint64_t requestedStackSize);
 
 /* Installs the guest Darwin process globals before dyld loads the executable,
  * so image initializers/constructors observe the same argv/envp/progname that
@@ -38,7 +46,12 @@ void mosaicGuestPopProcessGlobals(void* token);
 /* Resolves LC_MAIN through the shared Darwin ABI validator. Returns the
  * MosaicDarwinEntryStatus numeric value and optionally writes entry/offset. */
 int mosaicGuestResolveLCMain(const struct mach_header* imageHeader, intptr_t slide,
-                             void** entryOut, uint64_t* entryOffsetOut);
+                             void** entryOut, uint64_t* entryOffsetOut,
+                             uint64_t* stackSizeOut);
+
+/* Accepts dlsym("main") only when dyld reports that the symbol is owned by
+ * the loaded guest image itself, never by one of its dependencies. */
+void* mosaicGuestOwnedMain(void* handle, const struct mach_header* imageHeader);
 const char* mosaicGuestLCMainStatusName(int status);
 
 /* Opt-in address-space diagnostics (MOSAIC_ADDRESS_SPACE_DIAGNOSTICS=1). */
