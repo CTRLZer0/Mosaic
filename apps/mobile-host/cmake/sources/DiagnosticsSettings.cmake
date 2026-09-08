@@ -7,6 +7,7 @@ list(APPEND MOSAIC_MOBILE_HOST_SOURCES
     src/diagnostics/logging/MosaicLogOverviewController.mm
     src/diagnostics/core/MosaicDiagnosticsManager.mm
     src/diagnostics/ui/MosaicDiagnosticsController.mm
+    src/diagnostics/ui/MosaicGuestCrashReporter.mm
     src/diagnostics/graphics/MosaicGraphicsRuntimeDiagnostics.mm
     src/diagnostics/performance/MosaicPerformanceHUD.mm
     src/diagnostics/performance/MosaicPerformanceCenterController.mm
