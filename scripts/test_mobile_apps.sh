@@ -131,23 +131,26 @@ echo "Device: $DEVICE"
 copy_from_device() {
     local source="$1"
     local destination="$2"
+    local operation_timeout="${3:-30}"
+    local max_attempts="${4:-4}"
     mkdir -p "$(dirname "$destination")"
     # The host rotates session logs while the copy enumerates Documents/Logs,
-    # which aborts devicectl with NSCocoaErrorDomain 260. Retry transient
-    # rotation races before giving up.
+    # which can race with CoreDevice. Bound every copy independently so a
+    # single stalled transport operation can never overrun the caller's test
+    # deadline by several minutes.
     local attempt
-    for ((attempt = 1; attempt <= 4; attempt++)); do
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
         if xcrun devicectl device copy from \
             --device "$DEVICE" \
             --domain-type appDataContainer \
             --domain-identifier dev.mosaic.Mobile \
             --source "$source" \
             --destination "$destination" \
-            --timeout 300 \
+            --timeout "$operation_timeout" \
             --quiet; then
             return 0
         fi
-        sleep 2
+        if ((attempt < max_attempts)); then sleep 1; fi
     done
     return 1
 }
@@ -529,7 +532,13 @@ wait_for_result() {
         # Current builds mirror the live guest stream to a deterministic
         # automation artifact. This avoids copying the entire historical Logs
         # directory on every poll while preserving the normal user log store.
-        if copy_from_device "Documents/Automation/$run_id-guest.log" "$snapshot/Logs/guest.log"; then
+        if copy_from_device "Documents/Automation/$run_id-guest.log" "$snapshot/Logs/guest.log" 5 1; then
+            if [[ -n "$bundle_identifier" ]] && ! grep -Fq "bundle=$bundle_identifier" "$snapshot/Logs/guest.log"; then
+                rm -f "$snapshot/Logs/guest.log"
+                attempt=$((attempt + 1))
+                sleep 1
+                continue
+            fi
             local state
             local code
             set +e
@@ -546,7 +555,7 @@ wait_for_result() {
 
         # Compatibility fallback for an older installed host that does not yet
         # emit the deterministic automation stream.
-        if copy_from_device Documents/Logs/sessions.plist "$snapshot/sessions.plist"; then
+        if copy_from_device Documents/Logs/sessions.plist "$snapshot/sessions.plist" 5 1; then
             local log_name=""
             set +e
             log_name=$(new_session_log_name "$baseline_sessions" "$snapshot/sessions.plist" "$bundle_identifier")
@@ -554,7 +563,7 @@ wait_for_result() {
             set -e
             if [[ "$name_code" == "0" && -n "$log_name" ]]; then
                 rm -f "$snapshot/Logs/guest.log"
-                if copy_from_device "Documents/Logs/$log_name" "$snapshot/Logs/$log_name"; then
+                if copy_from_device "Documents/Logs/$log_name" "$snapshot/Logs/$log_name" 5 1; then
                     local fallback_state
                     local fallback_code
                     set +e
