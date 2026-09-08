@@ -208,18 +208,68 @@ static BOOL IsMachO64Magic(uint32_t magic) {
     return magic == MH_MAGIC_64 || magic == MH_CIGAM_64;
 }
 
-static BOOL RewriteDylibPath(struct dylib_command* dylib, NSString* replacement) {
-    const uint32_t offset = dylib->dylib.name.offset;
-    if (offset >= dylib->cmdsize) {
-        return NO;
+static uint32_t LoadCommandSlack(const struct mach_header_64* header, size_t imageLength) {
+    if (header == nullptr || imageLength < sizeof(*header) ||
+        header->sizeofcmds > imageLength - sizeof(*header)) return 0;
+
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(header);
+    const uint8_t* cursor = base + sizeof(*header);
+    const uint8_t* commandsEnd = cursor + header->sizeofcmds;
+    uint64_t firstPayload = imageLength;
+    for (uint32_t index = 0; index < header->ncmds; ++index) {
+        if ((size_t)(commandsEnd - cursor) < sizeof(struct load_command)) return 0;
+        const auto* command = reinterpret_cast<const struct load_command*>(cursor);
+        if (command->cmdsize < sizeof(struct load_command) ||
+            command->cmdsize > (uint32_t)(commandsEnd - cursor)) return 0;
+        if (command->cmd == LC_SEGMENT_64 && command->cmdsize >= sizeof(struct segment_command_64)) {
+            const auto* segment = reinterpret_cast<const struct segment_command_64*>(cursor);
+            if (segment->filesize > 0 && segment->fileoff > (uint64_t)(commandsEnd - base) &&
+                segment->fileoff <= imageLength) firstPayload = std::min(firstPayload, segment->fileoff);
+            const uint32_t availableSections =
+                (command->cmdsize - (uint32_t)sizeof(struct segment_command_64)) /
+                (uint32_t)sizeof(struct section_64);
+            const uint32_t sectionCount = std::min(segment->nsects, availableSections);
+            const auto* sections = reinterpret_cast<const struct section_64*>(
+                cursor + sizeof(struct segment_command_64));
+            for (uint32_t sectionIndex = 0; sectionIndex < sectionCount; ++sectionIndex) {
+                const uint32_t fileOffset = sections[sectionIndex].offset;
+                if (fileOffset > (uint32_t)(commandsEnd - base) && fileOffset <= imageLength)
+                    firstPayload = std::min(firstPayload, (uint64_t)fileOffset);
+            }
+        }
+        cursor += command->cmdsize;
     }
+    const uint64_t commandsOffset = (uint64_t)(commandsEnd - base);
+    if (firstPayload <= commandsOffset || firstPayload - commandsOffset > UINT32_MAX) return 0;
+    return (uint32_t)(firstPayload - commandsOffset);
+}
+
+static BOOL RewriteDylibPath(struct mach_header_64* header, size_t imageLength,
+                             struct dylib_command* dylib, NSString* replacement) {
+    const uint32_t offset = dylib->dylib.name.offset;
+    if (header == nullptr || dylib == nullptr || offset >= dylib->cmdsize) return NO;
     const char* utf8 = replacement.UTF8String;
     const size_t length = utf8 != nullptr ? strlen(utf8) + 1 : 0;
-    const size_t capacity = dylib->cmdsize - offset;
-    if (length == 0 || length > capacity) {
-        return NO;
+    if (length == 0 || length > UINT32_MAX - offset) return NO;
+
+    const uint32_t oldSize = dylib->cmdsize;
+    const uint32_t requiredSize = Align8(offset + (uint32_t)length);
+    if (requiredSize > oldSize) {
+        const uint32_t growth = requiredSize - oldSize;
+        if (LoadCommandSlack(header, imageLength) < growth) return NO;
+        uint8_t* base = reinterpret_cast<uint8_t*>(header);
+        uint8_t* commandsEnd = base + sizeof(*header) + header->sizeofcmds;
+        uint8_t* commandEnd = reinterpret_cast<uint8_t*>(dylib) + oldSize;
+        if (commandEnd > commandsEnd) return NO;
+        const size_t tailSize = (size_t)(commandsEnd - commandEnd);
+        memmove(commandEnd + growth, commandEnd, tailSize);
+        memset(commandEnd, 0, growth);
+        dylib->cmdsize = requiredSize;
+        header->sizeofcmds += growth;
     }
-    char* destination = (char*)dylib + offset;
+
+    const size_t capacity = dylib->cmdsize - offset;
+    char* destination = reinterpret_cast<char*>(dylib) + offset;
     memset(destination, 0, capacity);
     memcpy(destination, utf8, length);
     return YES;
@@ -243,12 +293,44 @@ static BOOL RewriteLoadCommandString(struct load_command* command,
     return YES;
 }
 
-static NSString* LoaderRelativeExecutableAnchor(NSString* path) {
+static NSArray<NSString*>* LexicalPathComponents(NSString* path) {
+    NSMutableArray<NSString*>* components = [NSMutableArray array];
+    for (NSString* component in path.pathComponents) {
+        if ([component isEqualToString:@"."]) continue;
+        if ([component isEqualToString:@".."] && components.count > 0 &&
+            ![components.lastObject isEqualToString:@".."]) {
+            [components removeLastObject];
+        } else {
+            [components addObject:component];
+        }
+    }
+    return components;
+}
+
+static NSString* LoaderRelativeExecutableAnchor(NSString* path,
+                                                NSString* imageRelativePath = nil,
+                                                NSString* executableRelativePath = nil) {
     static NSString* const executableAnchor = @"@executable_path";
+    static NSString* const executablePrefix = @"@executable_path/";
+    if (imageRelativePath != nil && executableRelativePath != nil &&
+        ([path isEqualToString:executableAnchor] || [path hasPrefix:executablePrefix])) {
+        NSString* suffix = [path isEqualToString:executableAnchor]
+            ? @"" : [path substringFromIndex:executablePrefix.length];
+        NSString* target = [[executableRelativePath.stringByDeletingLastPathComponent
+            stringByAppendingPathComponent:suffix] stringByStandardizingPath];
+        NSArray<NSString*>* from = LexicalPathComponents(imageRelativePath.stringByDeletingLastPathComponent);
+        NSArray<NSString*>* to = LexicalPathComponents(target);
+        NSUInteger common = 0;
+        while (common < from.count && common < to.count &&
+               [from[common] isEqualToString:to[common]]) ++common;
+        NSMutableArray<NSString*>* relative = [NSMutableArray arrayWithObject:@"@loader_path"];
+        for (NSUInteger index = common; index < from.count; ++index) [relative addObject:@".."];
+        for (NSUInteger index = common; index < to.count; ++index) [relative addObject:to[index]];
+        return [relative componentsJoinedByString:@"/"];
+    }
     if ([path isEqualToString:executableAnchor]) {
         return @"@loader_path";
     }
-    static NSString* const executablePrefix = @"@executable_path/";
     if (![path hasPrefix:executablePrefix]) {
         return nil;
     }
@@ -257,7 +339,9 @@ static NSString* LoaderRelativeExecutableAnchor(NSString* path) {
 }
 
 static BOOL RewriteConvertedExecutableAnchors(struct mach_header_64* header,
-                                              NSError** error) {
+                                              NSError** error,
+                                              NSString* imageRelativePath = nil,
+                                              NSString* executableRelativePath = nil) {
     // Once MH_EXECUTE becomes MH_DYLIB, dyld's @executable_path refers to the
     // Mosaic runner executable rather than the original guest main image.
     // @loader_path preserves the exact original anchor for both LC_RPATH and
@@ -301,12 +385,13 @@ static BOOL RewriteConvertedExecutableAnchors(struct mach_header_64* header,
         }
 
         NSString* path = [NSString stringWithUTF8String:value];
-        NSString* replacement = LoaderRelativeExecutableAnchor(path);
+        NSString* replacement = LoaderRelativeExecutableAnchor(path, imageRelativePath,
+                                                               executableRelativePath);
         if (replacement != nil &&
             !RewriteLoadCommandString(command, stringOffset, replacement)) {
             if (error != nullptr) {
                 *error = MachOError([NSString stringWithFormat:
-                    @"Spazio insufficiente per preservare l'anchor di %@.", path]);
+                    @"Spazio insufficiente per preservare l'anchor di %@ come %@.", path, replacement]);
             }
             return NO;
         }
@@ -394,7 +479,7 @@ static NSString* CanonicalNativeFrameworkPath(NSString* path) {
     return changed ? rewritten : nil;
 }
 
-static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** error) {
+static BOOL RewriteGuestDependencies(struct mach_header_64* header, size_t imageLength, NSError** error) {
     uint8_t* cursor = (uint8_t*)header + sizeof(*header);
     for (uint32_t index = 0; index < header->ncmds; ++index) {
         struct load_command* command = (struct load_command*)cursor;
@@ -423,7 +508,7 @@ static BOOL RewriteGuestDependencies(struct mach_header_64* header, NSError** er
             if (replacement == nil) {
                 replacement = CanonicalNativeFrameworkPath(path);
             }
-            if (replacement != nil && !RewriteDylibPath(dylib, replacement)) {
+            if (replacement != nil && !RewriteDylibPath(header, imageLength, dylib, replacement)) {
                 if (error != nullptr) {
                     *error = MachOError([NSString stringWithFormat:
                         @"Spazio insufficiente per riscrivere %@.", path]);
@@ -613,7 +698,9 @@ NSData* MOSAICExtractMachOFromAOT(NSString* aotPath, NSError** error) {
 static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
                                BOOL convertExecutable,
                                BOOL rewriteGuestDependencies,
-                               NSError** error) {
+                               NSError** error,
+                               NSString* imageRelativePath = nil,
+                               NSString* executableRelativePath = nil) {
     NSError* parseError = nil;
     MOSAICMachOInfo* info = MOSAICParseMachO(machO, &parseError);
     if (info == nil) {
@@ -679,11 +766,14 @@ static NSData* PatchGuestImage(NSData* machO, NSString* dylibName,
     // tools loaded directly by the iOS host must retain their native system
     // dependencies: rewriting libSystem to MSys would require an LC_RPATH that
     // these compact binaries generally have no header space to add.
-    if (rewriteGuestDependencies && !RewriteGuestDependencies(header, error)) {
+    if (rewriteGuestDependencies && !RewriteGuestDependencies(header, patched.length, error)) {
         return nil;
     }
 
     if (!convertExecutable) {
+        if (imageRelativePath != nil && executableRelativePath != nil &&
+            !RewriteConvertedExecutableAnchors(header, error, imageRelativePath,
+                                                executableRelativePath)) return nil;
         return patched;
     }
 
@@ -769,6 +859,13 @@ NSData* MOSAICPatchHostToolMachO(NSData* machO, NSString* dylibName, NSError** e
 
 NSData* MOSAICPatchGuestDylib(NSData* machO, NSError** error) {
     return PatchGuestImage(machO, @"", NO, YES, error);
+}
+
+NSData* MOSAICPatchGuestDylibAtPath(NSData* machO, NSString* imageRelativePath,
+                                  NSString* executableRelativePath, NSError** error) {
+    return PatchGuestImage(machO, @"", NO, YES, error,
+                          imageRelativePath.stringByStandardizingPath,
+                          executableRelativePath.stringByStandardizingPath);
 }
 
 NSData* MOSAICPrepareCodeSignature(NSData* machO, uint32_t signatureSpace,

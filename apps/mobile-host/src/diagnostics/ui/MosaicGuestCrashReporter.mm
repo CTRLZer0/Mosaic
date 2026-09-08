@@ -142,7 +142,7 @@ static NSString* MOSAICBuildCrashReport(MOSAICLogSession* session, NSString* log
     NSDateFormatter* formatter = [[NSDateFormatter alloc] init];
     formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss.SSS Z";
-    NSString* date = [formatter stringFromDate:session.endDate ?: [NSDate date]];
+    NSString* date = [formatter stringFromDate:session.endedAt ?: [NSDate date]];
     NSDictionary* bundleInfo = NSBundle.mainBundle.infoDictionary;
     NSString* mosaicVersion = bundleInfo[@"CFBundleShortVersionString"] ?: @"unknown";
     NSString* mosaicBuild = bundleInfo[@"CFBundleVersion"] ?: @"unknown";
@@ -323,23 +323,22 @@ static UIViewController* _Nullable MOSAICTopCrashPresenter(void) {
                            withIntermediateDirectories:YES attributes:nil error:nil];
     NSString* filename = [NSString stringWithFormat:@"%@-%@.crash",
         MOSAICSafeFilename(session.appName ?: @"MosaicGuest"),
-        MOSAICSafeFilename(session.identifier ?: NSUUID.UUID.UUIDString)];
+        MOSAICSafeFilename(session.logID.length ? session.logID : NSUUID.UUID.UUIDString)];
     return [directory URLByAppendingPathComponent:filename];
 }
 
 - (void)logSessionDidEnd:(NSNotification*)notification {
     MOSAICLogSession* session = [notification.object isKindOfClass:MOSAICLogSession.class]
         ? (MOSAICLogSession*)notification.object : nil;
-    if (session == nil || session.logURL == nil) return;
+    if (session == nil) return;
 
     dispatch_async(self.workerQueue, ^{
-        NSString* identifier = session.identifier ?: session.logURL.path;
-        if ([self.processedSessions containsObject:identifier]) return;
+        NSString* identifier = session.logID.length ? session.logID : session.displayTitle;
+        if (identifier.length == 0 || [self.processedSessions containsObject:identifier]) return;
 
         NSError* error = nil;
-        NSString* log = [NSString stringWithContentsOfURL:session.logURL
-                                                  encoding:NSUTF8StringEncoding error:&error];
-        if (error != nil || log.length == 0) return;
+        NSString* log = [MOSAICLogManager.sharedManager contentsForSession:session];
+        if (log.length == 0 || [log isEqualToString:@"(log vuoto)"]) return;
         if (![log containsString:kFatalSignalMarker] && ![log containsString:kFaultMarker]) return;
         [self.processedSessions addObject:identifier];
 

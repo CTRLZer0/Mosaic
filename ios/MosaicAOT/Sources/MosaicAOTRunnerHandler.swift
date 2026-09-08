@@ -760,6 +760,27 @@ final class MosaicAOTRunnerHandler: NSObject, NSExtensionRequestHandling {
                     }
                     defer { mosaicGuestPopProcessGlobals(processGlobals) }
 
+                    let bundleContext = guestBundleURL.path.withCString { bundlePath in
+                        MOSAICGuestProcessContextSetBundlePath(bundlePath)
+                    }
+                    guard bundleContext == MOSAICGuestProcessContextOK else {
+                        throw self.runnerError(
+                            "Impossibile virtualizzare NSBundle per il guest (\(bundleContext.rawValue))."
+                        )
+                    }
+                    let argumentContext = argumentBuffer.baseAddress!.withMemoryRebound(
+                        to: UnsafePointer<CChar>?.self, capacity: argumentStrings.count + 1
+                    ) { readOnlyArguments in
+                        MOSAICGuestProcessContextSetArguments(argc, readOnlyArguments)
+                    }
+                    guard argumentContext == MOSAICGuestProcessContextOK else {
+                        MOSAICGuestProcessContextReset()
+                        throw self.runnerError(
+                            "Impossibile virtualizzare NSProcessInfo per il guest (\(argumentContext.rawValue))."
+                        )
+                    }
+                    defer { MOSAICGuestProcessContextReset() }
+
                     guard let handle = dlopen(executableURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
                         let reason = dlerror().map { String(cString: $0) }
                             ?? "dyld non ha fornito dettagli."

@@ -181,9 +181,10 @@ void exit(int status) {
 }
 
 int _NSGetExecutablePath(char* buffer, uint32_t* bufferSize) {
-    const char* guestPath = mosaicSandboxConfigValue("MOSAIC_GUEST_EXECUTABLE_PATH");
-    if (guestPath == NULL || guestPath[0] == '\0') {
-        guestPath = "/MosaicGuest.app/Contents/MacOS/MosaicGuest";
+    char guestPath[PATH_MAX];
+    if (!mosaicRuntimeCopyGuestExecutablePath(guestPath, sizeof(guestPath))) {
+        snprintf(guestPath, sizeof(guestPath), "%s",
+                 "/MosaicGuest.app/Contents/MacOS/MosaicGuest");
     }
     const size_t required = strlen(guestPath) + 1;
     if (bufferSize == NULL) return -1;

@@ -29,9 +29,9 @@ static NSString* const kDylibRelativePath = @"Contents/Resources/Mosaic/main.dyl
 // Version 22 preserves guest @executable_path semantics after MH_EXECUTE ->
 // MH_DYLIB conversion by rewriting converted-image anchors to @loader_path.
 static NSString* const kDylibCacheVersion = @"22";
-// Bump whenever dependency staging/patch semantics change. Version 49 routes
-// desktop libcurl imports to the packaged iOS provider, rebuilding old closures.
-static NSString* const kGuestBundleCacheVersion = @"49";
+// Version 50 preserves the guest executable anchor throughout the closure,
+// including dylibs/frameworks located outside Contents/MacOS.
+static NSString* const kGuestBundleCacheVersion = @"50";
 static const uint32_t kMHNoDynamicAccess = 0x00000400;
 
 static NSString* GuestExecutablePath(NSString* bundlePath) {
@@ -220,6 +220,19 @@ static NSString* GuestBundleCacheKey(NSString* bundlePath) {
     return SafeCacheComponent(raw);
 }
 
+static NSString* GuestPreparationCompatibilityMarker(NSString* bundlePath,
+                                                        NSString** diagnostic) {
+    NSString* qpaDiagnostic = nil;
+    NSString* qpaIdentity = MOSAICQtQPACompatibilityIdentityForGuestBundle(
+        [NSURL fileURLWithPath:bundlePath isDirectory:YES], &qpaDiagnostic);
+    if (qpaIdentity == nil) {
+        if (diagnostic != nullptr) *diagnostic = qpaDiagnostic;
+        return nil;
+    }
+    if (diagnostic != nullptr) *diagnostic = qpaDiagnostic;
+    return [NSString stringWithFormat:@"%@|%@", kGuestBundleCacheVersion, qpaIdentity];
+}
+
 static NSString* GuestBundleCacheFamilyPrefix(NSString* cacheKey) {
     NSRange marker = [cacheKey rangeOfString:@"-v" options:NSBackwardsSearch];
     if (marker.location == NSNotFound || marker.location + 2 >= cacheKey.length) return cacheKey;
@@ -390,12 +403,25 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
     NSURL* cacheRoot = [cacheBaseURL URLByAppendingPathComponent:cacheKey isDirectory:YES];
     NSURL* cachedBundle = [cacheRoot URLByAppendingPathComponent:@"Guest.app" isDirectory:YES];
     NSURL* marker = [cacheRoot URLByAppendingPathComponent:@"ready.version"];
+    NSString* compatibilityDiagnostic = nil;
+    NSString* expectedReadyVersion = GuestPreparationCompatibilityMarker(
+        bundlePath, &compatibilityDiagnostic);
+    if (expectedReadyVersion == nil) {
+        if (outputHandler != nil) outputHandler([NSString stringWithFormat:
+            @"[MosaicQtQPA] ERRORE cache identity: %@",
+            compatibilityDiagnostic ?: @"QPA compatibility identity unavailable"]);
+        if (error != nullptr) *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:23 userInfo:@{
+            NSLocalizedDescriptionKey : compatibilityDiagnostic ?:
+                @"Qt QPA compatibility identity could not be established."
+        }];
+        return nil;
+    }
     NSString* readyVersion = [NSString stringWithContentsOfURL:marker encoding:NSUTF8StringEncoding error:nil];
     NSString* executableName = GuestExecutablePath(bundlePath).lastPathComponent;
     NSString* executableRelative = [@"Contents/MacOS"
         stringByAppendingPathComponent:executableName ?: @"MosaicGuest"];
     NSURL* bundlesRoot = [cacheRoot URLByDeletingLastPathComponent];
-    if ([readyVersion isEqualToString:kGuestBundleCacheVersion] &&
+    if ([readyVersion isEqualToString:expectedReadyVersion] &&
         [fileManager fileExistsAtPath:[cachedBundle.path stringByAppendingPathComponent:executableRelative]]) {
         EvictStaleGuestBundleCaches(bundlesRoot, cacheKey);
         MOSAICPreparedGuestBundle* prepared = [[MOSAICPreparedGuestBundle alloc] init];
@@ -446,12 +472,17 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         return nil;
     }
 
+    // Keep preparation failures strongly owned outside the per-file
+    // autorelease pool. Writing an autoreleased NSError directly to the
+    // caller's __autoreleasing NSError** from inside that pool leaves a
+    // dangling pointer after the pool drains and before ARC write-back.
+    __block NSError* preparationError = nil;
     NSDirectoryEnumerator<NSURL*>* enumerator = [fileManager
         enumeratorAtURL:temporaryBundle
  includingPropertiesForKeys:@[ NSURLIsRegularFileKey, NSURLIsSymbolicLinkKey ]
                     options:NSDirectoryEnumerationSkipsHiddenFiles
                errorHandler:^BOOL(NSURL*, NSError* enumerationError) {
-        if (error != nullptr && *error == nil) *error = enumerationError;
+        if (preparationError == nil) preparationError = enumerationError;
         return NO;
     }];
 
@@ -487,7 +518,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             NSData* qpaReplacement = nil;
             if (!executableHandoffImage) {
                 qpaReplacement = MOSAICQtQPAReplacementForGuestDylib(
-                    image, relative, &qpaDiagnostic);
+                    image, relative, temporaryBundle, &qpaDiagnostic);
                 if (qpaReplacement != nil) {
                     image = qpaReplacement;
                     info = MOSAICParseMachO(image, nil);
@@ -501,15 +532,12 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                         outputHandler([NSString stringWithFormat:@"[MosaicQtQPA] ERRORE: %@ — %@",
                             relative.lastPathComponent, qpaDiagnostic]);
                     }
-                    if (error != nullptr) {
-                        *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
-                            NSLocalizedDescriptionKey : [NSString stringWithFormat:
-                                @"Qt Cocoa non può essere avviato senza la facade Mosaic exact-minor: %@",
-                                qpaDiagnostic]
-                        }];
-                    }
-                    [fileManager removeItemAtURL:temporaryRoot error:nil];
-                    return nil;
+                    preparationError = [NSError errorWithDomain:@"dev.mosaic.launch" code:22 userInfo:@{
+                        NSLocalizedDescriptionKey : [NSString stringWithFormat:
+                            @"Qt Cocoa non può essere avviato senza la facade Mosaic exact-minor: %@",
+                            qpaDiagnostic]
+                    }];
+                    break;
                 }
             }
 
@@ -535,7 +563,7 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
                 ? [NSString stringWithFormat:@"guest-%@.dylib", relative.lastPathComponent] : @"";
             NSData* patched = executableHandoffImage
                 ? MOSAICPatchGuestMachO(image, imageName, &patchError)
-                : MOSAICPatchGuestDylib(image, &patchError);
+                : MOSAICPatchGuestDylibAtPath(image, relative, executableRelative, &patchError);
             image = nil;
             NSData* signedImage = patched != nil ? MOSAICSignGuestMachO(
                 patched, identity, runnerExtensionIdentifier, &patchError) : nil;
@@ -550,15 +578,12 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
             NSDictionary* attributes = [fileManager attributesOfItemAtPath:fileURL.path error:nil];
             if (signedImage == nil || !ReplaceFileAtomically(
                     signedImage, fileURL.path, attributes[NSFilePosixPermissions], &patchError)) {
-                if (error != nullptr) {
-                    *error = [NSError errorWithDomain:@"dev.mosaic.launch" code:21 userInfo:@{
-                        NSLocalizedDescriptionKey : [NSString stringWithFormat:
-                            @"Preparazione di %@ fallita: %@", relative,
-                            patchError.localizedDescription ?: @"errore sconosciuto"]
-                    }];
-                }
-                [fileManager removeItemAtURL:temporaryRoot error:nil];
-                return nil;
+                preparationError = [NSError errorWithDomain:@"dev.mosaic.launch" code:21 userInfo:@{
+                    NSLocalizedDescriptionKey : [NSString stringWithFormat:
+                        @"Preparazione di %@ fallita: %@", relative,
+                        patchError.localizedDescription ?: @"errore sconosciuto"]
+                }];
+                break;
             }
             ++signedDependencyCount;
             if (outputHandler != nil &&
@@ -569,13 +594,14 @@ MOSAICPreparedGuestBundle* MOSAICPrepareSharedGuestBundle(
         }
     }
 
-    if (error != nullptr && *error != nil) {
+    if (preparationError != nil) {
+        if (error != nullptr) *error = preparationError;
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }
 
-    if (![kGuestBundleCacheVersion writeToURL:[temporaryRoot URLByAppendingPathComponent:@"ready.version"]
-                                      atomically:YES encoding:NSUTF8StringEncoding error:error]) {
+    if (![expectedReadyVersion writeToURL:[temporaryRoot URLByAppendingPathComponent:@"ready.version"]
+                                   atomically:YES encoding:NSUTF8StringEncoding error:error]) {
         [fileManager removeItemAtURL:temporaryRoot error:nil];
         return nil;
     }

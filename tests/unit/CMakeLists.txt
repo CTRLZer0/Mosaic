@@ -23,6 +23,14 @@ if(MOSAIC_BUILD_DBT)
 endif()
 
 if(APPLE)
+    add_executable(mosaic_guest_dependency_anchor_test guest_dependency_anchor_test.mm
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/src/packaging/macho/MosaicMachO.mm")
+    target_include_directories(mosaic_guest_dependency_anchor_test PRIVATE
+        "${PROJECT_SOURCE_DIR}/apps/mobile-host/include/packaging/macho")
+    target_compile_options(mosaic_guest_dependency_anchor_test PRIVATE -fobjc-arc -UNDEBUG)
+    target_link_libraries(mosaic_guest_dependency_anchor_test PRIVATE mosaic::compatibility "-framework Foundation")
+    add_test(NAME guest_dependency_anchor_contracts COMMAND mosaic_guest_dependency_anchor_test)
+    set_tests_properties(guest_dependency_anchor_contracts PROPERTIES LABELS "loader;compatibility;unit;host")
     find_package(LibArchive QUIET)
     if(LibArchive_FOUND)
         add_executable(mosaic_archive_provider_test archive_provider_test.cpp)

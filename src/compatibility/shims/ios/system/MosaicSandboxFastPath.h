@@ -207,8 +207,9 @@ static inline int mosaicSandboxResolveGuestRelativePath(const char* path,
         // Anchor to the directory of the prepared guest executable. The
         // runner exposes it explicitly; fall back to the standard layout.
         char executableDirectory[PATH_MAX];
-        const char* executablePath = mosaicSandboxConfigValue("MOSAIC_GUEST_EXECUTABLE_PATH");
-        if (executablePath != NULL && executablePath[0] == '/') {
+        char executablePath[PATH_MAX];
+        if (mosaicRuntimeCopyGuestExecutablePath(executablePath, sizeof(executablePath)) &&
+            executablePath[0] == '/') {
             const char* lastSlash = strrchr(executablePath, '/');
             size_t length = lastSlash != NULL
                 ? (size_t)(lastSlash - executablePath)

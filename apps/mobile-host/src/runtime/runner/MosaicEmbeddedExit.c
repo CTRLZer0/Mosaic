@@ -536,7 +536,13 @@ static void mosaicWriteFault(const char* reason, int status) {
     }
 }
 
-static void mosaicCrashSignal(int signo) {
+static bool mosaicSynchronousFaultSignal(int signo) {
+    return signo == SIGSEGV || signo == SIGBUS || signo == SIGILL ||
+           signo == SIGFPE || signo == SIGTRAP || signo == SIGSYS;
+}
+
+static void mosaicCrashSignal(int signo, siginfo_t* info, void* context) {
+    (void)context;
     MosaicEmbeddedExitFrame* frame = mosaicEmbeddedExitTop;
     if (frame != NULL && frame->armed) {
         frame->status = 128 + signo;
@@ -548,7 +554,17 @@ static void mosaicCrashSignal(int signo) {
     if (atomic_load(&mosaicArmedInvocations) > 0) {
         mosaicRefuseHostTermination();
     }
-    signal(signo, SIG_DFL);
+
+    struct sigaction fallback;
+    memset(&fallback, 0, sizeof(fallback));
+    fallback.sa_handler = SIG_DFL;
+    sigemptyset(&fallback.sa_mask);
+    (void)sigaction(signo, &fallback, NULL);
+
+    // For synchronous hardware faults, returning retries the exact faulting
+    // instruction with the default disposition. CrashReporter then records the
+    // original PC/thread instead of a synthetic raise() from this handler.
+    if (mosaicSynchronousFaultSignal(signo) && info != NULL && info->si_code > 0) return;
     raise(signo);
 }
 
@@ -565,9 +581,9 @@ static void mosaicInstallIsolatedSignalsOnce(void) {
     (void)sigaltstack(&alt, NULL);
     struct sigaction action;
     memset(&action, 0, sizeof(action));
-    action.sa_handler = mosaicCrashSignal;
+    action.sa_sigaction = mosaicCrashSignal;
     sigemptyset(&action.sa_mask);
-    action.sa_flags = SA_ONSTACK | SA_NODEFER;
+    action.sa_flags = SA_ONSTACK | SA_NODEFER | SA_SIGINFO;
     static const int signals[] = {
         SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGSYS
     };

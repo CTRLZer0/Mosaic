@@ -16,6 +16,7 @@ targetTemplates:
     platform: iOS
     sources:
       - path: Sources
+      - path: ../../src/foundation/src/GuestProcessContext.mm
     dependencies:
       - target: MosaicSys
         embed: true
@@ -93,6 +94,7 @@ targetTemplates:
       base:
         ENABLE_DEBUG_DYLIB: NO
         SWIFT_STRICT_CONCURRENCY: minimal
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/../../src/foundation/include
     info:
       path: Sources/Info.plist
       properties:

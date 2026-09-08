@@ -6,6 +6,7 @@
 #include "MosaicSandboxRuntimeConfig.h"
 
 #include <pthread.h>
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +59,11 @@ static MosaicSandboxConfigEntry gEntries[] = {
 
 static pthread_mutex_t gConfigLock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int gFrozen;
+// Unlike the entries above, this is process identity rather than authority.
+// It is allowed to change after an in-process execve handoff, but only through
+// the narrow setter below. Keeping it in a fixed buffer avoids dangling
+// pointers while callers copy the value under the same lock.
+static char gCurrentGuestExecutablePath[PATH_MAX];
 
 static size_t mosaicSandboxEntryCount(void) {
     return sizeof(gEntries) / sizeof(gEntries[0]);
@@ -106,6 +112,19 @@ int mosaicSandboxFreezeEnvironment(void) {
         gEntries[index].value = copy;
     }
 
+    MosaicSandboxConfigEntry* executableEntry =
+        mosaicFindEntry("MOSAIC_GUEST_EXECUTABLE_PATH");
+    gCurrentGuestExecutablePath[0] = '\0';
+    if (executableEntry != NULL && executableEntry->value != NULL) {
+        const size_t executableLength = strlen(executableEntry->value);
+        if (executableLength >= sizeof(gCurrentGuestExecutablePath)) {
+            mosaicDiscardCopies();
+            pthread_mutex_unlock(&gConfigLock);
+            return 0;
+        }
+        memcpy(gCurrentGuestExecutablePath, executableEntry->value, executableLength + 1u);
+    }
+
     atomic_store_explicit(&gFrozen, 1, memory_order_release);
     pthread_mutex_unlock(&gConfigLock);
     return 1;
@@ -120,4 +139,37 @@ const char* mosaicSandboxConfigValue(const char* key) {
 
 int mosaicSandboxEnvironmentFrozen(void) {
     return atomic_load_explicit(&gFrozen, memory_order_acquire) != 0;
+}
+
+int mosaicRuntimeSetGuestExecutablePath(const char* path) {
+    if (path == NULL || path[0] != '/') return 0;
+    const size_t length = strnlen(path, sizeof(gCurrentGuestExecutablePath));
+    if (length == 0 || length >= sizeof(gCurrentGuestExecutablePath)) return 0;
+    if (pthread_mutex_lock(&gConfigLock) != 0) return 0;
+    memcpy(gCurrentGuestExecutablePath, path, length + 1u);
+    pthread_mutex_unlock(&gConfigLock);
+    return 1;
+}
+
+int mosaicRuntimeCopyGuestExecutablePath(char* buffer, size_t bufferSize) {
+    if (buffer == NULL || bufferSize == 0) return 0;
+    if (pthread_mutex_lock(&gConfigLock) != 0) return 0;
+    const char* source = gCurrentGuestExecutablePath;
+    if (source[0] == '\0') {
+        MosaicSandboxConfigEntry* entry =
+            mosaicFindEntry("MOSAIC_GUEST_EXECUTABLE_PATH");
+        if (entry != NULL && entry->value != NULL) source = entry->value;
+        else if (!atomic_load_explicit(&gFrozen, memory_order_relaxed)) {
+            const char* environment = getenv("MOSAIC_GUEST_EXECUTABLE_PATH");
+            if (environment != NULL) source = environment;
+        }
+    }
+    const size_t length = source != NULL ? strlen(source) : 0;
+    if (length == 0 || length >= bufferSize) {
+        pthread_mutex_unlock(&gConfigLock);
+        return 0;
+    }
+    memcpy(buffer, source, length + 1u);
+    pthread_mutex_unlock(&gConfigLock);
+    return 1;
 }

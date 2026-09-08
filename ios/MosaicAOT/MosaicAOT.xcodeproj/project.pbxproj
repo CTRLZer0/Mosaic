@@ -57,6 +57,7 @@
 		150305F083B1D59EC0879A0C /* MosaicBluetoothCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = ABAC6CC406A579A7F96E341E /* MosaicBluetoothCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		15B0EFAF3FE956120CF6D653 /* MosaicMacOSCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6C28EDFB9DEB1754DFC5173C /* MosaicMacOSCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		15D48651606F02F7387AE3DE /* MosaicDiskArbitrationCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9504A046F953A993605BA6A3 /* MosaicDiskArbitrationCompat.framework */; };
+		16B33742FAF17C0B7E7ABF00 /* GuestProcessContext.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4B44E825A283315CF266D33F /* GuestProcessContext.mm */; };
 		16F4819B0F24473AC63DD5AB /* MosaicCarbonCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = FE3C5D384843D03255E29BF8 /* MosaicCarbonCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		17D21E024FDBE4FA2F5D2BD4 /* MosaicSecurityInterfaceCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 60ECF835E6A3D3DA0CBE9008 /* MosaicSecurityInterfaceCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		17F16743D9B61515A4691658 /* MPK.generated.m in Sources */ = {isa = PBXBuildFile; fileRef = DC60D88E7C6AE18C8494B6B3 /* MPK.generated.m */; };
@@ -69,6 +70,7 @@
 		1CBC2E805EFF8261FC830E00 /* MosaicSignpostSupportCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5479801068253FF2B34FDF4C /* MosaicSignpostSupportCompat.framework */; };
 		1D38EAA2417B3FB8CBF8ECB8 /* MosaicCoreWLANCompat.m in Sources */ = {isa = PBXBuildFile; fileRef = B75BBFE3674ED37C9473931C /* MosaicCoreWLANCompat.m */; };
 		1D8162DD1FA4B3FB1CD33833 /* MosaicAOTPTY.c in Sources */ = {isa = PBXBuildFile; fileRef = 2229AEA22902656A3BC7FFF2 /* MosaicAOTPTY.c */; };
+		1E8E5BBD6AA718E5E706D119 /* GuestProcessContext.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4B44E825A283315CF266D33F /* GuestProcessContext.mm */; };
 		1EEBFE4B15708A159921DE9C /* MosaicSignpostSupportCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 5479801068253FF2B34FDF4C /* MosaicSignpostSupportCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		1F98CA8E7EFCA6FE87FB554B /* CommandRuntimeParser.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 8A5116284434DF810C30987B /* CommandRuntimeParser.cpp */; };
 		1FB64FA766D2DDD42427AE94 /* MosaicCUPSCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A1A2C1560F10CD5A769D672 /* MosaicCUPSCompat.framework */; };
@@ -134,6 +136,7 @@
 		448473738BEC8DBE2D291F00 /* MosaicHIToolboxShim.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E0B41DDE961738FF262B22D0 /* MosaicHIToolboxShim.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		459324645E876A972EC837BD /* MosaicDiskArbitrationCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9504A046F953A993605BA6A3 /* MosaicDiskArbitrationCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		45D2D752B3DD025F79BF2C38 /* MosaicForceFeedbackCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = EEABCAAAD3049A51EB2A8E67 /* MosaicForceFeedbackCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		4652DCDA6556648885D2139F /* GuestProcessContext.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4B44E825A283315CF266D33F /* GuestProcessContext.mm */; };
 		472CE1282AE48D86E5C1A898 /* MosaicBluetoothCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ABAC6CC406A579A7F96E341E /* MosaicBluetoothCompat.framework */; };
 		478A670FBC9A2619BA4DFD08 /* MosaicCoreMediaIOShim.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = ACA7962B948A5541DEEED6B2 /* MosaicCoreMediaIOShim.framework */; };
 		47A3F22847D021CEE89EA1DF /* MosaicIconServicesCompat.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 40CFF4E8BBB551F56F3C1F6D /* MosaicIconServicesCompat.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -437,6 +440,7 @@
 		F84F5046C118723FF6171D95 /* MosaicCUPSCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A1A2C1560F10CD5A769D672 /* MosaicCUPSCompat.framework */; };
 		F8B5E252F5B747E21C5D4C8B /* MosaicSwiftUICompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9DF6E4434F5DB3E5A4EF32CB /* MosaicSwiftUICompat.framework */; };
 		FAC820332363DBA5AAE46F94 /* MosaicAOTRunnerHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F03A56D9DD3B0870C911D038 /* MosaicAOTRunnerHandler.swift */; };
+		FB1CC2A1AD8F289BE28D6B06 /* GuestProcessContext.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4B44E825A283315CF266D33F /* GuestProcessContext.mm */; };
 		FC261A056ECE893BDED4064A /* MC.generated.m in Sources */ = {isa = PBXBuildFile; fileRef = C32DA2E49E35630209793F97 /* MC.generated.m */; };
 		FCCFAD195B283CDE08269F50 /* MosaicOpenDirectoryCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 794791B8AEF864821BC0877F /* MosaicOpenDirectoryCompat.framework */; };
 		FD3B361C6CD11155885762F1 /* MosaicMacOSCompat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6C28EDFB9DEB1754DFC5173C /* MosaicMacOSCompat.framework */; };
@@ -1757,6 +1761,7 @@
 		48433F6B1A0F221E7CBA5EE0 /* MosaicCoreWLANCompat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCoreWLANCompat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		4A1A2C1560F10CD5A769D672 /* MosaicCUPSCompat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = MosaicCUPSCompat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		4AF61E72ED852576ABF68901 /* MosaicAOTSlot1.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MosaicAOTSlot1.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B44E825A283315CF266D33F /* GuestProcessContext.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = GuestProcessContext.mm; sourceTree = "<group>"; };
 		4BE222B1148AFECD39596EC5 /* MosaicAppKitGeneratedSymbols.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicAppKitGeneratedSymbols.m; sourceTree = "<group>"; };
 		4E2D1177A2C836E2924C6958 /* MosaicAOTSlot0.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = MosaicAOTSlot0.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4EB1F4A3242C8FB8CC481430 /* MosaicAppKitRuntime.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MosaicAppKitRuntime.m; sourceTree = "<group>"; };
@@ -2287,6 +2292,14 @@
 			path = shims;
 			sourceTree = "<group>";
 		};
+		54F3A52371F13A841D3B671B /* foundation */ = {
+			isa = PBXGroup;
+			children = (
+				A65751A1357F2E06FB50AC35 /* src */,
+			);
+			path = foundation;
+			sourceTree = "<group>";
+		};
 		59D89C15A4B206F3CD40C9A9 /* virtual_memory */ = {
 			isa = PBXGroup;
 			children = (
@@ -2358,6 +2371,7 @@
 			isa = PBXGroup;
 			children = (
 				0AA4F890BE006657C163E70D /* compatibility */,
+				54F3A52371F13A841D3B671B /* foundation */,
 				7CC6445CB77F4C57ED10067C /* graphics */,
 				3B638A4EF79B39EB2626D0C4 /* process */,
 			);
@@ -2483,6 +2497,14 @@
 				C0708D39D0705AD3D3F2AC42 /* MosaicAudioShim.m */,
 			);
 			path = audio;
+			sourceTree = "<group>";
+		};
+		A65751A1357F2E06FB50AC35 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				4B44E825A283315CF266D33F /* GuestProcessContext.mm */,
+			);
+			path = src;
 			sourceTree = "<group>";
 		};
 		A74AD600D2E29E02F4260E20 /* generated-graphics */ = {
@@ -3885,6 +3907,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				16B33742FAF17C0B7E7ABF00 /* GuestProcessContext.mm in Sources */,
 				C604E9FA3F842E9277F27A05 /* MosaicAOTGuestStack.c in Sources */,
 				C7A3AA7CA449DBBE87FDA8EB /* MosaicAOTIOSurfaceInterpose.c in Sources */,
 				9B0393F4260DAD15103DD22A /* MosaicAOTPTY.c in Sources */,
@@ -3899,6 +3922,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4652DCDA6556648885D2139F /* GuestProcessContext.mm in Sources */,
 				81075B7EA282038D649E1203 /* MosaicAOTGuestStack.c in Sources */,
 				40E9A738A576606AC62C7725 /* MosaicAOTIOSurfaceInterpose.c in Sources */,
 				B7530BFA874343FC6B8795FF /* MosaicAOTPTY.c in Sources */,
@@ -3984,6 +4008,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1E8E5BBD6AA718E5E706D119 /* GuestProcessContext.mm in Sources */,
 				4A551FF05134FB637EB4FCE8 /* MosaicAOTGuestStack.c in Sources */,
 				2206A10580A068F216BEA04B /* MosaicAOTIOSurfaceInterpose.c in Sources */,
 				99342F2778C60F126F82D18F /* MosaicAOTPTY.c in Sources */,
@@ -4017,6 +4042,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FB1CC2A1AD8F289BE28D6B06 /* GuestProcessContext.mm in Sources */,
 				86CED5F938F6570294E1A278 /* MosaicAOTGuestStack.c in Sources */,
 				2A1A963593124B1DAD15593C /* MosaicAOTIOSurfaceInterpose.c in Sources */,
 				1D8162DD1FA4B3FB1CD33833 /* MosaicAOTPTY.c in Sources */,
@@ -5177,6 +5203,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot2.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -5249,6 +5276,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot2.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -5667,6 +5695,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot1.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -5952,6 +5981,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot3.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6077,6 +6107,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot3.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6622,6 +6653,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot0.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6826,6 +6858,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot0.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -6976,6 +7009,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = MosaicAOTSlot1.entitlements;
 				ENABLE_DEBUG_DYLIB = NO;
+				HEADER_SEARCH_PATHS = "$(inherited) $(SRCROOT)/../../src/foundation/include";
 				INFOPLIST_FILE = Sources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

@@ -2,6 +2,11 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Preserve the guest executable anchor in dependency load commands and rpaths.
+/// Both paths are relative to the same guest bundle root.
+FOUNDATION_EXPORT NSData* _Nullable MOSAICPatchGuestDylibAtPath(NSData* machO,
+    NSString* imageRelativePath, NSString* executableRelativePath, NSError** error);
+
 /// Parsed view of a 64-bit Mach-O image, used by the signer and the launch
 /// path. All offsets are file-relative.
 @interface MOSAICMachOInfo : NSObject

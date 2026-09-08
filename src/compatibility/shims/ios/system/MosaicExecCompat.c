@@ -10,6 +10,8 @@
  */
 
 #include <dlfcn.h>
+#include <crt_externs.h>
+#include <limits.h>
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -21,8 +23,67 @@
 
 typedef int (*MosaicGuestMain)(int, char**);
 typedef int (*MosaicGuestFaultIn)(const char*);
+typedef void* (*MosaicPushProcessGlobals)(int, char**, char**);
+typedef void (*MosaicPopProcessGlobals)(void*);
+typedef int (*MosaicSetProcessArguments)(int, const char* const*);
 
 static _Atomic int mosaicExecHandoffInProgress = 0;
+
+typedef struct MosaicExecProcessContext {
+    char previousExecutablePath[PATH_MAX];
+    int previousArgc;
+    char** previousArgv;
+    void* darwinGlobalsToken;
+    MosaicPopProcessGlobals popProcessGlobals;
+    MosaicSetProcessArguments setProcessArguments;
+    unsigned hadPreviousExecutablePath : 1;
+} MosaicExecProcessContext;
+
+static void mosaicCaptureExecProcessContext(MosaicExecProcessContext* context) {
+    if (context == NULL) return;
+    memset(context, 0, sizeof(*context));
+    context->hadPreviousExecutablePath = mosaicRuntimeCopyGuestExecutablePath(
+        context->previousExecutablePath, sizeof(context->previousExecutablePath));
+    int* argcPointer = _NSGetArgc();
+    char*** argvPointer = _NSGetArgv();
+    if (argcPointer != NULL) context->previousArgc = *argcPointer;
+    if (argvPointer != NULL) context->previousArgv = *argvPointer;
+}
+
+static void mosaicInstallExecProcessContext(MosaicExecProcessContext* context,
+                                            int argc, char** argv, char** envp) {
+    if (context == NULL) return;
+    dlerror();
+    MosaicPushProcessGlobals pushProcessGlobals = (MosaicPushProcessGlobals)dlsym(
+        RTLD_DEFAULT, "mosaicGuestPushProcessGlobals");
+    (void)dlerror();
+    dlerror();
+    context->popProcessGlobals = (MosaicPopProcessGlobals)dlsym(
+        RTLD_DEFAULT, "mosaicGuestPopProcessGlobals");
+    (void)dlerror();
+    if (pushProcessGlobals != NULL && context->popProcessGlobals != NULL)
+        context->darwinGlobalsToken = pushProcessGlobals(argc, argv, envp);
+
+    dlerror();
+    context->setProcessArguments = (MosaicSetProcessArguments)dlsym(
+        RTLD_DEFAULT, "MOSAICGuestProcessContextSetArguments");
+    (void)dlerror();
+    if (context->setProcessArguments != NULL)
+        (void)context->setProcessArguments(argc, (const char* const*)argv);
+}
+
+static void mosaicRestoreExecProcessContext(MosaicExecProcessContext* context) {
+    if (context == NULL) return;
+    if (context->darwinGlobalsToken != NULL && context->popProcessGlobals != NULL)
+        context->popProcessGlobals(context->darwinGlobalsToken);
+    if (context->setProcessArguments != NULL && context->previousArgv != NULL)
+        (void)context->setProcessArguments(
+            context->previousArgc, (const char* const*)context->previousArgv);
+    if (context->hadPreviousExecutablePath) {
+        (void)mosaicRuntimeSetGuestExecutablePath(context->previousExecutablePath);
+        setenv("MOSAIC_GUEST_EXECUTABLE_PATH", context->previousExecutablePath, 1);
+    }
+}
 
 static int mosaicRequestExecTargetFaultIn(const char* path) {
     dlerror();
@@ -141,6 +202,9 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
         return -1;
     }
 
+    MosaicExecProcessContext processContext;
+    mosaicCaptureExecProcessContext(&processContext);
+
     size_t argumentCount = 0;
     char** guestArguments = mosaicCopyArguments(path, argv, &argumentCount);
     if (guestArguments == NULL) {
@@ -153,6 +217,12 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
     // environment before loading the next image so its runtime sees the same
     // PREFIX, library paths, and Python configuration it would see on macOS.
     mosaicAdoptEnvironment(envp);
+    if (!mosaicRuntimeSetGuestExecutablePath(path)) {
+        mosaicFreeArguments(guestArguments, argumentCount);
+        atomic_store(&mosaicExecHandoffInProgress, 0);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     setenv("MOSAIC_GUEST_EXECUTABLE_PATH", path, 1);
 
     fprintf(stderr, "[MosaicSys] in-process execve -> %s\n", path);
@@ -175,6 +245,7 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
         }
         fputc('\n', stderr);
         fflush(stderr);
+        mosaicRestoreExecProcessContext(&processContext);
         mosaicFreeArguments(guestArguments, argumentCount);
         atomic_store(&mosaicExecHandoffInProgress, 0);
         errno = ENOEXEC;
@@ -194,16 +265,23 @@ static int mosaicInProcessExecve(const char* path, char* const argv[], char* con
         }
         fputc('\n', stderr);
         fflush(stderr);
+        mosaicRestoreExecProcessContext(&processContext);
         mosaicFreeArguments(guestArguments, argumentCount);
         atomic_store(&mosaicExecHandoffInProgress, 0);
         errno = ENOEXEC;
         return -1;
     }
 
+    mosaicInstallExecProcessContext(
+        &processContext, (int)argumentCount, guestArguments, (char**)envp);
     int result = guestMain((int)argumentCount, guestArguments);
     fprintf(stderr, "[MosaicSys] execve target returned with status %d\n", result);
     fflush(stderr);
+    // A successful native exec never returns. If our in-process payload does,
+    // restore the launcher identity before reporting the synthetic ECHILD.
+    mosaicRestoreExecProcessContext(&processContext);
     mosaicFreeArguments(guestArguments, argumentCount);
+    atomic_store(&mosaicExecHandoffInProgress, 0);
     errno = ECHILD;
     return -1;
 }

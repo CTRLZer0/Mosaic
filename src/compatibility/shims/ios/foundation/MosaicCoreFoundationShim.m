@@ -9,6 +9,11 @@
 
 #import <CoreFoundation/CoreFoundation.h>
 
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
 //
 // Shim CoreFoundation per iOS: alcuni simboli dati che macOS esporta da
 // CoreFoundation non esistono su iOS (es. le chiavi quarantine dei file:
@@ -29,6 +34,45 @@
 __attribute__((visibility("default")))
 const CFStringRef NSURLQuarantinePropertiesKey =
     CFSTR("NSURLQuarantinePropertiesKey");
+
+static pthread_mutex_t MosaicCFBundleLock = PTHREAD_MUTEX_INITIALIZER;
+static CFBundleRef MosaicGuestCFBundle = NULL;
+static char* MosaicGuestCFBundlePath = NULL;
+
+static CFBundleRef MosaicNativeMainBundle(void) {
+    static CFBundleRef (*function)(void) = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void* handle = dlopen(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+            RTLD_LAZY | RTLD_LOCAL);
+        if (handle != NULL) function = dlsym(handle, "CFBundleGetMainBundle");
+    });
+    return function != NULL ? function() : NULL;
+}
+
+__attribute__((visibility("default")))
+CFBundleRef CFBundleGetMainBundle(void) {
+    const char* guestPath = getenv("MOSAIC_GUEST_BUNDLE_PATH");
+    if (guestPath == NULL || guestPath[0] != '/') return MosaicNativeMainBundle();
+
+    pthread_mutex_lock(&MosaicCFBundleLock);
+    if (MosaicGuestCFBundlePath == NULL || strcmp(MosaicGuestCFBundlePath, guestPath) != 0) {
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+            kCFAllocatorDefault, (const UInt8*)guestPath, strlen(guestPath), true);
+        CFBundleRef bundle = url != NULL ? CFBundleCreate(kCFAllocatorDefault, url) : NULL;
+        if (url != NULL) CFRelease(url);
+        if (bundle != NULL) {
+            if (MosaicGuestCFBundle != NULL) CFRelease(MosaicGuestCFBundle);
+            free(MosaicGuestCFBundlePath);
+            MosaicGuestCFBundle = bundle;
+            MosaicGuestCFBundlePath = strdup(guestPath);
+        }
+    }
+    CFBundleRef result = MosaicGuestCFBundle;
+    pthread_mutex_unlock(&MosaicCFBundleLock);
+    return result != NULL ? result : MosaicNativeMainBundle();
+}
 
 
 // ===== GENERATED-STUB-BLOCK-BEGIN =====
